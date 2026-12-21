@@ -25,6 +25,12 @@ pub fn encode_sjis(text: &str, limit: usize) -> Vec<u8> {
     out
 }
 
+/// Весь текст в Shift-JIS; `None`, если в нём есть знаки, которых в этой кодировке нет.
+pub fn encode_sjis_text(text: &str) -> Option<Vec<u8>> {
+    let (encoded, _, unmappable) = SHIFT_JIS.encode(text);
+    (!unmappable).then(|| encoded.into_owned())
+}
+
 /// Можно ли записать строку в Shift-JIS без потерь и уложиться в `limit` байт.
 pub fn fits_sjis(text: &str, limit: usize) -> bool {
     let (encoded, _, unmappable) = SHIFT_JIS.encode(text);

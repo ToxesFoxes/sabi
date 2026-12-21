@@ -904,3 +904,142 @@ fn real_models_get_bodies_and_ik_built_from_their_bones() {
         assert!(survives_saving(&pmx), "{}", path.display());
     }
 }
+
+/// Два текста CSV совпадают с точностью до погрешности чисел: углы проходят через градусы.
+fn same_csv(a: &str, b: &str) -> Result<(), String> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    if a.len() != b.len() {
+        return Err(format!("строк {} и {}", a.len(), b.len()));
+    }
+    for (number, (x, y)) in a.iter().zip(&b).enumerate() {
+        let (xs, ys): (Vec<&str>, Vec<&str>) = (x.split(',').collect(), y.split(',').collect());
+        let close = |p: &str, q: &str| match (p.trim().parse::<f32>(), q.trim().parse::<f32>()) {
+            (Ok(p), Ok(q)) => (p - q).abs() <= 2e-3 * p.abs().max(1.0),
+            _ => false,
+        };
+        if xs.len() != ys.len() || !xs.iter().zip(&ys).all(|(p, q)| p == q || close(p, q)) {
+            return Err(format!("строка {}:\n{x}\n{y}", number + 1));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_model_survives_the_trip_through_csv() {
+    use pmx_doc::csv;
+    let original = model();
+    let text = csv::model(&original);
+    let mut copy = Pmx::default();
+    let report = csv::paste(&mut copy, &text, None);
+    assert_eq!(report.skipped, 0, "{report}");
+    same_csv(&csv::model(&copy), &text).unwrap();
+    assert_eq!(copy.vertices, original.vertices);
+    assert_eq!(copy.faces, original.faces);
+    assert_eq!(copy.info, original.info);
+    assert_eq!(errors(&copy), vec![]);
+    // Повторная вставка того же текста ничего не добавляет: всё заменяется одноимённым.
+    let again = csv::paste(&mut copy, &text, None);
+    assert_eq!(again.added, 0, "{again}");
+    same_csv(&csv::model(&copy), &text).unwrap();
+    // Файл пишется в Shift-JIS и читается обратно тем же текстом.
+    assert_eq!(csv::from_file_bytes(&csv::to_file_bytes(&text)), text);
+    let beyond = "Bone,\"한글\"\r\n";
+    assert!(csv::to_file_bytes(beyond).starts_with(&[0xEF, 0xBB, 0xBF]), "чего нет в Shift-JIS, пишется в UTF-8");
+    assert_eq!(csv::from_file_bytes(&csv::to_file_bytes(beyond)), beyond);
+}
+
+#[test]
+fn rows_pasted_from_another_model_find_their_references_by_name() {
+    use pmx_doc::csv;
+    let mut source = Pmx::default();
+    let bone = |name: &str, parent: i32| Bone { name: name.into(), parent, ..Bone::default() };
+    source.bones.extend([bone("足", -1), bone("ひざ", 0), bone("足首", 1), bone("足ＩＫ", -1)]);
+    source.bones[3].flags.set(BoneFlags::IK, true);
+    source.bones[3].ik = Ik {
+        target: 2,
+        loop_count: 40,
+        limit_angle: 2.0,
+        links: vec![
+            IkLink { bone: 1, limit: Some(IkLimit { lower: [-3.0, 0.0, 0.0], upper: [-0.01, 0.0, 0.0] }) },
+            IkLink { bone: 0, limit: None },
+        ],
+    };
+    source.rigid_bodies.push(RigidBody { name: "тело".into(), bone: 1, ..RigidBody::default() });
+
+    // Кость IK стоит в тексте раньше своих звеньев, а «足» не копируется вовсе.
+    let text = csv::rows(&source, List::Bones, &[3, 1, 2]);
+    let mut target = Pmx::default();
+    target.bones.push(bone("センター", -1));
+    target.bones.push(Bone { position: [9.0; 3], ..bone("足", 0) });
+    let report = csv::paste(&mut target, &text, Some(List::Bones));
+    assert_eq!((report.added, report.replaced, report.details, report.skipped), (3, 0, 2, 0), "{report}");
+    assert_eq!(report.touched(List::Bones), [2, 3, 4]);
+    let names: Vec<&str> = target.bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["センター", "足", "足ＩＫ", "ひざ", "足首"]);
+    let ik = &target.bones[2].ik;
+    assert_eq!((ik.target, ik.loop_count), (4, 40));
+    assert!((ik.limit_angle - 2.0).abs() < 1e-5);
+    // Звенья нашли свои кости по именам: новую «ひざ» и уже имевшуюся «足».
+    assert_eq!(ik.links.iter().map(|l| l.bone).collect::<Vec<_>>(), [3, 1]);
+    let limit = ik.links[0].limit.expect("предел углов колена перенесён");
+    assert!((limit.lower[0] + 3.0).abs() < 1e-5 && (limit.upper[0] + 0.01).abs() < 1e-6 && ik.links[1].limit.is_none());
+    assert_eq!((target.bones[3].parent, target.bones[4].parent), (1, 3));
+    assert_eq!(target.bones[1].position, [9.0; 3], "кость, которой в тексте нет, не тронута");
+
+    // Строки другого списка при вставке в кости не применяются.
+    let bodies = csv::rows(&source, List::Bodies, &[0]);
+    assert!(csv::paste(&mut target, &bodies, Some(List::Bones)).is_empty());
+    assert_eq!(csv::paste(&mut target, &bodies, Some(List::Bodies)).added, 1);
+    assert_eq!(target.rigid_bodies[0].bone, 3, "тело нашло свою кость по имени");
+
+    // Одноимённая кость заменяется на прежнем месте, вместе со звеньями.
+    source.bones[3].position = [1.0, 2.0, 3.0];
+    source.bones[3].ik.links.truncate(1);
+    let report = csv::paste(&mut target, &csv::rows(&source, List::Bones, &[3]), Some(List::Bones));
+    assert_eq!((report.added, report.replaced, target.bones.len()), (0, 1, 5));
+    assert_eq!((target.bones[2].position, target.bones[2].ik.links.len()), ([1.0, 2.0, 3.0], 1));
+    assert_eq!(errors(&target), vec![]);
+}
+
+#[test]
+fn real_models_survive_the_trip_through_csv() {
+    use pmx_doc::csv;
+    for (path, original) in real_models() {
+        let text = csv::model(&original);
+        let mut copy = Pmx::default();
+        csv::paste(&mut copy, &text, None);
+        let place = |p: &Pmx| p.vertices.iter().map(|v| (v.position, v.normal, v.uv, v.additional_uv, v.edge_scale)).collect::<Vec<_>>();
+        assert_eq!(place(&copy), place(&original), "{}", path.display());
+        assert_eq!(copy.info, original.info, "{}", path.display());
+        // Одноимённые объекты текст различить не может: списки сверяются там, где имена не повторяются.
+        let unique = |names: Vec<&str>| names.iter().collect::<BTreeSet<_>>().len() == names.len() && !names.contains(&"");
+        if unique(original.materials.iter().map(|m| m.name.as_str()).collect()) {
+            assert_eq!(copy.faces, original.faces, "{}", path.display());
+        }
+        let names = |p: &Pmx, list: List| -> Vec<String> {
+            match list {
+                List::Materials => p.materials.iter().map(|m| m.name.clone()).collect(),
+                List::Bones => p.bones.iter().map(|b| b.name.clone()).collect(),
+                List::Morphs => p.morphs.iter().map(|m| m.name.clone()).collect(),
+                List::Frames => p.display_frames.iter().map(|f| f.name.clone()).collect(),
+                List::Bodies => p.rigid_bodies.iter().map(|b| b.name.clone()).collect(),
+                List::Joints => p.joints.iter().map(|j| j.name.clone()).collect(),
+                List::Textures => Vec::new(),
+            }
+        };
+        let mut compared = 0;
+        for list in [List::Materials, List::Bones, List::Bodies, List::Joints] {
+            let own = names(&original, list);
+            if !unique(own.iter().map(String::as_str).collect()) {
+                continue;
+            }
+            let all: Vec<usize> = (0..own.len()).collect();
+            if let Err(difference) = same_csv(&csv::rows(&copy, list, &all), &csv::rows(&original, list, &all)) {
+                panic!("{}: {list:?}: {difference}", path.display());
+            }
+            compared += 1;
+        }
+        assert!(survives_saving(&copy), "{}", path.display());
+        println!("{}: сверено списков {compared} из 4, текст {} КБ", path.display(), text.len() / 1024);
+    }
+}

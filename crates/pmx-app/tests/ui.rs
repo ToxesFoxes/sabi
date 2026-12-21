@@ -2248,3 +2248,64 @@ fn bodies_joints_and_ik_are_built_from_the_selected_bones() {
     undo(&mut harness);
     assert_eq!(*pmx(&harness), original);
 }
+
+#[test]
+fn rows_are_copied_and_pasted_as_csv_and_the_model_goes_to_a_file_and_back() {
+    use eframe::egui::Event;
+    use pmx_doc::csv;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("csv");
+    let original = pmx_of(&fixture);
+    let mut harness = open(&fixture.path, "bodies");
+    let names = |harness: &Harness<'_, App>| pmx(harness).rigid_bodies.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    assert_eq!(harness.state().copy_rows(), None, "без выбора копировать нечего");
+
+    // Ctrl+C кладёт в буфер выбранные строки в формате оригинального редактора.
+    click(&mut harness, "тело головы");
+    harness.event(Event::Copy);
+    harness.run();
+    let text = harness.state().copy_rows().expect("выбранная строка копируется");
+    assert!(text.starts_with(";Body,") && text.contains("\r\nBody,\"тело головы\",\"\",\"голова\",1,"), "{text}");
+
+    // Ctrl+V с новым именем добавляет тело в конец списка; ссылка на кость найдена по имени.
+    harness.event(Event::Paste(text.replace("тело головы", "тело шляпы")));
+    harness.run();
+    assert_eq!(names(&harness), ["тело центра", "тело головы", "тело шляпы"]);
+    assert_eq!(harness.state().selected_all(List::Bodies), [2]);
+    assert_eq!(pmx(&harness).rigid_bodies[2].bone, 1);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Вставить из буфера"));
+
+    // Тот же текст без правок заменяет одноимённое тело и ничего не меняет в модели.
+    let before = pmx(&harness).clone();
+    harness.event(Event::Paste(text.clone()));
+    harness.run();
+    assert_eq!(*pmx(&harness), before);
+    // Чужой текст в буфере модель не трогает.
+    harness.event(Event::Paste("просто текст, не CSV".to_owned()));
+    harness.run();
+    assert_eq!(*pmx(&harness), before);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original);
+
+    // Вся модель уходит в файл и возвращается; в файле поменяли имя модели и позицию кости.
+    let file = fixture.dir.join("модель.csv");
+    assert!(harness.state_mut().export_csv(file.clone()));
+    let exported = fs::read(&file).unwrap();
+    assert!(std::str::from_utf8(&exported).is_err(), "файл записан в Shift-JIS, как у оригинала");
+    let edited = csv::from_file_bytes(&exported)
+        .replace("\"образец\"", "\"из файла\"")
+        .replace("Bone,\"голова\",\"\",0,0,0,8,0", "Bone,\"голова\",\"\",0,0,0,9,0");
+    fs::write(&file, csv::to_file_bytes(&edited)).unwrap();
+    harness.state_mut().import_csv(file);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    let p = pmx(&harness);
+    assert_eq!((p.info.name.as_str(), p.bones[1].position), ("из файла", [0.0, 9.0, 0.0]));
+    assert_eq!((p.vertices.len(), p.faces.len(), p.materials.len(), p.bones.len(), p.joints.len()), (4, 6, 2, 2, 1));
+    assert_eq!(p.faces, original.faces);
+    assert_eq!(p.materials[0].index_count, 3, "материалы сохранили свои грани");
+    assert_eq!(p.joints[0], original.joints[0]);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original, "весь импорт — один шаг истории");
+}

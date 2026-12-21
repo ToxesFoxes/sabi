@@ -9,7 +9,7 @@ use mmd_format::vpd::{Vpd, VpdBone};
 use pmx_anim::{BoneSample, Deformed, Motion, Pose, Rig, motion_name};
 use pmx_doc::ops::{self, List, mesh};
 use pmx_doc::transform::{self, Transform};
-use pmx_doc::{Document, Sections, cleanup, frames, merge, spread};
+use pmx_doc::{Document, Sections, cleanup, csv, frames, merge, spread};
 use pmx_physics::World;
 use pmx_render::gizmo::Mode;
 use pmx_render::glam::{Quat, Vec3};
@@ -669,6 +669,89 @@ impl App {
     pub fn set_playback_frame(&mut self, frame: f32) {
         if let Some(playback) = &mut self.playback {
             playback.frame = frame.clamp(0.0, playback.motion.last_frame as f32);
+        }
+    }
+
+    // ───────────────────────────── CSV и буфер обмена ─────────────────────────────
+
+    /// Есть ли на текущей вкладке выбранные строки, которые можно скопировать.
+    fn can_copy_rows(&self) -> bool {
+        let Some(model) = &self.model else { return false };
+        match self.tab.list() {
+            Some(List::Textures) => false,
+            Some(list) => model.selection.get(list).len() > 0,
+            None => matches!(self.tab, Tab::Vertices | Tab::Faces) && model.vertex_selection.contains(&true),
+        }
+    }
+
+    /// Выбранные строки текущей вкладки текстом CSV — тем же, каким их копирует
+    /// оригинальный редактор. `None`, если копировать нечего.
+    pub fn copy_rows(&self) -> Option<String> {
+        if !self.can_copy_rows() {
+            return None;
+        }
+        let model = self.model.as_ref()?;
+        let pmx = model.doc.pmx();
+        let text = match self.tab.list() {
+            Some(list) => csv::rows(pmx, list, &model.selection.get(list).all()),
+            None => csv::vertices(pmx, &model.selected_vertices()),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Вставить строки CSV в список текущей вкладки: объект с именем, которое в
+    /// списке уже есть, заменяет прежний, новые встают в конец.
+    pub fn paste_rows(&mut self, text: &str) {
+        let (Some(list), Some(model)) = (self.tab.list(), &mut self.model) else { return };
+        let report = model.doc.edit("Вставить из буфера", csv::sections(Some(list)), |p| csv::paste(p, text, Some(list)));
+        if !report.touched(list).is_empty() {
+            model.selection.of(list).set_many(report.touched(list).iter().copied(), None);
+            self.filter.clear();
+            self.reveal = true;
+        }
+        self.notice = Some((format!("Вставка: {report}"), Instant::now()));
+    }
+
+    /// Записать всю модель в файл CSV.
+    pub fn export_csv(&mut self, path: PathBuf) -> bool {
+        let Some(model) = &self.model else { return false };
+        let pmx = model.doc.pmx();
+        let soft = if pmx.soft_bodies.is_empty() { "" } else { "; мягкие тела в CSV не попадают" };
+        match std::fs::write(&path, csv::to_file_bytes(&csv::model(pmx))) {
+            Ok(()) => {
+                self.notice = Some((format!("Модель записана в {}{soft}", file_name(&path)), Instant::now()));
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("не удалось записать CSV: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Применить файл CSV к открытой модели: одноимённое заменяется, новое добавляется.
+    pub fn import_csv(&mut self, path: PathBuf) {
+        let Some(model) = &mut self.model else {
+            self.error = Some("Чтобы импортировать CSV, сначала откройте или создайте модель".to_owned());
+            return;
+        };
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => csv::from_file_bytes(&bytes),
+            Err(e) => {
+                self.error = Some(format!("{}: не удалось прочитать файл: {e}", file_name(&path)));
+                return;
+            }
+        };
+        self.error = None;
+        let report = model.doc.edit("Импорт из CSV", Sections::ALL, |p| csv::paste(p, &text, None));
+        self.notice = Some((format!("Импорт {}: {report}", file_name(&path)), Instant::now()));
+    }
+
+    fn csv_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new().add_filter("Текст CSV", &["csv"]);
+        match self.model.as_ref().map(OpenModel::base_dir) {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
         }
     }
 
@@ -1714,6 +1797,30 @@ impl App {
             self.frame_model = true;
         }
         self.select_all |= select_all;
+        // Ctrl+C и Ctrl+V вне текстовых полей копируют и вставляют строки списка.
+        if !typing {
+            let (copy, pasted) = ctx.input(|i| {
+                let pasted = i.events.iter().find_map(|event| match event {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                });
+                (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), pasted)
+            });
+            if copy {
+                self.copy_rows_to_clipboard(ctx);
+            }
+            if let Some(text) = pasted {
+                self.paste_rows(&text);
+            }
+        }
+    }
+
+    fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.copy_rows() {
+            let rows = text.lines().filter(|line| !line.starts_with(';')).count();
+            ctx.copy_text(text);
+            self.notice = Some((format!("Скопировано строк CSV: {rows}"), Instant::now()));
+        }
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -1737,6 +1844,26 @@ impl App {
                 if ui.add_enabled(has_model, egui::Button::new("Сохранить как…   Ctrl+Shift+S")).clicked() {
                     ui.close();
                     self.save_as_dialog();
+                }
+                if ui
+                    .add_enabled(has_model, egui::Button::new("Экспорт в CSV…"))
+                    .on_hover_text("Вся модель текстом CSV, как в оригинальном редакторе")
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(path) = self.csv_dialog().set_file_name("модель.csv").save_file() {
+                        self.export_csv(path);
+                    }
+                }
+                if ui
+                    .add_enabled(has_model, egui::Button::new("Импорт из CSV…"))
+                    .on_hover_text("Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются")
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(path) = self.csv_dialog().pick_file() {
+                        self.import_csv(path);
+                    }
                 }
                 if ui
                     .add_enabled(has_model, egui::Button::new("Добавить модель…"))
@@ -1781,6 +1908,20 @@ impl App {
                 }
                 if ui.add_enabled(redo.is_some(), egui::Button::new(item("Повторить", &redo, "Ctrl+Y"))).clicked() {
                     self.redo();
+                }
+                ui.separator();
+                let csv_hint = "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель";
+                if ui.add_enabled(self.can_copy_rows(), egui::Button::new("Копировать строки   Ctrl+C")).on_hover_text(csv_hint).clicked() {
+                    ui.close();
+                    self.copy_rows_to_clipboard(&ctx);
+                }
+                if ui
+                    .add_enabled(has_model && self.tab.list().is_some(), egui::Button::new("Вставить строки   Ctrl+V"))
+                    .on_hover_text("Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец")
+                    .clicked()
+                {
+                    ui.close();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
                 ui.separator();
                 if ui.add_enabled(has_model, egui::Button::new("Почистить рамки отображения")).clicked() {

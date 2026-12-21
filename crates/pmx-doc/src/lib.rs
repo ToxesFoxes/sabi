@@ -7,6 +7,7 @@
 
 pub mod build;
 pub mod cleanup;
+pub mod csv;
 pub mod frames;
 mod history;
 pub mod merge;
