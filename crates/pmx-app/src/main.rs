@@ -1,0 +1,33 @@
+// В выпускной сборке не открывать консольное окно рядом с программой.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use pmx_app::{APP_NAME, App, Launch};
+
+fn main() -> eframe::Result {
+    let mut launch = Launch::default();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--screenshot") => launch.screenshot = args.next().map(PathBuf::from),
+            Some("--tab") => launch.tab = args.next().and_then(|s| s.into_string().ok()),
+            Some("--bones") => launch.show_bones = true,
+            _ => launch.model = Some(PathBuf::from(arg)),
+        }
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([720.0, 480.0])
+            .with_drag_and_drop(true)
+            // Служебный запуск для снимка не должен отбирать фокус у того, чем занят человек.
+            .with_active(launch.screenshot.is_none()),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))))
+}

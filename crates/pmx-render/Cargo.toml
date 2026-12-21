@@ -1,0 +1,17 @@
+[package]
+name = "pmx-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = "0.34.4"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "tga", "dds", "gif"] }
+mmd-format = { version = "0.1.0", path = "../mmd-format" }
+pollster = "1.0.3"
+wgpu = "30"
+
+[dev-dependencies]
+pmx-anim = { path = "../pmx-anim" }

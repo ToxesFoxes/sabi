@@ -1,0 +1,833 @@
+//! Редакторы свойств выбранного объекта. Каждое поле читает значение из
+//! документа, а при изменении отправляет в него правку — напрямую модель
+//! отсюда не меняется, поэтому любое действие можно отменить.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui;
+use mmd_format::pmx::{
+    BodyMode, BodyShape, BoneFlags, FrameItem, IkLimit, IkLink, JointKind, MaterialFlags, MorphPanel, Pmx, SphereMode, Toon,
+};
+use pmx_doc::{Document, Sections};
+
+const MATERIAL: u64 = 1;
+const BONE: u64 = 2;
+const MORPH: u64 = 3;
+const INFO: u64 = 4;
+const BODY: u64 = 5;
+const JOINT: u64 = 6;
+
+const TEXTURE: u64 = 7;
+const FRAME: u64 = 8;
+
+const DEGREES: f32 = 180.0 / std::f32::consts::PI;
+
+/// Ключ серии правок: одно поле одного объекта.
+fn key(kind: u64, index: usize, field: u64) -> u64 {
+    kind << 56 | field << 40 | index as u64
+}
+
+pub(crate) fn grid(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).spacing([10.0, 6.0]).show(ui, contents);
+}
+
+pub(crate) fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(8.0);
+    ui.strong(title);
+    ui.separator();
+}
+
+// ───────────────────────────── строки с полями ─────────────────────────────
+
+/// Строка «подпись — текстовое поле». Возвращает новый текст, если его изменили.
+fn text_row(ui: &mut egui::Ui, label: &str, value: &str) -> Option<String> {
+    let label = ui.label(label);
+    let mut text = value.to_owned();
+    let changed = ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY)).labelled_by(label.id).changed();
+    ui.end_row();
+    changed.then_some(text)
+}
+
+fn multiline(ui: &mut egui::Ui, label: &str, value: &str, rows: usize) -> Option<String> {
+    let label = ui.label(label);
+    let mut text = value.to_owned();
+    let edit = egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(rows);
+    ui.add(edit).labelled_by(label.id).changed().then_some(text)
+}
+
+fn rgb_row(ui: &mut egui::Ui, label: &str, value: [f32; 3]) -> Option<[f32; 3]> {
+    let label = ui.label(label);
+    let mut color = value;
+    let changed = ui.color_edit_button_rgb(&mut color).labelled_by(label.id).changed();
+    ui.end_row();
+    changed.then_some(color)
+}
+
+pub(crate) fn read_only_row(ui: &mut egui::Ui, label: &str, value: impl Into<egui::WidgetText>) {
+    ui.weak(label);
+    ui.label(value);
+    ui.end_row();
+}
+
+/// Строка с одним числом.
+pub(crate) fn number_row(ui: &mut egui::Ui, label: &str, value: f32, speed: f64, range: RangeInclusive<f32>) -> Option<f32> {
+    let label = ui.label(label);
+    let mut number = value;
+    let changed = ui.add(egui::DragValue::new(&mut number).speed(speed).range(range).max_decimals(4)).labelled_by(label.id).changed();
+    ui.end_row();
+    changed.then_some(number)
+}
+
+fn integer_row(ui: &mut egui::Ui, label: &str, value: i32, range: RangeInclusive<i32>) -> Option<i32> {
+    let label = ui.label(label);
+    let mut number = value;
+    let changed = ui.add(egui::DragValue::new(&mut number).speed(0.1).range(range)).labelled_by(label.id).changed();
+    ui.end_row();
+    changed.then_some(number)
+}
+
+/// Строка с тремя числами. `scale` переводит хранимое значение в показываемое
+/// (радианы в градусы). Меняется только та составляющая, которую тронули:
+/// остальные не проходят через пересчёт и не теряют точность.
+pub(crate) fn vector_row(ui: &mut egui::Ui, label: &str, value: [f32; 3], speed: f64, scale: f32) -> Option<[f32; 3]> {
+    let label = ui.label(label);
+    let mut result = None;
+    ui.horizontal(|ui| {
+        for (axis, prefix) in ["X ", "Y ", "Z "].into_iter().enumerate() {
+            let mut shown = value[axis] * scale;
+            let field = egui::DragValue::new(&mut shown).speed(speed).max_decimals(4).prefix(prefix);
+            if ui.add(field).labelled_by(label.id).changed() {
+                let mut next = result.unwrap_or(value);
+                next[axis] = shown / scale;
+                result = Some(next);
+            }
+        }
+    });
+    ui.end_row();
+    result
+}
+
+/// Выпадающий список. Возвращает номер выбранного варианта, если выбор изменился.
+fn combo(ui: &mut egui::Ui, label: &egui::Response, id: &str, current: usize, options: &[String]) -> Option<usize> {
+    let mut picked = None;
+    let shown = options.get(current).map_or("?", String::as_str);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(ui.available_width().min(260.0))
+        // Короткие списки показываются целиком, без прокрутки.
+        .height(360.0)
+        .show_ui(ui, |ui| {
+            for (i, option) in options.iter().enumerate() {
+                if ui.selectable_label(i == current, option.as_str()).clicked() && i != current {
+                    picked = Some(i);
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    picked
+}
+
+pub(crate) fn combo_row(ui: &mut egui::Ui, label: &str, id: &str, current: usize, options: &[String]) -> Option<usize> {
+    let label = ui.label(label);
+    let picked = combo(ui, &label, id, current, options);
+    ui.end_row();
+    picked
+}
+
+/// Ссылка на объект по номеру: выпадающий список с поиском. В больших
+/// моделях костей сотни, без поиска нужную не найти.
+pub(crate) fn reference_row(ui: &mut egui::Ui, label: &str, id: &str, current: i32, names: &[&str]) -> Option<i32> {
+    let label = ui.label(label);
+    let shown = match usize::try_from(current).ok().and_then(|i| names.get(i)) {
+        Some(name) => format!("{current}: {name}"),
+        None if current < 0 => "— нет —".to_owned(),
+        None => format!("{current}: (не существует)"),
+    };
+    let filter_id = ui.make_persistent_id((id, "поиск"));
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(ui.available_width().min(260.0))
+        // Щелчок по полю поиска не должен закрывать список.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Поиск по имени или номеру").desired_width(240.0));
+            let needle = filter.to_lowercase();
+            ui.data_mut(|d| d.insert_temp(filter_id, filter));
+
+            if needle.is_empty() && ui.selectable_label(current < 0, "— нет —").clicked() {
+                picked = Some(-1);
+            }
+            let matching: Vec<usize> = (0..names.len())
+                .filter(|&i| needle.is_empty() || names[i].to_lowercase().contains(&needle) || i.to_string() == needle)
+                .collect();
+            let row_height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().max_height(260.0).show_rows(ui, row_height, matching.len(), |ui, range| {
+                for &i in &matching[range] {
+                    if ui.selectable_label(i as i32 == current, format!("{i}: {}", names[i])).clicked() {
+                        picked = Some(i as i32);
+                    }
+                }
+            });
+            if picked.is_some() {
+                ui.close();
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+    picked.filter(|p| *p != current)
+}
+
+fn bone_names(pmx: &Pmx) -> Vec<&str> {
+    pmx.bones.iter().map(|b| b.name.as_str()).collect()
+}
+
+fn body_names(pmx: &Pmx) -> Vec<&str> {
+    pmx.rigid_bodies.iter().map(|b| b.name.as_str()).collect()
+}
+
+// ───────────────────────────── сведения о модели ─────────────────────────────
+
+pub fn info(ui: &mut egui::Ui, doc: &mut Document) {
+    let info = doc.pmx().info.clone();
+    let version = doc.pmx().header.version;
+    grid(ui, "имя модели", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &info.name) {
+            doc.edit_merged("Имя модели", Sections::INFO, key(INFO, 0, 1), |p| p.info.name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &info.name_en) {
+            doc.edit_merged("Английское имя модели", Sections::INFO, key(INFO, 0, 2), |p| p.info.name_en = v);
+        }
+        // Версию формата меняют явно: молча повышать или понижать её при
+        // сохранении, как делал оригинал, нельзя.
+        let versions = ["PMX 2.0".to_owned(), "PMX 2.1".to_owned()];
+        if let Some(pick) = combo_row(ui, "Формат", "формат", usize::from(version >= 2.1), &versions) {
+            doc.edit("Версия формата", Sections::HEADER, |p| p.header.version = if pick == 1 { 2.1 } else { 2.0 });
+        }
+    });
+    ui.add_space(6.0);
+    if let Some(v) = multiline(ui, "Комментарий", &info.comment, 5) {
+        doc.edit_merged("Комментарий", Sections::INFO, key(INFO, 0, 3), |p| p.info.comment = v);
+    }
+    ui.add_space(6.0);
+    if let Some(v) = multiline(ui, "Комментарий (англ.)", &info.comment_en, 5) {
+        doc.edit_merged("Английский комментарий", Sections::INFO, key(INFO, 0, 4), |p| p.info.comment_en = v);
+    }
+}
+
+// ───────────────────────────── материал ─────────────────────────────
+
+const SPHERE_MODES: [(SphereMode, &str); 4] = [
+    (SphereMode::None, "нет"),
+    (SphereMode::Multiply, "умножение (.sph)"),
+    (SphereMode::Add, "сложение (.spa)"),
+    (SphereMode::SubTexture, "вторая текстура по доп. UV"),
+];
+
+/// Варианты для выбора текстуры: «нет» и вся таблица текстур модели.
+fn texture_options(pmx: &Pmx) -> Vec<String> {
+    std::iter::once("— нет —".to_owned()).chain(pmx.textures.iter().enumerate().map(|(i, t)| format!("{i}: {t}"))).collect()
+}
+
+/// Номер варианта в списке для индекса текстуры из файла.
+fn texture_option(index: i32, count: usize) -> usize {
+    usize::try_from(index).ok().filter(|i| *i < count).map_or(0, |i| i + 1)
+}
+
+pub fn material(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(m) = doc.pmx().materials.get(i).cloned() else { return };
+    let textures = texture_options(doc.pmx());
+    let texture_count = textures.len() - 1;
+    let k = |field| key(MATERIAL, i, field);
+    let s = Sections::MATERIALS;
+
+    grid(ui, "материал", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &m.name) {
+            doc.edit_merged("Имя материала", s, k(1), |p| p.materials[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &m.name_en) {
+            doc.edit_merged("Английское имя материала", s, k(2), |p| p.materials[i].name_en = v);
+        }
+
+        if let Some(v) = rgb_row(ui, "Цвет", [m.diffuse[0], m.diffuse[1], m.diffuse[2]]) {
+            doc.edit_merged("Цвет материала", s, k(3), |p| p.materials[i].diffuse[..3].copy_from_slice(&v));
+        }
+        let label = ui.label("Непрозрачность");
+        let mut alpha = m.diffuse[3];
+        if ui.add(egui::Slider::new(&mut alpha, 0.0..=1.0)).labelled_by(label.id).changed() {
+            doc.edit_merged("Непрозрачность материала", s, k(4), |p| p.materials[i].diffuse[3] = alpha);
+        }
+        ui.end_row();
+        if let Some(v) = rgb_row(ui, "Окружение", m.ambient) {
+            doc.edit_merged("Цвет окружения", s, k(5), |p| p.materials[i].ambient = v);
+        }
+        if let Some(v) = rgb_row(ui, "Блик", m.specular) {
+            doc.edit_merged("Цвет блика", s, k(6), |p| p.materials[i].specular = v);
+        }
+        if let Some(v) = number_row(ui, "Степень блика", m.specular_power, 0.2, 0.0..=10_000.0) {
+            doc.edit_merged("Степень блика", s, k(7), |p| p.materials[i].specular_power = v);
+        }
+
+        ui.label("Отрисовка");
+        ui.vertical(|ui| {
+            for (flag, title) in [
+                (MaterialFlags::DOUBLE_SIDED, "Обе стороны"),
+                (MaterialFlags::GROUND_SHADOW, "Тень на земле"),
+                (MaterialFlags::CAST_SHADOW, "Отбрасывает тень"),
+                (MaterialFlags::RECEIVE_SHADOW, "Принимает тень"),
+                (MaterialFlags::EDGE, "Контур"),
+            ] {
+                let mut on = m.flags.contains(flag);
+                if ui.checkbox(&mut on, title).changed() {
+                    doc.edit(&format!("Материал: {}", title.to_lowercase()), s, |p| p.materials[i].flags.set(flag, on));
+                }
+            }
+        });
+        ui.end_row();
+
+        let label = ui.label("Цвет контура");
+        let mut edge = m.edge_color;
+        if ui.color_edit_button_rgba_unmultiplied(&mut edge).labelled_by(label.id).changed() {
+            doc.edit_merged("Цвет контура", s, k(20), |p| p.materials[i].edge_color = edge);
+        }
+        ui.end_row();
+        if let Some(v) = number_row(ui, "Толщина контура", m.edge_size, 0.02, 0.0..=100.0) {
+            doc.edit_merged("Толщина контура", s, k(21), |p| p.materials[i].edge_size = v);
+        }
+
+        if let Some(pick) = combo_row(ui, "Текстура", "текстура", texture_option(m.texture, texture_count), &textures) {
+            doc.edit("Текстура материала", s, |p| p.materials[i].texture = pick as i32 - 1);
+        }
+        if let Some(pick) = combo_row(ui, "Сфера", "сфера", texture_option(m.sphere, texture_count), &textures) {
+            doc.edit("Сфера материала", s, |p| p.materials[i].sphere = pick as i32 - 1);
+        }
+        let modes: Vec<String> = SPHERE_MODES.iter().map(|(_, title)| (*title).to_owned()).collect();
+        let current = SPHERE_MODES.iter().position(|(mode, _)| *mode == m.sphere_mode).unwrap_or(0);
+        if let Some(pick) = combo_row(ui, "Режим сферы", "режим сферы", current, &modes) {
+            doc.edit("Режим сферы", s, |p| p.materials[i].sphere_mode = SPHERE_MODES[pick].0);
+        }
+
+        // Toon: нет, десять стандартных, затем текстуры модели.
+        let mut toons: Vec<String> = vec!["— нет —".to_owned()];
+        toons.extend((1..=10).map(|n| format!("стандартный toon{n:02}.bmp")));
+        toons.extend(textures.iter().skip(1).cloned());
+        let current = match m.toon {
+            Toon::Shared(n) if n < 10 => 1 + n as usize,
+            Toon::Shared(_) => 0,
+            Toon::Texture(t) => match texture_option(t, texture_count) {
+                0 => 0,
+                option => 10 + option,
+            },
+        };
+        if let Some(pick) = combo_row(ui, "Toon", "toon", current, &toons) {
+            let toon = match pick {
+                0 => Toon::Texture(-1),
+                1..=10 => Toon::Shared(pick as u8 - 1),
+                _ => Toon::Texture(pick as i32 - 11),
+            };
+            doc.edit("Toon материала", s, |p| p.materials[i].toon = toon);
+        }
+
+        read_only_row(ui, "Треугольников", (m.index_count / 3).to_string());
+    });
+    ui.add_space(6.0);
+    if let Some(v) = multiline(ui, "Заметка", &m.memo, 3) {
+        doc.edit_merged("Заметка материала", s, k(30), |p| p.materials[i].memo = v);
+    }
+}
+
+// ───────────────────────────── кость ─────────────────────────────
+
+/// Флажок, переключающий один флаг кости.
+fn bone_flag(ui: &mut egui::Ui, doc: &mut Document, i: usize, flags: BoneFlags, flag: BoneFlags, title: &str) {
+    let mut on = flags.contains(flag);
+    if ui.checkbox(&mut on, title).changed() {
+        doc.edit(&format!("Кость: {}", title.to_lowercase()), Sections::BONES, |p| p.bones[i].flags.set(flag, on));
+    }
+}
+
+pub fn bone(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(b) = doc.pmx().bones.get(i).cloned() else { return };
+    // Имена копируются: список нужен и тогда, когда документ уже меняется.
+    let names: Vec<String> = doc.pmx().bones.iter().map(|x| x.name.clone()).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let k = |field| key(BONE, i, field);
+    let s = Sections::BONES;
+
+    grid(ui, "кость", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &b.name) {
+            doc.edit_merged("Имя кости", s, k(1), |p| p.bones[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &b.name_en) {
+            doc.edit_merged("Английское имя кости", s, k(2), |p| p.bones[i].name_en = v);
+        }
+        if let Some(v) = vector_row(ui, "Позиция", b.position, 0.01, 1.0) {
+            doc.edit_merged("Позиция кости", s, k(3), |p| p.bones[i].position = v);
+        }
+        if let Some(v) = reference_row(ui, "Родитель", "родитель", b.parent, &names) {
+            doc.edit("Родитель кости", s, |p| p.bones[i].parent = v);
+        }
+        if let Some(v) = integer_row(ui, "Слой", b.layer, 0..=1000) {
+            doc.edit_merged("Слой кости", s, k(4), |p| p.bones[i].layer = v);
+        }
+
+        ui.label("Свойства");
+        ui.vertical(|ui| {
+            for (flag, title) in [
+                (BoneFlags::ROTATABLE, "Вращение"),
+                (BoneFlags::MOVABLE, "Перемещение"),
+                (BoneFlags::VISIBLE, "Видимая"),
+                (BoneFlags::ENABLED, "Управляемая"),
+                (BoneFlags::AFTER_PHYSICS, "После физики"),
+            ] {
+                bone_flag(ui, doc, i, b.flags, flag, title);
+            }
+        });
+        ui.end_row();
+
+        // Хвост: либо другая кость, либо смещение от начала этой.
+        let tail_is_bone = b.flags.contains(BoneFlags::TAIL_IS_BONE);
+        let kinds = ["смещение".to_owned(), "кость".to_owned()];
+        if let Some(pick) = combo_row(ui, "Хвост", "вид хвоста", usize::from(tail_is_bone), &kinds) {
+            doc.edit("Вид хвоста кости", s, |p| p.bones[i].flags.set(BoneFlags::TAIL_IS_BONE, pick == 1));
+        }
+        if tail_is_bone {
+            if let Some(v) = reference_row(ui, "Кость хвоста", "хвост", b.tail_bone, &names) {
+                doc.edit("Хвост кости", s, |p| p.bones[i].tail_bone = v);
+            }
+        } else if let Some(v) = vector_row(ui, "Смещение хвоста", b.tail_offset, 0.01, 1.0) {
+            doc.edit_merged("Хвост кости", s, k(5), |p| p.bones[i].tail_offset = v);
+        }
+    });
+
+    section(ui, "Наследование");
+    ui.horizontal_wrapped(|ui| {
+        bone_flag(ui, doc, i, b.flags, BoneFlags::INHERIT_ROTATION, "Наследует вращение");
+        bone_flag(ui, doc, i, b.flags, BoneFlags::INHERIT_TRANSLATION, "Наследует перемещение");
+    });
+    if b.has_inherit() {
+        grid(ui, "наследование", |ui| {
+            if let Some(v) = reference_row(ui, "Источник", "источник", b.inherit_parent, &names) {
+                doc.edit("Источник наследования", s, |p| p.bones[i].inherit_parent = v);
+            }
+            if let Some(v) = number_row(ui, "Коэффициент", b.inherit_ratio, 0.01, -100.0..=100.0) {
+                doc.edit_merged("Коэффициент наследования", s, k(6), |p| p.bones[i].inherit_ratio = v);
+            }
+        });
+        bone_flag(ui, doc, i, b.flags, BoneFlags::INHERIT_LOCAL, "Брать локальную трансформацию");
+    }
+
+    section(ui, "Оси");
+    let mut fixed = b.flags.contains(BoneFlags::FIXED_AXIS);
+    if ui.checkbox(&mut fixed, "Фиксированная ось").changed() {
+        doc.edit("Кость: фиксированная ось", s, |p| {
+            let bone = &mut p.bones[i];
+            bone.flags.set(BoneFlags::FIXED_AXIS, fixed);
+            // Нулевая ось бессмысленна: при первом включении берётся ось X.
+            if fixed && bone.fixed_axis == [0.0; 3] {
+                bone.fixed_axis = [1.0, 0.0, 0.0];
+            }
+        });
+    }
+    if b.flags.contains(BoneFlags::FIXED_AXIS) {
+        grid(ui, "ось", |ui| {
+            if let Some(v) = vector_row(ui, "Ось", b.fixed_axis, 0.01, 1.0) {
+                doc.edit_merged("Фиксированная ось", s, k(7), |p| p.bones[i].fixed_axis = v);
+            }
+        });
+    }
+    bone_flag(ui, doc, i, b.flags, BoneFlags::LOCAL_AXES, "Локальные оси");
+    if b.flags.contains(BoneFlags::LOCAL_AXES) {
+        grid(ui, "локальные оси", |ui| {
+            if let Some(v) = vector_row(ui, "Ось X", b.local_x, 0.01, 1.0) {
+                doc.edit_merged("Локальная ось X", s, k(8), |p| p.bones[i].local_x = v);
+            }
+            if let Some(v) = vector_row(ui, "Ось Z", b.local_z, 0.01, 1.0) {
+                doc.edit_merged("Локальная ось Z", s, k(9), |p| p.bones[i].local_z = v);
+            }
+        });
+    }
+    bone_flag(ui, doc, i, b.flags, BoneFlags::EXTERNAL_PARENT, "Внешний родитель");
+    if b.flags.contains(BoneFlags::EXTERNAL_PARENT) {
+        grid(ui, "внешний родитель", |ui| {
+            if let Some(v) = integer_row(ui, "Ключ", b.external_key, 0..=i32::MAX) {
+                doc.edit_merged("Ключ внешнего родителя", s, k(10), |p| p.bones[i].external_key = v);
+            }
+        });
+    }
+
+    section(ui, "IK");
+    let mut is_ik = b.flags.contains(BoneFlags::IK);
+    if ui.checkbox(&mut is_ik, "Кость управляет IK").changed() {
+        doc.edit("Кость: IK", s, |p| {
+            let bone = &mut p.bones[i];
+            bone.flags.set(BoneFlags::IK, is_ik);
+            // У впервые включённого IK нулевые повторы и шаг, с которыми он
+            // не работает; ставятся значения, обычные для моделей MMD.
+            if is_ik && bone.ik.loop_count == 0 && bone.ik.limit_angle == 0.0 && bone.ik.links.is_empty() {
+                bone.ik.loop_count = 40;
+                bone.ik.limit_angle = 2.0;
+            }
+        });
+    }
+    if b.flags.contains(BoneFlags::IK) {
+        grid(ui, "ik", |ui| {
+            if let Some(v) = reference_row(ui, "Цель", "цель ik", b.ik.target, &names) {
+                doc.edit("Цель IK", s, |p| p.bones[i].ik.target = v);
+            }
+            if let Some(v) = integer_row(ui, "Повторов", b.ik.loop_count, 0..=10_000) {
+                doc.edit_merged("Число повторов IK", s, k(11), |p| p.bones[i].ik.loop_count = v);
+            }
+            if let Some(v) = number_row(ui, "Шаг, °", b.ik.limit_angle * DEGREES, 0.1, 0.0..=360.0) {
+                doc.edit_merged("Предельный шаг IK", s, k(12), |p| p.bones[i].ik.limit_angle = v / DEGREES);
+            }
+        });
+        for (n, link) in b.ik.links.iter().enumerate() {
+            ui.add_space(4.0);
+            // У каждого звена свои идентификаторы полей.
+            ui.push_id(("звено", n), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Звено {n}"));
+                    if ui.small_button("Убрать звено").clicked() {
+                        doc.edit("Удалить звено IK", s, |p| {
+                            p.bones[i].ik.links.remove(n);
+                        });
+                    }
+                });
+                let field = 100 + n as u64 * 10;
+                grid(ui, "звено", |ui| {
+                    if let Some(v) = reference_row(ui, "Кость", "кость звена", link.bone, &names) {
+                        doc.edit("Кость звена IK", s, |p| p.bones[i].ik.links[n].bone = v);
+                    }
+                    ui.label("Пределы углов");
+                    let mut limited = link.limit.is_some();
+                    if ui.checkbox(&mut limited, "ограничить").changed() {
+                        let limit = limited.then_some(IkLimit { lower: [0.0; 3], upper: [0.0; 3] });
+                        doc.edit("Пределы углов звена IK", s, |p| p.bones[i].ik.links[n].limit = limit);
+                    }
+                    ui.end_row();
+                    if let Some(limit) = link.limit {
+                        if let Some(v) = vector_row(ui, "От, °", limit.lower, 0.5, DEGREES) {
+                            doc.edit_merged("Нижний предел звена IK", s, k(field + 1), |p| {
+                                p.bones[i].ik.links[n].limit = Some(IkLimit { lower: v, ..limit });
+                            });
+                        }
+                        if let Some(v) = vector_row(ui, "До, °", limit.upper, 0.5, DEGREES) {
+                            doc.edit_merged("Верхний предел звена IK", s, k(field + 2), |p| {
+                                p.bones[i].ik.links[n].limit = Some(IkLimit { upper: v, ..limit });
+                            });
+                        }
+                    }
+                });
+            });
+        }
+        ui.add_space(4.0);
+        if ui.button("Добавить звено").clicked() {
+            // Новое звено по умолчанию продолжает цепочку вверх по родителям.
+            let last = b.ik.links.last().map_or(b.ik.target, |l| l.bone);
+            let next = usize::try_from(last).ok().and_then(|n| doc.pmx().bones.get(n)).map_or(-1, |x| x.parent);
+            doc.edit("Добавить звено IK", s, |p| p.bones[i].ik.links.push(IkLink { bone: next, limit: None }));
+        }
+    }
+}
+
+// ───────────────────────────── морф ─────────────────────────────
+
+const PANELS: [(MorphPanel, &str); 5] = [
+    (MorphPanel::System, "системная"),
+    (MorphPanel::Eyebrow, "брови"),
+    (MorphPanel::Eye, "глаза"),
+    (MorphPanel::Mouth, "рот"),
+    (MorphPanel::Other, "прочее"),
+];
+
+pub fn morph(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(m) = doc.pmx().morphs.get(i) else { return };
+    let (name, name_en, panel) = (m.name.clone(), m.name_en.clone(), m.panel);
+    let k = |field| key(MORPH, i, field);
+
+    grid(ui, "морф", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &name) {
+            doc.edit_merged("Имя морфа", Sections::MORPHS, k(1), |p| p.morphs[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &name_en) {
+            doc.edit_merged("Английское имя морфа", Sections::MORPHS, k(2), |p| p.morphs[i].name_en = v);
+        }
+        let titles: Vec<String> = PANELS.iter().map(|(_, title)| (*title).to_owned()).collect();
+        let current = PANELS.iter().position(|(p, _)| *p == panel).unwrap_or(4);
+        if let Some(pick) = combo_row(ui, "Панель", "панель", current, &titles) {
+            doc.edit("Панель морфа", Sections::MORPHS, |p| p.morphs[i].panel = PANELS[pick].0);
+        }
+    });
+}
+
+// ───────────────────────────── твёрдое тело ─────────────────────────────
+
+const BODY_MODES: [(BodyMode, &str); 3] = [
+    (BodyMode::Static, "следует за костью"),
+    (BodyMode::Dynamic, "физика"),
+    (BodyMode::DynamicWithBone, "физика с выравниванием по кости"),
+];
+
+const BODY_SHAPES: [(BodyShape, &str); 3] = [(BodyShape::Sphere, "шар"), (BodyShape::Box, "коробка"), (BodyShape::Capsule, "капсула")];
+
+pub fn body(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(b) = doc.pmx().rigid_bodies.get(i).cloned() else { return };
+    let bones: Vec<String> = bone_names(doc.pmx()).into_iter().map(str::to_owned).collect();
+    let bones: Vec<&str> = bones.iter().map(String::as_str).collect();
+    let k = |field| key(BODY, i, field);
+    let s = Sections::BODIES;
+
+    grid(ui, "тело", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &b.name) {
+            doc.edit_merged("Имя тела", s, k(1), |p| p.rigid_bodies[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &b.name_en) {
+            doc.edit_merged("Английское имя тела", s, k(2), |p| p.rigid_bodies[i].name_en = v);
+        }
+        if let Some(v) = reference_row(ui, "Кость", "кость тела", b.bone, &bones) {
+            doc.edit("Кость тела", s, |p| p.rigid_bodies[i].bone = v);
+        }
+        let modes: Vec<String> = BODY_MODES.iter().map(|(_, t)| (*t).to_owned()).collect();
+        let current = BODY_MODES.iter().position(|(m, _)| *m == b.mode).unwrap_or(0);
+        if let Some(pick) = combo_row(ui, "Режим", "режим тела", current, &modes) {
+            doc.edit("Режим тела", s, |p| p.rigid_bodies[i].mode = BODY_MODES[pick].0);
+        }
+
+        let shapes: Vec<String> = BODY_SHAPES.iter().map(|(_, t)| (*t).to_owned()).collect();
+        let current = BODY_SHAPES.iter().position(|(m, _)| *m == b.shape).unwrap_or(0);
+        if let Some(pick) = combo_row(ui, "Форма", "форма тела", current, &shapes) {
+            doc.edit("Форма тела", s, |p| p.rigid_bodies[i].shape = BODY_SHAPES[pick].0);
+        }
+        // У каждой формы свои размеры; лишние числа из файла при этом сохраняются.
+        match b.shape {
+            BodyShape::Box => {
+                if let Some(v) = vector_row(ui, "Полуразмеры", b.size, 0.01, 1.0) {
+                    doc.edit_merged("Размер тела", s, k(3), |p| p.rigid_bodies[i].size = v);
+                }
+            }
+            BodyShape::Capsule => {
+                if let Some(v) = number_row(ui, "Радиус", b.size[0], 0.01, 0.0..=10_000.0) {
+                    doc.edit_merged("Радиус тела", s, k(4), |p| p.rigid_bodies[i].size[0] = v);
+                }
+                if let Some(v) = number_row(ui, "Высота", b.size[1], 0.01, 0.0..=10_000.0) {
+                    doc.edit_merged("Высота тела", s, k(5), |p| p.rigid_bodies[i].size[1] = v);
+                }
+            }
+            BodyShape::Sphere | BodyShape::Unknown(_) => {
+                if let Some(v) = number_row(ui, "Радиус", b.size[0], 0.01, 0.0..=10_000.0) {
+                    doc.edit_merged("Радиус тела", s, k(4), |p| p.rigid_bodies[i].size[0] = v);
+                }
+            }
+        }
+        if let Some(v) = vector_row(ui, "Позиция", b.position, 0.01, 1.0) {
+            doc.edit_merged("Позиция тела", s, k(6), |p| p.rigid_bodies[i].position = v);
+        }
+        if let Some(v) = vector_row(ui, "Поворот, °", b.rotation, 0.5, DEGREES) {
+            doc.edit_merged("Поворот тела", s, k(7), |p| p.rigid_bodies[i].rotation = v);
+        }
+    });
+
+    section(ui, "Физические свойства");
+    grid(ui, "физика тела", |ui| {
+        if let Some(v) = number_row(ui, "Масса", b.mass, 0.01, 0.0..=1.0e6) {
+            doc.edit_merged("Масса тела", s, k(8), |p| p.rigid_bodies[i].mass = v);
+        }
+        if let Some(v) = number_row(ui, "Затухание движения", b.linear_damping, 0.005, 0.0..=1.0) {
+            doc.edit_merged("Затухание движения", s, k(9), |p| p.rigid_bodies[i].linear_damping = v);
+        }
+        if let Some(v) = number_row(ui, "Затухание вращения", b.angular_damping, 0.005, 0.0..=1.0) {
+            doc.edit_merged("Затухание вращения", s, k(10), |p| p.rigid_bodies[i].angular_damping = v);
+        }
+        if let Some(v) = number_row(ui, "Упругость", b.restitution, 0.005, 0.0..=10.0) {
+            doc.edit_merged("Упругость тела", s, k(11), |p| p.rigid_bodies[i].restitution = v);
+        }
+        if let Some(v) = number_row(ui, "Трение", b.friction, 0.005, 0.0..=100.0) {
+            doc.edit_merged("Трение тела", s, k(12), |p| p.rigid_bodies[i].friction = v);
+        }
+    });
+
+    section(ui, "Столкновения");
+    grid(ui, "группа тела", |ui| {
+        // В файле группы нумеруются с нуля, в MMD и PMX Editor — с единицы.
+        if let Some(v) = integer_row(ui, "Группа", b.group as i32 + 1, 1..=16) {
+            doc.edit_merged("Группа тела", s, k(13), |p| p.rigid_bodies[i].group = (v - 1) as u8);
+        }
+    });
+    ui.label("Сталкивается с группами:");
+    ui.horizontal_wrapped(|ui| {
+        for group in 0..16u16 {
+            let mut collides = b.collision_mask & (1 << group) != 0;
+            if ui.checkbox(&mut collides, (group + 1).to_string()).changed() {
+                doc.edit("Группы столкновения тела", s, |p| {
+                    let mask = &mut p.rigid_bodies[i].collision_mask;
+                    *mask = if collides { *mask | 1 << group } else { *mask & !(1 << group) };
+                });
+            }
+        }
+    });
+}
+
+// ───────────────────────────── соединение ─────────────────────────────
+
+const JOINT_KINDS: [(JointKind, &str); 6] = [
+    (JointKind::Spring6Dof, "6 степеней с пружиной"),
+    (JointKind::SixDof, "6 степеней (PMX 2.1)"),
+    (JointKind::PointToPoint, "точка (PMX 2.1)"),
+    (JointKind::ConeTwist, "конус (PMX 2.1)"),
+    (JointKind::Slider, "ползунок (PMX 2.1)"),
+    (JointKind::Hinge, "шарнир (PMX 2.1)"),
+];
+
+pub fn joint(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(j) = doc.pmx().joints.get(i).cloned() else { return };
+    let bodies: Vec<String> = body_names(doc.pmx()).into_iter().map(str::to_owned).collect();
+    let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    let k = |field| key(JOINT, i, field);
+    let s = Sections::JOINTS;
+
+    grid(ui, "соединение", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &j.name) {
+            doc.edit_merged("Имя соединения", s, k(1), |p| p.joints[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &j.name_en) {
+            doc.edit_merged("Английское имя соединения", s, k(2), |p| p.joints[i].name_en = v);
+        }
+        let kinds: Vec<String> = JOINT_KINDS.iter().map(|(_, t)| (*t).to_owned()).collect();
+        let current = JOINT_KINDS.iter().position(|(kind, _)| *kind == j.kind).unwrap_or(0);
+        if let Some(pick) = combo_row(ui, "Вид", "вид соединения", current, &kinds) {
+            doc.edit("Вид соединения", s, |p| p.joints[i].kind = JOINT_KINDS[pick].0);
+        }
+        if let Some(v) = reference_row(ui, "Тело A", "тело a", j.body_a, &bodies) {
+            doc.edit("Тело A соединения", s, |p| p.joints[i].body_a = v);
+        }
+        if let Some(v) = reference_row(ui, "Тело B", "тело b", j.body_b, &bodies) {
+            doc.edit("Тело B соединения", s, |p| p.joints[i].body_b = v);
+        }
+        if let Some(v) = vector_row(ui, "Позиция", j.position, 0.01, 1.0) {
+            doc.edit_merged("Позиция соединения", s, k(3), |p| p.joints[i].position = v);
+        }
+        if let Some(v) = vector_row(ui, "Поворот, °", j.rotation, 0.5, DEGREES) {
+            doc.edit_merged("Поворот соединения", s, k(4), |p| p.joints[i].rotation = v);
+        }
+    });
+
+    section(ui, "Пределы");
+    grid(ui, "пределы соединения", |ui| {
+        if let Some(v) = vector_row(ui, "Сдвиг от", j.linear_lower, 0.01, 1.0) {
+            doc.edit_merged("Нижний предел сдвига", s, k(5), |p| p.joints[i].linear_lower = v);
+        }
+        if let Some(v) = vector_row(ui, "Сдвиг до", j.linear_upper, 0.01, 1.0) {
+            doc.edit_merged("Верхний предел сдвига", s, k(6), |p| p.joints[i].linear_upper = v);
+        }
+        if let Some(v) = vector_row(ui, "Поворот от, °", j.angular_lower, 0.5, DEGREES) {
+            doc.edit_merged("Нижний предел поворота", s, k(7), |p| p.joints[i].angular_lower = v);
+        }
+        if let Some(v) = vector_row(ui, "Поворот до, °", j.angular_upper, 0.5, DEGREES) {
+            doc.edit_merged("Верхний предел поворота", s, k(8), |p| p.joints[i].angular_upper = v);
+        }
+    });
+
+    section(ui, "Пружины");
+    grid(ui, "пружины соединения", |ui| {
+        if let Some(v) = vector_row(ui, "Сдвиг", j.linear_spring, 0.1, 1.0) {
+            doc.edit_merged("Пружина сдвига", s, k(9), |p| p.joints[i].linear_spring = v);
+        }
+        if let Some(v) = vector_row(ui, "Поворот", j.angular_spring, 0.1, 1.0) {
+            doc.edit_merged("Пружина поворота", s, k(10), |p| p.joints[i].angular_spring = v);
+        }
+    });
+}
+
+// ───────────────────────────── текстура ─────────────────────────────
+
+pub fn texture(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(path) = doc.pmx().textures.get(i).cloned() else { return };
+    let used = pmx_doc::ops::texture_usage(doc.pmx())[i];
+    grid(ui, "текстура", |ui| {
+        if let Some(v) = text_row(ui, "Путь", &path) {
+            doc.edit_merged("Путь к текстуре", Sections::TEXTURES, key(TEXTURE, i, 1), |p| p.textures[i] = v);
+        }
+        read_only_row(ui, "Используется", if used == 0 { "нигде".to_owned() } else { format!("материалами: {used}") });
+    });
+    ui.add_space(6.0);
+    ui.weak("Путь задаётся относительно папки модели.");
+}
+
+// ───────────────────────────── рамка отображения ─────────────────────────────
+
+pub fn frame(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
+    let Some(f) = doc.pmx().display_frames.get(i).cloned() else { return };
+    let bones: Vec<String> = bone_names(doc.pmx()).into_iter().map(str::to_owned).collect();
+    let bones: Vec<&str> = bones.iter().map(String::as_str).collect();
+    let morphs: Vec<String> = doc.pmx().morphs.iter().map(|m| m.name.clone()).collect();
+    let morphs: Vec<&str> = morphs.iter().map(String::as_str).collect();
+    let k = |field| key(FRAME, i, field);
+    let s = Sections::FRAMES;
+
+    grid(ui, "рамка", |ui| {
+        if let Some(v) = text_row(ui, "Имя", &f.name) {
+            doc.edit_merged("Имя рамки", s, k(1), |p| p.display_frames[i].name = v);
+        }
+        if let Some(v) = text_row(ui, "Имя (англ.)", &f.name_en) {
+            doc.edit_merged("Английское имя рамки", s, k(2), |p| p.display_frames[i].name_en = v);
+        }
+        ui.label("Вид");
+        let mut special = f.special;
+        if ui.checkbox(&mut special, "Системная").changed() {
+            doc.edit("Рамка: системная", s, |p| p.display_frames[i].special = special);
+        }
+        ui.end_row();
+    });
+
+    section(ui, &format!("Состав ({})", f.items.len()));
+    let name = |item: &FrameItem| {
+        let (kind, index, names) = match *item {
+            FrameItem::Bone(index) => ("кость", index, &bones),
+            FrameItem::Morph(index) => ("морф", index, &morphs),
+        };
+        let name = usize::try_from(index).ok().and_then(|n| names.get(n)).copied().unwrap_or("(не существует)");
+        format!("{kind} {index}: {name}")
+    };
+    // Рисуются только видимые строки: в испорченных моделях записей бывают тысячи.
+    let row_height = ui.spacing().interact_size.y;
+    let last = f.items.len().saturating_sub(1);
+    egui::ScrollArea::vertical().id_salt("состав рамки").max_height(320.0).auto_shrink([false, true]).show_rows(
+        ui,
+        row_height,
+        f.items.len(),
+        |ui, range| {
+            for n in range {
+                ui.push_id(n, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(n > 0, egui::Button::new("↑").small()).clicked() {
+                            doc.edit("Порядок в рамке", s, |p| p.display_frames[i].items.swap(n, n - 1));
+                        }
+                        if ui.add_enabled(n < last, egui::Button::new("↓").small()).clicked() {
+                            doc.edit("Порядок в рамке", s, |p| p.display_frames[i].items.swap(n, n + 1));
+                        }
+                        if ui.small_button("✕").on_hover_text("Убрать из рамки").clicked() {
+                            doc.edit("Убрать из рамки", s, |p| {
+                                p.display_frames[i].items.remove(n);
+                            });
+                        }
+                        ui.label(name(&f.items[n]));
+                    });
+                });
+            }
+        },
+    );
+
+    section(ui, "Добавить в рамку");
+    grid(ui, "добавить в рамку", |ui| {
+        if let Some(v) = reference_row(ui, "Кость", "кость в рамку", -1, &bones) {
+            doc.edit("Добавить кость в рамку", s, |p| p.display_frames[i].items.push(FrameItem::Bone(v)));
+        }
+        if let Some(v) = reference_row(ui, "Морф", "морф в рамку", -1, &morphs) {
+            doc.edit("Добавить морф в рамку", s, |p| p.display_frames[i].items.push(FrameItem::Morph(v)));
+        }
+    });
+}

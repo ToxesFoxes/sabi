@@ -1,0 +1,12 @@
+//! Позы и движения: по ключам VMD рассчитывается положение костей модели
+//! и деформируются её вершины. Физика не считается: части модели, которые
+//! в MMD ведёт физика (волосы, юбки), движутся вместе со своими костями.
+
+mod motion;
+mod rig;
+mod skin;
+
+pub use glam;
+pub use motion::{BoneSample, Motion, bezier, motion_name};
+pub use rig::{Pose, Rig};
+pub use skin::{Deformed, deform, morphed_materials};

@@ -1,0 +1,10 @@
+[package]
+name = "mmd-format"
+description = "Чтение и запись форматов MikuMikuDance (PMX 2.0/2.1) без потерь"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs = "0.8.44"

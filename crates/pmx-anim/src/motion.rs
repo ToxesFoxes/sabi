@@ -1,0 +1,236 @@
+//! Движение, подготовленное к выборке: ключи разложены по костям и морфам
+//! и отсортированы по кадрам.
+
+use std::collections::HashMap;
+
+use glam::{Quat, Vec3};
+use mmd_format::text::FixedText;
+use mmd_format::vmd::Vmd;
+
+/// Значение кривой сглаживания VMD в точке `t` (0..=1). Кривая — кубическая
+/// Безье от (0,0) до (1,1) с управляющими точками (x1,y1) и (x2,y2).
+pub fn bezier(curve: [f32; 4], t: f32) -> f32 {
+    let [x1, y1, x2, y2] = curve;
+    // Прямая — самый частый случай, и считать её нечего.
+    if x1 == y1 && x2 == y2 {
+        return t;
+    }
+    let at = |a: f32, b: f32, s: f32| {
+        let inv = 1.0 - s;
+        3.0 * inv * inv * s * a + 3.0 * inv * s * s * b + s * s * s
+    };
+    // x(s) монотонна, поэтому параметр ищется делением пополам.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (low + high) * 0.5;
+        if at(x1, x2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at(y1, y2, (low + high) * 0.5)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BoneKey {
+    frame: u32,
+    translation: Vec3,
+    rotation: Quat,
+    /// Кривые для X, Y, Z и поворота на отрезке, который заканчивается этим ключом.
+    curves: [[f32; 4]; 4],
+}
+
+/// Смещение и поворот кости относительно исходной позы.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneSample {
+    pub translation: Vec3,
+    pub rotation: Quat,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Motion {
+    bones: HashMap<String, Vec<BoneKey>>,
+    morphs: HashMap<String, Vec<(u32, f32)>>,
+    /// Включён ли IK кости с данного кадра.
+    ik: HashMap<String, Vec<(u32, bool)>>,
+    pub last_frame: u32,
+}
+
+/// Имя в том виде, в каком его хранит VMD: не длиннее 15 байт Shift-JIS.
+/// Имена модели сравниваются с именами движения именно так.
+pub fn motion_name(name: &str) -> String {
+    FixedText::<15>::new(name).text()
+}
+
+/// Найти ключи вокруг кадра: последний не позже него и первый после.
+fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) -> (Option<&T>, Option<&T>) {
+    let next = keys.partition_point(|k| frame_of(k) as f32 <= frame);
+    (next.checked_sub(1).map(|i| &keys[i]), keys.get(next))
+}
+
+impl Motion {
+    pub fn from_vmd(vmd: &Vmd) -> Self {
+        let mut motion = Motion { last_frame: vmd.last_frame(), ..Motion::default() };
+        for key in &vmd.bones {
+            let ip = &key.interpolation;
+            let curve = |offset: usize| [ip[offset], ip[offset + 4], ip[offset + 8], ip[offset + 12]].map(|v| v as f32 / 127.0);
+            let rotation = Quat::from_array(key.rotation);
+            motion.bones.entry(key.name.text()).or_default().push(BoneKey {
+                frame: key.frame,
+                translation: Vec3::from(key.position),
+                // Нулевой кватернион встречается в битых файлах и превратил бы модель в точку.
+                rotation: if rotation.length_squared() > 1e-12 { rotation.normalize() } else { Quat::IDENTITY },
+                curves: [curve(0), curve(1), curve(2), curve(3)],
+            });
+        }
+        for key in &vmd.morphs {
+            motion.morphs.entry(key.name.text()).or_default().push((key.frame, key.weight));
+        }
+        for key in vmd.ik.iter().flatten() {
+            for (name, enabled) in &key.states {
+                motion.ik.entry(motion_name(&name.text())).or_default().push((key.frame, *enabled != 0));
+            }
+        }
+        // Ключи в файле идут в произвольном порядке.
+        motion.bones.values_mut().for_each(|keys| keys.sort_by_key(|k| k.frame));
+        motion.morphs.values_mut().for_each(|keys| keys.sort_by_key(|k| k.0));
+        motion.ik.values_mut().for_each(|keys| keys.sort_by_key(|k| k.0));
+        motion
+    }
+
+    /// Есть ли в движении ключи для кости или морфа с таким именем.
+    pub fn has_bone(&self, name: &str) -> bool {
+        self.bones.contains_key(name)
+    }
+
+    /// Положение кости на кадре. `None` — движение эту кость не трогает.
+    /// До первого ключа и после последнего держится крайнее значение.
+    pub fn bone(&self, name: &str, frame: f32) -> Option<BoneSample> {
+        let keys = self.bones.get(name)?;
+        let sample = |k: &BoneKey| BoneSample { translation: k.translation, rotation: k.rotation };
+        Some(match around(keys, frame, |k| k.frame) {
+            (Some(a), Some(b)) => {
+                let t = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
+                let axis = |i: usize| a.translation[i] + (b.translation[i] - a.translation[i]) * bezier(b.curves[i], t);
+                BoneSample {
+                    translation: Vec3::new(axis(0), axis(1), axis(2)),
+                    rotation: a.rotation.slerp(b.rotation, bezier(b.curves[3], t)),
+                }
+            }
+            (Some(only), None) | (None, Some(only)) => sample(only),
+            (None, None) => return None,
+        })
+    }
+
+    /// Вес морфа на кадре; между ключами меняется равномерно.
+    pub fn morph(&self, name: &str, frame: f32) -> Option<f32> {
+        let keys = self.morphs.get(name)?;
+        Some(match around(keys, frame, |k| k.0) {
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (frame - a.0 as f32) / (b.0 - a.0) as f32,
+            (Some(only), None) | (None, Some(only)) => only.1,
+            (None, None) => return None,
+        })
+    }
+
+    /// Включён ли IK кости на кадре. Если движение об этом молчит, IK включён.
+    pub fn ik_enabled(&self, name: &str, frame: f32) -> bool {
+        self.ik.get(name).and_then(|keys| around(keys, frame, |k| k.0).0).is_none_or(|key| key.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mmd_format::vmd::{BoneKey as VmdBoneKey, IkKey, MorphKey};
+
+    fn bone_key(name: &str, frame: u32, x: f32, angle: f32, curve: [u8; 4]) -> VmdBoneKey {
+        let mut interpolation = [20u8; 64];
+        // Одна и та же кривая для X, Y, Z и поворота.
+        for (i, value) in curve.into_iter().enumerate() {
+            interpolation[i * 4..i * 4 + 4].fill(value);
+        }
+        let rotation = Quat::from_rotation_z(angle);
+        VmdBoneKey { name: name.into(), frame, position: [x, 0.0, 0.0], rotation: rotation.to_array(), interpolation }
+    }
+
+    #[test]
+    fn the_curve_passes_through_its_ends_and_rises_steadily() {
+        let ease = [0.4, 0.0, 0.6, 1.0];
+        assert!(bezier(ease, 0.0).abs() < 1e-4);
+        assert!((bezier(ease, 1.0) - 1.0).abs() < 1e-4);
+        assert!((bezier(ease, 0.5) - 0.5).abs() < 1e-4, "симметричная кривая проходит через середину");
+        assert!(bezier(ease, 0.25) < 0.25, "плавный разгон отстаёт от прямой");
+        let mut previous = 0.0;
+        for step in 1..=100 {
+            let value = bezier(ease, step as f32 / 100.0);
+            assert!(value >= previous);
+            previous = value;
+        }
+        // Прямая возвращает сам параметр.
+        assert_eq!(bezier([20.0 / 127.0; 4], 0.3), 0.3);
+    }
+
+    #[test]
+    fn bone_keys_are_interpolated_and_held_outside_their_range() {
+        let linear = [20, 20, 107, 107];
+        let vmd = Vmd {
+            // Ключи нарочно не по порядку.
+            bones: vec![
+                bone_key("кость", 30, 10.0, 1.0, linear),
+                bone_key("кость", 10, 0.0, 0.0, linear),
+                bone_key("другая", 0, 5.0, 0.0, linear),
+            ],
+            ..Vmd::default()
+        };
+        let motion = Motion::from_vmd(&vmd);
+        assert_eq!(motion.last_frame, 30);
+        assert!(motion.bone("нет такой", 0.0).is_none());
+
+        let at = |frame: f32| motion.bone("кость", frame).unwrap();
+        assert_eq!(at(0.0).translation.x, 0.0, "до первого ключа держится его значение");
+        assert_eq!(at(10.0).translation.x, 0.0);
+        assert!((at(20.0).translation.x - 5.0).abs() < 1e-4);
+        assert!((at(25.0).translation.x - 7.5).abs() < 1e-4);
+        assert_eq!(at(30.0).translation.x, 10.0);
+        assert_eq!(at(99.0).translation.x, 10.0, "после последнего ключа держится его значение");
+        let (axis, angle) = at(20.0).rotation.to_axis_angle();
+        assert!((angle - 0.5).abs() < 1e-4 && (axis.z - 1.0).abs() < 1e-4, "поворот идёт по кратчайшей дуге");
+    }
+
+    #[test]
+    fn easing_curves_bend_the_timing() {
+        // Плавный разгон и торможение: (0.4, 0) и (0.6, 1).
+        let ease = [51, 0, 76, 127];
+        let vmd =
+            Vmd { bones: vec![bone_key("кость", 0, 0.0, 0.0, ease), bone_key("кость", 100, 100.0, 0.0, ease)], ..Vmd::default() };
+        let motion = Motion::from_vmd(&vmd);
+        let x = |frame: f32| motion.bone("кость", frame).unwrap().translation.x;
+        assert!(x(25.0) < 20.0, "в начале движение медленнее равномерного: {}", x(25.0));
+        assert!((x(50.0) - 50.0).abs() < 0.5);
+        assert!(x(75.0) > 80.0);
+    }
+
+    #[test]
+    fn morph_weights_and_ik_switches_are_sampled() {
+        let ik = |frame, enabled| IkKey { frame, visible: 1, states: vec![("左足ＩＫ".into(), enabled)] };
+        let vmd = Vmd {
+            morphs: vec![MorphKey { name: "あ".into(), frame: 10, weight: 0.0 }, MorphKey { name: "あ".into(), frame: 20, weight: 1.0 }],
+            ik: Some(vec![ik(0, 1), ik(50, 0)]),
+            ..Vmd::default()
+        };
+        let motion = Motion::from_vmd(&vmd);
+        assert_eq!(motion.morph("あ", 15.0), Some(0.5));
+        assert_eq!(motion.morph("あ", 0.0), Some(0.0));
+        assert_eq!(motion.morph("い", 15.0), None);
+        assert!(motion.ik_enabled("左足ＩＫ", 49.0));
+        assert!(!motion.ik_enabled("左足ＩＫ", 50.0));
+        assert!(motion.ik_enabled("右足ＩＫ", 50.0), "о чём движение молчит, то включено");
+    }
+
+    #[test]
+    fn long_model_names_match_their_truncated_motion_names() {
+        assert_eq!(motion_name("左足ＩＫ"), "左足ＩＫ");
+        assert_eq!(motion_name("とても長い名前のボーン"), "とても長い名前");
+    }
+}

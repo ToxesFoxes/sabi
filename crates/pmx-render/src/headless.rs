@@ -1,0 +1,90 @@
+//! Отрисовка без окна: в память, чтобы сохранить картинку в файл.
+
+use crate::camera::Camera;
+use crate::gpu::{COLOR_FORMAT, FrameSettings, ModelGpu, RenderTarget, Renderer};
+
+pub struct Headless {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub renderer: Renderer,
+    pub adapter_name: String,
+}
+
+impl Headless {
+    pub fn new() -> Result<Self, String> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("не найдена видеокарта: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("pmx-render"),
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("не удалось открыть видеокарту: {e}"))?;
+        let renderer = Renderer::new(&device, &queue);
+        Ok(Self { adapter_name: adapter.get_info().name, device, queue, renderer })
+    }
+
+    /// Наибольшая сторона текстуры, которую примет видеокарта.
+    pub fn max_texture_size(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Нарисовать кадр и вернуть пиксели RGBA8 построчно, без отступов.
+    pub fn render(
+        &self,
+        width: u32,
+        height: u32,
+        camera: &Camera,
+        model: Option<&ModelGpu>,
+        settings: &FrameSettings,
+    ) -> Result<Vec<u8>, String> {
+        let target = RenderTarget::new(&self.device, width, height);
+        let (width, height) = (target.width, target.height);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("кадр") });
+        self.renderer.render(&self.queue, &mut encoder, &target, camera, model, settings);
+
+        // Строки в буфере должны быть выровнены на 256 байт.
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("снимок"),
+            size: padded as u64 * height as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        debug_assert_eq!(COLOR_FORMAT, wgpu::TextureFormat::Rgba8Unorm);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("сбой видеокарты: {e}"))?;
+        receiver.recv().map_err(|e| e.to_string())?.map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
+
+        let mapped = slice.get_mapped_range().map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
+        let mut pixels = Vec::with_capacity((unpadded * height) as usize);
+        for row in mapped.chunks_exact(padded as usize) {
+            pixels.extend_from_slice(&row[..unpadded as usize]);
+        }
+        Ok(pixels)
+    }
+}

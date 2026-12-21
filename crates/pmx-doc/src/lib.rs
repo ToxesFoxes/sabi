@@ -1,0 +1,247 @@
+//! Документ редактора: модель, история правок и сохранение.
+//!
+//! Модель меняется только через [`Document::edit`]. Перед правкой документ
+//! запоминает разделы, которые она затрагивает, поэтому отмена возвращает
+//! ровно то состояние, что было, — без отдельного «обратного действия» для
+//! каждой операции, в котором можно ошибиться.
+
+pub mod frames;
+mod history;
+pub mod morphs;
+pub mod names;
+pub mod ops;
+mod sections;
+pub mod transform;
+pub mod weights;
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mmd_format::pmx::{Pmx, SaveError, WriteOptions};
+
+use history::{Entry, Saved};
+pub use sections::Sections;
+
+/// Правки одного и того же поля, идущие подряд быстрее этого, считаются одним шагом истории.
+const MERGE_WINDOW: Duration = Duration::from_millis(1200);
+const MAX_UNDO_STEPS: usize = 500;
+const MAX_UNDO_BYTES: usize = 768 << 20;
+
+#[derive(Debug)]
+pub enum DocumentSaveError {
+    /// Документ ещё ни разу не сохранялся: неизвестно, куда писать.
+    NoPath,
+    /// Не удалось сделать резервную копию прежнего файла; сохранение не начато.
+    Backup(io::Error),
+    Save(SaveError),
+}
+
+impl fmt::Display for DocumentSaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DocumentSaveError::NoPath => write!(f, "не указан файл для сохранения"),
+            DocumentSaveError::Backup(e) => write!(f, "не удалось сделать резервную копию, файл не тронут: {e}"),
+            DocumentSaveError::Save(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentSaveError {}
+
+pub struct Document {
+    pmx: Pmx,
+    path: Option<PathBuf>,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    /// Номер текущего состояния. У каждого состояния модели он свой.
+    revision: u64,
+    next_revision: u64,
+    saved_revision: u64,
+    /// Разделы, изменившиеся с последнего вызова [`Document::take_changes`].
+    changes: Sections,
+    /// Ключ и время последней правки, к которой можно присоединить следующую.
+    merge: Option<(u64, Instant)>,
+    /// Файл, для которого в этом сеансе уже сделана резервная копия.
+    backed_up: Option<PathBuf>,
+}
+
+impl Document {
+    pub fn new(pmx: Pmx, path: Option<PathBuf>) -> Self {
+        Self {
+            pmx,
+            path,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 0,
+            next_revision: 1,
+            saved_revision: 0,
+            changes: Sections::NONE,
+            merge: None,
+            backed_up: None,
+        }
+    }
+
+    pub fn pmx(&self) -> &Pmx {
+        &self.pmx
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Номер текущего состояния: меняется при любой правке, отмене и повторе.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Есть ли несохранённые изменения.
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    /// Какие разделы изменились с прошлого вызова. Нужно тем, кто держит
+    /// производные данные (например, буферы видеокарты).
+    pub fn take_changes(&mut self) -> Sections {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Изменить модель. `sections` — разделы, которые `apply` может тронуть;
+    /// всё остальное он менять не должен, иначе отмена это не вернёт.
+    /// Если по факту ничего не изменилось, шаг в историю не попадает.
+    pub fn edit<R>(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx) -> R) -> R {
+        self.merge = None;
+        self.edit_inner(label, sections, None, apply)
+    }
+
+    /// То же, но подряд идущие правки с одним `key` сливаются в один шаг
+    /// истории: перетаскивание ползунка или набор слова отменяются разом.
+    pub fn edit_merged<R>(&mut self, label: &str, sections: Sections, key: u64, apply: impl FnOnce(&mut Pmx) -> R) -> R {
+        self.edit_keyed(label, sections, key, Some(MERGE_WINDOW), apply)
+    }
+
+    /// То же, что `edit_merged`, но серия не обрывается по времени: её
+    /// заканчивает только `seal` или другая правка. Для перетаскивания мышью,
+    /// во время которого рука может замереть на сколько угодно.
+    pub fn edit_held<R>(&mut self, label: &str, sections: Sections, key: u64, apply: impl FnOnce(&mut Pmx) -> R) -> R {
+        self.edit_keyed(label, sections, key, None, apply)
+    }
+
+    fn edit_keyed<R>(
+        &mut self,
+        label: &str,
+        sections: Sections,
+        key: u64,
+        window: Option<Duration>,
+        apply: impl FnOnce(&mut Pmx) -> R,
+    ) -> R {
+        let now = Instant::now();
+        let continues = self.merge.is_some_and(|(k, at)| k == key && window.is_none_or(|w| now.duration_since(at) < w))
+            && self.redo.is_empty()
+            && self.undo.last().is_some_and(|e| e.merge_key == Some(key) && e.saved.sections().contains(sections));
+        if continues {
+            let result = apply(&mut self.pmx);
+            self.revision = self.fresh_revision();
+            if let Some(entry) = self.undo.last_mut() {
+                entry.revision_after = self.revision;
+            }
+            self.changes |= sections;
+            self.merge = Some((key, now));
+            return result;
+        }
+        let result = self.edit_inner(label, sections, Some(key), apply);
+        self.merge = Some((key, now));
+        result
+    }
+
+    /// Закончить серию сливаемых правок: следующая начнёт новый шаг истории.
+    pub fn seal(&mut self) {
+        self.merge = None;
+    }
+
+    fn edit_inner<R>(&mut self, label: &str, sections: Sections, merge_key: Option<u64>, apply: impl FnOnce(&mut Pmx) -> R) -> R {
+        let mut saved = Saved::capture(&self.pmx, sections);
+        let result = apply(&mut self.pmx);
+        let changed = saved.differing(&self.pmx);
+        if changed.is_empty() {
+            return result;
+        }
+        saved.retain(changed);
+        let revision_before = self.revision;
+        self.revision = self.fresh_revision();
+        self.undo.push(Entry { label: label.to_owned(), saved, revision_before, revision_after: self.revision, merge_key });
+        self.redo.clear();
+        self.changes |= changed;
+        self.trim_history();
+        result
+    }
+
+    fn fresh_revision(&mut self) -> u64 {
+        let r = self.next_revision;
+        self.next_revision += 1;
+        r
+    }
+
+    fn trim_history(&mut self) {
+        let mut bytes: usize = self.undo.iter().map(|e| e.saved.bytes()).sum();
+        while self.undo.len() > 1 && (self.undo.len() > MAX_UNDO_STEPS || bytes > MAX_UNDO_BYTES) {
+            bytes -= self.undo.remove(0).saved.bytes();
+        }
+    }
+
+    /// Что будет отменено следующей командой «Отменить».
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+
+    /// Отменить последний шаг. Возвращает `false`, если отменять нечего.
+    pub fn undo(&mut self) -> bool {
+        self.merge = None;
+        let Some(mut entry) = self.undo.pop() else { return false };
+        entry.saved.swap(&mut self.pmx);
+        self.revision = entry.revision_before;
+        self.changes |= entry.saved.sections();
+        self.redo.push(entry);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.merge = None;
+        let Some(mut entry) = self.redo.pop() else { return false };
+        entry.saved.swap(&mut self.pmx);
+        self.revision = entry.revision_after;
+        self.changes |= entry.saved.sections();
+        self.undo.push(entry);
+        true
+    }
+
+    /// Сохранить в прежний файл.
+    pub fn save(&mut self) -> Result<(), DocumentSaveError> {
+        let path = self.path.clone().ok_or(DocumentSaveError::NoPath)?;
+        self.save_as(path)
+    }
+
+    /// Сохранить в указанный файл; он становится файлом документа.
+    ///
+    /// Перед первой в сеансе записью поверх существующего файла рядом
+    /// остаётся его копия с добавкой `.bak` к имени.
+    pub fn save_as(&mut self, path: impl Into<PathBuf>) -> Result<(), DocumentSaveError> {
+        let path = path.into();
+        if self.backed_up.as_deref() != Some(path.as_path()) && path.is_file() {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".bak");
+            std::fs::copy(&path, path.with_file_name(name)).map_err(DocumentSaveError::Backup)?;
+        }
+        self.pmx.save_with(&path, &WriteOptions::default()).map_err(DocumentSaveError::Save)?;
+        self.backed_up = Some(path.clone());
+        self.path = Some(path);
+        self.saved_revision = self.revision;
+        self.merge = None;
+        Ok(())
+    }
+}

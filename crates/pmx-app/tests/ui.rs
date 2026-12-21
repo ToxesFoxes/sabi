@@ -1,0 +1,1768 @@
+//! Проверка окна редактора без самого окна: интерфейс строится в памяти,
+//! в него отправляются щелчки и нажатия клавиш, результат читается из документа.
+//! На машине без видеокарты тесты пропускаются.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use mmd_format::pmx::{
+    BodyMode, BodyShape, Bone, BoneFlags, DisplayFrame, FrameItem, Joint, JointKind, Material, MaterialFlags, Morph, MorphOffsets,
+    MorphPanel, Pmx, RigidBody, Toon, Vertex,
+};
+use pmx_app::{App, Launch};
+
+/// Сколько тестов могут работать с видеокартой одновременно. Каждый тест
+/// создаёт своё устройство и свои текстуры; когда их два десятка разом,
+/// чтение кадра не укладывается в отведённое время.
+const GPU_SLOTS: usize = 3;
+static GPU_BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Право работать с видеокартой; освобождается, когда тест закончился.
+struct GpuSlot;
+
+impl Drop for GpuSlot {
+    fn drop(&mut self) {
+        *GPU_BUSY.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        GPU_BUSY.1.notify_one();
+    }
+}
+
+/// Дождаться своей очереди к видеокарте. `None` — видеокарты нет, тест пропускается.
+fn gpu_slot() -> Option<GpuSlot> {
+    let mut busy = GPU_BUSY.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *busy >= GPU_SLOTS {
+        busy = GPU_BUSY.1.wait(busy).unwrap_or_else(|e| e.into_inner());
+    }
+    *busy += 1;
+    drop(busy);
+    let slot = GpuSlot;
+    match pmx_render::Headless::new() {
+        Ok(_) => Some(slot),
+        Err(e) => {
+            eprintln!("тест пропущен: {e}");
+            None
+        }
+    }
+}
+
+/// Небольшая модель: квадрат из двух материалов, две кости, морф.
+fn sample_model() -> Pmx {
+    let mut p = Pmx::default();
+    p.info.name = "образец".into();
+    for (x, y) in [(-5.0, 0.0), (-5.0, 10.0), (5.0, 10.0), (5.0, 0.0)] {
+        p.vertices.push(Vertex { position: [x, y, 0.0], normal: [0.0, 0.0, -1.0], ..Vertex::default() });
+    }
+    p.faces = vec![0, 1, 2, 0, 2, 3];
+    let flat = Material { diffuse: [0.0, 0.0, 0.0, 1.0], toon: Toon::Texture(-1), index_count: 3, ..Material::default() };
+    p.materials.push(Material { name: "ткань".into(), name_en: "cloth".into(), ambient: [1.0, 0.0, 0.0], ..flat.clone() });
+    p.materials.push(Material { name: "кожа".into(), name_en: "skin".into(), ambient: [0.0, 0.0, 1.0], ..flat });
+    p.bones.push(Bone { name: "центр".into(), tail_offset: [0.0, 5.0, 0.0], ..Bone::default() });
+    p.bones
+        .push(Bone { name: "голова".into(), parent: 0, position: [0.0, 8.0, 0.0], tail_offset: [0.0, 2.0, 0.0], ..Bone::default() });
+    p.morphs.push(Morph {
+        name: "улыбка".into(),
+        name_en: "smile".into(),
+        panel: MorphPanel::Mouth,
+        offsets: MorphOffsets::Vertex(Vec::new()),
+    });
+    p.rigid_bodies.push(RigidBody {
+        name: "тело центра".into(),
+        bone: 0,
+        shape: BodyShape::Box,
+        size: [2.0, 1.0, 1.0],
+        position: [0.0, 2.0, 0.0],
+        ..RigidBody::default()
+    });
+    p.rigid_bodies.push(RigidBody {
+        name: "тело головы".into(),
+        bone: 1,
+        shape: BodyShape::Sphere,
+        size: [1.5, 0.0, 0.0],
+        position: [0.0, 8.0, 0.0],
+        mode: BodyMode::Dynamic,
+        ..RigidBody::default()
+    });
+    p.joints.push(Joint { name: "шея".into(), body_a: 0, body_b: 1, position: [0.0, 6.0, 0.0], ..Joint::default() });
+    p.display_frames.push(DisplayFrame { name: "Root".into(), name_en: "Root".into(), special: true, items: vec![FrameItem::Bone(0)] });
+    p.display_frames.push(DisplayFrame { name: "表情".into(), name_en: "Exp".into(), special: true, items: vec![FrameItem::Morph(0)] });
+    p
+}
+
+struct Fixture {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        Self::with(name, |_| {})
+    }
+
+    /// Образец, изменённый перед записью на диск.
+    fn with(name: &str, edit: impl FnOnce(&mut Pmx)) -> Self {
+        let dir = std::env::temp_dir().join(format!("pmx-app-ui-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("образец.pmx");
+        let mut model = sample_model();
+        edit(&mut model);
+        model.save(&path).unwrap();
+        Self { dir, path }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Запустить редактор с моделью и дождаться конца фоновой загрузки.
+fn open(model: &Path, tab: &str) -> Harness<'static, App> {
+    let launch = Launch { model: Some(model.to_owned()), tab: Some(tab.to_owned()), ..Launch::default() };
+    let mut harness = Harness::builder()
+        .with_size([1360.0, 860.0])
+        // Как и настоящее окно, тестовое берёт недостающие знаки (японские имена) из системных шрифтов.
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
+    for _ in 0..1000 {
+        harness.step();
+        if !harness.state().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!harness.state().is_loading(), "модель не загрузилась за отведённое время");
+    assert_eq!(harness.state().last_error(), None);
+    harness.run();
+    harness
+}
+
+fn pmx<'a>(harness: &'a Harness<'_, App>) -> &'a Pmx {
+    harness.state().document().expect("модель не открыта").pmx()
+}
+
+fn is_dirty(harness: &Harness<'_, App>) -> bool {
+    harness.state().document().is_some_and(|d| d.is_dirty())
+}
+
+/// Сохранить снимок интерфейса, если задана папка в `PMX_UI_SHOTS`.
+fn shot(harness: &mut Harness<'_, App>, name: &str) {
+    if let Some(dir) = std::env::var_os("PMX_UI_SHOTS") {
+        let image = harness.render().expect("не удалось нарисовать интерфейс");
+        image.save(Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn renaming_a_material_is_undoable_and_marks_the_document_changed() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("rename");
+    let mut harness = open(&fixture.path, "materials");
+    assert!(!is_dirty(&harness));
+
+    // Свойства появляются после выбора материала в списке.
+    assert!(harness.query_by_role_and_label(Role::TextInput, "Имя").is_none());
+    harness.get_by_label("ткань").click();
+    harness.run();
+    let field = harness.get_by_role_and_label(Role::TextInput, "Имя");
+    assert_eq!(field.value().as_deref(), Some("ткань"));
+
+    field.focus();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Имя").type_text(" шёлк");
+    harness.run();
+    let renamed = pmx(&harness).materials[0].name.clone();
+    assert!(renamed.contains("шёлк") && renamed.contains("ткань"), "получилось «{renamed}»");
+    assert_eq!(pmx(&harness).materials[1].name, "кожа");
+    assert!(is_dirty(&harness));
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Имя материала"));
+    shot(&mut harness, "rename");
+
+    // Ctrl+Z возвращает прежнее имя, и документ снова совпадает с файлом.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(pmx(&harness).materials[0].name, "ткань");
+    assert!(!is_dirty(&harness));
+
+    // Ctrl+Y повторяет.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    harness.run();
+    assert_eq!(pmx(&harness).materials[0].name, renamed);
+}
+
+#[test]
+fn material_flags_are_toggled_from_the_properties_panel() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("flags");
+    let mut harness = open(&fixture.path, "materials");
+    harness.get_by_label("кожа").click();
+    harness.run();
+
+    assert!(!pmx(&harness).materials[1].flags.contains(MaterialFlags::DOUBLE_SIDED));
+    harness.get_by_label("Обе стороны").click();
+    harness.run();
+    assert!(pmx(&harness).materials[1].flags.contains(MaterialFlags::DOUBLE_SIDED));
+    assert!(!pmx(&harness).materials[0].flags.contains(MaterialFlags::DOUBLE_SIDED), "соседний материал не тронут");
+
+    harness.get_by_label("Контур").click();
+    harness.run();
+    assert!(pmx(&harness).materials[1].flags.contains(MaterialFlags::EDGE));
+
+    // Два флажка — два отдельных шага истории.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert!(!pmx(&harness).materials[1].flags.contains(MaterialFlags::EDGE));
+    assert!(pmx(&harness).materials[1].flags.contains(MaterialFlags::DOUBLE_SIDED));
+}
+
+#[test]
+fn bones_and_morphs_can_be_renamed() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("names");
+    let mut harness = open(&fixture.path, "bones");
+    harness.get_by_label("голова").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Имя (англ.)").focus();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Имя (англ.)").type_text("head");
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].name_en, "head");
+
+    harness.get_by_label("Морфы").click();
+    harness.run();
+    harness.get_by_label("улыбка").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Имя (англ.)").focus();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Имя (англ.)").type_text("!");
+    harness.run();
+    let name = &pmx(&harness).morphs[0].name_en;
+    assert!(name.contains("smile") && name.contains('!'), "получилось «{name}»");
+    assert_eq!(pmx(&harness).bones[1].name_en, "head", "правка морфа не задела кость");
+}
+
+#[test]
+fn saving_writes_the_edited_model_and_keeps_a_backup() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("save");
+    let original = fs::read(&fixture.path).unwrap();
+    let mut harness = open(&fixture.path, "materials");
+
+    harness.get_by_label("ткань").click();
+    harness.run();
+    harness.get_by_label("Обе стороны").click();
+    harness.run();
+    assert!(is_dirty(&harness));
+
+    // Ctrl+S пишет в тот же файл.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    assert!(!is_dirty(&harness));
+    let saved = Pmx::load(&fixture.path).unwrap();
+    assert_eq!(saved, *pmx(&harness));
+    assert!(saved.materials[0].flags.contains(MaterialFlags::DOUBLE_SIDED));
+
+    // Прежняя версия файла лежит рядом.
+    assert_eq!(fs::read(fixture.dir.join("образец.pmx.bak")).unwrap(), original);
+
+    // «Сохранить как» переключает документ на новый файл.
+    let copy = fixture.dir.join("копия.pmx");
+    assert!(harness.state_mut().save_as(copy.clone()));
+    assert_eq!(harness.state().document().unwrap().path(), Some(copy.as_path()));
+    assert_eq!(Pmx::load(&copy).unwrap(), saved);
+}
+
+#[test]
+fn leaving_with_unsaved_changes_asks_first() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("unsaved");
+    let mut harness = open(&fixture.path, "materials");
+    harness.get_by_label("ткань").click();
+    harness.run();
+    harness.get_by_label("Обе стороны").click();
+    harness.run();
+
+    harness.get_by_label("Файл").click();
+    harness.run();
+    harness.get_by_label("Выход").click();
+    harness.run();
+    assert!(harness.query_by_label("Сохранить изменения?").is_some(), "должен появиться вопрос");
+    shot(&mut harness, "unsaved");
+
+    // «Отмена» оставляет всё как было.
+    harness.get_by_label("Отмена").click();
+    harness.run();
+    assert!(harness.query_by_label("Сохранить изменения?").is_none());
+    assert!(is_dirty(&harness));
+    assert!(pmx(&harness).materials[0].flags.contains(MaterialFlags::DOUBLE_SIDED));
+
+    // «Сохранить» записывает файл и только потом выполняет действие.
+    harness.get_by_label("Файл").click();
+    harness.run();
+    harness.get_by_label("Выход").click();
+    harness.run();
+    harness.get_by_label("Сохранить").click();
+    harness.run();
+    assert!(!is_dirty(&harness));
+    assert!(Pmx::load(&fixture.path).unwrap().materials[0].flags.contains(MaterialFlags::DOUBLE_SIDED));
+}
+
+/// Снимок окна с настоящей моделью — для проверки глазами.
+/// Запускается, только если заданы `PMX_UI_SHOTS` и `PMX_UI_MODEL`.
+#[test]
+fn real_model_screenshot() {
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "materials");
+    let first = pmx(&harness).materials[0].name.clone();
+    harness.get_all_by_label(first.as_str()).next().expect("материал в списке").click();
+    harness.run();
+    shot(&mut harness, "real");
+}
+
+/// Сквозная проверка: действие в интерфейсе меняет картинку в 3D-виде.
+#[test]
+fn edits_and_visibility_reach_the_3d_view() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("view");
+    let mut harness = open(&fixture.path, "materials");
+    harness.get_by_label("ткань").click();
+    harness.run();
+
+    // Точка в 3D-виде внутри треугольника первого материала (красного).
+    let sample = |harness: &mut Harness<'_, App>| {
+        let image = harness.render().expect("не удалось нарисовать интерфейс");
+        let pixel = image.get_pixel(image.width() * 640 / 1360, image.height() * 400 / 860).0;
+        [pixel[0], pixel[1], pixel[2]]
+    };
+    let red = [255, 0, 0];
+    assert_eq!(sample(&mut harness), red);
+
+    // Полная прозрачность: сквозь материал виден фон.
+    harness.get_by_role_and_label(Role::Slider, "Непрозрачность").set_value_accesskit(0.0);
+    harness.run();
+    assert_eq!(pmx(&harness).materials[0].diffuse[3], 0.0);
+    let background = sample(&mut harness);
+    assert_ne!(background, red);
+    assert!(background.iter().all(|c| (50..80).contains(c)), "ожидался цвет фона, получено {background:?}");
+
+    // Отмена возвращает и модель, и картинку.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(pmx(&harness).materials[0].diffuse[3], 1.0);
+    assert_eq!(sample(&mut harness), red);
+
+    // Скрытие материала в списке — это вид, а не правка модели.
+    harness.get_by_label("Показывать «ткань»").click();
+    harness.run();
+    assert_eq!(sample(&mut harness), background);
+    assert!(!is_dirty(&harness));
+}
+
+/// Мышь в 3D-виде: перетаскивание вращает камеру, колесо приближает.
+#[test]
+fn the_mouse_controls_the_camera() {
+    use eframe::egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2, vec2};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("camera");
+    // На вкладке сведений правой панели нет: 3D-вид занимает всё место справа от списков.
+    let mut harness = open(&fixture.path, "info");
+    let pixel = |harness: &mut Harness<'_, App>, x: u32, y: u32| {
+        let p = harness.render().expect("не удалось нарисовать интерфейс").get_pixel(x, y).0;
+        [p[0], p[1], p[2]]
+    };
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let centre = pos2(850.0, 430.0);
+    // Квадрат стоит лицом к камере: слева вверху красный материал, справа внизу синий.
+    assert_eq!(pixel(&mut harness, 800, 380), red);
+    assert_eq!(pixel(&mut harness, 900, 480), blue);
+    let far_corner = pixel(&mut harness, 400, 80);
+    assert_ne!(far_corner, red, "до приближения в углу вида фон");
+
+    // Колесо на себя — приближение: квадрат вырастает и закрывает угол вида.
+    harness.hover_at(centre);
+    harness.run();
+    for _ in 0..12 {
+        harness.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 3.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run();
+    }
+    assert_eq!(pixel(&mut harness, 400, 80), red, "после приближения квадрат занимает весь вид");
+
+    // Перетаскивание на пол-оборота: камера заходит сзади, а изнанка
+    // односторонних граней не рисуется.
+    harness.drag_at(centre);
+    harness.run();
+    for step in 1..=8 {
+        harness.hover_at(centre + vec2(step as f32 * 393.0 / 8.0, 0.0));
+        harness.run();
+    }
+    harness.drop_at(centre + vec2(393.0, 0.0));
+    harness.run();
+    assert_eq!(pixel(&mut harness, 800, 380), far_corner, "сзади квадрат не виден");
+    assert!(!is_dirty(&harness), "вращение камеры — не правка модели");
+}
+
+/// Открыть выпадающий список с подписью `label` и выбрать в нём вариант `option`.
+fn pick(harness: &mut Harness<'_, App>, label: &str, option: &str) {
+    harness.get_by_role_and_label(Role::ComboBox, label).click();
+    harness.run();
+    // Тот же текст может стоять и в самом списке как текущее значение: нужен вариант из раскрытой части.
+    harness.get_all_by_label(option).last().unwrap_or_else(|| panic!("нет варианта «{option}» в списке «{label}»")).click();
+    harness.run();
+}
+
+#[test]
+fn every_part_of_a_bone_can_be_edited() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("bone");
+    let mut harness = open(&fixture.path, "bones");
+    harness.get_by_label("голова").click();
+    harness.run();
+    let bone = |harness: &Harness<'_, App>| pmx(harness).bones[1].clone();
+    assert_eq!(bone(&harness).parent, 0);
+
+    // Родитель.
+    pick(&mut harness, "Родитель", "— нет —");
+    assert_eq!(bone(&harness).parent, -1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(bone(&harness).parent, 0);
+
+    // Флаги.
+    assert!(!bone(&harness).flags.contains(BoneFlags::MOVABLE));
+    harness.get_by_label("Перемещение").click();
+    harness.run();
+    assert!(bone(&harness).flags.contains(BoneFlags::MOVABLE));
+
+    // Хвост: смещение или кость.
+    assert!(!bone(&harness).flags.contains(BoneFlags::TAIL_IS_BONE));
+    pick(&mut harness, "Хвост", "кость");
+    assert!(bone(&harness).flags.contains(BoneFlags::TAIL_IS_BONE));
+    pick(&mut harness, "Кость хвоста", "0: центр");
+    assert_eq!(bone(&harness).tail_bone, 0);
+    assert_eq!(bone(&harness).tail_offset, [0.0, 2.0, 0.0], "смещение не потеряно, пока хвост указывает на кость");
+
+    // Наследование появляется вместе с флажком.
+    assert!(harness.query_by_role_and_label(Role::ComboBox, "Источник").is_none());
+    harness.get_by_label("Наследует вращение").click();
+    harness.run();
+    pick(&mut harness, "Источник", "0: центр");
+    assert_eq!(bone(&harness).inherit_parent, 0);
+    assert!(bone(&harness).flags.contains(BoneFlags::INHERIT_ROTATION));
+
+    // IK: флаг, цель, звенья.
+    harness.get_by_label("Кость управляет IK").click();
+    harness.run();
+    pick(&mut harness, "Цель", "0: центр");
+    harness.get_by_label("Добавить звено").click();
+    harness.run();
+    harness.get_by_label("Добавить звено").click();
+    harness.run();
+    let ik = bone(&harness).ik;
+    assert_eq!((ik.loop_count, ik.limit_angle), (40, 2.0), "впервые включённый IK получает рабочие значения");
+    assert_eq!(ik.target, 0);
+    assert_eq!(ik.links.len(), 2);
+    // У каждого из двух звеньев свой флажок; нужен первый.
+    harness.get_all_by_label("ограничить").next().unwrap().click();
+    harness.run();
+    assert!(bone(&harness).ik.links[0].limit.is_some());
+    harness.get_all_by_label("Убрать звено").next().unwrap().click();
+    harness.run();
+    assert_eq!(bone(&harness).ik.links.len(), 1);
+    assert!(bone(&harness).ik.links[0].limit.is_none(), "удалено именно первое звено");
+
+    // Всё это сохраняется и читается обратно без потерь.
+    shot(&mut harness, "bone");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    // Формат хранит только действующий вид хвоста, поэтому смещение,
+    // сохранённое в редакторе про запас, в файл не попадает.
+    let expected = Bone { tail_offset: [0.0; 3], ..bone(&harness) };
+    assert_eq!(Pmx::load(&fixture.path).unwrap().bones[1], expected);
+    assert_eq!(pmx(&harness).bones[0], sample_model().bones[0], "соседняя кость не тронута");
+}
+
+#[test]
+fn rigid_bodies_are_edited_on_their_own_tab() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("body");
+    let mut harness = open(&fixture.path, "bodies");
+    harness.get_by_label("тело головы").click();
+    harness.run();
+    let body = |harness: &Harness<'_, App>| pmx(harness).rigid_bodies[1].clone();
+
+    pick(&mut harness, "Форма", "капсула");
+    assert_eq!(body(&harness).shape, BodyShape::Capsule);
+    pick(&mut harness, "Режим", "физика с выравниванием по кости");
+    assert_eq!(body(&harness).mode, BodyMode::DynamicWithBone);
+
+    // Ссылка на кость выбирается через поиск.
+    harness.get_by_role_and_label(Role::ComboBox, "Кость").click();
+    harness.run();
+    // Поле поиска нарисовано последним из текстовых полей — оно в раскрытом списке.
+    harness.get_all_by_role(Role::TextInput).last().unwrap().focus();
+    harness.run();
+    harness.get_all_by_role(Role::TextInput).last().unwrap().type_text("цен");
+    harness.run();
+    assert!(harness.query_by_label("1: голова").is_none(), "поиск оставляет только подходящие кости");
+    harness.get_by_label("0: центр").click();
+    harness.run();
+    assert_eq!(body(&harness).bone, 0);
+
+    // Группы столкновения: снятая галочка убирает бит маски.
+    assert_eq!(body(&harness).collision_mask, 0xFFFF);
+    harness.get_by_label("3").click();
+    harness.run();
+    assert_eq!(body(&harness).collision_mask, 0xFFFB);
+
+    assert_eq!(pmx(&harness).rigid_bodies[0], sample_model().rigid_bodies[0], "соседнее тело не тронуто");
+    shot(&mut harness, "body");
+}
+
+#[test]
+fn joints_are_edited_and_the_format_version_is_never_changed_silently() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("joint");
+    let on_disk = fs::read(&fixture.path).unwrap();
+    let mut harness = open(&fixture.path, "joints");
+    harness.get_by_label("шея").click();
+    harness.run();
+
+    pick(&mut harness, "Тело B", "0: тело центра");
+    assert_eq!(pmx(&harness).joints[0].body_b, 0);
+    pick(&mut harness, "Вид", "шарнир (PMX 2.1)");
+    assert_eq!(pmx(&harness).joints[0].kind, JointKind::Hinge);
+
+    // Шарнир есть только в PMX 2.1, а модель версии 2.0: сохранение
+    // отказывается и ничего не пишет, вместо того чтобы испортить соединение.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let error = harness.state().last_error().expect("сохранение должно отказаться").to_owned();
+    assert!(error.contains("2.1"), "{error}");
+    assert!(is_dirty(&harness));
+    assert_eq!(fs::read(&fixture.path).unwrap(), on_disk);
+
+    // Версию повышает сам человек — на вкладке сведений.
+    harness.get_by_label("Сведения").click();
+    harness.run();
+    pick(&mut harness, "Формат", "PMX 2.1");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    let saved = Pmx::load(&fixture.path).unwrap();
+    assert_eq!(saved.header.version, 2.1);
+    assert_eq!(saved.joints[0].kind, JointKind::Hinge);
+}
+
+/// Снимок вкладки тел на настоящей модели — для проверки глазами.
+#[test]
+fn real_model_physics_screenshot() {
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "bodies");
+    let first = pmx(&harness).rigid_bodies[0].name.clone();
+    harness.get_all_by_label(first.as_str()).next().expect("тело в списке").click();
+    harness.run();
+    shot(&mut harness, "real_bodies");
+}
+
+fn click(harness: &mut Harness<'_, App>, label: &str) {
+    // Кнопка может стоять ниже видимой части панели: сначала панель прокручивается к ней.
+    harness.get_by_label(label).scroll_to_me();
+    harness.run();
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+fn undo(harness: &mut Harness<'_, App>) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+}
+
+#[test]
+fn list_buttons_copy_move_add_and_remove_objects_keeping_references() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("lists");
+    let mut harness = open(&fixture.path, "bones");
+    let names = |harness: &Harness<'_, App>| pmx(harness).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    // Тело «тело головы» привязано к кости «голова»: по нему видно, что ссылки следуют за костью.
+    let head_body_bone = |harness: &Harness<'_, App>| {
+        let p = pmx(harness);
+        p.bones[p.rigid_bodies[1].bone as usize].name.clone()
+    };
+
+    // Без выбора действовать не над чем.
+    assert!(harness.get_by_label("Удалить").accesskit_node().is_disabled());
+    click(&mut harness, "голова");
+
+    click(&mut harness, "Копия");
+    assert_eq!(names(&harness), ["центр", "голова", "голова+"]);
+    assert!(harness.query_by_label("Кость №2").is_some(), "выбор переходит на копию");
+
+    click(&mut harness, "Выше");
+    assert_eq!(names(&harness), ["центр", "голова+", "голова"]);
+    assert_eq!(head_body_bone(&harness), "голова", "тело по-прежнему на своей кости, хотя её номер изменился");
+    assert_eq!(pmx(&harness).bones[2].parent, 0);
+
+    click(&mut harness, "Удалить");
+    assert_eq!(names(&harness), ["центр", "голова"]);
+    assert_eq!(head_body_bone(&harness), "голова");
+
+    // Новая кость встаёт после выбранной и становится её потомком.
+    click(&mut harness, "Добавить");
+    assert_eq!(names(&harness), ["центр", "голова", "Новая кость"]);
+    assert_eq!(pmx(&harness).bones[2].parent, 1);
+    assert!(harness.get_by_label("Ниже").accesskit_node().is_disabled(), "последний в списке ниже не двигается");
+
+    // Четыре действия — четыре шага истории.
+    for _ in 0..4 {
+        undo(&mut harness);
+    }
+    assert_eq!(*pmx(&harness), sample_model());
+    assert!(!is_dirty(&harness));
+}
+
+#[test]
+fn removing_a_body_takes_its_joints_and_says_so() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("remove-body");
+    let mut harness = open(&fixture.path, "bodies");
+    click(&mut harness, "тело головы");
+    click(&mut harness, "Удалить");
+    assert_eq!(pmx(&harness).rigid_bodies.len(), 1);
+    assert!(pmx(&harness).joints.is_empty(), "соединение без тела удалено вместе с ним");
+    assert!(harness.query_by_label_contains("оставшихся без тела: 1").is_some(), "о побочном удалении должно быть сказано");
+
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+}
+
+#[test]
+fn removing_a_material_removes_its_geometry_from_the_view() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("remove-material");
+    let mut harness = open(&fixture.path, "materials");
+    click(&mut harness, "ткань");
+    let sample = |harness: &mut Harness<'_, App>| {
+        let image = harness.render().expect("не удалось нарисовать интерфейс");
+        let pixel = image.get_pixel(image.width() * 640 / 1360, image.height() * 400 / 860).0;
+        [pixel[0], pixel[1], pixel[2]]
+    };
+    assert_eq!(sample(&mut harness), [255, 0, 0]);
+
+    click(&mut harness, "Удалить");
+    let p = pmx(&harness);
+    assert_eq!((p.materials.len(), p.faces.len(), p.vertices.len()), (1, 3, 3), "ушёл материал, его треугольник и его вершина");
+    assert_eq!(p.materials[0].name, "кожа");
+    let gone = sample(&mut harness);
+    assert!(gone.iter().all(|c| (50..80).contains(c)), "на месте удалённого треугольника фон, получено {gone:?}");
+    assert!(harness.query_by_label_contains("треугольников: 1").is_some());
+
+    // Отмена возвращает и модель, и картинку.
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+    assert_eq!(sample(&mut harness), [255, 0, 0]);
+
+    // Перестановка материалов переносит их грани вместе с ними.
+    // После отмены «ткань» снова стоит первой и остаётся выбранной.
+    assert!(harness.query_by_label("Материал №0").is_some());
+    click(&mut harness, "Ниже");
+    let p = pmx(&harness);
+    assert_eq!(p.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["кожа", "ткань"]);
+    assert_eq!(p.faces, vec![0, 2, 3, 0, 1, 2]);
+    assert_eq!(sample(&mut harness), [255, 0, 0], "красный треугольник остался красным");
+}
+
+#[test]
+fn display_frames_are_edited_and_cleaned() {
+    let Some(_gpu) = gpu_slot() else { return };
+    // Модель со следами переведённого редактора: лишняя системная рамка и повторы.
+    let fixture = Fixture::with("frames", |p| {
+        p.display_frames
+            .insert(0, DisplayFrame { name: "Корень".into(), name_en: "Root".into(), special: true, items: vec![FrameItem::Bone(0)] });
+        p.display_frames.push(DisplayFrame {
+            name: "тело".into(),
+            name_en: String::new(),
+            special: false,
+            items: vec![FrameItem::Bone(1), FrameItem::Bone(1), FrameItem::Bone(0)],
+        });
+    });
+    let mut harness = open(&fixture.path, "frames");
+    let frames =
+        |harness: &Harness<'_, App>| pmx(harness).display_frames.iter().map(|f| (f.name.clone(), f.items.len())).collect::<Vec<_>>();
+    assert_eq!(frames(&harness).len(), 4);
+
+    click(&mut harness, "Правка");
+    click(&mut harness, "Почистить рамки отображения");
+    assert_eq!(frames(&harness), [("Root".to_owned(), 1), ("表情".to_owned(), 1), ("тело".to_owned(), 1)]);
+    assert!(harness.query_by_label_contains("повторных записей: 3").is_some(), "итог чистки показан в строке состояния");
+    let complaints: Vec<_> = mmd_format::pmx::check(pmx(&harness))
+        .into_iter()
+        .filter(|i| i.code.starts_with("frame.") && i.severity > mmd_format::pmx::Severity::Info)
+        .collect();
+    assert_eq!(complaints, vec![]);
+
+    // Новая рамка и её состав.
+    click(&mut harness, "Добавить");
+    assert_eq!(frames(&harness).last().unwrap(), &("Новая рамка".to_owned(), 0));
+    pick(&mut harness, "Морф", "0: улыбка");
+    pick(&mut harness, "Кость", "0: центр");
+    assert_eq!(pmx(&harness).display_frames[3].items, vec![FrameItem::Morph(0), FrameItem::Bone(0)]);
+    harness.get_all_by_label("↓").next().unwrap().click();
+    harness.run();
+    assert_eq!(pmx(&harness).display_frames[3].items, vec![FrameItem::Bone(0), FrameItem::Morph(0)]);
+    harness.get_all_by_label("✕").next().unwrap().click();
+    harness.run();
+    assert_eq!(pmx(&harness).display_frames[3].items, vec![FrameItem::Morph(0)]);
+    shot(&mut harness, "frames");
+
+    // Пустые рамки удаляются отдельной командой.
+    harness.get_all_by_label("✕").next().unwrap().click();
+    harness.run();
+    click(&mut harness, "Правка");
+    click(&mut harness, "Удалить пустые рамки");
+    assert_eq!(frames(&harness).len(), 3);
+}
+
+#[test]
+fn the_texture_table_is_edited_and_trimmed() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("textures", |p| {
+        p.textures = vec!["лишняя.png".into(), "ткань.png".into()];
+        p.materials[0].texture = 1;
+    });
+    let mut harness = open(&fixture.path, "textures");
+
+    click(&mut harness, "Правка");
+    click(&mut harness, "Удалить неиспользуемые текстуры");
+    assert_eq!(pmx(&harness).textures, vec!["ткань.png"]);
+    assert_eq!(pmx(&harness).materials[0].texture, 0, "материал по-прежнему на своей текстуре");
+
+    click(&mut harness, "ткань.png");
+    harness.get_by_role_and_label(Role::TextInput, "Путь").focus();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Путь").type_text("!");
+    harness.run();
+    assert!(pmx(&harness).textures[0].contains('!'));
+
+    // Удаление текстуры, которой пользуется материал, оставляет его без текстуры.
+    click(&mut harness, "Удалить");
+    assert!(pmx(&harness).textures.is_empty());
+    assert_eq!(pmx(&harness).materials[0].texture, -1);
+}
+
+/// Небольшая модель в старом формате PMD.
+fn sample_pmd() -> mmd_format::pmd::Pmd {
+    use mmd_format::pmd::*;
+    let vertex = |x: f32, y: f32| PmdVertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, -1.0],
+        uv: [0.0, 0.0],
+        bones: [0, 1],
+        weight: 100,
+        no_edge: 0,
+    };
+    Pmd {
+        name: "старая".into(),
+        vertices: vec![vertex(-5.0, 0.0), vertex(-5.0, 10.0), vertex(5.0, 10.0)],
+        faces: vec![0, 1, 2],
+        materials: vec![PmdMaterial {
+            diffuse: [0.0; 3],
+            alpha: 1.0,
+            specular_power: 0.0,
+            specular: [0.0; 3],
+            ambient: [0.0, 1.0, 0.0],
+            toon: 0xFF,
+            edge: 0,
+            index_count: 3,
+            texture: "".into(),
+        }],
+        bones: vec![
+            PmdBone { name: "センター".into(), parent: 0xFFFF, tail: 1, kind: 1, ik_parent: 0, position: [0.0; 3] },
+            PmdBone { name: "頭".into(), parent: 0, tail: 0, kind: 0, ik_parent: 0, position: [0.0, 8.0, 0.0] },
+        ],
+        ..Pmd::default()
+    }
+}
+
+#[test]
+fn a_pmd_model_opens_as_an_unsaved_pmx() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("pmd");
+    let pmd_path = fixture.dir.join("старая.pmd");
+    let pmd_bytes = sample_pmd().to_bytes();
+    fs::write(&pmd_path, &pmd_bytes).unwrap();
+
+    let mut harness = open(&pmd_path, "bones");
+    let document = harness.state().document().expect("модель PMD должна открыться");
+    assert_eq!(document.path(), None, "файл PMD не становится файлом документа: PMX поверх него писать нельзя");
+    assert_eq!(pmx(&harness).bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["センター", "頭"]);
+    assert_eq!(pmx(&harness).info.name, "старая");
+    assert!(harness.query_by_label_contains("открыта из PMD").is_some(), "в строке состояния сказано, откуда модель");
+    // Модель видна в 3D-виде: зелёный треугольник.
+    let image = harness.render().unwrap();
+    let pixel = image.get_pixel(image.width() * 800 / 1360, image.height() * 380 / 860).0;
+    assert_eq!([pixel[0], pixel[1], pixel[2]], [0, 255, 0]);
+
+    // Правка и сохранение под новым именем; исходный PMD остаётся как был.
+    click(&mut harness, "頭");
+    harness.get_by_label("Перемещение").click();
+    harness.run();
+    let pmx_path = fixture.dir.join("старая.pmx");
+    assert!(harness.state_mut().save_as(pmx_path.clone()));
+    harness.run();
+    assert_eq!(fs::read(&pmd_path).unwrap(), pmd_bytes);
+    let saved = Pmx::load(&pmx_path).unwrap();
+    assert!(saved.bones[1].flags.contains(BoneFlags::MOVABLE));
+    assert_eq!(harness.state().document().unwrap().path(), Some(pmx_path.as_path()));
+    assert!(harness.query_by_label_contains("открыта из PMD").is_none(), "после сохранения это обычная модель PMX");
+}
+
+#[test]
+fn a_motion_is_checked_against_the_open_model() {
+    use mmd_format::vmd::{BoneKey, MorphKey, Vmd};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("motion");
+    let key =
+        |name: &str| BoneKey { name: name.into(), frame: 90, position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], interpolation: [20; 64] };
+    let motion = Vmd {
+        bones: vec![key("центр"), key("голова"), key("хвост")],
+        morphs: vec![MorphKey { name: "улыбка".into(), frame: 10, weight: 1.0 }],
+        ..Vmd::default()
+    };
+    let motion_path = fixture.dir.join("танец.vmd");
+    fs::write(&motion_path, motion.to_bytes()).unwrap();
+
+    let mut harness = open(&fixture.path, "info");
+    harness.state_mut().check_motion(motion_path);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    assert!(harness.query_by_label_contains("Движение: танец.vmd").is_some());
+    assert!(harness.query_by_label_contains("Костей движения нет в модели: 1 из 3").is_some());
+    assert!(harness.query_by_label_contains("хвост").is_some(), "недостающая кость названа");
+    assert!(harness.query_by_label_contains("Морфов движения нет в модели").is_none(), "морф «улыбка» в модели есть");
+    shot(&mut harness, "motion");
+
+    // Файл, который не является движением, даёт понятную ошибку, а не окно с мусором.
+    harness.state_mut().check_motion(fixture.path.clone());
+    harness.run();
+    assert!(harness.state().last_error().is_some_and(|e| e.contains("не VMD")));
+}
+
+#[test]
+fn a_motion_plays_on_the_model_and_can_be_removed() {
+    use mmd_format::vmd::{BoneKey, Vmd};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("playback");
+    // За 30 кадров кость «центр», на которой держится весь квадрат, уезжает далеко вправо.
+    let key = |frame: u32, x: f32| BoneKey {
+        name: "центр".into(),
+        frame,
+        position: [x, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        interpolation: [20; 64],
+    };
+    let motion_path = fixture.dir.join("уход.vmd");
+    fs::write(&motion_path, Vmd { bones: vec![key(0, 0.0), key(30, 100.0)], ..Vmd::default() }.to_bytes()).unwrap();
+
+    let mut harness = open(&fixture.path, "info");
+    let pixel = |harness: &mut Harness<'_, App>| {
+        let p = harness.render().expect("не удалось нарисовать интерфейс").get_pixel(800, 380).0;
+        [p[0], p[1], p[2]]
+    };
+    let red = [255, 0, 0];
+    assert_eq!(pixel(&mut harness), red);
+
+    harness.state_mut().load_motion(motion_path);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    assert_eq!(harness.state().playback_frame(), Some(0.0));
+    assert!(harness.query_by_label("Играть").is_some(), "появилась полоса управления воспроизведением");
+    assert_eq!(pixel(&mut harness), red, "на нулевом кадре модель на месте");
+
+    // Последний кадр: квадрат уехал, на его месте фон.
+    harness.state_mut().set_playback_frame(30.0);
+    harness.run();
+    let gone = pixel(&mut harness);
+    assert!(gone.iter().all(|c| (50..80).contains(c)), "ожидался фон, получено {gone:?}");
+    // Сама модель при этом не менялась.
+    assert!(!is_dirty(&harness));
+    assert_eq!(*pmx(&harness), sample_model());
+
+    // Воспроизведение продвигает кадр само.
+    harness.state_mut().set_playback_frame(0.0);
+    harness.run();
+    harness.get_by_label("Играть").click();
+    harness.run_steps(6);
+    let frame = harness.state().playback_frame().unwrap();
+    assert!(frame > 0.0, "кадр не сдвинулся: {frame}");
+    harness.get_by_label("Пауза").click();
+    harness.run();
+    let paused = harness.state().playback_frame().unwrap();
+    harness.run_steps(3);
+    assert_eq!(harness.state().playback_frame(), Some(paused), "на паузе кадр стоит");
+
+    // Правка модели во время показа позы не сбрасывает позу.
+    harness.state_mut().set_playback_frame(30.0);
+    harness.run();
+    // На вкладке сведений слово «Материалы» есть и в таблице; вкладка идёт первой.
+    harness.get_all_by_label("Материалы").next().unwrap().click();
+    harness.run();
+    click(&mut harness, "ткань");
+    harness.get_by_label("Обе стороны").click();
+    harness.run();
+    assert!(is_dirty(&harness));
+    click(&mut harness, "Сведения");
+    let still_gone = pixel(&mut harness);
+    assert!(still_gone.iter().all(|c| (50..80).contains(c)), "после правки поза сохранилась, получено {still_gone:?}");
+    shot(&mut harness, "playback");
+
+    // «Убрать движение» возвращает исходную позу.
+    click(&mut harness, "Убрать движение");
+    assert_eq!(harness.state().playback_frame(), None);
+    assert_eq!(pixel(&mut harness), red);
+    assert!(harness.query_by_label("Играть").is_none());
+}
+
+/// Снимок настоящей модели в позе из движения — для проверки глазами.
+#[test]
+fn real_model_playback_screenshot() {
+    use mmd_format::vmd::{BoneKey, Vmd};
+    let (Some(shots), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    // Поворот вокруг оси на угол в радианах как кватернион x, y, z, w.
+    let turn = |axis: usize, angle: f32| {
+        let mut q = [0.0, 0.0, 0.0, (angle * 0.5).cos()];
+        q[axis] = (angle * 0.5).sin();
+        q
+    };
+    let key = |name: &str, position: [f32; 3], rotation: [f32; 4]| BoneKey {
+        name: name.into(),
+        frame: 0,
+        position,
+        rotation,
+        interpolation: [20; 64],
+    };
+    let still = [0.0; 3];
+    let motion = Vmd {
+        bones: vec![
+            key("上半身", still, turn(0, 0.25)),
+            key("頭", still, turn(1, 0.6)),
+            key("左腕", still, turn(2, 0.9)),
+            key("右腕", still, turn(2, -0.6)),
+            key("右ひじ", still, turn(1, 1.2)),
+            key("左足ＩＫ", [0.0, 5.0, -3.0], [0.0, 0.0, 0.0, 1.0]),
+            key("右足ＩＫ", [-1.5, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]),
+        ],
+        ..Vmd::default()
+    };
+    let path = Path::new(&shots).join("demo.vmd");
+    fs::write(&path, motion.to_bytes()).unwrap();
+    let mut harness = open(Path::new(&model), "bones");
+    harness.state_mut().load_motion(path);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    shot(&mut harness, "real_playback");
+}
+
+/// Протащить мышь с нажатой левой кнопкой от одной точки до другой.
+fn drag(harness: &mut Harness<'_, App>, from: eframe::egui::Pos2, to: eframe::egui::Pos2) {
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(from + (to - from) * (step as f32 / 4.0));
+        harness.run();
+    }
+    harness.drop_at(to);
+    harness.run();
+}
+
+#[test]
+fn vertices_are_selected_in_the_view_and_their_weights_edited() {
+    use eframe::egui::pos2;
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("vertices");
+    let mut harness = open(&fixture.path, "vertices");
+    assert!(harness.query_by_label("Выбрано вершин: 0 из 4").is_some());
+    // Углы квадрата на экране: левый верхний — вершина 1, правый нижний — вершина 3.
+    let (top_left, bottom_right) = (pos2(550.0, 130.0), pos2(1150.0, 730.0));
+
+    // Рамка вокруг левого верхнего угла.
+    drag(&mut harness, pos2(480.0, 70.0), pos2(700.0, 260.0));
+    assert_eq!(harness.state().selected_vertices(), vec![1]);
+    assert!(harness.query_by_label("Выбрано вершин: 1 из 4").is_some());
+    // Выбранная вершина помечена оранжевой точкой.
+    let image = harness.render().unwrap();
+    let mark = image.get_pixel(top_left.x as u32, top_left.y as u32).0;
+    assert!(mark[0] > 200 && (100..200).contains(&mark[1]) && mark[2] < 100, "ожидалась оранжевая метка, получено {mark:?}");
+    shot(&mut harness, "vertices");
+
+    // Щелчок выбирает ближайшую вершину взамен прежней; с Shift — добавляет.
+    drag(&mut harness, bottom_right, bottom_right);
+    assert_eq!(harness.state().selected_vertices(), vec![3]);
+    harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    harness.run();
+    drag(&mut harness, top_left, top_left);
+    harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), vec![1, 3]);
+    // Щелчок мимо вершин снимает выбор. Середину квадрата занимает манипулятор, щёлкают в стороне.
+    drag(&mut harness, pos2(700.0, 500.0), pos2(700.0, 500.0));
+    assert!(harness.state().selected_vertices().is_empty());
+
+    // Правка весов: половина квадрата переходит к кости «голова».
+    drag(&mut harness, pos2(480.0, 70.0), pos2(1200.0, 260.0));
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+    assert!(harness.get_by_label("Задать вес").accesskit_node().is_disabled(), "без кости задавать вес нечему");
+    pick(&mut harness, "Кость", "1: голова");
+    harness.get_by_role_and_label(Role::Slider, "Вес").set_value_accesskit(0.25);
+    harness.run();
+    click(&mut harness, "Задать вес");
+    let skinning = |harness: &Harness<'_, App>, i: usize| pmx(harness).vertices[i].skinning;
+    assert_eq!(skinning(&harness, 1), Skinning::Bdef2 { bones: [0, 1], weight: 0.75 });
+    assert_eq!(skinning(&harness, 2), Skinning::Bdef2 { bones: [0, 1], weight: 0.75 });
+    assert_eq!(skinning(&harness, 0), Skinning::Bdef1 { bone: 0 }, "невыбранные вершины не тронуты");
+
+    click(&mut harness, "Прибавить");
+    assert_eq!(skinning(&harness, 1), Skinning::Bdef2 { bones: [0, 1], weight: 0.5 });
+    click(&mut harness, "Целиком на кость");
+    assert_eq!(skinning(&harness, 2), Skinning::Bdef1 { bone: 1 });
+    // Три правки — три шага истории.
+    undo(&mut harness);
+    assert_eq!(skinning(&harness, 2), Skinning::Bdef2 { bones: [0, 1], weight: 0.5 });
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+
+    // Выбор по кости и замена кости.
+    click(&mut harness, "Целиком на кость");
+    drag(&mut harness, pos2(850.0, 430.0), pos2(850.0, 430.0));
+    click(&mut harness, "Выбрать вершины кости");
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+    pick(&mut harness, "Заменить на", "0: центр");
+    click(&mut harness, "Заменить кость");
+    assert_eq!(skinning(&harness, 1), Skinning::Bdef1 { bone: 0 });
+
+    // Удаление вершины уносит её треугольник.
+    drag(&mut harness, top_left, top_left);
+    assert_eq!(harness.state().selected_vertices(), vec![1]);
+    click(&mut harness, "Удалить вершины");
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.faces.len()), (3, 3));
+    assert_eq!(p.materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [0, 3]);
+    assert!(harness.query_by_label_contains("треугольников: 1").is_some());
+    assert!(harness.state().selected_vertices().is_empty(), "после удаления выбор сброшен");
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).vertices.len(), 4);
+}
+
+/// Снимок весов кости на настоящей модели — для проверки глазами.
+#[test]
+fn real_model_weights_screenshot() {
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "vertices");
+    let bone = pmx(&harness).bones.iter().position(|b| b.name == "上半身2").expect("кость 上半身2");
+    // Костей сотни, поэтому нужная ищется через поле поиска в списке.
+    harness.get_by_role_and_label(Role::ComboBox, "Кость").click();
+    harness.run();
+    harness.get_all_by_role(Role::TextInput).last().unwrap().focus();
+    harness.run();
+    harness.get_all_by_role(Role::TextInput).last().unwrap().type_text(&bone.to_string());
+    harness.run();
+    harness.get_all_by_label(format!("{bone}: 上半身2").as_str()).last().expect("кость в списке").click();
+    harness.run();
+    click(&mut harness, "Выбрать вершины кости");
+    shot(&mut harness, "real_weights");
+}
+
+/// Где точка модели находится в окне.
+fn at(harness: &Harness<'_, App>, point: [f32; 3]) -> eframe::egui::Pos2 {
+    harness.state().screen_point(point).expect("точка должна быть видна в 3D-виде")
+}
+
+fn near(a: [f32; 3], b: [f32; 3], tolerance: f32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tolerance)
+}
+
+#[test]
+fn a_bone_is_picked_in_the_view_and_moved_and_turned_with_the_gizmo() {
+    use eframe::egui::vec2;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("gizmo-bones");
+    let mut harness = open(&fixture.path, "bones");
+    assert_eq!(harness.state().selected(List::Bones), None);
+
+    // Щелчок по кости в 3D-виде выбирает её, щелчок мимо выбор не снимает.
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    drag(&mut harness, head, head);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    assert!(harness.query_by_role_and_label(Role::TextInput, "Имя").is_some(), "свойства выбранной кости открыты");
+    let aside = at(&harness, [4.0, 4.0, 0.0]);
+    drag(&mut harness, aside, aside);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    assert!(!is_dirty(&harness), "выбор модель не меняет");
+
+    // Стрелка X: кость едет вправо ровно за мышью и никуда больше.
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    let image = harness.render().unwrap();
+    let arrow = image.get_pixel((head.x + 40.0) as u32, head.y as u32).0;
+    assert!(arrow[0] > 200 && arrow[1] < 130 && arrow[2] < 130, "ожидалась красная стрелка X, получено {arrow:?}");
+    drag(&mut harness, head + vec2(50.0, 0.0), head + vec2(110.0, 9.0));
+    let moved = pmx(&harness).bones[1].position;
+    assert!(moved[0] > 0.5 && moved[1] == 8.0 && moved[2] == 0.0, "{moved:?}");
+    assert!((at(&harness, moved).x - (head.x + 60.0)).abs() < 1.5, "кость должна уехать на те же 60 точек, что и мышь");
+    assert_eq!(pmx(&harness).bones[0], sample_model().bones[0], "без «С потомками» остальные кости стоят");
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Переместить кость"));
+    shot(&mut harness, "gizmo_bone");
+    // Всё перетаскивание — один шаг истории.
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+
+    // Корневая кость с потомками поворачивается на четверть оборота вокруг Z.
+    let root = at(&harness, [0.0, 0.0, 0.0]);
+    drag(&mut harness, root, root);
+    assert_eq!(harness.state().selected(List::Bones), Some(0));
+    click(&mut harness, "С потомками");
+    harness.key_press(Key::E);
+    harness.run();
+    let root = at(&harness, [0.0, 0.0, 0.0]);
+    let diagonal = 80.0 * std::f32::consts::FRAC_1_SQRT_2;
+    drag(&mut harness, root + vec2(diagonal, -diagonal), root + vec2(-diagonal, -diagonal));
+    let bones = &pmx(&harness).bones;
+    assert!(near(bones[0].position, [0.0, 0.0, 0.0], 1e-4), "сама кость стоит на оси поворота");
+    assert!(near(bones[0].tail_offset, [-5.0, 0.0, 0.0], 0.15), "хвост повернулся: {:?}", bones[0].tail_offset);
+    assert!(near(bones[1].position, [-8.0, 0.0, 0.0], 0.25), "потомок повернулся вокруг кости: {:?}", bones[1].position);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Повернуть кость"));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+
+    // Вместе с потомками кость и двигается.
+    click(&mut harness, "Двигать");
+    let root = at(&harness, [0.0, 0.0, 0.0]);
+    drag(&mut harness, root + vec2(0.0, -40.0), root + vec2(0.0, -100.0));
+    let bones = &pmx(&harness).bones;
+    let lift = bones[0].position[1];
+    assert!(lift > 0.5 && near(bones[1].position, [0.0, 8.0 + lift, 0.0], 1e-4), "{:?} и {:?}", bones[0].position, bones[1].position);
+}
+
+#[test]
+fn bodies_and_joints_are_picked_and_edited_in_the_view() {
+    use eframe::egui::vec2;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    // В голове стоит второй шар поменьше: тела друг в друге перебираются повторным щелчком.
+    let twin = |p: &mut Pmx| {
+        p.rigid_bodies.push(RigidBody { name: "двойник".into(), size: [1.0, 0.0, 0.0], ..p.rigid_bodies[1].clone() });
+    };
+    let fixture = Fixture::with("gizmo-bodies", twin);
+    let original = {
+        let mut p = sample_model();
+        twin(&mut p);
+        p
+    };
+    let mut harness = open(&fixture.path, "bodies");
+
+    let inside = at(&harness, [0.5, 8.0, 0.0]);
+    drag(&mut harness, inside, inside);
+    assert_eq!(harness.state().selected(List::Bodies), Some(1), "первым берётся тело, до которого луч доходит раньше");
+    // Средняя метка манипулятора стоит в центре шара, поэтому щёлкают в стороне от неё.
+    let inside = at(&harness, [0.5, 8.5, 0.0]);
+    drag(&mut harness, inside, inside);
+    assert_eq!(harness.state().selected(List::Bodies), Some(2), "повторный щелчок берёт следующее тело на луче");
+    drag(&mut harness, inside, inside);
+    assert_eq!(harness.state().selected(List::Bodies), Some(1));
+    let corner = at(&harness, [1.6, 2.6, 0.0]);
+    drag(&mut harness, corner, corner);
+    assert_eq!(harness.state().selected(List::Bodies), Some(0), "коробка берётся и за угол, далеко от центра");
+
+    // Растягивание вдоль X меняет размер коробки, а не её положение.
+    click(&mut harness, "Растягивать");
+    let centre = at(&harness, [0.0, 2.0, 0.0]);
+    drag(&mut harness, centre + vec2(80.0, 0.0), centre + vec2(160.0, 0.0));
+    let body = &pmx(&harness).rigid_bodies[0];
+    assert!(near(body.size, [4.0, 1.0, 1.0], 0.1), "ширина удвоилась: {:?}", body.size);
+    assert_eq!(body.position, [0.0, 2.0, 0.0]);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Изменить размер тела"));
+
+    // Поворот вокруг Z на четверть оборота.
+    click(&mut harness, "Вращать");
+    let diagonal = 80.0 * std::f32::consts::FRAC_1_SQRT_2;
+    drag(&mut harness, centre + vec2(diagonal, -diagonal), centre + vec2(-diagonal, -diagonal));
+    let turned = pmx(&harness).rigid_bodies[0].rotation;
+    assert!(near(turned, [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.05), "{turned:?}");
+    shot(&mut harness, "gizmo_body");
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original);
+
+    // Соединение: выбор щелчком и свободное движение за среднюю метку.
+    click(&mut harness, "Соединения");
+    assert!(harness.query_by_label("Растягивать").is_none(), "у соединения нет размера");
+    let joint = at(&harness, [0.0, 6.0, 0.0]);
+    drag(&mut harness, joint, joint);
+    assert_eq!(harness.state().selected(List::Joints), Some(0));
+    // Режим остался с вкладки тел — вращение; у него средней метки нет.
+    click(&mut harness, "Двигать");
+    let joint = at(&harness, [0.0, 6.0, 0.0]);
+    drag(&mut harness, joint, joint + vec2(30.0, -20.0));
+    let moved = pmx(&harness).joints[0].position;
+    assert!(moved[0] > 0.2 && moved[1] > 6.2 && moved[2].abs() < 1e-3, "{moved:?}");
+    assert!((at(&harness, moved) - (joint + vec2(30.0, -20.0))).length() < 1.5, "соединение осталось под мышью");
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Переместить соединение"));
+}
+
+#[test]
+fn selected_vertices_are_moved_with_the_gizmo_without_losing_the_selection() {
+    use eframe::egui::{pos2, vec2};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("gizmo-vertices");
+    let mut harness = open(&fixture.path, "vertices");
+    // Верхняя сторона квадрата: вершины 1 и 2.
+    drag(&mut harness, pos2(480.0, 70.0), pos2(1200.0, 260.0));
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+
+    // Манипулятор стоит посередине выбранного. Щелчок по его рукоятке выбор не трогает.
+    let middle = at(&harness, [0.0, 10.0, 0.0]);
+    drag(&mut harness, middle + vec2(0.0, -50.0), middle + vec2(0.0, -50.0));
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+    assert!(!is_dirty(&harness));
+
+    // Стрелка Y: выбранные вершины поднимаются, рамка выбора при этом не тянется.
+    drag(&mut harness, middle + vec2(0.0, -50.0), middle + vec2(0.0, -110.0));
+    let p = pmx(&harness);
+    let lift = p.vertices[1].position[1] - 10.0;
+    assert!(lift > 0.5, "вершины поднялись: {:?}", p.vertices[1].position);
+    assert!(near(p.vertices[1].position, [-5.0, 10.0 + lift, 0.0], 1e-4) && near(p.vertices[2].position, [5.0, 10.0 + lift, 0.0], 1e-4));
+    assert_eq!(p.vertices[0], sample_model().vertices[0], "невыбранные вершины стоят");
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+    assert!((at(&harness, [0.0, 10.0 + lift, 0.0]).y - (middle.y - 60.0)).abs() < 1.5);
+
+    // Растягивание вдоль X от середины: вершины расходятся в стороны.
+    harness.key_press(Key::R);
+    harness.run();
+    let middle = at(&harness, [0.0, 10.0 + lift, 0.0]);
+    drag(&mut harness, middle + vec2(80.0, 0.0), middle + vec2(120.0, 0.0));
+    let p = pmx(&harness);
+    assert!(near(p.vertices[1].position, [-7.5, 10.0 + lift, 0.0], 0.1), "{:?}", p.vertices[1].position);
+    assert!(near(p.vertices[2].position, [7.5, 10.0 + lift, 0.0], 0.1));
+    assert_eq!(p.vertices[1].normal, [0.0, 0.0, -1.0], "нормаль, перпендикулярная растяжению, не меняется");
+    shot(&mut harness, "gizmo_vertices");
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+}
+
+/// Снимок манипулятора на настоящей модели — для проверки глазами.
+#[test]
+fn real_model_gizmo_screenshot() {
+    use pmx_doc::ops::List;
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "bones");
+    let bone = pmx(&harness).bones.iter().position(|b| b.name == "右ひじ").expect("кость 右ひじ");
+    let place = at(&harness, pmx(&harness).bones[bone].position);
+    drag(&mut harness, place, place);
+    assert!(harness.state().selected(List::Bones).is_some(), "щелчок по кости в 3D-виде должен что-то выбрать");
+    harness.key_press(Key::E);
+    harness.run();
+    shot(&mut harness, "real_gizmo");
+}
+
+#[test]
+fn while_a_motion_is_loaded_bones_are_picked_where_they_are_shown_and_nothing_is_dragged() {
+    use eframe::egui::vec2;
+    use mmd_format::vmd::{BoneKey, Vmd};
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("gizmo-posed");
+    // Движение сдвигает кость «голова» на три единицы вправо.
+    let key =
+        BoneKey {
+            name: "голова".into(), frame: 0, position: [3.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], interpolation: [20; 64]
+        };
+    let motion_path = fixture.dir.join("сдвиг.vmd");
+    fs::write(&motion_path, Vmd { bones: vec![key], ..Vmd::default() }.to_bytes()).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    harness.state_mut().load_motion(motion_path);
+    harness.run();
+    assert!(harness.query_by_label("Пока загружено движение, манипулятор отключён").is_some());
+    assert!(harness.query_by_label("Двигать").is_none());
+
+    // На прежнем месте кости уже нет: она выбирается там, где показана.
+    let rest = at(&harness, [0.0, 8.0, 0.0]);
+    drag(&mut harness, rest, rest);
+    assert_eq!(harness.state().selected(List::Bones), None);
+    let shown = at(&harness, [3.0, 8.0, 0.0]);
+    drag(&mut harness, shown, shown);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    // Перетаскивание от выбранной кости модель не меняет.
+    let shown = at(&harness, [3.0, 8.0, 0.0]);
+    drag(&mut harness, shown + vec2(40.0, 0.0), shown + vec2(100.0, 0.0));
+    assert_eq!(*pmx(&harness), sample_model());
+
+    // Без движения манипулятор возвращается.
+    harness.state_mut().clear_motion();
+    harness.run();
+    assert!(harness.query_by_label("Двигать").is_some());
+}
+
+#[test]
+fn a_vertex_morph_is_edited_in_the_view_and_previewed_with_the_slider() {
+    use eframe::egui::vec2;
+    use mmd_format::pmx::VertexOffset;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("morph-edit");
+    let mut harness = open(&fixture.path, "morphs");
+    click(&mut harness, "улыбка");
+    let rows = |harness: &Harness<'_, App>| match &pmx(harness).morphs[0].offsets {
+        MorphOffsets::Vertex(rows) => rows.clone(),
+        other => panic!("морф перестал быть вершинным: {other:?}"),
+    };
+    let is_red = |harness: &mut Harness<'_, App>, point: [f32; 3]| {
+        let place = at(harness, point);
+        let p = harness.render().unwrap().get_pixel(place.x as u32, place.y as u32).0;
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+
+    // В режиме правки вершины выбираются рамкой, как на вкладке вершин.
+    click(&mut harness, "Править в 3D");
+    let (from, to) = (at(&harness, [-5.3, 10.6, 0.0]), at(&harness, [5.3, 9.4, 0.0]));
+    drag(&mut harness, from, to);
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+
+    // Стрелка Y поднимает верхнюю сторону квадрата: сдвиг попадает в морф, вершины стоят.
+    let middle = at(&harness, [0.0, 10.0, 0.0]);
+    drag(&mut harness, middle + vec2(0.0, -30.0), middle + vec2(0.0, -70.0));
+    let lift = rows(&harness).first().map_or(0.0, |r| r.offset[1]);
+    assert!(lift > 0.3, "{:?}", rows(&harness));
+    assert_eq!(
+        rows(&harness),
+        vec![VertexOffset { vertex: 1, offset: [0.0, lift, 0.0] }, VertexOffset { vertex: 2, offset: [0.0, lift, 0.0] }]
+    );
+    assert_eq!(pmx(&harness).vertices, sample_model().vertices);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Изменить морф"));
+    // Модель показана с морфом в полную силу: над прежним верхом квадрата теперь его грань.
+    let raised = [2.0, 10.0 + lift * 0.5, 0.0];
+    assert!(is_red(&mut harness, raised));
+    assert!(harness.query_by_label("Строк").is_some());
+    shot(&mut harness, "morph_edit");
+
+    // Без правки морф показывает ползунок; в модель он ничего не записывает.
+    click(&mut harness, "Править в 3D");
+    assert!(!is_red(&mut harness, raised), "без предпросмотра модель в исходном виде");
+    let before = pmx(&harness).clone();
+    harness.get_by_role_and_label(Role::Slider, "Сила").set_value_accesskit(1.0);
+    harness.run();
+    assert_eq!(harness.state().morph_weight(0), 1.0);
+    assert!(is_red(&mut harness, raised));
+    harness.get_by_role_and_label(Role::Slider, "Сила").set_value_accesskit(0.5);
+    harness.run();
+    assert!(
+        is_red(&mut harness, [2.0, 10.0 + lift * 0.25, 0.0]) && !is_red(&mut harness, [2.0, 10.0 + lift * 0.75, 0.0]),
+        "половина силы — половина сдвига"
+    );
+    assert_eq!(*pmx(&harness), before);
+
+    // На других вкладках модель показана как в файле; по возвращении ползунок на месте.
+    click(&mut harness, "Кости");
+    assert!(!is_red(&mut harness, [2.0, 10.0 + lift * 0.25, 0.0]));
+    click(&mut harness, "Морфы");
+    assert!(is_red(&mut harness, [2.0, 10.0 + lift * 0.25, 0.0]));
+    click(&mut harness, "Сбросить все");
+    assert_eq!(harness.state().morph_weight(0), 0.0);
+    assert!(!is_red(&mut harness, [2.0, 10.0 + lift * 0.25, 0.0]));
+
+    // Вершины морфа выбираются кнопкой и убираются из него.
+    drag(&mut harness, to + vec2(0.0, 200.0), to + vec2(0.0, 200.0));
+    click(&mut harness, "Выбрать вершины морфа");
+    assert_eq!(harness.state().selected_vertices(), vec![1, 2]);
+    click(&mut harness, "Убрать выбранные из морфа");
+    assert!(rows(&harness).is_empty());
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), sample_model());
+}
+
+#[test]
+fn morph_rows_of_every_kind_are_edited_in_the_panel() {
+    use mmd_format::pmx::{GroupOffset, MaterialOp};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("morph-rows");
+    let mut harness = open(&fixture.path, "morphs");
+    click(&mut harness, "улыбка");
+    let offsets = |harness: &Harness<'_, App>| pmx(harness).morphs[0].offsets.clone();
+
+    // Пустой морф становится любым видом. Костный: строка со ссылкой на кость.
+    pick(&mut harness, "Вид", "костный");
+    click(&mut harness, "Добавить строку");
+    pick(&mut harness, "Кость", "1: голова");
+    let MorphOffsets::Bone(rows) = offsets(&harness) else { panic!("{:?}", offsets(&harness)) };
+    assert_eq!((rows.len(), rows[0].bone, rows[0].rotation), (1, 1, [0.0, 0.0, 0.0, 1.0]));
+    click(&mut harness, "Убрать строку");
+    assert_eq!(offsets(&harness), MorphOffsets::Bone(Vec::new()));
+
+    // Групповой: непустой морф не превращается в вид, где его строки пропали бы, но становится флипом.
+    pick(&mut harness, "Вид", "групповой");
+    click(&mut harness, "Добавить строку");
+    pick(&mut harness, "Морф", "0: улыбка");
+    let group = vec![GroupOffset { morph: 0, ratio: 1.0 }];
+    assert_eq!(offsets(&harness), MorphOffsets::Group(group.clone()));
+    pick(&mut harness, "Вид", "вершинный");
+    assert_eq!(offsets(&harness), MorphOffsets::Group(group.clone()));
+    assert!(harness.query_by_label_contains("Вид не изменён").is_some());
+    pick(&mut harness, "Вид", "флип (PMX 2.1)");
+    assert_eq!(offsets(&harness), MorphOffsets::Flip(group));
+    click(&mut harness, "Очистить морф");
+    assert!(offsets(&harness).is_empty());
+
+    // Материальный: новая строка ничего не меняет, пока её не заполнят.
+    pick(&mut harness, "Вид", "материальный");
+    click(&mut harness, "Добавить строку");
+    pick(&mut harness, "Материал", "1: кожа");
+    pick(&mut harness, "Действие", "сложение");
+    let MorphOffsets::Material(rows) = offsets(&harness) else { panic!("{:?}", offsets(&harness)) };
+    assert_eq!((rows[0].material, rows[0].op, rows[0].diffuse), (1, MaterialOp::Add, [1.0; 4]));
+    click(&mut harness, "Очистить морф");
+
+    // UV и импульсный.
+    pick(&mut harness, "Вид", "доп. UV 2");
+    click(&mut harness, "Добавить строку");
+    assert!(matches!(offsets(&harness), MorphOffsets::Uv { channel: 2, offsets } if offsets.len() == 1));
+    click(&mut harness, "Очистить морф");
+    pick(&mut harness, "Вид", "импульсный (PMX 2.1)");
+    click(&mut harness, "Добавить строку");
+    pick(&mut harness, "Тело", "1: тело головы");
+    click(&mut harness, "В осях тела");
+    let MorphOffsets::Impulse(rows) = offsets(&harness) else { panic!("{:?}", offsets(&harness)) };
+    assert_eq!((rows[0].rigid_body, rows[0].local), (1, true));
+    shot(&mut harness, "morph_rows");
+
+    // Каждая правка — шаг истории: отмена доводит до исходной модели.
+    for _ in 0..40 {
+        undo(&mut harness);
+    }
+    assert_eq!(*pmx(&harness), sample_model());
+}
+
+/// Снимки морфа на настоящей модели — для проверки глазами.
+#[test]
+fn real_model_morph_screenshot() {
+    use pmx_doc::ops::List;
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "morphs");
+    // Вершинный морф, который двигает больше всего вершин.
+    let size = |m: &Morph| if let MorphOffsets::Vertex(rows) = &m.offsets { rows.len() } else { 0 };
+    let morph = (0..pmx(&harness).morphs.len()).max_by_key(|&i| size(&pmx(&harness).morphs[i])).expect("в модели есть морфы");
+    harness.state_mut().select(List::Morphs, Some(morph));
+    harness.state_mut().set_morph_weight(morph, 1.0);
+    harness.run();
+    shot(&mut harness, "real_morph");
+    click(&mut harness, "Править в 3D");
+    click(&mut harness, "Выбрать вершины морфа");
+    shot(&mut harness, "real_morph_edit");
+}
+
+#[test]
+fn faces_are_picked_in_the_view_cleaned_and_moved_to_a_new_material() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    // Один материал на оба треугольника квадрата плюс мусор: грань с повторной
+    // вершиной и повтор первой грани с обратным обходом.
+    let fixture = Fixture::with("faces", |p| {
+        p.materials.truncate(1);
+        p.materials[0].index_count = 12;
+        p.faces = vec![0, 1, 2, 0, 2, 3, 0, 0, 1, 2, 1, 0];
+    });
+    let mut harness = open(&fixture.path, "faces");
+    assert!(harness.query_by_label("Выбрано граней: 0 из 4").is_some());
+
+    click(&mut harness, "Удалить вырожденные грани");
+    assert_eq!(pmx(&harness).faces.len(), 9);
+    assert!(harness.query_by_label("Удалено вырожденных граней: 1").is_some());
+    click(&mut harness, "Удалить повторные грани");
+    assert_eq!(pmx(&harness).faces, [0, 1, 2, 0, 2, 3]);
+    assert_eq!(pmx(&harness).materials[0].index_count, 6);
+
+    // Щелчок берёт грань под курсором: выбираются три её вершины.
+    let upper = at(&harness, [-3.0, 7.0, 0.0]);
+    drag(&mut harness, upper, upper);
+    assert_eq!(harness.state().selected_vertices(), vec![0, 1, 2]);
+    assert!(harness.query_by_label("Выбрано граней: 1 из 2").is_some());
+    shot(&mut harness, "faces");
+
+    // Развёрнутая грань обращена от камеры и перестаёт рисоваться.
+    let is_red = |harness: &mut Harness<'_, App>, point: [f32; 3]| {
+        let place = at(harness, point);
+        let p = harness.render().unwrap().get_pixel(place.x as u32, place.y as u32).0;
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    assert!(is_red(&mut harness, [-3.0, 8.0, 0.0]));
+    click(&mut harness, "Развернуть грани");
+    assert_eq!(pmx(&harness).faces, [0, 2, 1, 0, 2, 3]);
+    assert!(!is_red(&mut harness, [-3.0, 8.0, 0.0]));
+    undo(&mut harness);
+    assert!(is_red(&mut harness, [-3.0, 8.0, 0.0]));
+
+    // Выбранная грань уходит в копию материала.
+    click(&mut harness, "В новый материал");
+    let names: Vec<&str> = pmx(&harness).materials.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["ткань", "ткань+"]);
+    assert_eq!(pmx(&harness).materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [3, 3]);
+    assert_eq!(pmx(&harness).faces, [0, 2, 3, 0, 1, 2]);
+
+    // Shift добавляет вторую грань; строка материала выбирает его грани.
+    let lower = at(&harness, [3.0, 3.0, 0.0]);
+    harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    harness.run();
+    drag(&mut harness, lower, lower);
+    harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), vec![0, 1, 2, 3]);
+    assert!(harness.query_by_label("Выбрано граней: 2 из 2").is_some());
+    click(&mut harness, "ткань+");
+    assert_eq!(harness.state().selected_vertices(), vec![0, 1, 2]);
+
+    // Удаление граней оставляет вершины; оставшиеся без граней находятся и удаляются отдельно.
+    click(&mut harness, "Удалить грани");
+    assert_eq!((pmx(&harness).faces.clone(), pmx(&harness).vertices.len()), (vec![0, 2, 3], 4));
+    click(&mut harness, "Выбрать вершины без граней");
+    assert_eq!(harness.state().selected_vertices(), vec![1]);
+    click(&mut harness, "Удалить вершины без граней");
+    assert_eq!((pmx(&harness).faces.clone(), pmx(&harness).vertices.len()), (vec![0, 1, 2], 3));
+
+    // Выбранную грань двигает манипулятор.
+    let lower = at(&harness, [3.0, 3.0, 0.0]);
+    drag(&mut harness, lower, lower);
+    assert_eq!(harness.state().selected_vertices(), vec![0, 1, 2]);
+    let middle = at(&harness, [0.0, 5.0, 0.0]);
+    drag(&mut harness, middle + vec2(50.0, 0.0), middle + vec2(110.0, 0.0));
+    let moved = pmx(&harness).vertices[0].position;
+    assert!(moved[0] > -4.6 && moved[1] == 0.0, "{moved:?}");
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Переместить вершины"));
+}
+
+#[test]
+fn vertices_are_welded_mirrored_and_get_their_normals_rebuilt() {
+    let Some(_gpu) = gpu_slot() else { return };
+    // Вторая грань держится на собственной копии вершины 2, а нормали смотрят вверх.
+    let fixture = Fixture::with("mesh", |p| {
+        let copy = p.vertices[2].clone();
+        p.vertices.push(copy);
+        p.faces = vec![0, 1, 2, 0, 4, 3];
+        for v in &mut p.vertices {
+            v.normal = [0.0, 1.0, 0.0];
+        }
+    });
+    let mut harness = open(&fixture.path, "vertices");
+    let original = pmx(&harness).clone();
+
+    click(&mut harness, "Выбрать все");
+    click(&mut harness, "Слить ближние");
+    assert_eq!((pmx(&harness).vertices.len(), pmx(&harness).faces.clone()), (4, vec![0, 1, 2, 0, 2, 3]));
+    assert!(harness.query_by_label("Слито вершин: 1, пропало треугольников: 0").is_some());
+    assert!(harness.state().selected_vertices().is_empty(), "номера вершин сменились: выбор сброшен");
+
+    click(&mut harness, "Выбрать все");
+    click(&mut harness, "Пересчитать нормали");
+    assert!(pmx(&harness).vertices.iter().all(|v| v.normal == [0.0, 0.0, -1.0]), "квадрат обращён к камере");
+    click(&mut harness, "Развернуть нормали");
+    assert!(pmx(&harness).vertices.iter().all(|v| v.normal == [0.0, 0.0, 1.0]));
+    undo(&mut harness);
+
+    // Зеркальная копия: вершины и грани удваиваются, выбранной остаётся копия.
+    click(&mut harness, "Зеркальная копия");
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.faces.len()), (8, 12));
+    assert_eq!(p.vertices[4].position, [5.0, 0.0, 0.0], "копия вершины (−5, 0) стоит по другую сторону");
+    assert_eq!(p.materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [6, 6]);
+    assert_eq!(harness.state().selected_vertices(), vec![4, 5, 6, 7]);
+    assert!(harness.query_by_label("Скопировано вершин: 4, граней: 2").is_some());
+    shot(&mut harness, "mesh");
+
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(*pmx(&harness), original);
+}
+
+/// Снимок вкладки граней на настоящей модели — для проверки глазами.
+#[test]
+fn real_model_faces_screenshot() {
+    let (Some(_), Some(model)) = (std::env::var_os("PMX_UI_SHOTS"), std::env::var_os("PMX_UI_MODEL")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut harness = open(Path::new(&model), "faces");
+    // Рамка вокруг головы: выбираются вершины, а с ними и грани между ними.
+    let head = pmx(&harness).bones.iter().find(|b| b.name == "頭").expect("кость 頭").position;
+    let (from, to) = (at(&harness, [head[0] - 1.5, head[1] + 2.5, head[2]]), at(&harness, [head[0] + 1.5, head[1] - 0.5, head[2]]));
+    drag(&mut harness, from, to);
+    assert!(!harness.state().selected_vertices().is_empty());
+    shot(&mut harness, "real_faces");
+}
+
+/// Выбрать пункт главного меню.
+fn menu(harness: &mut Harness<'_, App>, title: &str, item: &str) {
+    harness.get_by_label(title).click();
+    harness.run();
+    harness.get_by_label(item).click();
+    harness.run();
+}
+
+#[test]
+fn batch_commands_tidy_the_whole_model_from_the_menu() {
+    use mmd_format::pmx::{Skinning, VertexOffset};
+    let Some(_gpu) = gpu_slot() else { return };
+    // Модель с типичным мусором: одноимённые кости и морфы, потомок раньше родителя,
+    // привязка к несуществующей кости, нулевая нормаль, материал-близнец.
+    let fixture = Fixture::with("batch", |p| {
+        p.bones.push(Bone { name: "голова".into(), parent: 0, ..Bone::default() });
+        p.bones.push(Bone { name: "ранний".into(), parent: 4, ..Bone::default() });
+        p.bones.push(Bone { name: "поздний".into(), parent: 0, ..Bone::default() });
+        p.vertices[0].skinning = Skinning::Bdef1 { bone: 9 };
+        p.vertices[1].normal = [0.0; 3];
+        p.vertices[3].skinning = Skinning::Bdef1 { bone: 2 };
+        let twin = Material { name: "ткань, копия".into(), index_count: 0, ..p.materials[0].clone() };
+        p.materials.push(twin);
+        let offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 2, offset: [0.0, 1.0, 0.0] }]);
+        p.morphs.push(Morph { name: "улыбка".into(), name_en: String::new(), panel: MorphPanel::Mouth, offsets });
+    });
+    let mut harness = open(&fixture.path, "info");
+    let original = pmx(&harness).clone();
+    let bone_names = |harness: &Harness<'_, App>| pmx(harness).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    let said = |harness: &Harness<'_, App>, text: &str| harness.query_by_label(text).is_some();
+
+    menu(&mut harness, "Пакетно", "Вершины: исправить ссылки на кости");
+    assert!(said(&harness, "Исправлено вершин: 1, из SDEF в BDEF2 переведено: 0"));
+    assert_eq!(pmx(&harness).vertices[0].skinning, Skinning::Bdef1 { bone: 0 });
+    menu(&mut harness, "Пакетно", "Вершины: исправить нормали");
+    assert!(said(&harness, "Исправлено нормалей: 1"));
+    assert_eq!(pmx(&harness).vertices[1].normal, [0.0, 0.0, -1.0], "нормаль взята с грани");
+
+    menu(&mut harness, "Пакетно", "Кости: объединить одноимённые");
+    assert!(said(&harness, "Объединено костей: 1"));
+    assert_eq!(bone_names(&harness), ["центр", "голова", "ранний", "поздний"]);
+    assert_eq!(pmx(&harness).vertices[3].skinning, Skinning::Bdef1 { bone: 1 }, "вершина дубля перешла на оставшуюся кость");
+    menu(&mut harness, "Пакетно", "Кости: упорядочить по зависимостям");
+    assert!(said(&harness, "Костей сменило место: 2"));
+    assert_eq!(bone_names(&harness), ["центр", "голова", "поздний", "ранний"]);
+    assert_eq!(pmx(&harness).bones[3].parent, 2);
+
+    menu(&mut harness, "Пакетно", "Кости: добавить «全ての親»");
+    assert_eq!(bone_names(&harness)[..2], ["全ての親", "центр"]);
+    assert_eq!(pmx(&harness).bones[1].parent, 0);
+    assert_eq!(pmx(&harness).display_frames[0].items, vec![FrameItem::Bone(0)]);
+    assert_eq!(pmx(&harness).display_frames[2].name, "センター");
+    menu(&mut harness, "Пакетно", "Кости: добавить «全ての親»");
+    assert!(said(&harness, "Кость «全ての親» в модели уже есть"));
+    assert_eq!(pmx(&harness).bones.len(), 5);
+
+    menu(&mut harness, "Пакетно", "Материалы: объединить схожие");
+    assert!(said(&harness, "Объединено материалов: 1"));
+    assert_eq!(pmx(&harness).materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["ткань", "кожа"]);
+    menu(&mut harness, "Пакетно", "Морфы: объединить одноимённые");
+    assert!(said(&harness, "Объединено морфов: 1"));
+    assert_eq!(pmx(&harness).morphs.len(), 1);
+    assert_eq!(pmx(&harness).morphs[0].offsets.len(), 1, "строки второго морфа перешли в первый");
+    menu(&mut harness, "Пакетно", "Морфы: добавить в «表情» морфы без рамки");
+    assert!(said(&harness, "Морфов добавлено в рамку: 0"));
+    shot(&mut harness, "batch");
+
+    // Семь правок что-то изменили — семь шагов отмены возвращают исходную модель.
+    for _ in 0..7 {
+        undo(&mut harness);
+    }
+    assert_eq!(*pmx(&harness), original);
+}
+
+#[test]
+fn names_are_edited_as_a_list_replaced_and_translated() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("names-window", |p| {
+        p.bones[0].name = "センター".into();
+        p.bones[1].name = "左腕".into();
+        p.bones.push(Bone { name: "左腕".into(), parent: 0, ..Bone::default() });
+    });
+    let mut harness = open(&fixture.path, "bones");
+    let names = |harness: &Harness<'_, App>| pmx(harness).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    let english = |harness: &Harness<'_, App>| pmx(harness).bones.iter().map(|b| b.name_en.clone()).collect::<Vec<_>>();
+    let type_into = |harness: &mut Harness<'_, App>, role: Role, label: &str, text: &str| {
+        harness.get_by_role_and_label(role, label).focus();
+        harness.run();
+        harness.get_by_role_and_label(role, label).type_text(text);
+        harness.run();
+    };
+
+    menu(&mut harness, "Пакетно", "Имена…");
+    let list = harness.get_by_role_and_label(Role::MultilineTextInput, "Имена по строкам");
+    assert_eq!(list.value().as_deref(), Some("センター\n左腕\n左腕"));
+
+    click(&mut harness, "Сделать уникальными");
+    assert_eq!(names(&harness), ["センター", "左腕", "左腕_2"]);
+    assert!(harness.query_by_label("Переименовано: 1").is_some());
+
+    type_into(&mut harness, Role::TextInput, "Что искать", "左");
+    type_into(&mut harness, Role::TextInput, "На что менять", "右");
+    assert!(harness.query_by_label("Имён с таким текстом: 2").is_some());
+    click(&mut harness, "Заменить в именах");
+    assert_eq!(names(&harness), ["センター", "右腕", "右腕_2"]);
+
+    // Английские имена: стандартные кости есть во встроенном словаре, остальное — в своём файле.
+    click(&mut harness, "английские");
+    click(&mut harness, "Перевести по словарю");
+    assert_eq!(english(&harness), ["center", "arm_R", ""]);
+    assert!(harness.query_by_label("Задано английских имён: 2").is_some());
+    let dictionary = fixture.dir.join("словарь.txt");
+    fs::write(&dictionary, "右腕_2, spare arm\n").unwrap();
+    assert_eq!(harness.state_mut().load_name_dictionary(&dictionary), Ok(1));
+    harness.run();
+    click(&mut harness, "Перевести по словарю");
+    assert_eq!(english(&harness), ["center", "arm_R", "spare arm"]);
+    assert_eq!(names(&harness), ["センター", "右腕", "右腕_2"], "японские имена при переводе не тронуты");
+
+    // Правка списком: лишняя строка не даёт применить, ровное число строк — даёт.
+    click(&mut harness, "японские");
+    type_into(&mut harness, Role::MultilineTextInput, "Имена по строкам", "\nлишняя");
+    assert!(harness.query_by_label_contains("Строк 4, а объектов в списке 3").is_some());
+    assert!(harness.get_by_label("Применить список").accesskit_node().is_disabled());
+    click(&mut harness, "Вернуть как в модели");
+    harness.get_by_role_and_label(Role::MultilineTextInput, "Имена по строкам").focus();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_role_and_label(Role::MultilineTextInput, "Имена по строкам").type_text("корень\nправая\nзапасная");
+    harness.run();
+    click(&mut harness, "Применить список");
+    assert_eq!(names(&harness), ["корень", "правая", "запасная"]);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Имена списком"));
+    shot(&mut harness, "names");
+
+    // Имена тел берутся у их костей.
+    pick(&mut harness, "Чьи имена", "тела");
+    click(&mut harness, "Назвать тела по костям");
+    assert_eq!(pmx(&harness).rigid_bodies.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["корень", "правая"]);
+    // Одной отменой возвращается и то, что сделано разом.
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(names(&harness), ["センター", "右腕", "右腕_2"]);
+}

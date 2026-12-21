@@ -1,0 +1,23 @@
+[package]
+name = "pmx-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "system_fonts"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+mmd-format = { version = "0.1.0", path = "../mmd-format" }
+pmx-anim = { version = "0.1.0", path = "../pmx-anim" }
+pmx-doc = { version = "0.1.0", path = "../pmx-doc" }
+pmx-render = { version = "0.1.0", path = "../pmx-render" }
+rfd = "0.17.2"
+
+[[bin]]
+name = "sabi"
+path = "src/main.rs"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe", "snapshot"] }
+egui_system_font_provider = "0.38.1"

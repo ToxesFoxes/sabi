@@ -1,0 +1,15 @@
+[package]
+name = "pmx-cli"
+description = "Консольная утилита для моделей PMX: сведения, проверка, пересохранение"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pmx"
+path = "src/main.rs"
+
+[dependencies]
+mmd-format = { path = "../mmd-format" }
+pmx-doc = { version = "0.1.0", path = "../pmx-doc" }

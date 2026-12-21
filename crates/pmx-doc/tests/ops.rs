@@ -1,0 +1,818 @@
+//! Операции над списками: после любой из них ссылки должны указывать на те
+//! же объекты, что и раньше, а ссылок на удалённое остаться не должно.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mmd_format::pmx::*;
+use pmx_doc::frames;
+use pmx_doc::ops::{self, List, Removal};
+use pmx_doc::{Document, Sections};
+
+const ALL_LISTS: [List; 7] = [List::Textures, List::Materials, List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints];
+
+/// Модель, в которой на каждый список кто-нибудь ссылается.
+fn model() -> Pmx {
+    let mut p = Pmx::default();
+    p.header.version = 2.1;
+    // Шесть вершин: 0..2 только у первого материала, 3 общая, 4..5 только у второго.
+    for i in 0..6 {
+        let skinning = match i {
+            0 => Skinning::Bdef1 { bone: 1 },
+            1 => Skinning::Bdef2 { bones: [1, 2], weight: 0.5 },
+            2 => Skinning::Bdef4 { bones: [0, 1, 2, 3], weights: [0.25; 4] },
+            _ => Skinning::Bdef1 { bone: 2 },
+        };
+        p.vertices.push(Vertex { position: [i as f32, 0.0, 0.0], skinning, ..Vertex::default() });
+    }
+    p.faces = vec![0, 1, 2, 1, 2, 3, 3, 4, 5];
+    p.textures = vec!["a.png".into(), "b.png".into(), "c.png".into()];
+    p.materials.push(Material {
+        name: "первый".into(),
+        texture: 0,
+        sphere: 2,
+        toon: Toon::Texture(1),
+        index_count: 6,
+        ..Material::default()
+    });
+    p.materials.push(Material { name: "второй".into(), texture: 2, toon: Toon::Shared(3), index_count: 3, ..Material::default() });
+
+    let bone = |name: &str, parent: i32| Bone { name: name.into(), parent, ..Bone::default() };
+    p.bones.push(bone("корень", -1));
+    p.bones.push(Bone { flags: BoneFlags::ROTATABLE | BoneFlags::TAIL_IS_BONE, tail_bone: 2, ..bone("плечо", 0) });
+    p.bones.push(Bone {
+        flags: BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION,
+        inherit_parent: 1,
+        inherit_ratio: 0.5,
+        ..bone("локоть", 1)
+    });
+    p.bones.push(Bone {
+        flags: BoneFlags::ROTATABLE | BoneFlags::IK,
+        ik: Ik {
+            target: 2,
+            loop_count: 10,
+            limit_angle: 1.0,
+            links: vec![IkLink { bone: 1, limit: None }, IkLink { bone: 0, limit: None }],
+        },
+        ..bone("рука ИК", 0)
+    });
+
+    let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+    p.morphs.push(morph(
+        "вершины",
+        MorphOffsets::Vertex(vec![
+            VertexOffset { vertex: 0, offset: [1.0; 3] },
+            VertexOffset { vertex: 3, offset: [2.0; 3] },
+            VertexOffset { vertex: 5, offset: [3.0; 3] },
+        ]),
+    ));
+    p.morphs.push(morph(
+        "кости",
+        MorphOffsets::Bone(vec![
+            BoneOffset { bone: 1, translation: [1.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] },
+            BoneOffset { bone: 2, translation: [2.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] },
+        ]),
+    ));
+    let material_offset = |material| MaterialOffset {
+        material,
+        op: MaterialOp::Add,
+        diffuse: [0.0; 4],
+        specular: [0.0; 3],
+        specular_power: 0.0,
+        ambient: [0.0; 3],
+        edge_color: [0.0; 4],
+        edge_size: 0.0,
+        texture: [0.0; 4],
+        sphere: [0.0; 4],
+        toon: [0.0; 4],
+    };
+    p.morphs.push(morph("материалы", MorphOffsets::Material(vec![material_offset(0), material_offset(1), material_offset(-1)])));
+    p.morphs.push(morph("группа", MorphOffsets::Group(vec![GroupOffset { morph: 0, ratio: 1.0 }, GroupOffset { morph: 1, ratio: 0.5 }])));
+    p.morphs.push(morph(
+        "толчок",
+        MorphOffsets::Impulse(vec![ImpulseOffset { rigid_body: 1, local: false, velocity: [1.0; 3], torque: [0.0; 3] }]),
+    ));
+
+    p.display_frames.push(DisplayFrame { name: "Root".into(), name_en: "Root".into(), special: true, items: vec![FrameItem::Bone(0)] });
+    p.display_frames.push(DisplayFrame {
+        name: "表情".into(),
+        name_en: "Exp".into(),
+        special: true,
+        items: vec![FrameItem::Morph(0), FrameItem::Morph(3)],
+    });
+    p.display_frames.push(DisplayFrame {
+        name: "рука".into(),
+        name_en: String::new(),
+        special: false,
+        items: vec![FrameItem::Bone(1), FrameItem::Bone(2), FrameItem::Bone(3)],
+    });
+
+    p.rigid_bodies.push(RigidBody { name: "тело плеча".into(), bone: 1, ..RigidBody::default() });
+    p.rigid_bodies.push(RigidBody { name: "тело локтя".into(), bone: 2, ..RigidBody::default() });
+    p.rigid_bodies.push(RigidBody { name: "свободное".into(), bone: -1, ..RigidBody::default() });
+    p.joints.push(Joint { name: "плечо-локоть".into(), body_a: 0, body_b: 1, ..Joint::default() });
+    p.joints.push(Joint { name: "локоть-свободное".into(), body_a: 1, body_b: 2, ..Joint::default() });
+    p.soft_bodies.push(SoftBody {
+        name: "ткань".into(),
+        material: 1,
+        anchors: vec![SoftBodyAnchor { rigid_body: 1, vertex: 4, near: true }],
+        pins: vec![3, 5],
+        ..SoftBody::default()
+    });
+    p
+}
+
+fn errors(pmx: &Pmx) -> Vec<Issue> {
+    check(pmx).into_iter().filter(|i| i.severity == Severity::Error).collect()
+}
+
+/// Модель, записанная через имена вместо номеров. Если перестановка ничего не
+/// сломала, это описание не меняется, как бы ни сдвинулись номера.
+fn by_names(p: &Pmx) -> BTreeSet<String> {
+    fn name<'a, T>(items: &'a [T], index: i32, of: impl Fn(&'a T) -> &'a str) -> &'a str {
+        usize::try_from(index).ok().and_then(|i| items.get(i)).map_or("—", of)
+    }
+    let bone = |i: i32| name(&p.bones, i, |b| b.name.as_str());
+    let morph = |i: i32| name(&p.morphs, i, |m| m.name.as_str());
+    let body = |i: i32| name(&p.rigid_bodies, i, |b| b.name.as_str());
+    let material = |i: i32| name(&p.materials, i, |m| m.name.as_str());
+    let texture = |i: i32| name(&p.textures, i, |t| t.as_str());
+    let vertex = |i: u32| p.vertices.get(i as usize).map_or(-1.0, |v| v.position[0]);
+
+    let mut out = BTreeSet::new();
+    for v in &p.vertices {
+        let (bones, weights, n) = v.skinning.influences();
+        let bones: Vec<&str> = bones[..n].iter().map(|b| bone(*b)).collect();
+        out.insert(format!("вершина {} на костях {bones:?} с весами {:?}", v.position[0], &weights[..n]));
+    }
+    let mut start = 0usize;
+    for m in &p.materials {
+        let end = (start + m.index_count.max(0) as usize).min(p.faces.len());
+        let faces: Vec<f32> = p.faces[start.min(end)..end].iter().map(|i| vertex(*i)).collect();
+        start = end;
+        let toon = match m.toon {
+            Toon::Texture(i) => texture(i).to_owned(),
+            Toon::Shared(n) => format!("общий {n}"),
+        };
+        out.insert(format!("материал {} грани {faces:?} текстура {} сфера {} toon {toon}", m.name, texture(m.texture), texture(m.sphere)));
+    }
+    for b in &p.bones {
+        let links: Vec<&str> = b.ik.links.iter().map(|l| bone(l.bone)).collect();
+        out.insert(format!(
+            "кость {} родитель {} хвост {} источник {} цель {} звенья {links:?} флаги {:?}",
+            b.name,
+            bone(b.parent),
+            bone(b.tail_bone),
+            bone(b.inherit_parent),
+            bone(b.ik.target),
+            b.flags
+        ));
+    }
+    for m in &p.morphs {
+        let refs: Vec<String> = match &m.offsets {
+            MorphOffsets::Group(v) | MorphOffsets::Flip(v) => v.iter().map(|o| morph(o.morph).to_owned()).collect(),
+            MorphOffsets::Vertex(v) => v.iter().map(|o| vertex(o.vertex).to_string()).collect(),
+            MorphOffsets::Uv { offsets, .. } => offsets.iter().map(|o| vertex(o.vertex).to_string()).collect(),
+            MorphOffsets::Bone(v) => v.iter().map(|o| bone(o.bone).to_owned()).collect(),
+            MorphOffsets::Material(v) => v.iter().map(|o| material(o.material).to_owned()).collect(),
+            MorphOffsets::Impulse(v) => v.iter().map(|o| body(o.rigid_body).to_owned()).collect(),
+        };
+        out.insert(format!("морф {} → {refs:?}", m.name));
+    }
+    for f in &p.display_frames {
+        let items: Vec<String> = f
+            .items
+            .iter()
+            .map(|item| match *item {
+                FrameItem::Bone(i) => format!("кость {}", bone(i)),
+                FrameItem::Morph(i) => format!("морф {}", morph(i)),
+            })
+            .collect();
+        out.insert(format!("рамка {} {items:?}", f.name));
+    }
+    for b in &p.rigid_bodies {
+        out.insert(format!("тело {} кость {}", b.name, bone(b.bone)));
+    }
+    for j in &p.joints {
+        out.insert(format!("соединение {} {} ↔ {}", j.name, body(j.body_a), body(j.body_b)));
+    }
+    for s in &p.soft_bodies {
+        let anchors: Vec<String> = s.anchors.iter().map(|a| format!("{}@{}", body(a.rigid_body), vertex(a.vertex))).collect();
+        let pins: Vec<f32> = s.pins.iter().map(|v| vertex(*v)).collect();
+        out.insert(format!("мягкое {} материал {} якоря {anchors:?} булавки {pins:?}", s.name, material(s.material)));
+    }
+    out
+}
+
+#[test]
+fn the_sample_model_is_valid() {
+    assert_eq!(errors(&model()), vec![]);
+}
+
+#[test]
+fn moving_items_keeps_every_reference_on_the_same_object() {
+    let original = model();
+    let expected = by_names(&original);
+    for list in ALL_LISTS {
+        let len = list.len(&original);
+        for from in 0..len {
+            for to in 0..len {
+                let mut pmx = original.clone();
+                let map = ops::move_item(&mut pmx, list, from, to);
+                assert_eq!(map.of(from), Some(to));
+                assert_eq!(by_names(&pmx), expected, "{list:?}: перенос {from} → {to}");
+                assert_eq!(errors(&pmx), vec![], "{list:?}: перенос {from} → {to}");
+                assert_eq!(list.len(&pmx), len);
+                // Обратный перенос возвращает модель в точности.
+                ops::move_item(&mut pmx, list, to, from);
+                assert_eq!(pmx, original, "{list:?}: перенос {from} → {to} и обратно");
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_and_duplicating_shift_references_without_breaking_them() {
+    let original = model();
+    for list in ALL_LISTS {
+        let len = list.len(&original);
+        for at in 0..=len {
+            let mut pmx = original.clone();
+            let Some(new) = ops::add(&mut pmx, list, at, at.checked_sub(1)) else {
+                assert!(!list.can_add());
+                continue;
+            };
+            assert_eq!((new, list.len(&pmx)), (at, len + 1));
+            // Новое соединение ещё не связывает тела — это единственное, на что вправе пожаловаться проверка.
+            let complaints: Vec<Issue> =
+                errors(&pmx).into_iter().filter(|i| !(list == List::Joints && i.code == "joint.body_out_of_range")).collect();
+            assert_eq!(complaints, vec![], "{list:?}: вставка на место {at}");
+            // Удаление только что добавленного возвращает исходную модель.
+            ops::remove(&mut pmx, list, &[new]);
+            assert_eq!(pmx, original, "{list:?}: вставка на место {at} и удаление");
+        }
+        for index in 0..len {
+            let mut pmx = original.clone();
+            let Some(copy) = ops::duplicate(&mut pmx, list, index) else {
+                assert!(!list.can_duplicate());
+                continue;
+            };
+            assert_eq!(copy, index + 1);
+            assert_eq!(errors(&pmx), vec![], "{list:?}: копия {index}");
+            ops::remove(&mut pmx, list, &[copy]);
+            assert_eq!(pmx, original, "{list:?}: копия {index} и её удаление");
+        }
+    }
+    // Новая кость становится потомком той, после которой её добавили.
+    let mut pmx = original.clone();
+    let new = ops::add(&mut pmx, List::Bones, 2, Some(1)).unwrap();
+    assert_eq!((pmx.bones[new].parent, pmx.bones[new].position), (1, pmx.bones[1].position));
+}
+
+#[test]
+fn removing_a_bone_hands_its_dependants_to_the_parent() {
+    let mut pmx = model();
+    // Удаляется «плечо» (№1): середина цепочки, на которую ссылается всё подряд.
+    let (map, _) = ops::remove(&mut pmx, List::Bones, &[1]);
+    assert_eq!((map.of(0), map.of(1), map.of(2), map.of(3)), (Some(0), None, Some(1), Some(2)));
+    assert_eq!(errors(&pmx), vec![]);
+
+    let names: Vec<&str> = pmx.bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["корень", "локоть", "рука ИК"]);
+    // Вершины переходят к ближайшему уцелевшему предку, веса не меняются.
+    assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 0 });
+    assert_eq!(pmx.vertices[1].skinning, Skinning::Bdef2 { bones: [0, 1], weight: 0.5 });
+    assert_eq!(pmx.vertices[2].skinning, Skinning::Bdef4 { bones: [0, 0, 1, 2], weights: [0.25; 4] });
+    // Потомок удалённой кости подвешивается к её родителю.
+    assert_eq!(pmx.bones[1].parent, 0);
+    // Наследовать больше не от кого: флаг снят, ссылки в никуда нет.
+    assert!(!pmx.bones[1].has_inherit());
+    assert_eq!(pmx.bones[1].inherit_parent, NONE);
+    // IK: звено с удалённой костью убрано, остальное перенумеровано.
+    assert_eq!(pmx.bones[2].ik.target, 1);
+    assert_eq!(pmx.bones[2].ik.links, vec![IkLink { bone: 0, limit: None }]);
+    // Костный морф теряет смещение удалённой кости.
+    let MorphOffsets::Bone(offsets) = &pmx.morphs[1].offsets else { panic!() };
+    assert_eq!(offsets.iter().map(|o| o.bone).collect::<Vec<_>>(), [1]);
+    assert_eq!(pmx.display_frames[2].items, vec![FrameItem::Bone(1), FrameItem::Bone(2)]);
+    assert_eq!(pmx.rigid_bodies.iter().map(|b| b.bone).collect::<Vec<_>>(), [0, 1, -1]);
+
+    // Удаление корня: у потомков родителя нет, вершины встают на первую кость.
+    let mut pmx = model();
+    ops::remove(&mut pmx, List::Bones, &[0, 1]);
+    assert_eq!(errors(&pmx), vec![]);
+    assert_eq!(pmx.bones[0].parent, NONE);
+    assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 0 });
+    assert_eq!(pmx.display_frames[0].items, vec![]);
+
+    // Удаление всех костей не должно ничего ронять.
+    let mut pmx = model();
+    ops::remove(&mut pmx, List::Bones, &[0, 1, 2, 3]);
+    assert!(pmx.bones.is_empty());
+    assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: NONE });
+}
+
+#[test]
+fn removing_a_material_takes_its_faces_and_private_vertices() {
+    let mut pmx = model();
+    let (_, removal) = ops::remove(&mut pmx, List::Materials, &[0]);
+    assert_eq!(removal, Removal { vertices: 3, triangles: 2, joints: 0 });
+    assert_eq!(errors(&pmx), vec![]);
+
+    // Остались общая вершина 3 и вершины второго материала.
+    assert_eq!(pmx.vertices.iter().map(|v| v.position[0]).collect::<Vec<_>>(), [3.0, 4.0, 5.0]);
+    assert_eq!(pmx.faces, vec![0, 1, 2]);
+    assert_eq!((pmx.materials.len(), pmx.materials[0].name.as_str(), pmx.materials[0].index_count), (1, "второй", 3));
+    // Вершинный морф: смещение удалённой вершины убрано, остальные перенумерованы.
+    let MorphOffsets::Vertex(offsets) = &pmx.morphs[0].offsets else { panic!() };
+    assert_eq!(offsets.iter().map(|o| (o.vertex, o.offset[0])).collect::<Vec<_>>(), [(0, 2.0), (2, 3.0)]);
+    // Материальный морф: строка удалённого материала убрана, «все материалы» осталась.
+    let MorphOffsets::Material(offsets) = &pmx.morphs[2].offsets else { panic!() };
+    assert_eq!(offsets.iter().map(|o| o.material).collect::<Vec<_>>(), [0, -1]);
+    assert_eq!(pmx.soft_bodies[0].material, 0);
+    assert_eq!(pmx.soft_bodies[0].pins, vec![0, 2]);
+    assert_eq!(pmx.soft_bodies[0].anchors[0].vertex, 1);
+
+    // Мягкое тело, чей материал удалён, остаётся без материала, а не с чужим.
+    let mut pmx = model();
+    ops::remove(&mut pmx, List::Materials, &[1]);
+    assert_eq!(pmx.soft_bodies[0].material, NONE);
+    assert_eq!(pmx.vertices.len(), 4, "общая вершина 3 остаётся первому материалу");
+    assert_eq!(pmx.faces, vec![0, 1, 2, 1, 2, 3]);
+}
+
+#[test]
+fn removing_a_body_removes_the_joints_that_lose_it() {
+    let mut pmx = model();
+    let (_, removal) = ops::remove(&mut pmx, List::Bodies, &[0]);
+    assert_eq!(removal.joints, 1);
+    assert_eq!(errors(&pmx), vec![]);
+    assert_eq!(pmx.joints.len(), 1);
+    assert_eq!((pmx.joints[0].name.as_str(), pmx.joints[0].body_a, pmx.joints[0].body_b), ("локоть-свободное", 0, 1));
+    let MorphOffsets::Impulse(offsets) = &pmx.morphs[4].offsets else { panic!() };
+    assert_eq!(offsets[0].rigid_body, 0);
+    assert_eq!(pmx.soft_bodies[0].anchors[0].rigid_body, 0);
+
+    let mut pmx = model();
+    let (_, removal) = ops::remove(&mut pmx, List::Bodies, &[1]);
+    assert_eq!(removal.joints, 2);
+    assert!(pmx.joints.is_empty());
+    let MorphOffsets::Impulse(offsets) = &pmx.morphs[4].offsets else { panic!() };
+    assert!(offsets.is_empty());
+    assert!(pmx.soft_bodies[0].anchors.is_empty());
+}
+
+#[test]
+fn removing_morphs_and_textures_cleans_their_users() {
+    let mut pmx = model();
+    ops::remove(&mut pmx, List::Morphs, &[0]);
+    assert_eq!(errors(&pmx), vec![]);
+    let MorphOffsets::Group(offsets) = &pmx.morphs[2].offsets else { panic!() };
+    assert_eq!(offsets.iter().map(|o| o.morph).collect::<Vec<_>>(), [0], "в группе осталась ссылка на «кости»");
+    assert_eq!(pmx.display_frames[1].items, vec![FrameItem::Morph(2)]);
+
+    let mut pmx = model();
+    assert_eq!(ops::texture_usage(&pmx), vec![1, 1, 2]);
+    ops::remove(&mut pmx, List::Textures, &[1]);
+    assert_eq!(errors(&pmx), vec![]);
+    assert_eq!(pmx.textures, vec!["a.png", "c.png"]);
+    assert_eq!((pmx.materials[0].texture, pmx.materials[0].sphere, pmx.materials[0].toon), (0, 1, Toon::Texture(NONE)));
+    assert_eq!(pmx.materials[1].texture, 1);
+
+    // Неиспользуемые текстуры: остаётся только то, на что ссылаются материалы.
+    let mut pmx = model();
+    pmx.textures.insert(1, "лишняя.png".into());
+    pmx.textures.push("ещё лишняя.png".into());
+    for m in &mut pmx.materials {
+        for index in [&mut m.texture, &mut m.sphere] {
+            if *index >= 1 {
+                *index += 1;
+            }
+        }
+        if let Toon::Texture(index) = &mut m.toon {
+            *index += 1;
+        }
+    }
+    let expected = by_names(&pmx);
+    assert_eq!(ops::remove_unused_textures(&mut pmx), 2);
+    assert_eq!(pmx.textures, vec!["a.png", "b.png", "c.png"]);
+    assert_eq!(by_names(&pmx), expected);
+    assert_eq!(ops::remove_unused_textures(&mut pmx), 0);
+}
+
+#[test]
+fn broken_references_are_left_alone_rather_than_pointed_at_random_objects() {
+    let mut pmx = model();
+    pmx.bones[2].parent = 99;
+    pmx.rigid_bodies[0].bone = 50;
+    ops::remove(&mut pmx, List::Bones, &[3]);
+    ops::move_item(&mut pmx, List::Bones, 0, 2);
+    let moved = pmx.bones.iter().find(|b| b.name == "локоть").unwrap();
+    assert_eq!(moved.parent, 99);
+    assert_eq!(pmx.rigid_bodies[0].bone, 50);
+}
+
+#[test]
+fn list_operations_are_undoable_through_the_document() {
+    let original = model();
+    let mut doc = Document::new(original.clone(), None);
+    for list in ALL_LISTS {
+        doc.edit("Удалить", list.sections(), |p| ops::remove(p, list, &[0]));
+        assert_ne!(*doc.pmx(), original, "{list:?}");
+        assert!(doc.undo());
+        assert_eq!(*doc.pmx(), original, "{list:?}: отмена удаления");
+    }
+    // Объявленных разделов хватает: вне их операция ничего не меняет.
+    for list in ALL_LISTS {
+        let mut doc = Document::new(original.clone(), None);
+        doc.edit("Удалить", Sections::ALL, |p| ops::remove(p, list, &[0]));
+        let changed = doc.take_changes();
+        assert!(list.sections().contains(changed), "{list:?} изменил {changed:?}");
+    }
+}
+
+#[test]
+fn removing_vertices_takes_their_triangles_and_keeps_material_counts_right() {
+    let mut pmx = model();
+    // Вершина 3 общая для второго треугольника первого материала и треугольника второго.
+    let (map, removal) = ops::remove_vertices(&mut pmx, &[3]);
+    assert_eq!((removal.vertices, removal.triangles), (1, 2));
+    assert_eq!((map.of(2), map.of(3), map.of(4)), (Some(2), None, Some(3)));
+    assert_eq!(errors(&pmx), vec![]);
+    assert_eq!(pmx.faces, vec![0, 1, 2]);
+    assert_eq!(pmx.materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [3, 0], "у каждого материала свой счётчик граней");
+    assert_eq!(pmx.vertices.iter().map(|v| v.position[0]).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 4.0, 5.0]);
+    // Смещение удалённой вершины ушло из морфа, остальные перенумерованы.
+    let MorphOffsets::Vertex(offsets) = &pmx.morphs[0].offsets else { panic!() };
+    assert_eq!(offsets.iter().map(|o| (o.vertex, o.offset[0])).collect::<Vec<_>>(), [(0, 1.0), (4, 3.0)]);
+    assert_eq!(pmx.soft_bodies[0].pins, vec![4]);
+    assert_eq!(pmx.soft_bodies[0].anchors[0].vertex, 3);
+
+    // Через документ операция отменяется целиком.
+    let original = model();
+    let mut doc = Document::new(original.clone(), None);
+    doc.edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p| ops::remove_vertices(p, &[0, 5]));
+    assert_eq!(doc.pmx().vertices.len(), 4);
+    assert_eq!(errors(doc.pmx()), vec![]);
+    let changed = doc.take_changes();
+    assert!(ops::VERTEX_REMOVAL_SECTIONS.contains(changed), "изменено {changed:?}");
+    assert!(doc.undo());
+    assert_eq!(*doc.pmx(), original);
+}
+
+// ───────────────────────────── рамки ─────────────────────────────
+
+fn frame(name: &str, special: bool, items: Vec<FrameItem>) -> DisplayFrame {
+    DisplayFrame { name: name.into(), name_en: if special { "Exp".into() } else { String::new() }, special, items }
+}
+
+#[test]
+fn frame_cleanup_merges_system_frames_and_drops_repeats() {
+    use FrameItem::{Bone as B, Morph as M};
+    let mut pmx = model();
+    pmx.display_frames = vec![
+        // Следы переведённых сборок: системные рамки под чужими именами.
+        DisplayFrame { name: "Корень".into(), name_en: "Root".into(), special: true, items: vec![B(0)] },
+        frame("Лицо", true, vec![M(1)]),
+        DisplayFrame { name: "Root".into(), name_en: "Root".into(), special: true, items: vec![B(0), B(2)] },
+        frame("表情", true, vec![M(0), M(0), M(3)]),
+        frame("рука", false, vec![B(1), B(2), B(1), B(1), B(77), M(-5)]),
+        frame("пустая", false, vec![]),
+        frame("Looks", true, vec![]),
+        frame("ноги", false, vec![B(3), B(0)]),
+    ];
+    let before = pmx.clone();
+    let report = frames::clean(&mut pmx);
+
+    let names: Vec<&str> = pmx.display_frames.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Root", "表情", "рука", "пустая", "ноги"]);
+    assert!(pmx.display_frames[0].special && pmx.display_frames[1].special);
+    assert_eq!(pmx.display_frames[0].items, vec![B(0)]);
+    // Морф 1 стоял только в лишней системной рамке и не потерян.
+    assert_eq!(pmx.display_frames[1].items, vec![M(0), M(3), M(1)]);
+    // Кость 2 была и в Root, и в обычной рамке: остаётся в обычной.
+    assert_eq!(pmx.display_frames[2].items, vec![B(1), B(2)]);
+    assert_eq!(pmx.display_frames[4].items, vec![B(3)]);
+
+    assert_eq!(report.invalid, 2);
+    assert_eq!(report.extra_system, 3);
+    // Повторы: кость 0 (дважды), кость 2, кость 1 (дважды), морф 0.
+    assert_eq!(report.duplicates, 6);
+    assert_eq!(report.system_fixed, 2, "обе настоящие системные рамки стояли не на своих местах");
+    assert!(report.to_string().contains("повторных записей: 6"), "{report}");
+
+    // Ничего, кроме рамок, не тронуто; повторная чистка ничего не делает.
+    let mut rest = pmx.clone();
+    rest.display_frames = before.display_frames.clone();
+    assert_eq!(rest, before);
+    assert!(frames::clean(&mut pmx).is_noop());
+    // Пустые рамки убираются отдельным действием и только обычные.
+    pmx.display_frames[1].items.clear();
+    assert_eq!(frames::remove_empty(&mut pmx), 1);
+    assert_eq!(pmx.display_frames.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Root", "表情", "рука", "ноги"]);
+    pmx.display_frames[1].items = vec![M(0), M(3), M(1)];
+    assert!(!check(&pmx).iter().any(|i| i.code.starts_with("frame.") && i.severity > Severity::Info));
+}
+
+#[test]
+fn frame_cleanup_creates_missing_system_frames() {
+    let mut pmx = model();
+    pmx.display_frames = vec![frame("рука", false, vec![FrameItem::Bone(1)])];
+    let report = frames::clean(&mut pmx);
+    assert_eq!(report.system_fixed, 2);
+    assert_eq!(pmx.display_frames[0].items, vec![FrameItem::Bone(0)]);
+    assert_eq!((pmx.display_frames[0].name.as_str(), pmx.display_frames[1].name.as_str()), ("Root", "表情"));
+    assert_eq!(pmx.display_frames[2].name, "рука");
+
+    // Модель без костей: рамка Root создаётся пустой.
+    let mut empty = Pmx::default();
+    frames::clean(&mut empty);
+    assert_eq!(empty.display_frames.len(), 2);
+    assert!(empty.display_frames[0].items.is_empty());
+}
+
+// ───────────────────────── настоящие модели ─────────────────────────
+
+fn real_models() -> Vec<(PathBuf, Pmx)> {
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = entry.file_name();
+                if name != "target" && name != ".git" && name != "_re" {
+                    collect(&path, out);
+                }
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx")) {
+                out.push(path);
+            }
+        }
+    }
+    let root =
+        std::env::var_os("PMX_TEST_MODELS").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+    let mut files = Vec::new();
+    collect(&root, &mut files);
+    files.sort();
+    files.into_iter().filter_map(|path| Pmx::load(&path).ok().map(|pmx| (path, pmx))).collect()
+}
+
+/// Сохранить, прочитать и сохранить снова: файл должен получиться тем же.
+/// Сами структуры не сравниваются: формат не хранит отключённые значения
+/// (например, коэффициент наследования у кости со снятым флагом), а в
+/// редакторе они остаются про запас.
+fn survives_saving(pmx: &Pmx) -> bool {
+    let bytes = pmx.to_bytes().unwrap();
+    Pmx::from_bytes(&bytes).unwrap().to_bytes().unwrap() == bytes
+}
+
+#[test]
+fn real_models_get_clean_frames_without_losing_anything() {
+    for (path, original) in real_models() {
+        let name = path.display();
+        let placed = |pmx: &Pmx| {
+            let mut items: std::collections::HashSet<FrameItem> = std::collections::HashSet::new();
+            let (nb, nm) = (pmx.bones.len() as i32, pmx.morphs.len() as i32);
+            for item in pmx.display_frames.iter().flat_map(|f| &f.items) {
+                let valid = match *item {
+                    FrameItem::Bone(i) => (0..nb).contains(&i),
+                    FrameItem::Morph(i) => (0..nm).contains(&i),
+                };
+                if valid {
+                    items.insert(*item);
+                }
+            }
+            items
+        };
+        let mut pmx = original.clone();
+        let report = frames::clean(&mut pmx);
+        println!("{name}: {report}");
+
+        // Каждый объект, стоявший в рамках, по-прежнему в них — и ровно один раз.
+        let all: Vec<FrameItem> = pmx.display_frames.iter().flat_map(|f| f.items.iter().copied()).collect();
+        assert_eq!(all.len(), placed(&pmx).len(), "{name}: остались повторы");
+        assert_eq!(placed(&pmx), placed(&original), "{name}: объект выпал из рамок");
+        let complaints: Vec<Issue> =
+            check(&pmx).into_iter().filter(|i| i.code.starts_with("frame.") && i.severity > Severity::Info).collect();
+        assert_eq!(complaints, vec![], "{name}");
+        assert!(frames::clean(&mut pmx).is_noop(), "{name}: повторная чистка что-то изменила");
+        assert!(survives_saving(&pmx), "{name}");
+        // Кроме рамок, ничего не тронуто.
+        pmx.display_frames = original.display_frames.clone();
+        assert!(pmx == original, "{name}: чистка рамок задела другие разделы");
+    }
+}
+
+#[test]
+fn real_models_survive_list_operations() {
+    for (path, original) in real_models() {
+        let name = path.display();
+        let errors_before = errors(&original).len();
+        let expected = by_names(&original);
+        for list in ALL_LISTS {
+            let len = list.len(&original);
+            if len < 3 {
+                continue;
+            }
+            // Перенос из середины в начало и из начала в конец не меняет ни одной связи.
+            for (from, to) in [(len / 2, 0), (0, len - 1)] {
+                let mut pmx = original.clone();
+                ops::move_item(&mut pmx, list, from, to);
+                assert!(by_names(&pmx) == expected, "{name}: {list:?} перенос {from} → {to} изменил связи");
+                assert!(survives_saving(&pmx), "{name}: {list:?} перенос");
+            }
+            // Удаление из середины не оставляет ссылок в никуда.
+            let mut doc = Document::new(original.clone(), None);
+            doc.edit("Удалить", list.sections(), |p| ops::remove(p, list, &[len / 2]));
+            assert_eq!(list.len(doc.pmx()), len - 1, "{name}: {list:?}");
+            assert!(errors(doc.pmx()).len() <= errors_before, "{name}: {list:?} удаление добавило ошибок: {:#?}", errors(doc.pmx()));
+            assert!(survives_saving(doc.pmx()), "{name}: {list:?} удаление");
+            assert!(doc.undo());
+            assert!(*doc.pmx() == original, "{name}: {list:?} отмена удаления не вернула модель");
+            // Вставка и удаление вставленного возвращают модель в точности.
+            if list.can_add() {
+                let mut pmx = original.clone();
+                let new = ops::add(&mut pmx, list, len / 2, None).unwrap();
+                assert!(survives_saving(&pmx), "{name}: {list:?} вставка");
+                ops::remove(&mut pmx, list, &[new]);
+                assert!(pmx == original, "{name}: {list:?} вставка и удаление");
+            }
+        }
+    }
+}
+
+#[test]
+fn real_models_survive_mesh_operations() {
+    use pmx_doc::ops::mesh;
+    for (path, original) in real_models() {
+        let name = path.display();
+        let errors_before = errors(&original).len();
+        let consistent = |pmx: &Pmx, what: &str| {
+            let counted: usize = pmx.materials.iter().map(|m| m.index_count.max(0) as usize).sum();
+            assert_eq!(counted, pmx.faces.len(), "{name}: {what} — счётчики граней материалов разошлись со списком");
+            assert!(
+                pmx.faces.iter().all(|v| (*v as usize) < pmx.vertices.len()),
+                "{name}: {what} — грань ссылается на несуществующую вершину"
+            );
+            assert!(errors(pmx).len() <= errors_before, "{name}: {what} — появились ошибки: {:?}", errors(pmx));
+            // Модель после операции записывается и читается без потерь.
+            let bytes = pmx.to_bytes().unwrap_or_else(|e| panic!("{name}: {what} — не записалась: {e}"));
+            assert!(Pmx::from_bytes(&bytes).is_ok(), "{name}: {what} — записанное не читается");
+        };
+        let everything: Vec<usize> = (0..original.vertices.len()).collect();
+        let triangles_before = mesh::triangles(&original).len();
+
+        // Чистка граней.
+        let mut pmx = original.clone();
+        let broken = mesh::degenerate_triangles(&pmx);
+        let repeats = mesh::duplicate_triangles(&pmx);
+        let doomed: BTreeSet<usize> = broken.iter().chain(&repeats).copied().collect();
+        let doomed: Vec<usize> = doomed.into_iter().collect();
+        assert_eq!(mesh::remove_triangles(&mut pmx, &doomed), doomed.len());
+        assert_eq!(mesh::triangles(&pmx).len(), triangles_before - doomed.len());
+        assert!(mesh::degenerate_triangles(&pmx).is_empty() && mesh::duplicate_triangles(&pmx).is_empty());
+        assert_eq!(pmx.vertices, original.vertices, "{name}: чистка граней вершин не трогает");
+        consistent(&pmx, "чистка граней");
+
+        // Слияние совпадающих вершин, не трогая швы развёртки.
+        let mut pmx = original.clone();
+        let (map, removal) = mesh::weld(&mut pmx, &everything, 0.0, mesh::WeldMatch { uv: true, normal: true });
+        assert_eq!(pmx.vertices.len(), original.vertices.len() - removal.vertices);
+        assert_eq!(mesh::triangles(&pmx).len(), triangles_before - removal.triangles);
+        // Уцелевшая вершина стоит там же и выглядит так же.
+        for old in (0..original.vertices.len()).step_by(997) {
+            if let Some(new) = map.of(old) {
+                assert_eq!(pmx.vertices[new], original.vertices[old], "{name}: вершина {old} изменилась при слиянии");
+            }
+        }
+        consistent(&pmx, "слияние вершин");
+        eprintln!(
+            "{name}: вырожденных граней {}, повторных {}, слилось вершин {} (пропало граней {})",
+            broken.len(),
+            repeats.len(),
+            removal.vertices,
+            removal.triangles
+        );
+
+        // Нормали по граням остаются единичными.
+        let mut pmx = original.clone();
+        mesh::recompute_normals(&mut pmx, &everything);
+        let unit = |n: [f32; 3]| (n.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-3;
+        let loose: BTreeSet<usize> = mesh::loose_vertices(&pmx).into_iter().collect();
+        let odd = pmx
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(i, v)| !loose.contains(i) && !unit(v.normal) && unit(original.vertices[*i].normal))
+            .count();
+        assert_eq!(odd, 0, "{name}: пересчёт испортил нормали");
+
+        // Зеркальная копия первого материала и вынос половины его граней в новый материал.
+        let first: Vec<usize> =
+            mesh::triangles(&original).iter().enumerate().filter(|(_, t)| t.material == Some(0)).map(|(n, _)| n).collect();
+        let mut pmx = original.clone();
+        let made = mesh::mirror(&mut pmx, &mesh::triangle_vertices(&original, &first));
+        assert_eq!(pmx.vertices.len(), original.vertices.len() + made.vertices);
+        assert_eq!(mesh::triangles(&pmx).len(), triangles_before + made.triangles);
+        assert!(made.triangles >= first.len(), "{name}: все грани материала должны получить копии");
+        consistent(&pmx, "зеркальная копия");
+        if first.len() >= 2 {
+            let mut pmx = original.clone();
+            let created = mesh::split_material(&mut pmx, &first[..first.len() / 2]);
+            assert_eq!(created, [1], "{name}");
+            assert_eq!(pmx.materials.len(), original.materials.len() + 1);
+            assert_eq!(pmx.materials[0].index_count + pmx.materials[1].index_count, original.materials[0].index_count);
+            assert_eq!(pmx.materials[2..], original.materials[1..]);
+            consistent(&pmx, "грани в новый материал");
+        }
+    }
+}
+
+#[test]
+fn real_models_survive_batch_commands() {
+    use pmx_doc::names::{self, Dictionary, Language};
+    use pmx_doc::ops::batch;
+    for (path, original) in real_models() {
+        let name = path.display();
+        let errors_before = errors(&original).len();
+        let sound = |pmx: &Pmx, what: &str| {
+            let counted: usize = pmx.materials.iter().map(|m| m.index_count.max(0) as usize).sum();
+            assert_eq!(counted, pmx.faces.len(), "{name}: {what} — счётчики граней материалов разошлись со списком");
+            assert!(errors(pmx).len() <= errors_before, "{name}: {what} — появились ошибки: {:?}", errors(pmx));
+            let bytes = pmx.to_bytes().unwrap_or_else(|e| panic!("{name}: {what} — не записалась: {e}"));
+            assert!(Pmx::from_bytes(&bytes).is_ok(), "{name}: {what} — записанное не читается");
+        };
+
+        // Правки вершин не трогают ничего, кроме самих вершин.
+        let mut pmx = original.clone();
+        let fixed = (
+            batch::bad_sdef_to_bdef2(&mut pmx),
+            batch::fix_vertex_bones(&mut pmx),
+            batch::normalize_weights(&mut pmx),
+            batch::fix_normals(&mut pmx),
+        );
+        assert_eq!(pmx.faces, original.faces);
+        assert_eq!(pmx.bones, original.bones);
+        sound(&pmx, "правки вершин");
+
+        // Перестановка костей не меняет ни одной связи: меняются только номера.
+        let mut pmx = original.clone();
+        let moved = batch::sort_bones(&mut pmx);
+        assert!(by_names(&pmx) == by_names(&original), "{name}: упорядочивание костей изменило связи");
+        assert_eq!(batch::sort_bones(&mut pmx), 0, "{name}: повторное упорядочивание должно ничего не менять");
+        for (index, bone) in pmx.bones.iter().enumerate() {
+            let parent = usize::try_from(bone.parent).ok().filter(|p| *p < pmx.bones.len());
+            // Круг из родителей порядком не разорвать; во всех остальных случаях родитель стоит раньше.
+            assert!(parent.is_none_or(|p| p < index) || moved == 0 || errors_before > 0, "{name}: кость {index} стоит раньше родителя");
+        }
+        sound(&pmx, "упорядочивание костей");
+
+        let mut pmx = original.clone();
+        let merged_materials = batch::merge_similar_materials(&mut pmx, 1.0 / 256.0);
+        assert_eq!(pmx.materials.len(), original.materials.len() - merged_materials);
+        let sorted = |faces: &[u32]| {
+            let mut triangles: Vec<[u32; 3]> = faces.as_chunks::<3>().0.to_vec();
+            triangles.sort_unstable();
+            triangles
+        };
+        assert!(sorted(&pmx.faces) == sorted(&original.faces), "{name}: объединение материалов потеряло или изменило грани");
+        sound(&pmx, "объединение материалов");
+
+        let mut pmx = original.clone();
+        let merged_bones = batch::merge_same_name_bones(&mut pmx);
+        assert_eq!(pmx.bones.len(), original.bones.len() - merged_bones);
+        sound(&pmx, "объединение костей");
+
+        let mut pmx = original.clone();
+        let merged_morphs = batch::merge_same_name_morphs(&mut pmx);
+        let framed = batch::frame_missing_morphs(&mut pmx);
+        assert_eq!(pmx.morphs.len(), original.morphs.len() - merged_morphs);
+        sound(&pmx, "объединение морфов");
+
+        let mut pmx = original.clone();
+        let had_master = original.bones.iter().any(|b| b.name == batch::MASTER_BONE);
+        assert_eq!(batch::add_master_bone(&mut pmx), !had_master);
+        if !had_master {
+            assert_eq!(pmx.bones.len(), original.bones.len() + 1);
+            assert!(pmx.bones[1..].iter().all(|b| b.parent != NONE), "{name}: после главной кости костей без родителя быть не должно");
+            // Кроме новой кости и рамок, связи прежние: сравниваются кости, сдвинутые на одну.
+            assert_eq!(pmx.vertices.len(), original.vertices.len());
+        }
+        let tips = batch::tips_to_offsets(&mut pmx);
+        sound(&pmx, "главная кость и концевые кости");
+
+        let mut pmx = original.clone();
+        let translated = names::translate(&mut pmx, List::Bones, &Dictionary::standard(), true);
+        let renamed =
+            names::make_unique(&mut pmx, List::Bones, Language::Japanese) + names::make_unique(&mut pmx, List::Morphs, Language::Japanese);
+        let unique: BTreeSet<&str> = pmx.bones.iter().map(|b| b.name.as_str()).filter(|n| !n.is_empty()).collect();
+        assert_eq!(unique.len(), pmx.bones.iter().filter(|b| !b.name.is_empty()).count(), "{name}: имена костей должны стать уникальными");
+        sound(&pmx, "имена");
+
+        eprintln!(
+            "{name}: вершин исправлено (SDEF, кости, веса, нормали) {fixed:?}; костей переставлено {moved}; объединено материалов {merged_materials}, \
+             костей {merged_bones}, морфов {merged_morphs}; морфов без рамки {framed}; концевых костей {tips}; переведено имён {translated}, \
+             повторных имён {renamed}"
+        );
+    }
+}

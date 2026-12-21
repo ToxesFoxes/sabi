@@ -1,0 +1,20 @@
+//! Отрисовка моделей PMX на wgpu в стиле MikuMikuDance.
+//!
+//! Работа разбита на две части. `prepare` собирает буферы и читает текстуры
+//! на процессоре — это можно делать в фоновом потоке. `Renderer` переносит
+//! результат в видеопамять и рисует кадр в текстуру.
+
+mod camera;
+pub mod gizmo;
+mod gpu;
+mod headless;
+pub mod pick;
+mod prepare;
+pub mod shapes;
+
+pub use camera::Camera;
+pub use glam;
+pub use gpu::{COLOR_FORMAT, FrameSettings, ModelGpu, PointInstance, RenderTarget, Renderer};
+pub use headless::Headless;
+pub use prepare::{LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, TextureKey, describe_materials, prepare};
+pub use wgpu;
