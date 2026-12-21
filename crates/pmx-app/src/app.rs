@@ -26,6 +26,7 @@ use crate::gizmo::{self, GizmoTools};
 use crate::loader::{self, Loaded, Loading};
 use crate::panels::ListAction;
 use crate::selection::Selection;
+use crate::skeleton::{self, SkeletonTools};
 use crate::vertices::{self, SelectMode, VertexTools};
 use crate::{Launch, morphs, panels, props};
 
@@ -357,6 +358,7 @@ pub struct App {
     gizmo: GizmoTools,
     names: NameTools,
     append: AppendTools,
+    skeleton: SkeletonTools,
     /// Что сделала последняя авточистка, пока окно с отчётом не закрыто.
     clean_report: Option<Vec<String>>,
     /// Считать физику тел при воспроизведении движения.
@@ -414,6 +416,7 @@ impl App {
             gizmo: GizmoTools::default(),
             names: NameTools::default(),
             append: AppendTools::default(),
+            skeleton: SkeletonTools::default(),
             clean_report: None,
             physics_enabled: true,
             preview: None,
@@ -1793,6 +1796,24 @@ impl App {
                     self.clean_up(CleanUp::UnusedTextures);
                 }
             });
+            ui.menu_button("Скелет", |ui| {
+                if ui
+                    .add_enabled(has_model, egui::Button::new("Тела по выбранным костям…"))
+                    .on_hover_text("По телу на каждую выбранную кость; цепочкой с соединениями — для волос, юбок и хвостов")
+                    .clicked()
+                {
+                    ui.close();
+                    self.skeleton.bodies_open = true;
+                }
+                if ui
+                    .add_enabled(has_model, egui::Button::new("IK к выбранной кости…"))
+                    .on_hover_text("Новая кость IK, которая тянет к себе выбранную кость, сгибая кости выше неё")
+                    .clicked()
+                {
+                    ui.close();
+                    self.skeleton.ik_open = true;
+                }
+            });
             ui.menu_button("Поза", |ui| {
                 let posing = self.is_posing();
                 let toggle = if posing { "Выйти из режима позы" } else { "Режим позы" };
@@ -2517,6 +2538,11 @@ impl eframe::App for App {
         self.clean_window(&ctx);
         if let Some(model) = &mut self.model
             && let Some(message) = append::window(&ctx, model, &mut self.append)
+        {
+            self.notice = Some((message, Instant::now()));
+        }
+        if let Some(model) = &mut self.model
+            && let Some(message) = skeleton::windows(&ctx, model, &mut self.skeleton)
         {
             self.notice = Some((message, Instant::now()));
         }

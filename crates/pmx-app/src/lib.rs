@@ -11,6 +11,7 @@ mod morphs;
 mod panels;
 mod props;
 mod selection;
+mod skeleton;
 mod vertices;
 
 use std::path::PathBuf;

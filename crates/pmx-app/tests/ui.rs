@@ -2190,3 +2190,61 @@ fn a_pose_is_set_with_the_gizmo_saved_loaded_and_written_into_the_model() {
     assert!(!harness.state().is_posing());
     assert_eq!(*pmx(&harness), original);
 }
+
+#[test]
+fn bodies_joints_and_ik_are_built_from_the_selected_bones() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("skeleton", |p| {
+        // Прядь из трёх костей, висящая с головы.
+        for (n, y) in [(1, 8.0), (2, 6.0), (3, 4.0)] {
+            p.bones.push(Bone {
+                name: format!("прядь{n}"),
+                parent: n.max(1),
+                position: [3.0, y, 0.0],
+                tail_offset: [0.0, -2.0, 0.0],
+                ..Bone::default()
+            });
+        }
+    });
+    let original = pmx_of(&fixture);
+    let mut harness = open(&fixture.path, "bones");
+    click(&mut harness, "прядь1");
+    harness.get_by_label("прядь3").click_modifiers(Modifiers::SHIFT);
+    harness.run();
+    assert_eq!(harness.state().selected_all(List::Bones), [2, 3, 4]);
+
+    // Тела по выбранным костям: верх пряди следует за костью, остальное висит на соединениях.
+    menu(&mut harness, "Скелет", "Тела по выбранным костям…");
+    assert!(harness.query_by_label("Выбрано костей: 3. На каждую будет создано тело вдоль неё, с её именем.").is_some());
+    shot(&mut harness, "skeleton_bodies");
+    click(&mut harness, "Создать тела");
+    let p = pmx(&harness);
+    let made: Vec<(&str, BodyMode, i32)> = p.rigid_bodies[2..].iter().map(|b| (b.name.as_str(), b.mode, b.bone)).collect();
+    assert_eq!(made, [("прядь1", BodyMode::Static, 2), ("прядь2", BodyMode::Dynamic, 3), ("прядь3", BodyMode::Dynamic, 4)]);
+    assert!(near(p.rigid_bodies[2].position, [3.0, 7.0, 0.0], 1e-4), "тело лежит посередине кости");
+    let links: Vec<(i32, i32)> = p.joints[1..].iter().map(|j| (j.body_a, j.body_b)).collect();
+    assert_eq!(links, [(2, 3), (3, 4)]);
+    assert!(mmd_format::pmx::check(p).iter().all(|issue| issue.severity != mmd_format::pmx::Severity::Error));
+    // Созданное выбрано в своих списках.
+    assert_eq!(harness.state().selected_all(List::Bodies), [2, 3, 4]);
+    assert_eq!(harness.state().selected_all(List::Joints), [1, 2]);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Создать тела по костям"));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original, "всё создание — один шаг истории");
+
+    // Кость IK к концу пряди.
+    click(&mut harness, "прядь3");
+    assert_eq!(harness.state().selected_all(List::Bones), [4]);
+    menu(&mut harness, "Скелет", "IK к выбранной кости…");
+    click(&mut harness, "Создать IK");
+    let p = pmx(&harness);
+    assert_eq!(p.bones.len(), 6);
+    let ik = &p.bones[5];
+    assert_eq!((ik.name.as_str(), ik.parent, ik.ik.target), ("прядь3ＩＫ", 0, 4));
+    assert_eq!(ik.ik.links.iter().map(|l| l.bone).collect::<Vec<_>>(), [3, 2]);
+    assert_eq!(harness.state().selected(List::Bones), Some(5), "новая кость выбрана");
+    assert!(mmd_format::pmx::check(p).iter().all(|issue| issue.severity != mmd_format::pmx::Severity::Error));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original);
+}

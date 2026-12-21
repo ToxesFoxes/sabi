@@ -881,3 +881,26 @@ fn several_items_move_and_are_copied_together() {
     assert_eq!(errors(&pmx), vec![]);
     assert!(ops::duplicate_many(&mut pmx, List::Materials, &[0]).is_empty(), "материалы не копируются");
 }
+
+#[test]
+fn real_models_get_bodies_and_ik_built_from_their_bones() {
+    use pmx_doc::build::{self, BodyOptions, IkOptions};
+    for (path, original) in real_models() {
+        let before = errors(&original).len();
+        let mut pmx = original.clone();
+        // Тело на каждую кость модели, цепочками.
+        let all: Vec<usize> = (0..pmx.bones.len()).collect();
+        let built = build::bodies_for_bones(&mut pmx, &all, &BodyOptions::default());
+        assert_eq!(built.bodies.len(), all.len(), "{}", path.display());
+        let roots = original.bones.iter().filter(|b| usize::try_from(b.parent).ok().is_none_or(|p| p >= original.bones.len())).count();
+        assert_eq!(built.joints.len(), all.len() - roots, "соединение у каждого тела, кроме корневых: {}", path.display());
+        let sound = |b: &RigidBody| b.position.iter().chain(&b.rotation).chain(&b.size).all(|v| v.is_finite());
+        assert!(pmx.rigid_bodies[original.rigid_bodies.len()..].iter().all(sound), "{}", path.display());
+        // IK к последней кости, у которой есть родитель.
+        if let Some(end) = (0..original.bones.len()).rev().find(|&i| original.bones[i].parent >= 0) {
+            assert!(build::ik_for_bone(&mut pmx, end, &IkOptions::default()).is_some(), "{}", path.display());
+        }
+        assert_eq!(errors(&pmx).len(), before, "новых ошибок нет: {}", path.display());
+        assert!(survives_saving(&pmx), "{}", path.display());
+    }
+}

@@ -336,3 +336,36 @@ fn real_models_settle_instead_of_exploding() {
         assert!(farthest < 12.0, "{name}: тело улетело на {farthest} единиц — физика разлетелась");
     }
 }
+
+#[test]
+fn a_chain_built_from_bones_hangs_from_its_root() {
+    use pmx_doc::build::{self, BodyOptions};
+    // Прядь из четырёх костей торчит вбок: под физикой она должна повиснуть, не оторвавшись.
+    let mut pmx = Pmx::default();
+    pmx.bones.push(Bone { name: "голова".into(), parent: -1, position: [0.0, 10.0, 0.0], ..Bone::default() });
+    for n in 0..4 {
+        pmx.bones.push(Bone {
+            name: format!("прядь{n}"),
+            parent: n,
+            position: [2.0 * n as f32, 10.0, 0.0],
+            tail_offset: [2.0, 0.0, 0.0],
+            ..Bone::default()
+        });
+    }
+    let built = build::bodies_for_bones(&mut pmx, &[1, 2, 3, 4], &BodyOptions { swing: 60.0, ..BodyOptions::default() });
+    assert_eq!((built.bodies.len(), built.joints.len()), (4, 3));
+
+    let bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    let place = |world: &World, body: usize| world.body(body).unwrap().w_axis.truncate();
+    let (root, tip) = (place(&world, 0), place(&world, 3));
+    for _ in 0..180 {
+        world.advance(&bones, 1.0 / 60.0);
+    }
+    let hung = place(&world, 3);
+    assert!(hung.is_finite(), "{hung:?}");
+    assert!((place(&world, 0) - root).length() < 1e-4, "верхнее тело следует за костью и стоит");
+    assert!(hung.y < tip.y - 0.5, "конец пряди провис: {hung:?}");
+    // Соединения держат: конец не дальше от корня, чем был, с запасом на растяжение.
+    assert!((hung - root).length() < (tip - root).length() + 1.0, "{hung:?}");
+}
