@@ -376,7 +376,7 @@ fn set_normals(pmx: &mut Pmx, directions: HashMap<usize, Vec3>) -> usize {
 }
 
 /// Имя парной кости с другой стороны тела: «左腕» ↔ «右腕», «arm_L» ↔ «arm_R».
-fn other_side(name: &str) -> Option<String> {
+pub(crate) fn other_side(name: &str) -> Option<String> {
     for (a, b) in [("左", "右"), ("Left", "Right"), ("left", "right")] {
         for (from, to) in [(a, b), (b, a)] {
             if name.contains(from) {

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 pub use app::{APP_NAME, App};
 pub use batch::Batch;
+pub use vertices::BrushMode;
 
 /// Параметры запуска.
 #[derive(Default)]

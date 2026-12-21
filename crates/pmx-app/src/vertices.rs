@@ -5,10 +5,30 @@ use mmd_format::pmx::{Pmx, Skinning};
 use pmx_doc::ops::{self, mesh};
 use pmx_doc::{Sections, weights};
 
-use crate::app::OpenModel;
-use crate::props::{number_row, reference_row, section, vector_row};
+use crate::app::{OpenModel, WARNING_COLOR};
+use crate::props::{combo_row, number_row, reference_row, section, vector_row};
 
 /// Состояние инструментов вкладки. В историю правок не входит.
+/// Что кисть весов делает с вершинами под ней.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushMode {
+    /// Прибавляет вес выбранной кости.
+    Add,
+    /// Убавляет вес выбранной кости.
+    Subtract,
+    /// Доводит вес выбранной кости до значения поля «Вес».
+    Blend,
+    /// Сглаживает веса всех костей по соседям сетки.
+    Smooth,
+}
+
+const BRUSH_MODES: [(BrushMode, &str); 4] = [
+    (BrushMode::Add, "прибавлять"),
+    (BrushMode::Subtract, "убавлять"),
+    (BrushMode::Blend, "доводить до веса"),
+    (BrushMode::Smooth, "сглаживать"),
+];
+
 pub struct VertexTools {
     /// Выбирать только вершины, обращённые к камере.
     pub facing_only: bool,
@@ -26,6 +46,18 @@ pub struct VertexTools {
     pub keep_edges: bool,
     /// Откуда начата рамка выбора в 3D-виде.
     pub drag_start: Option<egui::Pos2>,
+    /// Левая кнопка в 3D-виде красит веса, а не выбирает вершины.
+    pub brush: bool,
+    pub brush_mode: BrushMode,
+    /// Радиус кисти в точках экрана.
+    pub brush_radius: f32,
+    /// Сила одного мазка в середине кисти.
+    pub brush_strength: f32,
+    /// Где поставлен последний мазок и номер прохода кисти: проход — один шаг отмены.
+    pub last_dab: Option<egui::Pos2>,
+    pub stroke: u64,
+    /// На каком расстоянии от зеркальной точки ищется парная вершина.
+    pub mirror_tolerance: f32,
 }
 
 impl Default for VertexTools {
@@ -42,6 +74,13 @@ impl Default for VertexTools {
             keep_seams: true,
             keep_edges: true,
             drag_start: None,
+            brush: false,
+            brush_mode: BrushMode::Add,
+            brush_radius: 40.0,
+            brush_strength: 0.2,
+            last_dab: None,
+            stroke: 0,
+            mirror_tolerance: 0.01,
         }
     }
 }
@@ -223,6 +262,59 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
             let to = tools.replace_with;
             reweigh(model, "Заменить кость в привязке", &|s| weights::replace_bone(s, bone, to));
         }
+
+        section(ui, "Кисть и перенос весов");
+        ui.checkbox(&mut tools.brush, "Кисть весов").on_hover_text(
+            "Левая кнопка в 3D-виде не выбирает вершины, а красит вес выбранной кости. Один проход кисти — один шаг отмены.",
+        );
+        if tools.brush {
+            egui::Grid::new("кисть весов").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                let titles: Vec<String> = BRUSH_MODES.iter().map(|(_, title)| (*title).to_owned()).collect();
+                let current = BRUSH_MODES.iter().position(|(mode, _)| *mode == tools.brush_mode).unwrap_or(0);
+                if let Some(pick) = combo_row(ui, "Действие", "действие кисти", current, &titles) {
+                    tools.brush_mode = BRUSH_MODES[pick].0;
+                }
+                let label = ui.label("Радиус, точек");
+                ui.add(egui::Slider::new(&mut tools.brush_radius, 4.0..=300.0).fixed_decimals(0)).labelled_by(label.id);
+                ui.end_row();
+                let label = ui.label("Сила");
+                ui.add(egui::Slider::new(&mut tools.brush_strength, 0.01..=1.0)).labelled_by(label.id);
+                ui.end_row();
+            });
+            match tools.brush_mode {
+                BrushMode::Smooth => ui.weak("Сглаживаются веса всех костей: вершина сдвигается к среднему своих соседей по сетке."),
+                _ if !has_bone => ui.colored_label(WARNING_COLOR, "Выберите кость выше: кисть красит её вес."),
+                BrushMode::Blend => ui.weak("Вес доводится до значения поля «Вес» выше."),
+                _ => ui.weak("К краю кисти сила спадает до нуля."),
+            };
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Сгладить веса"))
+                .on_hover_text("Веса выбранных вершин сдвигаются наполовину к среднему их соседей по сетке")
+                .clicked()
+            {
+                let touched: Vec<(usize, f32)> = selected.iter().map(|&i| (i, 0.5)).collect();
+                let changed = model.doc.edit("Сгладить веса", Sections::VERTICES, |p| weights::smooth(p, &touched));
+                notice = Some(format!("Сглажено вершин: {changed}"));
+            }
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Перенести с другой стороны"))
+                .on_hover_text("Выбранные вершины получают веса вершин, зеркальных им по X; кости заменяются парными (左 ↔ 右, _L ↔ _R)")
+                .clicked()
+            {
+                let tolerance = tools.mirror_tolerance;
+                let report = model.doc.edit("Зеркальный перенос весов", Sections::VERTICES, |p| {
+                    weights::mirror(p, &selected, tolerance)
+                });
+                notice = Some(format!("Перенесено вершин: {}, без пары: {}", report.copied, report.unmatched));
+            }
+        });
+        egui::Grid::new("допуск зеркала").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            if let Some(v) = number_row(ui, "Допуск зеркала", tools.mirror_tolerance, 0.001, 0.0001..=10.0) {
+                tools.mirror_tolerance = v;
+            }
+        });
 
         section(ui, "Материал");
         egui::Grid::new("материал вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {

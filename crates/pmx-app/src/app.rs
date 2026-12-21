@@ -27,7 +27,7 @@ use crate::loader::{self, Loaded, Loading};
 use crate::panels::ListAction;
 use crate::selection::Selection;
 use crate::skeleton::{self, SkeletonTools};
-use crate::vertices::{self, SelectMode, VertexTools};
+use crate::vertices::{self, BrushMode, SelectMode, VertexTools};
 use crate::{Launch, morphs, panels, props};
 
 pub const APP_NAME: &str = "Sabi";
@@ -1188,6 +1188,81 @@ impl App {
         model.select_vertices(picked, mode);
     }
 
+    /// Кисть весов: пока левая кнопка зажата, вершины под кистью получают мазок
+    /// за мазком. Весь проход от нажатия до отпускания — один шаг отмены.
+    fn brush_in_view(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+        let primary = egui::PointerButton::Primary;
+        let (pointer, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
+        if response.drag_started_by(primary) {
+            self.vertex_tools.stroke += 1;
+            self.vertex_tools.last_dab = None;
+        }
+        // Первый мазок ложится там, где кнопку нажали; щелчок без движения — тоже мазок.
+        let at = if response.drag_started_by(primary) {
+            pressed.or(pointer)
+        } else if response.dragged_by(primary) {
+            pointer
+        } else if response.clicked_by(primary) {
+            self.vertex_tools.stroke += 1;
+            self.vertex_tools.last_dab = None;
+            pointer
+        } else {
+            None
+        };
+        let Some(at) = at else { return };
+        let radius = self.vertex_tools.brush_radius.max(1.0);
+        // Следующий мазок — когда кисть отошла от прошлого на четверть радиуса:
+        // так сила прохода не зависит от частоты кадров.
+        if self.vertex_tools.last_dab.is_some_and(|last| last.distance(at) < radius * 0.25) {
+            return;
+        }
+        self.vertex_tools.last_dab = Some(at);
+
+        let (positions, normals) = self.shown_vertices();
+        let view = PickView::new(&self.camera, rect.width(), rect.height());
+        let tools = &self.vertex_tools;
+        let (bone, mode, strength, target, facing_only) =
+            (tools.bone, tools.brush_mode, tools.brush_strength, tools.weight, tools.facing_only);
+        let key = 0x6272_7573_6800_0000 | tools.stroke;
+        let Some(model) = &mut self.model else { return };
+        let pmx = model.doc.pmx();
+        if mode != BrushMode::Smooth && usize::try_from(bone).ok().is_none_or(|b| b >= pmx.bones.len()) {
+            self.notice = Some(("Кисть красит вес кости: выберите кость на вкладке вершин".to_owned(), Instant::now()));
+            return;
+        }
+        let pickable = vertices::pickable_vertices(pmx, &model.hidden);
+        let allowed = |i: usize| pickable[i] && (!facing_only || view.faces_camera(positions[i], normals[i]));
+        let centre = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
+        let reach = pmx_render::glam::Vec2::splat(radius);
+        // Сила спадает от середины кисти к краю.
+        let touched: Vec<(usize, f32)> = pick::in_rect(&view, &positions, centre - reach, centre + reach, allowed)
+            .into_iter()
+            .filter_map(|i| {
+                let distance = (view.project(positions[i])? - centre).length();
+                (distance < radius).then(|| (i, 1.0 - distance / radius))
+            })
+            .collect();
+        if touched.is_empty() {
+            return;
+        }
+        model.doc.edit_held("Кисть весов", Sections::VERTICES, key, |p| match mode {
+            BrushMode::Add => pmx_doc::weights::paint(p, bone, &touched, pmx_doc::weights::Brush::Add, strength),
+            BrushMode::Subtract => pmx_doc::weights::paint(p, bone, &touched, pmx_doc::weights::Brush::Subtract, strength),
+            BrushMode::Blend => pmx_doc::weights::paint(p, bone, &touched, pmx_doc::weights::Brush::Blend { target }, strength),
+            BrushMode::Smooth => {
+                let scaled: Vec<(usize, f32)> = touched.iter().map(|&(i, force)| (i, force * strength)).collect();
+                pmx_doc::weights::smooth(p, &scaled)
+            }
+        });
+        ui.ctx().request_repaint();
+    }
+
+    /// Включить кисть весов с такими настройками — то же, что галочка и поля на вкладке вершин.
+    pub fn set_weight_brush(&mut self, bone: i32, mode: BrushMode, radius: f32, strength: f32) {
+        let tools = &mut self.vertex_tools;
+        (tools.brush, tools.bone, tools.brush_mode, tools.brush_radius, tools.brush_strength) = (true, bone, mode, radius, strength);
+    }
+
     /// Выбор кости, тела или соединения щелчком в 3D-виде. Повторный щелчок по
     /// тому же месту перебирает объекты, стоящие друг за другом. С `add` (зажат
     /// Ctrl) объект добавляется к выбранным или убирается из них.
@@ -2067,7 +2142,9 @@ impl App {
                 ui.weak("Модель не открыта");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let hint = if self.tab == Tab::Faces {
+                let hint = if self.tab == Tab::Vertices && self.vertex_tools.brush {
+                    "ЛКМ — кисть весов · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб"
+                } else if self.tab == Tab::Faces {
                     "ЛКМ: щелчок — грань, рамка — вершины · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб"
                 } else if self.picks_vertices() {
                     "ЛКМ — выбор вершин · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб"
@@ -2416,6 +2493,8 @@ impl App {
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
         let with_gizmo = (gizmo::has_gizmo(self.tab) || self.morph_editing().is_some()) && self.model.is_some();
         let posed = self.playback.is_some();
+        // С кистью весов левая кнопка красит: манипулятор ей мешал бы.
+        let brushing = self.tab == Tab::Vertices && self.vertex_tools.brush;
         // В режиме позы манипулятор стоит на показанной кости и меняет позу, а не модель.
         let pose_origin = self.pose_origin();
         let mut busy = false;
@@ -2427,7 +2506,7 @@ impl App {
             }
         } else {
             match &mut self.model {
-                Some(model) if with_gizmo && !posed => busy = self.gizmo.interact(ui, &response, rect, &view, self.tab, model),
+                Some(model) if with_gizmo && !posed && !brushing => busy = self.gizmo.interact(ui, &response, rect, &view, self.tab, model),
                 _ => self.gizmo.release(),
             }
         }
@@ -2459,7 +2538,9 @@ impl App {
         if response.double_clicked() && !selecting {
             self.frame_model = true;
         }
-        if selecting && !busy {
+        if selecting && !busy && brushing {
+            self.brush_in_view(ui, &response, rect);
+        } else if selecting && !busy {
             self.select_in_view(ui, &response, rect);
         } else if !boxing {
             self.selection_rect = None;
@@ -2531,14 +2612,23 @@ impl App {
             painter.rect_stroke(frame, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(255, 160, 40)), egui::StrokeKind::Inside);
         }
 
+        // Круг кисти весов под указателем.
+        if brushing && let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|at| rect.contains(*at)) {
+            let stroke = egui::Stroke::new(1.5, Color32::from_rgb(255, 160, 40));
+            ui.painter().with_clip_rect(rect).circle_stroke(at, self.vertex_tools.brush_radius, stroke);
+        }
+
         if with_gizmo {
             let posing = self.is_posing() && self.tab == Tab::Bones;
             if let Some(origin) = pose_origin {
                 self.gizmo.paint_free(&ui.painter().with_clip_rect(rect), rect, &view, origin);
-            } else if let Some(model) = self.model.as_ref().filter(|_| !posed) {
+            } else if let Some(model) = self.model.as_ref().filter(|_| !posed && !brushing) {
                 self.gizmo.paint(&ui.painter().with_clip_rect(rect), rect, &view, self.tab, model);
             }
-            self.gizmo.toolbar(ui, rect, self.tab, posed && !posing, posing);
+            // С кистью весов манипулятора нет, и его кнопки только сбивали бы с толку.
+            if !brushing {
+                self.gizmo.toolbar(ui, rect, self.tab, posed && !posing, posing);
+            }
         }
 
         if self.model.is_none() && self.loading.is_none() {

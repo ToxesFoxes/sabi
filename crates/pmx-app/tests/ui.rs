@@ -2309,3 +2309,54 @@ fn rows_are_copied_and_pasted_as_csv_and_the_model_goes_to_a_file_and_back() {
     undo(&mut harness);
     assert_eq!(*pmx(&harness), original, "весь импорт — один шаг истории");
 }
+
+#[test]
+fn weights_are_painted_with_a_brush_mirrored_and_smoothed() {
+    use eframe::egui::vec2;
+    use pmx_app::BrushMode;
+    use pmx_doc::weights::{influences, weight_of};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("brush");
+    let original = pmx_of(&fixture);
+    let mut harness = open(&fixture.path, "vertices");
+    let on_head = |harness: &Harness<'_, App>, vertex: usize| weight_of(&pmx(harness).vertices[vertex].skinning, 1);
+
+    // Проход кистью у правого верхнего угла квадрата красит вес кости «голова» только там.
+    harness.state_mut().set_weight_brush(1, BrushMode::Add, 60.0, 0.5);
+    harness.run();
+    let corner = at(&harness, [5.0, 10.0, 0.0]);
+    drag(&mut harness, corner + vec2(-10.0, 0.0), corner + vec2(10.0, 0.0));
+    let first = on_head(&harness, 2);
+    assert!(first > 0.3, "{first}");
+    assert_eq!([on_head(&harness, 0), on_head(&harness, 1), on_head(&harness, 3)], [0.0; 3], "вершины вне кисти не тронуты");
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Кисть весов"));
+    assert!(harness.state().selected_vertices().is_empty(), "кисть вершины не выбирает");
+    shot(&mut harness, "brush");
+    // Второй проход добавляет ещё; каждый проход — свой шаг отмены.
+    drag(&mut harness, corner + vec2(-10.0, 0.0), corner + vec2(10.0, 0.0));
+    assert!(on_head(&harness, 2) > first);
+    undo(&mut harness);
+    assert_eq!(on_head(&harness, 2), first);
+
+    // Кисть выключена: вершину слева выбирают щелчком и переносят на неё веса с правой стороны.
+    click(&mut harness, "Кисть весов");
+    let left = at(&harness, [-5.0, 10.0, 0.0]);
+    drag(&mut harness, left, left);
+    assert_eq!(harness.state().selected_vertices(), [1]);
+    click(&mut harness, "Перенести с другой стороны");
+    assert_eq!(pmx(&harness).vertices[1].skinning, pmx(&harness).vertices[2].skinning);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Зеркальный перенос весов"));
+
+    // Сглаживание размывает границу: нижние вершины получают часть веса головы от соседей.
+    click(&mut harness, "Выбрать все");
+    click(&mut harness, "Сгладить веса");
+    assert!(on_head(&harness, 0) > 0.05 && on_head(&harness, 3) > 0.05);
+    for vertex in &pmx(&harness).vertices {
+        let total: f32 = influences(&vertex.skinning).iter().map(|(_, weight)| weight).sum();
+        assert!((total - 1.0).abs() < 1e-5);
+    }
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(*pmx(&harness), original);
+}

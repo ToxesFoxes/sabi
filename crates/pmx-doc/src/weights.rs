@@ -2,7 +2,9 @@
 //! в которой веса неотрицательны и в сумме дают единицу, а костей не
 //! больше четырёх — то есть годную для записи в PMX.
 
-use mmd_format::pmx::Skinning;
+use std::collections::HashMap;
+
+use mmd_format::pmx::{Pmx, Skinning};
 
 /// Кости вершины с ненулевым весом. Повторы одной кости сложены.
 pub fn influences(skinning: &Skinning) -> Vec<(i32, f32)> {
@@ -118,6 +120,202 @@ pub fn replace_bone(skinning: &Skinning, from: i32, to: i32) -> Skinning {
     rebuild(skinning, &merged)
 }
 
+/// Что кисть делает с весом кости.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Brush {
+    /// Прибавляет вес.
+    Add,
+    /// Убавляет вес.
+    Subtract,
+    /// Доводит вес до заданного.
+    Blend { target: f32 },
+}
+
+/// Мазок кисти по весу кости `bone`. `touched` — вершины под кистью и сила
+/// кисти в каждой из них (единица в середине, ноль у края). Остальные кости
+/// вершины делят остаток в прежних пропорциях. Возвращает число изменённых вершин.
+pub fn paint(pmx: &mut Pmx, bone: i32, touched: &[(usize, f32)], brush: Brush, strength: f32) -> usize {
+    let mut changed = 0;
+    for &(index, force) in touched {
+        let Some(vertex) = pmx.vertices.get_mut(index) else { continue };
+        let amount = strength * force.clamp(0.0, 1.0);
+        if !amount.is_finite() || amount <= 0.0 {
+            continue;
+        }
+        let now = weight_of(&normalize(&vertex.skinning), bone);
+        let wanted = match brush {
+            Brush::Add => now + amount,
+            Brush::Subtract => now - amount,
+            Brush::Blend { target } => now + (target - now) * amount.min(1.0),
+        };
+        let painted = set_weight(&normalize(&vertex.skinning), bone, wanted);
+        if painted != vertex.skinning {
+            vertex.skinning = painted;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Сгладить веса: каждая вершина из `touched` сдвигается к среднему своих
+/// соседей по сетке на долю, заданную её силой (0 — не меняется, 1 — берёт
+/// среднее целиком). Вершины, стоящие в одной точке (шов развёртки), считаются
+/// одной и получают одинаковые веса. Возвращает число изменённых вершин.
+pub fn smooth(pmx: &mut Pmx, touched: &[(usize, f32)]) -> usize {
+    let count = pmx.vertices.len();
+    let mut force = vec![0.0f32; count];
+    for &(index, value) in touched {
+        if let Some(slot) = force.get_mut(index) {
+            *slot = slot.max(value.clamp(0.0, 1.0));
+        }
+    }
+    // Вершины в одной точке объединены в узел: у него общие соседи и общий результат.
+    let mut node_of_place: HashMap<[u32; 3], usize> = HashMap::new();
+    let node: Vec<usize> = pmx
+        .vertices
+        .iter()
+        .map(|v| {
+            let next = node_of_place.len();
+            *node_of_place.entry(v.position.map(f32::to_bits)).or_insert(next)
+        })
+        .collect();
+    let nodes = node_of_place.len();
+    let mut active = vec![false; nodes];
+    for (index, value) in force.iter().enumerate() {
+        active[node[index]] |= *value > 0.0;
+    }
+    let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+    for face in pmx.faces.as_chunks::<3>().0 {
+        let Ok(corners) = <[usize; 3]>::try_from(face.iter().map(|v| *v as usize).filter(|v| *v < count).collect::<Vec<_>>()) else {
+            continue;
+        };
+        for (k, &corner) in corners.iter().enumerate() {
+            if active[node[corner]] {
+                for other in [corners[(k + 1) % 3], corners[(k + 2) % 3]] {
+                    if node[other] != node[corner] && !neighbours[node[corner]].contains(&other) {
+                        neighbours[node[corner]].push(other);
+                    }
+                }
+            }
+        }
+    }
+    // Все новые веса считаются по состоянию до сглаживания.
+    let mut average: Vec<Option<Vec<(i32, f32)>>> = vec![None; nodes];
+    for (at, around) in neighbours.iter().enumerate().filter(|(_, around)| !around.is_empty()) {
+        let mut sum: Vec<(i32, f32)> = Vec::new();
+        for &vertex in around {
+            for (bone, weight) in influences(&normalize(&pmx.vertices[vertex].skinning)) {
+                match sum.iter_mut().find(|(b, _)| *b == bone) {
+                    Some(entry) => entry.1 += weight,
+                    None => sum.push((bone, weight)),
+                }
+            }
+        }
+        sum.iter_mut().for_each(|entry| entry.1 /= around.len() as f32);
+        average[at] = Some(sum);
+    }
+    let mut changed = 0;
+    for index in 0..count {
+        let (Some(target), true) = (&average[node[index]], force[index] > 0.0) else { continue };
+        let own = normalize(&pmx.vertices[index].skinning);
+        let mut mixed: Vec<(i32, f32)> = influences(&own).into_iter().map(|(bone, weight)| (bone, weight * (1.0 - force[index]))).collect();
+        for &(bone, weight) in target {
+            match mixed.iter_mut().find(|(b, _)| *b == bone) {
+                Some(entry) => entry.1 += weight * force[index],
+                None => mixed.push((bone, weight * force[index])),
+            }
+        }
+        // Следы веса меньше тысячной только занимают место в привязке.
+        mixed.retain(|(_, weight)| *weight >= 1e-3);
+        let smoothed = rebuild(&own, &mixed);
+        if smoothed != pmx.vertices[index].skinning {
+            pmx.vertices[index].skinning = smoothed;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Что получилось при зеркальном переносе.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mirrored {
+    pub copied: usize,
+    /// Вершин, у которых на другой стороне не нашлось пары.
+    pub unmatched: usize,
+}
+
+/// Перенести на вершины `vertices` веса вершин, стоящих зеркально им
+/// относительно плоскости X = 0 (не дальше `tolerance` от зеркальной точки).
+/// Кости заменяются парными с другой стороны («左腕» ↔ «右腕»); кость без пары
+/// остаётся собой. Вершины на самой плоскости не трогаются.
+pub fn mirror(pmx: &mut Pmx, vertices: &[usize], tolerance: f32) -> Mirrored {
+    let tolerance = tolerance.max(1e-6);
+    let cell = |p: [f32; 3]| p.map(|v| (v / tolerance).floor() as i64);
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    for (index, vertex) in pmx.vertices.iter().enumerate() {
+        if vertex.position.iter().all(|v| v.is_finite()) {
+            grid.entry(cell(vertex.position)).or_default().push(index);
+        }
+    }
+    let by_name: HashMap<&str, usize> = pmx.bones.iter().enumerate().rev().map(|(i, b)| (b.name.as_str(), i)).collect();
+    let pair: Vec<i32> = pmx
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| crate::ops::mesh::other_side(&b.name).and_then(|name| by_name.get(name.as_str()).copied()).unwrap_or(i) as i32)
+        .collect();
+    let paired = |bone: i32| usize::try_from(bone).ok().and_then(|b| pair.get(b)).copied().unwrap_or(bone);
+    let flipped = |v: [f32; 3]| [-v[0], v[1], v[2]];
+
+    let mut report = Mirrored::default();
+    let mut results: Vec<(usize, Skinning)> = Vec::new();
+    for &index in vertices {
+        let Some(vertex) = pmx.vertices.get(index) else { continue };
+        if vertex.position[0].abs() <= tolerance {
+            continue;
+        }
+        let wanted = flipped(vertex.position);
+        let home = cell(wanted);
+        let mut best: Option<(usize, f32)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for &candidate in grid.get(&[home[0] + dx, home[1] + dy, home[2] + dz]).map_or(&[][..], Vec::as_slice) {
+                        let p = pmx.vertices[candidate].position;
+                        let distance = ((p[0] - wanted[0]).powi(2) + (p[1] - wanted[1]).powi(2) + (p[2] - wanted[2]).powi(2)).sqrt();
+                        if distance <= tolerance && best.is_none_or(|(_, nearest)| distance < nearest) {
+                            best = Some((candidate, distance));
+                        }
+                    }
+                }
+            }
+        }
+        let Some((source, _)) = best else {
+            report.unmatched += 1;
+            continue;
+        };
+        let mirrored = match pmx.vertices[source].skinning {
+            Skinning::Bdef1 { bone } => Skinning::Bdef1 { bone: paired(bone) },
+            Skinning::Bdef2 { bones, weight } => Skinning::Bdef2 { bones: bones.map(paired), weight },
+            Skinning::Bdef4 { bones, weights } => Skinning::Bdef4 { bones: bones.map(paired), weights },
+            Skinning::Qdef { bones, weights } => Skinning::Qdef { bones: bones.map(paired), weights },
+            // Точки сферической привязки отражаются вместе с вершиной.
+            Skinning::Sdef { bones, weight, c, r0, r1 } => {
+                Skinning::Sdef { bones: bones.map(paired), weight, c: flipped(c), r0: flipped(r0), r1: flipped(r1) }
+            }
+        };
+        results.push((index, mirrored));
+    }
+    // Источники читались до записи: перенос «крест-накрест» не портит сам себя.
+    for (index, skinning) in results {
+        if pmx.vertices[index].skinning != skinning {
+            pmx.vertices[index].skinning = skinning;
+            report.copied += 1;
+        }
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +395,78 @@ mod tests {
         assert!(matches!(set_weight(&sdef, 3, 0.2), Skinning::Bdef4 { .. }));
         let qdef = Skinning::Qdef { bones: [1, 2, 3, 4], weights: [0.25; 4] };
         assert!(matches!(set_weight(&qdef, 1, 0.4), Skinning::Qdef { .. }));
+    }
+
+    fn strip() -> Pmx {
+        use mmd_format::pmx::{Bone, Vertex};
+        // Полоса из трёх пар вершин: слева целиком на кости 0, справа — на кости 1.
+        let mut pmx = Pmx::default();
+        for name in ["左腕", "右腕", "頭"] {
+            pmx.bones.push(Bone { name: name.into(), ..Bone::default() });
+        }
+        for (x, bone) in [(-2.0, 0), (0.0, 0), (2.0, 1)] {
+            for y in [0.0, 1.0] {
+                pmx.vertices.push(Vertex { position: [x, y, 0.0], skinning: Skinning::Bdef1 { bone }, ..Vertex::default() });
+            }
+        }
+        pmx.faces = vec![0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4];
+        pmx
+    }
+
+    #[test]
+    fn the_brush_adds_takes_away_and_blends() {
+        let mut pmx = strip();
+        // Середина кисти — полная сила, край — половина, вне кисти вершин нет.
+        assert_eq!(paint(&mut pmx, 2, &[(0, 1.0), (1, 0.5), (99, 1.0)], Brush::Add, 0.4), 2);
+        assert!((weight_of(&pmx.vertices[0].skinning, 2) - 0.4).abs() < 1e-6);
+        assert!((weight_of(&pmx.vertices[1].skinning, 2) - 0.2).abs() < 1e-6);
+        assert!((weight_of(&pmx.vertices[0].skinning, 0) - 0.6).abs() < 1e-6, "прежняя кость отдала вес");
+        assert_eq!(pmx.vertices[2].skinning, Skinning::Bdef1 { bone: 0 }, "вершина вне кисти не тронута");
+
+        paint(&mut pmx, 2, &[(0, 1.0)], Brush::Blend { target: 1.0 }, 0.5);
+        assert!((weight_of(&pmx.vertices[0].skinning, 2) - 0.7).abs() < 1e-6, "полпути от 0.4 до 1");
+        paint(&mut pmx, 2, &[(0, 1.0), (1, 1.0)], Brush::Subtract, 5.0);
+        assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }, "убавлять ниже нуля некуда");
+        assert_eq!(pmx.vertices[1].skinning, Skinning::Bdef1 { bone: 0 });
+        assert_eq!(paint(&mut pmx, 2, &[(0, 0.0)], Brush::Add, 1.0), 0, "нулевая сила ничего не меняет");
+    }
+
+    #[test]
+    fn smoothing_blends_a_hard_border_and_keeps_seams_together() {
+        let mut pmx = strip();
+        // Шов: вторая вершина в той же точке, что и вершина 2, в гранях не участвует.
+        let twin = pmx.vertices[2].clone();
+        pmx.vertices.push(twin);
+        let middle = [(2, 1.0), (3, 1.0), (6, 1.0)];
+        assert_eq!(smooth(&mut pmx, &middle), 3);
+        let on_right = |pmx: &Pmx, v: usize| weight_of(&pmx.vertices[v].skinning, 1);
+        assert!(on_right(&pmx, 2) > 0.2 && on_right(&pmx, 2) < 0.8, "граница размыта: {}", on_right(&pmx, 2));
+        assert_eq!(pmx.vertices[6].skinning, pmx.vertices[2].skinning, "вершины шва получили одинаковые веса");
+        assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }, "невыбранные вершины не тронуты");
+        for vertex in &pmx.vertices {
+            let total: f32 = influences(&vertex.skinning).iter().map(|(_, w)| w).sum();
+            assert!((total - 1.0).abs() < 1e-5);
+        }
+        // Половинная сила сдвигает вполовину.
+        let mut half = strip();
+        smooth(&mut half, &[(2, 0.5)]);
+        let mut full = strip();
+        smooth(&mut full, &[(2, 1.0)]);
+        assert!((on_right(&half, 2) * 2.0 - on_right(&full, 2)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn weights_cross_to_the_other_side_onto_paired_bones() {
+        let mut pmx = strip();
+        // Справа веса расписаны: правая рука и голова.
+        pmx.vertices[4].skinning = Skinning::Bdef2 { bones: [1, 2], weight: 0.75 };
+        let report = mirror(&mut pmx, &[0, 1, 2, 99], 0.01);
+        // Вершина 0 взяла веса вершины 4 с парной костью; вершина 1 зеркальна вершине 5, которая целиком на правой руке.
+        assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 2], weight: 0.75 });
+        assert_eq!(pmx.vertices[1].skinning, Skinning::Bdef1 { bone: 0 });
+        assert_eq!(report, Mirrored { copied: 1, unmatched: 0 }, "вершина на плоскости не считается, вершина 1 не изменилась");
+        // Пары нет: вершина остаётся как была.
+        pmx.vertices[5].position = [2.5, 1.0, 0.0];
+        assert_eq!(mirror(&mut pmx, &[1], 0.01), Mirrored { copied: 0, unmatched: 1 });
     }
 }

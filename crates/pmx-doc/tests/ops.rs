@@ -1043,3 +1043,32 @@ fn real_models_survive_the_trip_through_csv() {
         println!("{}: сверено списков {compared} из 4, текст {} КБ", path.display(), text.len() / 1024);
     }
 }
+
+#[test]
+fn real_models_keep_sound_weights_after_smoothing_and_mirroring() {
+    use pmx_doc::weights;
+    for (path, original) in real_models() {
+        let before = errors(&original).len();
+        let mut pmx = original.clone();
+        let count = pmx.vertices.len();
+        let everything: Vec<(usize, f32)> = (0..count).map(|i| (i, 0.5)).collect();
+        let smoothed = weights::smooth(&mut pmx, &everything);
+        let report = weights::mirror(&mut pmx, &(0..count).collect::<Vec<_>>(), 0.01);
+        for (index, vertex) in pmx.vertices.iter().enumerate() {
+            if vertex.skinning == original.vertices[index].skinning {
+                continue;
+            }
+            let (bones, weights, used) = vertex.skinning.influences();
+            let total: f32 = weights[..used].iter().sum();
+            assert!(
+                (total - 1.0).abs() < 1e-3 && weights.iter().all(|w| w.is_finite() && *w >= 0.0),
+                "{}: вершина {index}",
+                path.display()
+            );
+            assert!(bones[..used].iter().all(|b| (0..pmx.bones.len() as i32).contains(b)), "{}: вершина {index}", path.display());
+        }
+        assert!(errors(&pmx).len() <= before, "новых ошибок нет: {}", path.display());
+        assert!(survives_saving(&pmx), "{}", path.display());
+        println!("{}: сглажено {smoothed} из {count}, перенесено {}, без пары {}", path.display(), report.copied, report.unmatched);
+    }
+}
