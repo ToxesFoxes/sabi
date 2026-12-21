@@ -116,6 +116,9 @@ pub enum Grab {
         morph: usize,
         taken: Vec<(usize, [f32; 3], [f32; 3])>,
     },
+    /// Несколько объектов разом: преобразуются вместе, вокруг общей середины.
+    /// Первый — главный: его собственные оси становятся осями манипулятора.
+    Many(Vec<Grab>),
 }
 
 impl Grab {
@@ -184,6 +187,38 @@ impl Grab {
         Some(Grab::Joint { index, position: j.position, rotation: j.rotation })
     }
 
+    fn many(mut taken: Vec<Grab>) -> Option<Self> {
+        match taken.len() {
+            0 => None,
+            1 => taken.pop(),
+            _ => Some(Grab::Many(taken)),
+        }
+    }
+
+    /// Несколько костей, главная первой; с `with_children` — каждая со своими потомками.
+    pub fn bones(pmx: &Pmx, indices: &[usize], with_children: bool) -> Option<Self> {
+        Self::many(indices.iter().filter_map(|&i| Grab::bone(pmx, i, with_children)).collect())
+    }
+
+    /// Несколько тел, главное первым.
+    pub fn bodies(pmx: &Pmx, indices: &[usize]) -> Option<Self> {
+        Self::many(indices.iter().filter_map(|&i| Grab::body(pmx, i)).collect())
+    }
+
+    /// Несколько соединений, главное первым.
+    pub fn joints(pmx: &Pmx, indices: &[usize]) -> Option<Self> {
+        Self::many(indices.iter().filter_map(|&i| Grab::joint(pmx, i)).collect())
+    }
+
+    /// Взяты только тела: растягивать их можно лишь вдоль собственных осей.
+    pub fn is_bodies(&self) -> bool {
+        match self {
+            Grab::Body { .. } => true,
+            Grab::Many(taken) => taken.iter().all(Grab::is_bodies),
+            _ => false,
+        }
+    }
+
     /// Разделы модели, которые меняет преобразование взятого.
     pub fn sections(&self) -> Sections {
         match self {
@@ -192,6 +227,7 @@ impl Grab {
             Grab::Body { .. } => Sections::BODIES,
             Grab::Joint { .. } => Sections::JOINTS,
             Grab::MorphVertices { .. } => Sections::MORPHS,
+            Grab::Many(taken) => taken.iter().fold(Sections::NONE, |all, grab| all | grab.sections()),
         }
     }
 
@@ -204,6 +240,7 @@ impl Grab {
             Grab::MorphVertices { taken, .. } => middle(taken.iter().map(|(_, p, offset)| Vec3::from(*p) + Vec3::from(*offset))),
             Grab::Bones(taken) => taken.first().map_or(Vec3::ZERO, |b| b.position.into()),
             Grab::Body { position, .. } | Grab::Joint { position, .. } => (*position).into(),
+            Grab::Many(taken) => middle(taken.iter().map(Grab::pivot)),
         }
     }
 
@@ -222,6 +259,7 @@ impl Grab {
                 _ => Mat3::IDENTITY,
             },
             Grab::Body { rotation, .. } | Grab::Joint { rotation, .. } => euler_matrix(*rotation),
+            Grab::Many(taken) => taken.first().map_or(Mat3::IDENTITY, |grab| grab.basis(pmx)),
         };
         // Вырожденные или нечисловые оси манипулятору не годятся.
         if basis.is_finite() && basis.determinant().abs() > 0.5 { basis } else { Mat3::IDENTITY }
@@ -243,6 +281,18 @@ impl Grab {
             (Grab::Joint { .. }, Transform::Rotate { .. }) => "Повернуть соединение",
             (Grab::Joint { .. }, Transform::Scale { .. }) => "Масштабировать соединение",
             (Grab::MorphVertices { .. }, _) => "Изменить морф",
+            (Grab::Many(taken), _) => match (taken.first(), transform) {
+                (Some(Grab::Bones(_)), Transform::Move(_)) => "Переместить кости",
+                (Some(Grab::Bones(_)), Transform::Rotate { .. }) => "Повернуть кости",
+                (Some(Grab::Bones(_)), Transform::Scale { .. }) => "Масштабировать кости",
+                (Some(Grab::Body { .. }), Transform::Move(_)) => "Переместить тела",
+                (Some(Grab::Body { .. }), Transform::Rotate { .. }) => "Повернуть тела",
+                (Some(Grab::Body { .. }), Transform::Scale { .. }) => "Изменить размер тел",
+                (Some(Grab::Joint { .. }), Transform::Move(_)) => "Переместить соединения",
+                (Some(Grab::Joint { .. }), Transform::Rotate { .. }) => "Повернуть соединения",
+                (Some(Grab::Joint { .. }), Transform::Scale { .. }) => "Масштабировать соединения",
+                _ => "Преобразовать выбранное",
+            },
         }
     }
 
@@ -319,6 +369,9 @@ impl Grab {
                     }
                 }
             }
+            // Объект, попавший в список дважды (потомок двух взятых костей), оба раза
+            // ставится из одного и того же исходного состояния в одно и то же место.
+            Grab::Many(taken) => taken.iter().for_each(|grab| grab.apply(pmx, transform)),
             Grab::Joint { index, position, rotation } => {
                 let Some(joint) = pmx.joints.get_mut(*index) else { return };
                 joint.position = point(*position);
@@ -353,6 +406,39 @@ mod tests {
             let back = euler_matrix(matrix_euler(matrix));
             assert!((matrix.x_axis - back.x_axis).length() + (matrix.y_axis - back.y_axis).length() < 1e-4, "{euler:?}");
         }
+    }
+
+    #[test]
+    fn several_objects_are_taken_as_one() {
+        let mut pmx = Pmx::default();
+        for x in [-2.0, 2.0, 50.0] {
+            pmx.rigid_bodies.push(RigidBody { position: [x, 0.0, 0.0], ..RigidBody::default() });
+        }
+        // Главное тело названо первым; номера, которого нет, пропускаются.
+        let grab = Grab::bodies(&pmx, &[1, 0, 9]).unwrap();
+        assert!(grab.is_bodies());
+        assert_eq!(grab.pivot(), Vec3::ZERO, "ось — посередине между взятыми");
+        assert_eq!(grab.label(&Transform::Move(Vec3::X)), "Переместить тела");
+        assert_eq!(grab.sections(), Sections::BODIES);
+        grab.apply(&mut pmx, &quarter_turn([0.0; 3]));
+        assert!(close(pmx.rigid_bodies[0].position, [0.0, -2.0, 0.0]), "{:?}", pmx.rigid_bodies[0].position);
+        assert!(close(pmx.rigid_bodies[1].position, [0.0, 2.0, 0.0]));
+        assert!((pmx.rigid_bodies[0].rotation[2].abs() - FRAC_PI_2).abs() < 1e-4, "тела повернулись и сами");
+        assert_eq!(pmx.rigid_bodies[2].position, [50.0, 0.0, 0.0], "невзятое тело не тронуто");
+        // Один объект остаётся обычным захватом, пустой список — ничем.
+        assert!(matches!(Grab::bodies(&pmx, &[2]), Some(Grab::Body { .. })));
+        assert_eq!(Grab::joints(&pmx, &[0]), None);
+
+        // Кости берутся каждая со своими потомками.
+        pmx.bones.push(Bone { parent: -1, ..Bone::default() });
+        pmx.bones.push(Bone { parent: 0, position: [0.0, 1.0, 0.0], ..Bone::default() });
+        pmx.bones.push(Bone { parent: -1, position: [5.0, 0.0, 0.0], ..Bone::default() });
+        pmx.bones.push(Bone { parent: -1, position: [9.0, 0.0, 0.0], ..Bone::default() });
+        let grab = Grab::bones(&pmx, &[0, 2], true).unwrap();
+        assert!(!grab.is_bodies());
+        assert_eq!(grab.label(&quarter_turn([0.0; 3])), "Повернуть кости");
+        grab.apply(&mut pmx, &Transform::Move(Vec3::new(0.0, 0.0, 1.0)));
+        assert_eq!(pmx.bones.iter().map(|b| b.position[2]).collect::<Vec<_>>(), [1.0, 1.0, 1.0, 0.0]);
     }
 
     #[test]

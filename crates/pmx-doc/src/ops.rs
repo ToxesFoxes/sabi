@@ -209,7 +209,7 @@ pub struct Removal {
 
 // ───────────────────────────── исправление ссылок ─────────────────────────────
 
-fn skinning_bones(skinning: &mut Skinning) -> &mut [i32] {
+pub(crate) fn skinning_bones(skinning: &mut Skinning) -> &mut [i32] {
     match skinning {
         Skinning::Bdef1 { bone } => std::slice::from_mut(bone),
         Skinning::Bdef2 { bones, .. } | Skinning::Sdef { bones, .. } => &mut bones[..],
@@ -365,7 +365,7 @@ fn apply(pmx: &mut Pmx, list: List, map: &Remap) {
 
 /// Какой участок списка граней принадлежит каждому материалу. Заявленное
 /// число граней может не сходиться с реальным, поэтому участки обрезаются.
-fn material_ranges(pmx: &Pmx) -> Vec<Range<usize>> {
+pub(crate) fn material_ranges(pmx: &Pmx) -> Vec<Range<usize>> {
     let total = pmx.faces.len();
     let mut cursor = 0usize;
     pmx.materials
@@ -567,6 +567,59 @@ pub fn duplicate(pmx: &mut Pmx, list: List, index: usize) -> Option<usize> {
         List::Textures | List::Materials => return None,
     }
     Some(at)
+}
+
+/// Сдвинуть объекты `indices` на одно место вверх или вниз, сохраняя их
+/// порядок между собой. Объект, упёршийся в край списка или в другой
+/// выбранный, остаётся на месте. `None`, если ничего не сдвинулось.
+pub fn move_many(pmx: &mut Pmx, list: List, indices: &[usize], up: bool) -> Option<Remap> {
+    let len = list.len(pmx);
+    let mut chosen = vec![false; len];
+    for &i in indices {
+        if let Some(flag) = chosen.get_mut(i) {
+            *flag = true;
+        }
+    }
+    let mut order: Vec<usize> = (0..len).collect();
+    let mut step = |from: usize, to: usize| {
+        if chosen[from] && !chosen[to] {
+            order.swap(from, to);
+            chosen.swap(from, to);
+        }
+    };
+    if up {
+        (1..len).for_each(|i| step(i, i - 1));
+    } else {
+        (0..len.saturating_sub(1)).rev().for_each(|i| step(i, i + 1));
+    }
+    if order.iter().enumerate().all(|(new, &old)| new == old) {
+        return None;
+    }
+    let map = Remap::reorder(len, &order);
+    if list == List::Materials {
+        let ranges = material_ranges(pmx);
+        reorder_faces(pmx, &ranges, &order);
+    }
+    retarget(pmx, list, &map);
+    apply(pmx, list, &map);
+    Some(map)
+}
+
+/// Сделать копии объектов `indices`, каждую сразу после своего оригинала.
+/// Возвращает номера копий. Копии ссылаются на то же, на что и оригиналы.
+pub fn duplicate_many(pmx: &mut Pmx, list: List, indices: &[usize]) -> Vec<usize> {
+    if !list.can_duplicate() {
+        return Vec::new();
+    }
+    let len = list.len(pmx);
+    let mut sorted: Vec<usize> = indices.iter().copied().filter(|&i| i < len).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    // С конца: вставка копии не сдвигает оригиналы, стоящие раньше.
+    for &i in sorted.iter().rev() {
+        duplicate(pmx, list, i);
+    }
+    sorted.iter().enumerate().map(|(earlier, &i)| i + earlier + 1).collect()
 }
 
 /// Сколько раз каждая текстура используется материалами.

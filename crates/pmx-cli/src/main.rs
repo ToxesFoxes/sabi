@@ -22,6 +22,10 @@ pmx — утилита для моделей PMX
   pmx fix-frames <откуда> <куда> [--remove-empty]
                                      почистить рамки отображения: убрать повторы и лишние
                                      системные рамки; с ключом — ещё и пустые рамки
+  pmx clean <откуда> <куда>          авточистка: тела-дубли, бесполезные соединения, вершины без граней,
+                                     лишние записи в рамках — всё, что убирается без последствий
+  pmx merge <основная> <добавляемая> <куда> [--keep-bones] [--keep-morphs] [--scale N] [--offset x,y,z]
+                                     добавить к модели содержимое другой: одежду, причёску, аксессуар
 ";
 
 fn main() -> ExitCode {
@@ -34,6 +38,8 @@ fn main() -> ExitCode {
         Some("resave") if args.len() >= 3 => resave(&args[1..]),
         Some("fix-frames") if args.len() >= 3 => fix_frames(&args[1..]),
         Some("convert") if args.len() == 3 => convert(Path::new(&args[1]), &args[2]),
+        Some("merge") if args.len() >= 4 => merge(&args[1..]),
+        Some("clean") if args.len() == 3 => clean(Path::new(&args[1]), &args[2]),
         Some("vmd") if args.len() == 2 || args.len() == 3 => motion(Path::new(&args[1]), args.get(2).map(Path::new)),
         _ => {
             eprint!("{USAGE}");
@@ -310,6 +316,70 @@ fn fix_frames(args: &[String]) -> CliResult {
     // Запись через документ: если на месте назначения уже есть файл, рядом останется его копия.
     pmx_doc::Document::new(model, None).save_as(to)?;
     println!("Сохранено: {to}");
+    Ok(true)
+}
+
+/// Убрать из модели мусор, удаление которого не меняет её вида и поведения.
+fn clean(from: &Path, to: &str) -> CliResult {
+    let mut model = load(from)?;
+    let report = pmx_doc::cleanup::auto(&mut model);
+    if report.is_noop() {
+        println!("Чистить нечего: такого мусора в модели нет.");
+    }
+    for line in report.lines() {
+        println!("{line}");
+    }
+    pmx_doc::Document::new(model, None).save_as(to)?;
+    println!("Сохранено: {to}");
+    Ok(true)
+}
+
+/// Добавить к одной модели содержимое другой и записать результат третьим файлом.
+fn merge(args: &[String]) -> CliResult {
+    use pmx_doc::merge::{self, MergeOptions};
+    let mut options = MergeOptions::default();
+    let mut paths = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--keep-bones" => options.merge_bones = false,
+            "--keep-morphs" => options.merge_morphs = false,
+            "--scale" => options.scale = rest.next().and_then(|v| v.parse().ok()).ok_or("после --scale нужно число")?,
+            "--offset" => {
+                let numbers: Vec<f32> =
+                    rest.next().map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_default();
+                let &[x, y, z] = numbers.as_slice() else {
+                    return Err("после --offset нужны три числа через запятую: x,y,z".into());
+                };
+                options.offset = [x, y, z];
+            }
+            _ => paths.push(arg),
+        }
+    }
+    let &[base, extra, to] = paths.as_slice() else {
+        return Err("нужно указать три пути: основная модель, добавляемая и куда записать".into());
+    };
+    let (base, extra, to) = (Path::new(base), Path::new(extra), Path::new(to));
+    let full = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let folder = |path: &Path| full(path).parent().map(Path::to_owned).unwrap_or_default();
+    let mut model = load(base)?;
+    // Результат может лечь в другую папку: пути текстур основной модели тоже должны вести к прежним файлам.
+    for texture in &mut model.textures {
+        *texture = merge::rebase_texture(texture, &folder(base), &folder(to));
+    }
+    options.source_dir = Some(folder(extra));
+    options.target_dir = Some(folder(to));
+    let report = merge::append(&mut model, &load(extra)?, &options);
+    println!("Добавлено: {report}");
+    println!(
+        "Текстур новых {}, общих с основной моделью {}; рамок новых {}",
+        report.textures_added, report.textures_shared, report.frames_added
+    );
+    for note in &report.notes {
+        println!("Замечание: {note}");
+    }
+    pmx_doc::Document::new(model, None).save_as(to)?;
+    println!("Сохранено: {}", to.display());
     Ok(true)
 }
 

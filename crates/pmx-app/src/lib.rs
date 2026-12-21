@@ -2,6 +2,7 @@
 //! проверять тестами без открытия настоящего окна.
 
 mod app;
+mod append;
 mod batch;
 mod faces;
 mod gizmo;
@@ -9,6 +10,7 @@ mod loader;
 mod morphs;
 mod panels;
 mod props;
+mod selection;
 mod vertices;
 
 use std::path::PathBuf;

@@ -5,12 +5,15 @@
 //! ровно то состояние, что было, — без отдельного «обратного действия» для
 //! каждой операции, в котором можно ошибиться.
 
+pub mod cleanup;
 pub mod frames;
 mod history;
+pub mod merge;
 pub mod morphs;
 pub mod names;
 pub mod ops;
 mod sections;
+pub mod spread;
 pub mod transform;
 pub mod weights;
 
@@ -152,6 +155,25 @@ impl Document {
         }
         let result = self.edit_inner(label, sections, Some(key), apply);
         self.merge = Some((key, now));
+        result
+    }
+
+    /// Дополнить последнюю правку: изменение попадает в тот же шаг истории и
+    /// отменяется вместе с ним. Серию сливаемых правок это не обрывает. Если
+    /// дополнять нечего (шаг не последний или не сохранял эти разделы),
+    /// правка становится отдельным шагом `label`.
+    pub fn amend<R>(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx) -> R) -> R {
+        let fits = self.redo.is_empty()
+            && self.undo.last().is_some_and(|e| e.revision_after == self.revision && e.saved.sections().contains(sections));
+        if !fits {
+            return self.edit(label, sections, apply);
+        }
+        let result = apply(&mut self.pmx);
+        self.revision = self.fresh_revision();
+        if let Some(entry) = self.undo.last_mut() {
+            entry.revision_after = self.revision;
+        }
+        self.changes |= sections;
         result
     }
 

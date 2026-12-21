@@ -7,7 +7,7 @@ use mmd_format::pmx::{self, Issue, MorphOffsets, Pmx, Severity};
 use mmd_format::vmd::{self, MotionMatch, Vmd};
 use pmx_anim::{Deformed, Motion, Pose, Rig};
 use pmx_doc::ops::{self, List, mesh};
-use pmx_doc::{Document, Sections, frames};
+use pmx_doc::{Document, Sections, cleanup, frames, merge, spread};
 use pmx_physics::World;
 use pmx_render::gizmo::Mode;
 use pmx_render::pick::{self, PickView};
@@ -16,11 +16,13 @@ use pmx_render::{
     shapes,
 };
 
+use crate::append::{self, AppendTools};
 use crate::batch::{self, Batch, NameTools};
 use crate::faces;
 use crate::gizmo::{self, GizmoTools};
 use crate::loader::{self, Loaded, Loading};
 use crate::panels::ListAction;
+use crate::selection::Selection;
 use crate::vertices::{self, SelectMode, VertexTools};
 use crate::{Launch, morphs, panels, props};
 
@@ -117,33 +119,6 @@ impl Tab {
     }
 }
 
-/// Что выбрано в списках. В историю правок не входит.
-#[derive(Default)]
-pub(crate) struct Selection {
-    pub material: Option<usize>,
-    pub bone: Option<usize>,
-    pub morph: Option<usize>,
-    pub body: Option<usize>,
-    pub joint: Option<usize>,
-    pub texture: Option<usize>,
-    pub frame: Option<usize>,
-}
-
-impl Selection {
-    /// Выбор в указанном списке.
-    pub fn of(&mut self, list: List) -> &mut Option<usize> {
-        match list {
-            List::Textures => &mut self.texture,
-            List::Materials => &mut self.material,
-            List::Bones => &mut self.bone,
-            List::Morphs => &mut self.morph,
-            List::Frames => &mut self.frame,
-            List::Bodies => &mut self.body,
-            List::Joints => &mut self.joint,
-        }
-    }
-}
-
 /// Открытая модель вместе со всем, что из неё выведено.
 pub(crate) struct OpenModel {
     pub doc: Document,
@@ -161,6 +136,8 @@ pub(crate) struct OpenModel {
     /// совпадает с файлом документа: сохранять PMX поверх PMD нельзя.
     pub source: PathBuf,
     pub from_pmd: bool,
+    /// Модель создана в редакторе и ещё ни разу не сохранялась.
+    pub fresh: bool,
     pub selection: Selection,
     /// Какие вершины выбраны, и счётчик изменений выбора.
     pub vertex_selection: Vec<bool>,
@@ -169,8 +146,8 @@ pub(crate) struct OpenModel {
     pub morph_weights: Vec<f32>,
     /// Вершинный морф правят в 3D-виде: сдвиг вершин записывается в морф.
     pub morph_edit: bool,
-    /// Для какой вкладки, объекта и состояния документа построено выделение в 3D-виде.
-    highlighted: Option<(Tab, usize, u64)>,
+    /// Для какой вкладки, объектов и состояния документа построено выделение в 3D-виде.
+    highlighted: Option<(Tab, Vec<usize>, u64)>,
     load_time: Duration,
 }
 
@@ -199,15 +176,11 @@ impl OpenModel {
             self.morph_weights = vec![0.0; pmx.morphs.len()];
         }
         for list in [List::Textures, List::Materials, List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints] {
-            let len = list.len(pmx);
-            let selected = self.selection.of(list);
-            if selected.is_some_and(|i| i >= len) {
-                *selected = None;
-            }
+            self.selection.of(list).truncate(list.len(pmx));
         }
     }
 
-    fn base_dir(&self) -> PathBuf {
+    pub(crate) fn base_dir(&self) -> PathBuf {
         // Пока документ не сохранён (перевод из PMD), текстуры ищутся рядом с исходным файлом.
         self.doc.path().or(Some(&self.source)).and_then(Path::parent).map_or_else(|| PathBuf::from("."), Path::to_owned)
     }
@@ -216,6 +189,7 @@ impl OpenModel {
     pub fn display_name(&self) -> String {
         match self.doc.path() {
             Some(path) => file_name(path),
+            None if self.fresh => "Новая модель (не сохранена)".to_owned(),
             None => format!("{} (перевод в PMX, не сохранён)", file_name(&self.source)),
         }
     }
@@ -290,6 +264,7 @@ enum CleanUp {
 
 /// Действие, отложенное до ответа на вопрос о несохранённых изменениях.
 enum Pending {
+    New,
     Open(PathBuf),
     OpenDialog,
     Close,
@@ -330,8 +305,15 @@ pub struct App {
     points_key: Option<PointsKey>,
     /// Рамка выбора, которую надо нарисовать поверх 3D-вида.
     selection_rect: Option<egui::Rect>,
+    /// Где начата рамка, которой с Ctrl выбирают кости, тела и соединения.
+    object_box: Option<egui::Pos2>,
+    /// Нажато Ctrl+A: список выберет все свои строки.
+    select_all: bool,
     gizmo: GizmoTools,
     names: NameTools,
+    append: AppendTools,
+    /// Что сделала последняя авточистка, пока окно с отчётом не закрыто.
+    clean_report: Option<Vec<String>>,
     /// Считать физику тел при воспроизведении движения.
     physics_enabled: bool,
     preview: Option<Preview>,
@@ -381,8 +363,12 @@ impl App {
             vertex_tools: VertexTools::default(),
             points_key: None,
             selection_rect: None,
+            object_box: None,
+            select_all: false,
             gizmo: GizmoTools::default(),
             names: NameTools::default(),
+            append: AppendTools::default(),
+            clean_report: None,
             physics_enabled: true,
             preview: None,
             preview_rig: None,
@@ -409,24 +395,31 @@ impl App {
         self.model.as_ref().map(OpenModel::selected_vertices).unwrap_or_default()
     }
 
-    /// Что выбрано в списке.
+    /// Что выбрано в списке. Из нескольких выбранных — главный: его свойства показаны справа.
     pub fn selected(&self, list: List) -> Option<usize> {
-        let selection = &self.model.as_ref()?.selection;
-        match list {
-            List::Textures => selection.texture,
-            List::Materials => selection.material,
-            List::Bones => selection.bone,
-            List::Morphs => selection.morph,
-            List::Frames => selection.frame,
-            List::Bodies => selection.body,
-            List::Joints => selection.joint,
-        }
+        self.model.as_ref()?.selection.get(list).primary()
+    }
+
+    /// Все выбранные в списке объекты по возрастанию номеров.
+    pub fn selected_all(&self, list: List) -> Vec<usize> {
+        self.model.as_ref().map(|m| m.selection.get(list).all()).unwrap_or_default()
     }
 
     /// Выбрать объект в списке, как это делает щелчок по его строке.
     pub fn select(&mut self, list: List, index: Option<usize>) {
         if let Some(model) = &mut self.model {
-            *model.selection.of(list) = index.filter(|i| *i < list.len(model.doc.pmx()));
+            let len = list.len(model.doc.pmx());
+            model.selection.of(list).set(index.filter(|i| *i < len));
+        }
+    }
+
+    /// Выбрать несколько объектов, как это делают щелчки с Ctrl: главным становится последний.
+    pub fn select_many(&mut self, list: List, indices: &[usize]) {
+        if let Some(model) = &mut self.model {
+            let len = list.len(model.doc.pmx());
+            let picked = model.selection.of(list);
+            picked.set(None);
+            picked.add(indices.iter().copied().filter(|i| *i < len));
         }
     }
 
@@ -478,6 +471,7 @@ impl App {
 
     fn perform(&mut self, action: Pending, ctx: &egui::Context) {
         match action {
+            Pending::New => self.new_model(),
             Pending::Open(path) => self.open(path, ctx),
             Pending::OpenDialog => {
                 let mut dialog = rfd::FileDialog::new().add_filter("Модели PMX и PMD", &["pmx", "pmd"]).add_filter("Все файлы", &["*"]);
@@ -679,7 +673,7 @@ impl App {
         if self.tab != Tab::Morphs || !model.morph_edit || self.playback.is_some() {
             return None;
         }
-        let index = model.selection.morph?;
+        let index = model.selection.morph.primary()?;
         matches!(model.doc.pmx().morphs.get(index)?.offsets, MorphOffsets::Vertex(_)).then_some(index)
     }
 
@@ -805,8 +799,9 @@ impl App {
     }
 
     /// Выбор кости, тела или соединения щелчком в 3D-виде. Повторный щелчок по
-    /// тому же месту перебирает объекты, стоящие друг за другом.
-    fn pick_object(&mut self, view: &PickView, point: pmx_render::glam::Vec2) {
+    /// тому же месту перебирает объекты, стоящие друг за другом. С `add` (зажат
+    /// Ctrl) объект добавляется к выбранным или убирается из них.
+    fn pick_object(&mut self, view: &PickView, point: pmx_render::glam::Vec2, add: bool) {
         /// На каком расстоянии от точки щелчок её ещё берёт.
         const RADIUS: f32 = 10.0;
         let Some(model) = &mut self.model else { return };
@@ -841,15 +836,73 @@ impl App {
         if found.is_empty() {
             return;
         }
-        let selected = model.selection.of(list);
-        let next = match selected.and_then(|current| found.iter().position(|&i| i == current)) {
-            Some(at) => found[(at + 1) % found.len()],
-            None => found[0],
-        };
-        *selected = Some(next);
+        let picked = model.selection.of(list);
+        if add {
+            picked.toggle(found[0]);
+        } else {
+            let next = match picked.primary().and_then(|current| found.iter().position(|&i| i == current)) {
+                Some(at) => found[(at + 1) % found.len()],
+                None => found[0],
+            };
+            picked.set(Some(next));
+        }
         // Выбранное должно быть видно в списке, даже если его скрывал поиск.
         self.filter.clear();
         self.reveal = true;
+    }
+
+    /// Выбор костей, тел и соединений рамкой: левая кнопка с зажатым Ctrl.
+    /// С Shift найденное добавляется к уже выбранному. Возвращает `true`,
+    /// пока левая кнопка занята рамкой.
+    fn box_objects(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect, view: &PickView) -> bool {
+        let primary = egui::PointerButton::Primary;
+        let list = match self.tab {
+            Tab::Bones => List::Bones,
+            Tab::Bodies => List::Bodies,
+            Tab::Joints => List::Joints,
+            _ => return false,
+        };
+        let (ctrl, shift, pointer, origin) =
+            ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.pointer.latest_pos(), i.pointer.press_origin()));
+        if response.drag_started_by(primary) && ctrl {
+            self.object_box = origin.or(pointer);
+        }
+        let Some(start) = self.object_box else { return false };
+        let frame = pointer.map(|now| egui::Rect::from_two_pos(start, now));
+        if response.dragged_by(primary) {
+            self.selection_rect = frame;
+            return true;
+        }
+        self.object_box = None;
+        self.selection_rect = None;
+        // Рамка в пару пикселей — это щелчок дрогнувшей рукой: им занимается выбор щелчком.
+        let Some(frame) = frame.filter(|f| response.drag_stopped_by(primary) && f.width().max(f.height()) >= 3.0) else { return false };
+        let Some(model) = &mut self.model else { return true };
+        let pmx = model.doc.pmx();
+        let positions: Vec<[f32; 3]> = match list {
+            // Пока загружено движение, кости показаны в позе — там их и ищут.
+            List::Bones => match &self.playback {
+                Some(playback) if playback.bones.len() == pmx.bones.len() => playback.bones.clone(),
+                _ => pmx.bones.iter().map(|b| b.position).collect(),
+            },
+            List::Bodies => pmx.rigid_bodies.iter().map(|b| b.position).collect(),
+            _ => pmx.joints.iter().map(|j| j.position).collect(),
+        };
+        let local = |p: egui::Pos2| pmx_render::glam::Vec2::new(p.x - rect.min.x, p.y - rect.min.y);
+        let found = pick::in_rect(view, &positions, local(frame.min), local(frame.max), |_| true);
+        // Пустая рамка выбор не снимает, как и щелчок мимо.
+        if found.is_empty() {
+            return true;
+        }
+        let picked = model.selection.of(list);
+        if shift {
+            picked.add(found);
+        } else {
+            picked.set_many(found, None);
+        }
+        self.filter.clear();
+        self.reveal = true;
+        true
     }
 
     /// Перестроить точки вершин в 3D-виде, если изменилось то, от чего они зависят.
@@ -1151,14 +1204,15 @@ impl App {
     }
 
     fn install(&mut self, loaded: Loaded) {
-        let Loaded { path, pmx, prepared, read_warnings, from_pmd, issues, elapsed } = loaded;
+        let Loaded { path, pmx, prepared, read_warnings, from_pmd, fresh, issues, elapsed } = loaded;
         let gpu = self.renderer.upload(&self.gpu.device, &self.gpu.queue, &prepared);
         let vertex_count = pmx.vertices.len();
         self.model = Some(OpenModel {
             hidden: vec![false; pmx.materials.len()],
-            doc: Document::new(pmx, (!from_pmd).then(|| path.clone())),
+            doc: Document::new(pmx, (!from_pmd && !fresh).then(|| path.clone())),
             source: path,
             from_pmd,
+            fresh,
             gpu,
             issues,
             checked_revision: 0,
@@ -1175,6 +1229,8 @@ impl App {
         self.frame_model = true;
         self.frames_with_model = 0;
         self.filter.clear();
+        // Сообщение о прежней модели к новой не относится.
+        self.notice = None;
         self.motion = None;
         // Движение относится к прежней модели.
         self.playback = None;
@@ -1215,20 +1271,24 @@ impl App {
         // Выделение выбранного объекта в 3D-виде перестраивается, когда
         // сменился выбор или сам объект.
         let selected = match self.tab {
-            Tab::Bones => model.selection.bone,
-            Tab::Bodies => model.selection.body,
-            Tab::Joints => model.selection.joint,
+            Tab::Bones => model.selection.bone.all(),
+            Tab::Bodies => model.selection.body.all(),
+            Tab::Joints => model.selection.joint.all(),
             // У граней выделение зависит от выбора вершин, а не от строки списка.
-            Tab::Faces => Some(model.selection_version as usize),
-            Tab::Info | Tab::Materials | Tab::Textures | Tab::Vertices | Tab::Morphs | Tab::Frames | Tab::Check => None,
+            Tab::Faces => vec![model.selection_version as usize],
+            Tab::Info | Tab::Materials | Tab::Textures | Tab::Vertices | Tab::Morphs | Tab::Frames | Tab::Check => Vec::new(),
         };
-        let highlighted = selected.map(|index| (self.tab, index, model.doc.revision()));
+        let highlighted = (!selected.is_empty()).then(|| (self.tab, selected, model.doc.revision()));
         if highlighted != model.highlighted {
             let mut lines = Vec::new();
-            match highlighted {
-                Some((Tab::Bones, index, _)) => shapes::bone_highlight(pmx, index, &mut lines),
-                Some((Tab::Bodies, index, _)) => shapes::body_lines(&pmx.rigid_bodies[index], shapes::HIGHLIGHT, &mut lines),
-                Some((Tab::Joints, index, _)) => shapes::joint_lines(&pmx.joints[index], shapes::HIGHLIGHT, &mut lines),
+            match &highlighted {
+                Some((Tab::Bones, indices, _)) => indices.iter().for_each(|&i| shapes::bone_highlight(pmx, i, &mut lines)),
+                Some((Tab::Bodies, indices, _)) => {
+                    indices.iter().for_each(|&i| shapes::body_lines(&pmx.rigid_bodies[i], shapes::HIGHLIGHT, &mut lines))
+                }
+                Some((Tab::Joints, indices, _)) => {
+                    indices.iter().for_each(|&i| shapes::joint_lines(&pmx.joints[i], shapes::HIGHLIGHT, &mut lines))
+                }
                 Some((Tab::Faces, _, _)) => {
                     // Контуры выбранных граней. На огромном выборе рисуется только его начало.
                     const LIMIT: usize = 50_000;
@@ -1295,7 +1355,7 @@ impl App {
         let typing = ctx.text_edit_focused();
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         // Сочетания с Shift проверяются первыми, иначе их перехватит вариант без Shift.
-        let (save_as, redo_alt, open, save, undo, redo, frame_all) = ctx.input_mut(|i| {
+        let (save_as, redo_alt, open, save, undo, redo, frame_all, select_all) = ctx.input_mut(|i| {
             (
                 i.consume_key(ctrl_shift, Key::S),
                 i.consume_key(ctrl_shift, Key::Z),
@@ -1304,6 +1364,7 @@ impl App {
                 i.consume_key(Modifiers::COMMAND, Key::Z),
                 i.consume_key(Modifiers::COMMAND, Key::Y),
                 !typing && i.consume_key(Modifiers::NONE, Key::F),
+                !typing && i.consume_key(Modifiers::COMMAND, Key::A),
             )
         });
         if !typing {
@@ -1329,6 +1390,7 @@ impl App {
         if frame_all {
             self.frame_model = true;
         }
+        self.select_all |= select_all;
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -1336,6 +1398,11 @@ impl App {
         let has_model = self.model.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Файл", |ui| {
+                if ui.button("Создать").on_hover_text("Пустая модель с костью «センター» и системными рамками").clicked()
+                {
+                    ui.close();
+                    self.request(Pending::New, &ctx);
+                }
                 if ui.button("Открыть…   Ctrl+O").clicked() {
                     ui.close();
                     self.request(Pending::OpenDialog, &ctx);
@@ -1347,6 +1414,20 @@ impl App {
                 if ui.add_enabled(has_model, egui::Button::new("Сохранить как…   Ctrl+Shift+S")).clicked() {
                     ui.close();
                     self.save_as_dialog();
+                }
+                if ui
+                    .add_enabled(has_model, egui::Button::new("Добавить модель…"))
+                    .on_hover_text("Добавить в открытую модель всё содержимое другой: одежду, причёску, аксессуар")
+                    .clicked()
+                {
+                    ui.close();
+                    let mut dialog = rfd::FileDialog::new().add_filter("Модели PMX и PMD", &["pmx", "pmd"]).add_filter("Все файлы", &["*"]);
+                    if let Some(dir) = self.model.as_ref().map(OpenModel::base_dir) {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_file() {
+                        self.request_append(path);
+                    }
                 }
                 ui.separator();
                 if ui.add_enabled(has_model, egui::Button::new("Открыть движение VMD…")).clicked() {
@@ -1401,6 +1482,15 @@ impl App {
                     ui.close();
                     self.open_names();
                 }
+                let clean = egui::Button::new("Авточистка");
+                if ui
+                    .add_enabled(has_model, clean)
+                    .on_hover_text("Убрать мусор, удаление которого ничего не меняет: тела-дубли, бесполезные соединения, вершины без граней, лишние записи в рамках")
+                    .clicked()
+                {
+                    ui.close();
+                    self.auto_clean();
+                }
                 ui.separator();
                 for (what, title, hint) in Batch::ALL {
                     if ui.add_enabled(has_model, egui::Button::new(title)).on_hover_text(hint).clicked() {
@@ -1452,7 +1542,9 @@ impl App {
                     p.bones.len(),
                     p.morphs.len()
                 ));
-                if model.from_pmd && model.doc.path().is_none() {
+                if model.fresh && model.doc.path().is_none() {
+                    ui.weak("новая модель: при сохранении спросит имя файла");
+                } else if model.from_pmd && model.doc.path().is_none() {
                     ui.weak("открыта из PMD: сохранится новым файлом PMX");
                 } else if model.doc.is_dirty() {
                     ui.colored_label(WARNING_COLOR, "есть несохранённые изменения");
@@ -1468,7 +1560,7 @@ impl App {
                 } else if self.picks_vertices() {
                     "ЛКМ — выбор вершин · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб"
                 } else if gizmo::has_gizmo(self.tab) {
-                    "Щелчок — выбор · ЛКМ или ПКМ — вращение · СКМ или Shift — сдвиг · колесо — масштаб"
+                    "Щелчок — выбор, с Ctrl — ещё один · Ctrl+рамка — выбор рамкой · ЛКМ или ПКМ — вращение · СКМ или Shift — сдвиг"
                 } else {
                     "ЛКМ или ПКМ — вращение · СКМ или Shift — сдвиг · колесо — масштаб"
                 };
@@ -1499,16 +1591,17 @@ impl App {
         // Кнопки над списком: добавить, скопировать, удалить, переставить.
         let mut action = None;
         if let Some(list) = self.tab.list() {
-            let selected = *model.selection.of(list);
-            action = panels::toolbar(ui, list, selected, list.len(model.doc.pmx())).map(|a| (list, a));
+            action = panels::toolbar(ui, list, model.selection.get(list), list.len(model.doc.pmx())).map(|a| (list, a));
         }
+        // Какие строки оставил поиск, знает только сам список: выбрать их все — его дело.
+        let select_all = std::mem::take(&mut self.select_all);
         let reveal = std::mem::take(&mut self.reveal);
         let pmx = model.doc.pmx();
         let bone = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.bones.get(i)).map_or("—", |b| b.name.as_str());
         let body = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.rigid_bodies.get(i)).map_or("—", |b| b.name.as_str());
         match self.tab {
             Tab::Info => panels::info_tab(ui, model),
-            Tab::Materials => panels::materials_tab(ui, model, &mut self.filter),
+            Tab::Materials => panels::materials_tab(ui, model, &mut self.filter, select_all),
             Tab::Check => panels::check_tab(ui, model),
             Tab::Vertices => {
                 if let Some(message) = vertices::panel(ui, model, &mut self.vertex_tools) {
@@ -1523,16 +1616,16 @@ impl App {
             Tab::Textures => {
                 let usage = ops::texture_usage(pmx);
                 let names: Vec<(&str, String)> = pmx.textures.iter().zip(&usage).map(|(t, n)| (t.as_str(), format!("×{n}"))).collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.texture, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.texture, reveal, select_all);
             }
             Tab::Bones => {
                 let names: Vec<(&str, String)> = pmx.bones.iter().map(|b| (b.name.as_str(), b.name_en.clone())).collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.bone, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.bone, reveal, select_all);
             }
             Tab::Morphs => {
                 let names: Vec<(&str, String)> =
                     pmx.morphs.iter().map(|m| (m.name.as_str(), format!("{}, {}", m.offsets.kind_name(), m.offsets.len()))).collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.morph, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.morph, reveal, select_all);
             }
             Tab::Frames => {
                 let names: Vec<(&str, String)> = pmx
@@ -1540,16 +1633,16 @@ impl App {
                     .iter()
                     .map(|f| (f.name.as_str(), format!("{}{}", if f.special { "системная · " } else { "" }, f.items.len())))
                     .collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.frame, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.frame, reveal, select_all);
             }
             Tab::Bodies => {
                 let names: Vec<(&str, String)> = pmx.rigid_bodies.iter().map(|b| (b.name.as_str(), bone(b.bone).to_owned())).collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.body, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.body, reveal, select_all);
             }
             Tab::Joints => {
                 let names: Vec<(&str, String)> =
                     pmx.joints.iter().map(|j| (j.name.as_str(), format!("{} ↔ {}", body(j.body_a), body(j.body_b)))).collect();
-                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.joint, reveal);
+                panels::name_list(ui, &mut self.filter, &names, &mut model.selection.joint, reveal, select_all);
             }
         }
         if let Some((list, action)) = action {
@@ -1560,33 +1653,37 @@ impl App {
     /// Выполнить действие кнопки над списком.
     fn list_action(&mut self, list: List, action: ListAction) {
         let Some(model) = &mut self.model else { return };
-        let what = match list {
-            List::Textures => "текстуру",
-            List::Materials => "материал",
-            List::Bones => "кость",
-            List::Morphs => "морф",
-            List::Frames => "рамку",
-            List::Bodies => "тело",
-            List::Joints => "соединение",
+        let (one, several) = match list {
+            List::Textures => ("текстуру", "текстуры"),
+            List::Materials => ("материал", "материалы"),
+            List::Bones => ("кость", "кости"),
+            List::Morphs => ("морф", "морфы"),
+            List::Frames => ("рамку", "рамки"),
+            List::Bodies => ("тело", "тела"),
+            List::Joints => ("соединение", "соединения"),
         };
-        let selected = *model.selection.of(list);
+        let selected = model.selection.get(list).primary();
+        let chosen = model.selection.get(list).all();
+        let what = if chosen.len() > 1 { several } else { one };
         let len = list.len(model.doc.pmx());
         let sections = list.sections();
-        match (action, selected) {
-            (ListAction::Add, _) => {
-                // Новый объект встаёт сразу после выбранного, а без выбора — в конец.
+        match action {
+            ListAction::Add => {
+                // Новый объект встаёт сразу после главного из выбранных, а без выбора — в конец.
                 let at = selected.map_or(len, |i| i + 1);
-                if let Some(new) = model.doc.edit(&format!("Добавить {what}"), sections, |p| ops::add(p, list, at, selected)) {
-                    *model.selection.of(list) = Some(new);
+                if let Some(new) = model.doc.edit(&format!("Добавить {one}"), sections, |p| ops::add(p, list, at, selected)) {
+                    model.selection.of(list).set(Some(new));
                 }
             }
-            (ListAction::Duplicate, Some(i)) => {
-                if let Some(copy) = model.doc.edit(&format!("Копировать {what}"), sections, |p| ops::duplicate(p, list, i)) {
-                    *model.selection.of(list) = Some(copy);
+            _ if chosen.is_empty() => {}
+            ListAction::Duplicate => {
+                let copies = model.doc.edit(&format!("Копировать {what}"), sections, |p| ops::duplicate_many(p, list, &chosen));
+                if !copies.is_empty() {
+                    model.selection.of(list).set_many(copies, None);
                 }
             }
-            (ListAction::Remove, Some(i)) => {
-                let (map, removal) = model.doc.edit(&format!("Удалить {what}"), sections, |p| ops::remove(p, list, &[i]));
+            ListAction::Remove => {
+                let (map, removal) = model.doc.edit(&format!("Удалить {what}"), sections, |p| ops::remove(p, list, &chosen));
                 if list == List::Materials {
                     map.apply(&mut model.hidden);
                 }
@@ -1594,8 +1691,9 @@ impl App {
                 if list == List::Morphs {
                     map.apply(&mut model.morph_weights);
                 }
+                // Выбор встаёт на место первого удалённого: удалять подряд можно, не трогая мышь.
                 let left = list.len(model.doc.pmx());
-                *model.selection.of(list) = (left > 0).then(|| i.min(left - 1));
+                model.selection.of(list).set((left > 0).then(|| chosen[0].min(left - 1)));
                 // О побочных последствиях удаления человек должен узнать сразу.
                 let mut also = Vec::new();
                 if removal.triangles > 0 {
@@ -1611,10 +1709,13 @@ impl App {
                     self.notice = Some((format!("Заодно удалено {}", also.join(", ")), Instant::now()));
                 }
             }
-            (ListAction::Up | ListAction::Down, Some(i)) => {
-                let to = if action == ListAction::Up { i.checked_sub(1) } else { Some(i + 1).filter(|to| *to < len) };
-                let Some(to) = to else { return };
-                let map = model.doc.edit(&format!("Переместить {what}"), sections, |p| ops::move_item(p, list, i, to));
+            ListAction::Up | ListAction::Down => {
+                let up = action == ListAction::Up;
+                let Some(map) =
+                    model.doc.edit(&format!("Переместить {what}"), sections, |p| ops::move_many(p, list, &chosen, up))
+                else {
+                    return;
+                };
                 if list == List::Materials {
                     map.apply(&mut model.hidden);
                 }
@@ -1622,9 +1723,82 @@ impl App {
                 if list == List::Morphs {
                     map.apply(&mut model.morph_weights);
                 }
-                *model.selection.of(list) = Some(to);
+                model.selection.of(list).remap(&map);
             }
-            (_, None) => {}
+        }
+    }
+
+    /// Создать пустую модель вместо открытой. На диске её нет, пока её не сохранят.
+    pub fn new_model(&mut self) {
+        let pmx = merge::blank();
+        let started = Instant::now();
+        let prepared = pmx_render::prepare(&pmx, Path::new("."), &self.prepare_options());
+        let issues = pmx::check(&pmx);
+        self.loading = None;
+        self.error = None;
+        self.install(Loaded {
+            path: PathBuf::from("Новая модель.pmx"),
+            pmx,
+            prepared,
+            read_warnings: Vec::new(),
+            from_pmd: false,
+            fresh: true,
+            issues,
+            elapsed: started.elapsed(),
+        });
+    }
+
+    /// Прочитать вторую модель и показать окно её добавления в открытую.
+    pub fn request_append(&mut self, path: PathBuf) {
+        if self.model.is_none() {
+            return;
+        }
+        match self.append.stage(&path) {
+            Ok(()) => self.error = None,
+            Err(problem) => self.error = Some(problem),
+        }
+    }
+
+    /// Убрать из модели мусор, удаление которого не меняет её вида и поведения, и показать отчёт.
+    pub fn auto_clean(&mut self) {
+        let Some(model) = &mut self.model else { return };
+        let report = model.doc.edit("Авточистка", Sections::ALL, cleanup::auto);
+        self.clean_report = Some(report.lines());
+    }
+
+    /// Окно с отчётом об авточистке.
+    fn clean_window(&mut self, ctx: &egui::Context) {
+        let Some(lines) = &self.clean_report else { return };
+        let (mut open, mut close, mut revert) = (true, false, false);
+        egui::Window::new("Авточистка").open(&mut open).collapsible(false).resizable(false).default_pos(egui::pos2(380.0, 70.0)).show(
+            ctx,
+            |ui| {
+                if lines.is_empty() {
+                    ui.label("Чистить нечего: такого мусора в модели нет.");
+                } else {
+                    for line in lines {
+                        ui.label(line.as_str());
+                    }
+                }
+                ui.add_space(4.0);
+                ui.weak(
+                "Убирается только то, что не меняет ни вида модели, ни её поведения в MMD. Пустые рамки-разделители, одноимённые кости, \
+                 схожие материалы и грани-двойники не трогаются: для них есть отдельные команды в меню «Пакетно».",
+            );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    close = ui.button("Хорошо").clicked();
+                    if !lines.is_empty() && ui.button("Отменить чистку").clicked() {
+                        revert = true;
+                    }
+                });
+            },
+        );
+        if revert {
+            self.undo();
+        }
+        if close || revert || !open {
+            self.clean_report = None;
         }
     }
 
@@ -1664,22 +1838,32 @@ impl App {
     /// когда на текущей вкладке что-то выбрано.
     fn properties_panel(&mut self, ui: &mut egui::Ui) {
         let Some(model) = &mut self.model else { return };
-        let (title, selected) = match self.tab {
-            Tab::Materials => ("Материал", model.selection.material),
-            Tab::Bones => ("Кость", model.selection.bone),
-            Tab::Morphs => ("Морф", model.selection.morph),
-            Tab::Bodies => ("Тело", model.selection.body),
-            Tab::Joints => ("Соединение", model.selection.joint),
-            Tab::Textures => ("Текстура", model.selection.texture),
-            Tab::Frames => ("Рамка", model.selection.frame),
+        let (title, list) = match self.tab {
+            Tab::Materials => ("Материал", List::Materials),
+            Tab::Bones => ("Кость", List::Bones),
+            Tab::Morphs => ("Морф", List::Morphs),
+            Tab::Bodies => ("Тело", List::Bodies),
+            Tab::Joints => ("Соединение", List::Joints),
+            Tab::Textures => ("Текстура", List::Textures),
+            Tab::Frames => ("Рамка", List::Frames),
             Tab::Info | Tab::Vertices | Tab::Faces | Tab::Check => return,
         };
-        let Some(index) = selected else { return };
+        let Some(index) = model.selection.get(list).primary() else { return };
+        let others = model.selection.get(list).others();
+        // Объект до правки: по нему видно, какие свойства изменили, чтобы поменять их и у остальных выбранных.
+        let before = (!others.is_empty()).then(|| spread::before(model.doc.pmx(), list, index)).flatten();
+        let revision = model.doc.revision();
         let tab = self.tab;
         let mut notice = None;
         egui::Panel::right("свойства").resizable(true).default_size(360.0).min_size(300.0).show(ui, |ui| {
             ui.add_space(4.0);
             ui.strong(format!("{title} №{index}"));
+            if before.is_some() {
+                ui.weak(format!(
+                    "Выбрано {}: изменённое свойство меняется у всех выбранных. Имена и состав у каждого свои.",
+                    others.len() + 1
+                ));
+            }
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 // У каждого объекта свои идентификаторы полей: иначе положение
@@ -1697,6 +1881,11 @@ impl App {
                 });
             });
         });
+        if let Some(before) = before
+            && model.doc.revision() != revision
+        {
+            model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
+        }
         if let Some(message) = notice {
             self.notice = Some((message, Instant::now()));
         }
@@ -1721,12 +1910,16 @@ impl App {
             _ => self.gizmo.release(),
         }
 
+        // Рамка с Ctrl выбирает кости, тела и соединения; без Ctrl левая кнопка вращает камеру.
+        let boxing = !busy && self.box_objects(ui, &response, rect, &view);
+
         // Управление камерой.
-        let shift = ui.input(|i| i.modifiers.shift);
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         let delta = response.drag_delta() * scale;
         // На вкладке вершин левая кнопка выбирает вершины, камера остаётся на правой и средней.
         let selecting = self.picks_vertices();
-        let rotating = (!selecting && !busy && response.dragged_by(primary)) || response.dragged_by(egui::PointerButton::Secondary);
+        let rotating =
+            (!selecting && !busy && !boxing && response.dragged_by(primary)) || response.dragged_by(egui::PointerButton::Secondary);
         if response.dragged_by(egui::PointerButton::Middle) || (rotating && shift) {
             self.camera.pan(delta.x, delta.y, height as f32);
         } else if rotating {
@@ -1746,7 +1939,7 @@ impl App {
         }
         if selecting && !busy {
             self.select_in_view(ui, &response, rect);
-        } else {
+        } else if !boxing {
             self.selection_rect = None;
             self.vertex_tools.drag_start = None;
         }
@@ -1760,10 +1953,11 @@ impl App {
             response.drag_stopped_by(primary) && matches!((self.pressed_at, released), (Some(from), Some(to)) if from.distance(to) < 3.0);
         if !selecting
             && !busy
+            && !boxing
             && (response.clicked_by(primary) || held_still)
             && let Some(at) = released
         {
-            self.pick_object(&view, pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y));
+            self.pick_object(&view, pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y), ctrl);
             ui.ctx().request_repaint();
         }
         if self.frame_model
@@ -1954,6 +2148,12 @@ impl eframe::App for App {
         self.motion_window(&ctx);
         if let Some(model) = &mut self.model
             && let Some(message) = batch::names_window(&ctx, model, &mut self.names)
+        {
+            self.notice = Some((message, Instant::now()));
+        }
+        self.clean_window(&ctx);
+        if let Some(model) = &mut self.model
+            && let Some(message) = append::window(&ctx, model, &mut self.append)
         {
             self.notice = Some((message, Instant::now()));
         }

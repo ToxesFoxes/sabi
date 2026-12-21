@@ -18,6 +18,8 @@ pub struct Loaded {
     pub read_warnings: Vec<String>,
     /// Модель лежала на диске в старом формате PMD и переведена в PMX.
     pub from_pmd: bool,
+    /// Модель только что создана и на диске её ещё нет.
+    pub fresh: bool,
     pub issues: Vec<Issue>,
     pub elapsed: Duration,
 }
@@ -49,6 +51,7 @@ fn load(path: &Path, options: &PrepareOptions) -> Result<Loaded, String> {
         path: path.to_owned(),
         read_warnings: notes,
         from_pmd: format == mmd_format::ModelFormat::Pmd,
+        fresh: false,
         pmx,
         prepared,
         issues,

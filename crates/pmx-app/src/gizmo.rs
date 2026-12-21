@@ -56,11 +56,11 @@ impl GizmoTools {
         match tab {
             Tab::Vertices | Tab::Faces => Grab::vertices(pmx, &model.selected_vertices()),
             // Правка вершинного морфа: двигаются не вершины, а их смещения в морфе.
-            Tab::Morphs if model.morph_edit => Grab::morph_vertices(pmx, model.selection.morph?, &model.selected_vertices()),
-            Tab::Bones => Grab::bone(pmx, model.selection.bone?, self.with_children),
-            Tab::Bodies => Grab::body(pmx, model.selection.body?),
+            Tab::Morphs if model.morph_edit => Grab::morph_vertices(pmx, model.selection.morph.primary()?, &model.selected_vertices()),
+            Tab::Bones => Grab::bones(pmx, &model.selection.bone.primary_first(), self.with_children),
+            Tab::Bodies => Grab::bodies(pmx, &model.selection.body.primary_first()),
             // У соединения нет размера: растягивать нечего.
-            Tab::Joints if self.mode != Mode::Scale => Grab::joint(pmx, model.selection.joint?),
+            Tab::Joints if self.mode != Mode::Scale => Grab::joints(pmx, &model.selection.joint.primary_first()),
             _ => None,
         }
     }
@@ -68,7 +68,7 @@ impl GizmoTools {
     fn gizmo(&self, tab: Tab, model: &OpenModel, view: &PickView) -> Option<(Gizmo, Grab)> {
         let grab = self.grab(tab, model)?;
         // Размер тела задан вдоль его собственных осей, поэтому растягивается оно только вдоль них.
-        let local = self.local || (self.mode == Mode::Scale && matches!(grab, Grab::Body { .. }));
+        let local = self.local || (self.mode == Mode::Scale && grab.is_bodies());
         let basis = if local { grab.basis(model.doc.pmx()) } else { Mat3::IDENTITY };
         Some((Gizmo::new(view, grab.pivot(), basis, self.mode)?, grab))
     }

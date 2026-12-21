@@ -258,3 +258,23 @@ fn a_held_edit_stays_one_step_however_long_the_pause() {
     assert_eq!(doc.pmx().info.name, "", "две первые правки отменяются разом");
     assert!(!doc.undo());
 }
+
+#[test]
+fn an_amendment_joins_the_last_step_and_is_undone_with_it() {
+    let mut doc = Document::new(model(), None);
+    doc.edit("Имя кости", Sections::BONES, |p| p.bones[0].name = "новое".into());
+    doc.amend("Ещё", Sections::BONES, |p| p.bones[0].layer = 3);
+    assert_eq!(doc.undo_label(), Some("Имя кости"));
+    assert!(doc.undo());
+    assert_eq!(*doc.pmx(), model());
+    assert!(!doc.undo(), "шаг был один");
+    assert!(doc.redo());
+    assert_eq!((doc.pmx().bones[0].name.as_str(), doc.pmx().bones[0].layer), ("новое", 3));
+
+    // Раздел, которого последний шаг не сохранял, дополнить нельзя: получается свой шаг.
+    doc.amend("Имя материала", Sections::MATERIALS, |p| p.materials[0].name = "шёлк".into());
+    assert_eq!(doc.undo_label(), Some("Имя материала"));
+    assert!(doc.undo());
+    assert_eq!(doc.pmx().materials[0].name, "ткань");
+    assert_eq!(doc.pmx().bones[0].layer, 3);
+}

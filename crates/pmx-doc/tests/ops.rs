@@ -816,3 +816,68 @@ fn real_models_survive_batch_commands() {
         );
     }
 }
+
+#[test]
+fn real_models_survive_auto_cleaning() {
+    use pmx_doc::cleanup;
+    for (path, original) in real_models() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let errors_before = errors(&original).len();
+        let mut pmx = original.clone();
+        let report = cleanup::auto(&mut pmx);
+        eprintln!("{name}: {}", if report.is_noop() { "чистить нечего".to_owned() } else { report.lines().join("; ") });
+
+        let counted: usize = pmx.materials.iter().map(|m| m.index_count.max(0) as usize).sum();
+        assert_eq!(counted, pmx.faces.len(), "{name}: счётчики граней материалов разошлись со списком");
+        assert!(errors(&pmx).len() <= errors_before, "{name}: чистка добавила ошибок: {:?}", errors(&pmx));
+        // Вид модели не меняется: материалы, кости и морфы на месте, граней стало меньше только на вырожденные.
+        assert_eq!(pmx.materials.len(), original.materials.len(), "{name}");
+        assert_eq!(pmx.bones, original.bones, "{name}: кости чистка не трогает");
+        assert_eq!(pmx.morphs.len(), original.morphs.len(), "{name}");
+        assert_eq!(pmx.faces.len(), original.faces.len() - report.degenerate_faces * 3, "{name}");
+        assert_eq!(pmx.rigid_bodies.len(), original.rigid_bodies.len() - report.duplicate_bodies, "{name}");
+        // Повторная чистка уже ничего не находит, а результат записывается и читается.
+        let again = cleanup::auto(&mut pmx.clone());
+        assert!(again.is_noop(), "{name}: вторая чистка снова что-то нашла: {:?}", again.lines());
+        let bytes = pmx.to_bytes().unwrap_or_else(|e| panic!("{name}: не записалась: {e}"));
+        assert!(Pmx::from_bytes(&bytes).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn several_items_move_and_are_copied_together() {
+    let original = model();
+    let expected = by_names(&original);
+    for list in ALL_LISTS {
+        let len = list.len(&original);
+        if len < 3 {
+            continue;
+        }
+        // Первый и последний вместе вниз: последнему некуда, первый сдвигается.
+        let mut pmx = original.clone();
+        let map = ops::move_many(&mut pmx, list, &[0, len - 1], false).unwrap();
+        assert_eq!((map.of(0), map.of(1), map.of(len - 1)), (Some(1), Some(0), Some(len - 1)), "{list:?}");
+        assert_eq!(by_names(&pmx), expected, "{list:?}");
+        assert_eq!(errors(&pmx), vec![], "{list:?}");
+        // Обратный сдвиг возвращает модель в точности.
+        assert!(ops::move_many(&mut pmx, list, &[1], true).is_some());
+        assert_eq!(pmx, original, "{list:?}");
+        // Блок, прижатый к верху списка, остаётся на месте.
+        assert!(ops::move_many(&mut pmx, list, &[0, 1], true).is_none());
+        assert_eq!(pmx, original, "{list:?}");
+        // Блок из двух соседних уезжает вниз целиком, не меняясь местами.
+        let map = ops::move_many(&mut pmx, list, &[0, 1], false).unwrap();
+        assert_eq!((map.of(0), map.of(1), map.of(2)), (Some(1), Some(2), Some(0)), "{list:?}");
+        assert_eq!(by_names(&pmx), expected, "{list:?}");
+    }
+
+    // Копия каждой выбранной кости встаёт сразу после неё; повтор номера второй копии не даёт.
+    let mut pmx = original.clone();
+    let copies = ops::duplicate_many(&mut pmx, List::Bones, &[1, 0, 1, 999]);
+    assert_eq!(copies, [1, 3]);
+    assert_eq!(pmx.bones.len(), original.bones.len() + 2);
+    assert_eq!(pmx.bones[1].name, format!("{}+", original.bones[0].name));
+    assert_eq!(pmx.bones[3].name, format!("{}+", original.bones[1].name));
+    assert_eq!(errors(&pmx), vec![]);
+    assert!(ops::duplicate_many(&mut pmx, List::Materials, &[0]).is_empty(), "материалы не копируются");
+}
