@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use glam::{EulerRot, Mat3, Quat, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use mmd_format::pmx::{BodyShape, BoneFlags, MorphOffsets, Pmx, VertexOffset};
 
 use crate::Sections;
@@ -383,6 +383,81 @@ impl Grab {
     }
 }
 
+/// Сделать позу исходным состоянием модели: кости, тела, соединения и
+/// смещения вершинных морфов встают туда, куда их привела поза. `global` —
+/// положения костей в позе, `skin` — матрицы, переводящие точку из исходной
+/// позы в текущую. Сами вершины ставит вызывающий: только он знает, как они
+/// деформированы (SDEF, морфы).
+///
+/// То, что поза не сдвинула, остаётся прежним до последнего бита: иначе
+/// погрешность счёта «изменила» бы всю модель.
+pub fn rebase(pmx: &mut Pmx, global: &[Mat4], skin: &[Mat4]) {
+    /// Матрица, которая ничего не двигает.
+    fn still(matrix: &Mat4) -> bool {
+        matrix.abs_diff_eq(Mat4::IDENTITY, 1e-4)
+    }
+    let of_bone = |bone: i32| usize::try_from(bone).ok().and_then(|i| skin.get(i)).copied().filter(Mat4::is_finite);
+    // Смещение вершинного морфа поворачивается вместе со своей вершиной.
+    let turns: Vec<Option<Mat3>> = pmx
+        .vertices
+        .iter()
+        .map(|vertex| {
+            let (bones, weights, count) = vertex.skinning.influences();
+            let (mut sum, mut total, mut moved) = (Mat3::ZERO, 0.0, false);
+            for slot in 0..count {
+                if let Some(matrix) = of_bone(bones[slot]) {
+                    sum += Mat3::from_mat4(matrix) * weights[slot];
+                    total += weights[slot];
+                    moved |= !still(&matrix);
+                }
+            }
+            if moved && total > 1e-6 { Some(sum * (1.0 / total)) } else { None }
+        })
+        .collect();
+    for morph in &mut pmx.morphs {
+        if let MorphOffsets::Vertex(offsets) = &mut morph.offsets {
+            for offset in offsets {
+                if let Some(Some(turn)) = turns.get(offset.vertex as usize) {
+                    offset.offset = (*turn * Vec3::from(offset.offset)).into();
+                }
+            }
+        }
+    }
+    for ((bone, global), skin) in pmx.bones.iter_mut().zip(global).zip(skin) {
+        if !global.is_finite() || still(skin) {
+            continue;
+        }
+        let turn = Mat3::from_mat4(*global);
+        let turned = |v: [f32; 3]| -> [f32; 3] { (turn * Vec3::from(v)).into() };
+        bone.position = global.w_axis.truncate().into();
+        // Поля, которые формат не хранит при снятом флаге, не трогаются.
+        if !bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
+            bone.tail_offset = turned(bone.tail_offset);
+        }
+        if bone.flags.contains(BoneFlags::FIXED_AXIS) {
+            bone.fixed_axis = turned(bone.fixed_axis);
+        }
+        if bone.flags.contains(BoneFlags::LOCAL_AXES) {
+            (bone.local_x, bone.local_z) = (turned(bone.local_x), turned(bone.local_z));
+        }
+    }
+    let body_bones: Vec<i32> = pmx.rigid_bodies.iter().map(|b| b.bone).collect();
+    for body in &mut pmx.rigid_bodies {
+        if let Some(matrix) = of_bone(body.bone).filter(|m| !still(m)) {
+            body.position = matrix.transform_point3(body.position.into()).into();
+            body.rotation = matrix_euler(Mat3::from_mat4(matrix) * euler_matrix(body.rotation));
+        }
+    }
+    // Соединение едет за костью своего первого тела, а если у того кости нет — второго.
+    for joint in &mut pmx.joints {
+        let bone_of = |body: i32| usize::try_from(body).ok().and_then(|i| body_bones.get(i)).copied().and_then(of_bone);
+        if let Some(matrix) = bone_of(joint.body_a).or_else(|| bone_of(joint.body_b)).filter(|m| !still(m)) {
+            joint.position = matrix.transform_point3(joint.position.into()).into();
+            joint.rotation = matrix_euler(Mat3::from_mat4(matrix) * euler_matrix(joint.rotation));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::FRAC_PI_2;
@@ -406,6 +481,46 @@ mod tests {
             let back = euler_matrix(matrix_euler(matrix));
             assert!((matrix.x_axis - back.x_axis).length() + (matrix.y_axis - back.y_axis).length() < 1e-4, "{euler:?}");
         }
+    }
+
+    #[test]
+    fn a_pose_becomes_the_rest_state() {
+        use mmd_format::pmx::{Morph, MorphPanel, Skinning};
+        let mut pmx = Pmx::default();
+        pmx.bones.push(Bone { parent: -1, tail_offset: [0.0, 1.0, 0.0], ..Bone::default() });
+        pmx.bones.push(Bone { parent: 0, position: [0.0, 2.0, 0.0], tail_offset: [0.0, 1.0, 0.0], ..Bone::default() });
+        pmx.vertices.push(Vertex { position: [0.0, 3.0, 0.0], skinning: Skinning::Bdef1 { bone: 1 }, ..Vertex::default() });
+        pmx.rigid_bodies.push(RigidBody { bone: 1, position: [0.0, 3.0, 0.0], ..RigidBody::default() });
+        pmx.rigid_bodies.push(RigidBody { bone: -1, position: [7.0, 0.0, 0.0], ..RigidBody::default() });
+        pmx.joints.push(Joint { body_a: 1, body_b: 0, position: [0.0, 2.0, 0.0], ..Joint::default() });
+        pmx.morphs.push(Morph {
+            name: "вверх".into(),
+            name_en: String::new(),
+            panel: MorphPanel::Other,
+            offsets: MorphOffsets::Vertex(vec![VertexOffset { vertex: 0, offset: [0.0, 1.0, 0.0] }]),
+        });
+        // Вторая кость повёрнута на четверть оборота вокруг Z: всё, что на ней, ложится влево.
+        let turn = Mat4::from_rotation_z(FRAC_PI_2);
+        let global = [Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)) * turn];
+        let skin = [Mat4::IDENTITY, global[1] * Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0))];
+        rebase(&mut pmx, &global, &skin);
+
+        assert!(close(pmx.bones[1].position, [0.0, 2.0, 0.0]) && close(pmx.bones[1].tail_offset, [-1.0, 0.0, 0.0]));
+        assert_eq!(pmx.bones[0].tail_offset, [0.0, 1.0, 0.0], "неповёрнутая кость не тронута");
+
+        // Поза, которая ничего не сдвинула, не меняет в модели ни бита, даже с погрешностью счёта.
+        let before = pmx.clone();
+        let noise = Mat4::from_translation(Vec3::splat(2e-7));
+        let global: Vec<Mat4> = pmx.bones.iter().map(|b| noise * Mat4::from_translation(b.position.into())).collect();
+        rebase(&mut pmx, &global, &[noise, noise]);
+        assert_eq!(pmx, before);
+        assert!(close(pmx.rigid_bodies[0].position, [-1.0, 2.0, 0.0]), "{:?}", pmx.rigid_bodies[0].position);
+        assert!((pmx.rigid_bodies[0].rotation[2].abs() - FRAC_PI_2).abs() < 1e-4);
+        assert_eq!(pmx.rigid_bodies[1].position, [7.0, 0.0, 0.0], "тело без кости стоит");
+        // Соединение едет за костью второго тела: у первого кости нет.
+        assert!(close(pmx.joints[0].position, [0.0, 2.0, 0.0]) && (pmx.joints[0].rotation[2].abs() - FRAC_PI_2).abs() < 1e-4);
+        let MorphOffsets::Vertex(offsets) = &pmx.morphs[0].offsets else { unreachable!() };
+        assert!(close(offsets[0].offset, [-1.0, 0.0, 0.0]), "смещение морфа повернулось вместе с вершиной");
     }
 
     #[test]

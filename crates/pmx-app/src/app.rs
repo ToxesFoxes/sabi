@@ -5,11 +5,14 @@ use eframe::egui::{self, Color32};
 use eframe::{egui_wgpu, wgpu};
 use mmd_format::pmx::{self, Issue, MorphOffsets, Pmx, Severity};
 use mmd_format::vmd::{self, MotionMatch, Vmd};
-use pmx_anim::{Deformed, Motion, Pose, Rig};
+use mmd_format::vpd::{Vpd, VpdBone};
+use pmx_anim::{BoneSample, Deformed, Motion, Pose, Rig, motion_name};
 use pmx_doc::ops::{self, List, mesh};
+use pmx_doc::transform::{self, Transform};
 use pmx_doc::{Document, Sections, cleanup, frames, merge, spread};
 use pmx_physics::World;
 use pmx_render::gizmo::Mode;
+use pmx_render::glam::{Quat, Vec3};
 use pmx_render::pick::{self, PickView};
 use pmx_render::{
     Camera, FrameSettings, LineVertex, MeshVertex, ModelGpu, PointInstance, PrepareOptions, RenderTarget, Renderer, describe_materials,
@@ -117,6 +120,12 @@ impl Tab {
             _ => return None,
         })
     }
+}
+
+/// Кватернион из файла или от человека: единичной длины, а негодный — «без поворота».
+fn unit(rotation: [f32; 4]) -> Quat {
+    let rotation = Quat::from_array(rotation);
+    if rotation.is_finite() && rotation.length_squared() > 1e-12 { rotation.normalize() } else { Quat::IDENTITY }
 }
 
 /// Открытая модель вместе со всем, что из неё выведено.
@@ -241,6 +250,40 @@ struct Playback {
     physics: Option<(World, u64)>,
     /// Кадр, до которого физика уже досчитана.
     physics_frame: Option<f32>,
+    /// Это не движение из файла, а ручная поза: её правят в 3D-виде.
+    manual: bool,
+    /// Показанная поза целиком: по ней поза записывается в модель.
+    pose: Option<Pose>,
+    /// Веса морфов, с которыми поза показана.
+    weights: Vec<f32>,
+}
+
+impl Playback {
+    fn new(file: String, motion: Motion, manual: bool) -> Self {
+        Self {
+            file,
+            motion,
+            rig: None,
+            frame: 0.0,
+            playing: false,
+            looping: true,
+            shown: None,
+            posed: Vec::new(),
+            bones: Vec::new(),
+            physics: None,
+            physics_frame: None,
+            manual,
+            pose: None,
+            weights: Vec::new(),
+        }
+    }
+}
+
+/// Кости, взятые манипулятором позы, в том виде, в каком они были в момент захвата:
+/// имя дорожки, флаги, сдвиг с поворотом и поворот родителя.
+struct PoseGrab {
+    serial: u64,
+    taken: Vec<(String, pmx::BoneFlags, BoneSample, Quat)>,
 }
 
 /// Движение, сверенное с открытой моделью.
@@ -307,6 +350,8 @@ pub struct App {
     selection_rect: Option<egui::Rect>,
     /// Где начата рамка, которой с Ctrl выбирают кости, тела и соединения.
     object_box: Option<egui::Pos2>,
+    /// Кости, которые сейчас тянет манипулятор позы.
+    pose_grab: Option<PoseGrab>,
     /// Нажато Ctrl+A: список выберет все свои строки.
     select_all: bool,
     gizmo: GizmoTools,
@@ -364,6 +409,7 @@ impl App {
             points_key: None,
             selection_rect: None,
             object_box: None,
+            pose_grab: None,
             select_all: false,
             gizmo: GizmoTools::default(),
             names: NameTools::default(),
@@ -559,19 +605,7 @@ impl App {
                     format!("в модели нет {missing} костей и морфов из движения")
                 };
                 self.notice = Some((format!("Движение {}: {note}", file_name(&path)), Instant::now()));
-                self.playback = Some(Playback {
-                    file: file_name(&path),
-                    motion: Motion::from_vmd(&vmd),
-                    rig: None,
-                    frame: 0.0,
-                    playing: false,
-                    looping: true,
-                    shown: None,
-                    posed: Vec::new(),
-                    bones: Vec::new(),
-                    physics: None,
-                    physics_frame: None,
-                });
+                self.playback = Some(Playback::new(file_name(&path), Motion::from_vmd(&vmd), false));
             }
             Err(message) => self.error = Some(format!("{}: {message}", file_name(&path))),
         }
@@ -632,6 +666,276 @@ impl App {
     pub fn set_playback_frame(&mut self, frame: f32) {
         if let Some(playback) = &mut self.playback {
             playback.frame = frame.clamp(0.0, playback.motion.last_frame as f32);
+        }
+    }
+
+    // ───────────────────────────── ручная поза ─────────────────────────────
+
+    /// Включён ли режим позы.
+    pub fn is_posing(&self) -> bool {
+        self.playback.as_ref().is_some_and(|p| p.manual)
+    }
+
+    /// Войти в режим позы: кости двигают и вращают, а модель остаётся как в файле.
+    pub fn enter_pose(&mut self) {
+        if self.model.is_some() && !self.is_posing() {
+            self.playback = Some(Playback::new("ручная поза".to_owned(), Motion::default(), true));
+        }
+    }
+
+    /// Сдвиг и поворот (кватернион x, y, z, w) кости в ручной позе. `None` — кость стоит как в модели.
+    pub fn pose_of(&self, bone: usize) -> Option<([f32; 3], [f32; 4])> {
+        let playback = self.playback.as_ref().filter(|p| p.manual)?;
+        let name = &self.model.as_ref()?.doc.pmx().bones.get(bone)?.name;
+        let sample = playback.motion.bone(&motion_name(name), 0.0)?;
+        Some((sample.translation.into(), sample.rotation.into()))
+    }
+
+    /// Поставить кость в ручной позе.
+    pub fn set_pose(&mut self, bone: usize, translation: [f32; 3], rotation: [f32; 4]) {
+        let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
+        let Some(bone) = model.doc.pmx().bones.get(bone) else { return };
+        playback.motion.set_bone(&motion_name(&bone.name), BoneSample { translation: translation.into(), rotation: unit(rotation) });
+        playback.shown = None;
+    }
+
+    /// Вернуть в исходное положение выбранные кости, а с `all` — всю позу вместе с морфами.
+    pub fn reset_pose(&mut self, all: bool) {
+        let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
+        if all {
+            playback.motion = Motion::default();
+            model.morph_weights.fill(0.0);
+        } else {
+            for bone in model.selection.bone.all() {
+                if let Some(bone) = model.doc.pmx().bones.get(bone) {
+                    playback.motion.clear_bone(&motion_name(&bone.name));
+                }
+            }
+        }
+        // Тела возвращаются на места: иначе они рванулись бы за костями через всю сцену.
+        playback.shown = None;
+        playback.physics = None;
+    }
+
+    /// Прочитать позу из файла VPD. Включает режим позы.
+    pub fn load_pose(&mut self, path: PathBuf) {
+        let Some(model) = &mut self.model else {
+            self.error = Some("Чтобы открыть позу, сначала откройте модель".to_owned());
+            return;
+        };
+        let vpd = std::fs::read(&path).map_err(|e| format!("не удалось прочитать файл: {e}")).and_then(|bytes| Vpd::from_bytes(&bytes));
+        let vpd = match vpd {
+            Ok(vpd) => vpd,
+            Err(message) => {
+                self.error = Some(format!("{}: {message}", file_name(&path)));
+                return;
+            }
+        };
+        self.error = None;
+        let pmx = model.doc.pmx();
+        let mut motion = Motion::default();
+        let mut missing = 0;
+        for bone in &vpd.bones {
+            let track = motion_name(&bone.name);
+            missing += usize::from(!pmx.bones.iter().any(|b| motion_name(&b.name) == track));
+            motion.set_bone(&track, BoneSample { translation: bone.translation.into(), rotation: unit(bone.rotation) });
+        }
+        // Веса морфов из файла встают на ползунки вкладки «Морфы».
+        model.morph_weights.fill(0.0);
+        for (name, weight) in &vpd.morphs {
+            let track = motion_name(name);
+            match pmx.morphs.iter().position(|m| motion_name(&m.name) == track) {
+                Some(index) if index < model.morph_weights.len() => model.morph_weights[index] = *weight,
+                _ => missing += 1,
+            }
+        }
+        let note = if missing == 0 {
+            "все кости и морфы найдены в модели".to_owned()
+        } else {
+            format!("в модели нет {missing} костей и морфов из позы")
+        };
+        self.notice = Some((format!("Поза {}: {note}", file_name(&path)), Instant::now()));
+        self.playback = Some(Playback::new(file_name(&path), motion, true));
+    }
+
+    /// Записать ручную позу в файл VPD.
+    pub fn save_pose(&mut self, path: PathBuf) -> bool {
+        let (Some(playback), Some(model)) = (self.playback.as_ref().filter(|p| p.manual), &self.model) else { return false };
+        let pmx = model.doc.pmx();
+        let bones = pmx
+            .bones
+            .iter()
+            .filter_map(|bone| {
+                let sample = playback.motion.bone(&motion_name(&bone.name), 0.0)?;
+                // Кости, оставшиеся на месте, в файл не пишутся — как это делает MMD.
+                let still = sample.translation.length_squared() < 1e-12 && sample.rotation.w.abs() > 1.0 - 1e-7;
+                (!still).then(|| VpdBone {
+                    name: bone.name.clone(),
+                    translation: sample.translation.into(),
+                    rotation: sample.rotation.into(),
+                })
+            })
+            .collect();
+        let morphs = pmx.morphs.iter().zip(&model.morph_weights).filter(|(_, w)| **w != 0.0).map(|(m, w)| (m.name.clone(), *w)).collect();
+        let vpd = Vpd { model: format!("{}.osm", pmx.info.name), bones, morphs };
+        match std::fs::write(&path, vpd.to_bytes()) {
+            Ok(()) => {
+                self.notice = Some((format!("Поза сохранена: {}", file_name(&path)), Instant::now()));
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("не удалось сохранить позу: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Сделать показанную позу исходным состоянием модели: вершины, кости,
+    /// тела и соединения остаются там, где они сейчас показаны.
+    pub fn bake_pose(&mut self) {
+        let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
+        let Some(pose) = &playback.pose else { return };
+        let pmx = model.doc.pmx();
+        if playback.posed.len() != pmx.vertices.len() || pose.global.len() != pmx.bones.len() {
+            return;
+        }
+        let posed = &playback.posed;
+        let sections = Sections::VERTICES | Sections::BONES | Sections::BODIES | Sections::JOINTS | Sections::MORPHS;
+        model.doc.edit("Записать позу в модель", sections, |p| {
+            // Сначала то, что считается по прежним местам вершин и костей, затем сами вершины.
+            transform::rebase(p, &pose.global, &pose.skin);
+            for (vertex, shown) in p.vertices.iter_mut().zip(posed) {
+                // Вершины, которые поза не сдвинула, остаются прежними до последнего бита.
+                let apart = |a: [f32; 3], b: [f32; 3]| (Vec3::from(a) - Vec3::from(b)).length_squared() > 1e-8;
+                if apart(vertex.position, shown.position) || apart(vertex.normal, shown.normal) {
+                    (vertex.position, vertex.normal) = (shown.position, shown.normal);
+                }
+            }
+        });
+        // Поза стала самой моделью: поверх неё начинается новая, пустая.
+        playback.motion = Motion::default();
+        model.morph_weights.fill(0.0);
+        playback.shown = None;
+        playback.physics = None;
+        playback.pose = None;
+        self.notice = Some(("Поза записана в модель: теперь это её исходное положение".to_owned(), Instant::now()));
+    }
+
+    /// Где стоит манипулятор позы: на главной из выбранных костей, там, где она показана.
+    fn pose_origin(&self) -> Option<Vec3> {
+        let playback = self.playback.as_ref().filter(|p| p.manual && self.tab == Tab::Bones)?;
+        let bone = self.model.as_ref()?.selection.bone.primary()?;
+        playback.bones.get(bone).map(|p| Vec3::from(*p))
+    }
+
+    /// Манипулятор позы протащили: выбранные кости сдвигаются или поворачиваются
+    /// от того положения, в котором их взяли. Меняется поза, а не модель.
+    fn apply_pose_drag(&mut self, serial: u64, transform: Transform) {
+        let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
+        let pmx = model.doc.pmx();
+        if self.pose_grab.as_ref().is_none_or(|grab| grab.serial != serial) {
+            let globals = playback.pose.as_ref().map(|pose| pose.global.as_slice()).unwrap_or_default();
+            let taken = model
+                .selection
+                .bone
+                .primary_first()
+                .into_iter()
+                .filter_map(|index| {
+                    let bone = pmx.bones.get(index)?;
+                    let track = motion_name(&bone.name);
+                    let sample =
+                        playback.motion.bone(&track, 0.0).unwrap_or(BoneSample { translation: Vec3::ZERO, rotation: Quat::IDENTITY });
+                    // Сдвиг и поворот кости заданы в осях её родителя.
+                    let parent = usize::try_from(bone.parent).ok().and_then(|p| globals.get(p)).map_or(Quat::IDENTITY, Quat::from_mat4);
+                    Some((track, bone.flags, sample, parent))
+                })
+                .collect();
+            self.pose_grab = Some(PoseGrab { serial, taken });
+        }
+        let Some(grab) = &self.pose_grab else { return };
+        let mut moved = false;
+        for (track, flags, base, parent) in &grab.taken {
+            let sample = match transform {
+                Transform::Move(delta) if flags.contains(pmx::BoneFlags::MOVABLE) => {
+                    BoneSample { translation: base.translation + parent.inverse() * delta, rotation: base.rotation }
+                }
+                Transform::Rotate { rotation, .. } if flags.contains(pmx::BoneFlags::ROTATABLE) => BoneSample {
+                    translation: base.translation,
+                    rotation: (parent.inverse() * rotation * *parent * base.rotation).normalize(),
+                },
+                _ => continue,
+            };
+            playback.motion.set_bone(track, sample);
+            moved = true;
+        }
+        if moved {
+            playback.shown = None;
+        } else if matches!(transform, Transform::Move(_)) {
+            self.notice = Some(("Эту кость можно только вращать: у неё не включено перемещение".to_owned(), Instant::now()));
+        }
+    }
+
+    fn open_pose_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Позы VPD", &["vpd"]);
+        if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.load_pose(path);
+        }
+    }
+
+    fn save_pose_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Позы VPD", &["vpd"]).set_file_name("поза.vpd");
+        if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.save_pose(path);
+        }
+    }
+
+    /// Полоса режима позы под 3D-видом.
+    fn pose_bar(&mut self, ui: &mut egui::Ui) {
+        #[derive(Clone, Copy)]
+        enum Action {
+            ResetBones,
+            ResetAll,
+            Bake,
+            Leave,
+        }
+        let mut action = None;
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            ui.strong("Режим позы");
+            ui.weak("кости двигают и вращают на вкладке «Кости», сама модель не меняется");
+            toggled = ui
+                .checkbox(&mut self.physics_enabled, "Физика")
+                .on_hover_text("Тела и соединения считаются всё время: волосы и одежда провисают и качаются вслед за костями.")
+                .changed();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (title, hint, result) in [
+                    ("Выйти из позы", "Вернуть модель в исходное положение; поза будет потеряна, если её не сохранить", Action::Leave),
+                    ("Записать в модель", "Сделать показанную позу исходным положением модели", Action::Bake),
+                    ("Сбросить позу", "Вернуть на место все кости и морфы", Action::ResetAll),
+                    ("Сбросить кость", "Вернуть на место выбранные кости", Action::ResetBones),
+                ] {
+                    if ui.button(title).on_hover_text(hint).clicked() {
+                        action = Some(result);
+                    }
+                }
+            });
+        });
+        if toggled && let Some(playback) = &mut self.playback {
+            playback.shown = None;
+            playback.physics = None;
+        }
+        match action {
+            Some(Action::ResetBones) => self.reset_pose(false),
+            Some(Action::ResetAll) => self.reset_pose(true),
+            Some(Action::Bake) => self.bake_pose(),
+            Some(Action::Leave) => self.clear_motion(),
+            None => {}
         }
     }
 
@@ -990,7 +1294,11 @@ impl App {
         let pmx = model.doc.pmx();
         let revision = model.doc.revision();
         let key = (playback.frame.to_bits(), revision);
-        if playback.shown == Some(key) {
+        // В ручной позе к костям добавляются ползунки морфов, а физика идёт всё время, а не вместе с кадрами.
+        let manual = playback.manual;
+        let extra: &[f32] = if manual { &model.morph_weights } else { &[] };
+        let live = manual && self.physics_enabled;
+        if playback.shown == Some(key) && !live && playback.weights == extra {
             return;
         }
         if playback.rig.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
@@ -999,7 +1307,7 @@ impl App {
         let Some((rig, _)) = &playback.rig else { return };
         let pose = if self.physics_enabled {
             // Кости считаются в два прохода: между ними тела физики ставят свои кости.
-            let mut staged = rig.begin(pmx, Some(&playback.motion), playback.frame, &[]);
+            let mut staged = rig.begin(pmx, Some(&playback.motion), playback.frame, extra);
             let bones = staged.globals();
             if playback.physics.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
                 playback.physics = Some((World::new(pmx, &bones), revision));
@@ -1010,6 +1318,9 @@ impl App {
                 // новый круг) тела возвращаются на места: иначе они рванулись бы через всю сцену.
                 const LARGEST_STEP: f32 = 4.0;
                 match playback.physics_frame.map(|from| playback.frame - from) {
+                    Some(_) if manual => {
+                        world.advance(&bones, ctx.input(|i| i.stable_dt).min(0.1));
+                    }
                     Some(frames) if (0.0..=LARGEST_STEP).contains(&frames) => {
                         world.advance(&bones, frames / 30.0);
                     }
@@ -1020,16 +1331,25 @@ impl App {
             }
             staged.finish()
         } else {
-            rig.pose(pmx, Some(&playback.motion), playback.frame)
+            rig.pose_with(pmx, Some(&playback.motion), playback.frame, extra)
         };
         playback.posed = pmx_anim::deform(pmx, &pose);
         playback.bones = (0..pmx.bones.len()).map(|i| pose.bone_position(i).into()).collect();
         show_pose(&self.renderer, &self.gpu, &mut model.gpu, pmx, &pose, &playback.posed);
+        playback.weights = extra.to_vec();
+        playback.pose = Some(pose);
         playback.shown = Some(key);
+        if live {
+            ctx.request_repaint();
+        }
     }
 
     /// Полоса управления воспроизведением под 3D-видом.
     fn playback_bar(&mut self, ui: &mut egui::Ui) {
+        if self.is_posing() {
+            self.pose_bar(ui);
+            return;
+        }
         let physics = &mut self.physics_enabled;
         let Some(playback) = &mut self.playback else { return };
         let last = playback.motion.last_frame as f32;
@@ -1473,6 +1793,36 @@ impl App {
                     self.clean_up(CleanUp::UnusedTextures);
                 }
             });
+            ui.menu_button("Поза", |ui| {
+                let posing = self.is_posing();
+                let toggle = if posing { "Выйти из режима позы" } else { "Режим позы" };
+                let hint = "Кости двигают и вращают манипулятором на вкладке «Кости», работают физика и ползунки морфов; сама модель при этом не меняется";
+                if ui.add_enabled(has_model, egui::Button::new(toggle)).on_hover_text(hint).clicked() {
+                    ui.close();
+                    if posing { self.clear_motion() } else { self.enter_pose() }
+                }
+                if ui.add_enabled(has_model, egui::Button::new("Открыть позу VPD…")).clicked() {
+                    ui.close();
+                    self.open_pose_dialog();
+                }
+                if ui.add_enabled(posing, egui::Button::new("Сохранить позу VPD…")).clicked() {
+                    ui.close();
+                    self.save_pose_dialog();
+                }
+                ui.separator();
+                if ui.add_enabled(posing, egui::Button::new("Сбросить позу")).clicked() {
+                    ui.close();
+                    self.reset_pose(true);
+                }
+                if ui
+                    .add_enabled(posing, egui::Button::new("Записать позу в модель"))
+                    .on_hover_text("Вершины, кости, тела и соединения остаются там, где они сейчас показаны; это становится исходным положением модели")
+                    .clicked()
+                {
+                    ui.close();
+                    self.bake_pose();
+                }
+            });
             ui.menu_button("Пакетно", |ui| {
                 if ui
                     .add_enabled(has_model, egui::Button::new("Имена…"))
@@ -1904,10 +2254,20 @@ impl App {
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
         let with_gizmo = (gizmo::has_gizmo(self.tab) || self.morph_editing().is_some()) && self.model.is_some();
         let posed = self.playback.is_some();
+        // В режиме позы манипулятор стоит на показанной кости и меняет позу, а не модель.
+        let pose_origin = self.pose_origin();
         let mut busy = false;
-        match &mut self.model {
-            Some(model) if with_gizmo && !posed => busy = self.gizmo.interact(ui, &response, rect, &view, self.tab, model),
-            _ => self.gizmo.release(),
+        if let Some(origin) = pose_origin {
+            let (taken, dragged) = self.gizmo.interact_free(ui, &response, rect, &view, origin);
+            busy = taken;
+            if let Some((serial, transform)) = dragged {
+                self.apply_pose_drag(serial, transform);
+            }
+        } else {
+            match &mut self.model {
+                Some(model) if with_gizmo && !posed => busy = self.gizmo.interact(ui, &response, rect, &view, self.tab, model),
+                _ => self.gizmo.release(),
+            }
         }
 
         // Рамка с Ctrl выбирает кости, тела и соединения; без Ctrl левая кнопка вращает камеру.
@@ -2010,10 +2370,13 @@ impl App {
         }
 
         if with_gizmo {
-            if let Some(model) = self.model.as_ref().filter(|_| !posed) {
+            let posing = self.is_posing() && self.tab == Tab::Bones;
+            if let Some(origin) = pose_origin {
+                self.gizmo.paint_free(&ui.painter().with_clip_rect(rect), rect, &view, origin);
+            } else if let Some(model) = self.model.as_ref().filter(|_| !posed) {
                 self.gizmo.paint(&ui.painter().with_clip_rect(rect), rect, &view, self.tab, model);
             }
-            self.gizmo.toolbar(ui, rect, self.tab, posed);
+            self.gizmo.toolbar(ui, rect, self.tab, posed && !posing, posing);
         }
 
         if self.model.is_none() && self.loading.is_none() {

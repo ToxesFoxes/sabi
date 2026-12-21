@@ -1306,7 +1306,7 @@ fn while_a_motion_is_loaded_bones_are_picked_where_they_are_shown_and_nothing_is
     let mut harness = open(&fixture.path, "bones");
     harness.state_mut().load_motion(motion_path);
     harness.run();
-    assert!(harness.query_by_label("Пока загружено движение, манипулятор отключён").is_some());
+    assert!(harness.query_by_label("В режиме позы и при загруженном движении модель здесь не правится").is_some());
     assert!(harness.query_by_label("Двигать").is_none());
 
     // На прежнем месте кости уже нет: она выбирается там, где показана.
@@ -2082,4 +2082,111 @@ fn several_objects_are_selected_moved_and_edited_together() {
 /// Модель образца в том виде, в каком она записана на диск.
 fn pmx_of(fixture: &Fixture) -> Pmx {
     Pmx::load(&fixture.path).unwrap()
+}
+
+#[test]
+fn a_pose_is_set_with_the_gizmo_saved_loaded_and_written_into_the_model() {
+    use eframe::egui::vec2;
+    use mmd_format::pmx::{BoneFlags, Skinning};
+    use mmd_format::vpd::Vpd;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("pose", |p| {
+        // Верхняя сторона квадрата привязана к кости «голова», корневую кость можно двигать.
+        for vertex in [1, 2] {
+            p.vertices[vertex].skinning = Skinning::Bdef1 { bone: 1 };
+        }
+        p.bones[0].flags.set(BoneFlags::MOVABLE, true);
+        // Груз без соединений: под физикой он просто падает.
+        p.bones.push(Bone { name: "груз".into(), parent: -1, position: [3.0, 9.0, 0.0], ..Bone::default() });
+        p.rigid_bodies.push(RigidBody {
+            name: "тело груза".into(),
+            bone: 2,
+            shape: BodyShape::Sphere,
+            size: [0.5, 0.0, 0.0],
+            position: [3.0, 9.0, 0.0],
+            mass: 1.0,
+            mode: BodyMode::Dynamic,
+            ..RigidBody::default()
+        });
+    });
+    let original = pmx_of(&fixture);
+    let mut harness = open(&fixture.path, "bones");
+    // С физикой окно в режиме позы перерисовывается без остановки; она проверяется отдельно, в конце.
+    harness.state_mut().set_physics(false);
+    menu(&mut harness, "Поза", "Режим позы");
+    assert!(harness.state().is_posing());
+
+    // Кость выбирают щелчком и поворачивают кольцом на четверть оборота вокруг Z.
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    drag(&mut harness, head, head);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    harness.key_press(Key::E);
+    harness.run();
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    let diagonal = 80.0 * std::f32::consts::FRAC_1_SQRT_2;
+    drag(&mut harness, head + vec2(diagonal, -diagonal), head + vec2(-diagonal, -diagonal));
+    let (shift, turn) = harness.state().pose_of(1).expect("кость должна попасть в позу");
+    assert_eq!(shift, [0.0; 3], "поворот кость не сдвигает");
+    assert!(
+        (turn[2].abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.06 && (turn[3].abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.06,
+        "{turn:?}"
+    );
+    assert_eq!(*pmx(&harness), original, "поза модель не меняет");
+    assert!(!is_dirty(&harness));
+    shot(&mut harness, "pose");
+
+    // Корневую кость поднимают стрелкой Y: голова едет следом.
+    let root = at(&harness, [0.0, 0.0, 0.0]);
+    drag(&mut harness, root, root);
+    assert_eq!(harness.state().selected(List::Bones), Some(0));
+    harness.key_press(Key::W);
+    harness.run();
+    let root = at(&harness, [0.0, 0.0, 0.0]);
+    drag(&mut harness, root + vec2(0.0, -40.0), root + vec2(0.0, -100.0));
+    let lift = harness.state().pose_of(0).expect("корневая кость должна попасть в позу").0[1];
+    assert!(lift > 0.5, "{lift}");
+    assert!(near(harness.state().posed_bone(1).unwrap(), [0.0, 8.0 + lift, 0.0], 1e-3));
+
+    // Поза сохраняется в VPD и читается обратно.
+    let file = fixture.dir.join("поза.vpd");
+    assert!(harness.state_mut().save_pose(file.clone()));
+    let saved = Vpd::from_bytes(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["центр", "голова"]);
+    click(&mut harness, "Сбросить позу");
+    assert!(harness.state().pose_of(0).is_none() && harness.state().pose_of(1).is_none());
+    assert!(near(harness.state().posed_bone(1).unwrap(), [0.0, 8.0, 0.0], 1e-4));
+    harness.state_mut().load_pose(file);
+    harness.run();
+    assert_eq!(harness.state().last_error(), None);
+    let (_, again) = harness.state().pose_of(1).unwrap();
+    assert!(turn.iter().zip(again).all(|(a, b)| (a - b).abs() < 1e-4), "{turn:?} и {again:?}");
+
+    // Запись в модель: показанное становится исходным положением, поза начинается заново.
+    click(&mut harness, "Записать в модель");
+    let p = pmx(&harness);
+    assert!(near(p.bones[0].position, [0.0, lift, 0.0], 1e-3) && near(p.bones[1].position, [0.0, 8.0 + lift, 0.0], 1e-3));
+    assert!(near(p.bones[1].tail_offset, [-2.0, 0.0, 0.0], 0.3), "хвост повернулся вместе с костью: {:?}", p.bones[1].tail_offset);
+    assert!(near(p.vertices[2].position, [-2.0, 13.0 + lift, 0.0], 0.8), "{:?}", p.vertices[2].position);
+    assert!(near(p.vertices[1].position, [-2.0, 3.0 + lift, 0.0], 0.8), "{:?}", p.vertices[1].position);
+    assert!(near(p.vertices[0].position, [-5.0, lift, 0.0], 1e-3), "низ квадрата поднялся вместе с корневой костью");
+    assert!(near(p.rigid_bodies[1].position, [0.0, 8.0 + lift, 0.0], 1e-3));
+    assert!(harness.state().is_posing() && harness.state().pose_of(1).is_none());
+    assert!(near(harness.state().posed_bone(1).unwrap(), [0.0, 8.0 + lift, 0.0], 1e-3), "модель показана там же, где была поза");
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Записать позу в модель"));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), original);
+
+    // Физика в режиме позы идёт сама, без движения: груз падает.
+    harness.state_mut().set_physics(true);
+    harness.run_steps(12);
+    let fallen = harness.state().posed_bone(2).unwrap();
+    assert!(fallen[1] < 8.5 && fallen[1].is_finite(), "{fallen:?}");
+    harness.state_mut().set_physics(false);
+    harness.run();
+    assert!(near(harness.state().posed_bone(2).unwrap(), [3.0, 9.0, 0.0], 1e-4), "без физики груз снова на месте");
+
+    click(&mut harness, "Выйти из позы");
+    assert!(!harness.state().is_posing());
+    assert_eq!(*pmx(&harness), original);
 }

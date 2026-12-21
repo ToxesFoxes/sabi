@@ -8,6 +8,7 @@ pub mod pmd;
 pub mod pmx;
 pub mod text;
 pub mod vmd;
+pub mod vpd;
 
 use std::fmt;
 use std::path::Path;

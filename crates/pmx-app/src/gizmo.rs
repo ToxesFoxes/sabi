@@ -27,6 +27,25 @@ struct Active {
     last: Option<Transform>,
 }
 
+/// Рукоятка манипулятора позы, которую сейчас тянут.
+struct FreeActive {
+    handle: Handle,
+    start: Vec2,
+    gizmo: Gizmo,
+    serial: u64,
+    /// Последнее сообщённое преобразование.
+    last: Option<Transform>,
+}
+
+/// Во что перетаскивание рукоятки превращает взятое.
+fn as_transform(gizmo: &Gizmo, drag: Drag) -> Transform {
+    match drag {
+        Drag::Move(delta) => Transform::Move(delta),
+        Drag::Rotate { axis, angle } => Transform::Rotate { pivot: gizmo.origin, rotation: Quat::from_axis_angle(axis, angle) },
+        Drag::Scale(factors) => Transform::Scale { pivot: gizmo.origin, basis: gizmo.basis, factors },
+    }
+}
+
 pub(crate) struct GizmoTools {
     pub mode: Mode,
     /// Оси манипулятора совпадают с собственными осями объекта, а не модели.
@@ -34,13 +53,14 @@ pub(crate) struct GizmoTools {
     /// Вместе с костью преобразуются все её потомки.
     pub with_children: bool,
     active: Option<Active>,
+    free: Option<FreeActive>,
     hovered: Option<Handle>,
     serial: u64,
 }
 
 impl Default for GizmoTools {
     fn default() -> Self {
-        Self { mode: Mode::Move, local: false, with_children: false, active: None, hovered: None, serial: 0 }
+        Self { mode: Mode::Move, local: false, with_children: false, active: None, free: None, hovered: None, serial: 0 }
     }
 }
 
@@ -76,6 +96,7 @@ impl GizmoTools {
     /// Бросить рукоятку, если её держали: вкладку сменили или манипулятор отключён.
     pub fn release(&mut self) {
         self.active = None;
+        self.free = None;
         self.hovered = None;
     }
 
@@ -102,13 +123,8 @@ impl GizmoTools {
                 ui.ctx().request_repaint();
                 return true;
             }
-            let transform = pointer.and_then(|now| active.gizmo.drag(active.handle, active.start, now)).map(|drag| match drag {
-                Drag::Move(delta) => Transform::Move(delta),
-                Drag::Rotate { axis, angle } => {
-                    Transform::Rotate { pivot: active.gizmo.origin, rotation: Quat::from_axis_angle(axis, angle) }
-                }
-                Drag::Scale(factors) => Transform::Scale { pivot: active.gizmo.origin, basis: active.gizmo.basis, factors },
-            });
+            let transform =
+                pointer.and_then(|now| active.gizmo.drag(active.handle, active.start, now)).map(|drag| as_transform(&active.gizmo, drag));
             if let Some(transform) = transform
                 && active.last != Some(transform)
             {
@@ -157,32 +173,75 @@ impl GizmoTools {
         };
         let Some(gizmo) = gizmo else { return };
         let lit = self.active.as_ref().map(|a| a.handle).or(self.hovered);
-        let screen = |p: Vec2| egui::pos2(rect.min.x + p.x, rect.min.y + p.y);
-        for (index, base) in AXIS_COLORS.into_iter().enumerate() {
-            let color = if lit == Some(Handle::Axis(index)) { LIT } else { base };
-            let points: Vec<egui::Pos2> = gizmo.outline(index).into_iter().map(screen).collect();
-            let Some(&tip) = points.last() else { continue };
-            painter.add(egui::Shape::line(points, egui::Stroke::new(2.5, color)));
-            match gizmo.mode {
-                Mode::Move => {
-                    painter.circle_filled(tip, 4.5, color);
-                }
-                Mode::Scale => {
-                    painter.rect_filled(egui::Rect::from_center_size(tip, egui::Vec2::splat(9.0)), 0.0, color);
-                }
-                Mode::Rotate => {}
+        draw(painter, rect, &gizmo, lit);
+    }
+
+    /// Манипулятор, не привязанный к модели: стоит в точке `origin` и сообщает,
+    /// как его протащили от места захвата. Нужен режиму позы: там меняется не
+    /// модель. Возвращает, занята ли левая кнопка, и текущее перетаскивание с
+    /// его номером (у каждого перетаскивания он свой).
+    pub fn interact_free(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        view: &PickView,
+        origin: Vec3,
+    ) -> (bool, Option<(u64, Transform)>) {
+        let primary = egui::PointerButton::Primary;
+        let local = |p: egui::Pos2| Vec2::new(p.x - rect.min.x, p.y - rect.min.y);
+        let pointer = ui.input(|i| i.pointer.latest_pos()).map(local);
+        self.active = None;
+        // У позы нет размера: растягивать нечего.
+        if self.mode == Mode::Scale {
+            self.mode = Mode::Rotate;
+        }
+        if let Some(free) = &mut self.free {
+            if !response.dragged_by(primary) {
+                self.free = None;
+                ui.ctx().request_repaint();
+                return (true, None);
+            }
+            let transform =
+                pointer.and_then(|now| free.gizmo.drag(free.handle, free.start, now)).map(|drag| as_transform(&free.gizmo, drag));
+            // Пока мышь стоит, сообщать нечего: поза уже такая.
+            if transform.is_none() || transform == free.last {
+                return (true, None);
+            }
+            free.last = transform;
+            // Поза в 3D-виде обновится в следующем кадре.
+            ui.ctx().request_repaint();
+            return (true, transform.map(|transform| (free.serial, transform)));
+        }
+        let gizmo = Gizmo::new(view, origin, Mat3::IDENTITY, self.mode);
+        self.hovered = match (&gizmo, pointer) {
+            (Some(gizmo), Some(point)) if response.hovered() => gizmo.hit(point),
+            _ => None,
+        };
+        if response.drag_started_by(primary) {
+            let pressed = ui.input(|i| i.pointer.press_origin()).map(local).or(pointer);
+            if let (Some(gizmo), Some(start)) = (gizmo, pressed)
+                && let Some(handle) = gizmo.hit(start)
+            {
+                self.serial += 1;
+                self.free = Some(FreeActive { handle, start, gizmo, serial: self.serial, last: None });
+                self.hovered = Some(handle);
+                return (true, None);
             }
         }
-        if gizmo.has_centre() {
-            let color = if lit == Some(Handle::Centre) { LIT } else { Color32::WHITE };
-            // Только обводка: то, что стоит под меткой (вершина, кость), должно быть видно.
-            painter.circle_stroke(screen(gizmo.centre()), 6.0, egui::Stroke::new(1.5, color));
+        (self.hovered.is_some() && response.clicked_by(primary), None)
+    }
+
+    /// Нарисовать манипулятор позы в точке `origin`.
+    pub fn paint_free(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, origin: Vec3) {
+        if let Some(gizmo) = Gizmo::new(view, origin, Mat3::IDENTITY, self.mode) {
+            draw(painter, rect, &gizmo, self.free.as_ref().map(|f| f.handle).or(self.hovered));
         }
     }
 
     /// Кнопки манипулятора в левом верхнем углу 3D-вида.
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, tab: Tab, blocked: bool) {
-        if tab == Tab::Joints && self.mode == Mode::Scale {
+    pub fn toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, tab: Tab, blocked: bool, posing: bool) {
+        if (tab == Tab::Joints || posing) && self.mode == Mode::Scale {
             self.mode = Mode::Move;
         }
         let place = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2((rect.width() - 16.0).max(0.0), 30.0));
@@ -190,7 +249,7 @@ impl GizmoTools {
             egui::Frame::new().fill(Color32::from_black_alpha(170)).corner_radius(4.0).inner_margin(4.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if blocked {
-                        ui.weak("Пока загружено движение, манипулятор отключён");
+                        ui.weak("В режиме позы и при загруженном движении модель здесь не правится");
                         return;
                     }
                     for (mode, title, hint) in [
@@ -198,12 +257,17 @@ impl GizmoTools {
                         (Mode::Rotate, "Вращать", "Клавиша E"),
                         (Mode::Scale, "Растягивать", "Клавиша R"),
                     ] {
-                        if tab == Tab::Joints && mode == Mode::Scale {
+                        if (tab == Tab::Joints || posing) && mode == Mode::Scale {
                             continue;
                         }
                         if ui.selectable_label(self.mode == mode, title).on_hover_text(hint).clicked() {
                             self.mode = mode;
                         }
+                    }
+                    if posing {
+                        ui.separator();
+                        ui.weak("поза: модель не меняется");
+                        return;
                     }
                     if !matches!(tab, Tab::Vertices | Tab::Faces | Tab::Morphs) {
                         ui.separator();
@@ -218,5 +282,30 @@ impl GizmoTools {
                 });
             });
         });
+    }
+}
+
+/// Нарисовать рукоятки манипулятора; `lit` — рукоятка под мышью или в руке.
+fn draw(painter: &egui::Painter, rect: egui::Rect, gizmo: &Gizmo, lit: Option<Handle>) {
+    let screen = |p: Vec2| egui::pos2(rect.min.x + p.x, rect.min.y + p.y);
+    for (index, base) in AXIS_COLORS.into_iter().enumerate() {
+        let color = if lit == Some(Handle::Axis(index)) { LIT } else { base };
+        let points: Vec<egui::Pos2> = gizmo.outline(index).into_iter().map(screen).collect();
+        let Some(&tip) = points.last() else { continue };
+        painter.add(egui::Shape::line(points, egui::Stroke::new(2.5, color)));
+        match gizmo.mode {
+            Mode::Move => {
+                painter.circle_filled(tip, 4.5, color);
+            }
+            Mode::Scale => {
+                painter.rect_filled(egui::Rect::from_center_size(tip, egui::Vec2::splat(9.0)), 0.0, color);
+            }
+            Mode::Rotate => {}
+        }
+    }
+    if gizmo.has_centre() {
+        let color = if lit == Some(Handle::Centre) { LIT } else { Color32::WHITE };
+        // Только обводка: то, что стоит под меткой (вершина, кость), должно быть видно.
+        painter.circle_stroke(screen(gizmo.centre()), 6.0, egui::Stroke::new(1.5, color));
     }
 }

@@ -99,6 +99,29 @@ impl Motion {
         motion
     }
 
+    /// Поставить кость в неподвижное положение: один ключ на нулевом кадре.
+    /// Так задаётся ручная поза. `track` — имя в том виде, в каком его хранит
+    /// VMD (см. [`motion_name`]).
+    pub fn set_bone(&mut self, track: &str, sample: BoneSample) {
+        let key = BoneKey { frame: 0, translation: sample.translation, rotation: sample.rotation, curves: [[0.25, 0.25, 0.75, 0.75]; 4] };
+        self.bones.insert(track.to_owned(), vec![key]);
+    }
+
+    /// Убрать кость из движения: она вернётся в исходное положение.
+    pub fn clear_bone(&mut self, track: &str) {
+        self.bones.remove(track);
+    }
+
+    /// Задать неизменный вес морфа.
+    pub fn set_morph(&mut self, track: &str, weight: f32) {
+        self.morphs.insert(track.to_owned(), vec![(0, weight)]);
+    }
+
+    /// Движение ничего не трогает.
+    pub fn is_empty(&self) -> bool {
+        self.bones.is_empty() && self.morphs.is_empty()
+    }
+
     /// Есть ли в движении ключи для кости или морфа с таким именем.
     pub fn has_bone(&self, name: &str) -> bool {
         self.bones.contains_key(name)
