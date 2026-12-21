@@ -8,6 +8,7 @@ use mmd_format::vmd::{self, MotionMatch, Vmd};
 use pmx_anim::{Deformed, Motion, Pose, Rig};
 use pmx_doc::ops::{self, List, mesh};
 use pmx_doc::{Document, Sections, frames};
+use pmx_physics::World;
 use pmx_render::gizmo::Mode;
 use pmx_render::pick::{self, PickView};
 use pmx_render::{
@@ -262,6 +263,10 @@ struct Playback {
     posed: Vec<pmx_anim::Deformed>,
     /// Кости в показанной позе: по ним выбирают кости.
     bones: Vec<[f32; 3]>,
+    /// Мир физики и состояние документа, по которому он построен.
+    physics: Option<(World, u64)>,
+    /// Кадр, до которого физика уже досчитана.
+    physics_frame: Option<f32>,
 }
 
 /// Движение, сверенное с открытой моделью.
@@ -327,6 +332,8 @@ pub struct App {
     selection_rect: Option<egui::Rect>,
     gizmo: GizmoTools,
     names: NameTools,
+    /// Считать физику тел при воспроизведении движения.
+    physics_enabled: bool,
     preview: Option<Preview>,
     /// Скелет для предпросмотра морфов и состояние документа, по которому он построен.
     preview_rig: Option<(Rig, u64)>,
@@ -376,6 +383,7 @@ impl App {
             selection_rect: None,
             gizmo: GizmoTools::default(),
             names: NameTools::default(),
+            physics_enabled: true,
             preview: None,
             preview_rig: None,
             preview_serial: 0,
@@ -567,6 +575,8 @@ impl App {
                     shown: None,
                     posed: Vec::new(),
                     bones: Vec::new(),
+                    physics: None,
+                    physics_frame: None,
                 });
             }
             Err(message) => self.error = Some(format!("{}: {message}", file_name(&path))),
@@ -601,6 +611,22 @@ impl App {
         if let Some(stored) = self.model.as_mut().and_then(|m| m.morph_weights.get_mut(morph)) {
             *stored = weight;
         }
+    }
+
+    /// Включить или выключить расчёт физики при воспроизведении.
+    pub fn set_physics(&mut self, enabled: bool) {
+        if self.physics_enabled != enabled {
+            self.physics_enabled = enabled;
+            if let Some(playback) = &mut self.playback {
+                playback.shown = None;
+                playback.physics = None;
+            }
+        }
+    }
+
+    /// Где кость стоит в показанной позе. `None` — движение не загружено или такой кости нет.
+    pub fn posed_bone(&self, bone: usize) -> Option<[f32; 3]> {
+        self.playback.as_ref()?.bones.get(bone).copied()
     }
 
     /// Текущий кадр воспроизведения, если движение загружено.
@@ -918,7 +944,31 @@ impl App {
             playback.rig = Some((Rig::new(pmx), revision));
         }
         let Some((rig, _)) = &playback.rig else { return };
-        let pose = rig.pose(pmx, Some(&playback.motion), playback.frame);
+        let pose = if self.physics_enabled {
+            // Кости считаются в два прохода: между ними тела физики ставят свои кости.
+            let mut staged = rig.begin(pmx, Some(&playback.motion), playback.frame, &[]);
+            let bones = staged.globals();
+            if playback.physics.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
+                playback.physics = Some((World::new(pmx, &bones), revision));
+                playback.physics_frame = None;
+            }
+            if let Some((world, _)) = &mut playback.physics {
+                // Физика идёт вперёд вместе с кадрами. После скачка по времени (перемотка,
+                // новый круг) тела возвращаются на места: иначе они рванулись бы через всю сцену.
+                const LARGEST_STEP: f32 = 4.0;
+                match playback.physics_frame.map(|from| playback.frame - from) {
+                    Some(frames) if (0.0..=LARGEST_STEP).contains(&frames) => {
+                        world.advance(&bones, frames / 30.0);
+                    }
+                    _ => world.reset(&bones),
+                }
+                playback.physics_frame = Some(playback.frame);
+                world.drive(&mut staged);
+            }
+            staged.finish()
+        } else {
+            rig.pose(pmx, Some(&playback.motion), playback.frame)
+        };
         playback.posed = pmx_anim::deform(pmx, &pose);
         playback.bones = (0..pmx.bones.len()).map(|i| pose.bone_position(i).into()).collect();
         show_pose(&self.renderer, &self.gpu, &mut model.gpu, pmx, &pose, &playback.posed);
@@ -927,6 +977,7 @@ impl App {
 
     /// Полоса управления воспроизведением под 3D-видом.
     fn playback_bar(&mut self, ui: &mut egui::Ui) {
+        let physics = &mut self.physics_enabled;
         let Some(playback) = &mut self.playback else { return };
         let last = playback.motion.last_frame as f32;
         let mut remove = false;
@@ -950,6 +1001,17 @@ impl App {
             }
             ui.weak(format!("из {last:.0} · {:.1} с", playback.frame / 30.0));
             ui.checkbox(&mut playback.looping, "По кругу");
+            let toggled = ui
+                .checkbox(physics, "Физика")
+                .on_hover_text(
+                    "Тела и соединения считаются по ходу движения: волосы и одежда качаются. При перемотке тела возвращаются на места.",
+                )
+                .changed();
+            if toggled {
+                // Поза показывается заново, а физика начинает с чистого листа.
+                playback.shown = None;
+                playback.physics = None;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Убрать движение").clicked() {
                     remove = true;

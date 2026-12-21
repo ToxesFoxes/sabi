@@ -8,5 +8,5 @@ mod skin;
 
 pub use glam;
 pub use motion::{BoneSample, Motion, bezier, motion_name};
-pub use rig::{Pose, Rig};
+pub use rig::{Pose, Rig, Staged};
 pub use skin::{Deformed, deform, morphed_materials};

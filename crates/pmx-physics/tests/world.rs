@@ -1,0 +1,338 @@
+//! Физика: тела падают, сталкиваются по группам, держатся на соединениях и ведут кости.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use glam::{Mat4, Quat, Vec3};
+use mmd_format::pmx::{BodyMode, BodyShape, Bone, Joint, Pmx, RigidBody};
+use pmx_anim::Rig;
+use pmx_physics::World;
+
+/// Тело-шар без затухания, сталкивается со всеми группами.
+fn ball(position: [f32; 3], mode: BodyMode, bone: i32) -> RigidBody {
+    RigidBody {
+        bone,
+        shape: BodyShape::Sphere,
+        size: [0.5, 0.0, 0.0],
+        position,
+        mass: 1.0,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        collision_mask: 0xFFFF,
+        mode,
+        ..RigidBody::default()
+    }
+}
+
+fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
+    Bone { name: name.into(), parent, position, ..Bone::default() }
+}
+
+fn rest(pmx: &Pmx) -> Vec<Mat4> {
+    pmx.bones.iter().map(|b| Mat4::from_translation(b.position.into())).collect()
+}
+
+fn run(world: &mut World, bones: &[Mat4], seconds: f32) {
+    // Как в окне: время приходит кадрами по 1/60 секунды.
+    for _ in 0..(seconds * 60.0).round() as usize {
+        world.advance(bones, 1.0 / 60.0);
+    }
+}
+
+fn place(world: &World, body: usize) -> Vec3 {
+    world.body(body).expect("тело в расчёте").w_axis.truncate()
+}
+
+/// Соединение в точке `position`; пределы и пружины задаёт вызывающий.
+fn joint(a: i32, b: i32, position: [f32; 3]) -> Joint {
+    Joint { body_a: a, body_b: b, position, ..Joint::default() }
+}
+
+const FREE: ([f32; 3], [f32; 3]) = ([1.0; 3], [-1.0; 3]);
+const LOCKED: ([f32; 3], [f32; 3]) = ([0.0; 3], [0.0; 3]);
+
+#[test]
+fn a_free_body_falls_as_fast_as_in_mmd() {
+    let mut pmx = Pmx::default();
+    pmx.rigid_bodies.push(ball([0.0, 100.0, 0.0], BodyMode::Dynamic, -1));
+    let mut world = World::new(&pmx, &[]);
+    assert_eq!(world.counts(), (1, 0));
+    run(&mut world, &[], 0.5);
+    // За полсекунды при ускорении 98 единиц/с² тело проходит 12,25 единицы.
+    let fallen = 100.0 - place(&world, 0).y;
+    assert!((fallen - 12.25).abs() < 0.8, "упало на {fallen}");
+    assert!(place(&world, 0).x.abs() < 1e-4, "вбок тело не уходит");
+
+    // Затухание 0,9 отнимает у скорости девять десятых за секунду: тело падает заметно медленнее.
+    pmx.rigid_bodies[0].linear_damping = 0.9;
+    let mut damped = World::new(&pmx, &[]);
+    run(&mut damped, &[], 0.5);
+    let slower = 100.0 - place(&damped, 0).y;
+    assert!(slower > 4.0 && slower < fallen * 0.8, "с затуханием упало на {slower}");
+}
+
+#[test]
+fn bodies_collide_only_when_their_groups_allow_it() {
+    let mut pmx = Pmx::default();
+    pmx.bones.push(bone("пол", -1, [0.0; 3]));
+    // Пол — коробка в группе 3, ведомая костью; над ним шар в группе 0.
+    pmx.rigid_bodies.push(RigidBody {
+        bone: 0,
+        shape: BodyShape::Box,
+        size: [10.0, 1.0, 10.0],
+        position: [0.0, -1.0, 0.0],
+        group: 3,
+        collision_mask: 0xFFFF,
+        mode: BodyMode::Static,
+        ..RigidBody::default()
+    });
+    pmx.rigid_bodies.push(ball([0.0, 3.0, 0.0], BodyMode::Dynamic, -1));
+    let bones = rest(&pmx);
+
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 2.0);
+    let landed = place(&world, 1).y;
+    assert!((landed - 0.5).abs() < 0.1, "шар лежит на полу: {landed}");
+
+    // Шар перестал допускать группу 3: пола для него больше нет.
+    pmx.rigid_bodies[1].collision_mask = !(1 << 3);
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 2.0);
+    assert!(place(&world, 1).y < -50.0, "шар пролетел сквозь пол: {}", place(&world, 1).y);
+}
+
+#[test]
+fn a_body_led_by_its_bone_goes_where_the_bone_goes() {
+    let mut pmx = Pmx::default();
+    pmx.bones.push(bone("рука", -1, [0.0, 10.0, 0.0]));
+    pmx.rigid_bodies.push(ball([1.0, 10.0, 0.0], BodyMode::Static, 0));
+    let mut bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 0.5);
+    assert!((place(&world, 0) - Vec3::new(1.0, 10.0, 0.0)).length() < 1e-4, "ведомое тело не падает");
+
+    // Кость уехала и повернулась на четверть оборота: тело стоит на прежнем месте относительно неё.
+    bones[0] = Mat4::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(5.0, 10.0, 0.0));
+    run(&mut world, &bones, 0.2);
+    assert!((place(&world, 0) - Vec3::new(5.0, 11.0, 0.0)).length() < 1e-3, "{:?}", place(&world, 0));
+}
+
+/// Якорь на кости 0 и груз на кости 1 под ним, связанные соединением в точке якоря.
+fn pendulum(linear: ([f32; 3], [f32; 3]), angular: ([f32; 3], [f32; 3])) -> Pmx {
+    let mut pmx = Pmx::default();
+    pmx.bones.push(bone("якорь", -1, [0.0, 10.0, 0.0]));
+    pmx.bones.push(bone("груз", 0, [0.0, 7.0, 0.0]));
+    pmx.rigid_bodies.push(ball([0.0, 10.0, 0.0], BodyMode::Static, 0));
+    pmx.rigid_bodies.push(RigidBody { linear_damping: 0.9, angular_damping: 0.9, ..ball([0.0, 7.0, 0.0], BodyMode::Dynamic, 1) });
+    // Якорь и груз друг с другом не сталкиваются.
+    pmx.rigid_bodies[0].collision_mask = 0;
+    pmx.joints.push(Joint {
+        linear_lower: linear.0,
+        linear_upper: linear.1,
+        angular_lower: angular.0,
+        angular_upper: angular.1,
+        ..joint(0, 1, [0.0, 10.0, 0.0])
+    });
+    pmx
+}
+
+#[test]
+fn a_joint_holds_a_hanging_body_and_swings_it_after_its_anchor() {
+    let pmx = pendulum(LOCKED, FREE);
+    let mut bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    assert_eq!(world.counts(), (2, 1));
+    run(&mut world, &bones, 2.0);
+    // Груз не упал: он висит на своей длине под якорем.
+    assert!((place(&world, 1) - Vec3::new(0.0, 7.0, 0.0)).length() < 0.1, "{:?}", place(&world, 1));
+
+    // Якорь рывком уезжает вбок: груз мотает, но он остаётся на привязи и со временем повисает под якорем.
+    bones[0] = Mat4::from_translation(Vec3::new(4.0, 10.0, 0.0));
+    run(&mut world, &bones, 0.1);
+    let swinging = place(&world, 1);
+    assert!((swinging.distance(Vec3::new(4.0, 10.0, 0.0)) - 3.0).abs() < 0.3, "длина привязи сохраняется: {swinging:?}");
+    assert!((swinging - Vec3::new(4.0, 7.0, 0.0)).length() > 0.5, "сразу после рывка груз ещё качается: {swinging:?}");
+    run(&mut world, &bones, 6.0);
+    assert!((place(&world, 1) - Vec3::new(4.0, 7.0, 0.0)).length() < 0.3, "{:?}", place(&world, 1));
+}
+
+#[test]
+fn locked_angles_make_the_body_follow_its_anchor_rigidly() {
+    let pmx = pendulum(LOCKED, LOCKED);
+    let mut bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 1.0);
+    // Якорь поворачивается на четверть оборота вокруг Z: груз, висевший снизу, уходит вбок.
+    bones[0] = Mat4::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 10.0, 0.0));
+    run(&mut world, &bones, 2.0);
+    let turned = place(&world, 1);
+    assert!((turned - Vec3::new(3.0, 10.0, 0.0)).length() < 0.4, "{turned:?}");
+}
+
+#[test]
+fn angle_limits_stop_the_swing_and_springs_pull_back() {
+    // Груз может качаться вокруг Z не дальше чем на 0,3 радиана в каждую сторону.
+    let limit = ([0.0, 0.0, -0.3], [0.0, 0.0, 0.3]);
+    let pmx = pendulum(LOCKED, limit);
+    let mut bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    // Якорь лёг набок: без предела груз повис бы прямо вниз, с пределом — не дальше 0,3 радиана от оси якоря.
+    bones[0] = Mat4::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 10.0, 0.0));
+    run(&mut world, &bones, 4.0);
+    let arm = place(&world, 1) - Vec3::new(0.0, 10.0, 0.0);
+    let from_axis = arm.normalize().dot(Vec3::X).clamp(-1.0, 1.0).acos();
+    assert!((arm.length() - 3.0).abs() < 0.3, "длина привязи: {arm:?}");
+    assert!(from_axis < 0.45, "груз отклонился на {from_axis} рад при пределе 0,3");
+    assert!(arm.y < -0.3, "в пределах дозволенного груз всё же провис: {arm:?}");
+
+    // Свободное по вертикали соединение с пружиной: груз повисает там, где пружина уравновешивает вес.
+    let mut pmx = pendulum(([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]), LOCKED);
+    pmx.joints[0].linear_spring = [0.0, 49.0, 0.0];
+    pmx.rigid_bodies[1].linear_damping = 0.9;
+    let bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 6.0);
+    // Вес 98 при жёсткости 49 растягивает пружину на две единицы.
+    let sag = 7.0 - place(&world, 1).y;
+    assert!((sag - 2.0).abs() < 0.3, "пружина растянулась на {sag}");
+}
+
+#[test]
+fn bodies_put_their_bones_where_they_are() {
+    let mut pmx = pendulum(LOCKED, FREE);
+    pmx.bones.push(bone("кончик", 1, [0.0, 6.0, 0.0]));
+    let rig = Rig::new(&pmx);
+    let mut bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    bones[0] = Mat4::from_translation(Vec3::new(4.0, 10.0, 0.0));
+    run(&mut world, &bones, 6.0);
+
+    let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+    world.drive(&mut staged);
+    let pose = staged.finish();
+    // Кость груза стоит там же, где тело, а её потомок — на своём месте под ней.
+    assert!((pose.bone_position(1) - place(&world, 1)).length() < 1e-4);
+    assert!((pose.bone_position(2) - pose.bone_position(1)).length() - 1.0 < 1e-3);
+    assert!(pose.bone_position(1).x > 3.0, "{:?}", pose.bone_position(1));
+
+    // «Физика с выравниванием»: кость остаётся на месте, заданном позой, и берёт у тела только поворот.
+    pmx.rigid_bodies[1].mode = BodyMode::DynamicWithBone;
+    let mut world = World::new(&pmx, &rest(&pmx));
+    run(&mut world, &bones, 1.0);
+    let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+    world.drive(&mut staged);
+    assert_eq!(staged.finish().bone_position(1), Vec3::new(0.0, 7.0, 0.0));
+}
+
+#[test]
+fn broken_bodies_and_joints_are_left_out() {
+    let mut pmx = Pmx::default();
+    pmx.rigid_bodies.push(ball([0.0, 5.0, 0.0], BodyMode::Dynamic, 99));
+    pmx.rigid_bodies.push(ball([f32::NAN, 0.0, 0.0], BodyMode::Dynamic, -1));
+    pmx.rigid_bodies.push(RigidBody { size: [0.0; 3], mass: 0.0, ..ball([3.0, 5.0, 0.0], BodyMode::Dynamic, -1) });
+    pmx.joints.push(joint(0, 1, [0.0; 3]));
+    pmx.joints.push(joint(0, 0, [0.0; 3]));
+    pmx.joints.push(joint(0, 42, [0.0; 3]));
+    let mut world = World::new(&pmx, &[]);
+    assert_eq!(world.counts(), (2, 0), "тело с нечисловым положением и соединения с ним в расчёт не идут");
+    run(&mut world, &[], 0.5);
+    assert!(world.body(0).is_some() && world.body(1).is_none() && world.body(2).is_some());
+    // Бессмысленное время ничего не ломает.
+    assert_eq!(world.advance(&[], f32::NAN), 0);
+    assert_eq!(world.advance(&[], -1.0), 0);
+    assert!(world.advance(&[], 100.0) <= 8, "после долгой паузы физика не пытается наверстать всё разом");
+}
+
+fn real_models() -> Vec<(PathBuf, Pmx)> {
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = entry.file_name();
+                if name != "target" && name != ".git" && name != "_re" {
+                    collect(&path, out);
+                }
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx")) {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut paths = Vec::new();
+    collect(&root.join("моделька"), &mut paths);
+    paths.sort();
+    paths.into_iter().filter_map(|path| Pmx::load(&path).ok().map(|pmx| (path, pmx))).collect()
+}
+
+#[test]
+fn real_models_settle_instead_of_exploding() {
+    for (path, pmx) in real_models() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let rig = Rig::new(&pmx);
+        let bones = rig.pose(&pmx, None, 0.0).global;
+        let mut world = World::new(&pmx, &bones);
+        let (bodies, joints) = world.counts();
+        let start: Vec<Option<Vec3>> = (0..pmx.rigid_bodies.len()).map(|i| world.body(i).map(|m| m.w_axis.truncate())).collect();
+
+        let clock = Instant::now();
+        let mut steps = 0;
+        for _ in 0..180 {
+            steps += world.advance(&bones, 1.0 / 60.0);
+        }
+        let per_step = clock.elapsed().as_secs_f64() * 1000.0 / steps.max(1) as f64;
+
+        // Тела, которые через соединения держатся за ведомое костью тело. Остальным положено падать:
+        // тело без кости и без привязи в MMD тоже улетает вниз.
+        let mut held: Vec<bool> = pmx.rigid_bodies.iter().map(|b| b.mode == BodyMode::Static).collect();
+        loop {
+            let before = held.iter().filter(|h| **h).count();
+            for joint in &pmx.joints {
+                let (Ok(a), Ok(b)) = (usize::try_from(joint.body_a), usize::try_from(joint.body_b)) else { continue };
+                if a < held.len() && b < held.len() && (held[a] || held[b]) {
+                    (held[a], held[b]) = (true, true);
+                }
+            }
+            if held.iter().filter(|h| **h).count() == before {
+                break;
+            }
+        }
+        let adrift = held.iter().filter(|h| !**h).count();
+
+        // За три секунды в исходной позе тела оседают, но никуда не улетают.
+        let mut farthest = 0.0f32;
+        let mut culprit = String::new();
+        let mut lost = 0;
+        for (index, from) in start.iter().enumerate() {
+            let Some(from) = from else { continue };
+            if !held[index] {
+                assert!(world.body(index).is_some(), "{name}: положение падающего тела стало нечисловым");
+                continue;
+            }
+            match world.body(index) {
+                Some(now) => {
+                    let moved = now.w_axis.truncate().distance(*from);
+                    if moved > farthest {
+                        farthest = moved;
+                        let body = &pmx.rigid_bodies[index];
+                        let jointed = pmx.joints.iter().filter(|j| j.body_a == index as i32 || j.body_b == index as i32).count();
+                        culprit = format!("№{index} «{}» режим {:?} кость {} соединений {jointed}", body.name, body.mode, body.bone);
+                    }
+                }
+                None => lost += 1,
+            }
+        }
+        // И после того, как тела поставили кости, поза остаётся числовой.
+        let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+        world.drive(&mut staged);
+        let pose = staged.finish();
+        let sound = pose.global.iter().all(|m| m.is_finite());
+        eprintln!(
+            "{name}: тел {bodies}, соединений {joints}, шагов {steps} по {per_step:.2} мс, дальше всех ушло тело {culprit} на {farthest:.2}, потеряно {lost}, без привязи {adrift}"
+        );
+        assert!(sound, "{name}: поза после физики содержит нечисловые значения");
+        assert_eq!(lost, 0, "{name}: положение тела стало нечисловым");
+        assert!(farthest < 12.0, "{name}: тело улетело на {farthest} единиц — физика разлетелась");
+    }
+}

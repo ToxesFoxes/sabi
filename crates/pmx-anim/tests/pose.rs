@@ -381,3 +381,33 @@ fn real_models_hold_their_pose_and_survive_a_motion() {
         );
     }
 }
+
+#[test]
+fn a_bone_placed_from_outside_carries_its_children_and_survives_the_second_pass() {
+    use glam::{Mat4, Quat, Vec3};
+    // Цепочка: корень → волос → кончик; «после» — кость, считаемая после физики, потомок кончика.
+    let mut pmx = Pmx::default();
+    let bone = |name: &str, parent: i32, y: f32| Bone { name: name.into(), parent, position: [0.0, y, 0.0], ..Bone::default() };
+    pmx.bones = vec![bone("корень", -1, 0.0), bone("волос", 0, 1.0), bone("кончик", 1, 2.0), bone("после", 2, 3.0)];
+    pmx.bones[3].flags.set(BoneFlags::AFTER_PHYSICS, true);
+    let rig = Rig::new(&pmx);
+
+    // Без вмешательства два прохода дают ту же позу, что и один.
+    let whole = rig.pose(&pmx, None, 0.0);
+    let staged = rig.begin(&pmx, None, 0.0, &[]);
+    assert_eq!(staged.bone_count(), 4);
+    assert_eq!(staged.global(2), whole.global[2]);
+    assert_eq!(staged.finish().global, whole.global);
+
+    // Физика унесла «волос» в сторону и повернула его на четверть оборота вокруг Z.
+    let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+    let driven = Mat4::from_rotation_translation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(5.0, 1.0, 0.0));
+    staged.set_global(1, driven);
+    let pose = staged.finish();
+    assert_eq!(pose.global[1], driven);
+    let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-5;
+    // Потомки ушли следом: смещение «вверх на единицу» после поворота смотрит влево.
+    assert!(near(pose.bone_position(2), Vec3::new(4.0, 1.0, 0.0)), "{:?}", pose.bone_position(2));
+    assert!(near(pose.bone_position(3), Vec3::new(3.0, 1.0, 0.0)), "кость «после физики» считается от уже поставленного родителя");
+    assert!(near(pose.bone_position(0), Vec3::ZERO), "предок не тронут");
+}

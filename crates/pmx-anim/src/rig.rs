@@ -54,6 +54,8 @@ struct State {
     inherited_translation: Vec3,
     local: Mat4,
     global: Mat4,
+    /// Положение кости задано извне (её ведёт физика) и по родителю не пересчитывается.
+    pinned: bool,
 }
 
 impl Default for State {
@@ -67,6 +69,7 @@ impl Default for State {
             inherited_translation: Vec3::ZERO,
             local: Mat4::IDENTITY,
             global: Mat4::IDENTITY,
+            pinned: false,
         }
     }
 }
@@ -95,6 +98,74 @@ impl Pose {
     /// Где сейчас начало кости.
     pub fn bone_position(&self, bone: usize) -> Vec3 {
         self.global[bone].w_axis.truncate()
+    }
+}
+
+/// Поза в работе: кости «до физики» уже посчитаны, кости «после физики» — ещё нет.
+pub struct Staged<'a> {
+    rig: &'a Rig,
+    motion: Option<&'a Motion>,
+    frame: f32,
+    state: Vec<State>,
+    morph_weights: Vec<f32>,
+}
+
+impl Staged<'_> {
+    /// Посчитать по порядку кости одной из двух очередей.
+    fn run(&mut self, after_physics: bool) {
+        let rig = self.rig;
+        for &i in &rig.order {
+            if rig.nodes[i].after_physics != after_physics {
+                continue;
+            }
+            if rig.nodes[i].inherit.is_some() {
+                rig.update_inherited(&mut self.state, i);
+            }
+            rig.update_global(&mut self.state, i);
+            if let Some(ik) = &rig.nodes[i].ik
+                && self.motion.is_none_or(|m| m.ik_enabled(&rig.nodes[i].track, self.frame))
+            {
+                rig.solve_ik(&mut self.state, i, ik);
+                rig.update_global(&mut self.state, i);
+            }
+        }
+    }
+
+    pub fn bone_count(&self) -> usize {
+        self.state.len()
+    }
+
+    /// Положение кости в пространстве модели на этот момент расчёта.
+    pub fn global(&self, bone: usize) -> Mat4 {
+        self.state[bone].global
+    }
+
+    /// Положения всех костей на этот момент расчёта.
+    pub fn globals(&self) -> Vec<Mat4> {
+        self.state.iter().map(|s| s.global).collect()
+    }
+
+    /// Поставить кость в заданное положение. Так её ведёт физика: положение
+    /// больше не зависит от родителя, а потомки кости пересчитываются за ней.
+    pub fn set_global(&mut self, bone: usize, global: Mat4) {
+        let Some(state) = self.state.get_mut(bone) else { return };
+        if !global.is_finite() {
+            return;
+        }
+        state.global = global;
+        state.pinned = true;
+        let rig = self.rig;
+        for &child in &rig.nodes[bone].children {
+            rig.update_global(&mut self.state, child);
+        }
+    }
+
+    /// Досчитать кости «после физики» и выдать готовую позу.
+    pub fn finish(mut self) -> Pose {
+        self.run(true);
+        let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
+        let skin = global.iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
+        Pose { global, skin, morph_weights: self.morph_weights }
     }
 }
 
@@ -214,10 +285,12 @@ impl Rig {
     fn update_global(&self, state: &mut [State], start: usize) {
         let mut stack = vec![start];
         while let Some(i) = stack.pop() {
-            state[i].global = match self.nodes[i].parent {
-                Some(parent) => state[parent].global * state[i].local,
-                None => state[i].local,
-            };
+            if !state[i].pinned {
+                state[i].global = match self.nodes[i].parent {
+                    Some(parent) => state[parent].global * state[i].local,
+                    None => state[i].local,
+                };
+            }
             stack.extend_from_slice(&self.nodes[i].children);
         }
     }
@@ -252,6 +325,14 @@ impl Rig {
     /// То же, но к весам морфов из движения прибавляются `extra` — веса по
     /// номерам морфов модели. Так морфы показывают без всякого движения.
     pub fn pose_with(&self, pmx: &Pmx, motion: Option<&Motion>, frame: f32, extra: &[f32]) -> Pose {
+        self.begin(pmx, motion, frame, extra).finish()
+    }
+
+    /// Начать расчёт позы: посчитать кости, которые MMD считает до физики.
+    /// Дальше физика может поставить свои кости туда, куда их привели тела
+    /// (`Staged::set_global`), после чего `Staged::finish` досчитывает кости
+    /// «после физики» и выдаёт готовую позу.
+    pub fn begin<'a>(&'a self, pmx: &Pmx, motion: Option<&'a Motion>, frame: f32, extra: &[f32]) -> Staged<'a> {
         let mut state = vec![State::default(); self.nodes.len()];
         let mut morph_weights = vec![0.0f32; pmx.morphs.len()];
 
@@ -305,22 +386,9 @@ impl Rig {
         for &root in &self.roots {
             self.update_global(&mut state, root);
         }
-        for &i in &self.order {
-            if self.nodes[i].inherit.is_some() {
-                self.update_inherited(&mut state, i);
-            }
-            self.update_global(&mut state, i);
-            if let Some(ik) = &self.nodes[i].ik
-                && motion.is_none_or(|m| m.ik_enabled(&self.nodes[i].track, frame))
-            {
-                self.solve_ik(&mut state, i, ik);
-                self.update_global(&mut state, i);
-            }
-        }
-
-        let global: Vec<Mat4> = state.iter().map(|s| s.global).collect();
-        let skin = global.iter().zip(&self.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
-        Pose { global, skin, morph_weights }
+        let mut staged = Staged { rig: self, motion, frame, state, morph_weights };
+        staged.run(false);
+        staged
     }
 
     // ───────────────────────────── IK ─────────────────────────────

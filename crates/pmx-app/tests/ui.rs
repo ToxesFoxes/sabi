@@ -1766,3 +1766,77 @@ fn names_are_edited_as_a_list_replaced_and_translated() {
     undo(&mut harness);
     assert_eq!(names(&harness), ["センター", "右腕", "右腕_2"]);
 }
+
+#[test]
+fn physics_runs_along_with_the_motion_and_starts_over_after_a_jump() {
+    use mmd_format::pmx::Skinning;
+    use mmd_format::vmd::{BoneKey, Vmd};
+    let Some(_gpu) = gpu_slot() else { return };
+    // Тело головы держится на шее соединением со свободными углами и стоит чуть в
+    // стороне от него: под своим весом оно опрокидывается и повисает ниже шеи.
+    let fixture = Fixture::with("physics", |p| {
+        let head = &mut p.rigid_bodies[1];
+        head.position = [1.0, 8.0, 0.0];
+        (head.mass, head.linear_damping, head.angular_damping, head.collision_mask) = (1.0, 0.9, 0.9, 0);
+        p.rigid_bodies[0].collision_mask = 0;
+        (p.joints[0].angular_lower, p.joints[0].angular_upper) = ([1.0; 3], [-1.0; 3]);
+        // Верхняя сторона квадрата держится на кости головы.
+        for vertex in [1, 2] {
+            p.vertices[vertex].skinning = Skinning::Bdef1 { bone: 1 };
+        }
+    });
+    // Движение, в котором ничего не происходит: четыре секунды стояния на месте.
+    let key =
+        |frame: u32| BoneKey {
+            name: "центр".into(), frame, position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], interpolation: [20; 64]
+        };
+    let motion_path = fixture.dir.join("стояние.vmd");
+    fs::write(&motion_path, Vmd { bones: vec![key(0), key(120)], ..Vmd::default() }.to_bytes()).unwrap();
+
+    let mut harness = open(&fixture.path, "info");
+    let original = pmx(&harness).clone();
+    harness.state_mut().load_motion(motion_path);
+    harness.run();
+    assert!(harness.query_by_label("Физика").is_some(), "в полосе воспроизведения есть переключатель физики");
+    let head = |harness: &Harness<'_, App>| harness.state().posed_bone(1).expect("движение загружено");
+    let is_red = |harness: &mut Harness<'_, App>, point: [f32; 3]| {
+        let place = at(harness, point);
+        let p = harness.render().unwrap().get_pixel(place.x as u32, place.y as u32).0;
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    assert_eq!(head(&harness), [0.0, 8.0, 0.0], "на первом кадре тела стоят на своих местах");
+    assert!(is_red(&mut harness, [-3.0, 9.5, 0.0]));
+
+    // Кадр за кадром физика идёт вперёд: голова падает набок.
+    let play = |harness: &mut Harness<'_, App>, frames: std::ops::RangeInclusive<u32>| {
+        for frame in frames {
+            harness.state_mut().set_playback_frame(frame as f32);
+            harness.run();
+        }
+    };
+    play(&mut harness, 1..=120);
+    let fallen = head(&harness);
+    assert!(fallen.iter().all(|v| v.is_finite()));
+    assert!(fallen[1] < 5.5, "кость головы опустилась ниже шеи: {fallen:?}");
+    let reach = ((fallen[0]).powi(2) + (fallen[1] - 6.0).powi(2) + fallen[2].powi(2)).sqrt();
+    assert!((reach - 2.0).abs() < 0.2, "кость осталась на привязи, в двух единицах от шеи: {fallen:?}");
+    assert!(!is_red(&mut harness, [-3.0, 9.5, 0.0]), "верх квадрата ушёл вслед за костью");
+    shot(&mut harness, "physics");
+    // Физика — только показ: модель не изменилась.
+    assert_eq!(*pmx(&harness), original);
+    assert!(!is_dirty(&harness));
+
+    // Скачок по времени возвращает тела на места.
+    harness.state_mut().set_playback_frame(0.0);
+    harness.run();
+    assert_eq!(head(&harness), [0.0, 8.0, 0.0]);
+
+    // Без физики кости стоят там, где их держит движение.
+    harness.state_mut().set_physics(false);
+    play(&mut harness, 1..=30);
+    assert_eq!(head(&harness), [0.0, 8.0, 0.0]);
+    assert!(is_red(&mut harness, [-3.0, 9.5, 0.0]));
+    harness.state_mut().set_physics(true);
+    play(&mut harness, 31..=90);
+    assert!(head(&harness)[1] < 7.5, "с включённой физикой голова снова падает: {:?}", head(&harness));
+}

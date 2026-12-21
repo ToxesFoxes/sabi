@@ -1,0 +1,12 @@
+[package]
+name = "pmx-physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.34"
+mmd-format = { version = "0.1.0", path = "../mmd-format" }
+pmx-anim = { version = "0.1.0", path = "../pmx-anim" }
+rapier3d = "0.36"

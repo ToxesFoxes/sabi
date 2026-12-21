@@ -11,6 +11,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 mmd-format = { version = "0.1.0", path = "../mmd-format" }
 pmx-anim = { version = "0.1.0", path = "../pmx-anim" }
 pmx-doc = { version = "0.1.0", path = "../pmx-doc" }
+pmx-physics = { version = "0.1.0", path = "../pmx-physics" }
 pmx-render = { version = "0.1.0", path = "../pmx-render" }
 rfd = "0.17.2"
 

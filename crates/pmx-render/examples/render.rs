@@ -5,6 +5,7 @@
 //! Ключи: --size ШxВ, --yaw градусы, --pitch градусы, --zoom множитель,
 //! --height доля (0 — ступни, 1 — макушка: куда смотрит камера),
 //! --bones, --bodies, --joints, --no-edges, --no-grid, --toon-dir папка,
+//! --physics секунды — дать физике поработать столько времени перед снимком,
 //! --vmd движение.vmd и --frame номер — показать модель в позе из движения,
 //! --demo-pose — поза из встроенного пробного движения по стандартным костям MMD
 
@@ -23,6 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut toon_dir = None;
     let mut look_height: Option<f32> = None;
     let (mut vmd_path, mut frame, mut demo_pose) = (None, 0.0f32, false);
+    // Сколько секунд дать физике поработать перед снимком.
+    let mut physics = 0.0f32;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("после {arg} нужно значение"));
         match arg.as_str() {
@@ -39,6 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--vmd" => vmd_path = Some(PathBuf::from(value()?)),
             "--frame" => frame = value()?.parse()?,
             "--demo-pose" => demo_pose = true,
+            "--physics" => physics = value()?.parse()?,
             "--bones" => settings.show_bones = true,
             "--bodies" => settings.show_bodies = true,
             "--joints" => settings.show_joints = true,
@@ -72,9 +76,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, true) => Some(demo_motion()),
         (None, false) => None,
     };
-    if let Some(motion) = &motion {
+    if motion.is_some() || physics > 0.0 {
         let rig = pmx_anim::Rig::new(&pmx);
-        let pose = rig.pose(&pmx, Some(motion), frame);
+        let mut staged = rig.begin(&pmx, motion.as_ref(), frame, &[]);
+        if physics > 0.0 {
+            // Модель стоит в позе, а тела оседают под своим весом.
+            let bones = staged.globals();
+            let mut world = pmx_physics::World::new(&pmx, &bones);
+            let started = Instant::now();
+            let mut steps = 0;
+            for _ in 0..(physics * 60.0).round() as usize {
+                steps += world.advance(&bones, 1.0 / 60.0);
+            }
+            let (bodies, joints) = world.counts();
+            eprintln!("физика: тел {bodies}, соединений {joints}, шагов {steps} за {:.1} мс", started.elapsed().as_secs_f64() * 1000.0);
+            world.drive(&mut staged);
+        }
+        let pose = staged.finish();
         let vertices: Vec<pmx_render::MeshVertex> = pmx_anim::deform(&pmx, &pose)
             .iter()
             .zip(&pmx.vertices)
