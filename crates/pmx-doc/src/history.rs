@@ -112,6 +112,13 @@ macro_rules! saved_sections {
                 out
             }
 
+            /// Добрать разделы, которых здесь ещё нет.
+            pub fn absorb(&mut self, other: Self) {
+                $(if self.$field.is_none() {
+                    self.$field = other.$field;
+                })+
+            }
+
             /// Оставить только указанные разделы.
             pub fn retain(&mut self, keep: Sections) {
                 $(if !keep.contains(Sections::$flag) {

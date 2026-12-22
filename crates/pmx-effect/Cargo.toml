@@ -1,0 +1,24 @@
+[package]
+name = "pmx-effect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.34.4"
+mmd-format = { version = "0.1.0", path = "../mmd-format" }
+pmx-render = { version = "0.1.0", path = "../pmx-render" }
+
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "gif"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D9",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+pmx-doc = { path = "../pmx-doc" }

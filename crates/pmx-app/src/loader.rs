@@ -16,29 +16,71 @@ pub struct Loaded {
     pub prepared: PreparedModel,
     /// Странности самого файла, замеченные при чтении.
     pub read_warnings: Vec<String>,
-    /// Модель лежала на диске в старом формате PMD и переведена в PMX.
-    pub from_pmd: bool,
+    /// В каком формате модель лежала на диске: всё, кроме PMX, переведено в него.
+    pub source_format: mmd_format::ModelFormat,
     /// Модель только что создана и на диске её ещё нет.
     pub fresh: bool,
     pub issues: Vec<Issue>,
     pub elapsed: Duration,
 }
 
+/// Чем кончилось открытие файла.
+pub enum Outcome {
+    Model(Box<Loaded>),
+    /// В архиве несколько моделей: выбирает человек.
+    Choice(Vec<PathBuf>),
+}
+
 pub struct Loading {
     pub path: PathBuf,
-    pub result: Receiver<Result<Loaded, String>>,
+    pub result: Receiver<Result<Outcome, String>>,
 }
 
 pub fn start(path: PathBuf, options: PrepareOptions, ctx: egui::Context) -> Loading {
     let (sender, result) = channel();
     let job_path = path.clone();
     std::thread::spawn(move || {
-        let outcome = load(&job_path, &options);
+        let outcome = open(&job_path, &options);
         let _ = sender.send(outcome);
         // Интерфейс перерисовывается только по событиям, поэтому его надо разбудить.
         ctx.request_repaint();
     });
     Loading { path, result }
+}
+
+fn open(path: &Path, options: &PrepareOptions) -> Result<Outcome, String> {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "zip" => {
+            let models = unpack(path)?;
+            let [only] = models.as_slice() else { return Ok(Outcome::Choice(models)) };
+            let mut loaded = load(only, options)?;
+            let folder = path.with_extension("");
+            loaded.read_warnings.insert(0, t!("архив распакован в папку {}", folder.display()));
+            Ok(Outcome::Model(Box::new(loaded)))
+        }
+        "rar" | "7z" => Err(t!("такие архивы программа не распаковывает: распакуйте его сами и откройте модель").to_owned()),
+        _ => load(path, options).map(|loaded| Outcome::Model(Box::new(loaded))),
+    }
+}
+
+/// Распаковать архив в папку с его именем рядом с ним и найти в ней модели.
+fn unpack(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let data = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
+    let files = mmd_format::zip::unpack(&data, &path.with_extension(""))?;
+    let of = |kinds: &[&str]| -> Vec<PathBuf> {
+        let is = |f: &&PathBuf| f.extension().is_some_and(|e| kinds.iter().any(|k| e.eq_ignore_ascii_case(k)));
+        files.iter().filter(is).cloned().collect()
+    };
+    // OBJ и X в архиве с моделью — обычно приложения к ней.
+    let models = Some(of(&["pmx", "pmd"])).filter(|m| !m.is_empty()).unwrap_or_else(|| of(&["x", "obj", "fbx", "glb", "gltf", "vrm"]));
+    if models.is_empty() { Err(t!("в архиве нет моделей").to_owned()) } else { Ok(models) }
+}
+
+/// Имя модели, если файл — запасная копия.
+fn copy_of(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".autosave.pmx")?;
+    Some(path.with_file_name(format!("{name}.pmx")))
 }
 
 fn load(path: &Path, options: &PrepareOptions) -> Result<Loaded, String> {
@@ -47,11 +89,14 @@ fn load(path: &Path, options: &PrepareOptions) -> Result<Loaded, String> {
     let issues = pmx::check(&pmx);
     let base_dir = path.parent().unwrap_or(Path::new("."));
     let prepared = prepare(&pmx, base_dir, options);
+    // Запасная копия открывается как новая модель: сохранять поверх неё нельзя,
+    // её перепишет следующая.
+    let copy = copy_of(path);
     Ok(Loaded {
-        path: path.to_owned(),
+        fresh: copy.is_some(),
+        path: copy.unwrap_or_else(|| path.to_owned()),
         read_warnings: notes,
-        from_pmd: format == mmd_format::ModelFormat::Pmd,
-        fresh: false,
+        source_format: format,
         pmx,
         prepared,
         issues,

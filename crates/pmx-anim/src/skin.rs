@@ -1,8 +1,8 @@
 //! Деформация модели по готовой позе: морфы вершин и UV, затем привязка
 //! вершин к костям.
 
-use glam::{Mat3, Mat4, Quat, Vec3};
-use mmd_format::pmx::{Material, MaterialOp, MorphOffsets, Pmx, Skinning};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use mmd_format::pmx::{Material, MaterialOffset, MaterialOp, MorphOffsets, Pmx, Skinning};
 
 use crate::rig::Pose;
 
@@ -19,11 +19,34 @@ fn bone_matrix(skin: &[Mat4], bone: i32) -> Mat4 {
     usize::try_from(bone).ok().and_then(|i| skin.get(i)).copied().unwrap_or(Mat4::IDENTITY)
 }
 
+/// Привязка двойными кватернионами: повороты костей смешиваются без потери
+/// объёма, поэтому скрученная рука не сжимается в «фантик».
+fn deform_dual(bones: [i32; 4], weights: [f32; 4], skin: &[Mat4], position: Vec3, normal: Vec3) -> (Vec3, Vec3) {
+    let (mut real, mut dual) = (Vec4::ZERO, Vec4::ZERO);
+    for (bone, weight) in bones.into_iter().zip(weights).filter(|(_, w)| *w != 0.0) {
+        let matrix = bone_matrix(skin, bone);
+        let turn = Quat::from_mat4(&matrix);
+        let shift = Quat::from_vec4(matrix.w_axis.truncate().extend(0.0)) * turn;
+        // Кватернионы q и −q — один и тот же поворот: складывать надо ближние.
+        let weight = if real.dot(Vec4::from(turn)) < 0.0 { -weight } else { weight };
+        real += Vec4::from(turn) * weight;
+        dual += Vec4::from(shift) * 0.5 * weight;
+    }
+    let length = real.length();
+    if length < 1e-6 {
+        return (position, normal);
+    }
+    let turn = Quat::from_vec4(real / length);
+    let shift = Quat::from_vec4(dual / length) * turn.conjugate();
+    (turn * position + Vec3::new(shift.x, shift.y, shift.z) * 2.0, (turn * normal).normalize_or_zero())
+}
+
 fn deform_vertex(skinning: &Skinning, skin: &[Mat4], position: Vec3, normal: Vec3) -> (Vec3, Vec3) {
     let blended = match *skinning {
         Skinning::Bdef1 { bone } => bone_matrix(skin, bone),
         Skinning::Bdef2 { bones, weight } => bone_matrix(skin, bones[0]) * weight + bone_matrix(skin, bones[1]) * (1.0 - weight),
-        Skinning::Bdef4 { bones, weights } | Skinning::Qdef { bones, weights } => {
+        Skinning::Qdef { bones, weights } => return deform_dual(bones, weights, skin, position, normal),
+        Skinning::Bdef4 { bones, weights } => {
             let mut sum = Mat4::ZERO;
             for (bone, weight) in bones.into_iter().zip(weights) {
                 if weight != 0.0 {
@@ -108,37 +131,70 @@ pub fn deform(pmx: &Pmx, pose: &Pose) -> Vec<Deformed> {
     out
 }
 
-/// Материалы с учётом материальных морфов. Меняются цвета и контур;
-/// окраска текстур морфами не учитывается.
-pub fn morphed_materials(pmx: &Pmx, pose: &Pose) -> Vec<Material> {
-    let mut materials = pmx.materials.clone();
+/// Окраска картинок материала морфами: множитель и добавка для текстуры, сферы и toon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tints {
+    pub texture: [[f32; 4]; 2],
+    pub sphere: [[f32; 4]; 2],
+    pub toon: [[f32; 4]; 2],
+}
+
+/// Все числа материала, которые меняют морфы, подряд.
+const VALUES: usize = 28;
+
+fn offset_values(o: &MaterialOffset) -> [f32; VALUES] {
+    let mut all = [0.0; VALUES];
+    all[..4].copy_from_slice(&o.diffuse);
+    all[4..7].copy_from_slice(&o.specular);
+    all[7] = o.specular_power;
+    all[8..11].copy_from_slice(&o.ambient);
+    all[11..15].copy_from_slice(&o.edge_color);
+    all[15] = o.edge_size;
+    all[16..20].copy_from_slice(&o.texture);
+    all[20..24].copy_from_slice(&o.sphere);
+    all[24..].copy_from_slice(&o.toon);
+    all
+}
+
+/// Материалы и окраска их картинок с учётом материальных морфов. Сначала
+/// собираются все умножения, потом все сложения, как в MMD: порядок морфов в
+/// модели на результат не влияет.
+pub fn morphed_materials(pmx: &Pmx, pose: &Pose) -> Vec<(Material, Tints)> {
+    let mut changes = vec![([1.0f32; VALUES], [0.0f32; VALUES]); pmx.materials.len()];
     for (morph, &weight) in pmx.morphs.iter().zip(&pose.morph_weights) {
         let (MorphOffsets::Material(offsets), true) = (&morph.offsets, weight != 0.0) else { continue };
         for offset in offsets {
             // Смещение с номером -1 относится ко всем материалам.
             let targets = match usize::try_from(offset.material) {
-                Ok(index) if index < materials.len() => index..index + 1,
+                Ok(index) if index < changes.len() => index..index + 1,
                 Ok(_) => continue,
-                Err(_) => 0..materials.len(),
+                Err(_) => 0..changes.len(),
             };
-            for material in &mut materials[targets] {
-                let blend = |value: &mut f32, by: f32| match offset.op {
-                    MaterialOp::Add => *value += by * weight,
-                    // Умножение на вес 0 не меняет ничего, на вес 1 — умножает на значение морфа.
-                    MaterialOp::Multiply | MaterialOp::Unknown(_) => *value *= 1.0 + (by - 1.0) * weight,
-                };
-                for i in 0..4 {
-                    blend(&mut material.diffuse[i], offset.diffuse[i]);
-                    blend(&mut material.edge_color[i], offset.edge_color[i]);
+            let values = offset_values(offset);
+            for (multiply, add) in &mut changes[targets] {
+                for (i, by) in values.iter().enumerate() {
+                    match offset.op {
+                        MaterialOp::Add => add[i] += by * weight,
+                        // Умножение на вес 0 не меняет ничего, на вес 1 — умножает на значение морфа.
+                        MaterialOp::Multiply | MaterialOp::Unknown(_) => multiply[i] *= 1.0 + (by - 1.0) * weight,
+                    }
                 }
-                for i in 0..3 {
-                    blend(&mut material.specular[i], offset.specular[i]);
-                    blend(&mut material.ambient[i], offset.ambient[i]);
-                }
-                blend(&mut material.specular_power, offset.specular_power);
-                blend(&mut material.edge_size, offset.edge_size);
             }
         }
     }
-    materials
+    let four = |all: &[f32; VALUES], at: usize| -> [f32; 4] { std::array::from_fn(|i| all[at + i]) };
+    pmx.materials
+        .iter()
+        .zip(changes)
+        .map(|(source, (multiply, add))| {
+            let mut material = source.clone();
+            let Material { diffuse, specular, specular_power, ambient, edge_color, edge_size, .. } = &mut material;
+            let numbers = diffuse.iter_mut().chain(specular).chain([specular_power]).chain(ambient).chain(edge_color).chain([edge_size]);
+            for (i, value) in numbers.enumerate() {
+                *value = *value * multiply[i] + add[i];
+            }
+            let tint = |at| [four(&multiply, at), four(&add, at)];
+            (material, Tints { texture: tint(16), sphere: tint(20), toon: tint(24) })
+        })
+        .collect()
 }

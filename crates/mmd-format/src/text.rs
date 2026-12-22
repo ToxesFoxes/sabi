@@ -25,6 +25,12 @@ pub fn encode_sjis(text: &str, limit: usize) -> Vec<u8> {
     out
 }
 
+/// Текст из файла: UTF-8 (с меткой или без), иначе Shift-JIS.
+pub fn decode_any(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned)
+}
+
 /// Весь текст в Shift-JIS; `None`, если в нём есть знаки, которых в этой кодировке нет.
 pub fn encode_sjis_text(text: &str) -> Option<Vec<u8>> {
     let (encoded, _, unmappable) = SHIFT_JIS.encode(text);

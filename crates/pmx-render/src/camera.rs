@@ -51,8 +51,12 @@ impl Camera {
     /// Перспективная проекция для левой системы, глубина от 0 до 1
     /// (как `D3DXMatrixPerspectiveFovLH`).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        let near = (self.distance * 0.02).clamp(0.01, 10.0);
-        let far = self.distance * 20.0 + 2000.0;
+        // Почти параллельный вид смотрит издалека: запас глубины нужен только вокруг модели.
+        let (near, far) = if self.is_flat() {
+            (self.distance * 0.3, self.distance * 2.0)
+        } else {
+            ((self.distance * 0.02).clamp(0.01, 10.0), self.distance * 20.0 + 2000.0)
+        };
         let h = 1.0 / (self.fov_y * 0.5).tan();
         let w = h / aspect.max(1e-3);
         let range = far / (far - near);
@@ -62,6 +66,38 @@ impl Camera {
             Vec4::new(0.0, 0.0, range, 1.0),
             Vec4::new(0.0, 0.0, -near * range, 0.0),
         )
+    }
+
+    /// Угол обзора вида без перспективы. Настоящая параллельная проекция не
+    /// нужна: с такого расстояния сходимость линий незаметна, а выбор мышью и
+    /// манипулятор работают без особых случаев.
+    const FLAT: f32 = 0.0175;
+
+    pub fn is_flat(&self) -> bool {
+        self.fov_y <= Self::FLAT * 1.5
+    }
+
+    /// Включить или выключить перспективу, сохранив размер модели на экране.
+    pub fn set_flat(&mut self, flat: bool) {
+        if flat != self.is_flat() {
+            let fov = if flat { Self::FLAT } else { Self::default().fov_y };
+            self.distance *= (self.fov_y * 0.5).tan() / (fov * 0.5).tan();
+            self.fov_y = fov;
+        }
+    }
+
+    /// Сменить угол обзора, сохранив размер модели на экране.
+    pub fn set_fov(&mut self, fov_y: f32) {
+        if !self.is_flat() && fov_y > Self::FLAT * 2.0 && fov_y < 3.0 && (fov_y - self.fov_y).abs() > 1e-5 {
+            self.distance *= (self.fov_y * 0.5).tan() / (fov_y * 0.5).tan();
+            self.fov_y = fov_y;
+        }
+    }
+
+    /// Повернуть камеру к стороне модели.
+    pub fn look_from(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
+        self.yaw = yaw_degrees.to_radians();
+        self.pitch = pitch_degrees.to_radians().clamp(-Self::PITCH_LIMIT, Self::PITCH_LIMIT);
     }
 
     /// Вращение мышью: смещение в пикселях.

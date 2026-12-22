@@ -56,12 +56,21 @@ pub struct MaterialDesc {
     pub edge_size: f32,
     pub double_sided: bool,
     pub edge: bool,
+    /// Тень на полу, тень на другие материалы, приём чужой тени.
+    pub ground_shadow: bool,
+    pub cast_shadow: bool,
+    pub receive_shadow: bool,
     pub texture: Option<TextureKey>,
     pub sphere: Option<TextureKey>,
     /// 0 — нет, 1 — умножение, 2 — сложение, 3 — вторая текстура по доп. UV.
     pub sphere_mode: u32,
     pub toon: Option<TextureKey>,
+    /// Окраска текстуры, сферы и toon морфами: у каждой множитель и добавка.
+    pub tints: [[f32; 4]; 6],
 }
+
+/// Картинки показаны как есть.
+pub const NO_TINTS: [[f32; 4]; 6] = [[1.0; 4], [0.0; 4], [1.0; 4], [0.0; 4], [1.0; 4], [0.0; 4]];
 
 impl MaterialDesc {
     pub fn texture_keys(&self) -> impl Iterator<Item = TextureKey> {
@@ -132,6 +141,9 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                 edge_size: m.edge_size,
                 double_sided: m.flags.contains(MaterialFlags::DOUBLE_SIDED),
                 edge: m.flags.contains(MaterialFlags::EDGE),
+                ground_shadow: m.flags.contains(MaterialFlags::GROUND_SHADOW),
+                cast_shadow: m.flags.contains(MaterialFlags::CAST_SHADOW),
+                receive_shadow: m.flags.contains(MaterialFlags::RECEIVE_SHADOW),
                 texture: file(m.texture),
                 sphere: if sphere_mode == 0 { None } else { file(m.sphere) },
                 sphere_mode,
@@ -139,6 +151,7 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                     Toon::Texture(i) => file(i),
                     Toon::Shared(n) => Some(TextureKey::SharedToon(n)),
                 },
+                tints: NO_TINTS,
             }
         })
         .collect()
@@ -278,7 +291,7 @@ pub fn load_texture(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions, key: T
                 return Err(format!("текстура №{i}: пустой путь"));
             }
             let relative: PathBuf = name.split(['\\', '/']).collect();
-            decode_file(&base_dir.join(relative), options.max_texture_size).map_err(|e| format!("текстура №{i} «{name}»: {e}"))
+            decode_file(&locate(base_dir, &relative), options.max_texture_size).map_err(|e| format!("текстура №{i} «{name}»: {e}"))
         }
         TextureKey::SharedToon(n) => {
             if let Some(dir) = &options.shared_toon_dir {
@@ -290,6 +303,23 @@ pub fn load_texture(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions, key: T
             Ok(builtin_toon(n))
         }
     }
+}
+
+/// Путь к файлу; если точного совпадения нет, регистр букв не учитывается.
+/// На Windows он и так не важен, поэтому авторы моделей его не соблюдают.
+fn locate(base_dir: &Path, relative: &Path) -> PathBuf {
+    let exact = base_dir.join(relative);
+    if cfg!(windows) || exact.exists() {
+        return exact;
+    }
+    let mut at = base_dir.to_owned();
+    for part in relative.components() {
+        let wanted = part.as_os_str().to_string_lossy().to_lowercase();
+        let found =
+            std::fs::read_dir(&at).into_iter().flatten().flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == wanted);
+        at = found.map_or_else(|| at.join(part), |e| e.path());
+    }
+    at
 }
 
 fn decode_file(path: &Path, max_size: u32) -> Result<TextureImage, String> {
@@ -383,6 +413,22 @@ fn halve(width: u32, height: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
         }
     }
     (w, h, out)
+}
+
+/// Грани без скрытых и новые границы материалов в них.
+pub fn visible_faces(pmx: &Pmx, hidden: &[bool]) -> (Vec<u32>, Vec<std::ops::Range<u32>>) {
+    let (_, indices) = geometry(pmx);
+    let (mut kept, mut ranges) = (Vec::with_capacity(indices.len()), Vec::new());
+    for m in describe_materials(pmx) {
+        let start = kept.len() as u32;
+        for at in (m.index_start..m.index_start + m.index_count).step_by(3) {
+            if !hidden.get(at as usize / 3).copied().unwrap_or(false) {
+                kept.extend_from_slice(&indices[at as usize..at as usize + 3]);
+            }
+        }
+        ranges.push(start..kept.len() as u32);
+    }
+    (kept, ranges)
 }
 
 #[cfg(test)]

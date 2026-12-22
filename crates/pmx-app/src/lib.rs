@@ -1,17 +1,26 @@
 //! Окно редактора. Вынесено в библиотеку, чтобы интерфейс можно было
 //! проверять тестами без открытия настоящего окна.
 
+#[macro_use]
+pub mod i18n;
+
 mod app;
 mod append;
 mod batch;
 mod faces;
 mod gizmo;
+mod icons;
 mod loader;
 mod morphs;
 mod panels;
 mod props;
 mod selection;
+pub mod sets;
+pub mod settings;
 mod skeleton;
+mod theme;
+mod thumbs;
+mod uv_editor;
 mod vertices;
 
 use std::path::PathBuf;
@@ -30,4 +39,6 @@ pub struct Launch {
     /// Служебное: вкладка, открытая при запуске.
     pub tab: Option<String>,
     pub show_bones: bool,
+    /// Файл настроек; без него программа берёт обычные и ничего не записывает.
+    pub settings: Option<PathBuf>,
 }

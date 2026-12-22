@@ -20,6 +20,7 @@ pub enum Before {
     Morph(MorphPanel),
     Body(Box<RigidBody>),
     Joint(Box<Joint>),
+    SoftBody(Box<SoftBody>),
 }
 
 impl Before {
@@ -31,6 +32,7 @@ impl Before {
             Before::Morph(_) => Sections::MORPHS,
             Before::Body(_) => Sections::BODIES,
             Before::Joint(_) => Sections::JOINTS,
+            Before::SoftBody(_) => Sections::SOFT_BODIES,
         }
     }
 }
@@ -43,6 +45,7 @@ pub fn before(pmx: &Pmx, list: List, index: usize) -> Option<Before> {
         List::Morphs => Before::Morph(pmx.morphs.get(index)?.panel),
         List::Bodies => Before::Body(Box::new(pmx.rigid_bodies.get(index)?.clone())),
         List::Joints => Before::Joint(Box::new(pmx.joints.get(index)?.clone())),
+        List::SoftBodies => Before::SoftBody(Box::new(pmx.soft_bodies.get(index)?.clone())),
         List::Textures | List::Frames => return None,
     })
 }
@@ -110,6 +113,16 @@ fn joint(old: &Joint, new: &Joint, to: &mut Joint) {
     carry!(old, new, to, kind, body_a, body_b);
 }
 
+fn soft_body(old: &SoftBody, new: &SoftBody, to: &mut SoftBody) {
+    carry!(old, new, to, shape, group, bending_link_distance, cluster_count, total_mass, margin, aero_model);
+    carry!(
+        old, new, to, vcf, dp, dg, lf, pr, vc, df, mt, chr, khr, shr, ahr, srhr_cl, skhr_cl, sshr_cl, sr_splt_cl, sk_splt_cl, ss_splt_cl
+    );
+    carry!(old, new, to, v_it, p_it, d_it, c_it, lst, ast, vst);
+    to.flags.0 = carry_bits(old.flags.0, new.flags.0, to.flags.0, !0);
+    to.collision_mask = carry_bits(old.collision_mask, new.collision_mask, to.collision_mask, !0);
+}
+
 /// Перенести на объекты `others` те поля объекта `index`, которые изменились
 /// по сравнению с `before`. Возвращает, сколько объектов изменилось.
 pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
@@ -129,6 +142,7 @@ pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) ->
         Before::Material(old) => each(&mut pmx.materials, index, others, |new, to, _| material(old, new, to)),
         Before::Bone(old) => each(&mut pmx.bones, index, others, |new, to, target| bone(old, new, to, target)),
         Before::Body(old) => each(&mut pmx.rigid_bodies, index, others, |new, to, _| body(old, new, to)),
+        Before::SoftBody(old) => each(&mut pmx.soft_bodies, index, others, |new, to, _| soft_body(old, new, to)),
         Before::Joint(old) => each(&mut pmx.joints, index, others, |new, to, _| joint(old, new, to)),
         Before::Morph(old) => {
             let Some(new) = pmx.morphs.get(index).map(|m| m.panel) else { return 0 };

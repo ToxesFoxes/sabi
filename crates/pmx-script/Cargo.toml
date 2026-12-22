@@ -1,0 +1,12 @@
+[package]
+name = "pmx-script"
+description = "Плагины редактора: сценарии Rhai и внешние программы"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+mmd-format = { version = "0.1.0", path = "../mmd-format", features = ["serde"] }
+pmx-doc = { version = "0.1.0", path = "../pmx-doc" }
+rhai = { version = "1", features = ["serde", "f32_float", "sync", "unicode-xid-ident"] }

@@ -1,0 +1,1134 @@
+// Хозяин плагинов старого PMX Editor.
+//
+// Загружает .dll, написанные для открытого набора PEPlugin.dll, и отвечает им
+// вместо старого редактора. С самим Sabi говорит строками через
+// стандартный ввод и вывод: поля разделены табуляцией, модель передаётся
+// временным файлом PMX. Внутренние библиотеки старого редактора не нужны.
+//
+// Собирается компилятором из состава Windows, поэтому язык — C# 5.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Remoting.Messaging;
+using System.Runtime.Remoting.Proxies;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using PEPlugin;
+using PEPlugin.Form;
+using PEPlugin.Pmd;
+using PEPlugin.Pmx;
+using PEPlugin.SDX;
+using PEPlugin.View;
+using PXCPlugin;
+
+/// Разговор с редактором.
+static class Link
+{
+    static readonly object gate = new object();
+    static readonly object turn = new object();
+    static StreamWriter output;
+    static readonly Queue<string[]> replies = new Queue<string[]>();
+    static readonly HashSet<string> noted = new HashSet<string>();
+
+    public static void Open()
+    {
+        output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        output.AutoFlush = true;
+        // Плагин может печатать в консоль: это не должно попасть в разговор.
+        Console.SetOut(TextWriter.Null);
+    }
+
+    static string Pack(string s)
+    {
+        return (s ?? "").Replace("\\", "\\\\").Replace("\t", "\\t").Replace("\r", "\\r").Replace("\n", "\\n");
+    }
+
+    static string Unpack(string s)
+    {
+        var b = new StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '\\' || i + 1 == s.Length) { b.Append(s[i]); continue; }
+            char c = s[++i];
+            b.Append(c == 't' ? '\t' : c == 'n' ? '\n' : c == 'r' ? '\r' : c);
+        }
+        return b.ToString();
+    }
+
+    public static string[] Split(string line)
+    {
+        return line.Split('\t').Select(Unpack).ToArray();
+    }
+
+    public static void Send(params string[] fields)
+    {
+        lock (gate) output.WriteLine(string.Join("\t", fields.Select(Pack)));
+    }
+
+    public static void Reply(string[] fields)
+    {
+        lock (replies) { replies.Enqueue(fields); Monitor.PulseAll(replies); }
+    }
+
+    /// Спросить редактор и дождаться ответа.
+    public static string[] Ask(params string[] fields)
+    {
+        lock (turn)
+        {
+            Send(new[] { "ask" }.Concat(fields).ToArray());
+            string[] reply;
+            lock (replies)
+            {
+                while (replies.Count == 0) Monitor.Wait(replies);
+                reply = replies.Dequeue();
+            }
+            if (reply.Length < 1 || reply[0] != "ok") throw new InvalidOperationException(reply.Length > 1 ? reply[1] : "Sabi: ?");
+            return reply.Skip(1).ToArray();
+        }
+    }
+
+    /// Один раз сказать человеку, что плагин попросил то, чего здесь нет.
+    public static void Missing(string what)
+    {
+        lock (noted) if (!noted.Add(what)) return;
+        Send("missing", what);
+    }
+
+    public static string Text(float v) { return v.ToString("R", CultureInfo.InvariantCulture); }
+    public static float Number(string s) { return float.Parse(s, CultureInfo.InvariantCulture); }
+    public static string Join(IEnumerable<int> list) { return string.Join(",", (list ?? new int[0]).Select(i => i.ToString(CultureInfo.InvariantCulture))); }
+    public static int[] Indices(string s) { return s.Length == 0 ? new int[0] : s.Split(',').Select(int.Parse).ToArray(); }
+    public static float[] Floats(string s) { return s.Length == 0 ? new float[0] : s.Split(',').Select(Number).ToArray(); }
+}
+
+/// Объект, который отвечает за любой интерфейс: свойства хранит у себя, на
+/// остальное отвечает заданными действиями, а чего не умеет — о том сообщает.
+class Fake : RealProxy
+{
+    public readonly Type Kind;
+    public readonly Dictionary<string, object> Values = new Dictionary<string, object>();
+    readonly Dictionary<string, Func<object[], object>> answers;
+    readonly bool silent;
+    /// Объект PMX, из которого получен этот объект прежнего вида.
+    public object Origin;
+
+    Fake(Type kind, Dictionary<string, Func<object[], object>> answers, bool silent) : base(kind)
+    {
+        Kind = kind;
+        this.answers = answers;
+        this.silent = silent;
+    }
+
+    public static T Make<T>(Dictionary<string, Func<object[], object>> answers) where T : class
+    {
+        return (T)new Fake(typeof(T), answers, false).GetTransparentProxy();
+    }
+
+    /// Объект данных: только свойства и копирование.
+    public static object Data(Type kind)
+    {
+        return new Fake(kind, new Dictionary<string, Func<object[], object>>(), true).GetTransparentProxy();
+    }
+
+    public static Fake Of(object proxy) { return proxy == null ? null : RemotingFake(proxy); }
+
+    static Fake RemotingFake(object proxy)
+    {
+        return System.Runtime.Remoting.RemotingServices.IsTransparentProxy(proxy) ? System.Runtime.Remoting.RemotingServices.GetRealProxy(proxy) as Fake : null;
+    }
+
+    static object Default(Type t)
+    {
+        if (t == typeof(void)) return null;
+        if (t == typeof(string)) return "";
+        if (t == typeof(IPEVector2)) return new V2(0, 0);
+        if (t == typeof(IPEVector3)) return new V3(0, 0, 0);
+        if (t == typeof(IPEVector4)) return new V4(0, 0, 0, 0);
+        if (t == typeof(M)) return new M();
+        if (t == typeof(V3)) return new V3(0, 0, 0);
+        if (t == typeof(bool[])) return new bool[16];
+        if (t == typeof(string[])) return Enumerable.Repeat("", 10).ToArray();
+        if (t.IsArray) return Array.CreateInstance(t.GetElementType(), 0);
+        if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IList<>)) return Activator.CreateInstance(typeof(List<>).MakeGenericType(t.GetGenericArguments()));
+        if (t.IsValueType) return Activator.CreateInstance(t);
+        return null;
+    }
+
+    public object Get(string name)
+    {
+        object v;
+        if (Values.TryGetValue(name, out v)) return v;
+        var p = Kind.GetProperty(name);
+        v = p == null ? null : Default(p.PropertyType);
+        Values[name] = v;
+        return v;
+    }
+
+    static object Copy(object v)
+    {
+        if (v is string || v == null) return v;
+        var array = v as Array;
+        if (array != null) return array.Clone();
+        var list = v as IList;
+        if (list != null)
+        {
+            var next = (IList)Activator.CreateInstance(v.GetType());
+            foreach (var item in list) next.Add(Copy(item));
+            return next;
+        }
+        var clone = v as ICloneable;
+        return clone != null ? clone.Clone() : v;
+    }
+
+    public object CloneProxy()
+    {
+        var next = new Fake(Kind, answers, silent);
+        next.Origin = Origin;
+        foreach (var pair in Values) next.Values[pair.Key] = Copy(pair.Value);
+        return next.GetTransparentProxy();
+    }
+
+    object Answer(MethodInfo method, object[] args)
+    {
+        string name = method.Name;
+        Func<object[], object> answer;
+        if (answers.TryGetValue(name, out answer)) return answer(args);
+        if (method.DeclaringType == typeof(object))
+        {
+            if (name == "Equals") return ReferenceEquals(args[0], GetTransparentProxy());
+            if (name == "GetHashCode") return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+            if (name == "GetType") return Kind;
+            return Kind.Name;
+        }
+        if (name == "Clone" || (name == "ToPmd" && silent)) return CloneProxy();
+        if (name.StartsWith("set_")) { Values[name.Substring(4)] = args[0]; return null; }
+        if (!silent) Link.Missing(Kind.Name + "." + name.Replace("get_", ""));
+        if (name.StartsWith("get_") && args.Length == 0)
+        {
+            string property = name.Substring(4);
+            // Часть редактора, которой здесь нет, отвечает такими же значениями по умолчанию.
+            if (method.ReturnType.IsInterface && !method.ReturnType.IsGenericType && !Values.ContainsKey(property) && Default(method.ReturnType) == null && !silent)
+                Values[property] = new Fake(method.ReturnType, new Dictionary<string, Func<object[], object>>(), false).GetTransparentProxy();
+            if (!Values.ContainsKey(property)) Values[property] = Default(method.ReturnType);
+            return Values[property];
+        }
+        if (silent) throw new NotSupportedException("Sabi: " + Kind.Name + "." + name);
+        return Default(method.ReturnType);
+    }
+
+    public override IMessage Invoke(IMessage message)
+    {
+        var call = (IMethodCallMessage)message;
+        try
+        {
+            object result = Answer((MethodInfo)call.MethodBase, call.InArgs);
+            return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
+        }
+        catch (Exception e) { return new ReturnMessage(e, call); }
+    }
+}
+
+/// Фигуры у самой модели. PEPlugin.dll отдаёт их только новым плагинам, а модель без них падает.
+class Figures : IPXPrimitiveBuilder
+{
+    readonly IPXPmx pmx;
+    Figures(IPXPmx pmx) { this.pmx = pmx; }
+
+    /// Новая пустая модель, к которой можно добавлять фигуры.
+    public static IPXPmx Pmx()
+    {
+        var pmx = PXCBridge.Builder.Pmx();
+        var place = pmx.GetType().GetProperty("Primitive");
+        if (place != null && place.CanWrite) place.SetValue(pmx, new Figures(pmx), null);
+        return pmx;
+    }
+
+    static IPXCPrimitiveBuilder All { get { return PXCBridge.PrimitiveBuilder; } }
+    public void AddPlane(int m, V3 pos, float w, float h, int uc, int vc, int dir, bool uv, IPXBone bone) { All.AddPlane(pmx, m, pos, w, h, uc, vc, dir, uv, bone); }
+    public void AddBox(int m, V3 pos, float w, float h, float d, IPXBone bone) { All.AddBox(pmx, m, pos, w, h, d, bone); }
+    public void AddSphere(int m, V3 pos, float r, int slices, int stacks, IPXBone bone) { All.AddSphere(pmx, m, pos, r, slices, stacks, bone); }
+    public void AddCylinder(int m, V3 pos, float r1, float r2, float length, int slices, int stacks, IPXBone bone) { All.AddCylinder(pmx, m, pos, r1, r2, length, slices, stacks, bone); }
+    public void AddTorus(int m, V3 pos, float r1, float r2, int sides, int rings, IPXBone bone) { All.AddTorus(pmx, m, pos, r1, r2, sides, rings, bone); }
+    public void AddText(int m, V3 pos, Font font, string text, float d, float ex, IPXBone bone) { All.AddText(pmx, m, pos, font, text, d, ex, bone); }
+}
+
+/// Создатель частей PMX: всё делает настоящий, но модели от него — с фигурами.
+class Maker : RealProxy
+{
+    Maker() : base(typeof(IPXPmxBuilder)) { }
+    public static readonly IPXPmxBuilder Whole = (IPXPmxBuilder)new Maker().GetTransparentProxy();
+
+    public override IMessage Invoke(IMessage message)
+    {
+        var call = (IMethodCallMessage)message;
+        try
+        {
+            object result = call.MethodName == "Pmx" ? Figures.Pmx() : call.MethodBase.Invoke(PXCBridge.Builder, call.InArgs);
+            return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
+        }
+        catch (Exception e) { return new ReturnMessage(e.InnerException ?? e, call); }
+    }
+}
+
+/// Нынешняя модель редактора.
+static class Model
+{
+    static bool locked, first;
+
+    public static IPXPmx Current()
+    {
+        var reply = Link.Ask("state");
+        var pmx = Figures.Pmx();
+        using (var file = File.OpenRead(reply[0])) pmx.FromStream(file);
+        pmx.FilePath = reply[1];
+        return pmx;
+    }
+
+    public static void Lock(bool on) { locked = on; first = true; }
+
+    public static void Update(IPXPmx pmx, bool quiet)
+    {
+        if (pmx == null) throw new ArgumentNullException("pmx");
+        string path = Path.Combine(Path.GetTempPath(), "Sabi", "plugin-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pmx");
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        using (var file = File.Create(path)) pmx.ToStream(file);
+        // Первая правка под замком — новый шаг отмены, следующие вливаются в него.
+        Link.Ask("update", path, quiet || (locked && !first) ? "1" : "0");
+        first = false;
+    }
+
+    public static int[] Selected(string kind) { return Link.Indices(Link.Ask("selected", kind)[0]); }
+    /// Выбранные грани старый редактор называл местами их вершин в общем списке: по три на грань.
+    public static int[] Corners() { return Selected("faces").SelectMany(n => new[] { n * 3, n * 3 + 1, n * 3 + 2 }).ToArray(); }
+    public static void SelectCorners(int[] list) { Select("faces", (list ?? new int[0]).Select(i => i / 3).Distinct().ToArray()); }
+    public static void Select(string kind, int[] list) { Link.Ask("select", kind, Link.Join(list)); }
+}
+
+/// Модель в прежнем, упрощённом виде — таком, каким его знал формат PMD.
+/// Обратно переносится только то, что плагин изменил: остальное в PMX цело.
+static class Old
+{
+    static object Same(object v)
+    {
+        if (v is V3) return new V3(((V3)v).X, ((V3)v).Y, ((V3)v).Z);
+        if (v is V4) return new V4(((V4)v).X, ((V4)v).Y, ((V4)v).Z, ((V4)v).W);
+        if (v is V2) return new V2(((V2)v).X, ((V2)v).Y);
+        return v;
+    }
+
+    static bool Equal(object a, object b)
+    {
+        if (a is IPEVector3 && b is IPEVector3)
+        {
+            var p = (IPEVector3)a; var q = (IPEVector3)b;
+            return p.X == q.X && p.Y == q.Y && p.Z == q.Z;
+        }
+        if (a is IPEVector4 && b is IPEVector4)
+        {
+            var p = (IPEVector4)a; var q = (IPEVector4)b;
+            return p.X == q.X && p.Y == q.Y && p.Z == q.Z && p.W == q.W;
+        }
+        if (a is IPEVector2 && b is IPEVector2)
+        {
+            var p = (IPEVector2)a; var q = (IPEVector2)b;
+            return p.X == q.X && p.Y == q.Y;
+        }
+        var x = a as IEnumerable; var y = b as IEnumerable;
+        if (x != null && y != null && !(a is string)) return x.Cast<object>().SequenceEqual(y.Cast<object>());
+        return Equals(a, b);
+    }
+
+    static V3 Vector(object v) { var p = (IPEVector3)v; return new V3(p.X, p.Y, p.Z); }
+
+    /// Номера объектов: ссылки PMX — на сами объекты, прежние — номерами.
+    class Tables
+    {
+        public readonly Dictionary<object, int> Of = new Dictionary<object, int>();
+        public Tables(IPXPmx pmx)
+        {
+            foreach (IEnumerable list in new IEnumerable[] { pmx.Vertex, pmx.Bone, pmx.Morph, pmx.Body })
+            {
+                int i = 0;
+                foreach (object item in list) { if (!Of.ContainsKey(item)) Of.Add(item, i); i++; }
+            }
+        }
+        public int At(object item, int none) { int i; return item != null && Of.TryGetValue(item, out i) ? i : none; }
+    }
+
+    static T New<T>(object origin, params object[] pairs) where T : class
+    {
+        object proxy = Fake.Data(typeof(T));
+        var fake = Fake.Of(proxy);
+        fake.Origin = origin;
+        for (int i = 0; i < pairs.Length; i += 2) fake.Values[(string)pairs[i]] = pairs[i + 1];
+        return (T)proxy;
+    }
+
+    static readonly string[] BODY = { "Name", "Mode", "Group", "BoxKind", "BoxSize", "Position", "Rotation", "Mass", "PositionDamping", "RotationDamping", "Restitution", "Friction" };
+    static readonly string[] JOINT = { "Name", "Position", "Rotation", "Limit_MoveLow", "Limit_MoveHigh", "Limit_AngleLow", "Limit_AngleHigh", "SpringConst_Move", "SpringConst_Rotate" };
+
+    static object[] Copied(object source, Type type, string[] names, params object[] more)
+    {
+        return names.SelectMany(n => new[] { (object)n, Same(type.GetProperty(n).GetValue(source, null)) }).Concat(more).ToArray();
+    }
+
+    static BoneKind Kind(IPXBone b, HashSet<IPXBone> linked)
+    {
+        if (b.IsIK) return BoneKind.IK;
+        if (!b.Visible) return (BoneKind)7;
+        if (b.IsFixAxis) return (BoneKind)8;
+        if (b.IsAppendRotation) return BoneKind.RotateEffect;
+        if (linked.Contains(b)) return BoneKind.IKLink;
+        return b.IsTranslation ? BoneKind.RotateMove : BoneKind.Rotate;
+    }
+
+    static int Weight(IPXVertex v) { return v.Bone2 == null ? 100 : (int)Math.Round(Math.Max(0f, Math.Min(1f, v.Weight1)) * 100f); }
+
+    static int Toon(IPXMaterial m)
+    {
+        int n;
+        string t = (m.Toon ?? "").ToLowerInvariant();
+        return t.StartsWith("toon") && t.EndsWith(".bmp") && int.TryParse(t.Substring(4, t.Length - 8), out n) ? n - 1 : -1;
+    }
+
+    public static IPEPmd From(IPXPmx pmx)
+    {
+        var at = new Tables(pmx);
+        var linked = new HashSet<IPXBone>(pmx.Bone.Where(b => b.IsIK).SelectMany(b => b.IK.Links).Select(l => l.Bone).Where(b => b != null));
+        var vertices = pmx.Vertex.Select(v => New<IPEVertex>(v, "Position", Same(v.Position), "Normal", Same(v.Normal), "TextureUV", Same(v.UV),
+            "Bone1", at.At(v.Bone1, 0), "Bone2", at.At(v.Bone2, 0), "Weight", Weight(v), "NonEdgeFlag", v.EdgeScale == 0f)).ToList();
+        var materials = pmx.Material.Select(m => New<IPEMaterial>(m, "Name", m.Name, "Diffuse", Same(m.Diffuse), "Specular", Same(m.Specular), "Ambient", Same(m.Ambient),
+            "Shininess", m.Power, "Toon", Toon(m), "Edge", m.Edge, "FaceVertexCount", m.Faces.Count * 3, "TextureFileName", m.Tex, "SphereFileName", m.Sphere)).ToList();
+        var faces = pmx.Material.SelectMany(m => m.Faces).SelectMany(f => new[] { at.At(f.Vertex1, 0), at.At(f.Vertex2, 0), at.At(f.Vertex3, 0) }).ToList();
+        var bones = pmx.Bone.Select(b => New<IPEBone>(b, "Name", b.Name, "NameE", b.NameE, "Parent", at.At(b.Parent, -1), "To", at.At(b.ToBone, -1),
+            "Kind", Kind(b, linked), "IKParent", at.At(b.AppendParent, -1), "Position", Same(b.Position))).ToList();
+        var chains = pmx.Bone.Where(b => b.IsIK).Select(b => New<IPEIK>(b, "IK", at.At(b, -1), "Target", at.At(b.IK.Target, -1), "LoopCount", b.IK.LoopCount,
+            // В PMD предел поворота за шаг записан вчетверо меньшим числом.
+            "LimitOnce", b.IK.Angle / 4f, "Links", b.IK.Links.Select(l => at.At(l.Bone, -1)).ToList())).ToList();
+        var morphs = pmx.Morph.Where(m => m.IsVertex).Select(m => New<IPEExpression>(m, "Name", m.Name, "NameE", m.NameE, "Category", (ExpressionCategory)m.Panel, "Enable", true,
+            "Offsets", m.Offsets.Cast<IPXVertexMorphOffset>().Select(o => New<IPEExpressionOffset>(o, "Index", at.At(o.Vertex, -1), "Offset", Same(o.Offset))).ToList())).ToList();
+        var frames = pmx.Node.Select(n => New<IPEFrameBone>(n, "Name", n.Name, "NameE", n.NameE,
+            "Bones", n.Items.OfType<IPXBoneNodeItem>().Select(i => at.At(i.Bone, -1)).ToList())).ToList();
+        var bodies = pmx.Body.Select(b => New<IPEBody>(b, Copied(b, typeof(IPXBody), BODY, "Bone", at.At(b.Bone, -1), "PassGroup", b.PassGroup.Clone()))).ToList();
+        var joints = pmx.Joint.Select(j => New<IPEJoint>(j, Copied(j, typeof(IPXJoint), JOINT, "BodyA", at.At(j.BodyA, -1), "BodyB", at.At(j.BodyB, -1)))).ToList();
+        var header = New<IPEHeader>(null, "Version", 1f, "ModelName", pmx.ModelInfo.ModelName, "ModelNameE", pmx.ModelInfo.ModelNameE,
+            "Comment", pmx.ModelInfo.Comment, "CommentE", pmx.ModelInfo.CommentE, "EnglishName", true);
+        return New<IPEPmd>(pmx, "Header", header, "Vertex", vertices, "Face", faces, "Material", materials, "Bone", bones, "IK", chains, "Expression", morphs,
+            "FrameExpression", new List<int>(), "FrameBone", frames, "Body", bodies, "Joint", joints, "FilePath", pmx.FilePath);
+    }
+
+    /// Собрать новый список PMX: прежние объекты берутся как были, для новых создаются пустые.
+    static bool Rebuild<O, P>(IList<O> now, IList<P> list, Func<P> make) where P : class
+    {
+        var used = new HashSet<P>();
+        var next = new List<P>();
+        foreach (O item in now)
+        {
+            var origin = Fake.Of(item) == null ? null : Fake.Of(item).Origin as P;
+            if (origin == null) origin = make();
+            else if (used.Contains(origin)) origin = (P)((ICloneable)origin).Clone();
+            used.Add(origin);
+            next.Add(origin);
+        }
+        bool changed = !next.SequenceEqual(list);
+        if (changed) { list.Clear(); foreach (P item in next) list.Add(item); }
+        return changed;
+    }
+
+    static T At<T>(IList<T> list, object index) where T : class
+    {
+        int i = (int)index;
+        return i >= 0 && i < list.Count ? list[i] : null;
+    }
+
+    /// Пройти по свойствам объекта и отдать те, что плагин изменил.
+    static void Changed(object item, object before, Action<string, object> apply)
+    {
+        var fake = Fake.Of(item);
+        var was = before == null ? null : Fake.Of(before);
+        foreach (string name in fake.Kind.GetProperties().Where(p => p.CanWrite || p.PropertyType.IsArray || p.PropertyType.IsGenericType).Select(p => p.Name))
+        {
+            object value = fake.Get(name);
+            if (was == null || !Equal(value, was.Get(name))) apply(name, value);
+        }
+    }
+
+    /// Перенести изменения из прежнего вида в модель.
+    public static IPXPmx Into(IPEPmd pmd)
+    {
+        var build = PXCBridge.Builder;
+        var pmx = Fake.Of(pmd) == null ? null : Fake.Of(pmd).Origin as IPXPmx;
+        if (pmx == null) pmx = build.Pmx();
+        // С чем сравнивать: каким этот же вид был до плагина.
+        var was = From(pmx);
+        Func<IEnumerable, Dictionary<object, object>> table = list =>
+        {
+            var d = new Dictionary<object, object>();
+            foreach (object o in list) d[Fake.Of(o).Origin] = o;
+            return d;
+        };
+        var before = new[] { (IEnumerable)was.Vertex, was.Material, was.Bone, was.Expression, was.FrameBone, was.Body, was.Joint }.Select(table).ToArray();
+        Func<int, object, object> old = (kind, origin) => { object o; return before[kind].TryGetValue(origin, out o) ? o : null; };
+
+        bool moved = Rebuild(pmd.Vertex, pmx.Vertex, build.Vertex);
+        moved |= Rebuild(pmd.Material, pmx.Material, build.Material);
+        // Если состав костей или тел изменился, прежние номера ссылок значат другое.
+        bool bones = Rebuild(pmd.Bone, pmx.Bone, build.Bone), bodies = Rebuild(pmd.Body, pmx.Body, build.Body);
+        Rebuild(pmd.Joint, pmx.Joint, build.Joint);
+        Rebuild(pmd.FrameBone, pmx.Node, build.Node);
+
+        Changed(pmd.Header, was.Header, (name, v) =>
+        {
+            if (name == "ModelName") pmx.ModelInfo.ModelName = (string)v;
+            if (name == "ModelNameE") pmx.ModelInfo.ModelNameE = (string)v;
+            if (name == "Comment") pmx.ModelInfo.Comment = (string)v;
+            if (name == "CommentE") pmx.ModelInfo.CommentE = (string)v;
+        });
+        for (int i = 0; i < pmx.Vertex.Count; i++)
+        {
+            var from = pmd.Vertex[i]; var to = pmx.Vertex[i];
+            bool skin = bones && (At(pmx.Bone, from.Bone1) != to.Bone1 || (to.Bone2 != null && At(pmx.Bone, from.Bone2) != to.Bone2));
+            Changed(from, old(0, to), (name, v) =>
+            {
+                if (name == "Position") to.Position = Vector(v);
+                if (name == "Normal") to.Normal = Vector(v);
+                if (name == "TextureUV") to.UV = new V2(((IPEVector2)v).X, ((IPEVector2)v).Y);
+                if (name == "NonEdgeFlag") to.EdgeScale = (bool)v ? 0f : 1f;
+                if (name == "Bone1" || name == "Bone2" || name == "Weight") skin = true;
+            });
+            if (!skin) continue;
+            to.QDEF = false; to.SDEF = false;
+            to.Bone3 = null; to.Bone4 = null; to.Weight3 = 0f; to.Weight4 = 0f;
+            to.Bone1 = At(pmx.Bone, from.Bone1);
+            to.Weight1 = from.Weight / 100f;
+            to.Bone2 = from.Weight >= 100 ? null : At(pmx.Bone, from.Bone2);
+            to.Weight2 = 1f - to.Weight1;
+        }
+        for (int i = 0; i < pmx.Material.Count; i++)
+        {
+            var to = pmx.Material[i];
+            Changed(pmd.Material[i], old(1, to), (name, v) =>
+            {
+                if (name == "Name") to.Name = (string)v;
+                if (name == "Diffuse") { var c = (IPEVector4)v; to.Diffuse = new V4(c.X, c.Y, c.Z, c.W); }
+                if (name == "Specular") to.Specular = Vector(v);
+                if (name == "Ambient") to.Ambient = Vector(v);
+                if (name == "Shininess") to.Power = (float)v;
+                if (name == "Edge") to.Edge = (bool)v;
+                if (name == "TextureFileName") to.Tex = (string)v;
+                if (name == "SphereFileName") { to.Sphere = (string)v; to.SphereMode = to.Sphere.ToLowerInvariant().EndsWith(".spa") ? SphereType.Add : to.Sphere == "" ? SphereType.None : SphereType.Mul; }
+                if (name == "Toon") to.Toon = "toon" + ((int)v + 1).ToString(v.Equals(-1) ? "0" : "00") + ".bmp";
+            });
+        }
+        if (moved || !pmd.Face.SequenceEqual(was.Face) || !pmd.Material.Select(m => m.FaceVertexCount).SequenceEqual(was.Material.Select(m => m.FaceVertexCount)))
+        {
+            int start = 0;
+            for (int i = 0; i < pmx.Material.Count; i++)
+            {
+                pmx.Material[i].Faces.Clear();
+                int end = Math.Min(pmd.Face.Count, start + pmd.Material[i].FaceVertexCount);
+                for (; start + 2 < end; start += 3)
+                {
+                    var face = build.Face();
+                    face.Vertex1 = At(pmx.Vertex, pmd.Face[start]);
+                    face.Vertex2 = At(pmx.Vertex, pmd.Face[start + 1]);
+                    face.Vertex3 = At(pmx.Vertex, pmd.Face[start + 2]);
+                    if (face.Vertex1 != null && face.Vertex2 != null && face.Vertex3 != null) pmx.Material[i].Faces.Add(face);
+                }
+                start = end;
+            }
+        }
+        for (int i = 0; i < pmx.Bone.Count; i++)
+        {
+            var from = pmd.Bone[i]; var to = pmx.Bone[i];
+            Changed(from, old(2, to), (name, v) =>
+            {
+                if (name == "Name") to.Name = (string)v;
+                if (name == "NameE") to.NameE = (string)v;
+                if (name == "Position") to.Position = Vector(v);
+                if (name == "Kind") to.SetPMDBoneKind((BoneKind)v);
+                if (name == "Parent") to.Parent = At(pmx.Bone, v);
+                if (name == "To") to.ToBone = At(pmx.Bone, v);
+                if (name == "IKParent") to.AppendParent = At(pmx.Bone, v);
+            });
+            if (!bones) continue;
+            to.Parent = At(pmx.Bone, from.Parent);
+            if (to.ToBone != null) to.ToBone = At(pmx.Bone, from.To);
+            if (to.AppendParent != null) to.AppendParent = At(pmx.Bone, from.IKParent);
+        }
+        foreach (var chain in pmd.IK)
+        {
+            var bone = At(pmx.Bone, chain.IK);
+            if (bone == null) continue;
+            var same = was.IK.FirstOrDefault(k => Fake.Of(k).Origin == bone);
+            if (!bones && same != null && same.Target == chain.Target && same.LoopCount == chain.LoopCount && same.LimitOnce == chain.LimitOnce && same.Links.SequenceEqual(chain.Links)) continue;
+            bone.IsIK = true;
+            bone.IK.Target = At(pmx.Bone, chain.Target);
+            bone.IK.LoopCount = chain.LoopCount;
+            if (same == null || same.LimitOnce != chain.LimitOnce) bone.IK.Angle = chain.LimitOnce * 4f;
+            var links = bone.IK.Links.ToList();
+            bone.IK.Links.Clear();
+            foreach (int index in chain.Links)
+            {
+                var target = At(pmx.Bone, index);
+                if (target != null) bone.IK.Links.Add(links.FirstOrDefault(l => l.Bone == target) ?? build.IKLink(target));
+            }
+        }
+        // Морфов других видов прежний вид не знает: они остаются на своих местах.
+        var kept = new HashSet<object>(pmd.Expression.Select(e => Fake.Of(e).Origin).Where(o => o != null));
+        foreach (var morph in pmx.Morph.Where(m => m.IsVertex && !kept.Contains(m)).ToList()) pmx.Morph.Remove(morph);
+        foreach (var from in pmd.Expression)
+        {
+            var to = Fake.Of(from).Origin as IPXMorph;
+            if (to == null) { to = build.Morph(); to.Kind = MorphKind.Vertex; pmx.Morph.Add(to); }
+            var past = old(3, to) as IPEExpression;
+            if (past == null || past.Name != from.Name) to.Name = from.Name;
+            if (past == null || past.NameE != from.NameE) to.NameE = from.NameE;
+            if (past == null || past.Category != from.Category) to.Panel = (int)from.Category;
+            if (past != null && !moved && past.Offsets.Count == from.Offsets.Count && past.Offsets.Zip(from.Offsets, (a, b) => a.Index == b.Index && Equal(a.Offset, b.Offset)).All(x => x)) continue;
+            to.Offsets.Clear();
+            foreach (var o in from.Offsets)
+            {
+                var vertex = At(pmx.Vertex, o.Index);
+                if (vertex != null) to.Offsets.Add(build.VertexMorphOffset(vertex, Vector(o.Offset)));
+            }
+        }
+        for (int i = 0; i < pmx.Node.Count; i++)
+        {
+            var from = pmd.FrameBone[i]; var to = pmx.Node[i];
+            var past = old(4, to) as IPEFrameBone;
+            if (past == null || past.Name != from.Name) to.Name = from.Name;
+            if (past == null || past.NameE != from.NameE) to.NameE = from.NameE;
+            if (past != null && !bones && past.Bones.SequenceEqual(from.Bones)) continue;
+            foreach (var item in to.Items.OfType<IPXBoneNodeItem>().ToList()) to.Items.Remove(item);
+            foreach (int b in from.Bones) { var bone = At(pmx.Bone, b); if (bone != null) to.Items.Add(build.BoneNodeItem(bone)); }
+        }
+        for (int i = 0; i < pmx.Body.Count; i++)
+        {
+            var from = pmd.Body[i]; var to = pmx.Body[i];
+            Changed(from, old(5, to), (name, v) =>
+            {
+                if (name == "Bone") to.Bone = At(pmx.Bone, v);
+                else if (name == "PassGroup") ((bool[])v).CopyTo(to.PassGroup, 0);
+                else typeof(IPXBody).GetProperty(name).SetValue(to, v is IPEVector3 ? Vector(v) : v, null);
+            });
+            if (bones) to.Bone = At(pmx.Bone, from.Bone);
+        }
+        for (int i = 0; i < pmx.Joint.Count; i++)
+        {
+            var from = pmd.Joint[i]; var to = pmx.Joint[i];
+            Changed(from, old(6, to), (name, v) =>
+            {
+                if (name == "BodyA") to.BodyA = At(pmx.Body, v);
+                else if (name == "BodyB") to.BodyB = At(pmx.Body, v);
+                else typeof(IPXJoint).GetProperty(name).SetValue(to, v is IPEVector3 ? Vector(v) : v, null);
+            });
+            if (!bodies) continue;
+            to.BodyA = At(pmx.Body, from.BodyA);
+            to.BodyB = At(pmx.Body, from.BodyB);
+        }
+        pmx.Normalize();
+        return pmx;
+    }
+}
+
+/// Плагин, найденный в папках.
+class Found : IPERegisteredPluginInfo
+{
+    public string Name { get; set; }
+    public string Version { get; set; }
+    public string Description { get; set; }
+    public IPEPluginOption Option { get; set; }
+    public string AssemblyPath { get; set; }
+    public string ClassName { get; set; }
+    public string Kind;
+    public string Menu;
+    public string Ext = "";
+    public object Module;
+}
+
+class RunArgs : IPERunArgs
+{
+    public bool IsBootup { get; set; }
+    public string ModulePath { get; set; }
+    public IPEPluginHost Host { get; set; }
+}
+
+class RunCArgs : IPXCPluginRunArgs
+{
+    public string ModulePath { get; set; }
+    public IPXCPluginConnector Connector { get; set; }
+}
+
+/// Ответы новым плагинам (`IPXCPlugin`): всё идёт через один метод с номером вопроса.
+class ViewLink : MarshalByRefObject, IPXCPluginConnector
+{
+    static byte[] Bytes(IEnumerable<float> list) { return list.SelectMany(BitConverter.GetBytes).ToArray(); }
+    static float[] Three(object d) { var b = (byte[])d; return new[] { 0, 4, 8 }.Select(i => BitConverter.ToSingle(b, i)).ToArray(); }
+    static float[] Camera(string what) { return Link.Floats(Link.Ask("camera", what)[0]); }
+
+    static byte[] Figure(string kind, object d)
+    {
+        var numbers = ((object[])d).Select(v => Link.Text(Convert.ToSingle(v, CultureInfo.InvariantCulture)));
+        return File.ReadAllBytes(Link.Ask("figure", kind, string.Join(",", numbers))[0]);
+    }
+
+    public object Connect(int n, object d)
+    {
+        switch (n)
+        {
+            case 963: return true;
+            case 666:
+                var command = d as string[];
+                if (command != null && command.Length == 3 && command[0] == "UpdateModelSize")
+                {
+                    float factor;
+                    if (float.TryParse(command[1], out factor)) Link.Ask("resize", Link.Text(factor), command[2]);
+                    return null;
+                }
+                break;
+            case 1024:
+                var state = Link.Ask("state");
+                return new object[] { File.ReadAllBytes(state[0]), state[1] };
+            case 1025:
+                var parts = (object[])d;
+                var pmx = PXCBridge.Builder.Pmx();
+                using (var s = new MemoryStream((byte[])parts[0])) pmx.FromStream(s);
+                Model.Update(pmx, parts.Length > 2 && (bool)parts[2]);
+                return null;
+            case 1026: return Bytes(Camera("axes"));
+            case 1027: Link.Ask("redraw"); return null;
+            case 1028:
+            case 1031: var size = Camera("size"); return new Size((int)size[0], (int)size[1]);
+            case 1029: return Bytes(Camera("view"));
+            case 1030: return Bytes(Camera("projection"));
+            case 1032:
+            case 1034: return Bytes(Camera("target"));
+            case 1035: return Bytes(Camera("position"));
+            case 1036: return Bytes(Camera("up"));
+            case 1033: Link.Ask("look", string.Join(",", Three(d).Select(Link.Text))); return null;
+            case 1037:
+                Link.Ask("look", string.Join(",", ((object[])d).SelectMany(Three).Select(Link.Text)));
+                return null;
+            case 1038: return Bytes(Camera("cursor"));
+            case 1039: Link.Ask("cursor", string.Join(",", Three(d).Select(Link.Text))); return null;
+            case 1040: return Program.All("bodies");
+            case 1042: return Program.All("joints");
+            case 1044: return new Point(0, 0);
+            case 1100: return Program.Of("plugin").Count;
+            case 1103: return Program.Of("cplugin").Count;
+            case 1102: Program.Run(Program.Of("plugin")[(int)d]); return null;
+            case 1105: Program.Run(Program.Of("cplugin")[(int)d]); return null;
+            case 1200: return Figure("box", d);
+            case 1201: return Figure("sphere", d);
+            case 1202: return Figure("cylinder", d);
+            case 1203: return Figure("torus", d);
+            // Плагин подписывается на мышь и клавиши 3D-вида: подписка принимается, событий не будет.
+            case 1301: Link.Missing("events"); return null;
+            case 1302: case 1303: case 1304: case 1305: return null;
+        }
+        Link.Missing("Connect(" + n + ")");
+        return null;
+    }
+
+    public int[] GetSelectedVertexIndices() { return Model.Selected("vertices"); }
+    public void SetSelectedVertexIndices(int[] list) { Model.Select("vertices", list); }
+    public int[] GetSelectedFaceIndices() { return Model.Corners(); }
+    public void SetSelectedFaceIndices(int[] list) { Model.SelectCorners(list); }
+    public int[] GetSelectedBoneIndices() { return Model.Selected("bones"); }
+    public void SetSelectedBoneIndices(int[] list) { Model.Select("bones", list); }
+    public int[] GetSelectedBodyIndices() { return Model.Selected("bodies"); }
+    public void SetSelectedBodyIndices(int[] list) { Model.Select("bodies", list); }
+    public int[] GetSelectedJointIndices() { return Model.Selected("joints"); }
+    public void SetSelectedJointIndices(int[] list) { Model.Select("joints", list); }
+    public int[] GetVisibleMaterialIndices() { return Model.Selected("shown"); }
+}
+
+/// Запуск. Здесь нет ни одного упоминания PEPlugin: библиотека ещё не найдена.
+static class Entry
+{
+    public static string root;
+    public static readonly List<string> folders = new List<string>();
+
+    static Assembly Resolve(object sender, ResolveEventArgs e)
+    {
+        string name = new AssemblyName(e.Name).Name + ".dll";
+        var places = new List<string> { @"Lib\PEPlugin", @"Lib\SlimDX\" + (IntPtr.Size == 8 ? "x64" : "x86") }.Select(p => Path.Combine(root, p));
+        foreach (string place in places.Concat(folders))
+        {
+            string path = Path.Combine(place, name);
+            if (File.Exists(path)) return Assembly.LoadFrom(path);
+        }
+        return null;
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        root = args[0];
+        Link.Open();
+        AppDomain.CurrentDomain.AssemblyResolve += Resolve;
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        // Ошибка плагина не должна закрывать остальные: о ней говорит редактор.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => Link.Send("error", "", e.Exception.Message);
+        try { Program.Start(args.Skip(1).ToArray()); }
+        catch (Exception e)
+        {
+            if (Blocked(e)) Link.Send("blocked", "");
+            else Link.Send("fatal", (e.InnerException ?? e).Message);
+            return 1;
+        }
+        return 0;
+    }
+
+    /// Windows не дала загрузить файл, потому что он помечен как скачанный.
+    public static bool Blocked(Exception e)
+    {
+        for (; e != null; e = e.InnerException) if (e.HResult == unchecked((int)0x80131515)) return true;
+        return false;
+    }
+}
+
+static class Program
+{
+    static readonly List<Found> plugins = new List<Found>();
+    static readonly Dictionary<string, object> shared = new Dictionary<string, object>();
+    static IPEPluginHost host;
+    static readonly ViewLink view = new ViewLink();
+
+    public static List<Found> Of(string kind) { return plugins.Where(p => p.Kind == kind).ToList(); }
+    static int Count(string what) { return int.Parse(Link.Ask("count", what)[0]); }
+    public static bool[] All(string what) { return Enumerable.Repeat(true, Count(what)).ToArray(); }
+
+    public static void Start(string[] places)
+    {
+        PXCBridge.BuilderInitialize(view);
+        PXCBridge.PrimitiveBuilderInitialize(view);
+        host = MakeHost();
+        PEStaticBuilder.Builder = host.Builder;
+        PEStaticBuilder.ShortBuilder = host.Builder.SC;
+        PEStaticBuilder.Pmx = Maker.Whole;
+        foreach (string place in places.Where(Directory.Exists))
+            foreach (string path in Directory.GetFiles(place, "*.dll", SearchOption.AllDirectories)) Load(path);
+        foreach (var p in plugins) Link.Send("plugin", p.Kind, p.AssemblyPath, p.ClassName, p.Menu, p.Version, p.Description, p.Ext);
+        Link.Send("ready");
+
+        var ui = new WindowsFormsSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(ui);
+        var reader = new Thread(() => Read(ui));
+        reader.IsBackground = true;
+        reader.Start();
+        // Часть плагинов создаёт своё окно при запуске редактора и без этого потом не работает.
+        ui.Post(_ => Boot(), null);
+        Application.Run();
+        foreach (var p in plugins)
+        {
+            var end = p.Module as IDisposable;
+            try { if (end != null) end.Dispose(); } catch (Exception) { }
+        }
+    }
+
+    static void Read(SynchronizationContext ui)
+    {
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        string line;
+        while ((line = input.ReadLine()) != null)
+        {
+            var words = Link.Split(line);
+            if (words[0] == "ok" || words[0] == "err") Link.Reply(words);
+            else ui.Post(_ => Command(words), null);
+        }
+        // Редактор закрылся — без него окнам плагинов нечего делать.
+        Environment.Exit(0);
+    }
+
+    static void Load(string path)
+    {
+        try
+        {
+            string folder = Path.GetDirectoryName(path);
+            if (!Entry.folders.Contains(folder)) Entry.folders.Add(folder);
+            var assembly = Assembly.LoadFrom(path);
+            foreach (Type type in assembly.GetTypes().Where(t => t.IsClass && !t.IsAbstract && t.IsPublic && t.GetConstructor(Type.EmptyTypes) != null))
+            {
+                string kind = typeof(IPEPlugin).IsAssignableFrom(type) ? "plugin" : typeof(IPXCPlugin).IsAssignableFrom(type) ? "cplugin"
+                    : typeof(IPEImportPlugin).IsAssignableFrom(type) ? "import" : typeof(IPEExportPlugin).IsAssignableFrom(type) ? "export"
+                    : typeof(IPECheckerPlugin).IsAssignableFrom(type) ? "check" : null;
+                if (kind == null) continue;
+                object module = Activator.CreateInstance(type);
+                var found = new Found { Kind = kind, AssemblyPath = path, ClassName = type.FullName, Module = module, Menu = type.Name, Name = type.Name, Version = "", Description = "" };
+                if (kind == "plugin")
+                {
+                    var p = (IPEPlugin)module;
+                    found.Name = p.Name; found.Version = p.Version; found.Description = p.Description; found.Option = p.Option;
+                    found.Menu = !p.Option.RegisterMenu ? "" : p.Option.RegisterMenuText != "" ? p.Option.RegisterMenuText : p.Name;
+                }
+                if (kind == "cplugin")
+                {
+                    var p = (IPXCPlugin)module;
+                    found.Name = p.Name; found.Version = p.Version; found.Description = p.Description;
+                    found.Menu = string.IsNullOrEmpty(p.MenuText) ? p.Name : p.MenuText;
+                    found.Option = new PEPluginOption(false, true, found.Menu);
+                }
+                if (kind == "import") { found.Menu = ((IPEImportPlugin)module).Caption; found.Ext = ((IPEImportPlugin)module).Ext; }
+                if (kind == "export") { found.Menu = ((IPEExportPlugin)module).Caption; found.Ext = ((IPEExportPlugin)module).Ext; }
+                plugins.Add(found);
+            }
+        }
+        catch (BadImageFormatException) { } // библиотека рядом с плагином, не .NET
+        catch (Exception e)
+        {
+            var load = e as ReflectionTypeLoadException;
+            if (load != null && load.LoaderExceptions.Length > 0) e = load.LoaderExceptions[0];
+            if (Entry.Blocked(e)) Link.Send("blocked", path);
+            else Link.Send("bad", path, (e.InnerException ?? e).Message);
+        }
+    }
+
+    static void Boot()
+    {
+        foreach (var p in Of("plugin").Where(p => p.Option != null && p.Option.Bootup))
+        {
+            try { ((IPEPlugin)p.Module).Run(new RunArgs { ModulePath = p.AssemblyPath, Host = host, IsBootup = true }); }
+            catch (Exception e) { Link.Send("error", p.Menu, e.Message); }
+        }
+    }
+
+    static void Command(string[] words)
+    {
+        if (words[0] == "quit") { Application.ExitThread(); return; }
+        var found = plugins.FirstOrDefault(p => p.AssemblyPath == words[1] && p.ClassName == words[2]);
+        if (found == null) return;
+        try
+        {
+            var args = new RunArgs { ModulePath = found.AssemblyPath, Host = host };
+            if (words[0] == "run") Run(found);
+            if (words[0] == "import")
+            {
+                var pmx = ((IPEImportPlugin)found.Module).Import(words[3], args);
+                // Плагины молчат о своих ошибках и просто ничего не возвращают.
+                if (pmx == null) { Link.Send("empty", found.Menu, words[3]); return; }
+                {
+                    string path = Path.Combine(Path.GetTempPath(), "Sabi", "import-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pmx");
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var file = File.Create(path)) pmx.ToStream(file);
+                    Link.Send("imported", path, words[3]);
+                }
+            }
+            if (words[0] == "export") ((IPEExportPlugin)found.Module).Export(Model.Current(), words[3], args);
+            if (words[0] == "check")
+                foreach (var note in ((IPECheckerPlugin)found.Module).CheckPmx(Model.Current())) Link.Send("note", found.Menu, note.Text);
+            Link.Send("done", found.Menu);
+        }
+        catch (Exception e) { Link.Send("error", found.Menu, e.Message); }
+    }
+
+    public static void Run(Found found)
+    {
+        if (found.Kind == "cplugin") ((IPXCPlugin)found.Module).Run(new RunCArgs { ModulePath = found.AssemblyPath, Connector = view });
+        else ((IPEPlugin)found.Module).Run(new RunArgs { ModulePath = found.AssemblyPath, Host = host });
+    }
+
+    static Dictionary<string, Func<object[], object>> Table() { return new Dictionary<string, Func<object[], object>>(); }
+
+    static IPEPluginHost MakeHost()
+    {
+        var pmx = Table();
+        pmx["get_CurrentPath"] = a => Link.Ask("path")[0];
+        pmx["GetCurrentState"] = a => Model.Current();
+        pmx["Update"] = a => { Model.Update((IPXPmx)a[0], false); return null; };
+        pmx["LockUndo"] = a => { Model.Lock(true); return null; };
+        pmx["UnlockUndo"] = a => { Model.Lock(false); return null; };
+
+        var pmd = Table();
+        foreach (string same in new[] { "get_CurrentPath", "LockUndo", "UnlockUndo" }) pmd[same] = pmx[same];
+        pmd["GetCurrentState"] = a => Old.From(Model.Current());
+        pmd["Update"] = a => { Model.Update(Old.Into((IPEPmd)a[0]), false); return null; };
+        Func<object[], object> none = a => { throw new NotSupportedException("Sabi: IPEXPmd"); };
+        pmd["GetCurrentStateEx"] = none;
+        pmd["UpdateEx"] = none;
+
+        var sc = Table();
+        var builder = Table();
+        Action<string, Func<object[], object>> make = (name, how) => { sc[name] = how; builder["Create" + name] = how; };
+        Func<object[], int, float> f = (a, i) => a.Length > i ? (float)a[i] : 0f;
+        sc["V2"] = builder["CreateVector2"] = a => new V2(f(a, 0), f(a, 1));
+        sc["V3"] = builder["CreateVector3"] = a => new V3(f(a, 0), f(a, 1), f(a, 2));
+        sc["V4"] = builder["CreateVector4"] = a => new V4(f(a, 0), f(a, 1), f(a, 2), f(a, 3));
+        make("Header", a => Fake.Data(typeof(IPEHeader)));
+        make("Vertex", a => Fake.Data(typeof(IPEVertex)));
+        make("Material", a => Fake.Data(typeof(IPEMaterial)));
+        make("Bone", a => Fake.Data(typeof(IPEBone)));
+        make("IK", a => Fake.Data(typeof(IPEIK)));
+        make("Expression", a => Fake.Data(typeof(IPEExpression)));
+        make("ExpressionOffset", a => Fake.Data(typeof(IPEExpressionOffset)));
+        make("FrameBone", a => Fake.Data(typeof(IPEFrameBone)));
+        make("Body", a => Fake.Data(typeof(IPEBody)));
+        make("Joint", a => Fake.Data(typeof(IPEJoint)));
+        make("Pmd", a =>
+        {
+            if (a.Length > 0) throw new NotSupportedException("Sabi: CreatePmd(path)");
+            return Old.From(PXCBridge.Builder.Pmx());
+        });
+        var shortBuilder = Fake.Make<IPEShortBuilder>(sc);
+        builder["get_SC"] = a => shortBuilder;
+        builder["get_Pmx"] = a => Maker.Whole;
+
+        var form = Table();
+        foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Material", "materials" }, { "Bone", "bones" }, { "IK", "ik" },
+            { "Expression", "morphs" }, { "Morph", "morphs" }, { "FrameBone", "frames" }, { "Node", "frames" }, { "Body", "bodies" }, { "Joint", "joints" } })
+        {
+            string kind = pair.Value;
+            form["get_" + pair.Key + "ItemsCount"] = a => Count(kind);
+            form["get_Selected" + pair.Key + "Index"] = a => Model.Selected(kind).DefaultIfEmpty(-1).First();
+            form["set_Selected" + pair.Key + "Index"] = a => { Model.Select(kind, (int)a[0] < 0 ? new int[0] : new[] { (int)a[0] }); return null; };
+        }
+        form["GetSelectedMaterialIndices"] = a => Model.Selected("materials");
+        form["SetSelectedMaterialIndices"] = a => { Model.Select("materials", (int[])a[0]); return null; };
+        form["get_UndoCount"] = a => Count("undo");
+        form["get_RedoCount"] = a => Count("redo");
+        form["Undo"] = a => { Link.Ask("undo"); return null; };
+        form["Redo"] = a => { Link.Ask("redo"); return null; };
+        form["OpenPMXFile"] = form["OpenPMDFile"] = a => { Link.Ask("open", (string)a[0]); return true; };
+        form["SavePMXFile"] = a => { Link.Ask("save", (string)a[0]); return null; };
+        // Списки и вид редактор обновляет сам.
+        Func<object[], object> nothing = a => null;
+        form["UpdateList"] = nothing;
+        form["get_TopMost"] = a => false;
+        form["set_TopMost"] = form["set_PmxFormActivate"] = nothing;
+        form["get_PmxFormActivate"] = a => true;
+        Func<object[], object> colors = a => Enumerable.Range(0, 16).Select(i => Color.FromArgb(255, 80 + i * 53 % 176, 80 + i * 97 % 176, 80 + i * 151 % 176)).ToArray();
+        form["GetBodyGroupColors"] = form["GetBoneKindColors"] = form["GetExpressionCategoryColors"] = form["GetBodyModeColors"] = colors;
+
+        var pmxView = Table();
+        foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Bone", "bones" }, { "Body", "bodies" }, { "Joint", "joints" } })
+        {
+            string kind = pair.Value;
+            pmxView["GetSelected" + pair.Key + "Indices"] = a => Model.Selected(kind);
+            pmxView["SetSelected" + pair.Key + "Indices"] = a => { Model.Select(kind, (int[])a[0]); return null; };
+        }
+        pmxView["GetSelectedFaceIndices"] = a => Model.Corners();
+        pmxView["SetSelectedFaceIndices"] = a => { Model.SelectCorners((int[])a[0]); return null; };
+        // Вершины, видимые в 3D-виде: остальные скрыты маской.
+        pmxView["GetVertexIndices"] = a => Model.Selected("unmasked");
+        pmxView["SetVertexIndices"] = a => { Model.Select("unmasked", (int[])a[0]); return null; };
+        foreach (var pair in new Dictionary<string, string> { { "Body", "bodies" }, { "Joint", "joints" } })
+        {
+            string kind = pair.Value;
+            pmxView["get_Selected" + pair.Key + "Index"] = form["get_Selected" + pair.Key + "Index"];
+            pmxView["set_Selected" + pair.Key + "Index"] = form["set_Selected" + pair.Key + "Index"];
+            pmxView["Get" + pair.Key + "Visibles"] = a => All(kind);
+        }
+        pmxView["get_BodyVisible"] = a => All("bodies");
+        foreach (string part in new[] { "", "_Vertex", "_Bone", "_Weight", "_Body", "_Joint", "_Material" }) pmxView["UpdateModel" + part] = nothing;
+        pmxView["UpdateView"] = pmxView["Focus"] = a => { Link.Ask("redraw"); return true; };
+        pmxView["get_Visible"] = a => true;
+        pmxView["get_IsShaderMode"] = a => true;
+        Func<string, V3> spot = what => { var v = Link.Floats(Link.Ask("camera", what)[0]); return new V3(v[0], v[1], v[2]); };
+        pmxView["get_CameraRotateCenter"] = pmxView["get_CameraTarget"] = a => spot("target");
+        pmxView["get_CameraPosition"] = a => spot("position");
+        pmxView["get_CameraUpVector"] = a => spot("up");
+        Func<IPEVector3, string> words = v => string.Join(",", new[] { v.X, v.Y, v.Z }.Select(Link.Text));
+        pmxView["set_CameraRotateCenter"] = pmxView["set_CameraTarget"] = a => { Link.Ask("look", words((IPEVector3)a[0])); return null; };
+        pmxView["SetCameraView"] = a => { Link.Ask("look", string.Join(",", a.Cast<IPEVector3>().Select(words))); return null; };
+        pmxView["GetViewAxis"] = a =>
+        {
+            var v = Link.Floats(Link.Ask("camera", "axes")[0]);
+            return Enumerable.Range(0, 3).Select(i => (IPEVector3)new V3(v[i * 3], v[i * 3 + 1], v[i * 3 + 2])).ToArray();
+        };
+        Func<string, M> matrix = what =>
+        {
+            var v = Link.Floats(Link.Ask("camera", what)[0]);
+            var m = new M();
+            for (int i = 0; i < 16; i++) typeof(M).GetProperty("M" + (i / 4 + 1) + (i % 4 + 1)).SetValue(m, v[i], null);
+            return m;
+        };
+        pmxView["GetViewMatrix"] = a => matrix("view");
+        pmxView["GetProjectionMatrix"] = a => matrix("projection");
+        var viewProxy = Fake.Make<IPXPmxViewConnector>(pmxView);
+
+        var other = Table();
+        foreach (string name in new[] { "UpdateView", "GetBodyVisibles", "GetJointVisibles", "set_Visible" }) other[name] = pmxView.ContainsKey(name) ? pmxView[name] : nothing;
+        other["get_Visible"] = a => false;
+        var poseView = Fake.Make<IPETransformViewConnector>(other);
+        // Настройки вида: у редактора они одни на все виды.
+        var look = Table();
+        Func<string, string, float[]> option = (name, value) => Link.Floats(Link.Ask("view", name, value)[0]);
+        foreach (var pair in new Dictionary<string, string> { { "BackColor", "background" }, { "LightColor", "light" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => { var v = option(name, "").Select(x => (int)Math.Round(Math.Max(0, Math.Min(1, x)) * 255)).ToArray(); return Color.FromArgb(v[0], v[1], v[2]); };
+            look["set_" + pair.Key] = a => { var c = (Color)a[0]; option(name, string.Join(",", new[] { c.R, c.G, c.B }.Select(x => Link.Text(x / 255f)))); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "Visible_Bone", "bones" }, { "Visible_Vertex", "points" }, { "Visible_Normal", "normals" }, { "Visible_Body", "bodies" }, { "Visible_Joint", "joints" }, { "Edge", "edges" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => option(name, "")[0] != 0;
+            look["set_" + pair.Key] = a => { option(name, (bool)a[0] ? "1" : "0"); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "NormalLength", "normal_length" }, { "EdgeSize", "edge_scale" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => option(name, "")[0];
+            look["set_" + pair.Key] = a => { option(name, Link.Text((float)a[0])); return null; };
+        }
+        look["get_LightDirection"] = a => { var v = option("direction", ""); return new V3(v[0], v[1], v[2]); };
+        look["set_LightDirection"] = a => { option("direction", words((IPEVector3)a[0])); return null; };
+        var lookProxy = Fake.Make<IPEViewSettingConnector>(look);
+        var help = Table();
+        help["get_SubViewSetting"] = a => lookProxy;
+        var helpProxy = Fake.Make<IPEPMDViewHelper>(help);
+        var views = Table();
+        views["get_PmxViewSetting"] = views["get_PMDViewSetting"] = views["get_TransformViewSetting"] = a => lookProxy;
+        views["get_PMDViewHelper"] = a => helpProxy;
+        views["get_PmxView"] = views["get_PMDView"] = a => viewProxy;
+        views["get_TransformView"] = a => poseView;
+        var viewsProxy = Fake.Make<IPEViewConnector>(views);
+
+        var system = Table();
+        system["get_PEPluginAssemblyVersion"] = a => typeof(IPEPlugin).Assembly.GetName().Version;
+        system["get_PEPluginAssemblyPath"] = a => typeof(IPEPlugin).Assembly.Location;
+        system["get_DefaultPluginFolderPath"] = a => Path.Combine(Entry.root, "_plugin");
+        system["get_HostApplicationPath"] = a => Path.Combine(Entry.root, "PmxEditor.exe");
+        system["get_SlimDXAssemblyPath"] = a => Path.Combine(Entry.root, @"Lib\SlimDX", IntPtr.Size == 8 ? "x64" : "x86", "SlimDX.dll");
+        system["get_RegisteredPluginCount"] = a => Of("plugin").Count;
+        system["get_RegisteredCPluginCount"] = a => Of("cplugin").Count;
+        system["GetPluginInfo"] = a => Of("plugin").ElementAtOrDefault((int)a[0]);
+        system["GetCPluginInfo"] = a => Of("cplugin").ElementAtOrDefault((int)a[0]);
+        system["RunPlugin"] = a => { Run(Of("plugin")[(int)a[0]]); return null; };
+        system["RunCPlugin"] = a => { Run(Of("cplugin")[(int)a[0]]); return null; };
+        system["FindRegisteredPluginsFromMenuText"] = a => Of("plugin").Select((p, i) => new { p, i })
+            .Where(x => a.Length > 1 && !(bool)a[1] ? x.p.Menu == (string)a[0] : x.p.Menu.Contains((string)a[0])).Select(x => x.i).ToArray();
+        system["GetCPluginRunArgsClone"] = a => new RunCArgs { ModulePath = a.Length > 0 ? (string)a[0] : "", Connector = view };
+        system["SetShareObject"] = a => { if (a[0] == null || a[1] == null || shared.ContainsKey((string)a[0])) return false; shared.Add((string)a[0], a[1]); return true; };
+        system["GetShareObject"] = a => { object v; shared.TryGetValue((string)a[0], out v); if (a.Length > 1 && (bool)a[1]) shared.Remove((string)a[0]); return v; };
+        system["RemoveShareObject"] = a => shared.Remove((string)a[0]);
+
+        var pmxProxy = Fake.Make<IPXPmxConnector>(pmx);
+        var pmdProxy = Fake.Make<IPEPmdConnector>(pmd);
+        var formProxy = Fake.Make<IPEFormConnector>(form);
+        var systemProxy = Fake.Make<IPESystemConnector>(system);
+        var links = Table();
+        links["get_Pmx"] = a => pmxProxy;
+        links["get_Pmd"] = a => pmdProxy;
+        links["get_Form"] = a => formProxy;
+        links["get_View"] = a => viewsProxy;
+        links["get_System"] = a => systemProxy;
+        var linksProxy = Fake.Make<IPEConnector>(links);
+        var builderProxy = Fake.Make<IPEBuilder>(builder);
+        var top = Table();
+        top["get_Name"] = a => "Sabi";
+        top["get_Version"] = a => "1.0";
+        top["get_Builder"] = a => builderProxy;
+        top["get_Connector"] = a => linksProxy;
+        return Fake.Make<IPEPluginHost>(top);
+    }
+}

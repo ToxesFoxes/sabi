@@ -8,8 +8,14 @@ struct Globals {
     light_dir: vec4<f32>,
     light_color: vec4<f32>,
     camera_pos: vec4<f32>,
-    // x, y — размер кадра в пикселях; z — толщина контура в пикселях на единицу.
+    // x, y — размер кадра в пикселях; z — толщина контура в пикселях на единицу; w — режим показа.
     viewport: vec4<f32>,
+    // Вид из света для карты теней.
+    shadow_view: mat4x4<f32>,
+    // x — своя тень включена, y — длина нормалей.
+    extra: vec4<f32>,
+    ground_color: vec4<f32>,
+    wire_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -18,11 +24,24 @@ struct Material {
     diffuse: vec4<f32>,
     // rgb — цвет блика, a — степень.
     specular: vec4<f32>,
+    // a — материал принимает чужую тень.
     ambient: vec4<f32>,
     edge_color: vec4<f32>,
     // x — толщина контура, y — режим сферы, z — есть текстура, w — есть toon.
     params: vec4<f32>,
+    // Окраска картинок морфами: множитель и добавка для текстуры, сферы и toon.
+    texture_mul: vec4<f32>,
+    texture_add: vec4<f32>,
+    sphere_mul: vec4<f32>,
+    sphere_add: vec4<f32>,
+    toon_mul: vec4<f32>,
+    toon_add: vec4<f32>,
 };
+
+// Непрозрачность окраски сводит картинку к `empty` — цвету, который ничего не меняет.
+fn tinted(color: vec3<f32>, multiply: vec4<f32>, add: vec4<f32>, empty: f32) -> vec3<f32> {
+    return mix(vec3<f32>(empty), color * multiply.rgb + add.rgb, clamp(multiply.a + add.a, 0.0, 1.0));
+}
 
 @group(1) @binding(0) var<uniform> m: Material;
 @group(1) @binding(1) var t_color: texture_2d<f32>;
@@ -30,6 +49,29 @@ struct Material {
 @group(1) @binding(3) var t_toon: texture_2d<f32>;
 @group(1) @binding(4) var s_repeat: sampler;
 @group(1) @binding(5) var s_clamp: sampler;
+
+@group(2) @binding(0) var t_shadow: texture_depth_2d;
+@group(2) @binding(1) var s_shadow: sampler_comparison;
+
+// Какая доля света дошла до точки: 1 — освещена, 0 — в тени.
+fn lit(world: vec3<f32>) -> f32 {
+    // Выключенная тень не должна ничего стоить: на слабых видеокартах девять выборок на точку заметны.
+    if g.extra.x < 0.5 || m.ambient.a < 0.5 {
+        return 1.0;
+    }
+    let p = (g.shadow_view * vec4<f32>(world, 1.0)).xyz;
+    if any(abs(p.xy) >= vec2<f32>(1.0)) || p.z >= 1.0 {
+        return 1.0;
+    }
+    let at = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    var sum = 0.0;
+    for (var x = -1; x <= 1; x++) {
+        for (var y = -1; y <= 1; y++) {
+            sum += textureSampleCompareLevel(t_shadow, s_shadow, at + vec2<f32>(f32(x), f32(y)) / 2048.0, p.z - 0.0008);
+        }
+    }
+    return sum / 9.0;
+}
 
 struct MeshIn {
     @location(0) position: vec3<f32>,
@@ -66,14 +108,36 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let light = g.light_color.rgb;
 
+    // Режимы показа для правки: без света, нормали, клетка развёртки, гипс.
+    let show = g.viewport.w;
+    if show > 0.5 {
+        let plain = mix(vec4<f32>(1.0), textureSample(t_color, s_repeat, in.uv), m.params.z);
+        if show < 1.5 {
+            return vec4<f32>(plain.rgb, plain.a * m.diffuse.a);
+        }
+        if show < 2.5 {
+            return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0);
+        }
+        let shade = 0.45 + 0.55 * abs(dot(n, normalize(g.camera_pos.xyz - in.world)));
+        if show < 3.5 {
+            let cell = floor(in.uv * 16.0);
+            let odd = abs((cell.x + cell.y) % 2.0);
+            let tint = mix(vec3<f32>(0.95, 0.95, 0.95), vec3<f32>(0.25, 0.45, 0.75), odd);
+            return vec4<f32>(tint * shade, 1.0);
+        }
+        return vec4<f32>(vec3<f32>(0.78, 0.77, 0.75) * shade, 1.0);
+    }
+
     var color = vec4<f32>(clamp(m.ambient.rgb + m.diffuse.rgb * light, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
 
-    let tex = textureSample(t_color, s_repeat, in.uv);
+    let picture = textureSample(t_color, s_repeat, in.uv);
+    let tex = vec4<f32>(tinted(picture.rgb, m.texture_mul, m.texture_add, 1.0), picture.a);
     color = color * mix(vec4<f32>(1.0), tex, m.params.z);
 
     let mode = m.params.y;
-    let sph = textureSample(t_sphere, s_clamp, in.sphere_uv).rgb;
-    let sub = textureSample(t_sphere, s_repeat, in.uv1).rgb;
+    let empty = select(1.0, 0.0, mode > 1.5 && mode < 2.5);
+    let sph = tinted(textureSample(t_sphere, s_clamp, in.sphere_uv).rgb, m.sphere_mul, m.sphere_add, empty);
+    let sub = tinted(textureSample(t_sphere, s_repeat, in.uv1).rgb, m.sphere_mul, m.sphere_add, 1.0);
     if mode > 2.5 {
         color = vec4<f32>(color.rgb * sub, color.a);
     } else if mode > 1.5 {
@@ -82,15 +146,18 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(color.rgb * sph, color.a);
     }
 
-    let facing = dot(n, -g.light_dir.xyz);
-    let toon = textureSample(t_toon, s_clamp, vec2<f32>(0.0, 0.5 - facing * 0.5)).rgb;
+    // В тени поверхность красится нижним краем toon, как отвёрнутая от света.
+    let open = lit(in.world);
+    let facing = mix(-1.0, dot(n, -g.light_dir.xyz), open);
+    let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, 0.5 - facing * 0.5)).rgb;
+    let toon = tinted(ramp, m.toon_mul, m.toon_add, 1.0);
     color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, m.params.w), color.a);
 
     if m.specular.a > 0.0 {
         let to_eye = normalize(g.camera_pos.xyz - in.world);
         let half_vec = normalize(to_eye - g.light_dir.xyz);
         let s = pow(max(dot(half_vec, n), 0.0), m.specular.a);
-        color = vec4<f32>(color.rgb + m.specular.rgb * light * s, color.a);
+        color = vec4<f32>(color.rgb + m.specular.rgb * light * s * open, color.a);
     }
 
     if color.a <= 0.0 {
@@ -163,4 +230,65 @@ fn vs_point(in: PointIn, @builtin(vertex_index) corner: u32) -> LineOut {
     out.clip = clip;
     out.color = in.color;
     return out;
+}
+
+// Рёбра граней: те же вершины, что у поверхности, чуть ближе к камере.
+@vertex
+fn vs_wire(in: MeshIn) -> LineOut {
+    var out: LineOut;
+    let clip = g.view_proj * vec4<f32>(in.position, 1.0);
+    out.clip = vec4<f32>(clip.xy, clip.z - 0.0001 * clip.w, clip.w);
+    out.color = g.wire_color;
+    return out;
+}
+
+// Нормаль: отрезок от вершины заданной длины.
+@vertex
+fn vs_normal(in: MeshIn, @builtin(vertex_index) end: u32) -> LineOut {
+    var out: LineOut;
+    out.clip = g.view_proj * vec4<f32>(in.position + in.normal * g.extra.y * f32(end), 1.0);
+    out.color = vec4<f32>(0.3, 0.9, 1.0, 0.9);
+    return out;
+}
+
+// Тень на полу: модель, сплющенная вдоль света в плоскость Y = 0.
+@vertex
+fn vs_ground(in: MeshIn) -> LineOut {
+    var out: LineOut;
+    let height = max(in.position.y, 0.0);
+    let flat_point = in.position - g.light_dir.xyz * (height / g.light_dir.y);
+    out.clip = g.view_proj * vec4<f32>(flat_point.x, 0.0, flat_point.z, 1.0);
+    out.color = g.ground_color;
+    return out;
+}
+
+@vertex
+fn vs_shadow(in: MeshIn) -> @builtin(position) vec4<f32> {
+    return g.shadow_view * vec4<f32>(in.position, 1.0);
+}
+
+// Готовая картинка вместо поверхности модели: её нарисовали эффекты.
+@group(1) @binding(0) var t_picture: texture_2d<f32>;
+@group(1) @binding(1) var s_picture: sampler;
+
+@vertex
+fn vs_picture(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    // Один треугольник, накрывающий весь кадр.
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_picture(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(t_picture, s_picture, at.xy / g.viewport.xy).rgb, 1.0);
+}
+
+// Только глубина: чтобы сетка и точки прятались за моделью, которую нарисовал эффект.
+@vertex
+fn vs_flat(in: MeshIn) -> @builtin(position) vec4<f32> {
+    return g.view_proj * vec4<f32>(in.position, 1.0);
+}
+
+@fragment
+fn fs_nothing() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }

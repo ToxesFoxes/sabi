@@ -13,6 +13,8 @@ struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
     encoding: Encoding,
+    /// Файл версии 1.0: строки в Shift-JIS, настройки короче.
+    shift_jis: bool,
     sizes: IndexSizes,
     section: Section,
     item: Option<usize>,
@@ -92,6 +94,13 @@ impl<'a> Reader<'a> {
             return Err(self.err_at(at, ReadErrorKind::NegativeTextLength(len)));
         }
         let bytes = self.take(len as usize)?;
+        if self.shift_jis {
+            let (text, damaged) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(bytes);
+            if damaged {
+                self.warn_at(at, "строка содержит некорректный Shift-JIS, повреждённые символы заменены".into());
+            }
+            return Ok(text.into_owned());
+        }
         match self.encoding {
             Encoding::Utf8 => match std::str::from_utf8(bytes) {
                 Ok(s) => Ok(s.to_owned()),
@@ -152,7 +161,7 @@ impl<'a> Reader<'a> {
         let magic = self.take(4)?;
         let magic = [magic[0], magic[1], magic[2], magic[3]];
         if &magic == b"Pmx " {
-            return Err(self.err_at(0, ReadErrorKind::LegacyVersion1));
+            return self.header_v1();
         }
         if &magic != b"PMX " {
             return Err(self.err_at(0, ReadErrorKind::BadMagic(magic)));
@@ -199,6 +208,35 @@ impl<'a> Reader<'a> {
         self.encoding = encoding;
         self.sizes = index_sizes;
         Ok(Header { version, encoding, additional_uv_count: g[1], index_sizes, extra_globals })
+    }
+
+    /// Заголовок PMX 1.0. Дальше файл устроен как 2.0, отличаются порядок
+    /// размеров индексов (размера индекса текстуры нет, он всегда 1) и строки.
+    /// Модель переводится в 2.0: в старом виде её уже никто не читает.
+    fn header_v1(&mut self) -> Res<Header> {
+        self.take(4)?;
+        let at = self.pos;
+        let count = self.u8()?;
+        if count < 5 {
+            return Err(self.err_at(at, ReadErrorKind::BadGlobalsCount(count)));
+        }
+        let at = self.pos;
+        let g = self.take(count as usize)?;
+        let size = |i: usize, what: &'static str| {
+            let kind = ReadErrorKind::BadIndexSize { what, value: g[i] };
+            IndexSize::from_byte(g[i]).ok_or(ReadError { offset: at + i, section: Section::Header, index: None, kind })
+        };
+        self.sizes = IndexSizes {
+            vertex: size(0, "вершины")?,
+            bone: size(1, "кости")?,
+            morph: size(2, "морфы")?,
+            material: size(3, "материалы")?,
+            rigid_body: size(4, "твёрдые тела")?,
+            texture: IndexSize::One,
+        };
+        self.shift_jis = true;
+        self.warn_at(0, "файл старой версии PMX 1.0: он переведён в 2.0 и сохранится как 2.0".into());
+        Ok(Header { index_sizes: self.sizes, ..Header::default() })
     }
 
     fn model_info(&mut self) -> Res<ModelInfo> {
@@ -544,6 +582,7 @@ pub(super) fn read(data: &[u8]) -> Res<(Pmx, Vec<Warning>)> {
         data,
         pos: 0,
         encoding: Encoding::Utf16Le,
+        shift_jis: false,
         sizes: IndexSizes::default(),
         section: Section::Header,
         item: None,

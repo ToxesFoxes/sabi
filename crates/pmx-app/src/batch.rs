@@ -85,53 +85,54 @@ pub fn run(model: &mut OpenModel, what: Batch) -> String {
     let doc = &mut model.doc;
     match what {
         Batch::NormalizeWeights => {
-            format!("Нормализовано вершин: {}", doc.edit("Нормализовать веса", Sections::VERTICES, batch::normalize_weights))
+            t!("Нормализовано вершин: {}", doc.edit("Нормализовать веса", Sections::VERTICES, batch::normalize_weights))
         }
         Batch::FixVertexBones => {
             let (sdef, fixed) = doc.edit("Исправить ссылки вершин на кости", Sections::VERTICES, |p| {
                 (batch::bad_sdef_to_bdef2(p), batch::fix_vertex_bones(p))
             });
-            format!("Исправлено вершин: {fixed}, из SDEF в BDEF2 переведено: {sdef}")
+            t!("Исправлено вершин: {}, из SDEF в BDEF2 переведено: {}", fixed, sdef)
         }
-        Batch::FixNormals => format!("Исправлено нормалей: {}", doc.edit("Исправить нормали", Sections::VERTICES, batch::fix_normals)),
+        Batch::FixNormals => t!("Исправлено нормалей: {}", doc.edit("Исправить нормали", Sections::VERTICES, batch::fix_normals)),
         Batch::MergeMaterials => {
             let merged = doc.edit("Объединить схожие материалы", Sections::ALL, |p| {
                 batch::merge_similar_materials(p, COLOR_TOLERANCE)
             });
-            format!("Объединено материалов: {merged}")
+            t!("Объединено материалов: {}", merged)
         }
         Batch::MergeBones => {
-            format!("Объединено костей: {}", doc.edit("Объединить одноимённые кости", Sections::ALL, batch::merge_same_name_bones))
+            t!("Объединено костей: {}", doc.edit("Объединить одноимённые кости", Sections::ALL, batch::merge_same_name_bones))
         }
-        Batch::SortBones => format!("Костей сменило место: {}", doc.edit("Упорядочить кости", Sections::ALL, batch::sort_bones)),
+        Batch::SortBones => t!("Костей сменило место: {}", doc.edit("Упорядочить кости", Sections::ALL, batch::sort_bones)),
         Batch::MasterBone => {
             if doc.edit("Добавить главную кость", Sections::ALL, batch::add_master_bone) {
-                format!("Кость «{}» добавлена первой", batch::MASTER_BONE)
+                t!("Кость «{}» добавлена первой", batch::MASTER_BONE)
             } else {
-                format!("Кость «{}» в модели уже есть", batch::MASTER_BONE)
+                t!("Кость «{}» в модели уже есть", batch::MASTER_BONE)
             }
         }
         Batch::TipsToOffsets => {
-            format!("Концевых костей заменено смещением: {}", doc.edit("Концевые кости в смещения", Sections::ALL, batch::tips_to_offsets))
+            t!("Концевых костей заменено смещением: {}", doc.edit("Концевые кости в смещения", Sections::ALL, batch::tips_to_offsets))
         }
         Batch::MergeMorphs => {
-            format!("Объединено морфов: {}", doc.edit("Объединить одноимённые морфы", Sections::ALL, batch::merge_same_name_morphs))
+            t!("Объединено морфов: {}", doc.edit("Объединить одноимённые морфы", Sections::ALL, batch::merge_same_name_morphs))
         }
         Batch::FrameMorphs => {
-            format!("Морфов добавлено в рамку: {}", doc.edit("Морфы без рамки в «表情»", Sections::FRAMES, batch::frame_missing_morphs))
+            t!("Морфов добавлено в рамку: {}", doc.edit("Морфы без рамки в «表情»", Sections::FRAMES, batch::frame_missing_morphs))
         }
     }
 }
 
 // ───────────────────────────── окно имён ─────────────────────────────
 
-const LISTS: [(List, &str); 6] = [
+const LISTS: [(List, &str); 7] = [
     (List::Bones, "кости"),
     (List::Materials, "материалы"),
     (List::Morphs, "морфы"),
     (List::Frames, "рамки"),
     (List::Bodies, "тела"),
     (List::Joints, "соединения"),
+    (List::SoftBodies, "мягкие тела"),
 ];
 
 /// Состояние окна имён. В историю правок не входит.
@@ -174,10 +175,10 @@ impl Default for NameTools {
 impl NameTools {
     /// Дополнить словарь из файла «японское, английское» по строке на имя.
     pub fn load_dictionary(&mut self, path: &Path) -> Result<usize, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("Не удалось прочитать {}: {e}", file_name(path)))?;
+        let bytes = std::fs::read(path).map_err(|e| t!("Не удалось прочитать {}: {}", file_name(path), e))?;
         let loaded = Dictionary::parse(&String::from_utf8_lossy(&bytes));
         if loaded.is_empty() {
-            return Err(format!("В файле {} нет строк вида «японское, английское»", file_name(path)));
+            return Err(t!("В файле {} нет строк вида «японское, английское»", file_name(path)));
         }
         let count = loaded.len();
         self.dictionary.extend(loaded);
@@ -205,21 +206,21 @@ pub fn names_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Name
     }
     let mut notice = None;
     let mut open = true;
-    egui::Window::new("Имена").open(&mut open).default_pos(egui::pos2(380.0, 70.0)).default_width(440.0).show(ctx, |ui| {
+    egui::Window::new(t!("Имена")).open(&mut open).default_pos(egui::pos2(380.0, 70.0)).default_width(440.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            let label = ui.label("Чьи имена");
-            let current = LISTS.iter().find(|(list, _)| *list == tools.list).map_or("", |(_, title)| *title);
+            let label = ui.label(t!("Чьи имена"));
+            let current = LISTS.iter().find(|(list, _)| *list == tools.list).map_or("", |(_, title)| crate::i18n::tr(title));
             egui::ComboBox::from_id_salt("список имён")
                 .selected_text(current)
                 .show_ui(ui, |ui| {
-                    for (list, title) in LISTS {
+                    for (list, title) in LISTS.map(|(list, title)| (list, crate::i18n::tr(title))) {
                         ui.selectable_value(&mut tools.list, list, title);
                     }
                 })
                 .response
                 .labelled_by(label.id);
-            ui.radio_value(&mut tools.language, Language::Japanese, "японские");
-            ui.radio_value(&mut tools.language, Language::English, "английские");
+            ui.radio_value(&mut tools.language, Language::Japanese, t!("японские"));
+            ui.radio_value(&mut tools.language, Language::English, t!("английские"));
         });
         let (list, language) = (tools.list, tools.language);
         let total = list.len(model.doc.pmx());
@@ -234,9 +235,9 @@ pub fn names_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Name
             tools.edited = false;
         }
 
-        section(ui, "Списком");
-        ui.weak("По имени на строку, в порядке списка. Текст можно скопировать во внешний редактор и вставить обратно.");
-        let label = ui.label("Имена по строкам");
+        section(ui, t!("Списком"));
+        ui.weak(t!("По имени на строку, в порядке списка. Текст можно скопировать во внешний редактор и вставить обратно."));
+        let label = ui.label(t!("Имена по строкам"));
         egui::ScrollArea::vertical().id_salt("имена списком").max_height(240.0).show(ui, |ui| {
             let edit = egui::TextEdit::multiline(&mut tools.text).desired_rows(10).desired_width(f32::INFINITY);
             if ui.add(edit).labelled_by(label.id).changed() {
@@ -246,101 +247,102 @@ pub fn names_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Name
         let lines = tools.lines(total);
         let fits = lines.len() == total;
         if fits {
-            ui.weak(format!("Строк: {total}"));
+            ui.weak(t!("Строк: {}", total));
         } else {
-            ui.colored_label(
-                WARNING_COLOR,
-                format!("Строк {}, а объектов в списке {total}: имена разъедутся, применить нельзя", lines.len()),
-            );
+            ui.colored_label(WARNING_COLOR, t!("Строк {}, а объектов в списке {}: имена разъедутся, применить нельзя", lines.len(), total));
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(tools.edited && fits, egui::Button::new("Применить список")).clicked() {
+            if ui.add_enabled(tools.edited && fits, egui::Button::new(t!("Применить список"))).clicked() {
                 let changed =
                     model.doc.edit("Имена списком", list.sections(), |p| names::set_names(p, list, language, &lines)).unwrap_or(0);
                 tools.edited = false;
-                notice = Some(format!("Изменено имён: {changed}"));
+                notice = Some(t!("Изменено имён: {}", changed));
             }
-            if ui.add_enabled(tools.edited, egui::Button::new("Вернуть как в модели")).clicked() {
+            if ui.add_enabled(tools.edited, egui::Button::new(t!("Вернуть как в модели"))).clicked() {
                 tools.edited = false;
                 tools.loaded = None;
             }
         });
 
-        section(ui, "Замена");
+        section(ui, t!("Замена"));
         egui::Grid::new("замена в именах").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let label = ui.label("Что искать");
+            let label = ui.label(t!("Что искать"));
             ui.add(egui::TextEdit::singleline(&mut tools.find).desired_width(f32::INFINITY)).labelled_by(label.id);
             ui.end_row();
-            let label = ui.label("На что менять");
+            let label = ui.label(t!("На что менять"));
             ui.add(egui::TextEdit::singleline(&mut tools.replace).desired_width(f32::INFINITY)).labelled_by(label.id);
             ui.end_row();
         });
         let matches = names::count_matches(model.doc.pmx(), list, language, &tools.find);
         ui.horizontal(|ui| {
-            if ui.add_enabled(matches > 0, egui::Button::new("Заменить в именах")).clicked() {
+            if ui.add_enabled(matches > 0, egui::Button::new(t!("Заменить в именах"))).clicked() {
                 let (from, to) = (tools.find.clone(), tools.replace.clone());
                 let changed =
                     model.doc.edit("Замена в именах", list.sections(), |p| names::replace(p, list, language, &from, &to));
-                notice = Some(format!("Изменено имён: {changed}"));
+                notice = Some(t!("Изменено имён: {}", changed));
             }
             if !tools.find.is_empty() {
-                ui.weak(format!("Имён с таким текстом: {matches}"));
+                ui.weak(t!("Имён с таким текстом: {}", matches));
             }
         });
 
-        section(ui, "Готовые действия");
+        section(ui, t!("Готовые действия"));
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button("Сделать уникальными")
-                .on_hover_text("Повторам дописывается _2, _3 и так далее. MMD находит кости и морфы по имени.")
+                .button(t!("Сделать уникальными"))
+                .on_hover_text(t!("Повторам дописывается _2, _3 и так далее. MMD находит кости и морфы по имени."))
                 .clicked()
             {
                 let changed = model.doc.edit("Уникальные имена", list.sections(), |p| names::make_unique(p, list, language));
-                notice = Some(format!("Переименовано: {changed}"));
+                notice = Some(t!("Переименовано: {}", changed));
             }
-            if ui.button("Убрать пробелы по краям").clicked() {
+            if ui.button(t!("Убрать пробелы по краям")).clicked() {
                 let changed = model.doc.edit("Пробелы в именах", list.sections(), |p| names::trim(p, list, language));
-                notice = Some(format!("Изменено имён: {changed}"));
+                notice = Some(t!("Изменено имён: {}", changed));
             }
-            if list == List::Bodies && ui.button("Назвать тела по костям").clicked() {
+            if list == List::Bodies && ui.button(t!("Назвать тела по костям")).clicked() {
                 let changed =
                     model.doc.edit("Имена тел по костям", list.sections(), |p| names::bodies_from_bones(p, language));
-                notice = Some(format!("Изменено имён: {changed}"));
+                notice = Some(t!("Изменено имён: {}", changed));
             }
             if list == List::Joints {
-                for (second, title) in [(false, "Назвать по первому телу"), (true, "Назвать по второму телу")]
+                for (second, title) in [(false, t!("Назвать по первому телу")), (true, t!("Назвать по второму телу"))]
                 {
                     if ui.button(title).clicked() {
                         let changed = model.doc.edit("Имена соединений по телам", list.sections(), |p| {
                             names::joints_from_bodies(p, language, second)
                         });
-                        notice = Some(format!("Изменено имён: {changed}"));
+                        notice = Some(t!("Изменено имён: {}", changed));
                     }
                 }
             }
         });
 
-        section(ui, "Английские имена по словарю");
-        let source = tools.dictionary_file.as_ref().map_or_else(String::new, |file| format!(", дополнен из {file}"));
-        ui.weak(format!(
-            "В словаре имён: {}{source}. Встроены стандартные кости MMD; «左…» и «右…» получают _L и _R.",
-            tools.dictionary.len()
+        section(ui, t!("Английские имена по словарю"));
+        let source = tools.dictionary_file.as_ref().map_or_else(String::new, |file| t!(", дополнен из {}", file));
+        ui.weak(t!(
+            "В словаре имён: {}{}. Встроены стандартные кости MMD; «左…» и «右…» получают _L и _R.",
+            tools.dictionary.len(),
+            source
         ));
-        ui.checkbox(&mut tools.overwrite, "Заменять уже заданные имена");
+        ui.checkbox(&mut tools.overwrite, t!("Заменять уже заданные имена"));
         ui.horizontal(|ui| {
-            if ui.button("Перевести по словарю").clicked() {
+            if ui.button(t!("Перевести по словарю")).clicked() {
                 let (dictionary, overwrite) = (&tools.dictionary, tools.overwrite);
                 let changed = model.doc.edit("Английские имена по словарю", list.sections(), |p| {
                     names::translate(p, list, dictionary, overwrite)
                 });
-                notice = Some(format!("Задано английских имён: {changed}"));
+                notice = Some(t!("Задано английских имён: {}", changed));
             }
-            if ui.button("Дополнить словарь из файла…").on_hover_text("Текстовый файл: по строке на имя, «японское, английское»").clicked()
+            if ui
+                .button(t!("Дополнить словарь из файла…"))
+                .on_hover_text(t!("Текстовый файл: по строке на имя, «японское, английское»"))
+                .clicked()
                 && let Some(path) =
-                    rfd::FileDialog::new().add_filter("Словарь имён", &["txt", "csv"]).add_filter("Все файлы", &["*"]).pick_file()
+                    rfd::FileDialog::new().add_filter(t!("Словарь имён"), &["txt", "csv"]).add_filter(t!("Все файлы"), &["*"]).pick_file()
             {
                 notice = Some(match tools.load_dictionary(&path) {
-                    Ok(count) => format!("Из словаря прочитано имён: {count}"),
+                    Ok(count) => t!("Из словаря прочитано имён: {}", count),
                     Err(problem) => problem,
                 });
             }

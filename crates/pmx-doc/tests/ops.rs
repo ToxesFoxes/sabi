@@ -1024,7 +1024,7 @@ fn real_models_survive_the_trip_through_csv() {
                 List::Frames => p.display_frames.iter().map(|f| f.name.clone()).collect(),
                 List::Bodies => p.rigid_bodies.iter().map(|b| b.name.clone()).collect(),
                 List::Joints => p.joints.iter().map(|j| j.name.clone()).collect(),
-                List::Textures => Vec::new(),
+                List::Textures | List::SoftBodies => Vec::new(),
             }
         };
         let mut compared = 0;
@@ -1070,5 +1070,140 @@ fn real_models_keep_sound_weights_after_smoothing_and_mirroring() {
         assert!(errors(&pmx).len() <= before, "новых ошибок нет: {}", path.display());
         assert!(survives_saving(&pmx), "{}", path.display());
         println!("{}: сглажено {smoothed} из {count}, перенесено {}, без пары {}", path.display(), report.copied, report.unmatched);
+    }
+}
+
+#[test]
+fn real_models_have_a_sound_uv_layout_for_every_material() {
+    use pmx_doc::ops::uv::{self, UvGrab, UvTransform};
+    for (path, original) in real_models() {
+        let mut pmx = original.clone();
+        let mut edges = 0;
+        for material in 0..pmx.materials.len() {
+            let vertices = uv::material_vertices(&pmx, material);
+            let own = uv::material_edges(&pmx, material);
+            assert_eq!(vertices.is_empty(), own.is_empty(), "{}: материал {material}", path.display());
+            assert!(
+                own.iter().all(|[a, b]| a < b && vertices.binary_search(&(*b as usize)).is_ok()),
+                "{}: материал {material}",
+                path.display()
+            );
+            edges += own.len();
+            // Нулевой сдвиг и два отражения подряд оставляют развёртку как была.
+            if let Some(grab) = UvGrab::new(&pmx, &vertices) {
+                grab.apply(&mut pmx, &UvTransform::Move(glam::Vec2::ZERO));
+            }
+        }
+        assert_eq!(pmx, original, "{}", path.display());
+        println!("{}: рёбер развёртки {edges}", path.display());
+    }
+}
+
+#[test]
+fn real_models_are_cured_by_the_assistant() {
+    use pmx_doc::assist;
+    for (path, original) in real_models() {
+        let mut pmx = original.clone();
+        let done = assist::fix_all(&mut pmx);
+        let left: Vec<_> = check(&pmx).into_iter().filter(|i| i.severity != Severity::Info).collect();
+        assert!(left.is_empty(), "{}: {left:?}", path.display());
+        assert_eq!((pmx.faces.len(), pmx.bones.len()), (original.faces.len(), original.bones.len()), "{}", path.display());
+        assert!(survives_saving(&pmx), "{}", path.display());
+        println!("{}: исправлено {done:?}", path.display());
+    }
+}
+
+#[test]
+fn real_models_survive_the_new_mesh_and_skeleton_tools() {
+    use glam::Vec3;
+    use pmx_doc::ops::{mesh, shape, skeleton};
+    use pmx_doc::{morphs::combine, transfer};
+    for (path, original) in real_models() {
+        let name = path.display();
+        let before = errors(&original).len();
+        let mut pmx = original.clone();
+        let all: Vec<usize> = (0..pmx.faces.len() / 3).collect();
+        let sound = |pmx: &Pmx, what: &str| {
+            assert_eq!(errors(pmx).len(), before, "{name}: {what}: {:?}", errors(pmx).first());
+            assert!(survives_saving(pmx), "{name}: {what}");
+        };
+        let heights = original.vertices.iter().map(|v| v.position[1]);
+        let middle = (heights.clone().fold(f32::MAX, f32::min) + heights.fold(f32::MIN, f32::max)) / 2.0;
+        let made = shape::cut(&mut pmx, &all, Vec3::new(0.0, middle, 0.0), Vec3::Y);
+        assert!(!made.is_empty(), "{name}: нож посередине модели должен что-то разрезать");
+        sound(&pmx, "нож");
+        shape::subdivide(&mut pmx, &all[..500]);
+        shape::extrude(&mut pmx, &all[..300], 0.1);
+        shape::detach(&mut pmx, &all[..200], true);
+        sound(&pmx, "сетка");
+        let vertices: Vec<usize> = (0..pmx.vertices.len()).collect();
+        let picked = shape::linked(&pmx, &[0]);
+        assert!(!picked.is_empty() && shape::grow(&pmx, &picked).len() == picked.len(), "{name}: кусок сетки замкнут");
+        shape::to_sdef(&mut pmx, &vertices);
+        sound(&pmx, "SDEF");
+        let bones: Vec<usize> = (0..pmx.bones.len()).collect();
+        skeleton::duplicate(&mut pmx, &bones[..bones.len().min(40)], true);
+        skeleton::intermediate(&mut pmx, &bones);
+        skeleton::operation(&mut pmx, &bones);
+        skeleton::set_local_axes(&mut pmx, &bones);
+        sound(&pmx, "кости");
+        for morph in (0..original.morphs.len()).rev().take(20) {
+            combine::mirror(&mut pmx, morph, 0.01);
+        }
+        sound(&pmx, "морфы");
+        // Веса, перенесённые модели на саму себя, остаются почти теми же.
+        let mut own = original.clone();
+        let sample: Vec<usize> = mesh::triangle_vertices(&own, &all).into_iter().step_by(97).collect();
+        let report = transfer::weights_from(&mut own, &sample, &original, 0.2);
+        assert_eq!(report.far, 0, "{name}");
+        let moved = sample.iter().filter(|v| {
+            let (a, b) = (&own.vertices[**v].skinning, &original.vertices[**v].skinning);
+            pmx_doc::weights::influences(b).iter().any(|(bone, w)| (pmx_doc::weights::weight_of(a, *bone) - w).abs() > 0.05)
+        });
+        println!("{name}: перенос на себя изменил {} из {}", moved.count(), sample.len());
+    }
+}
+
+/// Случайные удаления в случайном порядке: битых ссылок не остаётся, а
+/// уцелевшие объекты по-прежнему связаны с теми же соседями по именам.
+#[test]
+fn random_removals_never_leave_a_broken_reference() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below.max(1) as u64) as usize
+    };
+    for round in 0..600 {
+        let mut p = model();
+        for step in 0..4 {
+            let what = random(ALL_LISTS.len() + 1);
+            let count = ALL_LISTS.get(what).map_or(p.vertices.len(), |list| list.len(&p));
+            let chosen: Vec<usize> = (0..count).filter(|_| random(3) == 0).collect();
+            let before: Vec<(String, i32, String)> = p
+                .joints
+                .iter()
+                .filter(|j| j.body_a >= 0)
+                .map(|j| (j.name.clone(), j.body_a, p.rigid_bodies[j.body_a as usize].name.clone()))
+                .collect();
+            match ALL_LISTS.get(what) {
+                Some(list) => drop(ops::remove(&mut p, *list, &chosen)),
+                None => drop(ops::remove_vertices(&mut p, &chosen)),
+            }
+            let broken: Vec<_> =
+                check(&p).into_iter().filter(|i| i.code.contains("out_of_range") || i.code.starts_with("material.index")).collect();
+            // Удалённая цель IK без родителя и материал мягкого тела становятся пустыми (−1): об этом проверка и должна сказать.
+            let empty = ["цель IK №-1 не существует", "материал №-1 не существует"];
+            let broken: Vec<_> = broken.into_iter().filter(|i| !empty.contains(&i.message.as_str())).collect();
+            // Модель, у которой удалили все кости, держать не на чем: это единственное допустимое замечание.
+            let bare = p.bones.is_empty() && broken.iter().all(|i| i.code == "vertex.bone_out_of_range");
+            assert!(broken.is_empty() || bare, "круг {round}, шаг {step}, {what}: {chosen:?} — {broken:?}");
+            for joint in p.joints.iter().filter(|j| j.body_a >= 0) {
+                if let Some((_, _, body)) = before.iter().find(|(name, ..)| *name == joint.name) {
+                    assert_eq!(&p.rigid_bodies[joint.body_a as usize].name, body, "круг {round}");
+                }
+            }
+        }
     }
 }

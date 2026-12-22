@@ -369,3 +369,51 @@ fn a_chain_built_from_bones_hangs_from_its_root() {
     // Соединения держат: конец не дальше от корня, чем был, с запасом на растяжение.
     assert!((hung - root).length() < (tip - root).length() + 1.0, "{hung:?}");
 }
+
+#[test]
+fn bodies_come_to_rest_on_the_floor_when_there_is_one() {
+    let mut pmx = Pmx::default();
+    pmx.rigid_bodies.push(RigidBody { size: [0.5, 0.0, 0.0], ..ball([0.0, 5.0, 0.0], BodyMode::Dynamic, -1) });
+    // Тело, ведомое костью, пол не замечает, даже стоя ниже него.
+    pmx.bones.push(Bone { name: "кость".into(), position: [3.0, -2.0, 0.0], ..Bone::default() });
+    pmx.rigid_bodies.push(ball([3.0, -2.0, 0.0], BodyMode::Static, 0));
+    let bones = rest(&pmx);
+    let height = |world: &World, body: usize| world.body(body).unwrap().w_axis.y;
+
+    let mut world = World::with_floor(&pmx, &bones, true);
+    for _ in 0..180 {
+        world.advance(&bones, 1.0 / 60.0);
+    }
+    assert!((height(&world, 0) - 0.5).abs() < 0.05, "шар лежит на полу: {}", height(&world, 0));
+    assert!((height(&world, 1) + 2.0).abs() < 1e-4, "ведомое тело осталось на своей кости");
+
+    let mut bottomless = World::new(&pmx, &bones);
+    for _ in 0..180 {
+        bottomless.advance(&bones, 1.0 / 60.0);
+    }
+    assert!(height(&bottomless, 0) < -50.0, "без пола шар падает дальше: {}", height(&bottomless, 0));
+}
+
+#[test]
+fn real_models_stay_put_with_the_floor_on() {
+    for (path, pmx) in real_models() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bones = Rig::new(&pmx).pose(&pmx, None, 0.0).global;
+        let place = |world: &World, body: usize| world.body(body).map(|m| m.w_axis.truncate());
+        // Что пол меняет: тела, отданные физике, не должны от него разлетаться.
+        let (mut floored, mut bare) = (World::with_floor(&pmx, &bones, true), World::new(&pmx, &bones));
+        for _ in 0..180 {
+            floored.advance(&bones, 1.0 / 60.0);
+            bare.advance(&bones, 1.0 / 60.0);
+        }
+        let (mut farthest, mut below) = (0.0f32, 0);
+        for body in 0..pmx.rigid_bodies.len() {
+            let (Some(with), Some(without)) = (place(&floored, body), place(&bare, body)) else { continue };
+            assert!(with.is_finite(), "{name}: тело {body}");
+            farthest = farthest.max((with - without).length());
+            below += usize::from(Vec3::from(pmx.rigid_bodies[body].position).y < 0.0 && pmx.rigid_bodies[body].mode != BodyMode::Static);
+        }
+        println!("{name}: с полом тела стоят не дальше {farthest:.2} от мест без пола; тел физики ниже пола изначально: {below}");
+        assert!(farthest < 30.0, "{name}: пол раскидал тела на {farthest}");
+    }
+}

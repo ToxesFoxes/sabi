@@ -18,6 +18,7 @@ macro_rules! byte_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $var:ident = $val:literal),+ $(,)? }) => {
         $(#[$m])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         pub enum $name {
             $($(#[$vm])* $var,)+
             /// Значение, которого нет в спецификации. Хранится как есть.
@@ -38,6 +39,7 @@ macro_rules! bit_flags {
     ($(#[$m:meta])* $name:ident : $t:ty { $($(#[$cm:meta])* $c:ident = $v:expr),+ $(,)? }) => {
         $(#[$m])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         pub struct $name(pub $t);
         impl $name {
             $($(#[$cm])* pub const $c: Self = Self($v);)+
@@ -78,6 +80,7 @@ macro_rules! bit_flags {
 
 /// Кодировка всех строк файла.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Encoding {
     #[default]
     Utf16Le,
@@ -86,6 +89,7 @@ pub enum Encoding {
 
 /// Размер индекса в байтах.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IndexSize {
     #[default]
     One = 1,
@@ -147,6 +151,7 @@ impl IndexSize {
 
 /// Размеры индексов каждого вида.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IndexSizes {
     pub vertex: IndexSize,
     pub texture: IndexSize,
@@ -171,6 +176,7 @@ impl IndexSizes {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Header {
     /// Версия формата: 2.0 или 2.1.
     pub version: f32,
@@ -204,6 +210,7 @@ impl Header {
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ModelInfo {
     pub name: String,
     pub name_en: String,
@@ -215,6 +222,7 @@ pub struct ModelInfo {
 
 /// Привязка вершины к костям.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Skinning {
     Bdef1 {
         bone: i32,
@@ -257,6 +265,7 @@ impl Skinning {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Vertex {
     pub position: Vec3,
     pub normal: Vec3,
@@ -316,6 +325,7 @@ byte_enum! {
 
 /// Toon-текстура материала.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Toon {
     /// Индекс в таблице текстур файла.
     Texture(i32),
@@ -324,6 +334,7 @@ pub enum Toon {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Material {
     pub name: String,
     pub name_en: String,
@@ -388,12 +399,14 @@ bit_flags! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IkLimit {
     pub lower: Vec3,
     pub upper: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IkLink {
     pub bone: i32,
     /// Ограничение углов (радианы).
@@ -401,6 +414,7 @@ pub struct IkLink {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ik {
     pub target: i32,
     pub loop_count: i32,
@@ -418,6 +432,7 @@ impl Default for Ik {
 /// Кость. Необязательные блоки хранятся всегда, а пишутся в файл только те,
 /// для которых выставлен флаг: так значения не теряются, если флаг временно снять.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bone {
     pub name: String,
     pub name_en: String,
@@ -493,18 +508,21 @@ byte_enum! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GroupOffset {
     pub morph: i32,
     pub ratio: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VertexOffset {
     pub vertex: u32,
     pub offset: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoneOffset {
     pub bone: i32,
     pub translation: Vec3,
@@ -513,12 +531,14 @@ pub struct BoneOffset {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct UvOffset {
     pub vertex: u32,
     pub offset: Vec4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MaterialOffset {
     /// `-1` — все материалы.
     pub material: i32,
@@ -535,6 +555,7 @@ pub struct MaterialOffset {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImpulseOffset {
     pub rigid_body: i32,
     pub local: bool,
@@ -543,6 +564,7 @@ pub struct ImpulseOffset {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MorphOffsets {
     Group(Vec<GroupOffset>),
     Vertex(Vec<VertexOffset>),
@@ -600,6 +622,7 @@ impl MorphOffsets {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Morph {
     pub name: String,
     pub name_en: String,
@@ -610,12 +633,14 @@ pub struct Morph {
 // ───────────────────────────── рамки отображения ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FrameItem {
     Bone(i32),
     Morph(i32),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DisplayFrame {
     pub name: String,
     pub name_en: String,
@@ -646,6 +671,7 @@ byte_enum! {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RigidBody {
     pub name: String,
     pub name_en: String,
@@ -701,6 +727,7 @@ byte_enum! {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Joint {
     pub name: String,
     pub name_en: String,
@@ -756,6 +783,7 @@ bit_flags! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SoftBodyAnchor {
     pub rigid_body: i32,
     pub vertex: u32,
@@ -764,6 +792,7 @@ pub struct SoftBodyAnchor {
 
 /// Мягкое тело (PMX 2.1). Имена параметров совпадают с параметрами Bullet.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SoftBody {
     pub name: String,
     pub name_en: String,
@@ -856,6 +885,7 @@ impl Default for SoftBody {
 
 /// Модель PMX целиком.
 #[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pmx {
     pub header: Header,
     pub info: ModelInfo,
@@ -877,6 +907,7 @@ pub struct Pmx {
 
 /// Возможности, которых нет в PMX 2.0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V21Features {
     pub qdef_vertices: usize,
     pub flip_morphs: usize,

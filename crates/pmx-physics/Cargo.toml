@@ -9,7 +9,8 @@ license.workspace = true
 glam = "0.34"
 mmd-format = { version = "0.1.0", path = "../mmd-format" }
 pmx-anim = { version = "0.1.0", path = "../pmx-anim" }
-rapier3d = "0.36"
+# Настоящий Bullet, на котором работает и сама MMD; собирается вместе с программой.
+mmd-anim-physics-bullet = { version = "0.5.8", default-features = false, features = ["native"] }
 
 [dev-dependencies]
 pmx-doc = { version = "0.1.0", path = "../pmx-doc" }

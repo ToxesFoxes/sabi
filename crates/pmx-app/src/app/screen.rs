@@ -1,0 +1,786 @@
+//! Меню, панели и окна команд.
+
+use pmx_doc::assist;
+
+use super::commands::{COMMANDS, Command, Menu};
+use super::*;
+
+impl App {
+    pub(super) fn palette_shown(&self) -> bool {
+        self.palette.is_shown()
+    }
+
+    /// Сочетания клавиш из реестра команд.
+    pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+
+        // Пока курсор стоит в текстовом поле, буква F — это текст, а не команда.
+        let typing = ctx.text_edit_focused();
+        let busy = typing || self.palette_shown() || egui::Popup::is_any_open(ctx);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) {
+            self.redo();
+        }
+        if self.customize.is_catching() {
+            return;
+        }
+        for (command, modifiers, key) in self.keys.active(self.view_focus) {
+            // Клавиши без Ctrl — буквы и цифры — в тексте остаются текстом, как и правка самого текста.
+            let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+            let text = (!modifiers.command && !function) || matches!(key, Key::A | Key::X | Key::Delete | Key::Backspace);
+            if (text && busy) || !self.offers(command) || !(command.ready)(self) {
+                continue;
+            }
+            let hit = ctx.input_mut(|i| {
+                // Ctrl+X система отдаёт готовым событием «вырезать».
+                let cut = |e: &egui::Event| matches!(e, egui::Event::Cut);
+                let cutting = (modifiers, key) == (Modifiers::COMMAND, Key::X) && i.events.iter().any(cut);
+                if cutting {
+                    i.events.retain(|e| !cut(e));
+                }
+                cutting || i.consume_key(modifiers, key)
+            });
+            if hit {
+                (command.run)(self, ctx);
+            }
+        }
+        if busy {
+            return;
+        }
+        // Ctrl+C и Ctrl+V вне текстовых полей копируют и вставляют строки списка.
+        let (copy, pasted) = ctx.input(|i| {
+            let pasted = i.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), pasted)
+        });
+        if copy {
+            self.copy_rows_to_clipboard(ctx);
+        }
+        if let Some(text) = pasted {
+            self.paste_rows(&text);
+        }
+    }
+
+    /// Строка меню: пункты берутся из реестра команд.
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            for (menu, title) in Menu::ALL {
+                if !COMMANDS.iter().any(|c| c.menu == menu && self.offers(c)) {
+                    continue;
+                }
+                ui.menu_button(crate::i18n::tr(title), |ui| self.menu_body(ui, menu));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let keys = self.keys.of("Найти команду…").to_owned();
+                let button = egui::Button::new(egui::RichText::new(t!("Найти команду или объект…")).weak()).shortcut_text(keys);
+                if ui.available_width() > 260.0 && ui.add(button.min_size(egui::vec2(250.0, 0.0))).clicked() {
+                    self.palette.open();
+                }
+            });
+        });
+    }
+
+    /// Содержимое одного меню. Длинное меню прокручивается.
+    pub(super) fn menu_body(&mut self, ui: &mut egui::Ui, menu: Menu) {
+        let ctx = ui.ctx().clone();
+        let own: Vec<&Command> = COMMANDS.iter().filter(|c| c.menu == menu && self.offers(c)).collect();
+        let room = (ctx.content_rect().height() - 60.0).max(200.0);
+        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+            ui.set_min_width(230.0);
+            if menu == Menu::Plugins {
+                self.plugin_menu(ui);
+            }
+            for command in own {
+                if command.line {
+                    ui.separator();
+                }
+                self.menu_item(ui, &ctx, command, command.title);
+                if command.title == "Открыть…" {
+                    self.recent_menu(ui, &ctx);
+                }
+            }
+            if menu == Menu::Batch {
+                ui.separator();
+                for (what, title, hint) in Batch::ALL {
+                    if ui
+                        .add_enabled(self.model.is_some(), egui::Button::new(crate::i18n::tr(title)))
+                        .on_hover_text(crate::i18n::tr(hint))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.run_batch(what);
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn menu_item(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, command: &Command, label: &'static str) {
+        // У отмены и повтора в меню видно, что именно вернётся.
+        let step = match command.title {
+            "Отменить" => self.document().and_then(|d| d.undo_label()),
+            "Повторить" => self.document().and_then(|d| d.redo_label()),
+            _ => None,
+        };
+        let name = crate::i18n::tr(label);
+        let title = step.map_or_else(|| name.to_owned(), |step| format!("{name}: {}", crate::i18n::dynamic(step)));
+        let mut button = egui::Button::new(title.as_str());
+        let keys = self.keys.of(command.title);
+        if !keys.is_empty() {
+            button = button.shortcut_text(keys);
+        }
+        if let Some(on) = command.on {
+            button = button.selected(on(self));
+        }
+        let enabled = (command.ready)(self);
+        let response = ui.add_enabled(enabled, button).on_hover_text(crate::i18n::tr(command.hint));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title.as_str()));
+        if response.clicked() {
+            ui.close();
+            (command.run)(self, ctx);
+        }
+    }
+
+    pub(super) fn recent_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.settings.recent.is_empty() {
+            return;
+        }
+        let mut open = None;
+        ui.menu_button(t!("Недавние"), |ui| {
+            for path in &self.settings.recent {
+                if ui.button(file_name(path)).on_hover_text(path.display().to_string()).clicked() {
+                    open = Some(path.clone());
+                }
+            }
+        });
+        if let Some(path) = open {
+            ui.close();
+            self.request(Pending::Open(path), ctx);
+        }
+    }
+
+    /// Панель под меню: частые команды и переключатели вида.
+    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let titles = self.toolbar_titles();
+            self.command_buttons(ui, titles.iter().map(String::as_str));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.legacy() && ui.button(t!("Найти команду")).clicked() {
+                    self.palette.open();
+                }
+            });
+        });
+    }
+
+    /// Панели вокруг 3D-вида. Сам вид занимает то, что осталось.
+    pub(super) fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        // От места последнего щелчка зависят клавиши, которые в старом редакторе были у каждого окна свои.
+        let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+        if let Some(at) = pressed {
+            self.view_focus = !self.settings.view_window && self.view_area.contains(at);
+        }
+        let legacy = self.legacy();
+        let show = self.settings.clone();
+        egui::Panel::top("меню").show(ui, |ui| {
+            if legacy {
+                self.legacy_menu(ui);
+            } else {
+                self.menu(ui);
+            }
+            if show.show_toolbar {
+                self.toolbar(ui);
+            }
+        });
+        egui::Panel::bottom("состояние").show(ui, |ui| self.status(ui));
+        if self.playback.is_some() {
+            egui::Panel::bottom("воспроизведение").show(ui, |ui| self.playback_bar(ui));
+        }
+        if self.bare {
+            return;
+        }
+        let side = |id: &'static str| if show.lists_right { egui::Panel::right(id) } else { egui::Panel::left(id) };
+        if !legacy {
+            if show.show_lists {
+                side("модель").resizable(true).default_size(300.0).min_size(240.0).show(ui, |ui| {
+                    self.sections(ui);
+                    ui.separator();
+                    self.section_list(ui);
+                });
+            }
+            if show.show_properties {
+                self.inspector(ui);
+            }
+            return;
+        }
+        if show.show_lists {
+            side("списки").resizable(true).default_size(340.0).min_size(240.0).show(ui, |ui| {
+                self.legacy_tabs(ui);
+                self.side_panel(ui);
+            });
+        }
+        if show.show_properties {
+            self.properties_panel(ui);
+        }
+        if !show.view_window {
+            self.legacy_view_panels(ui);
+        }
+    }
+
+    /// Меню и полосы 3D-окна старого редактора.
+    fn legacy_view_panels(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("3D сверху").show(ui, |ui| self.legacy_view_top(ui));
+        if self.settings.show_view_tools {
+            egui::Panel::bottom("3D снизу").show(ui, |ui| self.legacy_view_bottom(ui));
+        }
+    }
+
+    /// Клавиши и брошенные файлы — у каждого окна свои.
+    pub(super) fn take_input(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(path) = dropped {
+            // Движение, брошенное в окно, проигрывается на открытой модели; всё остальное открывается как модель.
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vmd")) {
+                self.load_motion(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpd")) {
+                self.load_pose(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fx")) {
+                self.add_effect(path, None);
+                self.show_effects();
+            } else {
+                self.request(Pending::Open(path), ctx);
+            }
+        }
+        if self.pending.is_none() {
+            self.shortcuts(ctx);
+        }
+    }
+
+    /// 3D-вид отдельным окном системы, как в старом редакторе. Закрытое окно возвращает вид в главное.
+    pub(super) fn view_window(&mut self, ctx: &egui::Context) {
+        let title = self.model.as_ref().map_or_else(|| "3D".to_owned(), |m| format!("3D — {}", m.display_name()));
+        let builder =
+            egui::ViewportBuilder::default().with_title(title).with_inner_size([960.0, 720.0]).with_min_inner_size([480.0, 360.0]);
+        let closed = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("3D-вид"), builder, |ui, class| {
+            let ctx = ui.ctx().clone();
+            if class != egui::ViewportClass::EmbeddedWindow {
+                let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+                if focused {
+                    self.view_focus = true;
+                    self.take_input(&ctx);
+                    if let Some(model) = &mut self.model {
+                        model.reconcile();
+                    }
+                }
+            } else {
+                ui.set_min_size(egui::vec2(700.0, 480.0));
+            }
+            if self.legacy() {
+                self.legacy_view_panels(ui);
+            }
+            egui::CentralPanel::no_frame().show(ui, |ui| self.viewport_ui(ui));
+            ctx.input(|i| i.viewport().close_requested()) && class != egui::ViewportClass::EmbeddedWindow
+        });
+        if closed {
+            self.toggle_view_window();
+        }
+    }
+
+    pub(super) fn toggle_view_window(&mut self) {
+        self.settings.view_window ^= true;
+        self.store_settings();
+    }
+
+    pub(super) fn status(&mut self, ui: &mut egui::Ui) {
+        const NOTICE_TIME: Duration = Duration::from_secs(4);
+        if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE_TIME) {
+            self.notice = None;
+        }
+        ui.horizontal(|ui| {
+            if let Some(loading) = &self.loading {
+                ui.spinner();
+                ui.label(t!("Загрузка {}…", file_name(&loading.path)));
+            } else if let Some(error) = &self.error {
+                if ui.small_button(t!("Скрыть")).clicked() {
+                    self.error = None;
+                } else {
+                    ui.colored_label(ERROR_COLOR, crate::i18n::dynamic(error));
+                }
+            } else if let Some((notice, at)) = &self.notice {
+                ui.label(crate::i18n::dynamic(notice));
+                ui.ctx().request_repaint_after(NOTICE_TIME.saturating_sub(at.elapsed()));
+            } else if let Some(model) = &self.model {
+                if model.fresh && model.doc.path().is_none() {
+                    ui.weak(t!("новая модель: при сохранении спросит имя файла"));
+                } else if model.source_format != ModelFormat::Pmx && model.doc.path().is_none() {
+                    ui.weak(t!("открыта из {}: сохранится новым файлом PMX", model.source_format.name()));
+                } else if model.doc.is_dirty() {
+                    ui.colored_label(WARNING_COLOR, t!("есть несохранённые изменения"));
+                } else {
+                    ui.weak(t!("загружено за {} с", format!("{:.2}", model.load_time.as_secs_f32())));
+                }
+            } else {
+                ui.weak(t!("Модель не открыта"));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.legacy() {
+                    ui.weak(self.mouse_hint());
+                } else {
+                    self.model_status(ui);
+                }
+            });
+        });
+    }
+
+    /// Что сейчас делает мышь в 3D-виде.
+    pub(super) fn mouse_hint(&self) -> &'static str {
+        if self.knife.on {
+            t!("Нож: проведите линию левой кнопкой · Esc — убрать нож")
+        } else if self.view_tab() == Tab::Vertices && self.vertex_tools.brush {
+            t!("ЛКМ — кисть весов · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб")
+        } else if self.view_tab() == Tab::Faces {
+            t!("ЛКМ: щелчок — грань, рамка — вершины · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб")
+        } else if self.picks_vertices() {
+            t!("ЛКМ — выбор вершин · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб")
+        } else if gizmo::has_gizmo(self.view_tab()) {
+            t!("Щелчок — выбор, с Ctrl — ещё один · Ctrl+рамка — выбор рамкой · ПКМ — вращение · СКМ — сдвиг")
+        } else {
+            t!("ЛКМ или ПКМ — вращение · СКМ или Shift — сдвиг · колесо — масштаб")
+        }
+    }
+
+    pub(super) fn side_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let Some(model) = &mut self.model else {
+            ui.weak(t!("Откройте модель через меню «Файл» или перетащите файл .pmx в окно."));
+            return;
+        };
+        // Кнопки над списком: добавить, скопировать, удалить, переставить.
+        let mut action = None;
+        if let Some(list) = self.tab.list() {
+            action = panels::toolbar(ui, list, model.selection.get(list), list.len(model.doc.pmx())).map(|a| (list, a));
+        }
+        // Какие строки оставил поиск, знает только сам список: выбрать их все — его дело.
+        let select_all = std::mem::take(&mut self.select_all);
+        let reveal = std::mem::take(&mut self.reveal);
+        let pmx = model.doc.pmx();
+        let bone = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.bones.get(i)).map_or("—", |b| b.name.as_str());
+        let body = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.rigid_bodies.get(i)).map_or("—", |b| b.name.as_str());
+        let material = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.materials.get(i)).map_or("—", |b| b.name.as_str());
+        let mut message = None;
+        let mut wish = None;
+        let view = self.settings.names;
+        let parents: Vec<i32> = if self.tab == Tab::Bones { pmx.bones.iter().map(|b| b.parent).collect() } else { Vec::new() };
+        let legacy = self.settings.layout == crate::settings::Layout::Legacy;
+        let mut as_tree = self.settings.bone_tree;
+        // Списки имён: имя и пояснение справа.
+        let names: Vec<(&str, String)> = match self.tab {
+            Tab::Textures => {
+                let usage = ops::texture_usage(pmx);
+                pmx.textures.iter().zip(&usage).map(|(t, n)| (t.as_str(), format!("×{n}"))).collect()
+            }
+            Tab::Bones => pmx.bones.iter().map(|b| modern::shown_name(view, &b.name, &b.name_en)).collect(),
+            Tab::Morphs => {
+                let detail = |m: &pmx::Morph| format!("{}, {}", crate::i18n::tr(m.offsets.kind_name()), m.offsets.len());
+                pmx.morphs.iter().map(|m| (modern::shown_name(view, &m.name, &m.name_en).0, detail(m))).collect()
+            }
+            Tab::Frames => {
+                let system = |special| if special { t!("системная · ") } else { "" };
+                pmx.display_frames.iter().map(|f| (f.name.as_str(), format!("{}{}", system(f.special), f.items.len()))).collect()
+            }
+            Tab::Bodies => pmx.rigid_bodies.iter().map(|b| (b.name.as_str(), bone(b.bone).to_owned())).collect(),
+            Tab::Joints => pmx.joints.iter().map(|j| (j.name.as_str(), format!("{} ↔ {}", body(j.body_a), body(j.body_b)))).collect(),
+            Tab::SoftBodies => pmx.soft_bodies.iter().map(|b| (b.name.as_str(), material(b.material).to_owned())).collect(),
+            _ => Vec::new(),
+        };
+        match self.tab {
+            Tab::Info => panels::info_tab(ui, model),
+            Tab::Materials => panels::materials_tab(ui, model, &mut self.filter, select_all),
+            Tab::Check => wish = panels::check_tab(ui, model),
+            Tab::Vertices => message = vertices::panel(ui, model, &mut self.vertex_tools),
+            Tab::Faces => message = faces::panel(ui, model),
+            tab => {
+                if let Some(list) = tab.list() {
+                    // В старом редакторе кости стояли только по номерам.
+                    let order = (tab == Tab::Bones && !legacy).then_some((parents.as_slice(), &mut as_tree));
+                    panels::name_list(ui, &mut self.filter, &names, model.selection.of(list), reveal, select_all, order);
+                }
+            }
+        }
+        if as_tree != self.settings.bone_tree {
+            self.settings.bone_tree = as_tree;
+            self.store_settings();
+        }
+        if let Some(message) = message {
+            self.say(message);
+        }
+        if let Some((list, action)) = action {
+            self.list_action(list, action);
+        }
+        match wish {
+            Some(panels::CheckWish::Fix(code)) => {
+                self.edit("Исправить замечание", Sections::ALL, |p| assist::fix(p, code));
+                self.say(t!("Исправлено; отменить можно как любую правку"));
+            }
+            Some(panels::CheckWish::FixAll) => self.fix_everything(),
+            Some(panels::CheckWish::Show(section, index)) => self.show_object(section, index),
+            None => {}
+        }
+    }
+
+    /// Перейти к объекту, о котором говорит замечание.
+    fn show_object(&mut self, section: pmx::Section, index: usize) {
+        use pmx::Section as S;
+        let (tab, list) = match section {
+            S::Materials => (Tab::Materials, List::Materials),
+            S::Bones => (Tab::Bones, List::Bones),
+            S::Morphs => (Tab::Morphs, List::Morphs),
+            S::DisplayFrames => (Tab::Frames, List::Frames),
+            S::RigidBodies => (Tab::Bodies, List::Bodies),
+            S::Joints => (Tab::Joints, List::Joints),
+            S::SoftBodies => (Tab::SoftBodies, List::SoftBodies),
+            S::Textures => (Tab::Textures, List::Textures),
+            S::Vertices => {
+                self.choose_vertices(|_| vec![index]);
+                return;
+            }
+            S::Faces => {
+                self.choose_vertices(|m| mesh::triangle_vertices(m.doc.pmx(), &[index]));
+                self.go_to(Tab::Faces);
+                return;
+            }
+            _ => {
+                self.tab = Tab::Info;
+                return;
+            }
+        };
+        self.select(list, Some(index));
+        self.go_to(tab);
+    }
+
+    /// Начальная страница: пока модели нет, вместо 3D-вида — недавние файлы.
+    pub(super) fn start_page(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        let place = egui::Rect::from_center_size(
+            rect.center(),
+            egui::vec2(440.0_f32.min(rect.width() - 20.0), 380.0_f32.min(rect.height() - 20.0)),
+        );
+        let mut open = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+            egui::Frame::new().fill(ui.visuals().window_fill).corner_radius(8.0).inner_margin(18.0).show(ui, |ui| {
+                ui.heading(APP_NAME);
+                ui.weak(t!("Перетащите сюда файл модели или откройте его"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Открыть модель")).clicked() {
+                        self.request(Pending::OpenDialog, &ctx);
+                    }
+                    if ui.button(t!("Новая модель")).clicked() {
+                        self.request(Pending::New, &ctx);
+                    }
+                });
+                if let Some(copy) = self.spare_copy_path().filter(|p| p.is_file()) {
+                    ui.add_space(8.0);
+                    let hint = t!("Новая модель, которую не успели сохранить в прошлый раз");
+                    if ui.button(t!("Вернуть несохранённую модель")).on_hover_text(hint).clicked() {
+                        self.request(Pending::Open(copy), &ctx);
+                    }
+                }
+                if !self.settings.recent.is_empty() {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.weak(t!("Недавние"));
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for path in &self.settings.recent {
+                            let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                            if ui.add(egui::Button::new(file_name(path)).frame(false)).on_hover_text(folder).clicked() {
+                                open = Some(path.clone());
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(path) = open {
+            self.request(Pending::Open(path), &ctx);
+        }
+    }
+
+    pub(super) fn update_title(&mut self, ctx: &egui::Context) {
+        let title = match &self.model {
+            Some(model) => {
+                let name = model.display_name();
+                format!("{}{name} — {APP_NAME}", if model.doc.is_dirty() { "● " } else { "" })
+            }
+            None => APP_NAME.to_owned(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    pub(super) fn undo(&mut self) {
+        if let Some(model) = &mut self.model {
+            model.doc.undo();
+        }
+    }
+
+    pub(super) fn redo(&mut self) {
+        if let Some(model) = &mut self.model {
+            model.doc.redo();
+        }
+    }
+
+    /// Выполнить действие кнопки над списком.
+    pub(super) fn list_action(&mut self, list: List, action: ListAction) {
+        let Some(model) = &mut self.model else { return };
+        let (one, several) = match list {
+            List::Textures => (t!("текстуру"), t!("текстуры")),
+            List::Materials => (t!("материал"), t!("материалы")),
+            List::Bones => (t!("кость"), t!("кости")),
+            List::Morphs => (t!("морф"), t!("морфы")),
+            List::Frames => (t!("рамку"), t!("рамки")),
+            List::Bodies => (t!("тело"), t!("тела")),
+            List::Joints => (t!("соединение"), t!("соединения")),
+            List::SoftBodies => (t!("мягкое тело"), t!("мягкие тела")),
+        };
+        let selected = model.selection.get(list).primary();
+        let chosen = model.selection.get(list).all();
+        let what = if chosen.len() > 1 { several } else { one };
+        let len = list.len(model.doc.pmx());
+        let sections = list.sections();
+        match action {
+            ListAction::Add => {
+                // Новый объект встаёт сразу после главного из выбранных, а без выбора — в конец.
+                let at = selected.map_or(len, |i| i + 1);
+                if let Some(new) = model.doc.edit(&t!("Добавить {}", one), sections, |p| ops::add(p, list, at, selected)) {
+                    model.selection.of(list).set(Some(new));
+                }
+            }
+            _ if chosen.is_empty() => {}
+            ListAction::Duplicate => {
+                let copies = model.doc.edit(&t!("Копировать {}", what), sections, |p| ops::duplicate_many(p, list, &chosen));
+                if !copies.is_empty() {
+                    model.selection.of(list).set_many(copies, None);
+                }
+            }
+            ListAction::Remove => {
+                let (map, removal) = model.doc.edit(&t!("Удалить {}", what), sections, |p| ops::remove(p, list, &chosen));
+                if list == List::Materials {
+                    map.apply(&mut model.hidden);
+                }
+                // Ползунки предпросмотра переезжают вместе со своими морфами.
+                if list == List::Morphs {
+                    map.apply(&mut model.morph_weights);
+                }
+                // Выбор встаёт на место первого удалённого: удалять подряд можно, не трогая мышь.
+                let left = list.len(model.doc.pmx());
+                model.selection.of(list).set((left > 0).then(|| chosen[0].min(left - 1)));
+                // О побочных последствиях удаления человек должен узнать сразу.
+                let mut also = Vec::new();
+                if removal.triangles > 0 {
+                    also.push(t!("треугольников: {}", removal.triangles));
+                }
+                if removal.vertices > 0 {
+                    also.push(t!("вершин: {}", removal.vertices));
+                }
+                if removal.joints > 0 {
+                    also.push(t!("соединений, оставшихся без тела: {}", removal.joints));
+                }
+                if !also.is_empty() {
+                    self.notice = Some((t!("Заодно удалено {}", also.join(", ")), Instant::now()));
+                }
+            }
+            ListAction::Up | ListAction::Down => {
+                let up = action == ListAction::Up;
+                let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| ops::move_many(p, list, &chosen, up))
+                else {
+                    return;
+                };
+                if list == List::Materials {
+                    map.apply(&mut model.hidden);
+                }
+                // Ползунки предпросмотра переезжают вместе со своими морфами.
+                if list == List::Morphs {
+                    map.apply(&mut model.morph_weights);
+                }
+                model.selection.of(list).remap(&map);
+            }
+        }
+    }
+
+    /// Убрать из модели мусор, удаление которого не меняет её вида и поведения, и показать отчёт.
+    pub fn auto_clean(&mut self) {
+        let Some(model) = &mut self.model else { return };
+        let report = model.doc.edit("Авточистка", Sections::ALL, cleanup::auto);
+        self.clean_report = Some((t!("Авточистка").to_owned(), report.lines(), true));
+    }
+
+    /// Окно с отчётом об авточистке.
+    pub(super) fn clean_window(&mut self, ctx: &egui::Context) {
+        let Some((title, lines, cleaning)) = &self.clean_report else { return };
+        let cleaning = *cleaning;
+        let (mut open, mut close, mut revert) = (true, false, false);
+        egui::Window::new(title.as_str()).open(&mut open).collapsible(false).resizable(false).default_pos(egui::pos2(380.0, 70.0)).show(
+            ctx,
+            |ui| {
+                if lines.is_empty() {
+                    ui.label(t!("Чистить нечего: такого мусора в модели нет."));
+                } else {
+                    for line in lines {
+                        ui.label(crate::i18n::dynamic(line));
+                    }
+                }
+                if cleaning {
+                    ui.add_space(4.0);
+                    ui.weak(t!(
+                        "Убирается только то, что не меняет ни вида модели, ни её поведения в MMD. Пустые рамки-разделители, одноимённые \
+                         кости, схожие материалы и грани-двойники не трогаются: для них есть отдельные команды в меню «Пакетно»."
+                    ));
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    close = ui.button(t!("Хорошо")).clicked();
+                    if cleaning && !lines.is_empty() && ui.button(t!("Отменить чистку")).clicked() {
+                        revert = true;
+                    }
+                });
+            },
+        );
+        if revert {
+            self.undo();
+        }
+        if close || revert || !open {
+            self.clean_report = None;
+        }
+    }
+
+    /// Выполнить пакетную правку всей модели и сообщить, что сделано.
+    pub fn run_batch(&mut self, what: Batch) {
+        let Some(model) = &mut self.model else { return };
+        self.notice = Some((batch::run(model, what), Instant::now()));
+    }
+
+    /// Открыть окно правки имён.
+    pub fn open_names(&mut self) {
+        self.names.open = true;
+    }
+
+    /// Дополнить словарь имён из файла «японское, английское».
+    pub fn load_name_dictionary(&mut self, path: &Path) -> Result<usize, String> {
+        self.names.load_dictionary(path)
+    }
+
+    /// Команды чистки из меню «Правка».
+    pub(super) fn clean_up(&mut self, what: CleanUp) {
+        let Some(model) = &mut self.model else { return };
+        let message = match what {
+            CleanUp::Frames => t!("Рамки: {}", model.doc.edit("Чистка рамок", Sections::FRAMES, frames::clean)),
+            CleanUp::EmptyFrames => {
+                t!("Удалено пустых рамок: {}", model.doc.edit("Удалить пустые рамки", Sections::FRAMES, frames::remove_empty))
+            }
+            CleanUp::UnusedTextures => {
+                let removed = model.doc.edit("Удалить неиспользуемые текстуры", List::Textures.sections(), ops::remove_unused_textures);
+                t!("Удалено неиспользуемых текстур: {}", removed)
+            }
+            CleanUp::LostTextures => {
+                let found = pmx_doc::lost::find(model.doc.pmx(), &model.base_dir());
+                if found.is_empty() {
+                    t!("Терять нечего: все текстуры на месте или их нет в папке модели").to_owned()
+                } else {
+                    let count = found.len();
+                    model.doc.edit("Найти потерянные текстуры", List::Textures.sections(), |pmx| {
+                        found.into_iter().for_each(|(i, path)| pmx.textures[i] = path);
+                    });
+                    t!("Исправлено путей к текстурам: {}", count)
+                }
+            }
+        };
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// Правая панель со свойствами выбранного объекта. Показывается, только
+    /// когда на текущей вкладке что-то выбрано.
+    pub(super) fn properties_panel(&mut self, ui: &mut egui::Ui) {
+        if self.model.is_none() || self.tab.list().and_then(|list| self.selected(list)).is_none() {
+            return;
+        }
+        // В старом редакторе свойства стоят рядом со списком.
+        let panel = if self.settings.lists_right { egui::Panel::right("свойства") } else { egui::Panel::left("свойства") };
+        panel.resizable(true).default_size(360.0).min_size(300.0).show(ui, |ui| {
+            ui.add_space(4.0);
+            // В режиме позы вместо свойств кости — её поза числами.
+            if self.is_posing() && self.tab == Tab::Bones { self.pose_form(ui) } else { self.properties_body(ui) }
+        });
+    }
+
+    /// Свойства выбранного объекта — без самой панели, в которой они стоят.
+    pub(super) fn properties_body(&mut self, ui: &mut egui::Ui) {
+        let (title, list) = match self.tab {
+            Tab::Materials => (t!("Материал"), List::Materials),
+            Tab::Bones => (t!("Кость"), List::Bones),
+            Tab::Morphs => (t!("Морф"), List::Morphs),
+            Tab::Bodies => (t!("Тело"), List::Bodies),
+            Tab::Joints => (t!("Соединение"), List::Joints),
+            Tab::Textures => (t!("Текстура"), List::Textures),
+            Tab::Frames => (t!("Рамка"), List::Frames),
+            Tab::SoftBodies => (t!("Мягкое тело"), List::SoftBodies),
+            Tab::Info | Tab::Vertices | Tab::Faces | Tab::Check => return,
+        };
+        let Some(index) = self.selected(list) else { return };
+        let legacy = self.legacy();
+        if legacy {
+            ui.strong(format!("{title} №{index}"));
+        } else {
+            self.object_title(ui, title, list, index);
+        }
+        let Some(model) = &mut self.model else { return };
+        let others = model.selection.get(list).others();
+        // Объект до правки: по нему видно, какие свойства изменили, чтобы поменять их и у остальных выбранных.
+        let before = (!others.is_empty()).then(|| spread::before(model.doc.pmx(), list, index)).flatten();
+        let revision = model.doc.revision();
+        let tab = self.tab;
+        let vertices = if tab == Tab::SoftBodies { model.selected_vertices() } else { Vec::new() };
+
+        let (mut notice, mut jump) = (None, None);
+        let uses = &mut self.uses;
+        if before.is_some() {
+            ui.weak(t!("Выбрано {}: изменённое свойство меняется у всех выбранных. Имена и состав у каждого свои.", others.len() + 1));
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // У каждого объекта свои идентификаторы полей: иначе положение
+            // курсора и выделение в поле «Имя» переезжали бы с одного
+            // объекта на другой при смене выбора.
+            ui.push_id((title, index), |ui| match tab {
+                Tab::Materials => props::material(ui, &mut model.doc, index),
+                Tab::Bones => props::bone(ui, &mut model.doc, index),
+                Tab::Morphs => notice = morphs::panel(ui, model, index),
+                Tab::Bodies => props::body(ui, &mut model.doc, index),
+                Tab::Joints => props::joint(ui, &mut model.doc, index),
+                Tab::Textures => {
+                    props::texture(ui, &mut model.doc, index);
+                    self.thumbs.preview(ui, model, index);
+                }
+                Tab::SoftBodies => notice = props::soft_body(ui, &mut model.doc, index, &vertices, &model.selection.body.all()),
+                Tab::Frames => props::frame(ui, &mut model.doc, index),
+                Tab::Info | Tab::Vertices | Tab::Faces | Tab::Check => {}
+            });
+            if !legacy {
+                jump = modern::uses_block(ui, uses, model, list, index);
+            }
+        });
+        if let Some(before) = before
+            && model.doc.revision() != revision
+        {
+            model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
+        }
+        if let Some(message) = notice {
+            self.notice = Some((message, Instant::now()));
+        }
+        if let Some(jump) = jump {
+            self.follow(jump, list, index);
+        }
+    }
+}

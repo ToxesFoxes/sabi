@@ -9,8 +9,9 @@ use pmx_render::glam::{Mat3, Quat, Vec2, Vec3};
 use pmx_render::pick::PickView;
 
 use crate::app::{OpenModel, Tab};
+use crate::icons::{self, Icon};
 
-const AXIS_COLORS: [Color32; 3] = [Color32::from_rgb(235, 80, 80), Color32::from_rgb(110, 210, 90), Color32::from_rgb(90, 140, 255)];
+pub const AXIS_COLORS: [Color32; 3] = [Color32::from_rgb(235, 80, 80), Color32::from_rgb(110, 210, 90), Color32::from_rgb(90, 140, 255)];
 const LIT: Color32 = Color32::from_rgb(255, 225, 70);
 
 /// Рукоятка, которую сейчас тянут.
@@ -71,7 +72,7 @@ pub(crate) fn has_gizmo(tab: Tab) -> bool {
 
 impl GizmoTools {
     /// Что манипулятор возьмёт на этой вкладке.
-    fn grab(&self, tab: Tab, model: &OpenModel) -> Option<Grab> {
+    pub fn grab(&self, tab: Tab, model: &OpenModel) -> Option<Grab> {
         let pmx = model.doc.pmx();
         match tab {
             Tab::Vertices | Tab::Faces => Grab::vertices(pmx, &model.selected_vertices()),
@@ -240,44 +241,47 @@ impl GizmoTools {
     }
 
     /// Кнопки манипулятора в левом верхнем углу 3D-вида.
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, tab: Tab, blocked: bool, posing: bool) {
+    pub fn toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, tab: Tab, blocked: bool, posing: bool, keys: [&str; 3]) {
         if (tab == Tab::Joints || posing) && self.mode == Mode::Scale {
             self.mode = Mode::Move;
         }
-        let place = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2((rect.width() - 16.0).max(0.0), 30.0));
+        let place = egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 8.0), egui::vec2((rect.width() - 16.0).max(0.0), 30.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            egui::Frame::new().fill(Color32::from_black_alpha(170)).corner_radius(4.0).inner_margin(4.0).show(ui, |ui| {
+            crate::theme::overlay(ui).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if blocked {
-                        ui.weak("В режиме позы и при загруженном движении модель здесь не правится");
+                        ui.weak(t!("В режиме позы и при загруженном движении модель здесь не правится"));
                         return;
                     }
-                    for (mode, title, hint) in [
-                        (Mode::Move, "Двигать", "Клавиша W"),
-                        (Mode::Rotate, "Вращать", "Клавиша E"),
-                        (Mode::Scale, "Растягивать", "Клавиша R"),
-                    ] {
+                    for ((mode, icon, title), keys) in [
+                        (Mode::Move, Icon::Move, t!("Двигать")),
+                        (Mode::Rotate, Icon::Rotate, t!("Вращать")),
+                        (Mode::Scale, Icon::Scale, t!("Растягивать")),
+                    ]
+                    .into_iter()
+                    .zip(keys)
+                    {
                         if (tab == Tab::Joints || posing) && mode == Mode::Scale {
                             continue;
                         }
-                        if ui.selectable_label(self.mode == mode, title).on_hover_text(hint).clicked() {
+                        if icons::named_button(ui, true, self.mode == mode, icon, title, &format!("{title}   {keys}")).clicked() {
                             self.mode = mode;
                         }
                     }
                     if posing {
                         ui.separator();
-                        ui.weak("поза: модель не меняется");
+                        ui.weak(t!("поза: модель не меняется"));
                         return;
                     }
                     if !matches!(tab, Tab::Vertices | Tab::Faces | Tab::Morphs) {
                         ui.separator();
-                        ui.checkbox(&mut self.local, "Оси объекта").on_hover_text(
-                            "Манипулятор повёрнут так же, как само тело или соединение; у кости — по её локальным осям, если они заданы",
-                        );
+                        ui.checkbox(&mut self.local, t!("Оси объекта")).on_hover_text(t!(
+                            "Манипулятор повёрнут так же, как само тело или соединение; у кости — по её локальным осям, если они заданы"
+                        ));
                     }
                     if tab == Tab::Bones {
-                        ui.checkbox(&mut self.with_children, "С потомками")
-                            .on_hover_text("Вместе с костью преобразуются все кости, идущие от неё");
+                        ui.checkbox(&mut self.with_children, t!("С потомками"))
+                            .on_hover_text(t!("Вместе с костью преобразуются все кости, идущие от неё"));
                     }
                 });
             });

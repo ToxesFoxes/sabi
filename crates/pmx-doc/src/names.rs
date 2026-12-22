@@ -29,6 +29,7 @@ fn slots(pmx: &mut Pmx, list: List, language: Language) -> Vec<&mut String> {
         List::Frames => pick!(pmx.display_frames),
         List::Bodies => pick!(pmx.rigid_bodies),
         List::Joints => pick!(pmx.joints),
+        List::SoftBodies => pick!(pmx.soft_bodies),
     }
 }
 
@@ -49,6 +50,7 @@ pub fn names(pmx: &Pmx, list: List, language: Language) -> Vec<String> {
         List::Frames => pick!(pmx.display_frames),
         List::Bodies => pick!(pmx.rigid_bodies),
         List::Joints => pick!(pmx.joints),
+        List::SoftBodies => pick!(pmx.soft_bodies),
     }
 }
 

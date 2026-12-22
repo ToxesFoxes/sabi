@@ -54,8 +54,6 @@ pub enum ReadErrorKind {
         available: usize,
     },
     BadMagic([u8; 4]),
-    /// Закрытый формат PMX 1.0 («Pmx »): он устроен иначе и не поддерживается.
-    LegacyVersion1,
     UnsupportedVersion(f32),
     BadGlobalsCount(u8),
     BadEncoding(u8),
@@ -91,7 +89,6 @@ impl fmt::Display for ReadError {
         match &self.kind {
             UnexpectedEof { needed, available } => write!(f, "файл обрывается: нужно ещё {needed} байт, осталось {available}")?,
             BadMagic(m) => write!(f, "это не PMX: файл начинается с {m:02X?}")?,
-            LegacyVersion1 => write!(f, "закрытый формат PMX 1.0 не поддерживается")?,
             UnsupportedVersion(v) => write!(f, "неподдерживаемая версия PMX {v}")?,
             BadGlobalsCount(n) => write!(f, "в заголовке {n} байт настроек, нужно не меньше 8")?,
             BadEncoding(b) => write!(f, "неизвестная кодировка строк {b}")?,

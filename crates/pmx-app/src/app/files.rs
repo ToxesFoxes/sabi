@@ -1,0 +1,592 @@
+//! Файлы: открытие, сохранение, импорт и экспорт, буфер обмена.
+
+use super::*;
+
+impl App {
+    pub(super) fn dialog_here(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new();
+        match self.model.as_ref().map(OpenModel::base_dir) {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
+        }
+    }
+
+    pub(super) fn append_dialog(&mut self) {
+        let dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).add_filter(t!("Все файлы"), &["*"]);
+        if let Some(path) = dialog.pick_file() {
+            self.request_append(path);
+        }
+    }
+
+    pub(super) fn export_dialog(&mut self, extension: &str) {
+        let name =
+            self.model.as_ref().and_then(|m| m.source.file_stem()).map_or_else(|| "model".to_owned(), |s| s.to_string_lossy().into_owned());
+        let dialog = self.dialog_here().add_filter(extension.to_uppercase(), &[extension]).set_file_name(format!("{name}.{extension}"));
+        if let Some(path) = dialog.save_file() {
+            self.export(path);
+        }
+    }
+
+    /// Записать модель в другом формате: OBJ, X или PMD — по расширению файла.
+    pub fn export(&mut self, path: PathBuf) -> bool {
+        let Some(model) = &self.model else { return false };
+        let pmx = model.doc.pmx();
+        let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let mut notes = Vec::new();
+        let written = match extension.as_str() {
+            "obj" => {
+                let library = path.with_extension("mtl");
+                let (obj, mtl) = mmd_format::obj::write(pmx, &file_name(&library));
+                std::fs::write(&path, obj).and_then(|()| std::fs::write(library, mtl)).map_err(|e| e.to_string())
+            }
+            "x" => {
+                let bytes = mmd_format::xfile::write(pmx, 1.0 / mmd_format::xfile::ACCESSORY_SCALE);
+                std::fs::write(&path, bytes).map_err(|e| e.to_string())
+            }
+            "pmd" => mmd_format::pmd::from_pmx(pmx).and_then(|(pmd, lost)| {
+                notes = lost;
+                std::fs::write(&path, pmd.to_bytes()).map_err(|e| e.to_string())
+            }),
+            other => Err(t!("неизвестный формат «{}»", other)),
+        };
+        match written {
+            Ok(()) => {
+                self.error = None;
+                self.say(t!("Записано: {}", file_name(&path)));
+                if !notes.is_empty() {
+                    notes.insert(0, t!("В этот формат поместилось не всё:").to_owned());
+                    self.clean_report = Some((file_name(&path), notes, false));
+                }
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", file_name(&path)));
+                false
+            }
+        }
+    }
+
+    pub(super) fn transfer_dialog(&mut self) {
+        if let Some(path) = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).pick_file() {
+            self.transfer_weights(&path, 2.0);
+        }
+    }
+
+    /// Перенести на выбранные вершины веса с поверхности другой модели, не дальше `reach`.
+    pub fn transfer_weights(&mut self, path: &Path, reach: f32) {
+        let source = match mmd_format::open_model(path) {
+            Ok(opened) => opened.pmx,
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", file_name(path)));
+                return;
+            }
+        };
+        let chosen = self.selected_vertices();
+        let moved = |p: &mut Pmx| pmx_doc::transfer::weights_from(p, &chosen, &source, reach);
+        let Some(done) = self.edit("Перенести веса", Sections::VERTICES, moved) else { return };
+        self.say(t!("Перенесено вершин: {}, далеко от поверхности: {}, без части костей: {}", done.vertices, done.far, done.missing_bones));
+    }
+
+    pub(super) fn difference_dialog(&mut self) {
+        let Some(path) = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).pick_file() else { return };
+        let other = match mmd_format::open_model(&path) {
+            Ok(opened) => opened.pmx,
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", file_name(&path)));
+                return;
+            }
+        };
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match self.edit("Морф из другой модели", Sections::MORPHS, |p| {
+            pmx_doc::morphs::combine::from_difference(p, &other, &name)
+        }) {
+            Some(Ok(morph)) => {
+                self.select(List::Morphs, Some(morph));
+                self.go_to(Tab::Morphs);
+            }
+            Some(Err(problem)) => self.error = Some(problem),
+            None => {}
+        }
+    }
+
+    /// Запасная копия несохранённой модели раз в несколько минут.
+    pub(super) fn autosave(&mut self) {
+        let every = Duration::from_secs(u64::from(self.settings.autosave_minutes) * 60);
+        if every.is_zero() || self.settings_path.is_none() || self.autosaved_at.elapsed() < every {
+            return;
+        }
+        self.autosaved_at = Instant::now();
+        let Some(model) = self.model.as_ref().filter(|m| m.doc.is_dirty() && m.doc.revision() != self.autosaved_revision) else { return };
+        let beside = model.doc.path().map(|p| p.with_extension("autosave.pmx"));
+        let Some(path) = beside.or_else(|| self.spare_copy_path()) else { return };
+        self.autosaved_revision = model.doc.revision();
+        // Запись идёт в отдельном потоке: у тяжёлой модели она заметна.
+        let pmx = model.doc.pmx().clone();
+        let target = path.clone();
+        self.spare_copy = Some((path, Some(std::thread::spawn(move || drop(pmx.save(target))))));
+    }
+
+    /// Где лежит запасная копия модели, которую ещё ни разу не сохраняли.
+    pub(super) fn spare_copy_path(&self) -> Option<PathBuf> {
+        Some(self.settings_path.as_ref()?.parent()?.join("new-model.autosave.pmx"))
+    }
+
+    /// Убрать запасную копию, записанную этой программой: правки уже сохранены или от них отказались.
+    pub(super) fn drop_spare_copy(&mut self) {
+        let Some((path, job)) = self.spare_copy.take() else { return };
+        if let Some(job) = job {
+            let _ = job.join();
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// После сбоя рядом с моделью остаётся копия новее её самой: предложить вернуть правки.
+    fn look_for_spare_copy(&mut self) {
+        let modified = crate::thumbs::modified;
+        self.recovery = self.document().and_then(|d| d.path()).and_then(|path| {
+            let copy = path.with_extension("autosave.pmx");
+            (modified(&copy)? > modified(path)?).then_some(copy)
+        });
+    }
+
+    /// Вернуть правки из запасной копии. Это обычный шаг истории: его можно отменить.
+    pub fn restore_spare_copy(&mut self) {
+        let Some(path) = self.recovery.take() else { return };
+        match mmd_format::open_model(&path) {
+            Ok(copy) => {
+                self.edit("Вернуть запасную копию", Sections::ALL, |pmx| *pmx = copy.pmx);
+                self.spare_copy = Some((path, None));
+                self.say(t!("Правки из запасной копии возвращены: проверьте модель и сохраните её"));
+            }
+            Err(e) => self.error = Some(format!("{}: {}", file_name(&path), crate::i18n::dynamic(&e.to_string()))),
+        }
+    }
+
+    /// Вопрос о запасной копии и выбор модели из архива.
+    pub(super) fn opening_ui(&mut self, ctx: &egui::Context) {
+        let window = |title| egui::Window::new(title).collapsible(false).resizable(false).default_pos([460.0, 90.0]).default_width(420.0);
+        if self.recovery.is_some() {
+            let (mut open, mut restore, mut remove) = (true, false, false);
+            window(t!("Есть запасная копия")).open(&mut open).show(ctx, |ui| {
+                ui.label(t!("Рядом с моделью лежит запасная копия новее неё: похоже, в прошлый раз правки не успели сохранить."));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    restore = ui.button(t!("Вернуть правки")).clicked();
+                    remove = ui.button(t!("Удалить копию")).clicked();
+                });
+            });
+            if restore {
+                self.restore_spare_copy();
+            } else if remove {
+                self.spare_copy = self.recovery.take().map(|path| (path, None));
+                self.drop_spare_copy();
+            } else if !open {
+                self.recovery = None;
+            }
+        }
+        if !self.choice.is_empty() {
+            let (mut open, mut chosen) = (true, None);
+            window(t!("Какую модель открыть?")).open(&mut open).show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for path in &self.choice {
+                        if ui.button(file_name(path)).on_hover_text(path.display().to_string()).clicked() {
+                            chosen = Some(path.clone());
+                        }
+                    }
+                });
+            });
+            if chosen.is_some() || !open {
+                self.choice.clear();
+            }
+            if let Some(path) = chosen {
+                self.request(Pending::Open(path), ctx);
+            }
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.model.as_ref().is_some_and(|m| m.doc.is_dirty())
+    }
+
+    pub(super) fn prepare_options(&self) -> PrepareOptions {
+        PrepareOptions { shared_toon_dir: self.toon_folder(), max_texture_size: self.gpu.device.limits().max_texture_dimension_2d }
+    }
+
+    /// Папка со стандартными toon-текстурами: из настроек, иначе рядом с программой.
+    /// В настройках можно указать и папку самой MMD: там они лежат в `Data`.
+    fn toon_folder(&self) -> Option<PathBuf> {
+        let chosen = self.settings.toon_folder.as_ref().map(|folder| {
+            let inner = folder.join("Data");
+            if inner.join("toon01.bmp").is_file() { inner } else { folder.clone() }
+        });
+        chosen.or_else(|| self.shared_toon_dir.clone())
+    }
+
+    /// Начать загрузку модели в фоне. Несохранённые изменения не проверяются.
+    pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.error = None;
+        self.loading = Some(loader::start(path, self.prepare_options(), ctx.clone()));
+    }
+
+    /// Выполнить действие, предварительно спросив про несохранённые изменения.
+    pub(super) fn request(&mut self, action: Pending, ctx: &egui::Context) {
+        if self.is_dirty() {
+            self.pending = Some(action);
+        } else {
+            self.perform(action, ctx);
+        }
+    }
+
+    pub(super) fn perform(&mut self, action: Pending, ctx: &egui::Context) {
+        match action {
+            Pending::New => self.new_model(),
+            Pending::Open(path) => self.open(path, ctx),
+            Pending::OldImport { module, class, file } => self.old_import(&module, &class, &file),
+            Pending::OpenDialog => {
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter(t!("Модели"), &["pmx", "pmd", "x", "obj", "fbx", "glb", "gltf", "vrm", "zip"])
+                    .add_filter(t!("Все файлы"), &["*"]);
+                if let Some(dir) = self.document().and_then(|d| d.path()).and_then(Path::parent) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.open(path, ctx);
+                }
+            }
+            Pending::Close => {
+                self.close_allowed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Сохранить в прежний файл; если его нет — спросить, куда.
+    pub(super) fn save(&mut self) -> bool {
+        match self.document().map(|d| d.path().is_some()) {
+            Some(true) => self.finish_save(|doc| doc.save()),
+            Some(false) => self.save_as_dialog(),
+            None => false,
+        }
+    }
+
+    pub(super) fn save_as_dialog(&mut self) -> bool {
+        let Some(model) = &self.model else { return false };
+        let mut dialog = rfd::FileDialog::new().add_filter(t!("Модели PMX"), &["pmx"]);
+        // Модель, переведённую из PMD, предлагается сохранить рядом под тем же именем, но как .pmx.
+        let suggested = model.doc.path().map_or_else(|| model.source.with_extension("pmx"), Path::to_owned);
+        if let Some(dir) = suggested.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog = dialog.set_file_name(file_name(&suggested));
+        match dialog.save_file() {
+            Some(path) => self.save_as(path),
+            None => false,
+        }
+    }
+
+    /// Сохранить в указанный файл.
+    pub fn save_as(&mut self, path: PathBuf) -> bool {
+        self.finish_save(|doc| doc.save_as(path))
+    }
+
+    pub(super) fn finish_save(&mut self, save: impl FnOnce(&mut Document) -> Result<(), pmx_doc::DocumentSaveError>) -> bool {
+        let Some(model) = &mut self.model else { return false };
+        match save(&mut model.doc) {
+            Ok(()) => {
+                self.error = None;
+                self.recovery = None;
+                let name = model.doc.path().map(file_name).unwrap_or_default();
+                self.notice = Some((t!("Сохранено: {}", name), Instant::now()));
+                self.drop_spare_copy();
+                true
+            }
+            Err(e) => {
+                self.error = Some(t!("Не сохранено: {}", e));
+                false
+            }
+        }
+    }
+
+    /// Есть ли на текущей вкладке выбранные строки, которые можно скопировать.
+    pub(super) fn can_copy_rows(&self) -> bool {
+        let Some(model) = &self.model else { return false };
+        match self.tab.list() {
+            Some(List::Textures) => false,
+            Some(list) => model.selection.get(list).len() > 0,
+            None => matches!(self.tab, Tab::Vertices | Tab::Faces) && model.vertex_selection.contains(&true),
+        }
+    }
+
+    /// Выбранные строки текущей вкладки текстом CSV — тем же, каким их копирует
+    /// оригинальный редактор. `None`, если копировать нечего.
+    pub fn copy_rows(&self) -> Option<String> {
+        if !self.can_copy_rows() {
+            return None;
+        }
+        let model = self.model.as_ref()?;
+        let pmx = model.doc.pmx();
+        let text = match self.tab.list() {
+            Some(list) => csv::rows(pmx, list, &model.selection.get(list).all()),
+            None => csv::vertices(pmx, &model.selected_vertices()),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Вставить строки CSV в список текущей вкладки: объект с именем, которое в
+    /// списке уже есть, заменяет прежний, новые встают в конец.
+    pub fn paste_rows(&mut self, text: &str) {
+        if self.tab == Tab::Vertices {
+            let report = self.edit("Вставить вершины", Sections::VERTICES, |p| csv::paste_vertices(p, text));
+            if let Some(report) = report {
+                self.say(t!("Вставка: {}", report));
+            }
+            return;
+        }
+        let (Some(list), Some(model)) = (self.tab.list(), &mut self.model) else { return };
+        let report = model.doc.edit("Вставить из буфера", csv::sections(Some(list)), |p| csv::paste(p, text, Some(list)));
+        if !report.touched(list).is_empty() {
+            model.selection.of(list).set_many(report.touched(list).iter().copied(), None);
+            self.filter.clear();
+            self.reveal = true;
+        }
+        self.notice = Some((t!("Вставка: {}", report), Instant::now()));
+    }
+
+    /// Записать всю модель в файл CSV.
+    pub fn export_csv(&mut self, path: PathBuf) -> bool {
+        let Some(model) = &self.model else { return false };
+        let pmx = model.doc.pmx();
+        match std::fs::write(&path, csv::to_file_bytes(&csv::model(pmx))) {
+            Ok(()) => {
+                self.notice = Some((t!("Модель записана в {}", file_name(&path)), Instant::now()));
+                true
+            }
+            Err(e) => {
+                self.error = Some(t!("не удалось записать CSV: {}", e));
+                false
+            }
+        }
+    }
+
+    /// Применить файл CSV к открытой модели: одноимённое заменяется, новое добавляется.
+    pub fn import_csv(&mut self, path: PathBuf) {
+        let Some(model) = &mut self.model else {
+            self.error = Some(t!("Чтобы импортировать CSV, сначала откройте или создайте модель").to_owned());
+            return;
+        };
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => csv::from_file_bytes(&bytes),
+            Err(e) => {
+                self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(&path), e));
+                return;
+            }
+        };
+        self.error = None;
+        let report = model.doc.edit("Импорт из CSV", Sections::ALL, |p| csv::paste(p, &text, None));
+        self.notice = Some((t!("Импорт {}: {}", file_name(&path), report), Instant::now()));
+    }
+
+    pub(super) fn csv_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new().add_filter(t!("Текст CSV"), &["csv"]);
+        match self.model.as_ref().map(OpenModel::base_dir) {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
+        }
+    }
+
+    /// Забрать результат фоновой загрузки, если он готов.
+    pub(super) fn poll_loading(&mut self) {
+        let Some(loading) = &self.loading else { return };
+        let outcome = match loading.result.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(t!("загрузка прервалась из-за внутренней ошибки").to_owned()),
+        };
+        let path = self.loading.take().map(|l| l.path).unwrap_or_default();
+        match outcome {
+            Ok(Outcome::Model(loaded)) => {
+                self.install(*loaded);
+                self.look_for_spare_copy();
+                // Возвращённая новая модель: после её сохранения копия больше не нужна.
+                if self.spare_copy_path().is_some_and(|copy| copy == path) {
+                    self.spare_copy = Some((path, None));
+                }
+            }
+            Ok(Outcome::Choice(models)) => self.choice = models,
+            Err(message) => self.error = Some(format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message))),
+        }
+    }
+
+    pub(super) fn install(&mut self, loaded: Loaded) {
+        if !loaded.fresh {
+            self.settings.remember(&loaded.path);
+            self.store_settings();
+        }
+        let Loaded { path, pmx, prepared, read_warnings, source_format, fresh, issues, elapsed } = loaded;
+        self.bridge.forget_model();
+        if self.model.as_ref().is_none_or(|m| m.source != path) {
+            self.pick_effects((!fresh).then_some(&path));
+        }
+        self.effects.forget_textures();
+        let gpu = self.renderer.upload(&self.gpu.device, &self.gpu.queue, &prepared);
+        let vertex_count = pmx.vertices.len();
+        self.model = Some(OpenModel {
+            hidden: vec![false; pmx.materials.len()],
+            doc: Document::new(pmx, (source_format == ModelFormat::Pmx && !fresh).then(|| path.clone())),
+            source: path,
+            source_format,
+            fresh,
+            gpu,
+            issues,
+            checked_revision: 0,
+            read_notes: read_warnings,
+            texture_notes: prepared.problems,
+            selection: Selection::default(),
+            vertex_selection: vec![false; vertex_count],
+            selection_version: 0,
+            morph_weights: Vec::new(),
+            morph_edit: false,
+            highlighted: None,
+            past_selection: Vec::new(),
+            sets: Vec::new(),
+            masked: vec![false; vertex_count],
+            mask_version: 0,
+            mask_shown: 0,
+            faces_serial: 0,
+            wire: None,
+            wire_shown: false,
+            load_time: elapsed,
+        });
+        self.frame_model = true;
+        self.frames_with_model = 0;
+        self.filter.clear();
+        // Сообщение о прежней модели к новой не относится.
+        self.notice = None;
+        self.motion = None;
+        self.recovery = None;
+        self.spare_copy = None;
+        // Движение относится к прежней модели.
+        self.playback = None;
+    }
+
+    pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.copy_rows() {
+            let rows = text.lines().filter(|line| !line.starts_with(';')).count();
+            ctx.copy_text(text);
+            self.notice = Some((t!("Скопировано строк CSV: {}", rows), Instant::now()));
+        }
+    }
+
+    /// Создать пустую модель вместо открытой. На диске её нет, пока её не сохранят.
+    pub fn new_model(&mut self) {
+        self.install_new(merge::blank(), PathBuf::from(t!("Новая модель.pmx")));
+    }
+
+    /// Показать модель, которой ещё нет на диске. Её текстуры ищутся рядом с `path`.
+    pub(super) fn install_new(&mut self, pmx: Pmx, path: PathBuf) {
+        let started = Instant::now();
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let prepared = pmx_render::prepare(&pmx, folder, &self.prepare_options());
+        let issues = pmx::check(&pmx);
+        self.loading = None;
+        self.error = None;
+        self.install(Loaded {
+            path,
+            pmx,
+            prepared,
+            read_warnings: Vec::new(),
+            source_format: ModelFormat::Pmx,
+            fresh: true,
+            issues,
+            elapsed: started.elapsed(),
+        });
+    }
+
+    /// Прочитать вторую модель и показать окно её добавления в открытую.
+    pub fn request_append(&mut self, path: PathBuf) {
+        if self.model.is_none() {
+            return;
+        }
+        match self.append.stage(&path) {
+            Ok(()) => self.error = None,
+            Err(problem) => self.error = Some(problem),
+        }
+    }
+
+    /// Вопрос о несохранённых изменениях перед открытием другой модели или выходом.
+    pub(super) fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() {
+            return;
+        }
+        let name = self.model.as_ref().map(OpenModel::display_name).unwrap_or_default();
+        #[derive(PartialEq)]
+        enum Answer {
+            Save,
+            Discard,
+            Cancel,
+        }
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("несохранённые изменения")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(t!("Сохранить изменения?"));
+            ui.add_space(6.0);
+            ui.label(t!("В модели «{}» есть несохранённые изменения.", name));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button(t!("Сохранить")).clicked() {
+                    answer = Some(Answer::Save);
+                }
+                if ui.button(t!("Не сохранять")).clicked() {
+                    answer = Some(Answer::Discard);
+                }
+                if ui.button(t!("Отмена")).clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(Answer::Cancel);
+        }
+        let Some(answer) = answer else { return };
+        let Some(action) = self.pending.take() else { return };
+        // Копия, оставшаяся с прошлого раза, при отказе не пропадает: стирается только записанная сейчас.
+        if answer == Answer::Discard && self.spare_copy.as_ref().is_some_and(|(_, job)| job.is_some()) {
+            self.drop_spare_copy();
+        }
+        // Если сохранить не удалось, действие отменяется: терять правки нельзя.
+        if answer == Answer::Discard || (answer == Answer::Save && self.save()) {
+            self.perform(action, ctx);
+        }
+    }
+
+    /// Служебный режим: снять окно после того, как модель показана, и выйти.
+    pub(super) fn screenshot_step(&mut self, ctx: &egui::Context) {
+        if self.screenshot.is_none() {
+            return;
+        }
+        if let Some(error) = &self.error {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        if self.frames_with_model < 3 {
+            ctx.request_repaint();
+            return;
+        }
+        let Some(path) = self.screenshot.take() else { return };
+        let closer = ctx.clone();
+        self.close_allowed = true;
+        ctx.request_screenshot(move |image| {
+            let [width, height] = image.resolution();
+            let result = image::save_buffer(&path, image.as_raw(), width as u32, height as u32, image::ColorType::Rgba8);
+            if let Err(e) = result {
+                eprintln!("не удалось сохранить снимок: {e}");
+            }
+            closer.send_viewport_cmd(egui::ViewportCommand::Close);
+        });
+        ctx.request_repaint();
+    }
+}

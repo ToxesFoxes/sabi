@@ -9,7 +9,7 @@
 //! к родителю его именем в первом поле.
 //!
 //! При вставке объект с именем, которое в модели уже есть, заменяет
-//! прежний, а новый встаёт в конец списка. Мягкие тела в текст не попадают.
+//! прежний, а новый встаёт в конец списка.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -41,6 +41,10 @@ const H_NODE: &str = ";Node,表示枠名,表示枠名(英)";
 const H_NODE_ITEM: &str = ";NodeItem,親表示枠名,対象(0:ボーン/1:モーフ),ボーン名／モーフ名";
 const H_BODY: &str = ";Body,剛体名,剛体名(英),関連ボーン名,剛体タイプ(0:Bone/1:物理演算/2:物理演算+ボーン追従),グループ(0~15),非衝突グループ文字列(ex:1 2 3 4),形状(0:球/1:箱/2:カプセル),サイズ_x,サイズ_y,サイズ_z,位置_x,位置_y,位置_z,回転_x[deg],回転_y[deg],回転_z[deg],質量,移動減衰,回転減衰,反発力,摩擦力";
 const H_JOINT: &str = ";Joint,Joint名,Joint名(英),剛体名A,剛体名B,Jointタイプ(0:ﾊﾞﾈ付6DOF/1:6DOF/2:P2P/3:ConeTwist/4:Slider/5:Hinge/),位置_x,位置_y,位置_z,回転_x[deg],回転_y[deg],回転_z[deg],移動下限_x,移動下限_y,移動下限_z,移動上限_x,移動上限_y,移動上限_z,回転下限_x[deg],回転下限_y[deg],回転下限_z[deg],回転上限_x[deg],回転上限_y[deg],回転上限_z[deg],バネ定数-移動_x,バネ定数-移動_y,バネ定数-移動_z,バネ定数-回転_x,バネ定数-回転_y,バネ定数-回転_z";
+
+const H_SOFT_BODY: &str = ";SoftBody,SoftBody名,SoftBody名(英),形状(0:TriMesh/1:Rope),関連材質名,グループ(0~15),非衝突グループ文字列(ex:1 2 3 4),B-Link(0/1),B-Link距離,クラスタ(0/1),クラスタ数,リンク交雑(0/1),総質量,衝突マージン,Aero(0-4),VCF,DP,DG,LF,PR,VC,DF,MT,CHR,KHR,SHR,AHR,SRHR_CL,SKHR_CL,SSHR_CL,SR_SPLT_CL,SK_SPLT_CL,SS_SPLT_CL,V_IT,P_IT,D_IT,C_IT,LST,AST,VST";
+const H_SOFT_ANCHOR: &str = ";SoftBodyAnchor,親SoftBody名,剛体名,頂点Index,Near(0/1)";
+const H_SOFT_PIN: &str = ";SoftBodyPin,親SoftBody名,頂点Index";
 
 // ───────────────────────────── запись ─────────────────────────────
 
@@ -384,10 +388,113 @@ fn joint_row(w: &mut Writer, pmx: &Pmx, j: &Joint) {
     w.row(row);
 }
 
+/// Группы, с которыми тело НЕ сталкивается, номерами с единицы.
+fn passes(mask: u16) -> String {
+    (0..16).filter(|g| mask & (1 << g) == 0).map(|g| format!("{} ", g + 1)).collect()
+}
+
+fn mask_from(text: &str) -> u16 {
+    text.split_whitespace()
+        .filter_map(|n| n.parse::<u32>().ok())
+        .filter(|n| (1..=16).contains(n))
+        .fold(0xFFFF, |mask, n| mask & !(1 << (n - 1)))
+}
+
+fn soft_body_rows(w: &mut Writer, pmx: &Pmx, b: &SoftBody) {
+    w.head(H_SOFT_BODY);
+    let has = |bit: SoftBodyFlags| flag(b.flags.contains(bit));
+    let mut row = vec![
+        "SoftBody".to_owned(),
+        quoted(&b.name),
+        quoted(&b.name_en),
+        b.shape.to_byte().to_string(),
+        name_of(&pmx.materials, b.material, |m| &m.name),
+        b.group.to_string(),
+        passes(b.collision_mask),
+        has(SoftBodyFlags::B_LINK),
+        b.bending_link_distance.to_string(),
+        has(SoftBodyFlags::CLUSTER),
+        b.cluster_count.to_string(),
+        has(SoftBodyFlags::LINK_CROSS),
+    ];
+    numbers(&mut row, &[b.total_mass, b.margin]);
+    row.push(b.aero_model.to_string());
+    numbers(&mut row, &[b.vcf, b.dp, b.dg, b.lf, b.pr, b.vc, b.df, b.mt, b.chr, b.khr, b.shr, b.ahr]);
+    numbers(&mut row, &[b.srhr_cl, b.skhr_cl, b.sshr_cl, b.sr_splt_cl, b.sk_splt_cl, b.ss_splt_cl]);
+    row.extend([b.v_it, b.p_it, b.d_it, b.c_it].map(|v| v.to_string()));
+    numbers(&mut row, &[b.lst, b.ast, b.vst]);
+    w.row(row);
+    if !b.anchors.is_empty() {
+        w.head(H_SOFT_ANCHOR);
+    }
+    for a in &b.anchors {
+        let rigid = name_of(&pmx.rigid_bodies, a.rigid_body, |b| &b.name);
+        w.row(vec!["SoftBodyAnchor".to_owned(), quoted(&b.name), rigid, a.vertex.to_string(), flag(a.near)]);
+    }
+    if !b.pins.is_empty() {
+        w.head(H_SOFT_PIN);
+    }
+    for pin in &b.pins {
+        w.row(vec!["SoftBodyPin".to_owned(), quoted(&b.name), pin.to_string()]);
+    }
+}
+
+fn soft_body_from(r: &Row, materials: &Table) -> SoftBody {
+    let mut flags = SoftBodyFlags::empty();
+    for (column, bit) in [(7, SoftBodyFlags::B_LINK), (9, SoftBodyFlags::CLUSTER), (11, SoftBodyFlags::LINK_CROSS)] {
+        flags.set(bit, r.on(column));
+    }
+    let [vcf, dp, dg, lf, pr, vc, df, mt, chr, khr, shr, ahr]: [f32; 12] = r.floats(15);
+    let [srhr_cl, skhr_cl, sshr_cl, sr_splt_cl, sk_splt_cl, ss_splt_cl]: [f32; 6] = r.floats(27);
+    let [lst, ast, vst]: [f32; 3] = r.floats(37);
+    SoftBody {
+        name: r.text(1).to_owned(),
+        name_en: r.text(2).to_owned(),
+        shape: SoftBodyShape::from_byte(r.int(3) as u8),
+        material: materials.get(r.text(4)),
+        group: r.int(5).clamp(0, 15) as u8,
+        collision_mask: mask_from(r.text(6)),
+        flags,
+        bending_link_distance: r.int(8),
+        cluster_count: r.int(10),
+        total_mass: r.float(12),
+        margin: r.float(13),
+        aero_model: r.int(14),
+        vcf,
+        dp,
+        dg,
+        lf,
+        pr,
+        vc,
+        df,
+        mt,
+        chr,
+        khr,
+        shr,
+        ahr,
+        srhr_cl,
+        skhr_cl,
+        sshr_cl,
+        sr_splt_cl,
+        sk_splt_cl,
+        ss_splt_cl,
+        v_it: r.int(33),
+        p_it: r.int(34),
+        d_it: r.int(35),
+        c_it: r.int(36),
+        lst,
+        ast,
+        vst,
+        anchors: Vec::new(),
+        pins: Vec::new(),
+    }
+}
+
 fn list_rows(w: &mut Writer, pmx: &Pmx, list: List, indices: &[usize], faces: bool) {
     let present = |len: usize| indices.iter().copied().filter(move |i| *i < len);
     match list {
         List::Textures => {}
+        List::SoftBodies => present(pmx.soft_bodies.len()).for_each(|i| soft_body_rows(w, pmx, &pmx.soft_bodies[i])),
         List::Materials => {
             let chosen: Vec<usize> = present(pmx.materials.len()).collect();
             if !chosen.is_empty() {
@@ -456,7 +563,7 @@ pub fn vertices(pmx: &Pmx, indices: &[usize]) -> String {
     w.finish()
 }
 
-/// Вся модель, кроме мягких тел.
+/// Вся модель.
 pub fn model(pmx: &Pmx) -> String {
     let mut w = Writer { lines: Vec::new() };
     w.head(H_HEADER);
@@ -471,7 +578,7 @@ pub fn model(pmx: &Pmx) -> String {
     }
     let all = |len: usize| (0..len).collect::<Vec<_>>();
     list_rows(&mut w, pmx, List::Materials, &all(pmx.materials.len()), true);
-    for list in [List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints] {
+    for list in [List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints, List::SoftBodies] {
         list_rows(&mut w, pmx, list, &all(list.len(pmx)), false);
     }
     w.finish()
@@ -626,6 +733,7 @@ fn key(list: List) -> &'static str {
         List::Frames => "рамки",
         List::Bodies => "тела",
         List::Joints => "соединения",
+        List::SoftBodies => "мягкие тела",
     }
 }
 
@@ -671,6 +779,7 @@ pub fn sections(only: Option<List>) -> Sections {
         Some(List::Frames) => Sections::FRAMES,
         Some(List::Bodies) => Sections::BODIES,
         Some(List::Joints) => Sections::JOINTS,
+        Some(List::SoftBodies) => Sections::SOFT_BODIES,
     }
 }
 
@@ -893,6 +1002,31 @@ fn paste_faces(pmx: &mut Pmx, rows: &[Row], report: &mut Pasted) {
     pmx.faces = faces;
 }
 
+/// Вершины из текста: вершина с имеющимся номером заменяется, остальные дописываются.
+fn paste_vertex_rows(pmx: &mut Pmx, rows: Vec<Row>, report: &mut Pasted) {
+    let bones = Table::of(&pmx.bones, |b| &b.name);
+    for row in rows {
+        let vertex = vertex_from(&row, &bones);
+        match usize::try_from(row.int(1)) {
+            Ok(index) if index < pmx.vertices.len() => pmx.vertices[index] = vertex,
+            Ok(_) => pmx.vertices.push(vertex),
+            Err(_) => {
+                report.skipped += 1;
+                continue;
+            }
+        }
+        report.vertices += 1;
+    }
+}
+
+/// Применить к модели только строки вершин — вставка на вкладке вершин.
+pub fn paste_vertices(pmx: &mut Pmx, text: &str) -> Pasted {
+    let mut report = Pasted::default();
+    let rows = text.lines().filter_map(split).filter(|fields| fields[0] == "Vertex").map(Row).collect();
+    paste_vertex_rows(pmx, rows, &mut report);
+    report
+}
+
 /// Применить текст к модели. С `only` берутся только строки этого списка и
 /// его дочерние — так вставляют из буфера в список; без него — всё, включая
 /// заголовок, сведения о модели, вершины и грани.
@@ -956,19 +1090,7 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
     }
 
     if only.is_none() {
-        let bones = Table::of(&pmx.bones, |b| &b.name);
-        for row in take("Vertex") {
-            let vertex = vertex_from(&row, &bones);
-            match usize::try_from(row.int(1)) {
-                Ok(index) if index < pmx.vertices.len() => pmx.vertices[index] = vertex,
-                Ok(_) => pmx.vertices.push(vertex),
-                Err(_) => {
-                    report.skipped += 1;
-                    continue;
-                }
-            }
-            report.vertices += 1;
-        }
+        paste_vertex_rows(pmx, take("Vertex"), &mut report);
     }
 
     if wanted(List::Bodies) {
@@ -1109,6 +1231,28 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
                     report.details += 1;
                 }
                 _ => report.skipped += 1,
+            }
+        }
+    }
+    if wanted(List::SoftBodies) {
+        let rows = named(take("SoftBody"), &mut report);
+        let materials = Table::of(&pmx.materials, |m| &m.name);
+        let bodies = Table::of(&pmx.rigid_bodies, |b| &b.name);
+        let mut table = Table::of(&pmx.soft_bodies, |b| &b.name);
+        let made = rows.iter().map(|r| (table.reserve(r.text(1)), soft_body_from(r, &materials))).collect();
+        place(&mut pmx.soft_bodies, List::SoftBodies, made, |_, _| {}, &mut report);
+        for (tag, pin) in [("SoftBodyAnchor", false), ("SoftBodyPin", true)] {
+            for r in take(tag) {
+                let Some(body) = usize::try_from(table.get(r.text(1))).ok().and_then(|i| pmx.soft_bodies.get_mut(i)) else {
+                    report.skipped += 1;
+                    continue;
+                };
+                if pin {
+                    body.pins.push(r.int(2).max(0) as u32);
+                } else {
+                    body.anchors.push(SoftBodyAnchor { rigid_body: bodies.get(r.text(2)), vertex: r.int(3).max(0) as u32, near: r.on(4) });
+                }
+                report.details += 1;
             }
         }
     }

@@ -99,6 +99,15 @@ impl Motion {
         motion
     }
 
+    /// Добавить второе движение: его дорожки заменяют одноимённые. Так тело и
+    /// лицо, записанные разными файлами, проигрываются вместе.
+    pub fn add(&mut self, other: Motion) {
+        self.last_frame = self.last_frame.max(other.last_frame);
+        self.bones.extend(other.bones);
+        self.morphs.extend(other.morphs);
+        self.ik.extend(other.ik);
+    }
+
     /// Поставить кость в неподвижное положение: один ключ на нулевом кадре.
     /// Так задаётся ручная поза. `track` — имя в том виде, в каком его хранит
     /// VMD (см. [`motion_name`]).

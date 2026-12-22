@@ -1,0 +1,509 @@
+//! Эффекты MikuMikuEffect в 3D-виде. Кадр с ними рисует `pmx-effect`, а
+//! обычный вид кладёт его под сетку, кости и выделение.
+
+#[cfg(windows)]
+use std::rc::Rc;
+
+use pmx_render::Picture;
+#[cfg(windows)]
+use pmx_render::{TextureImage, TextureKey, wgpu};
+
+use super::*;
+use crate::icons::{self, Icon};
+
+/// Для чего предназначен эффект из списка.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Whole,
+    Materials(Vec<usize>),
+}
+
+/// Строка списка эффектов.
+struct Item {
+    path: PathBuf,
+    on: bool,
+    scope: Scope,
+    stamp: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    loaded: Option<Result<Rc<pmx_effect::Effect>, String>>,
+}
+
+impl Item {
+    fn new(path: PathBuf, scope: Scope) -> Self {
+        Self {
+            stamp: crate::thumbs::modified(&path),
+            path,
+            on: true,
+            scope,
+            #[cfg(windows)]
+            loaded: None,
+        }
+    }
+}
+
+/// Состояние, для которого сетка отдана движку: модель, поза, предпросмотр и маска.
+type Key = (u64, u64, u64, u64, u8);
+#[cfg(windows)]
+type Loaded = (TextureKey, Option<TextureImage>);
+
+#[derive(Default)]
+pub(super) struct Effects {
+    shown: bool,
+    pub on: bool,
+    list: Vec<Item>,
+    problem: Option<String>,
+    checked: Option<Instant>,
+    #[cfg(windows)]
+    live: Live,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Live {
+    engine: Option<pmx_effect::Engine>,
+    key: Option<Key>,
+    /// Картинки читаются в фоне: у больших моделей это секунды.
+    wanted: std::collections::HashSet<TextureKey>,
+    textures: Option<std::sync::mpsc::Receiver<Loaded>>,
+    texture: Option<(wgpu::Texture, wgpu::TextureView)>,
+    started: Option<Instant>,
+    last: f32,
+    pointer: pmx_effect::Pointer,
+}
+
+impl Effects {
+    /// Сетка и картинки у движка от прежней модели.
+    pub fn forget_textures(&mut self) {
+        #[cfg(windows)]
+        {
+            self.live.key = None;
+            self.live.wanted.clear();
+            self.live.textures = None;
+            if let Some(engine) = &mut self.live.engine {
+                engine.forget_textures();
+            }
+        }
+    }
+}
+
+impl App {
+    pub(super) fn show_effects(&mut self) {
+        self.effects.shown = true;
+    }
+
+    /// Эффекты только что открытой модели, как в MME: назначения из `.emd`, иначе
+    /// одноимённый `.fx` рядом с ней, иначе запомненные для всех моделей.
+    pub(super) fn pick_effects(&mut self, model: Option<&PathBuf>) {
+        let near = |extension: &str| model.map(|m| m.with_extension(extension)).filter(|p| p.is_file());
+        if let Some(emd) = near("emd") {
+            self.read_effects(&emd);
+            return;
+        }
+        let list = near("fx").map_or_else(|| self.settings.default_effects.clone(), |own| vec![own]);
+        self.effects.list = list.into_iter().map(|p| Item::new(p, Scope::Whole)).collect();
+        self.effects.on = !self.effects.list.is_empty();
+    }
+
+    /// Подключить эффект и включить показ с эффектами.
+    pub fn add_effect(&mut self, path: PathBuf, materials: Option<Vec<usize>>) {
+        self.effects.list.push(Item::new(path, materials.map_or(Scope::Whole, Scope::Materials)));
+        self.effects.on = true;
+    }
+
+    /// Что не удалось: сам движок и каждый эффект.
+    pub fn effect_problems(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.effects.problem.iter().cloned().collect();
+        #[cfg(windows)]
+        for item in &self.effects.list {
+            match &item.loaded {
+                Some(Err(message)) => out.push(format!("{}: {message}", file_name(&item.path))),
+                Some(Ok(effect)) => out.extend(effect.problems.iter().map(|p| format!("{}: {p}", file_name(&item.path)))),
+                None => {}
+            }
+        }
+        out.iter().map(|p| crate::i18n::dynamic(p)).collect()
+    }
+
+    /// Файл назначений рядом с моделью.
+    fn emd_path(&self) -> Option<PathBuf> {
+        let model = self.model.as_ref()?;
+        Some(model.doc.path().unwrap_or(&model.source).with_extension("emd"))
+    }
+
+    /// Взять назначения из `.emd`.
+    pub fn read_effects(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.error = Some(t!("не удалось прочитать файл: {}", e));
+                return;
+            }
+        };
+        let emd = pmx_effect::read_emd(&bytes);
+        let place = |p: PathBuf| path.parent().map_or_else(|| p.clone(), |dir| dir.join(&p));
+        let mut list: Vec<Item> = emd.whole.map(|p| Item::new(place(p), Scope::Whole)).into_iter().collect();
+        for (n, file) in emd.parts {
+            let Some(file) = file.map(place) else { continue };
+            match list.iter_mut().find(|i| i.path == file && i.scope != Scope::Whole) {
+                Some(Item { scope: Scope::Materials(own), .. }) => own.push(n),
+                _ => list.push(Item::new(file, Scope::Materials(vec![n]))),
+            }
+        }
+        self.effects.on = !list.is_empty();
+        self.effects.list = list;
+    }
+
+    /// Записать назначения материалам в `.emd`. Обработка кадра туда не входит: в MMD она назначается отдельно.
+    pub fn write_effects(&mut self, path: &Path) {
+        let short = |p: &Path| path.parent().and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(p).to_owned();
+        let mut emd = pmx_effect::Emd::default();
+        for item in self.effects.list.iter().filter(|i| i.on && !after_model(i)) {
+            match &item.scope {
+                Scope::Whole => emd.whole = Some(short(&item.path)),
+                Scope::Materials(own) => emd.parts.extend(own.iter().map(|n| (*n, Some(short(&item.path))))),
+            }
+        }
+        match std::fs::write(path, pmx_effect::write_emd(&emd)) {
+            Ok(()) => self.say(t!("Сохранено: {}", file_name(path))),
+            Err(e) => self.error = Some(t!("не удалось записать {}: {}", path.display(), e)),
+        }
+    }
+
+    pub(super) fn effects_ui(&mut self, ctx: &egui::Context) {
+        if !self.effects.shown {
+            return;
+        }
+        let mut open = true;
+        let problems = self.effect_problems();
+        let names: Vec<String> =
+            self.model.as_ref().map_or_else(Vec::new, |m| m.doc.pmx().materials.iter().map(|m| m.name.clone()).collect());
+        let chosen = self.model.as_ref().map(|m| m.selection.get(List::Materials).all()).unwrap_or_default();
+        let emd = self.emd_path();
+        let ready = emd.as_ref().is_some_and(|p| p.is_file());
+        let mut act: Option<Act> = None;
+        egui::Window::new(t!("Эффекты")).open(&mut open).default_pos(egui::pos2(420.0, 110.0)).default_width(430.0).show(ctx, |ui| {
+            if cfg!(not(windows)) {
+                ui.label(t!("Эффекты .fx работают только в Windows: им нужен Direct3D 9."));
+                return;
+            }
+            ui.checkbox(&mut self.effects.on, t!("Рисовать с эффектами"));
+            ui.separator();
+            let count = self.effects.list.len();
+            for (i, item) in self.effects.list.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut item.on, file_name(&item.path)).on_hover_text(item.path.display().to_string());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icons::small_button(ui, true, Icon::Delete, t!("Убрать")).clicked() {
+                                act = Some(Act::Remove(i));
+                            }
+                            if icons::small_button(ui, i + 1 < count, Icon::Down, t!("Ниже")).clicked() {
+                                act = Some(Act::Swap(i, i + 1));
+                            }
+                            if icons::small_button(ui, i > 0, Icon::Up, t!("Выше")).clicked() {
+                                act = Some(Act::Swap(i, i - 1));
+                            }
+                        });
+                    });
+                    if after_model(item) {
+                        ui.weak(t!("обрабатывает весь кадр"));
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        let text = match &item.scope {
+                            Scope::Whole => t!("на всей модели").to_owned(),
+                            Scope::Materials(own) => {
+                                let own: Vec<&str> = own.iter().filter_map(|n| names.get(*n)).map(String::as_str).collect();
+                                t!("на материалах: {}", own.join(", "))
+                            }
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.small_button(t!("На всю модель")).clicked() {
+                            item.scope = Scope::Whole;
+                        }
+                        let button = egui::Button::new(t!("На выбранные материалы")).small();
+                        if ui.add_enabled(!chosen.is_empty(), button).clicked() {
+                            item.scope = Scope::Materials(chosen.clone());
+                        }
+                    });
+                });
+            }
+            if count == 0 {
+                ui.weak(t!("Эффектов нет. Добавьте файл .fx — его увидят материалы или весь кадр."));
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t!("Добавить эффект…")).clicked() {
+                    act = Some(Act::Add);
+                }
+                if ui.add_enabled(count > 0, egui::Button::new(t!("Запомнить для всех моделей"))).clicked() {
+                    act = Some(Act::Remember);
+                }
+                let read = ui.add_enabled(ready, egui::Button::new(t!("Взять из .emd")));
+                if read.on_hover_text(t!("Назначения MME, сохранённые рядом с моделью")).clicked() {
+                    act = Some(Act::Read);
+                }
+                if ui.add_enabled(count > 0 && emd.is_some(), egui::Button::new(t!("Сохранить в .emd"))).clicked() {
+                    act = Some(Act::Write);
+                }
+            });
+            for problem in &problems {
+                ui.colored_label(WARNING_COLOR, problem);
+            }
+        });
+        self.effects.shown = open;
+        match act {
+            Some(Act::Remove(i)) => drop(self.effects.list.remove(i)),
+            Some(Act::Swap(a, b)) => self.effects.list.swap(a, b),
+            Some(Act::Add) => {
+                if let Some(files) = self.dialog_here().add_filter(t!("Эффекты"), &["fx"]).pick_files() {
+                    files.into_iter().for_each(|f| self.add_effect(f, None));
+                }
+            }
+            Some(Act::Remember) => {
+                let whole = self.effects.list.iter().filter(|i| i.on && i.scope == Scope::Whole);
+                self.settings.default_effects = whole.map(|i| i.path.clone()).collect();
+                self.store_settings();
+            }
+            Some(Act::Read) => {
+                if let Some(path) = emd {
+                    self.read_effects(&path);
+                }
+            }
+            Some(Act::Write) => {
+                if let Some(path) = emd {
+                    self.write_effects(&path);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+enum Act {
+    Remove(usize),
+    Swap(usize, usize),
+    Add,
+    Remember,
+    Read,
+    Write,
+}
+
+/// Обрабатывает ли эффект кадр, а не материалы.
+#[cfg(windows)]
+fn after_model(item: &Item) -> bool {
+    item.loaded.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|e| e.order != pmx_effect::Order::Object))
+}
+
+#[cfg(not(windows))]
+fn after_model(_: &Item) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+impl App {
+    pub(super) fn effect_picture(&mut self, _: &egui::Ui, _: egui::Rect, _: (u32, u32)) -> Option<Picture> {
+        None
+    }
+}
+
+#[cfg(windows)]
+impl App {
+    /// Кадр с эффектами или `None`, если их нет либо выбран служебный вид.
+    pub(super) fn effect_picture(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Option<Picture> {
+        use pmx_effect::Failure;
+        let wanted = self.effects.on && self.effects.list.iter().any(|i| i.on);
+        if !wanted
+            || self.model.is_none()
+            || self.shading != Shading::Mmd
+            || (self.settings.display.wire && self.settings.display.wire_only)
+        {
+            return None;
+        }
+        match self.draw_effects(ui, rect, size) {
+            Ok(picture) => {
+                self.effects.problem = None;
+                picture
+            }
+            Err(Failure::Lost) => {
+                // Экран заблокирован или видеокарта сменилась: всё, что жило в ней, надо создать заново.
+                self.effects.live = Live::default();
+                self.effects.list.iter_mut().for_each(|i| i.loaded = None);
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                None
+            }
+            Err(Failure::Problem(message)) => {
+                self.effects.problem = Some(message);
+                None
+            }
+        }
+    }
+
+    fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
+        use pmx_effect::{Assignment, BoneAt, Engine, Failure, Frame, Order};
+        let background = self.settings.display.background.unwrap_or_else(|| crate::theme::view_background(ui.visuals().dark_mode));
+        let options = self.prepare_options();
+        let Some(model) = &self.model else { return Ok(None) };
+        let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
+        if live.engine.is_none() {
+            live.engine = Some(Engine::new().map_err(Failure::Problem)?);
+        }
+        let Some(engine) = &mut live.engine else { return Ok(None) };
+
+        // Изменившийся файл эффекта собирается заново сам.
+        let check = self.effects.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        if check {
+            self.effects.checked = Some(Instant::now());
+        }
+        for item in self.effects.list.iter_mut().filter(|i| i.on) {
+            let stamp = if check { crate::thumbs::modified(&item.path) } else { item.stamp };
+            if item.loaded.is_none() || stamp != item.stamp {
+                item.stamp = stamp;
+                item.loaded = Some(engine.load(&item.path));
+            }
+        }
+
+        // Поза: движение, предпросмотр морфов или исходная.
+        let playing = self.playback.as_ref().and_then(|p| Some((p.pose.as_ref()?, &p.posed)));
+        let shown = playing.or_else(|| self.preview.as_ref().map(|p| (&p.pose, &p.posed)));
+        let kind = if playing.is_some() { 2 } else { u8::from(shown.is_some()) };
+        let key = (model.doc.revision(), self.pose_serial, self.preview_serial, model.mask_version, kind);
+        if live.key != Some(key) {
+            let mut materials = shown.map_or_else(|| describe_materials(pmx), |(pose, _)| posed_materials(pmx, pose));
+            let posed = shown.map(|(_, posed)| posed_vertices(pmx, posed));
+            let same_mesh = live.key.is_some_and(|k| (k.0, k.3) == (key.0, key.3));
+            let hidden = model.masked_faces();
+            let (indices, ranges) = pmx_render::visible_faces(pmx, &hidden);
+            for (m, range) in materials.iter_mut().zip(ranges) {
+                (m.index_start, m.index_count) = (range.start, range.end - range.start);
+            }
+            engine.set_materials(&materials);
+            let vertices = posed.unwrap_or_else(|| pmx_render::geometry(pmx).0);
+            if same_mesh {
+                engine.pose(&vertices)?;
+            } else {
+                let more: Vec<[[f32; 4]; 3]> = pmx.vertices.iter().map(|v| std::array::from_fn(|i| v.additional_uv[i + 1])).collect();
+                engine.set_geometry(&vertices, &more, &indices)?;
+            }
+            // Чего у движка ещё нет, читается в фоне.
+            let new: Vec<TextureKey> = materials.iter().flat_map(MaterialDesc::texture_keys).filter(|k| live.wanted.insert(*k)).collect();
+            if !new.is_empty() {
+                // Не дочитанное прошлым потоком запрашивается снова: его канал сейчас закроется.
+                let missing: Vec<TextureKey> = live.wanted.iter().copied().filter(|k| !engine.has_texture(*k)).collect();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                live.textures = Some(receiver);
+                let (textures, dir, ctx) = (pmx.textures.clone(), model.base_dir(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let pmx = Pmx { textures, ..Pmx::default() };
+                    for key in missing {
+                        if sender.send((key, pmx_render::load_texture(&pmx, &dir, &options, key).ok())).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            live.key = Some(key);
+        }
+        while let Some(Ok((key, image))) = live.textures.as_ref().map(|t| t.try_recv()) {
+            if let Some(image) = image {
+                engine.set_texture(key, &image)?;
+            }
+        }
+
+        let mut with = Assignment { materials: vec![None; pmx.materials.len()], scene: Vec::new() };
+        for item in self.effects.list.iter().filter(|i| i.on) {
+            let Some(Ok(effect)) = &item.loaded else { continue };
+            match (&item.scope, effect.order) {
+                (_, Order::Before | Order::After) => with.scene.push(effect.clone()),
+                (Scope::Whole, _) => with.materials.fill(Some(effect.clone())),
+                (Scope::Materials(own), _) => {
+                    for n in own {
+                        if let Some(slot) = with.materials.get_mut(*n) {
+                            *slot = Some(effect.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let time = live.started.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
+        let elapsed = time - std::mem::replace(&mut live.last, time);
+        ui.input(|i| {
+            if let Some(at) = i.pointer.latest_pos() {
+                let at = (at - rect.min) / rect.size();
+                live.pointer.at = [at.x * 2.0 - 1.0, 1.0 - at.y * 2.0];
+            }
+            let buttons = [egui::PointerButton::Primary, egui::PointerButton::Middle, egui::PointerButton::Secondary];
+            for (state, button) in live.pointer.buttons.iter_mut().zip(buttons) {
+                if i.pointer.button_pressed(button) {
+                    let [x, y] = live.pointer.at;
+                    *state = [x, y, 1.0, time];
+                }
+                state[2] = if i.pointer.button_down(button) { 1.0 } else { 0.0 };
+            }
+        });
+        let show = self.settings.display;
+        let (pose, weights) = (shown.map(|s| s.0), shown.map(|s| &s.0.morph_weights));
+        let bone = |name: &str| {
+            let i = pmx.bones.iter().position(|b| b.name == name)?;
+            let place = pmx_render::glam::Mat4::from_translation(pmx.bones[i].position.into());
+            let matrix = pose.map_or(place, |p| p.global[i]);
+            Some(BoneAt { position: matrix.w_axis.truncate(), matrix })
+        };
+        let morph = |name: &str| weights?.get(pmx.morphs.iter().position(|m| m.name == name)?).copied();
+        let name = file_name(&model.source);
+        let frame = Frame {
+            width: size.0,
+            height: size.1,
+            camera: &self.camera,
+            background,
+            light_direction: show.light.into(),
+            light_color: show.light_color,
+            self_shadow: show.self_shadow,
+            ground_shadow: show.ground_shadow,
+            edges: self.show_edges,
+            edge_scale: show.edge_scale,
+            hidden: &model.hidden,
+            bounds: model.gpu.bounds,
+            time,
+            elapsed,
+            motion_time: self.playback.as_ref().map_or(0.0, |p| p.frame / 30.0),
+            pointer: live.pointer,
+            model_name: &name,
+            bone: &bone,
+            morph: &morph,
+        };
+        let pixels = engine.render(&frame, &with)?;
+        if with.scene.iter().chain(with.materials.iter().flatten()).any(|e| e.moves()) {
+            ui.ctx().request_repaint();
+        }
+
+        let device = &self.gpu.device;
+        let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+        if live.texture.as_ref().is_none_or(|(t, _)| t.size() != extent) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("кадр эффектов"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            live.texture = Some((texture, view));
+        }
+        let Some((texture, view)) = &live.texture else { return Ok(None) };
+        self.gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * 4), rows_per_image: Some(size.1) },
+            extent,
+        );
+        Ok(Some(self.renderer.picture(device, view)))
+    }
+}

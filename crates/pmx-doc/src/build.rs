@@ -24,6 +24,8 @@ pub struct BodyOptions {
     pub chain: bool,
     /// Толщина тела в долях длины кости.
     pub thickness: f32,
+    /// Толщину задаёт сетка: вершины, которые держит кость.
+    pub fit: bool,
     /// Группа столкновений, 0–15.
     pub group: u8,
     /// Не сталкиваться с телами своей группы: соседние тела пряди перекрываются.
@@ -35,7 +37,16 @@ pub struct BodyOptions {
 
 impl Default for BodyOptions {
     fn default() -> Self {
-        Self { shape: BodyShape::Capsule, chain: true, thickness: 0.2, group: 0, ignore_own_group: true, mass: 1.0, swing: 20.0 }
+        Self {
+            shape: BodyShape::Capsule,
+            chain: true,
+            thickness: 0.2,
+            fit: false,
+            group: 0,
+            ignore_own_group: true,
+            mass: 1.0,
+            swing: 20.0,
+        }
     }
 }
 
@@ -65,6 +76,23 @@ fn segment(pmx: &Pmx, index: usize) -> (Vec3, Vec3) {
     }
     let child = pmx.bones.iter().find(|b| b.parent == index as i32 && (Vec3::from(b.position) - head).length() > 1e-4);
     (head, child.map_or(head, |b| b.position.into()))
+}
+
+/// Насколько от оси кости отстоят её вершины: почти все, кроме самых далёких
+/// (складка или бант не должны раздувать тело).
+fn radius_from_mesh(pmx: &Pmx, bone: usize, head: Vec3, axis: Vec3) -> Option<f32> {
+    let mut far: Vec<f32> = pmx
+        .vertices
+        .iter()
+        .filter(|v| crate::weights::weight_of(&v.skinning, bone as i32) >= 0.5)
+        .map(|v| (Vec3::from(v.position) - head).reject_from_normalized(axis).length())
+        .filter(|d| d.is_finite())
+        .collect();
+    if far.len() < 3 {
+        return None;
+    }
+    far.sort_by(f32::total_cmp);
+    Some(far[far.len() * 4 / 5])
 }
 
 /// Создать по телу на каждую кость из `bones`. Тело лежит вдоль кости, от её
@@ -102,7 +130,8 @@ pub fn bodies_for_bones(pmx: &mut Pmx, bones: &[usize], options: &BodyOptions) -
             let across = y.cross(Vec3::Z);
             let x = if across.length() > 1e-3 { across.normalize() } else { y.cross(Vec3::X).normalize() };
             let rotation = matrix_euler(Mat3::from_cols(x, y, x.cross(y)));
-            let radius = (length * options.thickness).max(0.01);
+            let measured = options.fit.then(|| radius_from_mesh(pmx, bone, head, y)).flatten();
+            let radius = measured.unwrap_or(length * options.thickness).max(0.01);
             let size = match options.shape {
                 // У капсулы высота — длина прямой части, без закруглений.
                 BodyShape::Capsule => [radius, (length - 2.0 * radius).max(0.0), 0.0],
@@ -285,6 +314,18 @@ mod tests {
         assert!(joint.angular_upper[0] > 0.3 && joint.angular_lower[0] < -0.3 && joint.linear_upper == [0.0; 3]);
         assert_eq!((pmx.joints[1].body_a, pmx.joints[1].body_b), (1, 2));
         assert!(check(&pmx).iter().all(|issue| issue.severity != Severity::Error), "{:?}", check(&pmx));
+    }
+
+    #[test]
+    fn thickness_can_be_measured_by_the_mesh() {
+        let mut pmx = hair();
+        for (x, z) in [(0.3, 1.0), (-0.3, 1.0), (0.0, 1.3), (0.0, 0.7), (0.3, 1.0), (0.0, 5.0)] {
+            pmx.vertices.push(Vertex { position: [x, 9.0, z], skinning: Skinning::Bdef1 { bone: 1 }, ..Vertex::default() });
+        }
+        let options = BodyOptions { fit: true, ..BodyOptions::default() };
+        bodies_for_bones(&mut pmx, &[1, 2], &options);
+        assert!((pmx.rigid_bodies[0].size[0] - 0.3).abs() < 1e-5, "{:?}", pmx.rigid_bodies[0].size);
+        assert!((pmx.rigid_bodies[1].size[0] - 0.4).abs() < 1e-5, "у кости без вершин — доля длины");
     }
 
     #[test]

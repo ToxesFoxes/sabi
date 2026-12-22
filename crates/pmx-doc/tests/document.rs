@@ -277,4 +277,16 @@ fn an_amendment_joins_the_last_step_and_is_undone_with_it() {
     assert!(doc.undo());
     assert_eq!(doc.pmx().materials[0].name, "ткань");
     assert_eq!(doc.pmx().bones[0].layer, 3);
+
+    // А `extend` добирает недостающий раздел в тот же шаг.
+    doc.extend("Имя материала", Sections::ALL, |p| p.materials[0].name = "лён".into());
+    doc.extend("Ещё раз", Sections::ALL, |p| p.materials[0].name = "лён, другой".into());
+    assert_eq!(doc.undo_steps(), 2, "первая правка после отмены — свой шаг, вторая вошла в неё");
+    assert!(doc.undo());
+    assert_eq!(doc.pmx().materials[0].name, "ткань");
+    let mut doc = Document::new(model(), None);
+    doc.edit("Имя кости", Sections::BONES, |p| p.bones[0].name = "новое".into());
+    doc.extend("Имя материала", Sections::ALL, |p| p.materials[0].name = "лён".into());
+    assert!(doc.undo());
+    assert_eq!(*doc.pmx(), model(), "оба раздела вернулись разом");
 }

@@ -127,6 +127,7 @@ pub(crate) struct Selection {
     pub morph: Picked,
     pub body: Picked,
     pub joint: Picked,
+    pub soft_body: Picked,
     pub texture: Picked,
     pub frame: Picked,
 }
@@ -142,6 +143,7 @@ impl Selection {
             List::Frames => &mut self.frame,
             List::Bodies => &mut self.body,
             List::Joints => &mut self.joint,
+            List::SoftBodies => &mut self.soft_body,
         }
     }
 
@@ -154,6 +156,7 @@ impl Selection {
             List::Frames => &self.frame,
             List::Bodies => &self.body,
             List::Joints => &self.joint,
+            List::SoftBodies => &self.soft_body,
         }
     }
 }

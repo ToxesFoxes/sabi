@@ -1,0 +1,23 @@
+//! Эффекты MikuMikuEffect (`.fx`).
+//!
+//! Эффект — программа для Direct3D 9 на языке D3DX Effects, и его вид зависит
+//! от мелочей этой библиотеки: какие состояния он ставит, как читает
+//! аннотации, что умеет старый компилятор шейдеров. Поэтому эффекты не
+//! переводятся на другой язык, а выполняются тем же Direct3D 9, что и в MMD:
+//! кадр рисуется в память, без окна, и отдаётся вызывающему картинкой.
+//! Вне Windows этой библиотеки нет, и крейт умеет только читать `.emd`.
+
+mod emd;
+pub use emd::{Emd, read_emd, write_emd};
+
+#[cfg(windows)]
+mod d3dx;
+#[cfg(windows)]
+mod engine;
+#[cfg(windows)]
+mod fx;
+
+#[cfg(windows)]
+pub use engine::{Assignment, BoneAt, Engine, Failure, Frame, Pointer};
+#[cfg(windows)]
+pub use fx::{Effect, Order};

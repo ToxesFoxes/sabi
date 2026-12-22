@@ -281,11 +281,12 @@ fn morphs_move_vertices_bones_and_materials() {
 
     // Материальные морфы: умножение у одного материала, сложение у всех.
     let pose = rig.pose(&pmx, Some(&weights(&[("прозрачность", 0.5), ("свечение", 1.0)])), 0.0);
-    let materials = morphed_materials(&pmx, &pose);
+    let materials: Vec<Material> = morphed_materials(&pmx, &pose).into_iter().map(|m| m.0).collect();
     assert!((materials[0].diffuse[3] - 0.7).abs() < 1e-5, "умножение на половину веса и добавка: {}", materials[0].diffuse[3]);
     assert!((materials[1].diffuse[3] - 1.2).abs() < 1e-5);
     assert!((materials[1].edge_size - 1.2).abs() < 1e-5);
-    assert_eq!(morphed_materials(&pmx, &rig.pose(&pmx, None, 0.0)), pmx.materials, "без морфов материалы не меняются");
+    let still: Vec<Material> = morphed_materials(&pmx, &rig.pose(&pmx, None, 0.0)).into_iter().map(|m| m.0).collect();
+    assert_eq!(still, pmx.materials, "без морфов материалы не меняются");
 }
 
 #[test]
@@ -410,4 +411,64 @@ fn a_bone_placed_from_outside_carries_its_children_and_survives_the_second_pass(
     assert!(near(pose.bone_position(2), Vec3::new(4.0, 1.0, 0.0)), "{:?}", pose.bone_position(2));
     assert!(near(pose.bone_position(3), Vec3::new(3.0, 1.0, 0.0)), "кость «после физики» считается от уже поставленного родителя");
     assert!(near(pose.bone_position(0), Vec3::ZERO), "предок не тронут");
+}
+
+/// Скрученная на пол-оборота рука: простое смешивание сжимает её в точку,
+/// двойные кватернионы сохраняют толщину.
+#[test]
+fn dual_quaternion_skinning_keeps_the_volume_of_a_twisted_limb() {
+    let mut pmx = chain();
+    let half = [0.5, 0.5, 0.0, 0.0];
+    pmx.vertices = vec![
+        vertex([1.0, 15.0, 0.0], Skinning::Qdef { bones: [1, 2, -1, -1], weights: half }),
+        vertex([1.0, 15.0, 0.0], Skinning::Bdef4 { bones: [1, 2, -1, -1], weights: half }),
+    ];
+    let rig = Rig::new(&pmx);
+    let away = |v: [f32; 3]| (v[0] * v[0] + v[2] * v[2]).sqrt();
+    assert!(close(deform(&pmx, &rig.pose(&pmx, None, 0.0))[0].position, [1.0, 15.0, 0.0]));
+    let twist = motion(vec![key("верх", 0, [0.0; 3], Quat::from_rotation_y(3.1))]);
+    let deformed = deform(&pmx, &rig.pose(&pmx, Some(&twist), 0.0));
+    assert!((away(deformed[0].position) - 1.0).abs() < 1e-3, "получено {:?}", deformed[0].position);
+    assert!(away(deformed[1].position) < 0.1);
+    // Общий поворот и сдвиг обеих костей двигают вершину как жёсткую.
+    let whole = motion(vec![key("корень", 0, [0.0, 0.0, 2.0], Quat::from_rotation_z(FRAC_PI_2))]);
+    let deformed = deform(&pmx, &rig.pose(&pmx, Some(&whole), 0.0));
+    assert!(close(deformed[0].position, deformed[1].position), "{deformed:?}");
+}
+
+/// Порядок материальных морфов в файле на итог не влияет, а окраска картинок доходит до отрисовки.
+#[test]
+fn material_morphs_do_not_depend_on_their_order() {
+    let mut pmx = chain();
+    pmx.materials.push(Material { diffuse: [0.5; 4], ..Material::default() });
+    let offset = |op, value: f32| MaterialOffset {
+        material: 0,
+        op,
+        diffuse: [value; 4],
+        specular: [value; 3],
+        specular_power: value,
+        ambient: [value; 3],
+        edge_color: [value; 4],
+        edge_size: value,
+        texture: [value; 4],
+        sphere: [value; 4],
+        toon: [value; 4],
+    };
+    for (name, op, value) in [("плюс", MaterialOp::Add, 0.25), ("раз", MaterialOp::Multiply, 0.5)] {
+        pmx.morphs.push(Morph {
+            name: name.into(),
+            name_en: String::new(),
+            panel: MorphPanel::Other,
+            offsets: MorphOffsets::Material(vec![offset(op, value)]),
+        });
+    }
+    let made = |pmx: &Pmx| {
+        let rig = Rig::new(pmx);
+        morphed_materials(pmx, &rig.pose_with(pmx, None, 0.0, &[1.0, 1.0])).remove(0)
+    };
+    let (material, tints) = made(&pmx);
+    assert_eq!(material.diffuse, [0.5; 4], "сначала умножение, потом сложение: 0.5 × 0.5 + 0.25");
+    assert_eq!((tints.texture, tints.toon), ([[0.5; 4], [0.25; 4]], [[0.5; 4], [0.25; 4]]));
+    pmx.morphs.swap(0, 1);
+    assert_eq!(made(&pmx), (material, tints));
 }

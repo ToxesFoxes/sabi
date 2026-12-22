@@ -46,6 +46,8 @@ pub struct VertexTools {
     pub keep_edges: bool,
     /// Откуда начата рамка выбора в 3D-виде.
     pub drag_start: Option<egui::Pos2>,
+    /// Поверхность закрашена весом выбранной кости.
+    pub heat: bool,
     /// Левая кнопка в 3D-виде красит веса, а не выбирает вершины.
     pub brush: bool,
     pub brush_mode: BrushMode,
@@ -53,6 +55,8 @@ pub struct VertexTools {
     pub brush_radius: f32,
     /// Сила одного мазка в середине кисти.
     pub brush_strength: f32,
+    /// Средние веса выбранных вершин и то, для чего они посчитаны.
+    shares: Option<((u64, u64), Shares)>,
     /// Где поставлен последний мазок и номер прохода кисти: проход — один шаг отмены.
     pub last_dab: Option<egui::Pos2>,
     pub stroke: u64,
@@ -74,10 +78,12 @@ impl Default for VertexTools {
             keep_seams: true,
             keep_edges: true,
             drag_start: None,
+            heat: false,
             brush: false,
             brush_mode: BrushMode::Add,
             brush_radius: 40.0,
             brush_strength: 0.2,
+            shares: None,
             last_dab: None,
             stroke: 0,
             mirror_tolerance: 0.01,
@@ -105,6 +111,32 @@ impl OpenModel {
             }
         }
         self.selection_version += 1;
+    }
+
+    /// Запомнить выбор вершин, чтобы к нему можно было вернуться.
+    pub fn remember_selection(&mut self) {
+        self.past_selection.clone_from(&self.vertex_selection);
+    }
+
+    /// Какие вершины видны и доступны выбору: ни материал, ни маска их не прячут.
+    pub fn pickable(&self) -> Vec<bool> {
+        let mut visible = pickable_vertices(self.doc.pmx(), &self.hidden);
+        visible.iter_mut().zip(&self.masked).for_each(|(visible, masked)| *visible &= !masked);
+        visible
+    }
+
+    /// Какие грани прячет маска: те, у которых скрыта хоть одна вершина.
+    pub fn masked_faces(&self) -> Vec<bool> {
+        let masked = |v: &u32| self.masked.get(*v as usize).copied().unwrap_or(false);
+        self.doc.pmx().faces.as_chunks::<3>().0.iter().map(|t| t.iter().any(masked)).collect()
+    }
+
+    /// Скрыть вершины, отмеченные в `masked`, и сбросить их выбор.
+    pub fn set_mask(&mut self, masked: Vec<bool>) {
+        self.masked = masked;
+        self.mask_version += 1;
+        self.selection_version += 1;
+        self.vertex_selection.iter_mut().zip(&self.masked).for_each(|(chosen, masked)| *chosen &= !masked);
     }
 
     pub fn selected_vertices(&self) -> Vec<usize> {
@@ -144,7 +176,7 @@ fn skinning_text(pmx: &Pmx, skinning: &Skinning) -> String {
         .into_iter()
         .map(|(bone, weight)| {
             let name =
-                usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map_or("(нет такой кости)", |b| b.name.as_str());
+                usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map_or(t!("(нет такой кости)"), |b| b.name.as_str());
             format!("{bone}: {name} — {weight:.3}")
         })
         .collect();
@@ -152,6 +184,44 @@ fn skinning_text(pmx: &Pmx, skinning: &Skinning) -> String {
 }
 
 /// Нарисовать вкладку. Возвращает сообщение для строки состояния, если было действие.
+/// Кости и их доли.
+type Shares = Vec<(i32, f32)>;
+
+/// Сколько костей показать полосками.
+const MOST_BARS: usize = 8;
+
+/// Какая доля выбранных вершин приходится на каждую кость, по убыванию.
+fn average_weights(pmx: &Pmx, selected: &[usize]) -> Shares {
+    let mut sums = std::collections::BTreeMap::<i32, f64>::new();
+    for vertex in selected.iter().filter_map(|i| pmx.vertices.get(*i)) {
+        for (bone, weight) in weights::influences(&vertex.skinning) {
+            *sums.entry(bone).or_default() += f64::from(weight);
+        }
+    }
+    let count = selected.len().max(1) as f64;
+    let mut shares: Shares = sums.into_iter().map(|(b, w)| (b, (w / count) as f32)).filter(|(_, w)| *w > 0.0005).collect();
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    shares
+}
+
+/// Полоска веса кости; щелчок берёт кость для кисти и правок.
+fn weight_bar(ui: &mut egui::Ui, name: &str, share: f32, on: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t!("Вес: {} — {}", name, format!("{share:.2}"))));
+    let v = ui.visuals();
+    let color = if on || response.hovered() { v.text_color() } else { v.weak_text_color() };
+    let painter = ui.painter();
+    painter.text(rect.left_top() + egui::vec2(0.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(12.5), color);
+    let number = egui::FontId::monospace(12.0);
+    painter.text(rect.right_top() + egui::vec2(0.0, 2.0), egui::Align2::RIGHT_TOP, format!("{share:.2}"), number, color);
+    let track = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 7.0), egui::pos2(rect.right(), rect.bottom() - 2.0));
+    painter.rect_filled(track, 2.5, v.widgets.inactive.bg_fill);
+    let [r, g, b] = crate::app::heat_color(share).map(|c| (c * 255.0) as u8);
+    let filled = egui::Rect::from_min_size(track.min, egui::vec2(track.width() * share.clamp(0.0, 1.0), track.height()));
+    painter.rect_filled(filled, 2.5, egui::Color32::from_rgb(r, g, b));
+    response
+}
+
 pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) -> Option<String> {
     let mut notice = None;
     let selected = model.selected_vertices();
@@ -164,37 +234,55 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
     let has_bone = usize::try_from(tools.bone).is_ok_and(|b| b < bone_names.len());
 
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.label(format!("Выбрано вершин: {} из {total}", selected.len()));
-        ui.weak("В 3D-виде: рамка или щелчок левой кнопкой; Shift добавляет, Ctrl убирает.");
+        ui.label(t!("Выбрано вершин: {} из {}", selected.len(), total));
+        ui.weak(t!("В 3D-виде: рамка или щелчок левой кнопкой; Shift добавляет, Ctrl убирает."));
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Выбрать все").clicked() {
+            if ui.small_button(t!("Выбрать все")).clicked() {
                 model.select_vertices(0..total, SelectMode::Replace);
             }
-            if ui.add_enabled(has_selection, egui::Button::new("Снять выбор").small()).clicked() {
+            if ui.add_enabled(has_selection, egui::Button::new(t!("Снять выбор")).small()).clicked() {
                 model.select_vertices([], SelectMode::Replace);
             }
-            if ui.small_button("Обратить выбор").clicked() {
+            if ui.small_button(t!("Обратить выбор")).clicked() {
                 let inverted: Vec<usize> = (0..total).filter(|i| !model.vertex_selection[*i]).collect();
                 model.select_vertices(inverted, SelectMode::Replace);
             }
         });
-        ui.checkbox(&mut tools.facing_only, "Только обращённые к камере");
+        ui.checkbox(&mut tools.facing_only, t!("Только обращённые к камере"));
 
-        section(ui, "Кость");
+        section(ui, t!("Кость"));
         egui::Grid::new("кость вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(bone) = reference_row(ui, "Кость", "кость вершин", tools.bone, &bone_names) {
+            if let Some(bone) = reference_row(ui, t!("Кость"), t!("кость вершин"), tools.bone, &bone_names) {
                 tools.bone = bone;
             }
         });
-        ui.weak("Веса этой кости показаны цветом точек: от синего (мало) до красного (вся вершина).");
-        if ui.add_enabled(has_bone, egui::Button::new("Выбрать вершины кости")).clicked() {
+        ui.weak(t!("Веса этой кости показаны цветом точек: от синего (мало) до красного (вся вершина)."));
+        ui.checkbox(&mut tools.heat, t!("Закрасить поверхность весом"));
+        if ui.add_enabled(has_bone, egui::Button::new(t!("Выбрать вершины кости"))).clicked() {
             let pmx = model.doc.pmx();
             let on_bone: Vec<usize> = (0..total).filter(|i| weights::weight_of(&pmx.vertices[*i].skinning, tools.bone) > 0.0).collect();
-            notice = Some(format!("Вершин на кости: {}", on_bone.len()));
+            notice = Some(t!("Вершин на кости: {}", on_bone.len()));
             model.select_vertices(on_bone, SelectMode::Replace);
         }
 
-        section(ui, "Веса выбранных вершин");
+        section(ui, t!("Веса выбранных вершин"));
+        if has_selection {
+            let key = (model.doc.revision(), model.selection_version);
+            if tools.shares.as_ref().is_none_or(|(have, _)| *have != key) {
+                tools.shares = Some((key, average_weights(model.doc.pmx(), &selected)));
+            }
+            let shares = tools.shares.as_ref().map_or(&[][..], |(_, shares)| shares);
+            for &(bone, share) in shares.iter().take(MOST_BARS) {
+                let name = usize::try_from(bone).ok().and_then(|b| bone_names.get(b)).copied().unwrap_or("—");
+                if weight_bar(ui, name, share, bone == tools.bone).clicked() {
+                    tools.bone = bone;
+                }
+            }
+            if shares.len() > MOST_BARS {
+                ui.weak(t!("и ещё {}", shares.len() - MOST_BARS));
+            }
+            ui.add_space(4.0);
+        }
         // Каждая правка весов — одна операция над всеми выбранными вершинами.
         let reweigh = |model: &mut OpenModel, label: &str, change: &dyn Fn(&Skinning) -> Skinning| {
             model.doc.edit(label, Sections::VERTICES, |p| {
@@ -206,125 +294,128 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
         let (bone, weight) = (tools.bone, tools.weight);
         let ready = has_selection && has_bone;
         egui::Grid::new("вес вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let label = ui.label("Вес");
+            let label = ui.label(t!("Вес"));
             ui.add(egui::Slider::new(&mut tools.weight, 0.0..=1.0)).labelled_by(label.id);
             ui.end_row();
         });
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(ready, egui::Button::new("Задать вес"))
-                .on_hover_text("Вес кости станет таким; остальные кости поделят остаток")
+                .add_enabled(ready, egui::Button::new(t!("Задать вес")))
+                .on_hover_text(t!("Вес кости станет таким; остальные кости поделят остаток"))
                 .clicked()
             {
-                reweigh(model, "Задать вес кости", &|s| weights::set_weight(s, bone, weight));
+                reweigh(model, t!("Задать вес кости"), &|s| weights::set_weight(s, bone, weight));
             }
-            if ui.add_enabled(ready, egui::Button::new("Прибавить")).clicked() {
-                reweigh(model, "Прибавить вес кости", &|s| weights::add_weight(s, bone, weight));
+            if ui.add_enabled(ready, egui::Button::new(t!("Прибавить"))).clicked() {
+                reweigh(model, t!("Прибавить вес кости"), &|s| weights::add_weight(s, bone, weight));
             }
-            if ui.add_enabled(ready, egui::Button::new("Убавить")).clicked() {
-                reweigh(model, "Убавить вес кости", &|s| weights::add_weight(s, bone, -weight));
+            if ui.add_enabled(ready, egui::Button::new(t!("Убавить"))).clicked() {
+                reweigh(model, t!("Убавить вес кости"), &|s| weights::add_weight(s, bone, -weight));
             }
         });
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(ready, egui::Button::new("Целиком на кость"))
-                .on_hover_text("Привязать выбранные вершины только к этой кости")
+                .add_enabled(ready, egui::Button::new(t!("Целиком на кость")))
+                .on_hover_text(t!("Привязать выбранные вершины только к этой кости"))
                 .clicked()
             {
-                reweigh(model, "Привязать вершины к кости", &|_| Skinning::Bdef1 { bone });
+                reweigh(model, t!("Привязать вершины к кости"), &|_| Skinning::Bdef1 { bone });
             }
             if ui
-                .add_enabled(ready, egui::Button::new("Убрать кость"))
-                .on_hover_text("Вес кости перейдёт остальным костям вершины")
+                .add_enabled(ready, egui::Button::new(t!("Убрать кость")))
+                .on_hover_text(t!("Вес кости перейдёт остальным костям вершины"))
                 .clicked()
             {
-                reweigh(model, "Убрать кость из привязки", &|s| weights::set_weight(s, bone, 0.0));
+                reweigh(model, t!("Убрать кость из привязки"), &|s| weights::set_weight(s, bone, 0.0));
             }
             if ui
-                .add_enabled(has_selection, egui::Button::new("Нормализовать веса"))
-                .on_hover_text("Привести сумму весов к единице, убрать повторы костей")
+                .add_enabled(has_selection, egui::Button::new(t!("Нормализовать веса")))
+                .on_hover_text(t!("Привести сумму весов к единице, убрать повторы костей"))
                 .clicked()
             {
-                reweigh(model, "Нормализовать веса", &weights::normalize);
+                reweigh(model, t!("Нормализовать веса"), &weights::normalize);
             }
         });
         egui::Grid::new("замена кости").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(bone) = reference_row(ui, "Заменить на", "замена кости", tools.replace_with, &bone_names) {
+            if let Some(bone) = reference_row(ui, t!("Заменить на"), t!("замена кости"), tools.replace_with, &bone_names)
+            {
                 tools.replace_with = bone;
             }
         });
         let can_replace = ready && usize::try_from(tools.replace_with).is_ok_and(|b| b < bone_names.len());
         if ui
-            .add_enabled(can_replace, egui::Button::new("Заменить кость"))
-            .on_hover_text("Вес выбранной кости перейдёт кости «Заменить на»")
+            .add_enabled(can_replace, egui::Button::new(t!("Заменить кость")))
+            .on_hover_text(t!("Вес выбранной кости перейдёт кости «Заменить на»"))
             .clicked()
         {
             let to = tools.replace_with;
-            reweigh(model, "Заменить кость в привязке", &|s| weights::replace_bone(s, bone, to));
+            reweigh(model, t!("Заменить кость в привязке"), &|s| weights::replace_bone(s, bone, to));
         }
 
-        section(ui, "Кисть и перенос весов");
-        ui.checkbox(&mut tools.brush, "Кисть весов").on_hover_text(
-            "Левая кнопка в 3D-виде не выбирает вершины, а красит вес выбранной кости. Один проход кисти — один шаг отмены.",
-        );
+        section(ui, t!("Кисть и перенос весов"));
+        ui.checkbox(&mut tools.brush, t!("Кисть весов")).on_hover_text(t!(
+            "Левая кнопка в 3D-виде не выбирает вершины, а красит вес выбранной кости. Один проход кисти — один шаг отмены."
+        ));
         if tools.brush {
             egui::Grid::new("кисть весов").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                let titles: Vec<String> = BRUSH_MODES.iter().map(|(_, title)| (*title).to_owned()).collect();
+                let titles: Vec<String> = BRUSH_MODES.iter().map(|(_, title)| crate::i18n::tr(title).to_owned()).collect();
                 let current = BRUSH_MODES.iter().position(|(mode, _)| *mode == tools.brush_mode).unwrap_or(0);
-                if let Some(pick) = combo_row(ui, "Действие", "действие кисти", current, &titles) {
+                if let Some(pick) = combo_row(ui, t!("Действие"), t!("действие кисти"), current, &titles) {
                     tools.brush_mode = BRUSH_MODES[pick].0;
                 }
-                let label = ui.label("Радиус, точек");
+                let label = ui.label(t!("Радиус, точек"));
                 ui.add(egui::Slider::new(&mut tools.brush_radius, 4.0..=300.0).fixed_decimals(0)).labelled_by(label.id);
                 ui.end_row();
-                let label = ui.label("Сила");
+                let label = ui.label(t!("Сила"));
                 ui.add(egui::Slider::new(&mut tools.brush_strength, 0.01..=1.0)).labelled_by(label.id);
                 ui.end_row();
             });
             match tools.brush_mode {
-                BrushMode::Smooth => ui.weak("Сглаживаются веса всех костей: вершина сдвигается к среднему своих соседей по сетке."),
-                _ if !has_bone => ui.colored_label(WARNING_COLOR, "Выберите кость выше: кисть красит её вес."),
-                BrushMode::Blend => ui.weak("Вес доводится до значения поля «Вес» выше."),
-                _ => ui.weak("К краю кисти сила спадает до нуля."),
+                BrushMode::Smooth => ui.weak(t!("Сглаживаются веса всех костей: вершина сдвигается к среднему своих соседей по сетке.")),
+                _ if !has_bone => ui.colored_label(WARNING_COLOR, t!("Выберите кость выше: кисть красит её вес.")),
+                BrushMode::Blend => ui.weak(t!("Вес доводится до значения поля «Вес» выше.")),
+                _ => ui.weak(t!("К краю кисти сила спадает до нуля.")),
             };
         }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(has_selection, egui::Button::new("Сгладить веса"))
-                .on_hover_text("Веса выбранных вершин сдвигаются наполовину к среднему их соседей по сетке")
+                .add_enabled(has_selection, egui::Button::new(t!("Сгладить веса")))
+                .on_hover_text(t!("Веса выбранных вершин сдвигаются наполовину к среднему их соседей по сетке"))
                 .clicked()
             {
                 let touched: Vec<(usize, f32)> = selected.iter().map(|&i| (i, 0.5)).collect();
                 let changed = model.doc.edit("Сгладить веса", Sections::VERTICES, |p| weights::smooth(p, &touched));
-                notice = Some(format!("Сглажено вершин: {changed}"));
+                notice = Some(t!("Сглажено вершин: {}", changed));
             }
             if ui
-                .add_enabled(has_selection, egui::Button::new("Перенести с другой стороны"))
-                .on_hover_text("Выбранные вершины получают веса вершин, зеркальных им по X; кости заменяются парными (左 ↔ 右, _L ↔ _R)")
+                .add_enabled(has_selection, egui::Button::new(t!("Перенести с другой стороны")))
+                .on_hover_text(t!(
+                    "Выбранные вершины получают веса вершин, зеркальных им по X; кости заменяются парными (左 ↔ 右, _L ↔ _R)"
+                ))
                 .clicked()
             {
                 let tolerance = tools.mirror_tolerance;
                 let report = model.doc.edit("Зеркальный перенос весов", Sections::VERTICES, |p| {
                     weights::mirror(p, &selected, tolerance)
                 });
-                notice = Some(format!("Перенесено вершин: {}, без пары: {}", report.copied, report.unmatched));
+                notice = Some(t!("Перенесено вершин: {}, без пары: {}", report.copied, report.unmatched));
             }
         });
         egui::Grid::new("допуск зеркала").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(v) = number_row(ui, "Допуск зеркала", tools.mirror_tolerance, 0.001, 0.0001..=10.0) {
+            if let Some(v) = number_row(ui, t!("Допуск зеркала"), tools.mirror_tolerance, 0.001, 0.0001..=10.0) {
                 tools.mirror_tolerance = v;
             }
         });
 
-        section(ui, "Материал");
+        section(ui, t!("Материал"));
         egui::Grid::new("материал вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(material) = reference_row(ui, "Материал", "материал вершин", tools.material, &material_names)
+            if let Some(material) = reference_row(ui, t!("Материал"), t!("материал вершин"), tools.material, &material_names)
             {
                 tools.material = material;
             }
         });
         let has_material = usize::try_from(tools.material).is_ok_and(|m| m < material_names.len());
-        if ui.add_enabled(has_material, egui::Button::new("Выбрать вершины материала")).clicked() {
+        if ui.add_enabled(has_material, egui::Button::new(t!("Выбрать вершины материала"))).clicked() {
             let pmx = model.doc.pmx();
             let start: usize = pmx.materials[..tools.material as usize].iter().map(|m| m.index_count.max(0) as usize).sum();
             let end = (start + pmx.materials[tools.material as usize].index_count.max(0) as usize).min(pmx.faces.len());
@@ -332,81 +423,81 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
             model.select_vertices(vertices, SelectMode::Replace);
         }
 
-        section(ui, "Сетка");
+        section(ui, t!("Сетка"));
         egui::Grid::new("слияние вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(distance) = number_row(ui, "Расстояние", tools.weld_distance, 0.0001, 0.0..=10.0) {
+            if let Some(distance) = number_row(ui, t!("Расстояние"), tools.weld_distance, 0.0001, 0.0..=10.0) {
                 tools.weld_distance = distance;
             }
         });
-        ui.checkbox(&mut tools.keep_seams, "Не сливать через шов развёртки")
-            .on_hover_text("Сливаются только вершины с одинаковыми текстурными координатами: иначе по шву текстура поедет");
-        ui.checkbox(&mut tools.keep_edges, "Не сливать жёсткие рёбра")
-            .on_hover_text("Сливаются только вершины с одинаковыми нормалями: иначе жёсткое ребро станет сглаженным");
+        ui.checkbox(&mut tools.keep_seams, t!("Не сливать через шов развёртки"))
+            .on_hover_text(t!("Сливаются только вершины с одинаковыми текстурными координатами: иначе по шву текстура поедет"));
+        ui.checkbox(&mut tools.keep_edges, t!("Не сливать жёсткие рёбра"))
+            .on_hover_text(t!("Сливаются только вершины с одинаковыми нормалями: иначе жёсткое ребро станет сглаженным"));
         ui.horizontal_wrapped(|ui| {
             let distance = tools.weld_distance;
             let matching = mesh::WeldMatch { uv: tools.keep_seams, normal: tools.keep_edges };
-            let weld = egui::Button::new("Слить ближние");
+            let weld = egui::Button::new(t!("Слить ближние"));
             if ui
                 .add_enabled(selected.len() > 1, weld)
-                .on_hover_text("Выбранные вершины, стоящие не дальше заданного расстояния друг от друга, становятся одной")
+                .on_hover_text(t!("Выбранные вершины, стоящие не дальше заданного расстояния друг от друга, становятся одной"))
                 .clicked()
             {
                 let (_, removal) =
                     model.doc.edit("Слить вершины", mesh::SECTIONS, |p| mesh::weld(p, &selected, distance, matching));
-                notice = Some(format!("Слито вершин: {}, пропало треугольников: {}", removal.vertices, removal.triangles));
+                notice = Some(t!("Слито вершин: {}, пропало треугольников: {}", removal.vertices, removal.triangles));
             }
-            let mirror = egui::Button::new("Зеркальная копия");
+            let mirror = egui::Button::new(t!("Зеркальная копия"));
             if ui
                 .add_enabled(has_selection, mirror)
-                .on_hover_text("Копия выбранных вершин и их граней по другую сторону от плоскости X = 0, с привязкой к парным костям")
+                .on_hover_text(t!("Копия выбранных вершин и их граней по другую сторону от плоскости X = 0, с привязкой к парным костям"))
                 .clicked()
             {
                 let made = model.doc.edit("Зеркальная копия", mesh::SECTIONS, |p| mesh::mirror(p, &selected));
                 // Выбранной остаётся копия: её обычно сразу двигают или сшивают с оригиналом.
                 model.vertex_selection = vec![false; model.doc.pmx().vertices.len()];
                 model.select_vertices(made.first_vertex..made.first_vertex + made.vertices, SelectMode::Replace);
-                notice = Some(format!("Скопировано вершин: {}, граней: {}", made.vertices, made.triangles));
+                notice = Some(t!("Скопировано вершин: {}, граней: {}", made.vertices, made.triangles));
             }
         });
         ui.horizontal_wrapped(|ui| {
             let distance = tools.weld_distance;
-            let rebuild = egui::Button::new("Пересчитать нормали");
-            if ui.add_enabled(has_selection, rebuild).on_hover_text("По граням, в которые входит вершина").clicked()
+            let rebuild = egui::Button::new(t!("Пересчитать нормали"));
+            if ui.add_enabled(has_selection, rebuild).on_hover_text(t!("По граням, в которые входит вершина")).clicked()
             {
                 let changed =
                     model.doc.edit("Пересчитать нормали", Sections::VERTICES, |p| mesh::recompute_normals(p, &selected));
-                notice = Some(format!("Изменено нормалей: {changed}"));
+                notice = Some(t!("Изменено нормалей: {}", changed));
             }
-            if ui.add_enabled(has_selection, egui::Button::new("Развернуть нормали")).clicked() {
+            if ui.add_enabled(has_selection, egui::Button::new(t!("Развернуть нормали"))).clicked() {
                 let changed =
                     model.doc.edit("Развернуть нормали", Sections::VERTICES, |p| mesh::flip_normals(p, &selected));
-                notice = Some(format!("Развёрнуто нормалей: {changed}"));
+                notice = Some(t!("Развёрнуто нормалей: {}", changed));
             }
-            let smooth = egui::Button::new("Сгладить нормали на швах");
+            let smooth = egui::Button::new(t!("Сгладить нормали на швах"));
             if ui
                 .add_enabled(selected.len() > 1, smooth)
-                .on_hover_text("Вершины, стоящие в одной точке, получают общую нормаль; сами вершины остаются раздельными")
+                .on_hover_text(t!("Вершины, стоящие в одной точке, получают общую нормаль; сами вершины остаются раздельными"))
                 .clicked()
             {
                 let changed = model.doc.edit("Сгладить нормали на швах", Sections::VERTICES, |p| {
                     mesh::smooth_normals(p, &selected, distance)
                 });
-                notice = Some(format!("Изменено нормалей: {changed}"));
+                notice = Some(t!("Изменено нормалей: {}", changed));
             }
         });
 
-        section(ui, "Положение и контур");
+        section(ui, t!("Положение и контур"));
         egui::Grid::new("сдвиг вершин").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            if let Some(offset) = vector_row(ui, "Сдвиг", tools.offset, 0.01, 1.0) {
+            if let Some(offset) = vector_row(ui, t!("Сдвиг"), tools.offset, 0.01, 1.0) {
                 tools.offset = offset;
             }
-            if let Some(scale) = number_row(ui, "Контур", tools.edge_scale, 0.01, 0.0..=100.0) {
+            if let Some(scale) = number_row(ui, t!("Контур"), tools.edge_scale, 0.01, 0.0..=100.0) {
                 tools.edge_scale = scale;
             }
         });
         ui.horizontal_wrapped(|ui| {
             let offset = tools.offset;
-            if ui.add_enabled(has_selection && offset != [0.0; 3], egui::Button::new("Сдвинуть")).clicked() {
+            if ui.add_enabled(has_selection && offset != [0.0; 3], egui::Button::new(t!("Сдвинуть"))).clicked() {
                 model.doc.edit("Сдвинуть вершины", Sections::VERTICES, |p| {
                     for &i in &selected {
                         for (value, delta) in p.vertices[i].position.iter_mut().zip(offset) {
@@ -417,8 +508,8 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
             }
             let scale = tools.edge_scale;
             if ui
-                .add_enabled(has_selection, egui::Button::new("Задать контур"))
-                .on_hover_text("Множитель толщины контура у выбранных вершин")
+                .add_enabled(has_selection, egui::Button::new(t!("Задать контур")))
+                .on_hover_text(t!("Множитель толщины контура у выбранных вершин"))
                 .clicked()
             {
                 model.doc.edit("Контур вершин", Sections::VERTICES, |p| {
@@ -428,33 +519,33 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
                 });
             }
             if ui
-                .add_enabled(has_selection, egui::Button::new("Удалить вершины"))
-                .on_hover_text("Вместе с треугольниками, в которые они входят")
+                .add_enabled(has_selection, egui::Button::new(t!("Удалить вершины")))
+                .on_hover_text(t!("Вместе с треугольниками, в которые они входят"))
                 .clicked()
             {
                 let (_, removal) =
                     model.doc.edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p| ops::remove_vertices(p, &selected));
-                notice = Some(format!("Удалено вершин: {}, треугольников: {}", removal.vertices, removal.triangles));
+                notice = Some(t!("Удалено вершин: {}, треугольников: {}", removal.vertices, removal.triangles));
             }
         });
 
         // Подробности — когда выбрана ровно одна вершина.
         if let [index] = selected[..] {
             let Some(vertex) = model.doc.pmx().vertices.get(index).cloned() else { return };
-            section(ui, &format!("Вершина №{index}"));
+            section(ui, &t!("Вершина №{}", index));
             egui::Grid::new("одна вершина").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                if let Some(position) = vector_row(ui, "Позиция", vertex.position, 0.01, 1.0) {
+                if let Some(position) = vector_row(ui, t!("Позиция"), vertex.position, 0.01, 1.0) {
                     model.doc.edit_merged("Позиция вершины", Sections::VERTICES, 9 << 56 | index as u64, |p| {
                         p.vertices[index].position = position
                     });
                 }
-                ui.weak("Нормаль");
+                ui.weak(t!("Нормаль"));
                 ui.label(format!("{:.3}  {:.3}  {:.3}", vertex.normal[0], vertex.normal[1], vertex.normal[2]));
                 ui.end_row();
                 ui.weak("UV");
                 ui.label(format!("{:.4}  {:.4}", vertex.uv[0], vertex.uv[1]));
                 ui.end_row();
-                ui.weak("Привязка");
+                ui.weak(t!("Привязка"));
                 ui.label(skinning_text(model.doc.pmx(), &vertex.skinning));
                 ui.end_row();
             });

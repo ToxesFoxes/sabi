@@ -14,8 +14,11 @@ pmx — утилита для моделей PMX
                                      morphs, frames, bodies, joints
   pmx roundtrip <файл|папка>...      прочитать, записать и сравнить байты с исходным файлом
                                      (PMX, PMD и VMD)
-  pmx convert <модель.pmd> <куда.pmx>
-                                     перевести модель PMD в PMX
+  pmx convert <откуда> <куда>        перевести модель в другой формат: PMX, PMD, OBJ или X —
+                                     по расширению файла
+  pmx fix <откуда> <куда>            исправить всё, что нашла проверка и что чинится без человека
+  pmx script <плагин.rhai> <откуда> <куда>
+                                     выполнить сценарий над моделью
   pmx vmd <движение.vmd> [модель]    сведения о движении; с моделью — подойдёт ли оно ей
   pmx resave <откуда> <куда> [--minimal-indices] [--auto-version]
                                      пересохранить модель
@@ -38,6 +41,8 @@ fn main() -> ExitCode {
         Some("resave") if args.len() >= 3 => resave(&args[1..]),
         Some("fix-frames") if args.len() >= 3 => fix_frames(&args[1..]),
         Some("convert") if args.len() == 3 => convert(Path::new(&args[1]), &args[2]),
+        Some("fix") if args.len() == 3 => fix(Path::new(&args[1]), &args[2]),
+        Some("script") if args.len() == 4 => script(Path::new(&args[1]), Path::new(&args[2]), &args[3]),
         Some("merge") if args.len() >= 4 => merge(&args[1..]),
         Some("clean") if args.len() == 3 => clean(Path::new(&args[1]), &args[2]),
         Some("vmd") if args.len() == 2 || args.len() == 3 => motion(Path::new(&args[1]), args.get(2).map(Path::new)),
@@ -61,8 +66,8 @@ type CliResult = Result<bool, Box<dyn std::error::Error>>;
 /// Прочитать модель PMX или PMD. Модель PMD попадает в память переведённой в PMX.
 fn load(path: &Path) -> Result<Pmx, Box<dyn std::error::Error>> {
     let opened = mmd_format::open_model(path)?;
-    if opened.format == mmd_format::ModelFormat::Pmd {
-        eprintln!("замечание: файл в формате PMD, показан перевод в PMX");
+    if opened.format != mmd_format::ModelFormat::Pmx {
+        eprintln!("замечание: файл в формате {}, показан перевод в PMX", opened.format.name());
     }
     for note in &opened.notes {
         eprintln!("замечание: {note}");
@@ -385,10 +390,60 @@ fn merge(args: &[String]) -> CliResult {
 
 fn convert(from: &Path, to: &str) -> CliResult {
     let model = load(from)?;
-    // Запись через документ: если на месте назначения уже есть файл, рядом останется его копия.
+    let path = Path::new(to);
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut lost = Vec::new();
+    let files = match extension.as_str() {
+        // Запись через документ: если на месте назначения уже есть файл, рядом останется его копия.
+        "pmx" => return save(model, to),
+        "pmd" => {
+            let (pmd, notes) = mmd_format::pmd::from_pmx(&model)?;
+            lost = notes;
+            vec![(path.to_owned(), pmd.to_bytes())]
+        }
+        "obj" => {
+            let library = path.with_extension("mtl");
+            let name = library.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let (obj, mtl) = mmd_format::obj::write(&model, &name);
+            vec![(path.to_owned(), obj.into()), (library, mtl.into())]
+        }
+        "x" => vec![(path.to_owned(), mmd_format::xfile::write(&model, 1.0 / mmd_format::xfile::ACCESSORY_SCALE))],
+        other => return Err(format!("неизвестный формат «{other}»: можно pmx, pmd, obj, x").into()),
+    };
+    if let Some((taken, _)) = files.iter().find(|(file, _)| file.exists()) {
+        return Err(format!("файл {} уже есть, перезаписывать не стал", taken.display()).into());
+    }
+    for (file, bytes) in files {
+        fs::write(&file, bytes)?;
+        println!("Записано: {}", file.display());
+    }
+    if !lost.is_empty() {
+        println!("В этот формат поместилось не всё:");
+        lost.iter().for_each(|line| println!("  {line}"));
+    }
+    Ok(true)
+}
+
+fn save(model: Pmx, to: &str) -> CliResult {
     pmx_doc::Document::new(model, None).save_as(to)?;
     println!("Сохранено: {to}");
     Ok(true)
+}
+
+fn fix(from: &Path, to: &str) -> CliResult {
+    let mut model = load(from)?;
+    let fixed = pmx_doc::assist::fix_all(&mut model);
+    println!("Исправлено видов замечаний: {}", fixed.len());
+    fixed.iter().for_each(|code| println!("  {code}"));
+    save(model, to)
+}
+
+fn script(plugin: &Path, from: &Path, to: &str) -> CliResult {
+    let plugin = pmx_script::describe(plugin)?;
+    let folder = from.parent().map(Path::to_owned);
+    let outcome = pmx_script::run(&plugin, load(from)?, Default::default(), folder.as_deref(), Default::default())?;
+    outcome.log.iter().for_each(|line| println!("{line}"));
+    save(outcome.pmx, to)
 }
 
 fn motion(path: &Path, model: Option<&Path>) -> CliResult {

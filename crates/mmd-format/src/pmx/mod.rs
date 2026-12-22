@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
 
-pub use check::{Issue, Severity, check};
+pub use check::{Issue, Severity, bones_are_near, check};
 pub use error::{LoadError, ReadError, ReadErrorKind, SaveError, Section, Warning, WriteError};
 pub use types::*;
 pub use write::{IndexSizePolicy, VersionPolicy, WriteOptions};

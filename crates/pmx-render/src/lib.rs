@@ -14,7 +14,10 @@ pub mod shapes;
 
 pub use camera::Camera;
 pub use glam;
-pub use gpu::{COLOR_FORMAT, FrameSettings, ModelGpu, PointInstance, RenderTarget, Renderer};
+pub use gpu::{COLOR_FORMAT, FrameSettings, ModelGpu, Picture, PointInstance, RenderTarget, Renderer, Shading};
 pub use headless::Headless;
-pub use prepare::{LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, TextureKey, describe_materials, prepare};
+pub use prepare::{
+    LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, TextureImage, TextureKey, describe_materials, geometry,
+    load_texture, prepare, visible_faces,
+};
 pub use wgpu;

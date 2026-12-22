@@ -1,0 +1,311 @@
+//! Настройки программы: тема, язык, масштаб, недавние файлы, включённые
+//! части. Хранятся в файле JSON в папке настроек пользователя.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    /// Как в системе.
+    System,
+}
+
+/// Расположение окна.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    #[default]
+    New,
+    /// Как в старом PMX Editor: вкладки сверху, те же меню, кнопки и клавиши.
+    Legacy,
+}
+
+/// Набор клавиш, пока человек не назначил свои.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeySet {
+    /// Прежние клавиши в прежнем виде, новые — в новом.
+    #[default]
+    ByLayout,
+    New,
+    PmxEditor,
+    Blender,
+}
+
+/// Какие имена показывать в списках. На саму модель не влияет.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NameView {
+    /// Имя из модели и рядом английское или словарное.
+    #[default]
+    Both,
+    Original,
+    English,
+}
+
+/// Как мышь управляет 3D-видом.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mouse {
+    /// Средняя кнопка вращает, правая сдвигает — вместо обычного наоборот.
+    pub swap: bool,
+    /// Левая кнопка выбирает рамкой и кости с телами, а не вращает камеру.
+    pub left_selects: bool,
+    pub invert_zoom: bool,
+    pub rotate_speed: f32,
+    pub pan_speed: f32,
+    pub zoom_speed: f32,
+    /// С какого расстояния, в точках экрана, щелчок берёт объект.
+    pub reach: f32,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self { swap: false, left_selects: false, invert_zoom: false, rotate_speed: 1.0, pan_speed: 1.0, zoom_speed: 1.0, reach: 9.0 }
+    }
+}
+
+/// Параметры отображения 3D-вида.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Display {
+    /// Цвет фона; `None` — по теме.
+    pub background: Option<[f32; 3]>,
+    pub light: [f32; 3],
+    pub light_color: [f32; 3],
+    /// Угол обзора по вертикали, градусы.
+    pub fov: f32,
+    pub points: bool,
+    pub dot_size: f32,
+    pub mark_size: f32,
+    pub wire: bool,
+    pub wire_only: bool,
+    pub wire_color: [f32; 3],
+    pub normals: bool,
+    pub normal_length: f32,
+    pub edge_scale: f32,
+    pub ground_shadow: bool,
+    pub self_shadow: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            background: None,
+            light: [-0.5, -1.0, 0.5],
+            light_color: [154.0 / 255.0; 3],
+            fov: 30.0,
+            points: true,
+            dot_size: 2.5,
+            mark_size: 7.0,
+            wire: false,
+            wire_only: false,
+            wire_color: [0.05, 0.05, 0.05],
+            normals: false,
+            normal_length: 0.2,
+            edge_scale: 1.0,
+            ground_shadow: false,
+            self_shadow: false,
+        }
+    }
+}
+
+/// Части программы, которые можно выключить: их команды и вкладки исчезают.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Module {
+    /// Открытие, сохранение, правка, вид: выключить нельзя.
+    Core,
+    Mesh,
+    Skeleton,
+    Morphs,
+    Physics,
+    Poses,
+    Uv,
+    Exchange,
+    Batch,
+    Plugins,
+}
+
+impl Module {
+    /// Выключаемые части: название и пояснение.
+    pub const ALL: [(Module, &'static str, &'static str); 9] = [
+        (Module::Mesh, "Сетка", "Вершины и грани: нож, выдавливание, примитивы, выравнивание, веса"),
+        (Module::Skeleton, "Скелет", "Дублирование костей, оси, цепочки, зеркальные пары"),
+        (Module::Morphs, "Морфы", "Объединение, зеркало, группы, морф из позы или другой модели"),
+        (Module::Physics, "Физика", "Тела, соединения, мягкие тела, тела по костям"),
+        (Module::Poses, "Позы и движения", "Режим позы, VPD, воспроизведение VMD"),
+        (Module::Uv, "Развёртка", "Окно текстурных координат"),
+        (Module::Exchange, "Обмен", "CSV, OBJ, X, PMD, слияние моделей"),
+        (Module::Batch, "Пакетные правки", "Имена, авточистка, правки всей модели разом"),
+        (Module::Plugins, "Плагины", "Сценарии Rhai и внешние программы"),
+    ];
+}
+
+/// Сколько недавних файлов помнить.
+const RECENT: usize = 12;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Код языка: `ru`, `en`, `ja` или имя файла из папки `lang`.
+    pub language: String,
+    /// Масштаб интерфейса, 1 — обычный.
+    pub scale: f32,
+    pub recent: Vec<PathBuf>,
+    /// Выключенные части.
+    pub off: Vec<Module>,
+    /// Через сколько минут работы сохранять запасную копию; 0 — не сохранять.
+    pub autosave_minutes: u32,
+    /// Перечитывать текстуры, когда их файлы меняются.
+    pub watch_textures: bool,
+    pub show_grid: bool,
+    pub show_edges: bool,
+    pub floor: bool,
+    /// Папка с плагинами, кроме той, что лежит рядом с программой.
+    pub plugin_folder: Option<PathBuf>,
+    /// Эффекты, с которыми открывается каждая модель.
+    pub default_effects: Vec<PathBuf>,
+    /// Папка старого PMX Editor: через его библиотеки работают плагины `.dll`.
+    pub old_editor: Option<PathBuf>,
+    /// Человек согласился загружать плагины, которые Windows пометила как скачанные.
+    pub trust_downloaded: bool,
+    /// Папка MMD (или просто папка) со стандартными toon-текстурами.
+    pub toon_folder: Option<PathBuf>,
+    pub layout: Layout,
+    /// Главный цвет: выбранное, активное, ссылки.
+    pub accent: [u8; 3],
+    pub key_set: KeySet,
+    pub names: NameView,
+    /// Кости в новом виде стоят деревом, а не по номерам.
+    pub bone_tree: bool,
+    /// 3D-вид стоит в своём окне, как в старом редакторе.
+    pub view_window: bool,
+    /// Окно первого запуска уже показано.
+    pub welcomed: bool,
+    /// Свои сочетания клавиш: название команды и клавиши; пустая строка — без клавиш.
+    pub keys: BTreeMap<String, String>,
+    /// Свои кнопки панели: названия команд, пустая строка — черта. `None` — обычные.
+    pub toolbar: Option<Vec<String>>,
+    pub show_toolbar: bool,
+    pub show_lists: bool,
+    pub show_properties: bool,
+    /// Полоса инструментов над 3D-видом.
+    pub show_view_tools: bool,
+    /// Списки справа от 3D-вида, а не слева.
+    pub lists_right: bool,
+    pub mouse: Mouse,
+    pub display: Display,
+    /// Ускорение свободного падения в единицах MMD.
+    pub gravity: [f32; 3],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            language: "ru".to_owned(),
+            scale: 1.0,
+            recent: Vec::new(),
+            off: Vec::new(),
+            autosave_minutes: 5,
+            watch_textures: true,
+            show_grid: true,
+            show_edges: true,
+            floor: true,
+            plugin_folder: None,
+            default_effects: Vec::new(),
+            old_editor: None,
+            trust_downloaded: false,
+            toon_folder: None,
+            layout: Layout::New,
+            accent: crate::theme::ACCENTS[0],
+            key_set: KeySet::ByLayout,
+            names: NameView::Both,
+            bone_tree: true,
+            view_window: false,
+            welcomed: false,
+            keys: BTreeMap::new(),
+            toolbar: None,
+            show_toolbar: true,
+            show_lists: true,
+            show_properties: true,
+            show_view_tools: true,
+            lists_right: false,
+            mouse: Mouse::default(),
+            display: Display::default(),
+            gravity: [0.0, -98.0, 0.0],
+        }
+    }
+}
+
+impl Settings {
+    /// Место файла настроек по умолчанию.
+    pub fn default_path() -> Option<PathBuf> {
+        let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")).map(PathBuf::from);
+        let base = base.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+        Some(base?.join("Sabi").join("settings.json"))
+    }
+
+    /// Прочитать настройки. Испорченный или отсутствующий файл даёт обычные.
+    pub fn load(path: &Path) -> Self {
+        let mut found: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        found.display.fov = if found.display.fov.is_finite() { found.display.fov.clamp(5.0, 120.0) } else { 30.0 };
+        found.scale = if found.scale.is_finite() { found.scale.clamp(0.6, 2.5) } else { 1.0 };
+        found
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+    }
+
+    pub fn has(&self, module: Module) -> bool {
+        !self.off.contains(&module)
+    }
+
+    /// Записать файл в недавние: он встаёт первым.
+    pub fn remember(&mut self, path: &Path) {
+        self.recent.retain(|have| have != path);
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(RECENT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_the_disk_and_broken_files() {
+        let path = std::env::temp_dir().join(format!("pmx-settings-{}", std::process::id())).join("settings.json");
+        assert_eq!(Settings::load(&path), Settings::default(), "файла ещё нет");
+        let mut settings = Settings {
+            theme: Theme::Light,
+            scale: 1.25,
+            off: vec![Module::Plugins],
+            layout: Layout::Legacy,
+            keys: [("Нож".to_owned(), "Ctrl+K".to_owned())].into(),
+            toolbar: Some(vec!["Нож".to_owned(), String::new()]),
+            ..Settings::default()
+        };
+        for n in 0..20 {
+            settings.remember(Path::new(&format!("{n}.pmx")));
+        }
+        settings.remember(Path::new("15.pmx"));
+        assert_eq!((settings.recent.len(), settings.recent[0].as_path()), (RECENT, Path::new("15.pmx")));
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        // Поля, появившиеся позже, берутся обычными; мусор не роняет программу.
+        std::fs::write(&path, r#"{"language":"en","scale":99}"#).unwrap();
+        let old = Settings::load(&path);
+        assert_eq!((old.language.as_str(), old.scale, old.autosave_minutes), ("en", 2.5, 5));
+        std::fs::write(&path, "не json").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

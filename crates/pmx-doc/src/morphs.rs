@@ -2,6 +2,9 @@
 
 use std::collections::HashSet;
 
+pub mod combine;
+pub mod sprites;
+
 use mmd_format::pmx::{BoneOffset, GroupOffset, ImpulseOffset, MaterialOffset, MaterialOp, MorphOffsets, Pmx, UvOffset, VertexOffset};
 
 /// Пустой состав вида с таким кодом из файла PMX. `None` — такого вида нет.

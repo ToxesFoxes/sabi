@@ -1,4 +1,4 @@
-//! Физика модели: твёрдые тела и соединения PMX, посчитанные движком rapier.
+//! Физика модели: твёрдые тела и соединения PMX, посчитанные движком Bullet — тем же, что в MMD.
 //!
 //! Устроено как в MMD. Тело «следует за костью» ставится туда, куда его ведёт
 //! кость, и толкает остальные. Тело «физика» движется само, и его кость идёт
@@ -6,14 +6,12 @@
 //! Соединение держит два тела друг относительно друга в заданных пределах и
 //! может тянуть их пружиной к исходному положению.
 
+pub mod soft;
+
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
+use mmd_anim_physics_bullet::{BulletWorld, RigidBodyDesc, RigidBodyHandle, RigidBodyShape, SixDofSpringJointDesc, Transform};
 use mmd_format::pmx::{BodyMode, BodyShape, Pmx};
 use pmx_anim::Staged;
-use rapier3d::math as rm;
-use rapier3d::prelude::{
-    CoefficientCombineRule, ColliderBuilder, GenericJointBuilder, Group, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis,
-    MotorModel, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle,
-};
 
 /// Шаг расчёта, секунды. Мельче кадра: цепочки лёгких тел на тугих соединениях
 /// при крупном шаге разбалтываются.
@@ -22,7 +20,7 @@ pub const STEP: f32 = 1.0 / 120.0;
 /// физика отстаёт, а не подвешивает программу.
 const MAX_STEPS: usize = 8;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
-const GRAVITY: f32 = 9.8 * 10.0;
+pub(crate) const GRAVITY: f32 = 9.8 * 10.0;
 
 /// Как тело связано с костью.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +46,8 @@ struct Body {
 
 /// Мир физики одной модели.
 pub struct World {
-    physics: PhysicsWorld,
+    /// `None` — движок не запустился: тела остаются на местах.
+    physics: Option<BulletWorld>,
     /// По номерам тел модели; `None` — тело с негодными числами в расчёт не взято.
     bodies: Vec<Option<Body>>,
     /// Тела, ведущие кости, в порядке номеров костей: родитель ставится раньше потомка.
@@ -56,27 +55,26 @@ pub struct World {
     /// Время, ещё не превращённое в шаги.
     pending: f32,
     joints: usize,
+    gravity: [f32; 3],
 }
 
 fn rotation(euler: [f32; 3]) -> Quat {
     Quat::from_mat3(&Mat3::from_euler(EulerRot::YXZ, euler[1], euler[0], euler[2]))
 }
 
-fn to_pose(m: Mat4) -> rm::Pose {
+fn to_pose(m: Mat4) -> Transform {
     let (_, turn, place) = m.to_scale_rotation_translation();
-    rm::Pose::from_parts(rm::Vector::from_array(place.to_array()), rm::Rotation::from_array(turn.normalize().to_array()))
+    Transform { position: place.to_array(), rotation_xyzw: turn.normalize().to_array() }
 }
 
-fn from_pose(pose: &rm::Pose) -> Mat4 {
-    Mat4::from_rotation_translation(Quat::from_array(pose.rotation.to_array()), Vec3::from_array(pose.translation.to_array()))
+fn from_pose(pose: &Transform) -> Mat4 {
+    Mat4::from_rotation_translation(Quat::from_array(pose.rotation_xyzw), Vec3::from_array(pose.position))
 }
 
-/// Затухание MMD (доля скорости, теряемая за секунду) в затухание rapier.
-fn damping(lost_per_second: f32) -> f32 {
-    if !lost_per_second.is_finite() {
-        return 0.0;
-    }
-    -(1.0 - lost_per_second.clamp(0.0, 0.9999)).ln()
+/// Углы в том порядке, в котором их собирает Bullet: Z, Y, X.
+fn bullet_euler(turn: Quat) -> [f32; 3] {
+    let (z, y, x) = turn.to_euler(EulerRot::ZYX);
+    [x, y, z]
 }
 
 fn finite(values: &[f32]) -> bool {
@@ -87,20 +85,59 @@ fn bone_global(bones: &[Mat4], bone: Option<usize>) -> Mat4 {
     bone.and_then(|b| bones.get(b)).copied().unwrap_or(Mat4::IDENTITY)
 }
 
+/// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
+/// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
+/// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
+fn lay_floor(world: &mut BulletWorld, pmx: &Pmx) {
+    const THICKNESS: f32 = 50.0;
+    let mut laid = 0u16;
+    for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static && b.collision_mask != 0) {
+        if body.collision_mask & laid != 0 {
+            continue;
+        }
+        let group = body.collision_mask.trailing_zeros() as u16;
+        laid |= 1 << group;
+        let _ = world.add_rigidbody(RigidBodyDesc {
+            shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
+            position: [0.0, -THICKNESS, 0.0],
+            rotation_euler: [0.0; 3],
+            mass: 0.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            // Трение и упругость пары — произведение: единица оставляет их такими, как у тела.
+            friction: 1.0,
+            restitution: 1.0,
+            collision_group: group,
+            collision_mask: 0xFFFF,
+        });
+    }
+}
+
 impl World {
     /// Построить мир по телам и соединениям модели. `bones` — текущие
     /// положения костей: тела сразу встают туда, где им место в этой позе.
     pub fn new(pmx: &Pmx, bones: &[Mat4]) -> Self {
-        let mut physics = PhysicsWorld::new();
-        physics.gravity = rm::Vector::new(0.0, -GRAVITY, 0.0);
-        physics.integration_parameters.dt = STEP;
-        physics.integration_parameters.num_solver_iterations = 8;
+        Self::with_floor(pmx, bones, false)
+    }
 
-        let mut rests: Vec<Option<Mat4>> = Vec::with_capacity(pmx.rigid_bodies.len());
+    /// Сменить силу тяжести: у MMD это 98 единиц вниз.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        self.gravity = gravity;
+        if let Some(world) = &mut self.physics {
+            let _ = world.set_gravity(gravity);
+        }
+    }
+
+    /// То же, но с полом в плоскости Y = 0, если `floor`: тела, отданные
+    /// физике, ложатся на него, а не падают без конца.
+    pub fn with_floor(pmx: &Pmx, bones: &[Mat4], floor: bool) -> Self {
+        let mut physics = BulletWorld::new().ok();
+        if let Some(world) = &mut physics {
+            let _ = world.set_gravity([0.0, -GRAVITY, 0.0]);
+        }
         let mut bodies: Vec<Option<Body>> = Vec::with_capacity(pmx.rigid_bodies.len());
         for body in &pmx.rigid_bodies {
             if !finite(&body.position) || !finite(&body.rotation) || !finite(&body.size) || !body.mass.is_finite() {
-                rests.push(None);
                 bodies.push(None);
                 continue;
             }
@@ -115,39 +152,34 @@ impl World {
                 BodyMode::Dynamic => Kind::Free,
                 BodyMode::DynamicWithBone => Kind::FreeKeepPosition,
             };
-            let builder = match kind {
-                Kind::Follow => RigidBodyBuilder::kinematic_position_based(),
-                Kind::Free | Kind::FreeKeepPosition => RigidBodyBuilder::dynamic()
-                    .linear_damping(damping(body.linear_damping))
-                    .angular_damping(damping(body.angular_damping))
-                    .can_sleep(false),
-            };
-            let handle = physics.insert_body(builder.pose(to_pose(start)));
-
             let size = Vec3::from(body.size).abs().max(Vec3::splat(1e-3));
-            let shape = match body.shape {
-                BodyShape::Box => ColliderBuilder::cuboid(size.x, size.y, size.z),
-                BodyShape::Capsule => ColliderBuilder::capsule_y(size.y * 0.5, size.x),
-                BodyShape::Sphere | BodyShape::Unknown(_) => ColliderBuilder::ball(size.x),
+            let or = |value: f32, default: f32| if value.is_finite() { value.max(0.0) } else { default };
+            // Тело встаёт в исходную позу: от неё отсчитываются соединения.
+            let made = physics.as_mut().and_then(|world| {
+                let desc = RigidBodyDesc {
+                    shape: match body.shape {
+                        BodyShape::Box => RigidBodyShape::Box { half_extents: size.to_array() },
+                        BodyShape::Capsule => RigidBodyShape::Capsule { radius: size.x, height: size.y },
+                        BodyShape::Sphere | BodyShape::Unknown(_) => RigidBodyShape::Sphere { radius: size.x },
+                    },
+                    position: body.position,
+                    rotation_euler: bullet_euler(rotation(body.rotation)),
+                    // Нулевая масса в Bullet значит «тело двигают снаружи».
+                    mass: if kind == Kind::Follow { 0.0 } else { body.mass.max(1e-4) },
+                    linear_damping: or(body.linear_damping, 0.0).min(1.0),
+                    angular_damping: or(body.angular_damping, 0.0).min(1.0),
+                    friction: or(body.friction, 0.5),
+                    restitution: or(body.restitution, 0.0).min(1.0),
+                    collision_group: u16::from(body.group & 15),
+                    collision_mask: body.collision_mask,
+                };
+                world.add_rigidbody(desc).ok()
+            });
+            let Some(handle) = made else {
+                bodies.push(None);
+                continue;
             };
-            // Группа тела и группы, с которыми оно сталкивается: двое сталкиваются,
-            // только если каждый допускает группу другого.
-            let groups = InteractionGroups::new(
-                Group::from_bits_truncate(1u32 << (body.group & 15)),
-                Group::from_bits_truncate(u32::from(body.collision_mask)),
-                InteractionTestMode::And,
-            );
-            let collider = shape
-                .mass(body.mass.max(1e-4))
-                .friction(if body.friction.is_finite() { body.friction.max(0.0) } else { 0.5 })
-                .restitution(if body.restitution.is_finite() { body.restitution.clamp(0.0, 1.0) } else { 0.0 })
-                // Как в Bullet, на котором работает MMD: трение и упругость пары — произведение.
-                .friction_combine_rule(CoefficientCombineRule::Multiply)
-                .restitution_combine_rule(CoefficientCombineRule::Multiply)
-                .collision_groups(groups);
-            physics.insert_collider(collider, Some(handle));
 
-            rests.push(Some(rest));
             bodies.push(Some(Body { handle, bone, kind, offset, inverse_offset: offset.inverse(), last_target: start }));
         }
 
@@ -155,51 +187,37 @@ impl World {
         for joint in &pmx.joints {
             let pick = |index: i32| usize::try_from(index).ok().filter(|i| *i < bodies.len());
             let (Some(a), Some(b)) = (pick(joint.body_a), pick(joint.body_b)) else { continue };
-            let (Some(body_a), Some(body_b), Some(rest_a), Some(rest_b)) = (&bodies[a], &bodies[b], rests[a], rests[b]) else { continue };
+            let (Some(body_a), Some(body_b)) = (&bodies[a], &bodies[b]) else { continue };
             if a == b || !finite(&joint.position) || !finite(&joint.rotation) {
                 continue;
             }
-            // Система координат соединения, записанная относительно каждого из тел в исходной позе.
-            let frame = Mat4::from_rotation_translation(rotation(joint.rotation), joint.position.into());
-            let axes = [
-                (JointAxis::LinX, joint.linear_lower[0], joint.linear_upper[0], joint.linear_spring[0]),
-                (JointAxis::LinY, joint.linear_lower[1], joint.linear_upper[1], joint.linear_spring[1]),
-                (JointAxis::LinZ, joint.linear_lower[2], joint.linear_upper[2], joint.linear_spring[2]),
-                (JointAxis::AngX, joint.angular_lower[0], joint.angular_upper[0], joint.angular_spring[0]),
-                (JointAxis::AngY, joint.angular_lower[1], joint.angular_upper[1], joint.angular_spring[1]),
-                (JointAxis::AngZ, joint.angular_lower[2], joint.angular_upper[2], joint.angular_spring[2]),
-            ];
-            // Ось с нулевыми пределами заперта наглухо: так движок держит её жёстко,
-            // а не как очень узкий коридор, который под нагрузкой проседает.
-            let shut = |low: f32, high: f32| low.abs() < 1e-6 && high.abs() < 1e-6;
-            let locked = axes
-                .iter()
-                .filter(|(_, low, high, _)| shut(*low, *high))
-                .fold(JointAxesMask::empty(), |mask, (axis, ..)| mask | JointAxesMask::from(*axis));
-            let mut builder = GenericJointBuilder::new(locked)
-                .local_frame1(to_pose(rest_a.inverse() * frame))
-                .local_frame2(to_pose(rest_b.inverse() * frame));
-            for (axis, low, high, spring) in axes {
-                if shut(low, high) {
-                    continue;
-                }
-                // Нижний предел выше верхнего означает «ось свободна».
-                if low.is_finite() && high.is_finite() && low <= high {
-                    builder = builder.limits(axis, [low, high]);
-                }
-                // Пружина тянет к исходному положению с силой, пропорциональной отклонению.
-                if spring.is_finite() && spring != 0.0 {
-                    builder = builder.motor_model(axis, MotorModel::ForceBased).motor_position(axis, 0.0, spring.abs(), 0.0);
-                }
-            }
-            physics.insert_impulse_joint(body_a.handle, body_b.handle, builder.build());
-            joints += 1;
+            let sane = |v: [f32; 3], default: f32| v.map(|v| if v.is_finite() { v } else { default });
+            // Пределы идут в Bullet как есть: нижний выше верхнего у него означает
+            // «ось свободна», равные — «заперта».
+            let desc = SixDofSpringJointDesc {
+                rigidbody_a: body_a.handle,
+                rigidbody_b: body_b.handle,
+                position: joint.position,
+                rotation_euler: bullet_euler(rotation(joint.rotation)),
+                translation_lower_limit: sane(joint.linear_lower, 1.0),
+                translation_upper_limit: sane(joint.linear_upper, -1.0),
+                rotation_lower_limit: sane(joint.angular_lower, 1.0),
+                rotation_upper_limit: sane(joint.angular_upper, -1.0),
+                spring_translation_factor: sane(joint.linear_spring, 0.0).map(f32::abs),
+                spring_rotation_factor: sane(joint.angular_spring, 0.0).map(f32::abs),
+            };
+            joints += usize::from(physics.as_mut().is_some_and(|world| world.add_6dof_spring_joint(desc).is_ok()));
+        }
+        if let Some(world) = physics.as_mut().filter(|_| floor) {
+            lay_floor(world, pmx);
         }
 
         let mut drivers: Vec<usize> =
             (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.bone.is_some())).collect();
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
-        Self { physics, bodies, drivers, pending: 0.0, joints }
+        let mut world = Self { physics, bodies, drivers, pending: 0.0, joints, gravity: [0.0, -GRAVITY, 0.0] };
+        world.reset(bones);
+        world
     }
 
     /// Сколько тел и соединений вошло в расчёт.
@@ -213,11 +231,21 @@ impl World {
         for body in self.bodies.iter_mut().flatten() {
             let place = bone_global(bones, body.bone) * body.offset;
             body.last_target = place;
-            if let Some(rigid) = self.physics.bodies.get_mut(body.handle) {
-                rigid.set_position(to_pose(place), true);
-                rigid.set_linvel(rm::Vector::ZERO, true);
-                rigid.set_angvel(rm::Vector::ZERO, true);
+            if let Some(world) = &mut self.physics {
+                let _ = world.set_rigidbody_transform(body.handle, to_pose(place));
             }
+        }
+        if let Some(world) = &mut self.physics {
+            let _ = world.settle_to_current();
+        }
+        self.pending = 0.0;
+    }
+
+    /// Дать телам улечься после сброса, не двигая кости: иначе натянутые
+    /// соединения дёргаются на первом же показанном кадре.
+    pub fn settle(&mut self, bones: &[Mat4], steps: usize) {
+        for _ in 0..steps {
+            self.advance(bones, STEP);
         }
         self.pending = 0.0;
     }
@@ -240,11 +268,14 @@ impl World {
                 let (_, from_turn, from_place) = body.last_target.to_scale_rotation_translation();
                 let (_, to_turn, to_place) = target.to_scale_rotation_translation();
                 let between = Mat4::from_rotation_translation(from_turn.slerp(to_turn, share), from_place.lerp(to_place, share));
-                if let Some(rigid) = self.physics.bodies.get_mut(body.handle) {
-                    rigid.set_next_kinematic_position(to_pose(between));
+                if let Some(world) = &mut self.physics {
+                    let _ = world.set_rigidbody_transform(body.handle, to_pose(between));
                 }
             }
-            self.physics.step();
+            if let Some(world) = &mut self.physics {
+                // Ноль подшагов: Bullet делает ровно один шаг заданной длины.
+                let _ = world.step_with_fixed_substep(STEP, 0, STEP);
+            }
         }
         if steps > 0 {
             for body in self.bodies.iter_mut().flatten().filter(|b| b.kind == Kind::Follow) {
@@ -257,7 +288,7 @@ impl World {
     /// Положение тела в пространстве модели. `None` — тело в расчёт не взято.
     pub fn body(&self, index: usize) -> Option<Mat4> {
         let body = self.bodies.get(index)?.as_ref()?;
-        let pose = from_pose(self.physics.bodies.get(body.handle)?.position());
+        let pose = from_pose(&self.physics.as_ref()?.rigidbody_transform(body.handle).ok()?);
         pose.is_finite().then_some(pose)
     }
 

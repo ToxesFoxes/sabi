@@ -1,0 +1,723 @@
+//! Плагины старого редактора (`.dll`). Их выполняет отдельная маленькая
+//! программа-хозяин (`bridge/Host.cs`): она собирается компилятором из состава
+//! Windows, загружает плагины из папки старого редактора и спрашивает у нас
+//! модель, выбор и камеру строками через стандартный ввод и вывод. Упавший
+//! плагин роняет хозяина, а не редактор.
+
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{ChildStdin, Command as Process, Stdio};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+use pmx_doc::primitive::{Figure, FigureOptions};
+use pmx_render::glam::Mat4;
+
+use super::*;
+
+const HOST: &str = include_str!("../../bridge/Host.cs");
+/// Не показывать консольное окно хозяина.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// Плагин, о котором рассказал хозяин.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldPlugin {
+    /// `plugin`, `cplugin`, `import`, `export` или `check`.
+    kind: String,
+    path: String,
+    class: String,
+    pub menu: String,
+    hint: String,
+    extension: String,
+}
+
+enum Event {
+    Started(ChildStdin),
+    Line(Vec<String>),
+    Stopped(Option<String>),
+}
+
+#[derive(Default)]
+pub(super) struct Bridge {
+    pub shown: bool,
+    events: Option<Receiver<Event>>,
+    input: Option<ChildStdin>,
+    pub plugins: Vec<OldPlugin>,
+    ready: bool,
+    /// Что пошло не так: показывается в окне плагинов.
+    notes: Vec<String>,
+    /// Windows не пустила файлы, помеченные как скачанные.
+    blocked: bool,
+    /// Модель, уже записанная для хозяина, и состояние документа, которое в ней лежит.
+    written: Option<(PathBuf, u64)>,
+    cursor: [f32; 3],
+}
+
+impl Bridge {
+    /// Открыта другая модель: у неё свой счёт состояний.
+    pub fn forget_model(&mut self) {
+        self.written = None;
+    }
+}
+
+fn pack(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\t', "\\t").replace('\r', "\\r").replace('\n', "\\n")
+}
+
+fn unpack(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            ('\\', Some('t')) => out.push('\t'),
+            ('\\', Some('n')) => out.push('\n'),
+            ('\\', Some('r')) => out.push('\r'),
+            ('\\', Some(other)) => out.push(other),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn numbers<T: std::str::FromStr>(text: &str) -> Vec<T> {
+    text.split(',').filter_map(|n| n.trim().parse().ok()).collect()
+}
+
+fn joined<T: std::fmt::Display>(list: impl IntoIterator<Item = T>) -> String {
+    list.into_iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+}
+
+fn temp_folder() -> Result<PathBuf, String> {
+    let folder = std::env::temp_dir().join("Sabi");
+    std::fs::create_dir_all(&folder).map_err(|e| t!("не удалось записать {}: {}", folder.display(), e))?;
+    Ok(folder)
+}
+
+fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Process {
+    #[allow(unused_mut, reason = "вне Windows окна не прячут")]
+    let mut process = Process::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut process, NO_WINDOW);
+    process
+}
+
+/// Собрать хозяина, если для этой папки он ещё не собран.
+fn build_host(editor: &Path, cache: &Path, trust: bool) -> Result<PathBuf, String> {
+    let library = editor.join("Lib").join("PEPlugin").join("PEPlugin.dll");
+    if !library.is_file() {
+        return Err(t!("в папке нет Lib/PEPlugin/PEPlugin.dll: это не папка старого PMX Editor").to_owned());
+    }
+    // Разрядность — та же, что у самого редактора: под неё сделаны его плагины.
+    let config = std::fs::read_to_string(editor.join("PmxEditor.exe.config")).unwrap_or_default();
+    let platform = if config.contains("SlimDX/x64") { "x64" } else { "x86" };
+    let mut hasher = std::hash::DefaultHasher::new();
+    (HOST, platform, editor, std::fs::metadata(&library).ok().map(|m| m.len())).hash(&mut hasher);
+    let program = cache.join(format!("PmxPlugins-{platform}-{:016x}.exe", hasher.finish()));
+    let failed = |e: std::io::Error| t!("не удалось записать {}: {}", program.display(), e);
+    std::fs::create_dir_all(cache).map_err(failed)?;
+    if !program.is_file() {
+        let source = cache.join("Host.cs");
+        std::fs::write(&source, HOST).map_err(failed)?;
+        let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let framework = windows.join("Microsoft.NET");
+        let compiler =
+            ["Framework64", "Framework"].map(|f| framework.join(f).join(r"v4.0.30319\csc.exe")).into_iter().find(|p| p.is_file());
+        let compiler = compiler.ok_or_else(|| t!("в системе нет .NET Framework 4: без него старые плагины не работают").to_owned())?;
+        let option = |name: &str, path: &Path| {
+            let mut text = std::ffi::OsString::from(name);
+            text.push(path);
+            text
+        };
+        let output = quiet(compiler)
+            .args(["/nologo", "/utf8output", "/codepage:65001", "/target:winexe", "/optimize"])
+            .arg(format!("/platform:{platform}"))
+            .arg(option("/out:", &program))
+            .arg(option("/r:", &library))
+            .arg(option("/r:", &editor.join("Lib").join("SlimDX").join(platform).join("SlimDX.dll")))
+            .arg(source)
+            .output()
+            .map_err(|e| t!("не удалось собрать хозяина плагинов: {}", e))?;
+        if !output.status.success() {
+            return Err(t!("не удалось собрать хозяина плагинов: {}", String::from_utf8_lossy(&output.stdout).trim()));
+        }
+    }
+    // Без согласия человека Windows не даёт загружать библиотеки, помеченные как скачанные.
+    let runtime = if trust { "<runtime><loadFromRemoteSources enabled=\"true\"/></runtime>" } else { "" };
+    let config = format!("<?xml version=\"1.0\"?><configuration>{runtime}</configuration>");
+    std::fs::write(program.with_extension("exe.config"), config).map_err(failed)?;
+    Ok(program)
+}
+
+/// Запустить хозяина и пересказывать его строки, пока он жив.
+fn serve(editor: &Path, cache: &Path, trust: bool, more: Vec<PathBuf>, sender: &Sender<Event>, wake: &dyn Fn()) -> Result<(), String> {
+    let program = build_host(editor, cache, trust)?;
+    let mut folders = vec![editor.join("_plugin")];
+    // Дополнительные папки старый редактор берёт из этого файла.
+    let listed = std::fs::read_to_string(editor.join("_plugin").join("user.path")).unwrap_or_default();
+    folders.extend(
+        listed.lines().map(|l| l.trim_start_matches('\u{feff}').trim()).filter(|l| !l.is_empty() && !l.starts_with(';')).map(PathBuf::from),
+    );
+    folders.extend(more);
+    let mut child = quiet(program)
+        .arg(editor)
+        .args(folders)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| t!("не удалось запустить хозяина плагинов: {}", e))?;
+    if let Some(input) = child.stdin.take() {
+        let _ = sender.send(Event::Started(input));
+    }
+    if let Some(output) = child.stdout.take() {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            // Окно закрыли: ответов больше не будет. Ввод хозяина закрылся вместе с ним, и он выходит сам.
+            if sender.send(Event::Line(line.split('\t').map(unpack).collect())).is_err() {
+                break;
+            }
+            wake();
+        }
+    }
+    let _ = child.wait();
+    Ok(())
+}
+
+impl App {
+    /// Запустить хозяина плагинов, если папка старого редактора указана.
+    pub(super) fn start_bridge(&mut self, ctx: &egui::Context) {
+        let Some(editor) = self.settings.old_editor.clone().filter(|_| self.bridge.events.is_none()) else { return };
+        let home = self.settings_path.as_deref().and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_owned);
+        let (trust, more) = (self.settings.trust_downloaded, self.settings.plugin_folder.clone().into_iter().collect());
+        let (sender, events) = channel();
+        self.bridge = Bridge { shown: self.bridge.shown, events: Some(events), ..Bridge::default() };
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = serve(&editor, &home.join("bridge"), trust, more, &sender, &|| ctx.request_repaint());
+            let _ = sender.send(Event::Stopped(result.err()));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Остановить хозяина: его окна закрываются вместе с ним.
+    pub(super) fn stop_bridge(&mut self) {
+        self.tell(&["quit"]);
+        self.bridge = Bridge { shown: self.bridge.shown, ..Bridge::default() };
+    }
+
+    fn tell(&mut self, words: &[&str]) {
+        if let Some(input) = &mut self.bridge.input {
+            let line = words.iter().map(|w| pack(w)).collect::<Vec<_>>().join("\t");
+            // Хозяин мог уже закрыться: об этом скажет событие «остановился».
+            let _ = writeln!(input, "{line}").and_then(|()| input.flush());
+        }
+    }
+
+    pub(super) fn poll_bridge(&mut self, ctx: &egui::Context) {
+        loop {
+            let event = match self.bridge.events.as_ref().map(Receiver::try_recv) {
+                Some(Ok(event)) => event,
+                Some(Err(TryRecvError::Disconnected)) => Event::Stopped(None),
+                Some(Err(TryRecvError::Empty)) | None => return,
+            };
+            match event {
+                Event::Started(input) => self.bridge.input = Some(input),
+                Event::Line(words) => {
+                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                    self.bridge_line(&words, ctx);
+                }
+                Event::Stopped(problem) => {
+                    let blocked = self.bridge.blocked;
+                    let mut notes = std::mem::take(&mut self.bridge.notes);
+                    notes.extend(problem);
+                    if self.bridge.ready {
+                        notes.push(t!("Хозяин плагинов закрылся").to_owned());
+                    }
+                    // Папка остаётся в настройках; запустить снова можно кнопкой.
+                    self.bridge = Bridge { shown: self.bridge.shown || !notes.is_empty() || blocked, notes, blocked, ..Bridge::default() };
+                }
+            }
+        }
+    }
+
+    fn bridge_line(&mut self, words: &[&str], ctx: &egui::Context) {
+        let word = |i: usize| words.get(i).copied().unwrap_or_default();
+        match word(0) {
+            "ask" => match self.answer_plugin(&words[1..], ctx) {
+                Ok(reply) => {
+                    let mut line = vec!["ok"];
+                    line.extend(reply.iter().map(String::as_str));
+                    self.tell(&line);
+                }
+                Err(message) => self.tell(&["err", &message]),
+            },
+            "plugin" => self.bridge.plugins.push(OldPlugin {
+                kind: word(1).to_owned(),
+                path: word(2).to_owned(),
+                class: word(3).to_owned(),
+                menu: word(4).to_owned(),
+                hint: format!("{} {}", word(6), word(5)).trim().to_owned(),
+                extension: word(7).trim_start_matches(['*', '.']).to_owned(),
+            }),
+            "ready" => self.bridge.ready = true,
+            "blocked" => {
+                self.bridge.blocked = true;
+                self.bridge.shown = true;
+            }
+            "bad" => self.bridge.notes.push(format!("{}: {}", file_name(Path::new(word(1))), word(2))),
+            "missing" => self.bridge.notes.push(t!("плагин попросил то, чего здесь нет: {}", word(1))),
+            "note" => self.bridge.notes.push(format!("{}: {}", word(1), word(2))),
+            "error" => self.error = Some(if word(1).is_empty() { word(2).to_owned() } else { format!("{}: {}", word(1), word(2)) }),
+            "empty" => self.error = Some(t!("{}: плагин не смог прочитать файл {}", word(1), file_name(Path::new(word(2))))),
+            "fatal" => self.bridge.notes.push(word(1).to_owned()),
+            "done" => self.say(t!("Плагин «{}» запущен", word(1))),
+            "imported" => {
+                match std::fs::read(word(1)).map_err(|e| e.to_string()).and_then(|b| Pmx::from_bytes(&b).map_err(|e| e.to_string())) {
+                    Ok(pmx) => self.install_new(pmx, PathBuf::from(word(2))),
+                    Err(message) => self.error = Some(message),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ответить на вопрос плагина. Первое слово — что спрашивают.
+    pub fn answer_plugin(&mut self, words: &[&str], ctx: &egui::Context) -> Result<Vec<String>, String> {
+        let word = |i: usize| words.get(i).copied().unwrap_or_default();
+        // На эти вопросы есть ответ и без модели.
+        match word(0) {
+            "redraw" => {
+                ctx.request_repaint();
+                return Ok(Vec::new());
+            }
+            "camera" => return self.camera_words(word(1)),
+            "view" => return self.view_option(word(1), &numbers(word(2)), ctx),
+            "look" => {
+                let v = numbers::<f32>(word(1));
+                if v.iter().any(|x| !x.is_finite()) || !matches!(v.len(), 3 | 9) {
+                    return Err(t!("неверное положение камеры").to_owned());
+                }
+                self.camera.target = Vec3::new(v[0], v[1], v[2]);
+                if v.len() == 9 {
+                    let back = Vec3::new(v[3], v[4], v[5]) - self.camera.target;
+                    if back.length() > 1e-4 {
+                        let way = back.normalize();
+                        self.camera.distance = back.length();
+                        self.camera.yaw = way.x.atan2(-way.z);
+                        self.camera.pitch = way.y.clamp(-1.0, 1.0).asin();
+                    }
+                }
+                return Ok(Vec::new());
+            }
+            "cursor" => {
+                if let [x, y, z] = numbers::<f32>(word(1))[..] {
+                    self.bridge.cursor = [x, y, z];
+                }
+                return Ok(Vec::new());
+            }
+            "figure" => return figure_file(word(1), &numbers(word(2))),
+            "open" => {
+                self.request(Pending::Open(PathBuf::from(word(1))), ctx);
+                return Ok(Vec::new());
+            }
+            _ => {}
+        }
+        let Some(model) = &mut self.model else { return Err(t!("Сначала откройте модель").to_owned()) };
+        let pmx = model.doc.pmx();
+        let list = |name: &str| pmx_script::LISTS.iter().find(|(_, n)| *n == name).map(|(l, _)| *l);
+        match word(0) {
+            "path" => Ok(vec![model.doc.path().map(|p| p.display().to_string()).unwrap_or_default()]),
+            "state" => {
+                let revision = model.doc.revision();
+                let path = temp_folder()?.join(format!("model-{}.pmx", std::process::id()));
+                if self.bridge.written.as_ref().is_none_or(|(_, r)| *r != revision) {
+                    // PEPlugin.dll читает в морфах двухбайтный номер вершины со знаком и теряет всё, что дальше
+                    // 32767-й. С четырьмя байтами терять нечего.
+                    let mut wide = pmx.clone();
+                    wide.header.index_sizes.vertex = pmx::IndexSize::Four;
+                    let bytes = wide.to_bytes().map_err(|e| e.to_string())?;
+                    std::fs::write(&path, bytes).map_err(|e| t!("не удалось записать {}: {}", path.display(), e))?;
+                    self.bridge.written = Some((path.clone(), revision));
+                }
+                Ok(vec![path.display().to_string(), model.doc.path().unwrap_or(&model.source).display().to_string()])
+            }
+            "update" => {
+                let bytes = std::fs::read(word(1)).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
+                let mut next = Pmx::from_bytes(&bytes).map_err(|e| e.to_string())?;
+                keep_untouched(pmx, &mut next);
+                // Пока плагин держит отмену, его правки складываются в один шаг.
+                if word(2) == "1" {
+                    model.doc.extend("Плагин", Sections::ALL, |p| *p = next);
+                } else {
+                    model.doc.edit("Плагин", Sections::ALL, |p| *p = next);
+                }
+                model.reconcile();
+                Ok(Vec::new())
+            }
+            "count" => Ok(vec![
+                match word(1) {
+                    "vertices" => pmx.vertices.len(),
+                    "faces" => pmx.faces.len() / 3,
+                    "ik" => pmx.bones.iter().filter(|b| b.flags.contains(pmx::BoneFlags::IK)).count(),
+                    "undo" => model.doc.undo_steps(),
+                    "redo" => usize::from(model.doc.redo_label().is_some()),
+                    name => list(name).map_or(0, |l| l.len(pmx)),
+                }
+                .to_string(),
+            ]),
+            "selected" => Ok(vec![match word(1) {
+                "vertices" => joined(model.selected_vertices()),
+                "faces" => joined(mesh::selected_triangles(pmx, &model.vertex_selection)),
+                "unmasked" => joined(model.masked.iter().enumerate().filter(|(_, masked)| !**masked).map(|(i, _)| i)),
+                "shown" => joined(model.hidden.iter().enumerate().filter(|(_, hidden)| !**hidden).map(|(i, _)| i)),
+                name => list(name).map(|l| joined(model.selection.get(l).all())).unwrap_or_default(),
+            }]),
+            "select" => {
+                let picked = numbers::<usize>(word(2));
+                match word(1) {
+                    "vertices" => model.select_vertices(picked, SelectMode::Replace),
+                    "unmasked" => {
+                        // Пустой список у старого редактора значил «показать всё».
+                        let mut mask = vec![!picked.is_empty(); pmx.vertices.len()];
+                        picked.iter().for_each(|i| mask.get_mut(*i).into_iter().for_each(|m| *m = false));
+                        model.set_mask(mask);
+                    }
+                    "faces" => {
+                        let all = mesh::triangles(pmx);
+                        let corners = picked.iter().filter_map(|i| all.get(*i)).flat_map(|t| &pmx.faces[t.start..t.start + 3]);
+                        let corners: Vec<usize> = corners.map(|v| *v as usize).collect();
+                        model.select_vertices(corners, SelectMode::Replace);
+                    }
+                    name => {
+                        if let Some(l) = list(name) {
+                            self.select_many(l, &picked);
+                        }
+                    }
+                }
+                Ok(Vec::new())
+            }
+            "resize" => {
+                let factor: f32 = word(1).parse().unwrap_or(1.0);
+                model.doc.edit("Размер модели", Sections::ALL, |p| {
+                    pmx_doc::merge::transform(p, factor, [0.0; 3]);
+                    if word(2) == "1" && factor > 0.0 {
+                        p.materials.iter_mut().for_each(|m| m.edge_size *= factor);
+                    }
+                });
+                model.reconcile();
+                Ok(Vec::new())
+            }
+            "undo" => {
+                self.undo();
+                Ok(Vec::new())
+            }
+            "redo" => {
+                self.redo();
+                Ok(Vec::new())
+            }
+            "save" => {
+                if self.save_as(PathBuf::from(word(1))) {
+                    Ok(Vec::new())
+                } else {
+                    Err(self.error.clone().unwrap_or_default())
+                }
+            }
+            other => Err(t!("плагин попросил то, чего здесь нет: {}", other)),
+        }
+    }
+
+    fn camera_words(&self, what: &str) -> Result<Vec<String>, String> {
+        let area = self.view_area.size().max(egui::vec2(1.0, 1.0));
+        // Матрицы D3D пишутся по строкам и умножаются слева — это столбцы здешних матриц подряд.
+        let matrix = |m: Mat4| m.to_cols_array().to_vec();
+        let view = self.camera.view();
+        let axis = |i: usize| view.row(i).truncate();
+        let values = match what {
+            "target" => self.camera.target.to_array().to_vec(),
+            "position" => self.camera.eye().to_array().to_vec(),
+            "up" => axis(1).to_array().to_vec(),
+            "axes" => [axis(0), axis(1), axis(2)].iter().flat_map(|a| a.to_array()).collect(),
+            "view" => matrix(view),
+            "projection" => matrix(self.camera.projection(area.x / area.y)),
+            "size" => vec![area.x.round(), area.y.round()],
+            "cursor" => self.bridge.cursor.to_vec(),
+            other => return Err(t!("плагин попросил то, чего здесь нет: {}", other)),
+        };
+        Ok(vec![joined(values)])
+    }
+
+    /// Настройка 3D-вида для плагина; непустые числа её меняют.
+    fn view_option(&mut self, name: &str, new: &[f32], ctx: &egui::Context) -> Result<Vec<String>, String> {
+        fn flag(place: &mut bool, new: &[f32]) -> Vec<f32> {
+            if let [v] = new {
+                *place = *v != 0.0;
+            }
+            vec![f32::from(*place)]
+        }
+        fn three(place: &mut [f32; 3], new: &[f32]) -> Vec<f32> {
+            if let Ok(v) = new.try_into() {
+                *place = v;
+            }
+            place.to_vec()
+        }
+        fn size(place: &mut f32, new: &[f32]) -> Vec<f32> {
+            if let [v] = new {
+                *place = v.clamp(0.0, 100.0);
+            }
+            vec![*place]
+        }
+        if new.iter().any(|x| !x.is_finite()) {
+            return Err(t!("неверное положение камеры").to_owned());
+        }
+        ctx.request_repaint();
+        let show = &mut self.settings.display;
+        let values = match name {
+            "background" => {
+                let mut now = show.background.unwrap_or_else(|| crate::theme::view_background(ctx.global_style().visuals.dark_mode));
+                let values = three(&mut now, new);
+                if new.len() == 3 {
+                    show.background = Some(now);
+                }
+                values
+            }
+            "light" => three(&mut show.light_color, new),
+            // Нулевое направление света ничего бы не осветило.
+            "direction" if new.len() == 3 && new.iter().all(|x| *x == 0.0) => show.light.to_vec(),
+            "direction" => three(&mut show.light, new),
+            "points" => flag(&mut show.points, new),
+            "normals" => flag(&mut show.normals, new),
+            "normal_length" => size(&mut show.normal_length, new),
+            "edge_scale" => size(&mut show.edge_scale, new),
+            "bones" => flag(&mut self.show_bones, new),
+            "bodies" => flag(&mut self.show_bodies, new),
+            "joints" => flag(&mut self.show_joints, new),
+            "edges" => flag(&mut self.show_edges, new),
+            other => return Err(t!("плагин попросил то, чего здесь нет: {}", other)),
+        };
+        Ok(vec![joined(values)])
+    }
+
+    /// Пункты меню для плагинов старого редактора.
+    pub(super) fn old_plugin_menu(&mut self, ui: &mut egui::Ui) {
+        if self.settings.old_editor.is_none() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        if self.bridge.events.is_none() && self.bridge.notes.is_empty() && !self.bridge.blocked {
+            self.start_bridge(&ctx);
+        }
+        let mut chosen = None;
+        ui.menu_button(t!("Плагины старого редактора"), |ui| {
+            if self.bridge.plugins.is_empty() {
+                ui.weak(if self.bridge.events.is_some() && !self.bridge.ready {
+                    t!("Загружаются…")
+                } else {
+                    t!("Плагинов не найдено")
+                });
+            }
+            let room = (ctx.content_rect().height() - 80.0).max(200.0);
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                for plugin in self.bridge.plugins.iter().filter(|p| !p.menu.is_empty()) {
+                    let title = match plugin.kind.as_str() {
+                        "import" => t!("Импорт: {}", plugin.menu),
+                        "export" => t!("Экспорт: {}", plugin.menu),
+                        "check" => t!("Проверка: {}", plugin.menu),
+                        _ => plugin.menu.clone(),
+                    };
+                    let ready = plugin.kind == "import" || self.model.is_some();
+                    if ui.add_enabled(ready, egui::Button::new(title)).on_hover_text(plugin.hint.as_str()).clicked() {
+                        ui.close();
+                        chosen = Some(plugin.clone());
+                    }
+                }
+            });
+        });
+        if let Some(plugin) = chosen {
+            self.start_old_plugin(&plugin, &ctx);
+        }
+    }
+
+    fn start_old_plugin(&mut self, plugin: &OldPlugin, ctx: &egui::Context) {
+        let words = |command: &'static str| [command, plugin.path.as_str(), plugin.class.as_str()];
+        let dialog = || self.dialog_here().add_filter(plugin.menu.as_str(), &[plugin.extension.as_str()]);
+        match plugin.kind.as_str() {
+            "import" => {
+                if let Some(path) = dialog().pick_file() {
+                    self.request(Pending::OldImport { module: plugin.path.clone(), class: plugin.class.clone(), file: path }, ctx);
+                }
+            }
+            "export" => {
+                if let Some(path) = dialog().save_file() {
+                    let [a, b, c] = words("export");
+                    self.tell(&[a, b, c, &path.display().to_string()]);
+                }
+            }
+            "check" => {
+                self.bridge.shown = true;
+                self.tell(&words("check"));
+            }
+            _ => self.tell(&words("run")),
+        }
+    }
+
+    pub(super) fn old_import(&mut self, module: &str, class: &str, file: &Path) {
+        self.tell(&["import", module, class, &file.display().to_string()]);
+    }
+
+    /// Окно, где указывают папку старого редактора и видно, что случилось с его плагинами.
+    pub(super) fn bridge_ui(&mut self, ctx: &egui::Context) {
+        if !self.bridge.shown {
+            return;
+        }
+        let mut open = true;
+        let mut next = self.settings.clone();
+        let mut again = false;
+        egui::Window::new(t!("Плагины старого редактора")).open(&mut open).default_pos(egui::pos2(440.0, 130.0)).default_width(460.0).show(ctx, |ui| {
+            ui.label(t!("Плагины .dll работают через библиотеки старого PMX Editor. Укажите папку, где он лежит: сам он не запускается и не меняется."));
+            ui.horizontal(|ui| {
+                ui.label(next.old_editor.as_ref().map_or_else(|| t!("папка не указана").to_owned(), |p| p.display().to_string()));
+                if ui.button(t!("Указать…")).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    next.old_editor = Some(folder);
+                }
+                if next.old_editor.is_some() && ui.button(t!("Сбросить")).clicked() {
+                    next.old_editor = None;
+                }
+            });
+            ui.weak(t!("Плагин — это программа: он может всё, что можете вы. Подключайте только те, которым доверяете."));
+            if self.bridge.blocked {
+                ui.colored_label(
+                    WARNING_COLOR,
+                    t!("Windows не дала загрузить файлы: они помечены как скачанные из интернета. Если вы им доверяете, включите разрешение ниже."),
+                );
+            }
+            ui.checkbox(&mut next.trust_downloaded, t!("Загружать и те плагины, что скачаны из интернета"));
+            ui.separator();
+            if self.bridge.ready {
+                ui.label(t!("Найдено плагинов: {}", self.bridge.plugins.len()));
+            } else if self.bridge.events.is_some() {
+                ui.label(t!("Загружаются…"));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+            for note in &self.bridge.notes {
+                ui.colored_label(WARNING_COLOR, note);
+            }
+            again = ui.add_enabled(next.old_editor.is_some(), egui::Button::new(t!("Загрузить заново"))).clicked();
+        });
+        self.bridge.shown = open;
+        let changed = (&next.old_editor, next.trust_downloaded) != (&self.settings.old_editor, self.settings.trust_downloaded);
+        if changed {
+            self.change_settings(next, ctx);
+        }
+        if changed || again {
+            self.stop_bridge();
+            self.start_bridge(ctx);
+        }
+    }
+
+    /// Загружены ли плагины старого редактора: их имена классов.
+    pub fn old_plugins(&self) -> Option<Vec<String>> {
+        self.bridge.ready.then(|| self.bridge.plugins.iter().map(|p| p.class.clone()).collect())
+    }
+
+    /// Что сказал хозяин плагинов, если что-то пошло не так.
+    pub fn old_plugin_notes(&self) -> &[String] {
+        &self.bridge.notes
+    }
+
+    /// Запустить плагин по имени класса; импорту и экспорту нужен ещё файл.
+    pub fn run_old_plugin(&mut self, class: &str, file: Option<&Path>) -> bool {
+        let Some(plugin) = self.bridge.plugins.iter().find(|p| p.class == class) else { return false };
+        let command = match plugin.kind.as_str() {
+            kind @ ("import" | "export" | "check") => kind,
+            _ => "run",
+        };
+        let (command, path) = (command.to_owned(), plugin.path.clone());
+        let file = file.map(|f| f.display().to_string()).unwrap_or_default();
+        self.tell(&[&command, &path, class, &file]);
+        true
+    }
+
+    pub(super) fn show_bridge(&mut self, ctx: &egui::Context) {
+        self.bridge.shown = true;
+        self.start_bridge(ctx);
+    }
+}
+
+/// Вернуть то, что изменил не плагин, а библиотека старого редактора: она заново собирает таблицу
+/// текстур (повторы и неиспользуемые пропадают) пересчитывает оси костей с ошибкой округления и по-своему записывает кости без конца.
+fn keep_untouched(old: &Pmx, next: &mut Pmx) {
+    let mut table = old.textures.clone();
+    let names = std::mem::take(&mut next.textures);
+    let mut place = |index: &mut i32, before: Option<i32>| {
+        let Some(name) = usize::try_from(*index).ok().and_then(|i| names.get(i)) else { return };
+        let same = |i: &i32| usize::try_from(*i).ok().and_then(|i| old.textures.get(i)) == Some(name);
+        *index = before.filter(same).unwrap_or_else(|| {
+            let found = table.iter().position(|t| t == name).unwrap_or_else(|| {
+                table.push(name.clone());
+                table.len() - 1
+            });
+            found as i32
+        });
+    };
+    for (i, m) in next.materials.iter_mut().enumerate() {
+        let before = old.materials.get(i).filter(|b| b.name == m.name);
+        place(&mut m.texture, before.map(|b| b.texture));
+        place(&mut m.sphere, before.map(|b| b.sphere));
+        if let pmx::Toon::Texture(toon) = &mut m.toon {
+            let before = before.and_then(|b| if let pmx::Toon::Texture(t) = b.toon { Some(t) } else { None });
+            place(toon, before);
+        }
+    }
+    next.textures = table;
+    next.header.index_sizes = old.header.index_sizes;
+    for (b, before) in next.bones.iter_mut().zip(&old.bones).filter(|(b, before)| b.name == before.name) {
+        // «Конца нет» библиотека всегда записывает ссылкой на кость −1, даже если это был нулевой сдвиг.
+        let tail = pmx::BoneFlags::TAIL_IS_BONE;
+        if b.flags.contains(tail) && b.tail_bone < 0 && !before.flags.contains(tail) && before.tail_offset == [0.0; 3] {
+            b.flags.set(tail, false);
+            b.tail_offset = [0.0; 3];
+        }
+        for (axis, was) in [(&mut b.local_x, before.local_x), (&mut b.local_z, before.local_z)] {
+            if axis.iter().zip(was).all(|(a, w)| (*a - w).abs() < 1e-5) {
+                *axis = was;
+            }
+        }
+    }
+}
+
+/// Фигура отдельным файлом: плагин вставит её в свою копию модели.
+fn figure_file(kind: &str, v: &[f32]) -> Result<Vec<String>, String> {
+    let count = |x: f32| (x.max(1.0) as usize).min(256);
+    let figure = match (kind, v) {
+        ("box", &[x, y, z]) => Figure::Cube { size: [x, y, z] },
+        ("sphere", &[radius, slices, stacks]) => Figure::Sphere { radius, slices: count(slices), stacks: count(stacks) },
+        ("cylinder", &[bottom, top, height, slices, stacks]) => {
+            Figure::Cylinder { bottom, top, height, slices: count(slices), stacks: count(stacks) }
+        }
+        ("torus", &[inner, outer, sides, rings]) => Figure::Torus { inner, outer, sides: count(sides), rings: count(rings) },
+        _ => return Err(t!("плагин попросил то, чего здесь нет: {}", kind)),
+    };
+    let mut pmx = Pmx::default();
+    pmx_doc::primitive::create(
+        &mut pmx,
+        &figure,
+        &FigureOptions { name: kind.to_owned(), position: [0.0; 3], material: None, bone: false, body: false, soft_body: false },
+    );
+    let path = temp_folder()?.join(format!("figure-{}.pmx", std::process::id()));
+    std::fs::write(&path, pmx.to_bytes().map_err(|e| e.to_string())?).map_err(|e| t!("не удалось записать {}: {}", path.display(), e))?;
+    Ok(vec![path.display().to_string()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_survive_the_pipe() {
+        for text in ["C:\\новая\\test", "две\nстроки\tи табуляция", "", "\\\\n"] {
+            assert_eq!(unpack(&pack(text)), text);
+            assert!(!pack(text).contains(['\n', '\t']));
+        }
+    }
+}

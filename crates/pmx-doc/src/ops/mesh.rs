@@ -51,7 +51,7 @@ fn position(pmx: &Pmx, vertex: u32) -> Option<Vec3> {
 /// номер и вершины и кладёт в выход столько треугольников, сколько нужно:
 /// ни одного (удалить), тот же (оставить), другой или несколько. Всё, что
 /// положено, остаётся в том же материале.
-fn rebuild(pmx: &mut Pmx, mut each: impl FnMut(usize, [u32; 3], &mut Vec<u32>)) {
+pub(crate) fn rebuild(pmx: &mut Pmx, mut each: impl FnMut(usize, [u32; 3], &mut Vec<u32>)) {
     let ranges = material_ranges(pmx);
     let owned_end = ranges.last().map_or(0, |r| r.end);
     let mut faces = Vec::with_capacity(pmx.faces.len());

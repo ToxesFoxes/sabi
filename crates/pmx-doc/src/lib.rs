@@ -5,17 +5,25 @@
 //! ровно то состояние, что было, — без отдельного «обратного действия» для
 //! каждой операции, в котором можно ошибиться.
 
+pub mod assist;
+pub mod auto_weights;
 pub mod build;
 pub mod cleanup;
 pub mod csv;
 pub mod frames;
 mod history;
+pub mod lost;
 pub mod merge;
 pub mod morphs;
 pub mod names;
 pub mod ops;
+pub mod primitive;
 mod sections;
+pub mod softbody;
 pub mod spread;
+pub mod tags;
+pub mod take;
+pub mod transfer;
 pub mod transform;
 pub mod weights;
 
@@ -179,6 +187,24 @@ impl Document {
         result
     }
 
+    /// Дополнить последнюю правку, даже если она меняла другие разделы: шаг
+    /// отмены остаётся один. Если шаг не последний, правка станет отдельной.
+    pub fn extend(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx)) {
+        if !self.redo.is_empty() || self.undo.last().is_none_or(|e| e.revision_after != self.revision) {
+            return self.edit(label, sections, apply);
+        }
+        let mut before = Saved::capture(&self.pmx, sections);
+        apply(&mut self.pmx);
+        let changed = before.differing(&self.pmx);
+        before.retain(changed);
+        self.revision = self.fresh_revision();
+        if let Some(entry) = self.undo.last_mut() {
+            entry.revision_after = self.revision;
+            entry.saved.absorb(before);
+        }
+        self.changes |= changed;
+    }
+
     /// Закончить серию сливаемых правок: следующая начнёт новый шаг истории.
     pub fn seal(&mut self) {
         self.merge = None;
@@ -212,6 +238,11 @@ impl Document {
         while self.undo.len() > 1 && (self.undo.len() > MAX_UNDO_STEPS || bytes > MAX_UNDO_BYTES) {
             bytes -= self.undo.remove(0).saved.bytes();
         }
+    }
+
+    /// Сколько шагов можно отменить.
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
     }
 
     /// Что будет отменено следующей командой «Отменить».

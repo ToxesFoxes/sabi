@@ -81,6 +81,15 @@ fn material_edits_reach_the_screen_without_reloading_the_model() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(render(&model), [0, 0, 255, 255]);
 
+    // Морф гасит картинку: половина синего, а при нулевой непрозрачности картинки не видно вовсе.
+    let mut painted = pmx_render::describe_materials(&pmx);
+    painted[0].tints[0] = [1.0, 1.0, 0.5, 1.0];
+    gpu.renderer.write_material_colors(&gpu.queue, &model, &painted);
+    assert!((126..=129).contains(&render(&model)[2]), "{:?}", render(&model));
+    painted[0].tints[0] = [0.0; 4];
+    gpu.renderer.write_material_colors(&gpu.queue, &model, &painted);
+    assert_eq!(render(&model), [255, 255, 255, 255]);
+
     // Файла нет: сообщение об этом, материал рисуется без текстуры.
     pmx.textures.push("нет такого.png".into());
     pmx.materials[0].texture = 1;
@@ -251,4 +260,72 @@ fn vertex_points_are_drawn_and_only_marks_show_through_the_model() {
     assert_eq!(render(&model, true), [0, 0, 255, 255]);
     gpu.renderer.set_points(&gpu.device, &mut model, &[], &[]);
     assert_eq!(render(&model, true), [255, 255, 255, 255]);
+}
+
+#[test]
+fn hidden_faces_wire_and_normals_follow_their_switches() {
+    let Some(gpu) = gpu() else { return };
+    let pmx = quad([1.0, 1.0, 1.0]);
+    let mut model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, Path::new("."), &PrepareOptions::default()));
+    let shot = |model: &ModelGpu, s: &FrameSettings| gpu.render(SIZE, SIZE, &camera(), Some(model), s).unwrap();
+    let lit = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 128).count();
+    let whole = lit(&shot(&model, &settings()));
+    gpu.renderer.set_mask(&gpu.device, &mut model, &pmx, &[true, false]);
+    let half = lit(&shot(&model, &settings()));
+    assert!(half > whole / 3 && half < whole * 2 / 3, "скрыта одна грань из двух: {half} из {whole}");
+    gpu.renderer.set_mask(&gpu.device, &mut model, &pmx, &[true, true]);
+    assert_eq!(lit(&shot(&model, &settings())), 0);
+    gpu.renderer.set_mask(&gpu.device, &mut model, &pmx, &[]);
+    assert_eq!(lit(&shot(&model, &settings())), whole);
+
+    // Одни рёбра, без поверхности; ребро с несуществующей вершиной не мешает.
+    gpu.renderer.set_wire(&gpu.device, &mut model, &[[0, 1], [1, 2], [2, 3], [3, 0], [0, 77]]);
+    let wire = FrameSettings { show_wire: true, hide_surface: true, wire_color: [1.0; 4], ..settings() };
+    let drawn = shot(&model, &wire);
+    let lines = drawn.as_chunks::<4>().0.iter().filter(|p| p[0] > 40).count();
+    assert!(lines > 20 && centre(&drawn) == [0, 0, 0, 255], "{lines} {:?}", centre(&drawn));
+    let mut camera = camera();
+    camera.look_from(90.0, 0.0);
+    let side = |length| gpu.render(SIZE, SIZE, &camera, Some(&model), &FrameSettings { normal_length: length, ..settings() }).unwrap();
+    let blue = |pixels: Vec<u8>| pixels.as_chunks::<4>().0.iter().filter(|p| p[2] > 60).count();
+    assert!(blue(side(3.0)) > blue(side(0.0)) + 5);
+}
+
+#[test]
+fn the_model_throws_a_shadow_on_the_floor_and_on_itself() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("pmx-render-shadow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Toon: сверху белый, снизу чёрный.
+    image::save_buffer(dir.join("toon.png"), &[255, 255, 255, 255, 0, 0, 0, 255], 1, 2, image::ColorType::Rgba8).unwrap();
+    // Большой квадрат принимает тень, малый висит между ним и светом.
+    let mut pmx = quad([1.0, 1.0, 1.0]);
+    pmx.textures.push("toon.png".into());
+    pmx.materials[0].toon = Toon::Texture(0);
+    pmx.materials[0].flags = MaterialFlags::RECEIVE_SHADOW;
+    let first = pmx.vertices.len() as u32;
+    for v in pmx.vertices.clone() {
+        let [x, y, _] = v.position;
+        pmx.vertices.push(Vertex { position: [x * 0.3 + 3.0, (y - 5.0) * 0.3 + 5.0, -3.0], ..v });
+    }
+    pmx.faces.extend([0, 1, 2, 0, 2, 3].map(|v| v + first));
+    let caster =
+        Material { flags: MaterialFlags::CAST_SHADOW | MaterialFlags::GROUND_SHADOW, ambient: [0.0, 1.0, 0.0], ..pmx.materials[0].clone() };
+    pmx.materials.push(caster);
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let base = FrameSettings { light_direction: [-1.0, 0.0, 1.0].into(), show_edges: false, ..settings() };
+    let shot = |s: &FrameSettings| centre(&gpu.render(SIZE, SIZE, &camera(), Some(&model), s).unwrap());
+    assert!(shot(&base)[0] > 200, "без теней середина освещена: {:?}", shot(&base));
+    assert!(shot(&FrameSettings { self_shadow: true, ..base.clone() })[0] < 60, "малый квадрат заслоняет свет");
+
+    let mut above = camera();
+    above.look_from(180.0, 60.0);
+    let floor = FrameSettings { background: [0.5; 3], light_direction: [0.0, -1.0, 1.0].into(), show_edges: false, ..settings() };
+    let dark = |ground_shadow| {
+        let pixels = gpu.render(SIZE, SIZE, &above, Some(&model), &FrameSettings { ground_shadow, ..floor.clone() }).unwrap();
+        pixels.as_chunks::<4>().0.iter().filter(|p| p[0].abs_diff(77) < 4 && p[0] == p[1] && p[1] == p[2]).count()
+    };
+    assert_eq!(dark(false), 0);
+    assert!(dark(true) > 10, "тень на полу: {}", dark(true));
 }

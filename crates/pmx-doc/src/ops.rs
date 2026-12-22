@@ -14,6 +14,9 @@ use crate::Sections;
 
 pub mod batch;
 pub mod mesh;
+pub mod shape;
+pub mod skeleton;
+pub mod uv;
 
 /// Куда попал каждый элемент списка после операции.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +158,12 @@ pub enum List {
     Frames,
     Bodies,
     Joints,
+    SoftBodies,
 }
+
+/// Все списки в порядке вкладок редактора.
+pub const LISTS: [List; 8] =
+    [List::Textures, List::Materials, List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints, List::SoftBodies];
 
 impl List {
     pub fn len(self, pmx: &Pmx) -> usize {
@@ -167,6 +175,7 @@ impl List {
             List::Frames => pmx.display_frames.len(),
             List::Bodies => pmx.rigid_bodies.len(),
             List::Joints => pmx.joints.len(),
+            List::SoftBodies => pmx.soft_bodies.len(),
         }
     }
 
@@ -180,6 +189,7 @@ impl List {
             List::Frames => Sections::FRAMES,
             List::Bodies => Sections::BODIES | Sections::JOINTS | Sections::MORPHS | Sections::SOFT_BODIES,
             List::Joints => Sections::JOINTS,
+            List::SoftBodies => Sections::SOFT_BODIES,
         }
     }
 
@@ -344,7 +354,7 @@ fn retarget(pmx: &mut Pmx, list: List, map: &Remap) -> usize {
         List::Bones => retarget_bones(pmx, map, &[]),
         List::Morphs => retarget_morphs(pmx, map),
         List::Bodies => return retarget_bodies(pmx, map),
-        List::Frames | List::Joints => {}
+        List::Frames | List::Joints | List::SoftBodies => {}
     }
     0
 }
@@ -358,6 +368,7 @@ fn apply(pmx: &mut Pmx, list: List, map: &Remap) {
         List::Frames => map.apply(&mut pmx.display_frames),
         List::Bodies => map.apply(&mut pmx.rigid_bodies),
         List::Joints => map.apply(&mut pmx.joints),
+        List::SoftBodies => map.apply(&mut pmx.soft_bodies),
     }
 }
 
@@ -487,7 +498,7 @@ pub fn move_item(pmx: &mut Pmx, list: List, from: usize, to: usize) -> Remap {
 }
 
 /// Освободить место `at` под новый объект: ссылки на всё, что стоит дальше, сдвигаются.
-fn make_room(pmx: &mut Pmx, list: List, at: usize) -> usize {
+pub(crate) fn make_room(pmx: &mut Pmx, list: List, at: usize) -> usize {
     let len = list.len(pmx);
     let at = at.min(len);
     retarget(pmx, list, &Remap::insertion(len, at));
@@ -535,6 +546,10 @@ pub fn add(pmx: &mut Pmx, list: List, at: usize, after: Option<usize>) -> Option
         List::Joints => {
             pmx.joints.insert(at, Joint { name: "Новое соединение".to_owned(), name_en: "new joint".to_owned(), ..Joint::default() })
         }
+        List::SoftBodies => pmx.soft_bodies.insert(
+            at,
+            SoftBody { name: "Новое мягкое тело".to_owned(), name_en: "new soft body".to_owned(), ..SoftBody::default() },
+        ),
         List::Materials => return None,
     }
     Some(at)
@@ -564,6 +579,7 @@ pub fn duplicate(pmx: &mut Pmx, list: List, index: usize) -> Option<usize> {
         }),
         List::Bodies => copy(&mut pmx.rigid_bodies, index, |b| b.name.push('+')),
         List::Joints => copy(&mut pmx.joints, index, |j| j.name.push('+')),
+        List::SoftBodies => copy(&mut pmx.soft_bodies, index, |b| b.name.push('+')),
         List::Textures | List::Materials => return None,
     }
     Some(at)

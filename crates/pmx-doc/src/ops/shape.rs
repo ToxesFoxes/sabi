@@ -1,0 +1,631 @@
+//! Правка формы сетки: нож, выдавливание, отрыв граней, выравнивание,
+//! расширение выбора, виды привязки вершин.
+
+use std::collections::{BTreeSet, HashMap};
+
+use glam::Vec3;
+use mmd_format::pmx::*;
+
+use super::mesh::{self, rebuild};
+use crate::weights;
+
+/// Добавить грань в конец материала; без материала или с несуществующим — в последний,
+/// а если материалов нет, создаётся новый.
+pub fn add_triangle(pmx: &mut Pmx, material: Option<usize>, face: [u32; 3]) {
+    if pmx.materials.is_empty() {
+        pmx.materials
+            .push(Material { name: "материал".into(), diffuse: [0.8, 0.8, 0.8, 1.0], ambient: [0.4; 3], ..Material::default() });
+    }
+    let material = material.filter(|m| *m < pmx.materials.len()).unwrap_or(pmx.materials.len() - 1);
+    let end = super::material_ranges(pmx)[material].end;
+    pmx.faces.splice(end..end, face);
+    pmx.materials[material].index_count += 3;
+}
+
+/// Вершины с одинаковыми координатами считаются одной точкой: так сетка
+/// остаётся связной через швы развёртки.
+fn places(pmx: &Pmx) -> (Vec<usize>, usize) {
+    let mut known: HashMap<[u32; 3], usize> = HashMap::new();
+    let of = pmx
+        .vertices
+        .iter()
+        .map(|v| {
+            let next = known.len();
+            // Минус ноль и ноль — одно место.
+            *known.entry(v.position.map(|c| (c + 0.0).to_bits())).or_insert(next)
+        })
+        .collect();
+    (of, known.len())
+}
+
+/// Расширить выбор: добавить все вершины граней, которых он касается.
+pub fn grow(pmx: &Pmx, selected: &[usize]) -> Vec<usize> {
+    let (place, count) = places(pmx);
+    let mut on = vec![false; count];
+    selected.iter().filter_map(|v| place.get(*v)).for_each(|p| on[*p] = true);
+    let mut next = on.clone();
+    for face in pmx.faces.as_chunks::<3>().0 {
+        let Some(corners) = corners_of(&place, face) else { continue };
+        if corners.iter().any(|p| on[*p]) {
+            corners.iter().for_each(|p| next[*p] = true);
+        }
+    }
+    (0..place.len()).filter(|v| next[place[*v]]).collect()
+}
+
+/// Сузить выбор на один ряд граней.
+pub fn shrink(pmx: &Pmx, selected: &[usize]) -> Vec<usize> {
+    let mut outside = vec![true; pmx.vertices.len()];
+    selected.iter().for_each(|v| {
+        if let Some(slot) = outside.get_mut(*v) {
+            *slot = false;
+        }
+    });
+    let rest: Vec<usize> = (0..outside.len()).filter(|v| outside[*v]).collect();
+    let near: BTreeSet<usize> = grow(pmx, &rest).into_iter().collect();
+    selected.iter().copied().filter(|v| !near.contains(v)).collect()
+}
+
+fn corners_of(place: &[usize], face: &[u32; 3]) -> Option<[usize; 3]> {
+    Some([*place.get(face[0] as usize)?, *place.get(face[1] as usize)?, *place.get(face[2] as usize)?])
+}
+
+/// Все вершины кусков сетки, в которые попал выбор.
+pub fn linked(pmx: &Pmx, selected: &[usize]) -> Vec<usize> {
+    let (place, count) = places(pmx);
+    let mut root: Vec<usize> = (0..count).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    for face in pmx.faces.as_chunks::<3>().0 {
+        if let Some([a, b, c]) = corners_of(&place, face) {
+            let (a, b, c) = (find(&mut root, a), find(&mut root, b), find(&mut root, c));
+            root[b] = a;
+            root[c] = a;
+        }
+    }
+    let wanted: BTreeSet<usize> = selected.iter().filter_map(|v| place.get(*v)).map(|p| find(&mut root, *p)).collect();
+    (0..place.len()).filter(|v| wanted.contains(&find(&mut root, place[*v]))).collect()
+}
+
+/// Вершины одной половины модели: `right` — правая рука модели (X < 0).
+pub fn half(pmx: &Pmx, right: bool) -> Vec<usize> {
+    let side = |x: f32| if right { x < -1e-5 } else { x > 1e-5 };
+    pmx.vertices.iter().enumerate().filter(|(_, v)| side(v.position[0])).map(|(i, _)| i).collect()
+}
+
+/// Выровнять вершины по осям `axes`: по значению `target`, а без него — по среднему.
+pub fn align(pmx: &mut Pmx, vertices: &[usize], axes: [bool; 3], target: Option<[f32; 3]>) {
+    let chosen: Vec<usize> = vertices.iter().copied().filter(|v| *v < pmx.vertices.len()).collect();
+    if chosen.is_empty() {
+        return;
+    }
+    let sum = chosen.iter().fold(Vec3::ZERO, |sum, v| sum + Vec3::from(pmx.vertices[*v].position));
+    let place = target.unwrap_or((sum / chosen.len() as f32).into());
+    for v in chosen {
+        for axis in (0..3).filter(|axis| axes[*axis]) {
+            pmx.vertices[v].position[axis] = place[axis];
+        }
+    }
+}
+
+/// Разгладить форму: каждая вершина сдвигается к среднему соседей на долю `amount`.
+pub fn relax(pmx: &mut Pmx, vertices: &[usize], amount: f32) {
+    let (place, count) = places(pmx);
+    let mut near: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut at = vec![Vec3::ZERO; count];
+    pmx.vertices.iter().zip(&place).for_each(|(v, p)| at[*p] = v.position.into());
+    for face in pmx.faces.as_chunks::<3>().0 {
+        if let Some([a, b, c]) = corners_of(&place, face) {
+            for (x, y) in [(a, b), (b, c), (c, a)] {
+                if x != y {
+                    near[x].insert(y);
+                    near[y].insert(x);
+                }
+            }
+        }
+    }
+    for &v in vertices.iter().filter(|v| **v < place.len()) {
+        let around = &near[place[v]];
+        if !around.is_empty() {
+            let mean = around.iter().fold(Vec3::ZERO, |sum, p| sum + at[*p]) / around.len() as f32;
+            pmx.vertices[v].position = at[place[v]].lerp(mean, amount.clamp(0.0, 1.0)).into();
+        }
+    }
+}
+
+/// Скопировать вершины вместе со строками морфов, в которых они участвуют.
+fn copy_vertices(pmx: &mut Pmx, vertices: impl IntoIterator<Item = u32>) -> HashMap<u32, u32> {
+    let mut copies = HashMap::new();
+    for v in vertices {
+        let end = pmx.vertices.len() as u32;
+        if *copies.entry(v).or_insert(end) == end {
+            pmx.vertices.push(pmx.vertices[v as usize].clone());
+        }
+    }
+    for morph in &mut pmx.morphs {
+        match &mut morph.offsets {
+            MorphOffsets::Vertex(rows) => {
+                let more: Vec<_> = rows.iter().filter_map(|r| Some(VertexOffset { vertex: *copies.get(&r.vertex)?, ..*r })).collect();
+                rows.extend(more);
+            }
+            MorphOffsets::Uv { offsets, .. } => {
+                let more: Vec<_> = offsets.iter().filter_map(|r| Some(UvOffset { vertex: *copies.get(&r.vertex)?, ..*r })).collect();
+                offsets.extend(more);
+            }
+            _ => {}
+        }
+    }
+    copies
+}
+
+fn sound_faces(pmx: &Pmx, numbers: &[usize]) -> Vec<(usize, [u32; 3])> {
+    let all = mesh::triangles(pmx);
+    let mut numbers = numbers.to_vec();
+    numbers.sort_unstable();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .filter_map(|n| Some((n, all.get(n)?.start)))
+        .map(|(n, start)| (n, [pmx.faces[start], pmx.faces[start + 1], pmx.faces[start + 2]]))
+        .filter(|(_, f)| f.iter().all(|v| (*v as usize) < pmx.vertices.len()))
+        .collect()
+}
+
+/// Оторвать грани от остальной сетки: общие с ней вершины раздваиваются.
+/// С `each` каждая грань отрывается и от соседних выбранных.
+pub fn detach(pmx: &mut Pmx, numbers: &[usize], each: bool) -> usize {
+    let chosen = sound_faces(pmx, numbers);
+    let before = pmx.vertices.len();
+    let mut replaced: HashMap<usize, [u32; 3]> = HashMap::new();
+    if each {
+        // Первая грань вершины оставляет её себе, остальные получают копии.
+        let mut taken = vec![false; pmx.vertices.len()];
+        let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
+        for (n, t) in mesh::triangles(pmx).iter().enumerate() {
+            if !inside.contains(&n) {
+                (0..3).filter_map(|k| pmx.faces.get(t.start + k)).for_each(|v| {
+                    if let Some(slot) = taken.get_mut(*v as usize) {
+                        *slot = true;
+                    }
+                });
+            }
+        }
+        for (n, face) in &chosen {
+            let shared: Vec<u32> = face.iter().copied().filter(|v| std::mem::replace(&mut taken[*v as usize], true)).collect();
+            let copies = copy_vertices(pmx, shared);
+            replaced.insert(*n, face.map(|v| copies.get(&v).copied().unwrap_or(v)));
+        }
+    } else {
+        let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
+        let outer: BTreeSet<u32> = mesh::triangles(pmx)
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !inside.contains(n))
+            .flat_map(|(_, t)| pmx.faces[t.start..t.start + 3].to_vec())
+            .collect();
+        let copies = copy_vertices(pmx, chosen.iter().flat_map(|(_, f)| *f).filter(|v| outer.contains(v)));
+        for (n, face) in &chosen {
+            replaced.insert(*n, face.map(|v| copies.get(&v).copied().unwrap_or(v)));
+        }
+    }
+    rebuild(pmx, |n, face, out| out.extend(replaced.get(&n).copied().unwrap_or(face)));
+    pmx.vertices.len() - before
+}
+
+/// Выдавить грани на `distance` вдоль их нормалей: по краю вырастают стенки.
+/// Возвращает вершины сдвинутой крышки.
+pub fn extrude(pmx: &mut Pmx, numbers: &[usize], distance: f32) -> Vec<usize> {
+    let chosen = sound_faces(pmx, numbers);
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    let (place, _) = places(pmx);
+    // Ребро, у которого нет обратного среди выбранных граней, — край.
+    let mut edges: HashMap<(usize, usize), (u32, u32, usize)> = HashMap::new();
+    for (n, f) in &chosen {
+        for (a, b) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            edges.insert((place[a as usize], place[b as usize]), (a, b, *n));
+        }
+    }
+    let mut rim: Vec<(u32, u32, usize)> = edges.iter().filter(|((a, b), _)| !edges.contains_key(&(*b, *a))).map(|(_, e)| *e).collect();
+    rim.sort_by_key(|e| (e.2, e.0));
+    let mut push: HashMap<usize, Vec3> = HashMap::new();
+    for (_, f) in &chosen {
+        let p = f.map(|v| Vec3::from(pmx.vertices[v as usize].position));
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        f.iter().for_each(|v| *push.entry(place[*v as usize]).or_default() += normal);
+    }
+    // Низ стенки и её верх — собственные вершины: у стенки своя нормаль.
+    let base = copy_vertices(pmx, chosen.iter().flat_map(|(_, f)| *f));
+    let wall_low = copy_vertices(pmx, rim.iter().flat_map(|e| [e.0, e.1]));
+    let wall_high = copy_vertices(pmx, rim.iter().flat_map(|e| [e.0, e.1]));
+    for (from, to) in base.iter().chain(&wall_high) {
+        let step = push[&place[*from as usize]].normalize_or_zero() * distance;
+        let vertex = &mut pmx.vertices[*to as usize];
+        vertex.position = (Vec3::from(vertex.position) + step).into();
+    }
+    let inside: HashMap<usize, [u32; 3]> = chosen.iter().map(|(n, f)| (*n, f.map(|v| base[&v]))).collect();
+    let mut walls: Vec<usize> = Vec::new();
+    rebuild(pmx, |n, face, out| {
+        let Some(cap) = inside.get(&n) else {
+            out.extend(face);
+            return;
+        };
+        out.extend(cap);
+        for (a, b, _) in rim.iter().filter(|e| e.2 == n) {
+            let (low_a, low_b, high_a, high_b) = (wall_low[a], wall_low[b], wall_high[a], wall_high[b]);
+            out.extend([low_a, low_b, high_b, low_a, high_b, high_a]);
+            walls.extend([low_a, low_b, high_a, high_b].map(|v| v as usize));
+        }
+    });
+    mesh::recompute_normals(pmx, &walls);
+    base.values().map(|v| *v as usize).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// Переставить диагональ двух соседних граней.
+pub fn flip_diagonal(pmx: &mut Pmx, first: usize, second: usize) -> bool {
+    let faces = sound_faces(pmx, &[first, second]);
+    let [(n, a), (m, b)] = faces.as_slice() else { return false };
+    for k in 0..3 {
+        let (x, y, apex) = (a[k], a[(k + 1) % 3], a[(k + 2) % 3]);
+        // Общее ребро соседняя грань обходит в обратную сторону.
+        if let Some(j) = (0..3).find(|j| b[*j] == y && b[(j + 1) % 3] == x) {
+            let other = b[(j + 2) % 3];
+            let (one, two) = ([x, other, apex], [other, y, apex]);
+            let (n, m) = (*n, *m);
+            rebuild(pmx, |i, face, out| {
+                out.extend(if i == n {
+                    one
+                } else if i == m {
+                    two
+                } else {
+                    face
+                })
+            });
+            return true;
+        }
+    }
+    false
+}
+
+/// Вершина на отрезке между двумя: `t` — доля пути от `a` к `b`.
+fn between(pmx: &mut Pmx, a: u32, b: u32, t: f32) -> u32 {
+    let (va, vb) = (&pmx.vertices[a as usize], &pmx.vertices[b as usize]);
+    fn mix<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+    }
+    let mut list = weights::influences(&va.skinning).into_iter().map(|(bone, w)| (bone, w * (1.0 - t))).collect::<Vec<_>>();
+    for (bone, w) in weights::influences(&vb.skinning) {
+        match list.iter_mut().find(|(have, _)| *have == bone) {
+            Some(entry) => entry.1 += w * t,
+            None => list.push((bone, w * t)),
+        }
+    }
+    let nearest = if t < 0.5 { va } else { vb };
+    let made = Vertex {
+        position: mix(va.position, vb.position, t),
+        normal: Vec3::from(mix(va.normal, vb.normal, t)).normalize_or(Vec3::Y).into(),
+        uv: mix(va.uv, vb.uv, t),
+        additional_uv: std::array::from_fn(|set| mix(va.additional_uv[set], vb.additional_uv[set], t)),
+        skinning: weights::rebuild(&nearest.skinning, &list),
+        edge_scale: va.edge_scale + (vb.edge_scale - va.edge_scale) * t,
+    };
+    let new = pmx.vertices.len() as u32;
+    pmx.vertices.push(made);
+    for morph in &mut pmx.morphs {
+        match &mut morph.offsets {
+            MorphOffsets::Vertex(rows) => {
+                let of = |v: u32| rows.iter().find(|r| r.vertex == v).map(|r| r.offset);
+                if let (x, y) = (of(a), of(b))
+                    && (x.is_some() || y.is_some())
+                {
+                    let offset = mix(x.unwrap_or_default(), y.unwrap_or_default(), t);
+                    rows.push(VertexOffset { vertex: new, offset });
+                }
+            }
+            MorphOffsets::Uv { offsets, .. } => {
+                let of = |v: u32| offsets.iter().find(|r| r.vertex == v).map(|r| r.offset);
+                if let (x, y) = (of(a), of(b))
+                    && (x.is_some() || y.is_some())
+                {
+                    let offset = mix(x.unwrap_or_default(), y.unwrap_or_default(), t);
+                    offsets.push(UvOffset { vertex: new, offset });
+                }
+            }
+            _ => {}
+        }
+    }
+    new
+}
+
+/// Разрезать грани плоскостью: через точку `origin` поперёк `normal`. На
+/// линии разреза появляются вершины, форма не меняется. Возвращает новые вершины.
+pub fn cut(pmx: &mut Pmx, numbers: &[usize], origin: Vec3, normal: Vec3) -> Vec<usize> {
+    const TOUCH: f32 = 1e-5;
+    let normal = normal.normalize_or_zero();
+    if normal == Vec3::ZERO {
+        return Vec::new();
+    }
+    let first = pmx.vertices.len();
+    let mut on_edge: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut result: HashMap<usize, Vec<u32>> = HashMap::new();
+    for (n, face) in sound_faces(pmx, numbers) {
+        let side = face.map(|v| normal.dot(Vec3::from(pmx.vertices[v as usize].position) - origin));
+        if !(side.iter().any(|s| *s > TOUCH) && side.iter().any(|s| *s < -TOUCH)) {
+            continue;
+        }
+        // Обход контура: вершины по обе стороны и точки пересечения рёбер.
+        let (mut above, mut below) = (Vec::new(), Vec::new());
+        for k in 0..3 {
+            let (a, b, sa, sb) = (face[k], face[(k + 1) % 3], side[k], side[(k + 1) % 3]);
+            if sa >= -TOUCH {
+                above.push(a);
+            }
+            if sa <= TOUCH {
+                below.push(a);
+            }
+            if (sa > TOUCH && sb < -TOUCH) || (sa < -TOUCH && sb > TOUCH) {
+                let t = sa / (sa - sb);
+                let key = (a.min(b), a.max(b));
+                let t = if a < b { t } else { 1.0 - t };
+                let point = match on_edge.get(&key) {
+                    Some(v) => *v,
+                    None => {
+                        let v = between(pmx, key.0, key.1, t);
+                        on_edge.insert(key, v);
+                        v
+                    }
+                };
+                above.push(point);
+                below.push(point);
+            }
+        }
+        let mut pieces = Vec::new();
+        for ring in [above, below] {
+            (1..ring.len().saturating_sub(1)).for_each(|k| pieces.extend([ring[0], ring[k], ring[k + 1]]));
+        }
+        result.insert(n, pieces);
+    }
+    rebuild(pmx, |n, face, out| match result.get(&n) {
+        Some(pieces) => out.extend(pieces),
+        None => out.extend(face),
+    });
+    (first..pmx.vertices.len()).collect()
+}
+
+/// Разделить каждую грань на четыре. Соседние невыбранные грани, у которых
+/// при этом разделилось ребро, тоже делятся, чтобы не осталось щелей.
+pub fn subdivide(pmx: &mut Pmx, numbers: &[usize]) -> usize {
+    let mut middle: HashMap<(u32, u32), u32> = HashMap::new();
+    let chosen = sound_faces(pmx, numbers);
+    for (_, f) in &chosen {
+        for (a, b) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            let key = (a.min(b), a.max(b));
+            if a != b && !middle.contains_key(&key) {
+                let v = between(pmx, key.0, key.1, 0.5);
+                middle.insert(key, v);
+            }
+        }
+    }
+    rebuild(pmx, |_, face, out| {
+        let of = |a: u32, b: u32| middle.get(&(a.min(b), a.max(b))).copied();
+        let mids = [of(face[0], face[1]), of(face[1], face[2]), of(face[2], face[0])];
+        if let [Some(x), Some(y), Some(z)] = mids {
+            out.extend([face[0], x, z, x, face[1], y, z, y, face[2], x, y, z]);
+            return;
+        }
+        let mut ring = Vec::new();
+        (0..3).for_each(|k| {
+            ring.push(face[k]);
+            ring.extend(mids[k]);
+        });
+        // Веер ставится от точки деления, иначе часть треугольников выродилась бы в отрезок.
+        if let Some(at) = (0..3).find(|k| mids[*k].is_some()) {
+            let start = ring.iter().position(|v| Some(*v) == mids[at]).unwrap_or(0);
+            ring.rotate_left(start);
+        }
+        (1..ring.len() - 1).for_each(|k| out.extend([ring[0], ring[k], ring[k + 1]]));
+    });
+    chosen.len()
+}
+
+/// Перевести вершины в SDEF. Точки C, R0 и R1 считаются по костям: C —
+/// проекция вершины на ось между костями, R0 и R1 — края группы вершин на
+/// этой оси. Вершина на одной кости остаётся BDEF1. Возвращает число переведённых.
+pub fn to_sdef(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    let mut groups: HashMap<(i32, i32), Vec<(usize, f32)>> = HashMap::new();
+    for &index in vertices {
+        let Some(vertex) = pmx.vertices.get(index) else { continue };
+        let mut list = weights::influences(&vertex.skinning);
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        list.truncate(2);
+        let [(a, wa), (b, wb)] = list.as_slice() else { continue };
+        let share = wa / (wa + wb);
+        let (key, weight) = if a <= b { ((*a, *b), share) } else { ((*b, *a), 1.0 - share) };
+        groups.entry(key).or_default().push((index, weight));
+    }
+    let mut changed = 0;
+    for ((a, b), members) in groups {
+        let place = |bone: i32| usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map(|b| Vec3::from(b.position));
+        let (Some(from), Some(to)) = (place(a), place(b)) else { continue };
+        let axis = (to - from).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            continue;
+        }
+        let along: Vec<f32> = members.iter().map(|(v, _)| axis.dot(Vec3::from(pmx.vertices[*v].position) - from)).collect();
+        let (low, high) = along.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+        let point = |t: f32| -> [f32; 3] { (from + axis * t).into() };
+        for ((vertex, weight), t) in members.iter().zip(&along) {
+            pmx.vertices[*vertex].skinning =
+                Skinning::Sdef { bones: [a, b], weight: *weight, c: point(*t), r0: point(low), r1: point(high) };
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Пересчитать точку C у вершин SDEF: она должна лежать на оси между костями.
+pub fn normalize_sdef(pmx: &mut Pmx) -> usize {
+    let mut changed = 0;
+    for vertex in &mut pmx.vertices {
+        let Skinning::Sdef { bones, c, .. } = &mut vertex.skinning else { continue };
+        let place = |bone: i32| usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map(|b| Vec3::from(b.position));
+        let (Some(from), Some(to)) = (place(bones[0]), place(bones[1])) else { continue };
+        let axis = (to - from).normalize_or_zero();
+        let wanted = from + axis * axis.dot(Vec3::from(vertex.position) - from);
+        if axis != Vec3::ZERO && (wanted - Vec3::from(*c)).length() > 1e-4 {
+            *c = wanted.into();
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Перевести вершины в QDEF (только PMX 2.1) или, с `false`, в обычную привязку.
+pub fn set_qdef(pmx: &mut Pmx, vertices: &[usize], on: bool) -> usize {
+    let mut changed = 0;
+    for &index in vertices {
+        let Some(vertex) = pmx.vertices.get_mut(index) else { continue };
+        let list = weights::influences(&vertex.skinning);
+        let plain = Skinning::Bdef1 { bone: vertex.skinning.influences().0[0] };
+        let new = if on {
+            let (mut bones, mut weight) = ([list.first().map_or(0, |l| l.0); 4], [0.0; 4]);
+            list.iter().take(4).enumerate().for_each(|(k, (b, w))| (bones[k], weight[k]) = (*b, *w));
+            Skinning::Qdef { bones, weights: weight }
+        } else {
+            weights::rebuild(&plain, &list)
+        };
+        if new != vertex.skinning {
+            vertex.skinning = new;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Полоса 2×1 из четырёх треугольников, лицом к −Z.
+    fn strip() -> Pmx {
+        let mut pmx = Pmx::default();
+        for x in 0..3 {
+            for y in 0..2 {
+                let position = [x as f32, y as f32, 0.0];
+                pmx.vertices.push(Vertex { position, normal: [0.0, 0.0, -1.0], uv: [x as f32, y as f32], ..Vertex::default() });
+            }
+        }
+        pmx.faces = vec![0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4];
+        pmx.materials.push(Material { index_count: 6, ..Material::default() });
+        pmx.materials.push(Material { index_count: 6, ..Material::default() });
+        pmx.morphs.push(Morph {
+            name: "м".into(),
+            name_en: String::new(),
+            panel: MorphPanel::Other,
+            offsets: MorphOffsets::Vertex(vec![VertexOffset { vertex: 1, offset: [0.0, 1.0, 0.0] }]),
+        });
+        pmx
+    }
+
+    fn area(pmx: &Pmx) -> f32 {
+        let at = |v: u32| Vec3::from(pmx.vertices[v as usize].position);
+        // Со знаком: вывернутая грань дала бы отрицательный вклад.
+        pmx.faces.as_chunks::<3>().0.iter().map(|f| -(at(f[1]) - at(f[0])).cross(at(f[2]) - at(f[0])).z * 0.5).sum()
+    }
+
+    fn sound(pmx: &Pmx) {
+        assert_eq!(pmx.materials.iter().map(|m| m.index_count).sum::<i32>() as usize, pmx.faces.len());
+        assert!(pmx.faces.iter().all(|v| (*v as usize) < pmx.vertices.len()));
+    }
+
+    #[test]
+    fn selection_grows_shrinks_and_takes_whole_pieces() {
+        let mut pmx = strip();
+        assert_eq!(grow(&pmx, &[0]), [0, 1, 2, 3]);
+        assert_eq!(shrink(&pmx, &[0, 1, 2, 3]), [0, 1]);
+        pmx.vertices.push(Vertex { position: [9.0; 3], ..Vertex::default() });
+        assert_eq!(linked(&pmx, &[4]), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(linked(&pmx, &[6]), [6]);
+        pmx.vertices[0].position[0] = -1.0;
+        assert_eq!((half(&pmx, true), half(&pmx, false)), (vec![0], vec![2, 3, 4, 5, 6]));
+    }
+
+    #[test]
+    fn the_knife_splits_faces_without_changing_the_shape() {
+        let mut pmx = strip();
+        let made = cut(&mut pmx, &[0, 1, 2, 3], Vec3::new(0.5, 0.0, 0.0), Vec3::X);
+        sound(&pmx);
+        assert!((area(&pmx) - 2.0).abs() < 1e-5, "{}", area(&pmx));
+        assert_eq!(made.len(), 3, "по вершине на каждое пересечённое ребро");
+        assert!(made.iter().all(|v| (pmx.vertices[*v].position[0] - 0.5).abs() < 1e-6 && pmx.vertices[*v].uv[0] == 0.5));
+        // Вершина на верхнем ребре получила половину смещения морфа.
+        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { unreachable!() };
+        assert!(rows.iter().any(|r| made.contains(&(r.vertex as usize)) && (r.offset[1] - 0.5).abs() < 1e-6));
+        assert_eq!(cut(&mut pmx, &[0], Vec3::new(50.0, 0.0, 0.0), Vec3::X), [0usize; 0]);
+    }
+
+    #[test]
+    fn faces_are_subdivided_extruded_detached_and_reversed() {
+        let mut pmx = strip();
+        assert_eq!(subdivide(&mut pmx, &[0]), 1);
+        sound(&pmx);
+        assert!((area(&pmx) - 2.0).abs() < 1e-5);
+        assert_eq!(pmx.faces.len() / 3, 4 + 2 + 2, "соседняя грань тоже разделилась, щели нет");
+
+        let mut pmx = strip();
+        let cap = extrude(&mut pmx, &[0, 1], 0.5);
+        sound(&pmx);
+        assert_eq!(cap.len(), 4);
+        assert!(cap.iter().all(|v| (pmx.vertices[*v].position[2] + 0.5).abs() < 1e-6), "крышка вышла к зрителю");
+        assert_eq!(pmx.faces.len() / 3, 4 + 8, "четыре стенки по две грани");
+        assert_eq!(pmx.materials[1].index_count, 6);
+
+        let mut pmx = strip();
+        assert_eq!(detach(&mut pmx, &[2, 3], false), 2);
+        assert!(!linked(&pmx, &[0]).is_empty() && pmx.faces[6..].iter().all(|v| !pmx.faces[..6].contains(v)));
+        assert_eq!(detach(&mut strip(), &[0, 1, 2, 3], true), 6, "двенадцать углов на шести вершинах");
+
+        let mut pmx = strip();
+        assert!(flip_diagonal(&mut pmx, 0, 1));
+        assert!((area(&pmx) - 2.0).abs() < 1e-5);
+        assert!(!pmx.faces[..3].contains(&0) || !pmx.faces[..3].contains(&3), "диагональ 0–3 сменилась на 1–2");
+        assert!(!flip_diagonal(&mut pmx, 0, 99));
+    }
+
+    #[test]
+    fn vertices_align_relax_and_change_their_binding() {
+        let mut pmx = strip();
+        align(&mut pmx, &[1, 3, 5], [false, true, false], Some([0.0, 7.0, 0.0]));
+        assert!([1, 3, 5].iter().all(|v| pmx.vertices[*v].position[1] == 7.0 && pmx.vertices[0].position[1] == 0.0));
+        relax(&mut pmx, &[3], 1.0);
+        assert!(pmx.vertices[3].position[1] < 7.0);
+
+        let mut pmx = strip();
+        for x in [0.0, 2.0] {
+            pmx.bones.push(Bone { position: [x, 0.0, 0.0], ..Bone::default() });
+        }
+        for v in 0..6 {
+            pmx.vertices[v].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 0.25 };
+        }
+        pmx.vertices[0].skinning = Skinning::Bdef1 { bone: 0 };
+        assert_eq!(to_sdef(&mut pmx, &[0, 1, 2, 3, 4, 5]), 5);
+        assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 0 });
+        assert_eq!(
+            pmx.vertices[3].skinning,
+            Skinning::Sdef { bones: [0, 1], weight: 0.75, c: [1.0, 0.0, 0.0], r0: [0.0; 3], r1: [2.0, 0.0, 0.0] }
+        );
+        assert_eq!(normalize_sdef(&mut pmx), 0);
+        pmx.vertices[3].position[0] = 1.5;
+        assert_eq!(normalize_sdef(&mut pmx), 1);
+        assert_eq!(set_qdef(&mut pmx, &[3], true), 1);
+        assert!(matches!(pmx.vertices[3].skinning, Skinning::Qdef { .. }));
+        assert_eq!(set_qdef(&mut pmx, &[3, 4], false), 2);
+        assert!(matches!(pmx.vertices[4].skinning, Skinning::Bdef2 { .. }));
+    }
+}
