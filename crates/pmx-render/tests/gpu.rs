@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use mmd_format::pmx::{Material, MaterialFlags, Pmx, Toon, Vertex};
-use pmx_render::{Camera, FrameSettings, Headless, ModelGpu, PrepareOptions, prepare};
+use pmx_render::{Camera, FrameSettings, Guest, GuestView, Headless, Layer, ModelGpu, PrepareOptions, prepare};
 
 const SIZE: u32 = 64;
 
@@ -328,4 +328,72 @@ fn the_model_throws_a_shadow_on_the_floor_and_on_itself() {
     };
     assert_eq!(dark(false), 0);
     assert!(dark(true) > 10, "тень на полу: {}", dark(true));
+}
+
+/// Отдельные модели: место, порядок поверх сцены, свет и готовая картинка.
+#[test]
+fn separate_models_are_drawn_beside_the_main_one() {
+    use pmx_render::glam::{Mat4, Vec3};
+    use pmx_render::{TextureKey, describe_materials};
+    let Some(gpu) = gpu() else { return };
+    let load = |pmx: &Pmx| prepare(pmx, Path::new("."), &PrepareOptions::default());
+    let main = gpu.renderer.upload(&gpu.device, &gpu.queue, &load(&quad([1.0, 0.0, 0.0])));
+    let mut plain = quad([0.0; 3]);
+    plain.materials[0].diffuse = [0.0, 1.0, 0.0, 1.0];
+    let green = gpu.renderer.guest(&gpu.device, &gpu.queue, &load(&plain));
+    plain.materials[0].diffuse = [0.0, 0.0, 1.0, 1.0];
+    let blue = gpu.renderer.guest(&gpu.device, &gpu.queue, &load(&plain));
+    let at = |z: f32| Mat4::from_translation(Vec3::new(0.0, 0.0, z));
+    let shot =
+        |guests: &[GuestView]| centre(&gpu.render(SIZE, SIZE, &camera(), Some(&main), &FrameSettings { guests, ..settings() }).unwrap());
+    fn view(guest: &Guest, z: f32, layer: Layer) -> GuestView<'_> {
+        GuestView { guest, world: Mat4::from_translation(Vec3::new(0.0, 0.0, z)), lit: false, layer }
+    }
+
+    assert_eq!(shot(&[view(&green, -1.0, Layer::Scene)]), [0, 255, 0, 255], "ближе основной модели");
+    assert_eq!(shot(&[view(&green, 1.0, Layer::Scene)]), [255, 0, 0, 255], "за основной моделью");
+    assert_eq!(shot(&[view(&green, 1.0, Layer::Top)]), [0, 255, 0, 255], "поверх всего");
+    assert_eq!(shot(&[view(&green, 1.0, Layer::Flat)]), [0, 255, 0, 255], "без проверки глубины");
+    // Рисуется раньше, хотя в списке позже; следующая модель её закрывает.
+    assert_eq!(shot(&[view(&blue, -1.0, Layer::Scene), view(&green, -2.0, Layer::Flat)]), [0, 0, 255, 255]);
+    let lit = GuestView { guest: &green, world: at(-1.0), lit: true, layer: Layer::Scene };
+    assert_eq!(shot(&[lit]), [0, 154, 0, 255], "со светом цвет умножается на яркость света");
+
+    let mut blue = blue;
+    gpu.renderer.give_texture(&gpu.device, &gpu.queue, &mut blue.model, 0, (1, 1), &[255, 255, 0, 255]);
+    let mut materials = describe_materials(&plain);
+    materials[0].diffuse = [1.0; 4];
+    materials[0].texture = Some(TextureKey::Given(0));
+    gpu.renderer.set_materials(&gpu.device, &mut blue.model, &materials);
+    assert_eq!(shot(&[view(&blue, -1.0, Layer::Scene)]), [255, 255, 0, 255], "готовая картинка");
+}
+
+/// Материалы PMX 2.1: точками, линиями и с цветом вершин.
+#[test]
+fn materials_are_drawn_with_points_lines_and_vertex_colors() {
+    let Some(gpu) = gpu() else { return };
+    let shot = |pmx: &Pmx| {
+        let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(pmx, Path::new("."), &PrepareOptions::default()));
+        gpu.render(SIZE, SIZE, &camera(), Some(&model), &FrameSettings { show_edges: false, ..settings() }).unwrap()
+    };
+    let lit = |pixels: &[u8]| pixels.chunks(4).filter(|p| p[0] > 100).count();
+    let solid = quad([1.0, 0.0, 0.0]);
+    let whole = lit(&shot(&solid));
+    // Вершина, которой нет, не должна ничего уронить.
+    let mut points = solid.clone();
+    points.faces.extend([0, 1, 99]);
+    points.materials[0].index_count = 9;
+    points.materials[0].flags = MaterialFlags::POINTS;
+    points.materials[0].edge_size = 5.0;
+    let dots = lit(&shot(&points));
+    assert!((60..=140).contains(&dots), "четыре квадрата 5×5: {dots}");
+    let mut lines = points.clone();
+    lines.materials[0].flags = MaterialFlags::LINES;
+    let pixels = shot(&lines);
+    assert!(lit(&pixels) > 40 && lit(&pixels) < whole / 3, "{} из {whole}", lit(&pixels));
+    let mut painted = quad([1.0; 3]);
+    painted.header.additional_uv_count = 1;
+    painted.materials[0].flags = MaterialFlags::VERTEX_COLOR;
+    painted.vertices.iter_mut().for_each(|v| v.additional_uv[0] = [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(centre(&shot(&painted)), [0, 255, 0, 255]);
 }

@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
 using System.Text;
@@ -720,7 +721,7 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
             case 1039: Link.Ask("cursor", string.Join(",", Three(d).Select(Link.Text))); return null;
             case 1040: return Program.All("bodies");
             case 1042: return Program.All("joints");
-            case 1044: return new Point(0, 0);
+            case 1044: var corner = Camera("screen"); return new Point((int)corner[0], (int)corner[1]);
             case 1100: return Program.Of("plugin").Count;
             case 1103: return Program.Of("cplugin").Count;
             case 1102: Program.Run(Program.Of("plugin")[(int)d]); return null;
@@ -729,10 +730,8 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
             case 1201: return Figure("sphere", d);
             case 1202: return Figure("cylinder", d);
             case 1203: return Figure("torus", d);
-            // Плагин подписывается на мышь и клавиши 3D-вида: подписка принимается, событий не будет.
-            case 1301: Link.Missing("events"); return null;
-            case 1302: case 1303: case 1304: case 1305: return null;
         }
+        if (n >= 1250 && n <= 1305) return Guests.Connect(n, d);
         Link.Missing("Connect(" + n + ")");
         return null;
     }
@@ -748,6 +747,178 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
     public int[] GetSelectedJointIndices() { return Model.Selected("joints"); }
     public void SetSelectedJointIndices(int[] list) { Model.Select("joints", list); }
     public int[] GetVisibleMaterialIndices() { return Model.Selected("shown"); }
+}
+
+/// Модели, которые плагины ставят в 3D-вид, и события мыши для них.
+/// Сами модели держит и рисует редактор.
+static class Guests
+{
+    static readonly List<IPXConnector> listeners = new List<IPXConnector>();
+    static readonly Dictionary<string, Size> pictures = new Dictionary<string, Size>();
+    static readonly string[] flags = { "visible", "light", "depth", "top" };
+    static int files;
+    static bool busy;
+
+    static string[] Ask(params string[] words) { return Link.Ask(new[] { "guest" }.Concat(words).ToArray()); }
+    static string Id(object v) { return Convert.ToString(v, CultureInfo.InvariantCulture); }
+    static string Bit(object v) { return (bool)v ? "1" : "0"; }
+    /// Числа C# лежат в байтах подряд, по четыре на число.
+    static string Floats(object v)
+    {
+        var b = (byte[])v;
+        return string.Join(",", Enumerable.Range(0, b.Length / 4).Select(i => Link.Text(BitConverter.ToSingle(b, i * 4))));
+    }
+    static byte[] Bytes(string s) { return s.Length == 0 ? null : Link.Floats(s).SelectMany(BitConverter.GetBytes).ToArray(); }
+    static string Save(byte[] bytes)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "Sabi", "guest-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + files++ + ".bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    static object Flag(int which, object id, string value)
+    {
+        string now = Ask("flag", Id(id), flags[which], value)[0];
+        return now.Length == 0 ? which == 2 : now == "1";
+    }
+
+    public static object Connect(int n, object d)
+    {
+        var a = d as object[];
+        switch (n)
+        {
+            case 1250:
+                return uint.Parse(Ask("add", Save((byte[])a[0]), (string)a[1] ?? "", (string)a[2] ?? "", Floats(a[3]), Bit(a[4]), Bit(a[5]))[0]);
+            case 1251:
+                Ask("drop", Id(d));
+                foreach (var l in listeners.ToArray()) l.Connect(5001, d);
+                foreach (var key in pictures.Keys.Where(k => k.StartsWith(Id(d) + ":")).ToArray()) pictures.Remove(key);
+                return d;
+            case 1252: Flag(0, a[0], Bit(a[1])); return null;
+            case 1253: return Flag(0, d, "");
+            case 1254: Ask("world", Id(a[0]), Floats(a[1])); return null;
+            case 1255: return Bytes(Ask("world", Id(d), "")[0]);
+            case 1256: Ask("bone", Id(a[0]), Id(a[1]), Floats(a[2]), Floats(a[3]), Floats(a[4])); return null;
+            case 1257: return Ask("name", Id(d))[0];
+            case 1258: Ask("rest", Id(d), "bones"); return null;
+            case 1259: Ask("morph", Id(a[0]), Id(a[1]), Link.Text((float)a[2])); return null;
+            case 1260: Ask("rest", Id(d), "morphs"); return null;
+            case 1261: Ask("pose", Id(d)); return null;
+            case 1262:
+                string made = Ask("keys", Id(a[0]), Link.Join((int[])a[1]))[0];
+                return made.Length == 0 ? 0u : uint.Parse(made);
+            case 1263: return Ask("unkey", Id(a[0]), Id(a[1]))[0] == "1";
+            case 1264: Flag(1, a[0], Bit(a[1])); return null;
+            case 1265: return Flag(1, d, "");
+            case 1266: return Bytes(Ask("point", Id(a[0]), Id(a[1]))[0]);
+            case 1267: return Bytes(Ask("normal", Id(a[0]), Id(a[1]))[0]);
+            case 1268: return Bytes(Ask("joint", Id(a[0]), Id(a[1]))[0]);
+            case 1269: return Bytes(Ask("matrix", Id(a[0]), Id(a[1]))[0]);
+            case 1270: Ask("billboard", Id(a[0]), Id(a[1])); return null;
+            case 1271: Flag(2, a[0], Bit(a[1])); return null;
+            case 1272: return Flag(2, d, "");
+            case 1273: Flag(3, a[0], Bit(a[1])); return null;
+            case 1274: return Flag(3, d, "");
+            case 1275: Ask("color", Id(a[0]), Id(a[1]), Id(a[2]), Floats(a[3])); return null;
+            case 1276: Ask("edge", Id(a[0]), Id(a[1]), Bit(a[2]), Link.Text((float)a[3])); return null;
+            case 1277:
+                var size = new Size((int)a[2], (int)a[3]);
+                pictures[Id(a[0]) + ":" + Id(a[1])] = size;
+                Ask("picture", Id(a[0]), Id(a[1]), Id(size.Width), Id(size.Height), "");
+                return null;
+            case 1278:
+                Size known;
+                var pixels = (byte[])a[2];
+                if (!pictures.TryGetValue(Id(a[0]) + ":" + Id(a[1]), out known) || pixels.Length != known.Width * known.Height * 4) return null;
+                Ask("picture", Id(a[0]), Id(a[1]), Id(known.Width), Id(known.Height), Save(pixels));
+                return null;
+            case 1279: return Link.Indices(Ask("find", (string)a[0] ?? "", Bit(a[1]))[0]).Select(i => (uint)i).ToArray();
+            // Модели и так уходят вместе с плагинами.
+            case 1280: return null;
+            case 1281:
+                if (Convert.ToInt32(a[2]) == 0) Ask("sides", Id(a[0]), Id(a[1]), Bit(a[3]));
+                return null;
+            case 1282: Ask("bone", Id(a[0]), Id(a[1]), Floats(a[2]), "", ""); return null;
+            case 1283: Ask("bone", Id(a[0]), Id(a[1]), "", Floats(a[2]), ""); return null;
+            case 1284: Ask("bone", Id(a[0]), Id(a[1]), "", "", Floats(a[2])); return null;
+            case 1301: if (!listeners.Contains((IPXConnector)d)) listeners.Add((IPXConnector)d); return null;
+            case 1302: listeners.Remove((IPXConnector)d); Heard(); return null;
+            case 1303: case 1304: Heard(); return null;
+            // Какие именно события слушают, неважно: лишние слушатель пропустит сам.
+            case 1305: return null;
+        }
+        Link.Missing("Connect(" + n + ")");
+        return null;
+    }
+
+    static void Heard()
+    {
+        Ask("listen", "views", Id(listeners.Sum(l => (int)l.Connect(5010, null))));
+        var models = listeners.SelectMany(l => (uint[])((object[])l.Connect(5011, null))[1]).Distinct();
+        Ask("listen", "models", string.Join(",", models.Select(m => Id(m))));
+    }
+
+    /// Событие от редактора: раздать плагинам и сказать, что они закончили.
+    public static void Event(string[] w)
+    {
+        // Плагин ещё занят прошлым событием: у него открыто своё окно.
+        bool open = busy;
+        try
+        {
+            if (open || Application.OpenForms.Cast<Form>().Any(f => f.Modal)) return;
+            busy = true;
+            int kind = int.Parse(w[1]);
+            object payload;
+            if (w.Length < 5) payload = kind == 21 ? (object)byte.Parse(w[2]) : kind < 20 ? (object)int.Parse(w[2]) : null;
+            else
+            {
+                Keyboard.Hold(int.Parse(w[2]));
+                var mouse = Link.Indices(w[5]).Cast<object>().Concat(new object[] { Bytes(w[6]) });
+                if (kind >= 1000) mouse = new object[] { uint.Parse(w[3]), uint.Parse(w[4]) }.Concat(mouse);
+                if (w[7].Length > 0) mouse = mouse.Concat(Link.Indices(w[7]).Cast<object>()).Concat(new object[] { Bytes(w[8]) });
+                payload = mouse.ToArray();
+            }
+            foreach (var l in listeners.ToArray()) l.Connect(kind, payload);
+        }
+        catch (Exception e) { Link.Send("error", "", e.Message); }
+        finally
+        {
+            if (!open) busy = false;
+            Link.Send("handled");
+        }
+    }
+}
+
+/// Клавиши Shift, Ctrl и Alt, зажатые в окне редактора: сам хозяин их не видит.
+static class Keyboard
+{
+    [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] keys);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(int thread, Each each, IntPtr data);
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    delegate bool Each(IntPtr window, IntPtr data);
+
+    public static void Hold(int held)
+    {
+        var keys = new byte[256];
+        if (!GetKeyboardState(keys)) return;
+        for (int i = 0; i < 3; i++) keys[16 + i] = (byte)((held >> i & 1) != 0 ? 0x80 : 0);
+        SetKeyboardState(keys);
+    }
+
+    /// Закрыть открытые меню: в редакторе щёлкнули мимо них.
+    public static void CloseMenus()
+    {
+        var open = new List<ToolStripDropDown>();
+        EnumThreadWindows(GetCurrentThreadId(), (window, data) =>
+        {
+            var menu = Control.FromHandle(window) as ToolStripDropDown;
+            if (menu != null && menu.Visible) open.Add(menu);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var menu in open) menu.Close(ToolStripDropDownCloseReason.AppClicked);
+    }
 }
 
 /// Запуск. Здесь нет ни одного упоминания PEPlugin: библиотека ещё не найдена.
@@ -905,6 +1076,8 @@ static class Program
     static void Command(string[] words)
     {
         if (words[0] == "quit") { Application.ExitThread(); return; }
+        if (words[0] == "event") { Guests.Event(words); return; }
+        if (words[0] == "menus") { Keyboard.CloseMenus(); return; }
         var found = plugins.FirstOrDefault(p => p.AssemblyPath == words[1] && p.ClassName == words[2]);
         if (found == null) return;
         try

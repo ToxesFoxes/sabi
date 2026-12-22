@@ -524,12 +524,14 @@ impl App {
         if let Some(model) = &mut self.model {
             model.doc.undo();
         }
+        self.guest_undone(false);
     }
 
     pub(super) fn redo(&mut self) {
         if let Some(model) = &mut self.model {
             model.doc.redo();
         }
+        self.guest_undone(true);
     }
 
     /// Выполнить действие кнопки над списком.

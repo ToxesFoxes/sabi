@@ -3323,6 +3323,88 @@ fn old_plugins_read_and_change_the_model() {
     shot(&mut harness, "old_plugins");
 }
 
+/// Модель, которую плагин поставил в 3D-вид: видна, слушается команд и забирает мышь у камеры.
+#[test]
+fn a_plugin_model_stands_in_the_view_and_takes_the_mouse() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("guest");
+    let mut harness = open(&fixture.path, "Сведения");
+    let ctx = harness.ctx.clone();
+    let mut board = sample_model();
+    board.materials.iter_mut().for_each(|m| m.diffuse = [0.0, 1.0, 0.0, 1.0]);
+    let file = fixture.dir.join("доска.pmx");
+    let put = |harness: &mut Harness<'_, App>, words: &[&str]| {
+        let words = [&["guest"], words].concat();
+        harness.state_mut().answer_plugin(&words, &ctx).unwrap().join("|")
+    };
+    let add = |harness: &mut Harness<'_, App>, name: &str| {
+        board.save(&file).unwrap();
+        put(harness, &["add", &file.display().to_string(), &fixture.dir.display().to_string(), name, "", "1", "1"])
+    };
+    let green = |harness: &mut Harness<'_, App>| {
+        harness.run_steps(3);
+        harness.render().unwrap().pixels().filter(|p| p.0[1] > 240 && p.0[0] < 20 && p.0[2] < 20).count()
+    };
+    assert_eq!(green(&mut harness), 0);
+    let id = add(&mut harness, "доска");
+    assert!(file.is_file(), "чужие файлы не удаляются");
+    let moved = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,-3,1";
+    assert_eq!(put(&mut harness, &["world", &id, moved]), moved);
+    let whole = green(&mut harness);
+    assert!(whole > 2000, "{whole}");
+    shot(&mut harness, "plugin_model");
+
+    // Кости, запросы места и вид поверх всего.
+    assert_eq!(put(&mut harness, &["joint", &id, "1"]), "0,8,0");
+    put(&mut harness, &["bone", &id, "0", "", "", "1,2,0"]);
+    put(&mut harness, &["pose", &id]);
+    assert_eq!(put(&mut harness, &["joint", &id, "1"]), "1,10,0");
+    put(&mut harness, &["rest", &id, "bones"]);
+    put(&mut harness, &["bone", &id, "1", "2,2,2", "", ""]);
+    put(&mut harness, &["pose", &id]);
+    assert_eq!(put(&mut harness, &["joint", &id, "1"]), "0,8,0");
+    assert_eq!(put(&mut harness, &["joint", &id, "99"]), "", "кости нет");
+    put(&mut harness, &["rest", &id, "bones"]);
+    put(&mut harness, &["pose", &id]);
+    put(&mut harness, &["world", &id, "1,0,0,0,0,1,0,0,0,0,1,0,0,0,3,1"]);
+    assert_eq!(green(&mut harness), 0, "за моделью её не видно");
+    assert_eq!(put(&mut harness, &["flag", &id, "top", "1"]), "1");
+    assert!(green(&mut harness) > 1000, "поверх всего");
+    assert_eq!(put(&mut harness, &["flag", &id, "top", "0"]), "0");
+    put(&mut harness, &["world", &id, moved]);
+    assert_eq!(put(&mut harness, &["find", "доск", "1"]), id);
+    assert_eq!(put(&mut harness, &["find", "доск", "0"]), "");
+
+    // Пока модель не слушает мышь, левая кнопка вращает камеру; когда слушает — нет.
+    let eye = |harness: &mut Harness<'_, App>| harness.state_mut().answer_plugin(&["camera", "position"], &ctx).unwrap();
+    let on_board = at(&harness, [1.0, 4.0, -3.0]);
+    let before = eye(&mut harness);
+    let key = put(&mut harness, &["keys", &id, ""]);
+    assert_eq!(key, "1");
+    drag(&mut harness, on_board, on_board + vec2(0.0, 60.0));
+    let turned = eye(&mut harness);
+    assert_ne!(before, turned);
+    put(&mut harness, &["listen", "models", &id]);
+    let on_board = at(&harness, [1.0, 4.0, -3.0]);
+    drag(&mut harness, on_board, on_board + vec2(0.0, 60.0));
+    assert_eq!(eye(&mut harness), turned);
+    // Мимо модели мышь работает как всегда.
+    let aside = eframe::egui::pos2(320.0, 400.0);
+    drag(&mut harness, aside, aside + vec2(0.0, 60.0));
+    assert_ne!(eye(&mut harness), turned);
+    assert_eq!(put(&mut harness, &["unkey", &id, &key]), "1");
+    assert_eq!(put(&mut harness, &["unkey", &id, &key]), "0");
+
+    let second = add(&mut harness, "вторая");
+    assert_ne!(second, id);
+    put(&mut harness, &["drop", &id]);
+    put(&mut harness, &["flag", &second, "visible", "0"]);
+    assert_eq!(green(&mut harness), 0);
+    assert_eq!(harness.state().plugin_models(), [("вторая".to_owned(), false, [0.0; 3])]);
+    assert_eq!(put(&mut harness, &["world", &id, ""]), "", "убранной модели больше нет");
+}
+
 fn run_command(harness: &mut Harness<'_, App>, title: &str) {
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().run_command(title, &ctx), "нет команды «{title}»");
@@ -3378,14 +3460,9 @@ fn effects_paint_the_model_in_the_view() {
     assert!(green(&mut harness) > 2000);
 }
 
-/// Настоящие плагины старого редактора. Это чужой код, поэтому сам по себе тест ничего не запускает: папку
-/// редактора называет `PMX_OLD_EDITOR`, папку с пробными плагинами (`tests/plugin`) — `PMX_QUIET_PLUGINS`.
-#[test]
+/// Открыть модель в редакторе, которому показали папку старого, и дождаться его плагинов.
 #[cfg(windows)]
-fn real_old_plugins_run_in_their_host() {
-    let Some(editor) = std::env::var_os("PMX_OLD_EDITOR").map(PathBuf::from) else { return };
-    let Some(_gpu) = gpu_slot() else { return };
-    let fixture = Fixture::new("real_plugins");
+fn with_old_plugins(fixture: &Fixture, editor: PathBuf, model: PathBuf) -> Harness<'static, App> {
     let settings = pmx_app::settings::Settings {
         old_editor: Some(editor),
         trust_downloaded: true,
@@ -3395,30 +3472,87 @@ fn real_old_plugins_run_in_their_host() {
     };
     let place = fixture.dir.join("settings.json");
     settings.save(&place).unwrap();
-    let real = std::env::var_os("PMX_PLUGIN_MODEL")
-        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../моделька/2.pmx"), PathBuf::from);
-    let model = if real.is_file() { real } else { fixture.path.clone() };
     let launch = Launch { model: Some(model), settings: Some(place), ..Launch::default() };
     let mut harness = Harness::builder()
         .with_size([1510.0, 890.0])
+        // Обычный шаг теста — четверть секунды: два щелчка подряд не считались бы двойным.
+        .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
         .wgpu()
         .build_eframe(|cc| App::new(cc, launch).unwrap());
-    let wait = |harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(60) {
-            harness.step();
-            if done(harness.state()) {
-                eprintln!("{what}: {:.1} с", start.elapsed().as_secs_f32());
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("{what}: не дождались; {:?} {:?}", harness.state().last_error(), harness.state().old_plugin_notes());
-    };
-    wait(&mut harness, "модель", &|a| !a.is_loading());
+    wait_plugin(&mut harness, "модель", &|a| !a.is_loading());
     run_command(&mut harness, "Плагины старого редактора…");
-    wait(&mut harness, "плагины", &|a| a.old_plugins().is_some());
+    wait_plugin(&mut harness, "плагины", &|a| a.old_plugins().is_some());
+    harness.get_by_label("Close window").click();
+    harness.run_steps(3);
+    harness
+}
+
+#[cfg(windows)]
+fn wait_plugin(harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(15) {
+        harness.step();
+        if done(harness.state()) {
+            eprintln!("{what}: {:.1} с", start.elapsed().as_secs_f32());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("{what}: не дождались; {:?} {:?}", harness.state().last_error(), harness.state().old_plugin_notes());
+}
+
+/// Модель пробного плагина: перетаскивание, двойной щелчок с Ctrl, клавиша и новости о модели доходят до него.
+/// Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn a_real_plugin_model_follows_the_mouse() {
+    use eframe::egui::{Event, Key, PointerButton, vec2};
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_guest");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    let place = |a: &App| a.plugin_models().iter().find(|(name, ..)| name == "QuietGuest").map(|(_, shown, at)| (*shown, *at));
+    assert!(harness.state_mut().run_old_plugin("QuietGuest", None));
+    wait_plugin(&mut harness, "модель плагина", &|a| place(a).is_some());
+    harness.run_steps(20);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().answer_plugin(&["look", "0,0,0,0,0,-40,0,1,0"], &ctx).unwrap();
+    harness.run_steps(3);
+    let eye = harness.state_mut().answer_plugin(&["camera", "position"], &ctx).unwrap();
+    shot(&mut harness, "quiet_guest");
+    let image = harness.render().unwrap();
+    assert!(image.pixels().filter(|p| p.0[1] > 240 && p.0[0] < 20 && p.0[2] < 20).count() > 500, "картинка на модели плагина");
+
+    let (from, to) = (at(&harness, [0.5, 0.5, 0.0]), at(&harness, [6.5, 3.5, 0.0]));
+    drag(&mut harness, from, to);
+    wait_plugin(&mut harness, "перетаскивание", &|a| place(a).is_some_and(|(_, at)| near(at, [6.0, 3.0, 0.0], 0.15)));
+    assert_eq!(harness.state_mut().answer_plugin(&["camera", "position"], &ctx).unwrap(), eye, "камера стоит");
+    for pressed in [true, false, true, false] {
+        let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        harness.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed, modifiers });
+    }
+    wait_plugin(&mut harness, "двойной щелчок с Ctrl", &|a| place(a).is_some_and(|(shown, _)| !shown));
+    harness.hover_at(to + vec2(1.0, 0.0));
+    harness.key_press(Key::H);
+    wait_plugin(&mut harness, "клавиша", &|a| place(a).is_some_and(|(shown, _)| shown));
+    harness.state_mut().answer_plugin(&["select", "bones", "0"], &ctx).unwrap();
+    wait_plugin(&mut harness, "выбор", &|a| place(a).is_some_and(|(_, at)| at[2] == 5.0));
+    harness.state_mut().answer_plugin(&["resize", "2", "0"], &ctx).unwrap();
+    wait_plugin(&mut harness, "правка", &|a| place(a).is_some_and(|(_, at)| at[2] == 7.0));
+}
+
+/// Настоящие плагины старого редактора. Это чужой код, поэтому сам по себе тест ничего не запускает: папку
+/// редактора называет `PMX_OLD_EDITOR`, папку с пробными плагинами (`tests/plugin`) — `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn real_old_plugins_run_in_their_host() {
+    let Some(editor) = std::env::var_os("PMX_OLD_EDITOR").map(PathBuf::from) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_plugins");
+    let real = std::env::var_os("PMX_PLUGIN_MODEL")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../моделька/2.pmx"), PathBuf::from);
+    let mut harness = with_old_plugins(&fixture, editor, if real.is_file() { real } else { fixture.path.clone() });
     let plugins = harness.state().old_plugins().unwrap();
     eprintln!("плагинов: {}, замечания: {:?}", plugins.len(), harness.state().old_plugin_notes());
     let steps = |a: &App| a.document().unwrap().undo_steps();
@@ -3429,7 +3563,7 @@ fn real_old_plugins_run_in_their_host() {
     harness.state_mut().answer_plugin(&["select", "faces", "0,1"], &ctx).unwrap();
     let chosen: usize = harness.state_mut().answer_plugin(&["selected", "faces"], &ctx).unwrap()[0].split(',').count();
     assert!(harness.state_mut().run_old_plugin("PEPluginTest.ToBothFace", None));
-    wait(&mut harness, "изнанка", &|a| steps(a) == 1);
+    wait_plugin(&mut harness, "изнанка", &|a| steps(a) == 1);
     let after = pmx(&harness).clone();
     assert_eq!(after.faces.len(), before.faces.len() + chosen * 3);
     /// Первое отличие двух списков словами; весь список моделей слишком велик, чтобы печатать.
@@ -3462,31 +3596,84 @@ fn real_old_plugins_run_in_their_host() {
     if plugins.iter().any(|p| p == "QuietPmx") {
         harness.state_mut().answer_plugin(&["select", "bones", "0"], &ctx).unwrap();
         assert!(harness.state_mut().run_old_plugin("QuietPmx", None));
-        wait(&mut harness, "новый вид", &|a| steps(a) == 1);
+        wait_plugin(&mut harness, "новый вид", &|a| steps(a) == 1);
         assert_eq!(pmx(&harness).materials.last().unwrap().name, "добавлен плагином");
         assert_eq!(pmx(&harness).bones[0].position[1], before.bones[0].position[1] + 1.0);
         undo(&mut harness);
         assert!(harness.state_mut().run_old_plugin("QuietPmd", None));
-        wait(&mut harness, "прежний вид", &|a| steps(a) == 1);
+        wait_plugin(&mut harness, "прежний вид", &|a| steps(a) == 1);
         assert_eq!((pmx(&harness).bones[0].name.as_str(), pmx(&harness).vertices[0].position[0]), ("прежний вид", 5.0));
         undo(&mut harness);
         assert!(harness.state_mut().run_old_plugin("QuietError", None));
-        wait(&mut harness, "ошибка", &|a| a.last_error().is_some_and(|e| e.contains("так задумано")));
+        wait_plugin(&mut harness, "ошибка", &|a| a.last_error().is_some_and(|e| e.contains("так задумано")));
     }
 
     let file = fixture.dir.join("экспорт.obj");
     assert!(harness.state_mut().run_old_plugin("ImportPlugin.ExportObj", Some(&file)));
-    wait(&mut harness, "экспорт", &|_| file.is_file());
+    wait_plugin(&mut harness, "экспорт", &|_| file.is_file());
     harness.run_steps(20);
     let picture = fixture.dir.join("картинка.png");
     image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).save(&picture).unwrap();
     assert!(harness.state_mut().run_old_plugin("PEPlugin.ImagImportPng", Some(&picture)));
-    wait(&mut harness, "картинка", &|a| a.document().unwrap().pmx().materials[0].name == "картинка");
+    wait_plugin(&mut harness, "картинка", &|a| a.document().unwrap().pmx().materials[0].name == "картинка");
     let plane = pmx(&harness);
     assert_eq!((plane.materials[0].name.as_str(), plane.textures[0].as_str()), ("картинка", "картинка.png"));
     assert_eq!(plane.faces.len(), 6);
     assert!(harness.state_mut().run_old_plugin("ImportPlugin.ImportObj", Some(&file)));
-    wait(&mut harness, "импорт", &|a| a.document().unwrap().pmx().faces.len() > 6);
+    wait_plugin(&mut harness, "импорт", &|a| a.document().unwrap().pmx().faces.len() > 6);
     assert_eq!(pmx(&harness).faces.len(), before.faces.len());
     eprintln!("замечания в конце: {:?}", harness.state().old_plugin_notes());
+}
+
+/// Настоящая «Линейка» из прежнего редактора: точки и линия PMX 2.1, конец тянется мышью.
+#[test]
+#[cfg(windows)]
+fn the_real_ruler_is_pulled_by_its_end() {
+    use eframe::egui::{Event, PointerButton};
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_ruler");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    let ctx = harness.ctx.clone();
+    harness.state_mut().answer_plugin(&["look", "0,10,0,0,10,-45,0,1,0"], &ctx).unwrap();
+    // Подпись с длиной стоит у первого конца.
+    let end = |a: &App| a.plugin_models().iter().find(|(name, shown, _)| name == "MeasureText" && *shown).map(|(.., at)| *at);
+    assert!(harness.state_mut().run_old_plugin("PluginApp.MeasureClass", None));
+    wait_plugin(&mut harness, "линейка", &|a| end(a).is_some_and(|at| near(at, [-10.0, 20.0, 0.0], 0.01)));
+    harness.run_steps(5);
+    let (from, to) = (at(&harness, [-10.0, 20.0, 0.0]), at(&harness, [6.0, 17.0, 0.0]));
+    drag(&mut harness, from, to);
+    wait_plugin(&mut harness, "перетаскивание", &|a| end(a).is_some_and(|at| near(at, [6.0, 17.0, 0.0], 0.1)));
+    // Двойной щелчок ставит конец на одну ось с другим.
+    harness.hover_at(to);
+    for pressed in [true, false, true, false] {
+        harness.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        harness.step();
+    }
+    wait_plugin(&mut harness, "двойной щелчок", &|a| end(a).is_some_and(|at| near(at, [-10.0, 17.0, 0.0], 0.1)));
+}
+
+/// Переключатели материала из PMX 2.1: в модели 2.0 их нет, точки и линии исключают друг друга.
+#[test]
+fn a_material_is_switched_to_points_and_lines_in_a_newer_model() {
+    use pmx::MaterialFlags;
+    let Some(_gpu) = gpu_slot() else { return };
+    let show = |fixture: &Fixture| {
+        let mut harness = open(&fixture.path, "materials");
+        harness.get_by_label("кожа").click();
+        harness.run();
+        harness.get_by_label("Контур");
+        harness
+    };
+    assert!(show(&Fixture::new("strokes-old")).query_by_label("Точками").is_none());
+    let new = Fixture::with("strokes-new", |p| p.header.version = 2.1);
+    let mut harness = show(&new);
+    for (title, set, unset) in
+        [("Точками", MaterialFlags::POINTS, MaterialFlags::LINES), ("Линиями", MaterialFlags::LINES, MaterialFlags::POINTS)]
+    {
+        harness.get_by_label(title).click();
+        harness.run();
+        let flags = pmx(&harness).materials[1].flags;
+        assert!(flags.contains(set) && !flags.contains(unset), "{title}: {flags:?}");
+    }
 }

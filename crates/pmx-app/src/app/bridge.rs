@@ -7,13 +7,16 @@
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command as Process, Stdio};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use pmx_doc::primitive::{Figure, FigureOptions};
 use pmx_render::glam::Mat4;
 
+use super::guests::Guests;
 use super::*;
 
+/// Сколько в одном кадре отвечать плагину, который спрашивает одно за другим.
+const TALK: Duration = Duration::from_millis(12);
 const HOST: &str = include_str!("../../bridge/Host.cs");
 /// Не показывать консольное окно хозяина.
 #[cfg(windows)]
@@ -50,7 +53,7 @@ pub(super) struct Bridge {
     blocked: bool,
     /// Модель, уже записанная для хозяина, и состояние документа, которое в ней лежит.
     written: Option<(PathBuf, u64)>,
-    cursor: [f32; 3],
+    pub cursor: [f32; 3],
 }
 
 impl Bridge {
@@ -79,15 +82,15 @@ fn unpack(text: &str) -> String {
     out
 }
 
-fn numbers<T: std::str::FromStr>(text: &str) -> Vec<T> {
+pub(super) fn numbers<T: std::str::FromStr>(text: &str) -> Vec<T> {
     text.split(',').filter_map(|n| n.trim().parse().ok()).collect()
 }
 
-fn joined<T: std::fmt::Display>(list: impl IntoIterator<Item = T>) -> String {
+pub(super) fn joined<T: std::fmt::Display>(list: impl IntoIterator<Item = T>) -> String {
     list.into_iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")
 }
 
-fn temp_folder() -> Result<PathBuf, String> {
+pub(super) fn temp_folder() -> Result<PathBuf, String> {
     let folder = std::env::temp_dir().join("Sabi");
     std::fs::create_dir_all(&folder).map_err(|e| t!("не удалось записать {}: {}", folder.display(), e))?;
     Ok(folder)
@@ -202,9 +205,10 @@ impl App {
     pub(super) fn stop_bridge(&mut self) {
         self.tell(&["quit"]);
         self.bridge = Bridge { shown: self.bridge.shown, ..Bridge::default() };
+        self.guests = Guests::default();
     }
 
-    fn tell(&mut self, words: &[&str]) {
+    pub(super) fn tell(&mut self, words: &[&str]) {
         if let Some(input) = &mut self.bridge.input {
             let line = words.iter().map(|w| pack(w)).collect::<Vec<_>>().join("\t");
             // Хозяин мог уже закрыться: об этом скажет событие «остановился».
@@ -213,17 +217,33 @@ impl App {
     }
 
     pub(super) fn poll_bridge(&mut self, ctx: &egui::Context) {
+        // Открытые меню плагинов закрываются щелчком мимо них, но наших щелчков хозяин не видит.
+        if self.guests.listening() && ctx.input(|i| i.pointer.any_pressed()) {
+            self.tell(&["menus"]);
+        }
+        // Плагин спрашивает понемногу и ждёт каждого ответа. Пока он в разговоре, ему отвечают сразу, а не раз
+        // в кадр: иначе одно движение мыши растянулось бы на десяток кадров.
+        let until = Instant::now() + TALK;
+        let mut talking = self.guests.answering();
         loop {
-            let event = match self.bridge.events.as_ref().map(Receiver::try_recv) {
-                Some(Ok(event)) => event,
-                Some(Err(TryRecvError::Disconnected)) => Event::Stopped(None),
-                Some(Err(TryRecvError::Empty)) | None => return,
+            let left = until.saturating_duration_since(Instant::now());
+            if talking && left.is_zero() {
+                ctx.request_repaint();
+                return;
+            }
+            let Some(events) = &self.bridge.events else { return };
+            let next = events.recv_timeout(if talking { left } else { Duration::ZERO });
+            let event = match next {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Disconnected) => Event::Stopped(None),
+                Err(RecvTimeoutError::Timeout) => return,
             };
             match event {
                 Event::Started(input) => self.bridge.input = Some(input),
                 Event::Line(words) => {
                     let words: Vec<&str> = words.iter().map(String::as_str).collect();
                     self.bridge_line(&words, ctx);
+                    talking = words[0] == "ask" || self.guests.answering();
                 }
                 Event::Stopped(problem) => {
                     let blocked = self.bridge.blocked;
@@ -232,6 +252,8 @@ impl App {
                     if self.bridge.ready {
                         notes.push(t!("Хозяин плагинов закрылся").to_owned());
                     }
+                    // Модели плагинов уходят вместе с ними.
+                    self.guests = Guests::default();
                     // Папка остаётся в настройках; запустить снова можно кнопкой.
                     self.bridge = Bridge { shown: self.bridge.shown || !notes.is_empty() || blocked, notes, blocked, ..Bridge::default() };
                 }
@@ -258,6 +280,7 @@ impl App {
                 hint: format!("{} {}", word(6), word(5)).trim().to_owned(),
                 extension: word(7).trim_start_matches(['*', '.']).to_owned(),
             }),
+            "handled" => self.guest_answered(),
             "ready" => self.bridge.ready = true,
             "blocked" => {
                 self.bridge.blocked = true;
@@ -290,6 +313,7 @@ impl App {
                 return Ok(Vec::new());
             }
             "camera" => return self.camera_words(word(1)),
+            "guest" => return self.guest_command(&words[1..], ctx),
             "view" => return self.view_option(word(1), &numbers(word(2)), ctx),
             "look" => {
                 let v = numbers::<f32>(word(1));
@@ -438,7 +462,8 @@ impl App {
             "axes" => [axis(0), axis(1), axis(2)].iter().flat_map(|a| a.to_array()).collect(),
             "view" => matrix(view),
             "projection" => matrix(self.camera.projection(area.x / area.y)),
-            "size" => vec![area.x.round(), area.y.round()],
+            "size" => self.guest_area().1.to_vec(),
+            "screen" => self.guest_area().0.to_vec(),
             "cursor" => self.bridge.cursor.to_vec(),
             other => return Err(t!("плагин попросил то, чего здесь нет: {}", other)),
         };

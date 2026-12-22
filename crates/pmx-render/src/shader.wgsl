@@ -36,6 +36,8 @@ struct Material {
     sphere_add: vec4<f32>,
     toon_mul: vec4<f32>,
     toon_add: vec4<f32>,
+    // x — цвет вершин в доп. UV1.
+    more: vec4<f32>,
 };
 
 // Непрозрачность окраски сводит картинку к `empty` — цвету, который ничего не меняет.
@@ -87,11 +89,10 @@ struct MeshOut {
     @location(1) uv: vec2<f32>,
     @location(2) sphere_uv: vec2<f32>,
     @location(3) world: vec3<f32>,
-    @location(4) uv1: vec2<f32>,
+    @location(4) uv1: vec4<f32>,
 };
 
-@vertex
-fn vs_mesh(in: MeshIn) -> MeshOut {
+fn mesh_vertex(in: MeshIn) -> MeshOut {
     var out: MeshOut;
     out.clip = g.view_proj * vec4<f32>(in.position, 1.0);
     out.normal = in.normal;
@@ -99,7 +100,25 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
     let n_view = (g.view * vec4<f32>(in.normal, 0.0)).xyz;
     out.sphere_uv = n_view.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
     out.world = in.position;
-    out.uv1 = in.uv1.xy;
+    out.uv1 = in.uv1;
+    return out;
+}
+
+@vertex
+fn vs_mesh(in: MeshIn) -> MeshOut {
+    return mesh_vertex(in);
+}
+
+// Материал из точек (PMX 2.1): квадрат в вершине, сторона — толщина контура в пикселях.
+@vertex
+fn vs_dot(in: MeshIn, @builtin(vertex_index) corner: u32) -> MeshOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    var out = mesh_vertex(in);
+    let size = m.params.x * max(g.viewport.y / 900.0, 1.0);
+    out.clip = vec4<f32>(out.clip.xy + corners[corner] * size / g.viewport.xy * out.clip.w, out.clip.zw);
     return out;
 }
 
@@ -107,6 +126,7 @@ fn vs_mesh(in: MeshIn) -> MeshOut {
 fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let light = g.light_color.rgb;
+    let paint = mix(vec4<f32>(1.0), in.uv1, m.more.x);
 
     // Режимы показа для правки: без света, нормали, клетка развёртки, гипс.
     let show = g.viewport.w;
@@ -114,6 +134,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         let plain = mix(vec4<f32>(1.0), textureSample(t_color, s_repeat, in.uv), m.params.z);
         if show < 1.5 {
             return vec4<f32>(plain.rgb, plain.a * m.diffuse.a);
+        }
+        if show > 4.5 {
+            return plain * m.diffuse * paint;
         }
         if show < 2.5 {
             return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0);
@@ -134,10 +157,12 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let tex = vec4<f32>(tinted(picture.rgb, m.texture_mul, m.texture_add, 1.0), picture.a);
     color = color * mix(vec4<f32>(1.0), tex, m.params.z);
 
+    color = color * paint;
+
     let mode = m.params.y;
     let empty = select(1.0, 0.0, mode > 1.5 && mode < 2.5);
     let sph = tinted(textureSample(t_sphere, s_clamp, in.sphere_uv).rgb, m.sphere_mul, m.sphere_add, empty);
-    let sub = tinted(textureSample(t_sphere, s_repeat, in.uv1).rgb, m.sphere_mul, m.sphere_add, 1.0);
+    let sub = tinted(textureSample(t_sphere, s_repeat, in.uv1.xy).rgb, m.sphere_mul, m.sphere_add, 1.0);
     if mode > 2.5 {
         color = vec4<f32>(color.rgb * sub, color.a);
     } else if mode > 1.5 {

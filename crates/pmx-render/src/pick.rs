@@ -102,7 +102,16 @@ pub fn nearest(view: &PickView, positions: &[[f32; 3]], point: Vec2, radius: f32
 /// ближайший к ней. Грань берётся с любой стороны. `triangles` выдаёт номер
 /// треугольника и номера трёх его вершин; с несуществующей вершиной пропускается.
 pub fn triangle(view: &PickView, positions: &[[f32; 3]], triangles: impl Iterator<Item = (usize, [u32; 3])>, point: Vec2) -> Option<usize> {
-    let (origin, direction) = view.ray(point);
+    hit(view.ray(point), positions, triangles).map(|(number, _)| number)
+}
+
+/// Ближайший треугольник, который пересекает луч (начало и направление), и
+/// расстояние до него в длинах направления.
+pub fn hit(
+    (origin, direction): (Vec3, Vec3),
+    positions: &[[f32; 3]],
+    triangles: impl Iterator<Item = (usize, [u32; 3])>,
+) -> Option<(usize, f32)> {
     let corner = |v: u32| positions.get(v as usize).map(|p| Vec3::from(*p));
     let mut best: Option<(usize, f32)> = None;
     for (number, [a, b, c]) in triangles {
@@ -124,7 +133,7 @@ pub fn triangle(view: &PickView, positions: &[[f32; 3]], triangles: impl Iterato
             best = Some((number, distance));
         }
     }
-    best.map(|(number, _)| number)
+    best
 }
 
 /// Все точки не дальше `radius` от места на экране: сначала ближайшие на

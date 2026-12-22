@@ -313,6 +313,7 @@ pub fn material(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
         }
 
         ui.label(t!("Отрисовка"));
+        let modern = doc.pmx().header.version >= 2.1;
         chips(ui, |ui| {
             for (flag, title) in [
                 (MaterialFlags::DOUBLE_SIDED, t!("Обе стороны")),
@@ -320,10 +321,25 @@ pub fn material(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
                 (MaterialFlags::CAST_SHADOW, t!("Отбрасывает тень")),
                 (MaterialFlags::RECEIVE_SHADOW, t!("Принимает тень")),
                 (MaterialFlags::EDGE, t!("Контур")),
+                (MaterialFlags::VERTEX_COLOR, t!("Цвет вершин")),
+                (MaterialFlags::POINTS, t!("Точками")),
+                (MaterialFlags::LINES, t!("Линиями")),
             ] {
                 let mut on = m.flags.contains(flag);
+                let stroke = flag == MaterialFlags::POINTS || flag == MaterialFlags::LINES;
+                // Последние три есть только в PMX 2.1.
+                if !on && !modern && (stroke || flag == MaterialFlags::VERTEX_COLOR) {
+                    continue;
+                }
                 if chip(ui, &mut on, title) {
-                    doc.edit(&t!("Материал: {}", title.to_lowercase()), s, |p| p.materials[i].flags.set(flag, on));
+                    doc.edit(&t!("Материал: {}", title.to_lowercase()), s, |p| {
+                        let flags = &mut p.materials[i].flags;
+                        if stroke {
+                            flags.set(MaterialFlags::POINTS, false);
+                            flags.set(MaterialFlags::LINES, false);
+                        }
+                        flags.set(flag, on);
+                    });
                 }
             }
         });

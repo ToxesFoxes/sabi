@@ -4,6 +4,7 @@ mod customize;
 mod dialogs;
 mod effects;
 mod files;
+mod guests;
 mod legacy;
 mod mmd;
 mod modern;
@@ -521,6 +522,7 @@ pub struct App {
     bare: bool,
     send: mmd::SendTools,
     bridge: bridge::Bridge,
+    guests: guests::Guests,
     effects: effects::Effects,
     /// Кто ссылается на выбранный объект, и для чего это посчитано.
     uses: Option<modern::Uses>,
@@ -629,6 +631,7 @@ impl App {
             bare: false,
             send: mmd::SendTools::default(),
             bridge: bridge::Bridge::default(),
+            guests: guests::Guests::default(),
             effects: effects::Effects::default(),
             uses: None,
             customize: Customize::default(),
@@ -726,6 +729,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
+        self.guest_keys(&ctx);
         self.take_input(&ctx);
         // Отмена и повтор могли изменить длину списков: панели не должны
         // увидеть номера, которых больше нет.
@@ -741,6 +745,7 @@ impl eframe::App for App {
         self.update_playback(&ctx);
         self.update_preview();
         self.update_points();
+        self.guest_news();
         self.update_title(&ctx);
         if self.settings.view_window {
             self.view_window(&ctx);

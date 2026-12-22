@@ -541,6 +541,7 @@ impl App {
     pub(super) fn viewport_ui(&mut self, ui: &mut egui::Ui) {
         let whole = ui.available_rect_before_wrap();
         self.view_area = whole;
+        self.place_guests(ui.ctx());
         if !self.quad {
             self.pane_ui(ui, whole, 0, true);
         } else {
@@ -631,6 +632,10 @@ impl App {
         }
         let view = PickView::new(&self.camera, rect.width(), rect.height());
         let primary = egui::PointerButton::Primary;
+        // Модель плагина, за которую взялись мышью, забирает мышь себе.
+        let taken = live && self.guest_events(ui, &response, rect, &view);
+        let response = if taken { ui.interact(rect, response.id.with("занят"), egui::Sense::hover()) } else { response };
+        let live = live && !taken;
 
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
         let with_gizmo = (gizmo::has_gizmo(self.view_tab()) || self.morph_editing().is_some()) && self.model.is_some() && self.view.gizmo;
@@ -751,7 +756,9 @@ impl App {
         let kinds = self.view_kinds();
         let show = self.settings.display;
         let [r, g, b] = show.wire_color;
+        let guests = self.guests.views(&self.camera.view());
         let settings = FrameSettings {
+            guests: &guests,
             show_grid: self.show_grid,
             // На вкладке костей, тел или соединений они видны и без галочки в меню.
             show_bones: self.show_bones || kinds.contains(&Tab::Bones),

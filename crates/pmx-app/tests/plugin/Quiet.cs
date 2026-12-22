@@ -1,9 +1,14 @@
 // Пробные плагины для проверки моста: без единого окна.
+using System.Drawing;
 using System.Linq;
+using System.Windows.Forms;
 using PEPlugin;
 using PEPlugin.Pmd;
 using PEPlugin.Pmx;
 using PEPlugin.SDX;
+using PXCPlugin;
+using PXCPlugin.Event;
+using PXCPlugin.UIModel;
 
 /// Новый вид модели: поднимает выбранные кости и добавляет материал с гранью.
 public class QuietPmx : PEPluginClass
@@ -75,5 +80,53 @@ public class QuietImport : IPEImportPlugin
         pmx.Clear();
         pmx.ModelInfo.ModelName = System.IO.File.ReadAllText(path);
         return pmx;
+    }
+}
+
+/// Своя модель в 3D-виде: её таскают левой кнопкой, двойной щелчок с Ctrl прячет, клавиша H возвращает.
+/// Правку модели и новый выбор она показывает своим местом по Z.
+public class QuietGuest : PXCPluginClass
+{
+    public override string Name { get { return "Quiet guest"; } }
+    public override string MenuText { get { return "Quiet guest"; } }
+    public override void Run(IPXCPluginRunArgs args)
+    {
+        base.Run(args);
+        var link = args.Connector;
+        var view = PXCBridge.ViewCtrl(link);
+        var pmx = PXCBridge.Builder.Pmx();
+        pmx.Clear();
+        pmx.Bone.Add(PXCBridge.Builder.Bone());
+        pmx.Material.Add(PXCBridge.Builder.Material());
+        pmx.Material[0].Diffuse = new V4(1f, 1f, 1f, 1f);
+        PXCBridge.PrimitiveBuilder.AddPlane(pmx, 0, new V3(), 4f, 4f, 1, 1, 0, true, pmx.Bone[0]);
+        var model = PXCBridge.RegisterUIModel(link, pmx, "QuietGuest", null, true, true);
+        using (var picture = new Bitmap(2, 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(picture)) g.Clear(Color.Lime);
+            model.SetBitmapTexture(0, picture);
+        }
+        model.TopMost = true;
+        model.SetBoneTranslate(0, new V3(0f, 0f, -1f));
+        model.UpdateTransform();
+        if (model.GetTransformedBonePosition(0).Z != -1f || !model.TopMost || model.Light) throw new System.Exception("ответы не сошлись");
+        var events = PXCBridge.CreateEventConnector(link);
+        var mouse = model.CreateEventListener(events);
+        V3 start = new V3();
+        V3 cursor = new V3();
+        mouse.MouseDown += (s, e) => { var w = model.GetWorld(); start = new V3(w.M41, w.M42, w.M43); cursor = view.VCursorPosition; view.VCursorPosition = start; };
+        mouse.MouseDrag += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            var w = model.GetWorld();
+            w.M41 = start.X + e.VDrag.X; w.M42 = start.Y + e.VDrag.Y; w.M43 = start.Z + e.VDrag.Z;
+            model.SetWorld(w);
+        };
+        mouse.MouseDragEnd += (s, e) => { view.VCursorPosition = cursor; };
+        mouse.MouseDoubleClick += (s, e) => { if ((Control.ModifierKeys & Keys.Control) != 0) model.Visible = false; };
+        var all = events.CreateViewEventListener();
+        all.KeyDown += (s, e) => { if (e.KeyCode == Keys.H) model.Visible = true; };
+        all.ModelUpdated += (s, e) => { var w = model.GetWorld(); w.M43 = 7f; model.SetWorld(w); };
+        all.ObjectSelected += (s, e) => { var w = model.GetWorld(); w.M43 = 5f; model.SetWorld(w); };
     }
 }

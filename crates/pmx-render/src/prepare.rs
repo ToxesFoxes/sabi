@@ -41,6 +41,44 @@ pub enum TextureKey {
     File(usize),
     /// Стандартная toon-текстура MMD, 0..=9.
     SharedToon(u8),
+    /// Картинка, которую дали готовой (`Renderer::give_texture`).
+    Given(usize),
+}
+
+/// Чем рисуется материал: в PMX 2.1 вместо граней бывают точки и линии.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Strokes {
+    #[default]
+    Faces,
+    /// Рёбра граней: пары номеров вершин.
+    Lines(Vec<[u32; 2]>),
+    /// Номера вершин подряд: точки ставятся в вершины граней.
+    Points(Vec<std::ops::Range<u32>>),
+}
+
+impl Strokes {
+    fn of(flags: MaterialFlags, faces: &[u32], vertices: usize) -> Self {
+        let whole = |t: &&[u32; 3]| t.iter().all(|v| (*v as usize) < vertices);
+        let triangles = faces.as_chunks::<3>().0.iter().filter(whole);
+        // Точки важнее: так решает и прежний редактор, если отмечено и то и другое.
+        if flags.contains(MaterialFlags::POINTS) {
+            let mut corners: Vec<u32> = triangles.flatten().copied().collect();
+            corners.sort_unstable();
+            corners.dedup();
+            return Self::Points(corners.chunk_by(|a, b| a + 1 == *b).map(|run| run[0]..run[run.len() - 1] + 1).collect());
+        }
+        if flags.contains(MaterialFlags::LINES) {
+            let mut edges: Vec<[u32; 2]> = triangles
+                .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+                .map(|[a, b]| [a.min(b), a.max(b)])
+                .filter(|[a, b]| a != b)
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            return Self::Lines(edges);
+        }
+        Self::Faces
+    }
 }
 
 /// Всё, что отрисовщику нужно знать о материале.
@@ -55,6 +93,9 @@ pub struct MaterialDesc {
     pub edge_color: [f32; 4],
     pub edge_size: f32,
     pub double_sided: bool,
+    pub strokes: Strokes,
+    /// Доп. UV1 вершины — её цвет (PMX 2.1).
+    pub vertex_color: bool,
     pub edge: bool,
     /// Тень на полу, тень на другие материалы, приём чужой тени.
     pub ground_shadow: bool,
@@ -130,6 +171,9 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                 SphereMode::SubTexture => 3,
                 SphereMode::None | SphereMode::Unknown(_) => 0,
             };
+            let strokes = Strokes::of(m.flags, &pmx.faces[start..start + count], pmx.vertices.len());
+            // Контур и тени есть только у граней.
+            let solid = strokes == Strokes::Faces;
             MaterialDesc {
                 index_start: start as u32,
                 index_count: count as u32,
@@ -140,9 +184,11 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                 edge_color: m.edge_color,
                 edge_size: m.edge_size,
                 double_sided: m.flags.contains(MaterialFlags::DOUBLE_SIDED),
-                edge: m.flags.contains(MaterialFlags::EDGE),
-                ground_shadow: m.flags.contains(MaterialFlags::GROUND_SHADOW),
-                cast_shadow: m.flags.contains(MaterialFlags::CAST_SHADOW),
+                strokes,
+                vertex_color: m.flags.contains(MaterialFlags::VERTEX_COLOR),
+                edge: solid && m.flags.contains(MaterialFlags::EDGE),
+                ground_shadow: solid && m.flags.contains(MaterialFlags::GROUND_SHADOW),
+                cast_shadow: solid && m.flags.contains(MaterialFlags::CAST_SHADOW),
                 receive_shadow: m.flags.contains(MaterialFlags::RECEIVE_SHADOW),
                 texture: file(m.texture),
                 sphere: if sphere_mode == 0 { None } else { file(m.sphere) },
@@ -302,6 +348,7 @@ pub fn load_texture(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions, key: T
             }
             Ok(builtin_toon(n))
         }
+        TextureKey::Given(n) => Err(format!("картинка №{n} не задана")),
     }
 }
 

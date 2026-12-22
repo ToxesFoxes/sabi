@@ -11,8 +11,8 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::prepare::{
-    LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, TextureKey, bone_lines, bounds, describe_materials, geometry,
-    load_texture,
+    LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, Strokes, TextureKey, bone_lines, bounds, describe_materials,
+    geometry, load_texture,
 };
 use crate::shapes;
 
@@ -21,6 +21,8 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
+/// Режим показа для шейдера: цвет материала и текстура без света.
+const FLAT_COLOR: f32 = 5.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -48,6 +50,8 @@ struct MaterialUniform {
     edge_color: [f32; 4],
     params: [f32; 4],
     tints: [[f32; 4]; 6],
+    /// Цвет вершин включён; остальное не занято.
+    more: [f32; 4],
 }
 
 /// Настройки одного кадра.
@@ -103,6 +107,8 @@ pub struct FrameSettings<'a> {
     pub hidden_materials: &'a [bool],
     /// Готовая картинка вместо фона, теней, поверхности и контура: её нарисовали эффекты.
     pub picture: Option<&'a Picture>,
+    /// Модели рядом с основной, в порядке отрисовки.
+    pub guests: &'a [GuestView<'a>],
 }
 
 impl Default for FrameSettings<'_> {
@@ -128,7 +134,44 @@ impl Default for FrameSettings<'_> {
             light_color: [154.0 / 255.0; 3],
             hidden_materials: &[],
             picture: None,
+            guests: &[],
         }
+    }
+}
+
+/// Отдельная модель рядом с основной: её ставят в 3D-вид плагины.
+pub struct Guest {
+    pub model: ModelGpu,
+    globals: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// Перед чем рисуется отдельная модель.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    /// Поверх сцены, но без записи глубины: следующие модели её закрывают.
+    Flat,
+    /// Вместе со сценой, с учётом глубины.
+    #[default]
+    Scene,
+    /// Поверх всего.
+    Top,
+}
+
+/// Как показать отдельную модель в этом кадре.
+#[derive(Clone, Copy)]
+pub struct GuestView<'a> {
+    pub guest: &'a Guest,
+    /// Где модель стоит в сцене.
+    pub world: Mat4,
+    /// Со светом и toon, как основная модель; иначе — просто цвет материала.
+    pub lit: bool,
+    pub layer: Layer,
+}
+
+impl std::fmt::Debug for GuestView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestView").field("world", &self.world).field("lit", &self.lit).field("layer", &self.layer).finish()
     }
 }
 
@@ -179,16 +222,63 @@ struct MaterialGpu {
     index_start: u32,
     index_count: u32,
     double_sided: bool,
+    strokes: StrokesGpu,
     edge: bool,
     ground_shadow: bool,
     cast_shadow: bool,
     receive_shadow: bool,
 }
 
+enum StrokesGpu {
+    Faces,
+    Lines(wgpu::Buffer, u32),
+    Points(Vec<std::ops::Range<u32>>),
+}
+
+/// Чем рисуется поверхность: с проверкой глубины или без неё.
+struct Surface {
+    cull: wgpu::RenderPipeline,
+    double_sided: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    points: wgpu::RenderPipeline,
+}
+
 /// Грани без скрытых: свой буфер и свои границы материалов.
 struct Mask {
     buffer: wgpu::Buffer,
     ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl Surface {
+    /// Нарисовать материал. Вершины и грани модели уже подключены и остаются подключёнными.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, model: &ModelGpu, m: &MaterialGpu, range: std::ops::Range<u32>, mirrored: bool) {
+        pass.set_bind_group(1, &m.bind_group, &[]);
+        match &m.strokes {
+            StrokesGpu::Faces => {
+                pass.set_pipeline(if m.double_sided || mirrored { &self.double_sided } else { &self.cull });
+                pass.draw_indexed(range, 0, 0..1);
+            }
+            StrokesGpu::Lines(buffer, count) => {
+                pass.set_pipeline(&self.lines);
+                pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+                pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
+            }
+            StrokesGpu::Points(runs) => {
+                pass.set_pipeline(&self.points);
+                for run in runs {
+                    pass.draw(0..6, run.clone());
+                }
+            }
+        }
+    }
+}
+
+impl ModelGpu {
+    /// Грани, которые сейчас рисуются: все или без скрытых.
+    fn faces(&self) -> &wgpu::Buffer {
+        self.mask.as_ref().map_or(&self.index_buffer, |mask| &mask.buffer)
+    }
 }
 
 /// Модель, загруженная в видеопамять.
@@ -218,9 +308,10 @@ pub struct ModelGpu {
 pub struct Renderer {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
+    globals_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
-    mesh_cull: wgpu::RenderPipeline,
-    mesh_double_sided: wgpu::RenderPipeline,
+    surface: Surface,
+    flat: Surface,
     edge: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
@@ -281,17 +372,7 @@ impl Renderer {
             entries: &[uniform_entry(0, both), texture_entry(1), texture_entry(2), texture_entry(3), sampler_entry(4), sampler_entry(5)],
         });
 
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("кадр"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("кадр"),
-            layout: &globals_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() }],
-        });
+        let (globals_buffer, globals_bind_group) = globals_buffer(device, &globals_layout);
 
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("карта теней"),
@@ -419,20 +500,24 @@ impl Renderer {
         };
 
         let triangles = wgpu::PrimitiveTopology::TriangleList;
-        let mesh = |label, cull| {
-            pipeline(Spec {
-                label,
-                layout: &mesh_layout,
-                vertex: "vs_mesh",
-                fragment: "fs_mesh",
-                buffers: &mesh_buffers,
-                topology: triangles,
-                cull,
-                depth_test: true,
-            })
+        // Для точек и нормалей буфер вершин читается по записи на точку, а не на угол.
+        let normal_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<MeshVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &mesh_attributes,
+        })];
+        let surface = |depth_test| {
+            let mesh = |label, vertex, buffers, topology, cull| {
+                pipeline(Spec { label, layout: &mesh_layout, vertex, fragment: "fs_mesh", buffers, topology, cull, depth_test })
+            };
+            Surface {
+                cull: mesh("модель", "vs_mesh", &mesh_buffers, triangles, Some(wgpu::Face::Back)),
+                double_sided: mesh("модель, обе стороны", "vs_mesh", &mesh_buffers, triangles, None),
+                lines: mesh("материал линиями", "vs_mesh", &mesh_buffers, wgpu::PrimitiveTopology::LineList, None),
+                points: mesh("материал точками", "vs_dot", &normal_buffers, triangles, None),
+            }
         };
-        let mesh_cull = mesh("модель", Some(wgpu::Face::Back));
-        let mesh_double_sided = mesh("модель, обе стороны", None);
+        let (surface, flat) = (surface(true), surface(false));
         let edge = pipeline(Spec {
             label: "контур",
             layout: &mesh_layout,
@@ -499,12 +584,6 @@ impl Renderer {
             cull: None,
             depth_test: true,
         });
-        // Нормаль — отрезок на вершину: буфер вершин читается по записи на отрезок.
-        let normal_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<MeshVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &mesh_attributes,
-        })];
         let normals = pipeline(Spec {
             label: "нормали",
             layout: &line_layout,
@@ -606,9 +685,10 @@ impl Renderer {
         Self {
             globals_buffer,
             globals_bind_group,
+            globals_layout,
             material_layout,
-            mesh_cull,
-            mesh_double_sided,
+            surface,
+            flat,
             edge,
             lines,
             lines_overlay,
@@ -680,6 +760,33 @@ impl Renderer {
         }
     }
 
+    /// Перенести в видеопамять отдельную модель.
+    pub fn guest(&self, device: &wgpu::Device, queue: &wgpu::Queue, model: &PreparedModel) -> Guest {
+        let (globals, bind_group) = globals_buffer(device, &self.globals_layout);
+        Guest { model: self.upload(device, queue, model), globals, bind_group }
+    }
+
+    /// Дать модели готовую картинку RGBA8 под номером `number`: материал берёт
+    /// её по ключу `TextureKey::Given`. Материалы надо обновить через `set_materials`.
+    pub fn give_texture(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        model: &mut ModelGpu,
+        number: usize,
+        (width, height): (u32, u32),
+        pixels: &[u8],
+    ) {
+        let whole = width > 0 && height > 0 && pixels.len() == width as usize * height as usize * 4;
+        let view = whole.then(|| upload_texture(device, queue, width, height, &[pixels]));
+        model.textures.insert(TextureKey::Given(number), view);
+    }
+
+    /// Заменить описания материалов. Берутся только уже загруженные картинки.
+    pub fn set_materials(&self, device: &wgpu::Device, model: &mut ModelGpu, materials: &[MaterialDesc]) {
+        model.materials = self.build_materials(device, materials, &model.textures);
+    }
+
     fn build_materials(
         &self,
         device: &wgpu::Device,
@@ -700,6 +807,7 @@ impl Renderer {
                     edge_color: m.edge_color,
                     params: [m.edge_size, sphere_mode as f32, texture.is_some() as u32 as f32, toon.is_some() as u32 as f32],
                     tints: m.tints,
+                    more: [f32::from(u8::from(m.vertex_color)), 0.0, 0.0, 0.0],
                 };
                 let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("материал"),
@@ -725,6 +833,14 @@ impl Renderer {
                     index_start: m.index_start,
                     index_count: m.index_count,
                     double_sided: m.double_sided,
+                    strokes: match &m.strokes {
+                        Strokes::Faces => StrokesGpu::Faces,
+                        Strokes::Lines(edges) => {
+                            let buffer = mesh_buffer(device, "линии материала", bytemuck::cast_slice(edges), wgpu::BufferUsages::INDEX);
+                            StrokesGpu::Lines(buffer, edges.len() as u32 * 2)
+                        }
+                        Strokes::Points(runs) => StrokesGpu::Points(runs.clone()),
+                    },
                     edge: m.edge && m.edge_size > 0.0,
                     ground_shadow: m.ground_shadow,
                     cast_shadow: m.cast_shadow,
@@ -827,6 +943,7 @@ impl Renderer {
                 edge_color: m.edge_color,
                 params: [m.edge_size, gpu.params[1], gpu.params[2], gpu.params[3]],
                 tints: m.tints,
+                more: [f32::from(u8::from(m.vertex_color)), 0.0, 0.0, 0.0],
             };
             queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         }
@@ -869,35 +986,98 @@ impl Renderer {
         model: Option<&ModelGpu>,
         settings: &FrameSettings,
     ) {
-        let (width, height) = (target.width as f32, target.height as f32);
-        let view = camera.view();
-        let view_proj: Mat4 = camera.projection(width / height) * view;
-        let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
-        // Вид из света охватывает модель с запасом: в позе она выходит за исходные границы.
-        let shadow_view = model.map_or(Mat4::IDENTITY, |m| {
-            let (middle, reach) = ((m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65);
-            let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
-            let up = right.cross(light);
-            let row = |axis: Vec3, scale: f32, shift: f32| (axis * scale).extend(shift - axis.dot(middle) * scale);
-            Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W)
-                .transpose()
-        });
-        let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
-        let globals = Globals {
-            shadow_view: shadow_view.to_cols_array_2d(),
-            extra: [f32::from(u8::from(shadowed)), settings.normal_length, 0.0, 0.0],
-            // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
-            ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
-            wire_color: settings.wire_color,
-            view_proj: view_proj.to_cols_array_2d(),
-            view: view.to_cols_array_2d(),
-            light_dir: light.extend(0.0).into(),
-            light_color: [settings.light_color[0], settings.light_color[1], settings.light_color[2], 1.0],
-            camera_pos: camera.eye().extend(1.0).into(),
-            viewport: [width, height, (height / 900.0).max(1.0) * settings.edge_scale, settings.shading as u8 as f32],
-        };
+        let globals = frame_globals(target, camera, model, settings);
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        self.render_scene(encoder, target, camera, model, settings);
+        self.render_guests(queue, encoder, target, camera, &globals, settings);
+    }
 
+    /// Отдельные модели рисуются после сцены: сначала те, что без глубины, затем обычные, затем те, что поверх всего.
+    fn render_guests(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &RenderTarget,
+        camera: &Camera,
+        globals: &Globals,
+        settings: &FrameSettings,
+    ) {
+        let layer = |layer| settings.guests.iter().filter(move |g| g.layer == layer);
+        for view in settings.guests {
+            let back = view.world.inverse();
+            // Размер модели не должен менять ни света, ни отражения: в повороте остаются только направления.
+            let turn = Mat4::from_cols_array(&std::array::from_fn(|i| {
+                let column = view.world.col(i / 4).truncate();
+                if i < 12 { column.normalize_or_zero().extend(0.0)[i % 4] } else { Vec3::ZERO.extend(1.0)[i % 4] }
+            }));
+            let light = back.transform_vector3(Vec3::from_slice(&globals.light_dir)).normalize_or(Vec3::NEG_Y);
+            let [edge_width, edge_height, edge, _] = globals.viewport;
+            let own = Globals {
+                view_proj: (Mat4::from_cols_array_2d(&globals.view_proj) * view.world).to_cols_array_2d(),
+                view: (Mat4::from_cols_array_2d(&globals.view) * turn).to_cols_array_2d(),
+                light_dir: light.extend(0.0).into(),
+                camera_pos: back.transform_point3(camera.eye()).extend(1.0).into(),
+                viewport: [edge_width, edge_height, edge, if view.lit { 0.0 } else { FLAT_COLOR }],
+                extra: [0.0; 4],
+                ..*globals
+            };
+            queue.write_buffer(&view.guest.globals, 0, bytemuck::bytes_of(&own));
+        }
+
+        let scene: Vec<&GuestView> = layer(Layer::Flat).chain(layer(Layer::Scene)).collect();
+        // Каждой модели «поверх всего» — чистая глубина.
+        let passes = [(false, scene)].into_iter().chain(layer(Layer::Top).map(|g| (true, vec![g])));
+        for (clear, guests) in passes.filter(|(_, guests)| !guests.is_empty()) {
+            let depth = if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("отдельные модели"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(&target.color_view),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+            for GuestView { guest, layer, world, .. } in guests {
+                let model = &guest.model;
+                pass.set_bind_group(0, &guest.bind_group, &[]);
+                pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
+                pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                // Зеркальная матрица выворачивает грани: лицевой становится обратная сторона.
+                let (flat, mirrored) = (*layer == Layer::Flat, world.determinant() < 0.0);
+                for m in model.materials.iter().filter(|m| m.index_count > 0) {
+                    let surface = if flat { &self.flat } else { &self.surface };
+                    surface.draw(&mut pass, model, m, m.index_start..m.index_start + m.index_count, mirrored);
+                }
+                // Без глубины контур закрыл бы саму модель.
+                pass.set_pipeline(&self.edge);
+                for m in model.materials.iter().filter(|m| !flat && m.edge && m.index_count > 0) {
+                    pass.set_bind_group(1, &m.bind_group, &[]);
+                    pass.draw_indexed(m.index_start..m.index_start + m.index_count, 0, 0..1);
+                }
+            }
+        }
+    }
+
+    fn render_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &RenderTarget,
+        camera: &Camera,
+        model: Option<&ModelGpu>,
+        settings: &FrameSettings,
+    ) {
+        let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
+        let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
         let visible = |i: usize| !settings.hidden_materials.get(i).copied().unwrap_or(false);
         // Что рисовать у каждого материала: всё или только не скрытые грани.
         let parts: Vec<(usize, &MaterialGpu, std::ops::Range<u32>)> = model
@@ -912,8 +1092,7 @@ impl Renderer {
             .collect();
         let bind_mesh = |pass: &mut wgpu::RenderPass<'_>, model: &ModelGpu| {
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-            let indices = model.mask.as_ref().map_or(&model.index_buffer, |mask| &mask.buffer);
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
         };
 
         if let Some(model) = model.filter(|_| shadowed) {
@@ -938,17 +1117,19 @@ impl Renderer {
         }
 
         let [r, g, b] = settings.background.map(f64::from);
+        // Глубина и точки сглаживания нужны дальше, только если есть отдельные модели.
+        let store = if settings.guests.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("кадр"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &target.msaa_view,
                 depth_slice: None,
                 resolve_target: Some(&target.color_view),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Discard },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -993,9 +1174,7 @@ impl Renderer {
         bind_mesh(&mut pass, model);
         pass.set_bind_group(2, &self.shadow_bind_group, &[]);
         for (_, m, range) in parts.iter().filter(|_| own_surface && !settings.hide_surface) {
-            pass.set_pipeline(if m.double_sided { &self.mesh_double_sided } else { &self.mesh_cull });
-            pass.set_bind_group(1, &m.bind_group, &[]);
-            pass.draw_indexed(range.clone(), 0, 0..1);
+            self.surface.draw(&mut pass, model, m, range.clone(), false);
         }
 
         if settings.show_heat
@@ -1121,7 +1300,52 @@ impl Lines {
     }
 }
 
-fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, mips: &[Vec<u8>]) -> wgpu::TextureView {
+fn globals_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("кадр"),
+        size: size_of::<Globals>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("кадр"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+    });
+    (buffer, bind_group)
+}
+
+/// Общие для кадра данные шейдера.
+fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu>, settings: &FrameSettings) -> Globals {
+    let (width, height) = (target.width as f32, target.height as f32);
+    let view = camera.view();
+    let view_proj: Mat4 = camera.projection(width / height) * view;
+    let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
+    // Вид из света охватывает модель с запасом: в позе она выходит за исходные границы.
+    let shadow_view = model.map_or(Mat4::IDENTITY, |m| {
+        let (middle, reach) = ((m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65);
+        let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
+        let up = right.cross(light);
+        let row = |axis: Vec3, scale: f32, shift: f32| (axis * scale).extend(shift - axis.dot(middle) * scale);
+        Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W).transpose()
+    });
+    let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
+    Globals {
+        shadow_view: shadow_view.to_cols_array_2d(),
+        extra: [f32::from(u8::from(shadowed)), settings.normal_length, 0.0, 0.0],
+        // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
+        ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
+        wire_color: settings.wire_color,
+        view_proj: view_proj.to_cols_array_2d(),
+        view: view.to_cols_array_2d(),
+        light_dir: light.extend(0.0).into(),
+        light_color: [settings.light_color[0], settings.light_color[1], settings.light_color[2], 1.0],
+        camera_pos: camera.eye().extend(1.0).into(),
+        viewport: [width, height, (height / 900.0).max(1.0) * settings.edge_scale, settings.shading as u8 as f32],
+    }
+}
+
+fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, mips: &[impl AsRef<[u8]>]) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("текстура"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -1141,7 +1365,7 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            pixels,
+            pixels.as_ref(),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );

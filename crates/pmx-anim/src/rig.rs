@@ -45,6 +45,8 @@ struct Node {
 /// Меняющаяся часть кости во время расчёта.
 #[derive(Clone, Copy)]
 struct State {
+    /// На сколько кость больше обычного по каждой оси; ноль — обычная.
+    growth: Vec3,
     translation: Vec3,
     rotation: Quat,
     ik_rotation: Quat,
@@ -61,6 +63,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            growth: Vec3::ZERO,
             translation: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             ik_rotation: Quat::IDENTITY,
@@ -82,6 +85,20 @@ pub struct Rig {
     order: Vec<usize>,
     roots: Vec<usize>,
     morph_tracks: Vec<String>,
+}
+
+/// Как кость сдвинута из исходной позы.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneShift {
+    pub scale: Vec3,
+    pub rotation: Quat,
+    pub translation: Vec3,
+}
+
+impl Default for BoneShift {
+    fn default() -> Self {
+        Self { scale: Vec3::ONE, rotation: Quat::IDENTITY, translation: Vec3::ZERO }
+    }
 }
 
 /// Готовая поза.
@@ -278,7 +295,7 @@ impl Rig {
         if node.inherit_rotation {
             rotation *= s.inherited_rotation;
         }
-        s.local = Mat4::from_rotation_translation(rotation.normalize(), translation);
+        s.local = Mat4::from_scale_rotation_translation(Vec3::ONE + s.growth, rotation.normalize(), translation);
     }
 
     /// Пересчитать положение кости и всех её потомков.
@@ -333,7 +350,19 @@ impl Rig {
     /// (`Staged::set_global`), после чего `Staged::finish` досчитывает кости
     /// «после физики» и выдаёт готовую позу.
     pub fn begin<'a>(&'a self, pmx: &Pmx, motion: Option<&'a Motion>, frame: f32, extra: &[f32]) -> Staged<'a> {
+        self.stage(pmx, motion, frame, extra, &[])
+    }
+
+    /// Поза, заданная прямо: сдвиг каждой кости по её номеру и веса морфов.
+    pub fn pose_shifted(&self, pmx: &Pmx, shifts: &[BoneShift], weights: &[f32]) -> Pose {
+        self.stage(pmx, None, 0.0, weights, shifts).finish()
+    }
+
+    fn stage<'a>(&'a self, pmx: &Pmx, motion: Option<&'a Motion>, frame: f32, extra: &[f32], shifts: &[BoneShift]) -> Staged<'a> {
         let mut state = vec![State::default(); self.nodes.len()];
+        for (s, shift) in state.iter_mut().zip(shifts) {
+            (s.growth, s.rotation, s.translation) = (shift.scale - Vec3::ONE, shift.rotation, shift.translation);
+        }
         let mut morph_weights = vec![0.0f32; pmx.morphs.len()];
 
         if let Some(motion) = motion {
