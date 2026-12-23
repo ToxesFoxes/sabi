@@ -77,7 +77,9 @@ impl Headless {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("сбой видеокарты: {e}"))?;
+        // Зависший драйвер — это ошибка, а не вечное ожидание.
+        let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(60)) };
+        self.device.poll(wait).map_err(|e| format!("сбой видеокарты: {e}"))?;
         receiver.recv().map_err(|e| e.to_string())?.map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
 
         let mapped = slice.get_mapped_range().map_err(|e| format!("не удалось прочитать кадр: {e}"))?;

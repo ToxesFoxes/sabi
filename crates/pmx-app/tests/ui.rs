@@ -835,7 +835,7 @@ fn a_pmd_model_opens_as_an_unsaved_pmx() {
     assert!(harness.query_by_label_contains("открыта из PMD").is_some(), "в строке состояния сказано, откуда модель");
     // Модель видна в 3D-виде: зелёный треугольник.
     let image = harness.render().unwrap();
-    let pixel = image.get_pixel(image.width() * 660 / 1360, image.height() * 380 / 860).0;
+    let pixel = image.get_pixel(image.width() * 620 / 1360, image.height() * 380 / 860).0;
     assert_eq!([pixel[0], pixel[1], pixel[2]], [0, 255, 0]);
 
     // Правка и сохранение под новым именем; исходный PMD остаётся как был.
@@ -3692,4 +3692,74 @@ fn the_version_is_copied_for_a_bug_report() {
         matches!(command, eframe::egui::OutputCommand::CopyText(text) if text.starts_with(&format!("Sabi {} (", env!("CARGO_PKG_VERSION"))))
     });
     assert!(copied, "{:?}", harness.output().platform_output.commands);
+}
+
+/// Кости — ручки: значок и луч, имя под указателем, цвет выбранной и сдвинутой, скрытые по просьбе.
+#[test]
+fn bones_are_handles_with_icons_and_beams() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("bone-handles");
+    let mut model = sample_model();
+    let shown = BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::ROTATABLE;
+    let extra = |name: &str, position: [f32; 3], flags: BoneFlags| Bone {
+        name: name.into(),
+        parent: 0,
+        position,
+        tail_offset: [3.0, 0.0, 0.0],
+        flags,
+        ..Bone::default()
+    };
+    model.bones.push(extra("рука", [2.0, 6.0, 0.0], shown | BoneFlags::MOVABLE));
+    model.bones.push(extra("служебная", [-3.0, 6.0, 0.0], BoneFlags::empty()));
+    model.bones.push(extra("скрутка", [2.0, 4.0, 0.0], shown | BoneFlags::FIXED_AXIS));
+    model.bones.push(extra("цепь", [-3.0, 3.0, 0.0], shown));
+    let mut ik = extra("нога IK", [-3.0, 1.0, 0.0], shown | BoneFlags::MOVABLE | BoneFlags::IK);
+    ik.ik.target = 5;
+    model.bones.push(ik);
+    std::fs::write(&fixture.path, model.to_bytes().unwrap()).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    let color = |harness: &mut Harness<'_, App>, place: [f32; 3]| {
+        let spot = at(harness, place);
+        harness.render().unwrap().get_pixel(spot.x as u32, spot.y as u32).0
+    };
+    // Модель под костями чисто красная и чисто синяя, значок — светлее.
+    let blue = |c: [u8; 4]| c[2] > 200 && (80..160).contains(&c[0]);
+
+    // Значок стоит в начале кости, скрытой кости не видно.
+    assert!(blue(color(&mut harness, [2.0, 6.0, 0.0])));
+    let empty = color(&mut harness, [-3.0, 6.0, 0.0]);
+    shot(&mut harness, "bones_handles");
+
+    // Скрытую и не выбрать, пока её не покажут.
+    let secret = at(&harness, [-3.0, 6.0, 0.0]);
+    drag(&mut harness, secret, secret);
+    assert_eq!(harness.state().selected(List::Bones), None);
+    run(&mut harness, "Показывать скрытые кости");
+    assert_ne!(color(&mut harness, [-3.0, 6.0, 0.0]), empty);
+    drag(&mut harness, secret, secret);
+    assert_eq!(harness.state().selected(List::Bones), Some(3));
+    run(&mut harness, "Показывать скрытые кости");
+
+    // Кость берётся и за луч, и становится красной; прочие остаются синими.
+    let beam = at(&harness, [3.0, 6.0, 0.0]);
+    drag(&mut harness, beam, beam);
+    assert_eq!(harness.state().selected(List::Bones), Some(2));
+    harness.hover_at(at(&harness, [2.0, 4.0, 0.0]));
+    harness.run();
+    shot(&mut harness, "bones_selected");
+    // Середину выбранного значка закрывает манипулятор, поэтому смотрим на луч.
+    assert!(blue(color(&mut harness, [-3.0, 3.0, 0.0])));
+
+    // В позе сдвинутая кость стоит на новом месте и зеленеет.
+    harness.state_mut().set_physics(false);
+    harness.state_mut().enter_pose();
+    harness.state_mut().set_pose(4, [0.0, -2.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    let moved = color(&mut harness, [2.0, 2.0, 0.0]);
+    assert!(moved[1] > 200 && moved[2] < 160, "{moved:?}");
+    let place = at(&harness, [2.0, 2.0, 0.0]);
+    drag(&mut harness, place, place);
+    assert_eq!(harness.state().selected(List::Bones), Some(4));
+    shot(&mut harness, "bones_posed");
 }

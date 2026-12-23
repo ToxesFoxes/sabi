@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::bones::{BoneInstance, BoneView, bone_handles};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use mmd_format::pmx::{BoneFlags, MaterialFlags, Pmx, SphereMode, Toon};
+use mmd_format::pmx::{MaterialFlags, Pmx, SphereMode, Toon};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -125,7 +126,7 @@ pub struct PreparedModel {
     /// Картинки для материалов; `None` — загрузить не удалось.
     pub textures: Vec<(TextureKey, Option<TextureImage>)>,
     pub materials: Vec<MaterialDesc>,
-    pub bone_lines: Vec<LineVertex>,
+    pub(crate) bones: Vec<BoneInstance>,
     pub body_lines: Vec<LineVertex>,
     pub joint_lines: Vec<LineVertex>,
     pub bounds: (Vec3, Vec3),
@@ -147,9 +148,6 @@ impl Default for PrepareOptions {
         Self { shared_toon_dir: None, max_texture_size: 8192 }
     }
 }
-
-const BONE_COLOR: [f32; 4] = [0.25, 0.55, 1.0, 1.0];
-const IK_BONE_COLOR: [f32; 4] = [1.0, 0.6, 0.15, 1.0];
 
 /// Описать материалы модели для отрисовки: диапазоны граней, цвета, текстуры.
 /// Работает быстро и не читает файлы, поэтому вызывается после каждой правки.
@@ -239,7 +237,7 @@ pub fn prepare(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions) -> Prepared
     let textures = keys.into_iter().zip(loaded).collect();
 
     PreparedModel {
-        bone_lines: bone_lines(pmx),
+        bones: bone_handles(pmx, &BoneView::default()).iter().map(BoneInstance::from).collect(),
         body_lines: crate::shapes::all_bodies(pmx),
         joint_lines: crate::shapes::all_joints(pmx),
         bounds: bounds(pmx, &indices),
@@ -249,33 +247,6 @@ pub fn prepare(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions) -> Prepared
         materials,
         problems,
     }
-}
-
-/// Отрезки для показа костей: от кости к её хвосту.
-pub fn bone_lines(pmx: &Pmx) -> Vec<LineVertex> {
-    let mut lines = Vec::new();
-    for b in &pmx.bones {
-        if !b.flags.contains(BoneFlags::VISIBLE) {
-            continue;
-        }
-        let from = Vec3::from(b.position);
-        let to = if b.flags.contains(BoneFlags::TAIL_IS_BONE) {
-            match usize::try_from(b.tail_bone).ok().and_then(|i| pmx.bones.get(i)) {
-                Some(tail) => Vec3::from(tail.position),
-                None => continue,
-            }
-        } else {
-            from + Vec3::from(b.tail_offset)
-        };
-        if !from.is_finite() || !to.is_finite() || from.distance_squared(to) < 1e-10 {
-            continue;
-        }
-        let color = if b.flags.contains(BoneFlags::IK) { IK_BONE_COLOR } else { BONE_COLOR };
-        lines.push(LineVertex { position: from.into(), color });
-        // К хвосту линия тускнеет, чтобы было видно направление кости.
-        lines.push(LineVertex { position: to.into(), color: [color[0], color[1], color[2], 0.25] });
-    }
-    lines
 }
 
 /// Габариты видимой части модели. Учитываются только вершины, входящие

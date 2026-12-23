@@ -80,6 +80,10 @@ pub struct Display {
     pub points: bool,
     pub dot_size: f32,
     pub mark_size: f32,
+    /// Размер значка кости, точек экрана.
+    pub bone_size: f32,
+    /// Показывать кости, скрытые в MMD.
+    pub hidden_bones: bool,
     pub wire: bool,
     pub wire_only: bool,
     pub wire_color: [f32; 3],
@@ -100,6 +104,8 @@ impl Default for Display {
             points: true,
             dot_size: 2.5,
             mark_size: 7.0,
+            bone_size: 12.0,
+            hidden_bones: false,
             wire: false,
             wire_only: false,
             wire_color: [0.05, 0.05, 0.05],

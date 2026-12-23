@@ -244,14 +244,7 @@ impl App {
         let Some(model) = &mut self.model else { return false };
         let pmx = model.doc.pmx();
         let (list, found): (List, Vec<usize>) = match kind {
-            Tab::Bones => {
-                // Пока загружено движение, кости показаны в позе — там их и ищут.
-                let positions: Vec<[f32; 3]> = match &self.playback {
-                    Some(playback) if playback.bones.len() == pmx.bones.len() => playback.bones.clone(),
-                    _ => pmx.bones.iter().map(|b| b.position).collect(),
-                };
-                (List::Bones, pick::near_points(view, &positions, point, reach))
-            }
+            Tab::Bones => (List::Bones, bones::bones_under(view, &self.bones, point, reach, self.settings.display.bone_size)),
             Tab::Bodies => {
                 let (origin, direction) = view.ray(point);
                 // Пока показана поза, тела ищут там, где они нарисованы.
@@ -319,6 +312,65 @@ impl App {
         let mode = if shift { SelectMode::Add } else { SelectMode::Replace };
         self.objects_in(kind, view, |p| p.cmpge(min).all() && p.cmple(max).all(), mode);
         true
+    }
+
+    /// Где кости стоят сейчас: в позе, если она показана, иначе как в модели.
+    pub(super) fn update_bones(&mut self) {
+        let Some(model) = &self.model else {
+            self.bones.clear();
+            return;
+        };
+        let pmx = model.doc.pmx();
+        let pose = match (&self.playback, &self.preview) {
+            (Some(playback), _) => playback.pose.as_ref(),
+            (None, preview) => preview.as_ref().map(|p| &p.pose),
+        };
+        // В ручной позе сдвинутые кости зелёные, как в PMX Editor.
+        let still = |(shift, turn): &([f32; 3], [f32; 4])| shift.iter().all(|x| x.abs() < 1e-5) && turn[3].abs() > 1.0 - 1e-6;
+        let moved: Vec<usize> = if self.is_posing() {
+            (0..pmx.bones.len()).filter(|&i| self.pose_of(i).is_some_and(|at| !still(&at))).collect()
+        } else {
+            Vec::new()
+        };
+        // Выбор относится к вкладке костей: на других красная кость сбивала бы с толку.
+        let selected = if self.view_kinds().contains(&Tab::Bones) { model.selection.bone.all() } else { Vec::new() };
+        let view = BoneView {
+            pose: pose.map(|p| p.global.as_slice()),
+            selected: &selected,
+            moved: &moved,
+            hidden: self.settings.display.hidden_bones,
+        };
+        self.bones = bones::bone_handles(pmx, &view);
+        if let Some(model) = &mut self.model {
+            self.renderer.set_bones(&self.gpu.device, &mut model.gpu, &self.bones);
+        }
+    }
+
+    /// Имя кости под указателем и кольцо вокруг её значка.
+    fn paint_bone_hint(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, at: egui::Pos2) {
+        let size = self.settings.display.bone_size;
+        let point = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
+        let found = bones::bones_under(view, &self.bones, point, self.settings.mouse.reach + 1.0, size);
+        let Some(handle) = found.first().and_then(|bone| self.bones.iter().find(|h| h.bone == *bone)) else { return };
+        let Some(bone) = self.document().and_then(|d| d.pmx().bones.get(handle.bone)) else { return };
+        if let Some(head) = view.project(handle.head.into()) {
+            let ring = egui::Stroke::new(1.5, Color32::from_rgb(255, 235, 160));
+            painter.circle_stroke(rect.min + egui::vec2(head.x, head.y), size * 0.5 + 3.0, ring);
+        }
+        let (name, second) = modern::shown_name(self.settings.names, &bone.name, &bone.name_en);
+        let mut text = format!("{name}  {second}").trim_end().to_owned();
+        if found.len() > 1 {
+            // Повторный щелчок перебирает кости, стоящие в одном месте.
+            text += &format!("  +{}", found.len() - 1);
+        }
+        let font = egui::TextStyle::Body.resolve(&painter.ctx().global_style());
+        let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+        let mut corner = at + egui::vec2(16.0, 12.0);
+        corner.x = corner.x.min(rect.max.x - galley.size().x - 8.0);
+        corner.y = corner.y.min(rect.max.y - galley.size().y - 6.0);
+        let back = egui::Rect::from_min_size(corner, galley.size()).expand2(egui::vec2(6.0, 3.0));
+        painter.rect_filled(back, 4.0, Color32::from_black_alpha(190));
+        painter.galley(corner, galley, Color32::WHITE);
     }
 
     /// Перестроить точки вершин в 3D-виде, если изменилось то, от чего они зависят.
@@ -427,9 +479,6 @@ impl App {
             let problems = self.renderer.sync_materials(device, queue, &mut model.gpu, model.doc.pmx(), &base_dir, &options);
             model.texture_notes.extend(problems);
         }
-        if changes.intersects(Sections::BONES) {
-            self.renderer.sync_bones(device, &mut model.gpu, model.doc.pmx());
-        }
         // Пока показана поза, тела рисует она: при правке модели поза пересчитывается сама.
         if changes.intersects(Sections::BODIES | Sections::JOINTS) && self.playback.is_none() {
             self.renderer.sync_physics(device, &mut model.gpu, model.doc.pmx());
@@ -463,7 +512,7 @@ impl App {
         // Выделение выбранного объекта в 3D-виде перестраивается, когда
         // сменился выбор или сам объект.
         let selected = |tab: &Tab| match tab {
-            Tab::Bones => model.selection.bone.all(),
+            // Выбранную кость показывает её собственный значок.
             Tab::Bodies => model.selection.body.all(),
             Tab::Joints => model.selection.joint.all(),
             Tab::SoftBodies => model.selection.soft_body.all(),
@@ -480,7 +529,6 @@ impl App {
             let mut lines = Vec::new();
             for (tab, indices) in highlighted.iter().flat_map(|(own, _)| own) {
                 match tab {
-                    Tab::Bones => indices.iter().for_each(|&i| shapes::bone_highlight(pmx, i, &mut lines)),
                     Tab::Bodies => indices.iter().for_each(|&i| shapes::body_lines(&shown_bodies[i], shapes::HIGHLIGHT, &mut lines)),
                     Tab::Joints => indices.iter().for_each(|&i| shapes::joint_lines(&shown_joints[i], shapes::HIGHLIGHT, &mut lines)),
                     Tab::SoftBodies => {
@@ -762,6 +810,7 @@ impl App {
             show_grid: self.show_grid,
             // На вкладке костей, тел или соединений они видны и без галочки в меню.
             show_bones: self.show_bones || kinds.contains(&Tab::Bones),
+            bone_size: show.bone_size * ui.pixels_per_point(),
             show_points: self.picks_vertices() && show.points,
             show_bodies: self.show_bodies || kinds.contains(&Tab::Bodies),
             show_joints: self.show_joints || kinds.contains(&Tab::Joints),
@@ -809,6 +858,18 @@ impl App {
         {
             let stroke = egui::Stroke::new(1.5, Color32::from_rgb(255, 160, 40));
             ui.painter().with_clip_rect(rect).circle_stroke(at, self.vertex_tools.brush_radius, stroke);
+        }
+
+        // Имя кости под указателем, пока мышь ничего не тащит.
+        if live
+            && kinds.contains(&Tab::Bones)
+            && !brushing
+            && !cutting
+            && !building
+            && response.hovered()
+            && let Some(at) = ui.input(|i| i.pointer.latest_pos().filter(|at| rect.contains(*at) && !i.pointer.any_down()))
+        {
+            self.paint_bone_hint(&ui.painter().with_clip_rect(rect), rect, &view, at);
         }
 
         if with_gizmo {

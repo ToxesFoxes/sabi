@@ -317,3 +317,128 @@ fn vs_flat(in: MeshIn) -> @builtin(position) vec4<f32> {
 fn fs_nothing() -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
 }
+
+// Кость: луч к хвосту и значок в начале. Размеры — в пикселях, от расстояния не зависят.
+struct BoneIn {
+    @location(0) head: vec3<f32>,
+    @location(1) kind: f32,
+    @location(2) tail: vec3<f32>,
+    @location(3) fill: f32,
+    @location(4) color: vec4<f32>,
+    @location(5) rim: vec4<f32>,
+};
+
+struct BoneOut {
+    @builtin(position) clip: vec4<f32>,
+    // Место внутри фигуры: у луча — вдоль него и поперёк, у значка — от середины.
+    @location(0) at: vec2<f32>,
+    // Вид значка, длина луча, его ширина в начале, заливка.
+    @location(1) @interpolate(flat) shape: vec4<f32>,
+    @location(2) @interpolate(flat) color: vec4<f32>,
+    @location(3) @interpolate(flat) rim: vec4<f32>,
+};
+
+fn bone_corner(corner: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    return corners[corner];
+}
+
+@vertex
+fn vs_bone_beam(in: BoneIn, @builtin(vertex_index) corner: u32) -> BoneOut {
+    var out: BoneOut;
+    out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.color = in.color;
+    out.rim = in.rim;
+    var a = g.view_proj * vec4<f32>(in.head, 1.0);
+    var b = g.view_proj * vec4<f32>(in.tail, 1.0);
+    if a.z <= 0.0 && b.z <= 0.0 {
+        return out;
+    }
+    // Конец за спиной камеры подтягивается к ближней плоскости.
+    if a.z <= 0.0 {
+        a = mix(a, b, a.z / (a.z - b.z) + 0.0001);
+    } else if b.z <= 0.0 {
+        b = mix(b, a, b.z / (b.z - a.z) + 0.0001);
+    }
+    let half_view = g.viewport.xy * 0.5;
+    let from_px = a.xy / a.w * half_view;
+    let along = b.xy / b.w * half_view - from_px;
+    let reach = length(along);
+    if reach < 1.0 {
+        return out;
+    }
+    let width = min(g.extra.z, reach);
+    let dir = along / reach;
+    let c = bone_corner(corner);
+    let at = vec2<f32>(mix(-2.0, reach + 2.0, c.x), c.y * (width * 0.5 + 2.0));
+    out.clip = vec4<f32>((from_px + dir * at.x + vec2<f32>(-dir.y, dir.x) * at.y) / half_view, 0.0, 1.0);
+    out.at = at;
+    out.shape = vec4<f32>(in.kind, reach, width, in.fill);
+    return out;
+}
+
+@fragment
+fn fs_bone_beam(in: BoneOut) -> @location(0) vec4<f32> {
+    // Вид «скрытая» луча не имеет.
+    if in.shape.x > 4.5 {
+        discard;
+    }
+    let half_width = in.shape.z * 0.5;
+    let slope = half_width / in.shape.y;
+    let edge = (half_width - slope * in.at.x - abs(in.at.y)) / sqrt(1.0 + slope * slope);
+    let started = clamp(in.at.x + 0.5, 0.0, 1.0);
+    let thick = max(g.extra.z * 0.1, 1.0);
+    let line = clamp(thick * 0.5 + 0.5 - abs(edge), 0.0, 1.0) * started;
+    let inside = clamp(edge + 0.5, 0.0, 1.0) * started;
+    // У звеньев IK луч оранжевый, пока кость не выбрана.
+    let own = select(in.color, in.rim, in.shape.x > 2.5 && in.shape.x < 3.5 && in.shape.w < 0.3);
+    return vec4<f32>(own.rgb, max(line, inside * in.shape.w) * own.a);
+}
+
+@vertex
+fn vs_bone_icon(in: BoneIn, @builtin(vertex_index) corner: u32) -> BoneOut {
+    var out: BoneOut;
+    out.color = in.color;
+    out.rim = in.rim;
+    let clip = g.view_proj * vec4<f32>(in.head, 1.0);
+    let c = bone_corner(corner);
+    let at = vec2<f32>(c.x * 2.0 - 1.0, c.y) * (g.extra.z * 0.5 + 2.0);
+    // Точка за камерой так и остаётся отсечённой: поправка умножена на её же w.
+    out.clip = vec4<f32>(clip.xy + at / (g.viewport.xy * 0.5) * clip.w, clip.zw);
+    out.at = at;
+    out.shape = vec4<f32>(in.kind, 0.0, 0.0, in.fill);
+    return out;
+}
+
+@fragment
+fn fs_bone_icon(in: BoneOut) -> @location(0) vec4<f32> {
+    let kind = u32(in.shape.x + 0.5);
+    let r = g.extra.z * 0.5;
+    let thick = max(g.extra.z * 0.12, 1.0);
+    let p = abs(in.at);
+    let d = select(length(in.at), max(p.x, p.y), kind == 1u || kind == 2u);
+    let body = clamp(r + 0.5 - d, 0.0, 1.0);
+    let ring = body * (1.0 - clamp(r - thick + 0.5 - d, 0.0, 1.0));
+    var core = clamp(r * 0.52 + 0.5 - d, 0.0, 1.0);
+    if kind == 4u {
+        core = clamp(thick * 0.5 + 0.5 - abs(p.x - p.y) * 0.7071, 0.0, 1.0) * body;
+    } else if kind == 5u {
+        core = core * (1.0 - clamp(r * 0.52 - thick + 0.5 - d, 0.0, 1.0));
+    }
+    // Тёмная подложка отделяет значок от светлой и пёстрой модели.
+    var ground = vec4<f32>(0.05, 0.06, 0.09, 0.6);
+    var border = in.rim;
+    if kind == 2u {
+        ground = in.rim;
+        border = in.color;
+    }
+    let shadow = clamp(r + 1.5 - d, 0.0, 1.0) * 0.6;
+    var out = vec4<f32>(0.05, 0.06, 0.09, shadow);
+    out = mix(out, ground, body);
+    out = mix(out, vec4<f32>(border.rgb, 1.0), ring);
+    out = mix(out, vec4<f32>(in.color.rgb, 1.0), core);
+    return out;
+}

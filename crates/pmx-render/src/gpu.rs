@@ -9,10 +9,11 @@ use glam::{Mat4, Vec3};
 use mmd_format::pmx::Pmx;
 use wgpu::util::DeviceExt;
 
+use crate::bones::{BoneHandle, BoneInstance};
 use crate::camera::Camera;
 use crate::prepare::{
-    LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, Strokes, TextureKey, bone_lines, bounds, describe_materials,
-    geometry, load_texture,
+    LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, Strokes, TextureKey, bounds, describe_materials, geometry,
+    load_texture,
 };
 use crate::shapes;
 
@@ -35,7 +36,7 @@ struct Globals {
     viewport: [f32; 4],
     /// Куда смотрит свет: вид из него для карты теней.
     shadow_view: [[f32; 4]; 4],
-    /// Своя тень включена; длина нормалей; остальное не занято.
+    /// Своя тень включена; длина нормалей; размер значка кости; остальное не занято.
     extra: [f32; 4],
     ground_color: [f32; 4],
     wire_color: [f32; 4],
@@ -79,6 +80,8 @@ pub struct FrameSettings<'a> {
     pub background: [f32; 3],
     pub show_grid: bool,
     pub show_bones: bool,
+    /// Размер значка кости в пикселях.
+    pub bone_size: f32,
     /// Каркасы твёрдых тел.
     pub show_bodies: bool,
     /// Значки соединений.
@@ -119,6 +122,7 @@ impl Default for FrameSettings<'_> {
             background: [0.23, 0.24, 0.27],
             show_grid: true,
             show_bones: false,
+            bone_size: 12.0,
             show_bodies: false,
             show_joints: false,
             show_points: false,
@@ -293,7 +297,7 @@ pub struct ModelGpu {
     materials: Vec<MaterialGpu>,
     /// Загруженные картинки; `None` — загрузить не удалось, повторять незачем.
     textures: HashMap<TextureKey, Option<wgpu::TextureView>>,
-    bones: Lines,
+    bones: Bones,
     bodies: Lines,
     joints: Lines,
     /// Выделенный объект; рисуется поверх всего.
@@ -318,6 +322,8 @@ pub struct Renderer {
     heat: wgpu::RenderPipeline,
     points: wgpu::RenderPipeline,
     points_overlay: wgpu::RenderPipeline,
+    bone_beams: wgpu::RenderPipeline,
+    bone_icons: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
     normals: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -559,6 +565,27 @@ impl Renderer {
                 depth_test,
             })
         };
+        let bone_attributes =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x3, 3 => Float32, 4 => Float32x4, 5 => Float32x4];
+        let bone_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<BoneInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &bone_attributes,
+        })];
+        let bone = |label, vertex, fragment| {
+            pipeline(Spec {
+                label,
+                layout: &line_layout,
+                vertex,
+                fragment,
+                buffers: &bone_buffers,
+                topology: triangles,
+                cull: None,
+                depth_test: false,
+            })
+        };
+        let bone_beams = bone("лучи костей", "vs_bone_beam", "fs_bone_beam");
+        let bone_icons = bone("значки костей", "vs_bone_icon", "fs_bone_icon");
         let points = point("точки", true);
         let points_overlay = point("точки поверх", false);
         let lines = line("линии", true);
@@ -695,6 +722,8 @@ impl Renderer {
             heat,
             points,
             points_overlay,
+            bone_beams,
+            bone_icons,
             wire,
             normals,
             ground,
@@ -749,7 +778,7 @@ impl Renderer {
             wire: None,
             materials,
             textures,
-            bones: Lines::new(device, &model.bone_lines),
+            bones: Bones::new(device, model.bones.clone()),
             bodies: Lines::new(device, &model.body_lines),
             joints: Lines::new(device, &model.joint_lines),
             highlight: Lines::default(),
@@ -917,11 +946,6 @@ impl Renderer {
         model.textures.clear();
     }
 
-    /// Перестроить показ костей после их правки.
-    pub fn sync_bones(&self, device: &wgpu::Device, model: &mut ModelGpu, pmx: &Pmx) {
-        model.bones = Lines::new(device, &bone_lines(pmx));
-    }
-
     /// Записать вершины в позе поверх исходных. Число вершин должно
     /// совпадать с числом вершин модели; иначе запись не выполняется.
     pub fn write_vertices(&self, queue: &wgpu::Queue, model: &ModelGpu, vertices: &[MeshVertex]) -> bool {
@@ -949,9 +973,12 @@ impl Renderer {
         }
     }
 
-    /// Показать кости в позе (или вернуть исходные, пересчитав их через `sync_bones`).
-    pub fn set_bone_lines(&self, device: &wgpu::Device, model: &mut ModelGpu, lines: &[LineVertex]) {
-        model.bones = Lines::new(device, lines);
+    /// Показать такие кости. Если они те же, что и были, видеопамять не трогается.
+    pub fn set_bones(&self, device: &wgpu::Device, model: &mut ModelGpu, handles: &[BoneHandle]) {
+        let list: Vec<BoneInstance> = handles.iter().map(BoneInstance::from).collect();
+        if list != model.bones.list {
+            model.bones = Bones::new(device, list);
+        }
     }
 
     /// Задать точки вершин: `dots` — все вершины, `marks` — выбранные.
@@ -1216,12 +1243,16 @@ impl Renderer {
         }
 
         // Служебные линии рисуются поверх модели, без проверки глубины.
-        let overlays = [
-            (settings.show_bones, &model.bones),
-            (settings.show_bodies, &model.bodies),
-            (settings.show_joints, &model.joints),
-            (true, &model.highlight),
-        ];
+        let overlays = [(settings.show_bodies, &model.bodies), (settings.show_joints, &model.joints), (true, &model.highlight)];
+        if settings.show_bones
+            && let Some(buffer) = &model.bones.buffer
+        {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            for part in [&self.bone_beams, &self.bone_icons] {
+                pass.set_pipeline(part);
+                pass.draw(0..6, 0..model.bones.list.len() as u32);
+            }
+        }
         pass.set_pipeline(&self.lines_overlay);
         for (shown, lines) in overlays {
             if let (true, Some(buffer)) = (shown, &lines.buffer) {
@@ -1300,6 +1331,19 @@ impl Lines {
     }
 }
 
+/// Кости в видеопамяти и то, из чего они собраны.
+struct Bones {
+    list: Vec<BoneInstance>,
+    buffer: Option<wgpu::Buffer>,
+}
+
+impl Bones {
+    fn new(device: &wgpu::Device, list: Vec<BoneInstance>) -> Self {
+        let buffer = (!list.is_empty()).then(|| mesh_buffer(device, "кости", bytemuck::cast_slice(&list), wgpu::BufferUsages::VERTEX));
+        Self { list, buffer }
+    }
+}
+
 fn globals_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> (wgpu::Buffer, wgpu::BindGroup) {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("кадр"),
@@ -1332,7 +1376,7 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
     let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
-        extra: [f32::from(u8::from(shadowed)), settings.normal_length, 0.0, 0.0],
+        extra: [f32::from(u8::from(shadowed)), settings.normal_length, settings.bone_size.max(4.0), 0.0],
         // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
         ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
         wire_color: settings.wire_color,

@@ -1782,6 +1782,10 @@ SDEF рассчитан на сгиб между соседними костям
 Направление света = Light direction
 Угол обзора, ° = Field of view, °
 Размер точек = Point size
+Размер костей = Bone size
+Скрытые кости = Hidden bones
+Показывать скрытые кости = Show Hidden Bones
+Служебные кости, которых не видно в MMD = Helper bones that MMD does not show
 Размер выбранных точек = Selected point size
 Длина нормалей = Normal length
 Цвет рёбер = Wireframe color

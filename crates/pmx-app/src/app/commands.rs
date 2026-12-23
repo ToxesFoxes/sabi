@@ -341,6 +341,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Однотонная поверхность", "Видно форму без текстур", "", when::always, |a, _| a.shading = Shading::Clay).switch(|a| a.shading == Shading::Clay),
     c(M::View, P::Core, "Показывать пол", "Сетка пола и оси", "", when::always, |a, _| a.show_grid ^= true).switch(|a| a.show_grid).below(),
     c(M::View, P::Core, "Показывать кости", "Кости видны на любой вкладке", "", when::always, |a, _| a.show_bones ^= true).switch(|a| a.show_bones),
+    c(M::View, P::Core, "Показывать скрытые кости", "Служебные кости, которых не видно в MMD", "", when::always, |a, _| { a.settings.display.hidden_bones ^= true; a.store_settings(); }).switch(|a| a.settings.display.hidden_bones),
     c(M::View, P::Core, "Показывать тела", "Тела видны на любой вкладке", "", when::always, |a, _| a.show_bodies ^= true).switch(|a| a.show_bodies),
     c(M::View, P::Core, "Показывать соединения", "Соединения видны на любой вкладке", "", when::always, |a, _| a.show_joints ^= true).switch(|a| a.show_joints),
     c(M::View, P::Core, "Показывать контур", "Контур материалов, как в MMD", "", when::always, |a, _| a.show_edges ^= true).switch(|a| a.show_edges),

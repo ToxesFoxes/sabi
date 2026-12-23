@@ -30,6 +30,7 @@ use pmx_doc::transform::{self, Transform};
 use pmx_doc::{Document, Sections, cleanup, csv, frames, merge, spread};
 use pmx_physics::World;
 use pmx_physics::soft::SoftWorld;
+use pmx_render::bones::{self, BoneHandle, BoneView};
 use pmx_render::gizmo::Mode;
 use pmx_render::glam::{Quat, Vec3};
 use pmx_render::pick::{self, PickView};
@@ -62,11 +63,10 @@ use windows::{FigureTools, Palette, PluginTools, Windows};
 
 pub const APP_NAME: &str = "Sabi";
 pub(crate) const ERROR_COLOR: Color32 = Color32::from_rgb(240, 100, 90);
-/// Показать модель в позе: вершины, цвета материалов и кости.
+/// Показать модель в позе: вершины и цвета материалов. Кости каждый кадр ставит `update_bones`.
 fn show_pose(renderer: &Renderer, gpu: &egui_wgpu::RenderState, target: &mut ModelGpu, pmx: &Pmx, pose: &Pose, posed: &[Deformed]) {
     renderer.write_vertices(&gpu.queue, target, &posed_vertices(pmx, posed));
     renderer.write_material_colors(&gpu.queue, target, &posed_materials(pmx, pose));
-    renderer.set_bone_lines(&gpu.device, target, &shapes::posed_bone_lines(pmx, &pose.global));
 }
 
 fn posed_vertices(pmx: &Pmx, posed: &[Deformed]) -> Vec<MeshVertex> {
@@ -503,6 +503,8 @@ pub struct App {
     vertex_tools: VertexTools,
     /// По каким данным построены точки вершин в 3D-виде.
     points_key: Option<PointsKey>,
+    /// Кости, как они сейчас нарисованы: по ним же их выбирают.
+    bones: Vec<BoneHandle>,
     /// Рамка выбора, которую надо нарисовать поверх 3D-вида.
     selection_rect: Option<egui::Rect>,
     /// Где начата рамка, которой с Ctrl выбирают кости, тела и соединения.
@@ -618,6 +620,7 @@ impl App {
             playback: None,
             vertex_tools: VertexTools::default(),
             points_key: None,
+            bones: Vec::new(),
             selection_rect: None,
             object_box: None,
             pose_grab: None,
@@ -745,6 +748,7 @@ impl eframe::App for App {
         self.update_playback(&ctx);
         self.update_preview();
         self.update_points();
+        self.update_bones();
         self.guest_news();
         self.update_title(&ctx);
         if self.settings.view_window {

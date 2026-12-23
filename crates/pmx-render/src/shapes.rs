@@ -1,7 +1,7 @@
 //! Каркасные фигуры для показа физики и выделения: тела, соединения, кости.
 
 use glam::{EulerRot, Mat3, Vec3};
-use mmd_format::pmx::{BodyMode, BodyShape, BoneFlags, Joint, Pmx, RigidBody};
+use mmd_format::pmx::{BodyMode, BodyShape, Joint, Pmx, RigidBody};
 
 use crate::prepare::LineVertex;
 
@@ -193,61 +193,6 @@ pub fn all_joints(pmx: &Pmx) -> Vec<LineVertex> {
     out
 }
 
-/// Отрезки костей в позе. `global` — положение каждой кости в пространстве модели.
-pub fn posed_bone_lines(pmx: &Pmx, global: &[glam::Mat4]) -> Vec<LineVertex> {
-    let mut lines = Vec::new();
-    for (bone, matrix) in pmx.bones.iter().zip(global) {
-        if !bone.flags.contains(BoneFlags::VISIBLE) {
-            continue;
-        }
-        let head = matrix.w_axis.truncate();
-        let tail = if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
-            match usize::try_from(bone.tail_bone).ok().and_then(|i| global.get(i)) {
-                Some(tail) => tail.w_axis.truncate(),
-                None => continue,
-            }
-        } else {
-            // Хвост-смещение поворачивается вместе с костью.
-            matrix.transform_point3(Vec3::from(bone.tail_offset))
-        };
-        if !head.is_finite() || !tail.is_finite() || head.distance_squared(tail) < 1e-10 {
-            continue;
-        }
-        let color = if bone.flags.contains(BoneFlags::IK) { [1.0, 0.6, 0.15, 1.0] } else { [0.25, 0.55, 1.0, 1.0] };
-        lines.push(LineVertex { position: head.into(), color });
-        lines.push(LineVertex { position: tail.into(), color: [color[0], color[1], color[2], 0.25] });
-    }
-    lines
-}
-
-/// Куда указывает хвост кости, если его можно определить.
-pub fn bone_tail(pmx: &Pmx, index: usize) -> Option<Vec3> {
-    let bone = pmx.bones.get(index)?;
-    let head = Vec3::from(bone.position);
-    let tail = if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
-        Vec3::from(pmx.bones.get(usize::try_from(bone.tail_bone).ok()?)?.position)
-    } else {
-        head + Vec3::from(bone.tail_offset)
-    };
-    (head.is_finite() && tail.is_finite()).then_some(tail)
-}
-
-/// Выделение кости: крестик в её начале и линия к хвосту.
-pub fn bone_highlight(pmx: &Pmx, index: usize, out: &mut Vec<LineVertex>) {
-    let Some(bone) = pmx.bones.get(index) else { return };
-    let head = Vec3::from(bone.position);
-    if !head.is_finite() {
-        return;
-    }
-    let mut pen = Pen { out, origin: head, basis: Mat3::IDENTITY, color: HIGHLIGHT };
-    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-        pen.line(-axis * 0.35, axis * 0.35);
-    }
-    if let Some(tail) = bone_tail(pmx, index) {
-        pen.line(Vec3::ZERO, tail - head);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,9 +252,6 @@ mod tests {
         let mut icon = Vec::new();
         joint_lines(&pmx.joints[0], JOINT_COLOR, &mut icon);
         assert_eq!(all_joints(&pmx).len(), icon.len());
-        let mut out = Vec::new();
-        bone_highlight(&pmx, 3, &mut out);
-        assert!(out.is_empty());
     }
 }
 

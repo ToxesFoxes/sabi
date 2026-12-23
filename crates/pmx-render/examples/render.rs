@@ -99,7 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|(d, v)| pmx_render::MeshVertex { position: d.position, normal: d.normal, uv: d.uv, uv1: d.uv1, edge_scale: v.edge_scale })
             .collect();
         gpu.renderer.write_vertices(&gpu.queue, &model, &vertices);
-        gpu.renderer.set_bone_lines(&gpu.device, &mut model, &pmx_render::shapes::posed_bone_lines(&pmx, &pose.global));
+        let shown = pmx_render::bones::BoneView { pose: Some(&pose.global), ..Default::default() };
+        gpu.renderer.set_bones(&gpu.device, &mut model, &pmx_render::bones::bone_handles(&pmx, &shown));
     }
     let mut camera = Camera::default();
     camera.frame(model.bounds.0, model.bounds.1, width as f32 / height as f32);

@@ -9,6 +9,9 @@ use pmx_render::{Camera, FrameSettings, Guest, GuestView, Headless, Layer, Model
 const SIZE: u32 = 64;
 
 fn gpu() -> Option<Headless> {
+    // Устройства создаются по одному: десяток сразу драйвер изредка не переживает.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     match Headless::new() {
         Ok(gpu) => Some(gpu),
         Err(e) => {

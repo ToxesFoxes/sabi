@@ -83,7 +83,6 @@ impl App {
         let base_dir = model.base_dir();
         self.renderer.sync_geometry(device, &mut model.gpu, model.doc.pmx());
         self.renderer.sync_materials(device, queue, &mut model.gpu, model.doc.pmx(), &base_dir, &options);
-        self.renderer.sync_bones(device, &mut model.gpu, model.doc.pmx());
         self.renderer.sync_physics(device, &mut model.gpu, model.doc.pmx());
     }
 

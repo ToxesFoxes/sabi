@@ -185,6 +185,9 @@ impl App {
                 if let Some(v) = number_row(ui, t!("Размер выбранных точек"), d.mark_size, 0.05, 1.0..=40.0) {
                     d.mark_size = v;
                 }
+                if let Some(v) = number_row(ui, t!("Размер костей"), d.bone_size, 0.1, 6.0..=40.0) {
+                    d.bone_size = v;
+                }
                 if let Some(v) = number_row(ui, t!("Длина нормалей"), d.normal_length, 0.005, 0.01..=10.0) {
                     d.normal_length = v;
                 }
@@ -194,6 +197,7 @@ impl App {
                 color(ui, t!("Цвет рёбер"), &mut d.wire_color);
             });
             ui.checkbox(&mut d.points, t!("Вершины точками"));
+            ui.checkbox(&mut d.hidden_bones, t!("Скрытые кости"));
             ui.checkbox(&mut d.wire, t!("Рёбра граней поверх"));
             ui.add_enabled(d.wire, egui::Checkbox::new(&mut d.wire_only, t!("Только рёбра, без поверхности")));
             ui.checkbox(&mut d.normals, t!("Нормали отрезками"));

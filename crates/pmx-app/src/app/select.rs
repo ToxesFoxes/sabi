@@ -297,16 +297,14 @@ impl App {
         let Some(list) = kind.list() else { return };
         let Some(model) = &mut self.model else { return };
         let pmx = model.doc.pmx();
-        let positions: Vec<[f32; 3]> = match list {
-            // Пока загружено движение, кости показаны в позе — там их и ищут.
-            List::Bones => match &self.playback {
-                Some(playback) if playback.bones.len() == pmx.bones.len() => playback.bones.clone(),
-                _ => pmx.bones.iter().map(|b| b.position).collect(),
-            },
-            List::Bodies => shown_physics(pmx, self.playback.as_ref()).0.iter().map(|b| b.position).collect(),
-            _ => shown_physics(pmx, self.playback.as_ref()).1.iter().map(|j| j.position).collect(),
+        // Кости ищут там, где они нарисованы: в позе, а скрытые — только если их показали.
+        let shown: Vec<(usize, [f32; 3])> = match list {
+            List::Bones => self.bones.iter().map(|h| (h.bone, h.head.into())).collect(),
+            List::Bodies => shown_physics(pmx, self.playback.as_ref()).0.iter().map(|b| b.position).enumerate().collect(),
+            _ => shown_physics(pmx, self.playback.as_ref()).1.iter().map(|j| j.position).enumerate().collect(),
         };
-        let found: Vec<usize> = (0..positions.len()).filter(|&i| view.project(positions[i]).is_some_and(&holds)).collect();
+        let mut found: Vec<usize> = shown.into_iter().filter(|(_, at)| view.project(*at).is_some_and(&holds)).map(|(i, _)| i).collect();
+        found.sort_unstable();
         // Пустая область выбор не снимает, как и щелчок мимо.
         if found.is_empty() {
             return;
