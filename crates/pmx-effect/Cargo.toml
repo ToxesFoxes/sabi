@@ -7,8 +7,8 @@ license.workspace = true
 
 [dependencies]
 glam = "0.34.4"
-mmd-format = { version = "0.1.0", path = "../mmd-format" }
-pmx-render = { version = "0.1.0", path = "../pmx-render" }
+mmd-format = { path = "../mmd-format" }
+pmx-render = { path = "../pmx-render" }
 
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "gif"] }

@@ -7,6 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-mmd-format = { version = "0.1.0", path = "../mmd-format", features = ["serde"] }
-pmx-doc = { version = "0.1.0", path = "../pmx-doc" }
+mmd-format = { path = "../mmd-format", features = ["serde"] }
+pmx-doc = { path = "../pmx-doc" }
 rhai = { version = "1", features = ["serde", "f32_float", "sync", "unicode-xid-ident"] }

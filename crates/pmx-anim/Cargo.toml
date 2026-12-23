@@ -7,4 +7,4 @@ license.workspace = true
 
 [dependencies]
 glam = "0.34"
-mmd-format = { version = "0.1.0", path = "../mmd-format" }
+mmd-format = { path = "../mmd-format" }

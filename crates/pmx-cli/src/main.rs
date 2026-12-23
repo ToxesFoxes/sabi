@@ -34,6 +34,10 @@ pmx — утилита для моделей PMX
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("Sabi {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PMX_BUILD").unwrap_or("сборка разработчика"));
+            Ok(true)
+        }
         Some("info") if args.len() == 2 => info(Path::new(&args[1])),
         Some("check") if args.len() == 2 => check(Path::new(&args[1])),
         Some("list") if args.len() == 3 => list(Path::new(&args[1]), &args[2]),

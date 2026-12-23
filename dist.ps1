@@ -1,8 +1,30 @@
-﻿# Собрать папку для пользователей: dist\Sabi
+﻿# Собрать выпуск: папку dist\Sabi и архив dist\Sabi <версия>.zip.
+#
+# Новый выпуск: поднять version в Cargo.toml, описать его в «docs\Что нового.txt»,
+# закоммитить, поставить метку (git tag -a v<версия>) и запустить этот файл.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-cargo build --release
-if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+$version = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
+if (-not $version) { throw 'В Cargo.toml не найдена версия' }
+$news = [IO.File]::ReadAllText("$PSScriptRoot\docs\Что нового.txt")
+if ($news -notmatch "(?m)^$([regex]::Escape($version)) — ") { throw "В «Что нового.txt» нет версии $version" }
+
+$commit = git rev-parse --short HEAD
+if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
+# Плюс: в сборку попали правки, которых в этом коммите нет.
+if (git status --porcelain) { $commit += '+' }
+$tag = git tag --points-at HEAD --list "v$version"
+if ($commit.EndsWith('+') -or -not $tag) { Write-Warning "Это не выпуск: на коммите нет метки v$version или есть незакоммиченные правки" }
+
+$env:PMX_BUILD = "$(Get-Date -Format 'yyyy-MM-dd'), $commit"
+try {
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+} finally {
+    Remove-Item Env:PMX_BUILD
+}
+
 $target = Join-Path $PSScriptRoot 'dist\Sabi'
 if (Test-Path $target) { Remove-Item $target -Recurse -Force }
 New-Item -ItemType Directory -Force $target, "$target\lang" | Out-Null
@@ -10,4 +32,9 @@ Copy-Item 'target\release\sabi.exe', 'target\release\pmx.exe' $target
 Copy-Item 'plugins' $target -Recurse
 Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
 Copy-Item 'docs\*.txt' $target
+
+$archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
+Compress-Archive -Path $target -DestinationPath $archive -Force
+
 Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length
+"$archive ($([math]::Round((Get-Item $archive).Length / 1MB, 1)) МБ), сборка $version ($commit)"

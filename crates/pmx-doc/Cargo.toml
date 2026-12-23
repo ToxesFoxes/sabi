@@ -8,5 +8,5 @@ license.workspace = true
 [dependencies]
 earcutr = "0.5"
 glam = "0.34"
-mmd-format = { version = "0.1.0", path = "../mmd-format" }
+mmd-format = { path = "../mmd-format" }
 ttf-parser = "0.25"

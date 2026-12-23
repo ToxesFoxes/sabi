@@ -878,13 +878,32 @@ impl App {
         }
         if self.windows.about {
             let mut open = true;
+            let mut copied = false;
             window(t!("О программе"), &mut open).resizable(false).show(ctx, |ui| {
                 ui.heading(APP_NAME);
                 ui.label(t!("Версия {}", env!("CARGO_PKG_VERSION")));
+                ui.horizontal(|ui| {
+                    match option_env!("PMX_BUILD") {
+                        Some(build) => ui.label(t!("Сборка: {}", build)),
+                        None => ui.label(t!("Сборка разработчика")),
+                    };
+                    if ui.button(t!("Скопировать для сообщения об ошибке")).clicked() {
+                        ctx.copy_text(version_line());
+                        copied = true;
+                    }
+                });
                 ui.label(t!("Редактор моделей MikuMikuDance: PMX 2.0 и 2.1, PMD, движения VMD, позы VPD."));
                 ui.weak(t!("Файл, который не правили, сохраняется байт в байт таким же, каким был прочитан."));
             });
             self.windows.about = open;
+            if copied {
+                self.say(t!("Версия скопирована"));
+            }
         }
     }
+}
+
+/// Что за программа у пользователя — одной строкой, чтобы вставить в сообщение об ошибке.
+fn version_line() -> String {
+    format!("{APP_NAME} {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PMX_BUILD").unwrap_or("сборка разработчика"))
 }

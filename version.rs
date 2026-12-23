@@ -1,0 +1,26 @@
+//! Номер версии в свойствах файла .exe. Общий для окна и консольной утилиты.
+
+fn main() {
+    println!("cargo:rerun-if-changed=../../version.rs");
+    // Дату и код коммита вписывает dist.ps1; у обычной сборки их нет.
+    println!("cargo:rerun-if-env-changed=PMX_BUILD");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let build = std::env::var("PMX_BUILD").unwrap_or_else(|_| "сборка разработчика".to_owned());
+    let mut resource = winresource::WindowsResource::new();
+    resource
+        .set("ProductName", "Sabi")
+        .set(
+            "FileDescription",
+            if std::env::var("CARGO_PKG_NAME").unwrap() == "pmx-cli" {
+                "Sabi: командная строка"
+            } else {
+                "Sabi"
+            },
+        )
+        .set("FileVersion", &version)
+        .set("ProductVersion", &format!("{version} ({build})"));
+    resource.compile().expect("не удалось вписать версию в .exe");
+}

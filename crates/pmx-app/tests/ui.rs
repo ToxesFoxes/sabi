@@ -3677,3 +3677,19 @@ fn a_material_is_switched_to_points_and_lines_in_a_newer_model() {
         assert!(flags.contains(set) && !flags.contains(unset), "{title}: {flags:?}");
     }
 }
+
+#[test]
+fn the_version_is_copied_for_a_bug_report() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("version");
+    let mut harness = open(&fixture.path, "materials");
+    run_command(&mut harness, "О программе");
+    harness.run();
+    shot(&mut harness, "about");
+    harness.get_by_label("Скопировать для сообщения об ошибке").click();
+    harness.step();
+    let copied = harness.output().platform_output.commands.iter().any(|command| {
+        matches!(command, eframe::egui::OutputCommand::CopyText(text) if text.starts_with(&format!("Sabi {} (", env!("CARGO_PKG_VERSION"))))
+    });
+    assert!(copied, "{:?}", harness.output().platform_output.commands);
+}
