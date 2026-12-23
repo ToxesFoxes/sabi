@@ -66,11 +66,15 @@ pub fn weights_from(pmx: &mut Pmx, vertices: &[usize], source: &Pmx, reach: f32)
     let at = |v: u32| source.vertices.get(v as usize).map(|v| Vec3::from(v.position)).filter(|p| p.is_finite());
     let mut grid: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
     let faces = source.faces.as_chunks::<3>().0;
+    // Грань-великан (плоскость на всю сцену) заняла бы слишком много ячеек: такие
+    // проверяются для каждой вершины, но сначала по габаритам.
+    let mut giants: Vec<(u32, Vec3, Vec3)> = Vec::new();
     for (n, f) in faces.iter().enumerate() {
         let (Some(a), Some(b), Some(c)) = (at(f[0]), at(f[1]), at(f[2])) else { continue };
-        let (low, high) = (cell(a.min(b).min(c)), cell(a.max(b).max(c)));
-        // Грань-великан (плоскость на всю сцену) заняла бы слишком много ячеек.
+        let (from, to) = (a.min(b).min(c), a.max(b).max(c));
+        let (low, high) = (cell(from), cell(to));
         if (high - low).max_element() > 64 {
+            giants.push((n as u32, from - reach, to + reach));
             continue;
         }
         for x in low.x..=high.x {
@@ -87,15 +91,16 @@ pub fn weights_from(pmx: &mut Pmx, vertices: &[usize], source: &Pmx, reach: f32)
         let p = Vec3::from(vertex.position);
         let home = cell(p);
         let mut best: Option<(f32, u32, [f32; 3])> = None;
-        for step in 0..27 {
-            let near = home + glam::IVec3::new(step % 3 - 1, step / 3 % 3 - 1, step / 9 - 1);
-            for &n in grid.get(&near).map_or(&[][..], Vec::as_slice) {
-                let f = faces[n as usize];
-                let (Some(a), Some(b), Some(c)) = (at(f[0]), at(f[1]), at(f[2])) else { continue };
-                let (distance, shares) = nearest_on_triangle(p, [a, b, c]);
-                if distance <= reach && best.is_none_or(|(have, ..)| distance < have) {
-                    best = Some((distance, n, shares));
-                }
+        let around = (0..27)
+            .map(|step| home + glam::IVec3::new(step % 3 - 1, step / 3 % 3 - 1, step / 9 - 1))
+            .flat_map(|near| grid.get(&near).map_or(&[][..], Vec::as_slice).iter().copied());
+        let large = giants.iter().filter(|(_, from, to)| p.cmpge(*from).all() && p.cmple(*to).all()).map(|(n, ..)| *n);
+        for n in around.chain(large) {
+            let f = faces[n as usize];
+            let (Some(a), Some(b), Some(c)) = (at(f[0]), at(f[1]), at(f[2])) else { continue };
+            let (distance, shares) = nearest_on_triangle(p, [a, b, c]);
+            if distance <= reach && best.is_none_or(|(have, ..)| distance < have) {
+                best = Some((distance, n, shares));
             }
         }
         let Some((_, n, shares)) = best else {
@@ -151,6 +156,19 @@ mod tests {
         cloth.vertices[1].skinning = Skinning::Bdef1 { bone: 0 };
         assert_eq!(weights_from(&mut cloth, &[0], &body, 1.0).missing_bones, 1);
         assert_eq!(cloth.vertices[0].skinning, Skinning::Bdef1 { bone: 0 });
+    }
+
+    #[test]
+    fn a_huge_face_gives_its_weights_too() {
+        let mut plane = Pmx { bones: vec![Bone { name: "вода".into(), ..Bone::default() }], ..Pmx::default() };
+        for position in [[-500.0, 0.0, -500.0], [500.0, 0.0, -500.0], [0.0, 0.0, 500.0]] {
+            plane.vertices.push(Vertex { position, skinning: Skinning::Bdef1 { bone: 0 }, ..Vertex::default() });
+        }
+        plane.faces = vec![0, 1, 2];
+        let mut boat = plane.clone();
+        boat.vertices[0].position = [3.0, 0.1, 0.0];
+        let report = weights_from(&mut boat, &[0, 1], &plane, 0.2);
+        assert_eq!((report.vertices, report.far), (2, 0));
     }
 
     #[test]

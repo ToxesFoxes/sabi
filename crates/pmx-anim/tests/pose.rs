@@ -365,8 +365,15 @@ fn real_models_hold_their_pose_and_survive_a_motion() {
         let elapsed = started.elapsed();
         let drift =
             rest.iter().zip(&pmx.vertices).map(|(d, v)| Vec3::from(d.position).distance(Vec3::from(v.position))).fold(0.0f32, f32::max);
-        // Допуск — на обязательный полуградусный сгиб колен при включённом IK.
-        assert!(drift < 0.3, "{name}: в исходной позе вершины сдвинулись на {drift}");
+        // Допуск — на сгиб колен, который модель требует при включённом IK: обычно
+        // это полградуса, но встречаются и десять.
+        let forced = pmx
+            .bones
+            .iter()
+            .flat_map(|b| &b.ik.links)
+            .filter_map(|link| link.limit)
+            .fold(0.0f32, |most, limit| limit.lower.iter().zip(limit.upper).fold(most, |most, (low, high)| most.max(low.max(-high))));
+        assert!(drift < 0.3 + forced * 3.0, "{name}: в исходной позе вершины сдвинулись на {drift}");
 
         let posed = deform(&pmx, &rig.pose(&pmx, Some(&dance), 0.0));
         assert!(posed.iter().all(|v| v.position.iter().chain(&v.normal).all(|x| x.is_finite())), "{name}: нечисловые координаты");

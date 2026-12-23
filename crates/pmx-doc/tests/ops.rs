@@ -625,7 +625,14 @@ fn real_models_survive_list_operations() {
             let mut doc = Document::new(original.clone(), None);
             doc.edit("Удалить", list.sections(), |p| ops::remove(p, list, &[len / 2]));
             assert_eq!(list.len(doc.pmx()), len - 1, "{name}: {list:?}");
-            assert!(errors(doc.pmx()).len() <= errors_before, "{name}: {list:?} удаление добавило ошибок: {:#?}", errors(doc.pmx()));
+            // IK, у которого удалили кость-цель, остаётся без цели: об этом проверка и говорит.
+            let aimed = |b: &&Bone| b.flags.contains(BoneFlags::IK) && b.ik.target == (len / 2) as i32;
+            let orphans = if list == List::Bones { original.bones.iter().filter(aimed).count() } else { 0 };
+            assert!(
+                errors(doc.pmx()).len() <= errors_before + orphans,
+                "{name}: {list:?} удаление добавило ошибок: {:#?}",
+                errors(doc.pmx())
+            );
             assert!(survives_saving(doc.pmx()), "{name}: {list:?} удаление");
             assert!(doc.undo());
             assert!(*doc.pmx() == original, "{name}: {list:?} отмена удаления не вернула модель");
@@ -1118,9 +1125,14 @@ fn real_models_survive_the_new_mesh_and_skeleton_tools() {
     use glam::Vec3;
     use pmx_doc::ops::{mesh, shape, skeleton};
     use pmx_doc::{morphs::combine, transfer};
-    for (path, original) in real_models() {
+    // Моделей бывают сотни, и многие — копии друг друга: одинаковые проверяются один раз, все — в несколько потоков.
+    let mut models = real_models();
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|(_, pmx)| seen.insert(pmx.to_bytes().unwrap()));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let check = |path: &Path, original: &Pmx| {
         let name = path.display();
-        let before = errors(&original).len();
+        let before = errors(original).len();
         let mut pmx = original.clone();
         let all: Vec<usize> = (0..pmx.faces.len() / 3).collect();
         let sound = |pmx: &Pmx, what: &str| {
@@ -1130,11 +1142,18 @@ fn real_models_survive_the_new_mesh_and_skeleton_tools() {
         let heights = original.vertices.iter().map(|v| v.position[1]);
         let middle = (heights.clone().fold(f32::MAX, f32::min) + heights.fold(f32::MIN, f32::max)) / 2.0;
         let made = shape::cut(&mut pmx, &all, Vec3::new(0.0, middle, 0.0), Vec3::Y);
-        assert!(!made.is_empty(), "{name}: нож посередине модели должен что-то разрезать");
+        // У моделей-пультов эффектов грани вырождены или лежат плашмя: там резать нечего.
+        let crossed = original.faces.as_chunks::<3>().0.iter().any(|t| {
+            let heights = [0, 1, 2].map(|k| original.vertices[t[k] as usize].position[1] - middle);
+            heights.iter().any(|h| *h > 1e-3) && heights.iter().any(|h| *h < -1e-3)
+        });
+        assert!(!made.is_empty() || !crossed, "{name}: нож посередине модели должен что-то разрезать");
         sound(&pmx, "нож");
-        shape::subdivide(&mut pmx, &all[..500]);
-        shape::extrude(&mut pmx, &all[..300], 0.1);
-        shape::detach(&mut pmx, &all[..200], true);
+        // В служебных моделях граней бывает всего несколько.
+        let first = |count: usize| &all[..count.min(all.len())];
+        shape::subdivide(&mut pmx, first(500));
+        shape::extrude(&mut pmx, first(300), 0.1);
+        shape::detach(&mut pmx, first(200), true);
         sound(&pmx, "сетка");
         let vertices: Vec<usize> = (0..pmx.vertices.len()).collect();
         let picked = shape::linked(&pmx, &[0]);
@@ -1154,14 +1173,23 @@ fn real_models_survive_the_new_mesh_and_skeleton_tools() {
         // Веса, перенесённые модели на саму себя, остаются почти теми же.
         let mut own = original.clone();
         let sample: Vec<usize> = mesh::triangle_vertices(&own, &all).into_iter().step_by(97).collect();
-        let report = transfer::weights_from(&mut own, &sample, &original, 0.2);
+        let report = transfer::weights_from(&mut own, &sample, original, 0.2);
         assert_eq!(report.far, 0, "{name}");
         let moved = sample.iter().filter(|v| {
             let (a, b) = (&own.vertices[**v].skinning, &original.vertices[**v].skinning);
             pmx_doc::weights::influences(b).iter().any(|(bone, w)| (pmx_doc::weights::weight_of(a, *bone) - w).abs() > 0.05)
         });
         println!("{name}: перенос на себя изменил {} из {}", moved.count(), sample.len());
-    }
+    };
+    std::thread::scope(|threads| {
+        for _ in 0..6 {
+            threads.spawn(|| {
+                while let Some((path, pmx)) = models.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    check(path, pmx);
+                }
+            });
+        }
+    });
 }
 
 /// Случайные удаления в случайном порядке: битых ссылок не остаётся, а
@@ -1206,4 +1234,17 @@ fn random_removals_never_leave_a_broken_reference() {
             }
         }
     }
+}
+
+/// Родитель стоит в списке ниже своей кости: тело всё равно висит на теле родителя, а не падает.
+#[test]
+fn a_body_hangs_on_its_parent_even_when_the_parent_comes_later() {
+    use pmx_doc::build::{self, BodyOptions};
+    let mut pmx = Pmx::default();
+    let bone = |name: &str, parent: i32, y: f32| Bone { name: name.into(), parent, position: [0.0, y, 0.0], ..Bone::default() };
+    pmx.bones = vec![bone("кончик", 2, 8.0), bone("корень", -1, 10.0), bone("середина", 1, 9.0)];
+    let built = build::bodies_for_bones(&mut pmx, &[0, 1, 2], &BodyOptions::default());
+    assert_eq!((built.bodies.len(), built.joints.len()), (3, 2));
+    let links: Vec<(i32, i32)> = pmx.joints.iter().map(|j| (j.body_a, j.body_b)).collect();
+    assert_eq!(links, [(2, 0), (1, 2)]);
 }

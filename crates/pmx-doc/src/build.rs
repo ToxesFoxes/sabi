@@ -2,8 +2,6 @@
 //! руками по одной штуке — тело на каждую кость пряди, соединение между
 //! каждой парой тел.
 
-use std::collections::HashMap;
-
 use glam::{Mat3, Vec3};
 use mmd_format::pmx::*;
 
@@ -105,8 +103,10 @@ pub fn bodies_for_bones(pmx: &mut Pmx, bones: &[usize], options: &BodyOptions) -
     let group = options.group.min(15);
     let mask = if options.ignore_own_group { !(1u16 << group) } else { 0xFFFF };
     let mut built = Built::default();
-    // Какое тело создано для какой кости.
-    let mut body_of: HashMap<usize, usize> = HashMap::new();
+    // Тела идут подряд в порядке костей, поэтому номер тела известен и тогда, когда
+    // родитель стоит в списке ниже своей кости и его тело ещё не создано.
+    let first = pmx.rigid_bodies.len();
+    let body_of = |bone: usize| chosen.binary_search(&bone).ok().map(|place| first + place);
     for &bone in &chosen {
         // Ближайший предок, для которого тело тоже создаётся: к нему тело привяжет соединение.
         let ancestor = {
@@ -164,8 +164,7 @@ pub fn bodies_for_bones(pmx: &mut Pmx, bones: &[usize], options: &BodyOptions) -
         let index = pmx.rigid_bodies.len();
         pmx.rigid_bodies.push(body);
         built.bodies.push(index);
-        body_of.insert(bone, index);
-        if let (true, Some(parent)) = (hangs, ancestor.and_then(|a| body_of.get(&a)).copied()) {
+        if let (true, Some(parent)) = (hangs, ancestor.and_then(body_of)) {
             let swing = options.swing.max(0.0).to_radians();
             // Вокруг собственной оси пряди крутиться почти незачем.
             let limit = [swing, swing * 0.25, swing];
