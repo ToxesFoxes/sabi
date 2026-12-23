@@ -1,4 +1,5 @@
-﻿# Собрать выпуск: папку dist\Sabi и архив dist\Sabi <версия>.zip.
+﻿# Собрать выпуск: папку dist\Sabi <версия> и такой же архив .zip.
+# У каждой версии своя папка: программа, открытая из прежней, сборке не мешает.
 #
 # Новый выпуск: поднять version в Cargo.toml, описать его в «docs\Что нового.txt»,
 # закоммитить, поставить метку (git tag -a v<версия>) и запустить этот файл.
@@ -25,7 +26,8 @@ try {
     Remove-Item Env:PMX_BUILD
 }
 
-$target = Join-Path $PSScriptRoot 'dist\Sabi'
+$target = Join-Path $PSScriptRoot "dist\Sabi $version"
+if (Get-Process sabi, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
 if (Test-Path $target) { Remove-Item $target -Recurse -Force }
 New-Item -ItemType Directory -Force $target, "$target\lang" | Out-Null
 Copy-Item 'target\release\sabi.exe', 'target\release\pmx.exe' $target
