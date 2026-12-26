@@ -852,6 +852,26 @@ fn real_models_survive_auto_cleaning() {
 }
 
 #[test]
+fn items_move_among_their_own_group() {
+    use mmd_format::pmx::{Morph, MorphOffsets, MorphPanel::*};
+    let mut pmx = Pmx::default();
+    for (name, panel) in [("а", Eye), ("б", Mouth), ("в", Eye), ("г", Mouth), ("д", Eye)] {
+        pmx.morphs.push(Morph { name: name.into(), name_en: String::new(), panel, offsets: MorphOffsets::Group(Vec::new()) });
+    }
+    let names = |pmx: &Pmx| pmx.morphs.iter().map(|m| m.name.as_str()).collect::<String>();
+    let groups = [0, 1, 0, 1, 0];
+    // «д» обходит «в», а морфы рта остаются на своих местах.
+    let map = ops::move_grouped(&mut pmx, List::Morphs, &[4], &groups, true).unwrap();
+    assert_eq!((names(&pmx).as_str(), map.of(4), map.of(2)), ("абдгв", Some(2), Some(4)));
+    assert!(ops::move_grouped(&mut pmx, List::Morphs, &[0, 1], &groups, true).is_none(), "оба первые в своих группах");
+    ops::move_grouped(&mut pmx, List::Morphs, &[0, 1], &groups, false).unwrap();
+    assert_eq!(names(&pmx), "дгабв");
+    assert!(ops::move_grouped(&mut pmx, List::Morphs, &[0], &[0], false).is_none(), "группы не от этого списка");
+    assert_eq!(ops::add(&mut pmx, List::Morphs, 2, Some(1)), Some(2));
+    assert_eq!(pmx.morphs[2].panel, Mouth, "новый морф — на панели выбранного");
+}
+
+#[test]
 fn several_items_move_and_are_copied_together() {
     let original = model();
     let expected = by_names(&original);

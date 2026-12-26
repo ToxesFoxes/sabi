@@ -3970,3 +3970,50 @@ fn the_history_leads_back_to_any_step_and_survives_closing() {
     undo(&mut harness);
     assert_eq!(pmx(&harness), &saved);
 }
+
+#[test]
+fn morphs_are_listed_by_the_panels_of_mmd() {
+    use mmd_format::pmx::MorphPanel;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("morph-groups", |p| {
+        let morph = p.morphs[0].clone();
+        p.morphs.clear();
+        for (name, panel) in [
+            ("моргание", MorphPanel::Eye),
+            ("а", MorphPanel::Mouth),
+            ("прищур", MorphPanel::Eye),
+            ("о", MorphPanel::Mouth),
+            ("злость", MorphPanel::Eyebrow),
+        ] {
+            p.morphs.push(Morph { name: name.into(), panel, ..morph.clone() });
+        }
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    let names = |harness: &Harness<'_, App>| pmx(harness).morphs.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    let height = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect().top();
+    let order = ["брови: 1", "злость", "глаза: 2", "моргание", "прищур", "рот: 2", "а", "о"];
+    assert!(order.windows(2).all(|pair| height(&harness, pair[0]) < height(&harness, pair[1])));
+    assert!(harness.query_by_label("прочее: 0").is_none(), "пустых групп нет");
+    shot(&mut harness, "morph_groups");
+
+    // «Выше» двигает морф среди морфов той же панели, хотя между ними стоят чужие.
+    click(&mut harness, "прищур");
+    click(&mut harness, "Выше");
+    assert_eq!(names(&harness), ["прищур", "а", "моргание", "о", "злость"]);
+    assert!(harness.get_by_label("Выше").accesskit_node().is_disabled());
+    undo(&mut harness);
+
+    // Свёрнутая группа прячет строки, но поиск в неё заглядывает.
+    click(&mut harness, "рот: 2");
+    assert!(harness.query_by_label("о").is_none() && harness.query_by_label("прищур").is_some());
+    let search = harness.get_by_role_and_label(Role::Button, "глаза: 2");
+    search.click_modifiers(Modifiers::COMMAND);
+    harness.run();
+    assert_eq!(harness.state().selected_all(List::Morphs), [0, 2], "Ctrl+щелчок по заголовку выбирает группу");
+
+    // Без групп — по номерам, как в модели.
+    click(&mut harness, "По панелям");
+    assert!(harness.query_by_label("глаза: 2").is_none());
+    assert!(height(&harness, "а") < height(&harness, "прищур"));
+}

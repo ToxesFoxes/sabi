@@ -358,7 +358,9 @@ impl App {
         // Кнопки над списком: добавить, скопировать, удалить, переставить.
         let mut action = None;
         if let Some(list) = self.tab.list() {
-            action = panels::toolbar(ui, list, model.selection.get(list), list.len(model.doc.pmx())).map(|a| (list, a));
+            let pmx = model.doc.pmx();
+            let groups = if list == List::Morphs && self.settings.groups_morphs() { morph_groups(pmx) } else { Vec::new() };
+            action = panels::toolbar(ui, list, model.selection.get(list), list.len(pmx), &groups).map(|a| (list, a));
         }
         // Какие строки оставил поиск, знает только сам список: выбрать их все — его дело.
         let select_all = std::mem::take(&mut self.select_all);
@@ -372,7 +374,9 @@ impl App {
         let view = self.settings.names;
         let parents: Vec<i32> = if self.tab == Tab::Bones { pmx.bones.iter().map(|b| b.parent).collect() } else { Vec::new() };
         let legacy = self.settings.layout == crate::settings::Layout::Legacy;
-        let mut as_tree = self.settings.bone_tree;
+        let (mut as_tree, mut grouped) = (self.settings.bone_tree, self.settings.morph_groups);
+        let groups = if self.tab == Tab::Morphs { morph_groups(pmx) } else { Vec::new() };
+        let panel_names = props::panel_names();
         // Списки имён: имя и пояснение справа.
         let names: Vec<(&str, String)> = match self.tab {
             Tab::Textures => {
@@ -402,13 +406,17 @@ impl App {
             tab => {
                 if let Some(list) = tab.list() {
                     // В старом редакторе кости стояли только по номерам.
-                    let order = (tab == Tab::Bones && !legacy).then_some((parents.as_slice(), &mut as_tree));
+                    let order = match tab {
+                        Tab::Bones if !legacy => Some(panels::Order::Tree { parents: &parents, on: &mut as_tree }),
+                        Tab::Morphs if !legacy => Some(panels::Order::Groups { of: &groups, names: &panel_names, on: &mut grouped }),
+                        _ => None,
+                    };
                     panels::name_list(ui, &mut self.filter, &names, model.selection.of(list), reveal, select_all, order);
                 }
             }
         }
-        if as_tree != self.settings.bone_tree {
-            self.settings.bone_tree = as_tree;
+        if (as_tree, grouped) != (self.settings.bone_tree, self.settings.morph_groups) {
+            (self.settings.bone_tree, self.settings.morph_groups) = (as_tree, grouped);
             self.store_settings();
         }
         if let Some(message) = message {
@@ -597,8 +605,13 @@ impl App {
             }
             ListAction::Up | ListAction::Down => {
                 let up = action == ListAction::Up;
-                let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| ops::move_many(p, list, &chosen, up))
-                else {
+                // Когда морфы собраны по панелям, соседом считается следующий на той же панели.
+                let grouped = list == List::Morphs && self.settings.groups_morphs();
+                let groups = grouped.then(|| morph_groups(model.doc.pmx()));
+                let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| match &groups {
+                    Some(groups) => ops::move_grouped(p, list, &chosen, groups, up),
+                    None => ops::move_many(p, list, &chosen, up),
+                }) else {
                     return;
                 };
                 if list == List::Materials {
@@ -786,4 +799,9 @@ impl App {
             self.follow(jump, list, index);
         }
     }
+}
+
+/// На какой панели MMD стоит каждый морф.
+fn morph_groups(pmx: &Pmx) -> Vec<usize> {
+    pmx.morphs.iter().map(|m| props::panel_group(m.panel)).collect()
 }

@@ -2254,3 +2254,7 @@ Direct3D 9 не запустился = Direct3D 9 did not start
 Точка возврата, минут = Restore point, minutes
 Место под точки, МБ = Space for points, MB
 Точки возврата видны в окне «История изменений». Когда места не хватает, убираются самые старые; ноль мегабайт — не писать вовсе. = Restore points are listed in the “Edit history” window. When space runs out the oldest go first; zero megabytes means none are written.
+По панелям = By panel
+Морфы собраны по панелям MMD. Порядок в самой модели не меняется. = Morphs are grouped by the panels of MMD. The order in the model itself does not change.
+Щелчок сворачивает группу, Ctrl+щелчок выбирает её целиком = Click collapses the group, Ctrl+click selects all of it
+Где морф стоит в MMD: у бровей, глаз, рта и прочего там свои панели ползунков. Записано в файле модели, на сам морф не влияет. = Where the morph sits in MMD: brows, eyes, mouth and other have their own slider panels there. It is stored in the model file and does not affect the morph itself.

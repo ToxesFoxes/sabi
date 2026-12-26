@@ -191,6 +191,8 @@ pub struct Settings {
     pub names: NameView,
     /// Кости в новом виде стоят деревом, а не по номерам.
     pub bone_tree: bool,
+    /// Морфы в новом виде собраны по панелям MMD.
+    pub morph_groups: bool,
     /// 3D-вид стоит в своём окне, как в старом редакторе.
     pub view_window: bool,
     /// Окно первого запуска уже показано.
@@ -237,6 +239,7 @@ impl Default for Settings {
             key_set: KeySet::ByLayout,
             names: NameView::Both,
             bone_tree: true,
+            morph_groups: true,
             view_window: false,
             welcomed: false,
             keys: BTreeMap::new(),
@@ -274,6 +277,11 @@ impl Settings {
             std::fs::create_dir_all(folder)?;
         }
         std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+    }
+
+    /// Показаны ли морфы группами: в виде старого редактора списки идут только по номерам.
+    pub fn groups_morphs(&self) -> bool {
+        self.morph_groups && self.layout != Layout::Legacy
     }
 
     pub fn has(&self, module: Module) -> bool {

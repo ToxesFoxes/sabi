@@ -21,13 +21,22 @@ pub enum ListAction {
 }
 
 /// Кнопки над списком. Недоступные действия видны, но не нажимаются.
-pub fn toolbar(ui: &mut egui::Ui, list: List, picked: &Picked, len: usize) -> Option<ListAction> {
+/// `groups` — группа каждого объекта, если список показан группами: двигают тогда внутри них.
+pub fn toolbar(ui: &mut egui::Ui, list: List, picked: &Picked, len: usize, groups: &[usize]) -> Option<ListAction> {
     let mut action = None;
     let chosen = picked.all();
     let any = !chosen.is_empty();
-    // Сдвигать есть куда, пока выбранные не прижаты к краю списка сплошным блоком.
-    let can_up = chosen.iter().enumerate().any(|(n, &i)| i != n);
-    let can_down = chosen.iter().rev().enumerate().any(|(n, &i)| i + n + 1 != len);
+    // Сдвигать есть куда, пока выбранные не прижаты к краю своей группы сплошным блоком.
+    let group = |i: usize| groups.get(i).copied().unwrap_or(0);
+    let can_move = |i: usize, free: &mut [bool; 8]| {
+        let place = &mut free[group(i).min(7)];
+        let chosen = picked.contains(i);
+        *place |= !chosen;
+        chosen && *place
+    };
+    let (mut above, mut below) = ([false; 8], [false; 8]);
+    let can_up = any && (0..len).any(|i| can_move(i, &mut above));
+    let can_down = any && (0..len).rev().any(|i| can_move(i, &mut below));
     ui.horizontal(|ui| {
         let mut button = |ui: &mut egui::Ui, enabled: bool, icon: Icon, name: &str, hint: &str, result: ListAction| {
             if icons::named_button(ui, enabled, false, icon, name, &format!("{name}\n{hint}")).clicked() {
@@ -50,7 +59,7 @@ pub fn toolbar(ui: &mut egui::Ui, list: List, picked: &Picked, len: usize) -> Op
 
 /// Строка поиска с кнопкой «Все». Возвращает `true`, если кнопку нажали:
 /// выбрать надо все строки, оставленные поиском.
-fn filter_box(ui: &mut egui::Ui, filter: &mut String, picked: &Picked, tree: Option<&mut bool>) -> bool {
+fn filter_box(ui: &mut egui::Ui, filter: &mut String, picked: &Picked, order: Option<&mut Order>) -> bool {
     let mut all = false;
     ui.horizontal(|ui| {
         let hint = t!(
@@ -61,10 +70,17 @@ fn filter_box(ui: &mut egui::Ui, filter: &mut String, picked: &Picked, tree: Opt
             ui.weak(t!("выбрано {}", picked.len()));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(tree) = tree {
-                let hint = t!("Потомки стоят под своими родителями с отступом. Порядок в самой модели не меняется.");
-                if icons::named_button(ui, true, *tree, Icon::Tree, t!("Деревом"), hint).clicked() {
-                    *tree ^= true;
+            if let Some(order) = order {
+                let (on, name, hint) = match order {
+                    Order::Tree { on, .. } => {
+                        (on, t!("Деревом"), t!("Потомки стоят под своими родителями с отступом. Порядок в самой модели не меняется."))
+                    }
+                    Order::Groups { on, .. } => {
+                        (on, t!("По панелям"), t!("Морфы собраны по панелям MMD. Порядок в самой модели не меняется."))
+                    }
+                };
+                if icons::named_button(ui, true, **on, Icon::Tree, name, hint).clicked() {
+                    **on ^= true;
                 }
             }
             ui.add(egui::TextEdit::singleline(filter).hint_text(t!("Имя или номер")).desired_width(f32::INFINITY));
@@ -330,6 +346,41 @@ pub fn tree(parents: &[i32]) -> Vec<(usize, usize)> {
     order
 }
 
+/// Как расставить строки списка помимо порядка номеров.
+pub enum Order<'a> {
+    /// Под родителями: родитель каждого объекта.
+    Tree { parents: &'a [i32], on: &'a mut bool },
+    /// Под заголовками: группа каждого объекта и названия групп.
+    Groups { of: &'a [usize], names: &'a [&'a str], on: &'a mut bool },
+}
+
+#[derive(Clone, Copy)]
+enum Line {
+    Head { group: usize, count: usize, open: bool },
+    Item { index: usize, depth: usize },
+}
+
+/// Заголовок группы: стрелка, название и число объектов.
+fn head(ui: &mut egui::Ui, name: &str, count: usize, open: bool) -> egui::Response {
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("{name}: {count}")));
+    let v = ui.visuals();
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 5.0, v.faint_bg_color);
+    }
+    let centre = rect.left_center() + vec2(14.0, 0.0);
+    let arrow = if open { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)] } else { [(-2.0, -4.0), (3.0, 0.0), (-2.0, 4.0)] };
+    let points = arrow.iter().map(|(x, y)| centre + vec2(*x, *y)).collect();
+    painter.add(egui::Shape::convex_polygon(points, v.weak_text_color(), egui::Stroke::NONE));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    painter.text(rect.left_center() + vec2(26.0, 0.0), egui::Align2::LEFT_CENTER, name, font, v.strong_text_color());
+    let number = egui::FontId::proportional(11.5);
+    painter.text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, count, number, v.weak_text_color());
+    response
+}
+
 /// Список «номер, имя, пояснение» с поиском и выбором. Рисуются только
 /// видимые строки, поэтому тысячи элементов не тормозят окно.
 /// `reveal` — прокрутить список так, чтобы главное из выбранного было видно;
@@ -341,40 +392,80 @@ pub fn name_list(
     picked: &mut Picked,
     reveal: bool,
     select_all: bool,
-    order: Option<(&[i32], &mut bool)>,
+    mut order: Option<Order>,
 ) {
-    let (parents, toggle) = order.map_or((None, None), |(parents, on)| (Some(parents), Some(on)));
-    let as_tree = toggle.as_ref().is_some_and(|on| **on);
-    let select_all = filter_box(ui, filter, picked, toggle) || select_all;
+    let select_all = filter_box(ui, filter, picked, order.as_mut()) || select_all;
     let needle = filter.to_lowercase();
-    // Среди найденного родителей может не быть: дерево показывается только целиком.
-    let mut rows = match parents {
-        Some(parents) if as_tree && needle.is_empty() => tree(parents),
-        _ => (0..items.len()).map(|i| (i, 0)).collect(),
-    };
-    rows.retain(|&(i, _)| matches(&needle, i, &[items[i].0, items[i].1.as_str()]));
-    let shown: Vec<usize> = rows.iter().map(|r| r.0).collect();
+    let fits = |i: usize| matches(&needle, i, &[items[i].0, items[i].1.as_str()]);
+    let main = picked.primary().filter(|_| reveal);
+    // Свёрнутые группы помнятся, пока открыта программа: по биту на группу.
+    let closed_id = ui.scope_id().with("свёрнутые группы");
+    let mut closed: u32 = ui.data(|d| d.get_temp(closed_id)).unwrap_or(0);
+    let item = |(index, depth)| Line::Item { index, depth };
+    let mut rows: Vec<Line> = Vec::new();
+    match &order {
+        // Среди найденного родителей может не быть: дерево показывается только целиком.
+        Some(Order::Tree { parents, on }) if **on && needle.is_empty() => rows.extend(tree(parents).into_iter().map(item)),
+        Some(Order::Groups { of, names, on }) if **on => {
+            for group in 0..names.len() {
+                let inside: Vec<usize> = (0..items.len()).filter(|&i| of[i] == group && fits(i)).collect();
+                if inside.is_empty() {
+                    continue;
+                }
+                if main.is_some_and(|main| of.get(main) == Some(&group)) {
+                    closed &= !(1 << group);
+                }
+                // Найденное видно всегда, даже если его группа свёрнута.
+                let open = closed >> group & 1 == 0 || !needle.is_empty();
+                rows.push(Line::Head { group, count: inside.len(), open });
+                if open {
+                    rows.extend(inside.into_iter().map(|i| item((i, 0))));
+                }
+            }
+        }
+        _ => rows.extend((0..items.len()).filter(|&i| fits(i)).map(|i| item((i, 0)))),
+    }
+    let place = |line: &Line| if let Line::Item { index, .. } = line { Some(*index) } else { None };
+    let shown: Vec<usize> = rows.iter().filter_map(place).collect();
     if select_all {
+        // «Все» — это и то, что лежит в свёрнутых группах.
         let primary = picked.primary();
-        picked.set_many(shown.iter().copied(), primary);
+        picked.set_many((0..items.len()).filter(|&i| fits(i)), primary);
     }
     let modifiers = ui.input(|i| i.modifiers);
     let row_height = ui.spacing().interact_size.y;
     let mut area = egui::ScrollArea::vertical().auto_shrink(false);
-    if reveal && let Some(at) = picked.primary().and_then(|i| shown.iter().position(|&shown| shown == i)) {
+    if let Some(at) = main.and_then(|main| rows.iter().position(|line| place(line) == Some(main))) {
         // Над выбранной строкой остаётся несколько соседних: так понятнее, где она в списке.
         let row = row_height + ui.spacing().item_spacing.y;
         area = area.vertical_scroll_offset((at as f32 - 3.0).max(0.0) * row);
     }
-    area.show_rows(ui, row_height, shown.len(), |ui, range| {
-        for &(i, depth) in &rows[range] {
-            let (name, detail) = &items[i];
-            let row = Row { depth, ..Row::of(picked, i, name, detail) };
-            if row.show(ui).clicked() {
-                row_click(picked, i, &shown, modifiers);
+    area.show_rows(ui, row_height, rows.len(), |ui, range| {
+        for line in &rows[range] {
+            match (*line, &order) {
+                (Line::Item { index, depth }, _) => {
+                    let (name, detail) = &items[index];
+                    let row = Row { depth, ..Row::of(picked, index, name, detail) };
+                    if row.show(ui).clicked() {
+                        row_click(picked, index, &shown, modifiers);
+                    }
+                }
+                (Line::Head { group, count, open }, Some(Order::Groups { of, names, .. })) => {
+                    let hint = t!("Щелчок сворачивает группу, Ctrl+щелчок выбирает её целиком");
+                    if !head(ui, names[group], count, open).on_hover_text(hint).clicked() {
+                        continue;
+                    }
+                    if modifiers.command {
+                        picked.set_many((0..items.len()).filter(|&i| of[i] == group && fits(i)), None);
+                    } else {
+                        closed ^= 1 << group;
+                    }
+                }
+                _ => {}
             }
         }
     });
+    ui.data_mut(|d| d.insert_temp(closed_id, closed));
 }
 
 /// О чём попросили на вкладке проверки.

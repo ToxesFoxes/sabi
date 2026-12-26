@@ -602,6 +602,19 @@ const PANELS: [(MorphPanel, &str); 5] = [
     (MorphPanel::Other, "прочее"),
 ];
 
+/// Панели в том порядке, в каком их группы стоят в списке морфов.
+pub fn panel_names() -> [&'static str; 5] {
+    PANELS_SHOWN.map(|i| crate::i18n::tr(PANELS[i].1))
+}
+
+const PANELS_SHOWN: [usize; 5] = [1, 2, 3, 4, 0];
+
+/// Место панели в [`panel_names`]. Неизвестная считается прочей, как и в свойствах морфа.
+pub fn panel_group(panel: MorphPanel) -> usize {
+    let known = PANELS.iter().position(|(p, _)| *p == panel).unwrap_or(4);
+    PANELS_SHOWN.iter().position(|i| *i == known).unwrap_or(0)
+}
+
 pub fn morph(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
     let Some(m) = doc.pmx().morphs.get(i) else { return };
     let (name, name_en, panel) = (m.name.clone(), m.name_en.clone(), m.panel);
@@ -616,7 +629,12 @@ pub fn morph(ui: &mut egui::Ui, doc: &mut Document, i: usize) {
         }
         let titles: Vec<String> = PANELS.iter().map(|(_, title)| crate::i18n::tr(title).to_owned()).collect();
         let current = PANELS.iter().position(|(p, _)| *p == panel).unwrap_or(4);
-        if let Some(pick) = combo_row(ui, t!("Панель"), t!("панель"), current, &titles) {
+        let label = ui.label(t!("Панель")).on_hover_text(t!(
+            "Где морф стоит в MMD: у бровей, глаз, рта и прочего там свои панели ползунков. Записано в файле модели, на сам морф не влияет."
+        ));
+        let pick = combo(ui, &label, t!("панель"), current, &titles);
+        ui.end_row();
+        if let Some(pick) = pick {
             doc.edit("Панель морфа", Sections::MORPHS, |p| p.morphs[i].panel = PANELS[pick].0);
         }
     });

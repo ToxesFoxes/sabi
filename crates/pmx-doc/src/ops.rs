@@ -531,9 +531,10 @@ pub fn add(pmx: &mut Pmx, list: List, at: usize, after: Option<usize>) -> Option
         List::Morphs => pmx.morphs.insert(
             at,
             Morph {
+                // Новый морф встаёт на ту же панель, что и выбранный.
+                panel: after.and_then(|i| pmx.morphs.get(i)).map_or(MorphPanel::Other, |m| m.panel),
                 name: "Новый морф".to_owned(),
                 name_en: "new morph".to_owned(),
-                panel: MorphPanel::Other,
                 offsets: MorphOffsets::Vertex(Vec::new()),
             },
         ),
@@ -589,7 +590,16 @@ pub fn duplicate(pmx: &mut Pmx, list: List, index: usize) -> Option<usize> {
 /// порядок между собой. Объект, упёршийся в край списка или в другой
 /// выбранный, остаётся на месте. `None`, если ничего не сдвинулось.
 pub fn move_many(pmx: &mut Pmx, list: List, indices: &[usize], up: bool) -> Option<Remap> {
+    move_grouped(pmx, list, indices, &vec![0; list.len(pmx)], up)
+}
+
+/// То же, но объект сдвигается относительно соседей по своей группе: места
+/// остальных групп в списке не меняются. `groups` — группа каждого объекта.
+pub fn move_grouped(pmx: &mut Pmx, list: List, indices: &[usize], groups: &[usize], up: bool) -> Option<Remap> {
     let len = list.len(pmx);
+    if groups.len() != len {
+        return None;
+    }
     let mut chosen = vec![false; len];
     for &i in indices {
         if let Some(flag) = chosen.get_mut(i) {
@@ -603,10 +613,14 @@ pub fn move_many(pmx: &mut Pmx, list: List, indices: &[usize], up: bool) -> Opti
             chosen.swap(from, to);
         }
     };
-    if up {
-        (1..len).for_each(|i| step(i, i - 1));
-    } else {
-        (0..len.saturating_sub(1)).rev().for_each(|i| step(i, i + 1));
+    let mut places = vec![Vec::new(); groups.iter().max().map_or(0, |g| g + 1)];
+    groups.iter().enumerate().for_each(|(i, g)| places[*g].push(i));
+    for places in &places {
+        if up {
+            places.windows(2).for_each(|pair| step(pair[1], pair[0]));
+        } else {
+            places.windows(2).rev().for_each(|pair| step(pair[0], pair[1]));
+        }
     }
     if order.iter().enumerate().all(|(new, &old)| new == old) {
         return None;
