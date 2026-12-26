@@ -21,6 +21,7 @@ pub mod settings;
 mod skeleton;
 mod theme;
 mod thumbs;
+pub mod update;
 mod uv_editor;
 mod vertices;
 
@@ -42,4 +43,6 @@ pub struct Launch {
     pub show_bones: bool,
     /// Файл настроек; без него программа берёт обычные и ничего не записывает.
     pub settings: Option<PathBuf>,
+    /// Откуда брать обновления; без него программа в сеть не ходит.
+    pub updates: Option<update::Source>,
 }

@@ -104,6 +104,7 @@ impl App {
         self.tags_ui(ctx);
         self.measure_ui(ctx);
         self.timeline_ui(ctx);
+        self.updates_ui(ctx);
         self.plugins_ui(ctx);
         self.settings_ui(ctx);
         self.help_ui(ctx);
@@ -781,6 +782,8 @@ impl App {
             });
             ui.weak(t!("Запасная копия несохранённой модели пишется рядом с файлом: «имя.autosave.pmx». Ноль — не писать."));
             ui.weak(t!("Точки возврата видны в окне «История изменений». Когда места не хватает, убираются самые старые; ноль мегабайт — не писать вовсе."));
+            ui.checkbox(&mut next.check_updates, t!("Проверять обновления при запуске"))
+                .on_hover_text(t!("Программа спрашивает у GitHub номер последней версии. О вас и моделях ничего не отправляется"));
             ui.checkbox(&mut next.watch_textures, t!("Перечитывать текстуры, когда меняются их файлы"));
             props::section(ui, t!("Части программы"));
             ui.weak(t!("Выключенная часть исчезает из меню и поиска команд. Модель это не меняет."));

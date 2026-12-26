@@ -369,6 +369,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Help, P::Core, "Найти команду…", "Все команды с поиском по названию", "Ctrl+P", when::always, |a, _| a.palette.open()),
     c(M::Help, P::Core, "Сочетания клавиш", "Список всех сочетаний", "F1", when::always, |a, _| a.windows.keys = true),
     c(M::Help, P::Core, "Знакомство…", "Расположение, клавиши и где теперь привычные команды", "", when::always, |a, _| a.windows.welcome = true),
+    c(M::Help, P::Core, "Проверить обновления…", "Спросить GitHub, не вышла ли новая версия, и поставить её", "", App::can_update, |a, x| a.check_updates(true, x)),
     c(M::Help, P::Core, "О программе", "Версия и на чём сделано", "", when::always, |a, _| a.windows.about = true),
 ];
 

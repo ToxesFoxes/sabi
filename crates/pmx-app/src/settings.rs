@@ -167,6 +167,10 @@ pub struct Settings {
     pub autosave_minutes: u32,
     /// Через сколько минут правок ставить точку возврата; 0 — только при сохранении.
     pub points_minutes: u32,
+    /// Спрашивать при запуске, не вышла ли новая версия.
+    pub check_updates: bool,
+    /// Версия, которую просили не предлагать.
+    pub skipped_version: String,
     /// Сколько места на диске могут занять точки возврата всех моделей; 0 — не писать их.
     pub points_megabytes: u32,
     /// Перечитывать текстуры, когда их файлы меняются.
@@ -224,6 +228,8 @@ impl Default for Settings {
             off: Vec::new(),
             autosave_minutes: 5,
             points_minutes: 5,
+            check_updates: true,
+            skipped_version: String::new(),
             points_megabytes: 1024,
             watch_textures: true,
             show_grid: true,

@@ -8,7 +8,7 @@ use pmx_app::settings::Settings;
 use pmx_app::{APP_NAME, App, Launch};
 
 fn main() -> eframe::Result {
-    let mut launch = Launch { settings: Settings::default_path(), ..Launch::default() };
+    let mut launch = Launch { settings: Settings::default_path(), updates: pmx_app::update::Source::official(), ..Launch::default() };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {

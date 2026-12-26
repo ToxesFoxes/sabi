@@ -244,6 +244,7 @@ impl App {
     pub(super) fn perform(&mut self, action: Pending, ctx: &egui::Context) {
         match action {
             Pending::New => self.new_model(),
+            Pending::Update => self.finish_update(ctx),
             Pending::Open(path) => self.open(path, ctx),
             Pending::OldImport { module, class, file } => self.old_import(&module, &class, &file),
             Pending::OpenDialog => {

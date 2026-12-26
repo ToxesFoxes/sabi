@@ -4017,3 +4017,78 @@ fn morphs_are_listed_by_the_panels_of_mmd() {
     assert!(harness.query_by_label("глаза: 2").is_none());
     assert!(height(&harness, "а") < height(&harness, "прищур"));
 }
+
+#[test]
+fn a_new_version_is_offered_loaded_and_put_in_place() {
+    use pmx_app::update::{EXE, Source};
+    use std::io::{Read, Write};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("update");
+    let folder = fixture.dir.join("программа");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(EXE), "прежняя").unwrap();
+    // Местный «GitHub»: выпуск 99.0.0, а вместо архива — не то, что обещано.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let archive = format!("{api}/archive.zip");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let body = if request.starts_with(b"GET /archive.zip") {
+                "подмена".to_owned()
+            } else {
+                format!(
+                    r#"{{"tag_name":"v99.0.0","body":"Кости сами встают на место","html_url":"{archive}","assets":[{{"name":"PMX.zip",
+                    "size":14,"browser_download_url":"{archive}","digest":"sha256:{}"}}]}}"#,
+                    "0".repeat(64)
+                )
+            };
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let source = Source { api, repo: "a/b".into(), folder: folder.clone() };
+    let launch = Launch { model: Some(fixture.path.clone()), updates: Some(source), ..Launch::default() };
+    let mut harness = Harness::builder()
+        .with_size([1510.0, 890.0])
+        .with_max_steps(12)
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
+    let wait = |harness: &mut Harness<'_, App>, label: &str| {
+        for _ in 0..2000 {
+            harness.step();
+            if harness.query_by_label(label).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("не дождались: {label}");
+    };
+    // При запуске проверка идёт сама.
+    wait(&mut harness, "Вышла версия 99.0.0");
+    assert!(harness.query_by_label("Кости сами встают на место").is_some());
+    harness.run_steps(3);
+    shot(&mut harness, "update_found");
+    harness.get_by_label("Обновить").click();
+    wait(&mut harness, "Программа осталась прежней.");
+    harness.run_steps(3);
+    shot(&mut harness, "update_failed");
+    assert_eq!(std::fs::read_to_string(folder.join(EXE)).unwrap(), "прежняя");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "ничего лишнего рядом с программой не осталось");
+
+    // Пропущенная версия больше не всплывает сама, но по просьбе показывается.
+    harness.get_by_label("Ещё раз").click();
+    wait(&mut harness, "Пропустить эту версию");
+    harness.get_by_label("Пропустить эту версию").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Вышла версия 99.0.0").is_none());
+    let ctx = harness.ctx.clone();
+    assert!(harness.state_mut().run_command("Проверить обновления…", &ctx));
+    wait(&mut harness, "Вышла версия 99.0.0");
+}

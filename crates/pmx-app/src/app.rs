@@ -14,6 +14,7 @@ mod pose_history;
 mod screen;
 mod select;
 mod timeline;
+mod updates;
 mod view;
 mod windows;
 
@@ -448,6 +449,8 @@ enum Pending {
     Open(PathBuf),
     OpenDialog,
     Close,
+    /// Поставить скачанную версию и перезапуститься.
+    Update,
     /// Прочитать файл плагином старого редактора.
     OldImport {
         module: String,
@@ -552,6 +555,7 @@ pub struct App {
     /// Куда записывать настройки; `None` — никуда (проверочный запуск).
     settings_path: Option<PathBuf>,
     timeline: timeline::Timeline,
+    updates: updates::Updates,
     autosaved_at: Instant,
     autosaved_revision: u64,
     /// Запасная копия, записанная сейчас, и поток, который её дописывает.
@@ -657,6 +661,7 @@ impl App {
             plugins: PluginTools::default(),
             thumbs: Thumbs::default(),
             timeline: Default::default(),
+            updates: updates::Updates::new(launch.updates),
             autosaved_at: Instant::now(),
             autosaved_revision: 0,
             spare_copy: None,
@@ -678,6 +683,9 @@ impl App {
         };
         // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
         app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
+        if app.settings.check_updates && app.screenshot.is_none() {
+            app.check_updates(false, &cc.egui_ctx);
+        }
         if let Some(path) = launch.model {
             app.open(path, &cc.egui_ctx);
         }
