@@ -1,15 +1,15 @@
 ﻿# Собрать выпуск: папку dist\Sabi <версия> и такой же архив .zip.
 # У каждой версии своя папка: программа, открытая из прежней, сборке не мешает.
 #
-# Новый выпуск: поднять version в Cargo.toml, описать его в «docs\Что нового.txt»,
+# Новый выпуск: поднять version в Cargo.toml, описать его в CHANGELOG.md (по-английски),
 # закоммитить, поставить метку (git tag -a v<версия>) и запустить этот файл.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 $version = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
 if (-not $version) { throw 'В Cargo.toml не найдена версия' }
-$news = [IO.File]::ReadAllText("$PSScriptRoot\docs\Что нового.txt")
-if ($news -notmatch "(?m)^$([regex]::Escape($version)) — ") { throw "В «Что нового.txt» нет версии $version" }
+$news = [IO.File]::ReadAllText("$PSScriptRoot\CHANGELOG.md")
+if ($news -notmatch "(?m)^## $([regex]::Escape($version)) — ") { throw "В CHANGELOG.md нет версии $version" }
 
 $commit = git rev-parse --short HEAD
 if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
@@ -35,6 +35,7 @@ Copy-Item 'plugins' $target -Recurse
 Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
 Copy-Item 'docs\*.txt' $target
 Copy-Item 'LICENSE' "$target\LICENSE.txt"
+Copy-Item 'CHANGELOG.md' $target
 
 # Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
 $sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'

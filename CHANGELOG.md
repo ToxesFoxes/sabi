@@ -1,0 +1,50 @@
+# Changelog
+
+Your version is shown in Help → About.
+
+## 0.5.0 — 2026-12-26
+
+- The program is now free software under the GNU GPL, version 3 or later.
+- Updates: the program checks GitHub for a new release at startup and installs it if you agree. To check by hand, use Help → Check for updates. The previous version is kept next to the program.
+- The morph list is grouped by MMD panel: brows, eyes, mouth, other, system. Click a header to collapse the group, Ctrl+click to select all of it. Up and Down move a morph within its group.
+- A new morph is placed on the same panel as the selected one.
+
+## 0.4.0 — 2026-12-26
+
+- Edit history (F8, the Edit menu, or the undo counter at the bottom): every step with its time and what it changed. Click a step to go to it, back or forward.
+- Restore points on disk that survive closing the program: the model as it was opened, every save, every 5 minutes of editing, a model closed without saving, and your own named points.
+- If you undo several steps and then edit in another direction, the undone work is kept as a restore point.
+- Pose mode: Ctrl+Z and Ctrl+Y undo and redo bone movements, morph sliders, reset and mirroring. Baking a pose into the model is undone as one step.
+- The last pose can be restored after leaving pose mode, as long as the model stays open.
+- Clicking an empty spot or pressing Esc clears the selection.
+- The Visual C++ Runtime is no longer required. Without it, earlier versions did not start.
+
+## 0.3.0 — 2026-12-23
+
+- Bones in the 3D view are drawn as handles instead of plain lines. A circle can be rotated, a square can also be moved, a crossed circle rotates around its own axis, orange marks IK. The selected bone is red, a posed one is green.
+- A bone can be picked by its handle or its beam, and its name is shown under the pointer.
+- Hidden bones are no longer picked by accident. View → Show hidden bones brings them back.
+- Bone size can be changed in the display settings.
+- Fixed: weight transfer missed very large faces.
+- Fixed: creating bodies from bones lost a joint when the parent came later in the list than its child.
+
+## 0.2.0 — 2026-12-23
+
+- Old `.dll` plugins work, including the ones that draw in the 3D view.
+- Two window layouts, new and classic. Panels, buttons, keys and mouse can be customised.
+- Opens PMX, PMD, OBJ, X, FBX, GLB and VRM, also straight from a `.zip`. Saves PMX, PMD, OBJ and X.
+- Model merging, automatic cleanup, a check assistant with fixes, a UV editor, a weight brush.
+- Knife, extrusion, primitives, skeleton and morph tools, soft bodies.
+- Bullet physics, VPD poses, MME effects (`.fx`), scripts in Rhai.
+- PMX 2.1 materials drawn as points and lines and with vertex colours.
+- Interface in Russian, English, Japanese and Chinese.
+
+## 0.1.0 — 2026-12-21
+
+First version.
+
+- Reads and writes PMX 2.0 and 2.1. A file that was not edited is saved byte for byte the same. Opens PMD.
+- 3D view in the style of MMD: toon, spheres, outlines.
+- Editing of materials, textures, bones, morphs, display frames, bodies and joints, with undo and redo.
+- Vertex selection and weights, a gizmo to move, rotate and scale, basic mesh tools, batch edits.
+- Plays VMD motions with IK and morphs. No physics yet.
