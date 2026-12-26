@@ -2286,3 +2286,5 @@ GitHub не назвал контрольную сумму архива = GitHub
 загрузка оборвалась: {} = the download broke off: {}
 архив скачался с ошибкой: контрольная сумма не совпала = the archive was downloaded with an error: the checksum does not match
 в архиве выпуска нет файла {} = the release archive has no file {}
+Свободная программа: лицензия GNU GPL версии 3 или новее, без гарантий. = Free software: GNU GPL version 3 or later, with no warranty.
+Исходный код = Source code

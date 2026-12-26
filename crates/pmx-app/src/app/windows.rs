@@ -904,6 +904,10 @@ impl App {
                     }
                 });
                 ui.label(t!("Редактор моделей MikuMikuDance: PMX 2.0 и 2.1, PMD, движения VMD, позы VPD."));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t!("Свободная программа: лицензия GNU GPL версии 3 или новее, без гарантий."));
+                    ui.hyperlink_to(t!("Исходный код"), env!("CARGO_PKG_REPOSITORY"));
+                });
                 ui.weak(t!("Файл, который не правили, сохраняется байт в байт таким же, каким был прочитан."));
             });
             self.windows.about = open;

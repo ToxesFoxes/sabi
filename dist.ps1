@@ -34,6 +34,28 @@ Copy-Item 'target\release\sabi.exe', 'target\release\pmx.exe' $target
 Copy-Item 'plugins' $target -Recurse
 Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
 Copy-Item 'docs\*.txt' $target
+Copy-Item 'LICENSE' "$target\LICENSE.txt"
+
+# Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
+$sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
+$list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
+$texts = [ordered]@{}
+$packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p pmx-app -p pmx-cli --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
+if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+foreach ($line in $packages) {
+    if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
+    $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
+    $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $folder) { throw "Не найден исходник библиотеки $name" }
+    [void]$list.Append("$name — $license`n")
+    Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
+        $text = [IO.File]::ReadAllText($_.FullName).Replace("`r", '').Trim()
+        if (-not $texts.Contains($text)) { $texts[$text] = [Collections.Generic.List[string]]::new() }
+        if (-not $texts[$text].Contains($name)) { $texts[$text].Add($name) }
+    }
+}
+foreach ($text in $texts.Keys) { [void]$list.Append("`n$('=' * 80)`n$($texts[$text] -join ', ')`n$('=' * 80)`n`n$text`n") }
+[IO.File]::WriteAllText("$target\Лицензии библиотек.txt", $list.ToString().Replace("`n", "`r`n"))
 
 $archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
 Compress-Archive -Path $target -DestinationPath $archive -Force
