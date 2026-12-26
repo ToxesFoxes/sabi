@@ -165,6 +165,10 @@ pub struct Settings {
     pub off: Vec<Module>,
     /// Через сколько минут работы сохранять запасную копию; 0 — не сохранять.
     pub autosave_minutes: u32,
+    /// Через сколько минут правок ставить точку возврата; 0 — только при сохранении.
+    pub points_minutes: u32,
+    /// Сколько места на диске могут занять точки возврата всех моделей; 0 — не писать их.
+    pub points_megabytes: u32,
     /// Перечитывать текстуры, когда их файлы меняются.
     pub watch_textures: bool,
     pub show_grid: bool,
@@ -217,6 +221,8 @@ impl Default for Settings {
             recent: Vec::new(),
             off: Vec::new(),
             autosave_minutes: 5,
+            points_minutes: 5,
+            points_megabytes: 1024,
             watch_textures: true,
             show_grid: true,
             show_edges: true,

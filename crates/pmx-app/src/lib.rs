@@ -7,6 +7,7 @@ pub mod i18n;
 mod app;
 mod append;
 mod batch;
+mod clock;
 mod faces;
 mod gizmo;
 mod icons;

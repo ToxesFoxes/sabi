@@ -13,6 +13,7 @@ mod pose;
 mod pose_history;
 mod screen;
 mod select;
+mod timeline;
 mod view;
 mod windows;
 
@@ -550,6 +551,7 @@ pub struct App {
     settings: Settings,
     /// Куда записывать настройки; `None` — никуда (проверочный запуск).
     settings_path: Option<PathBuf>,
+    timeline: timeline::Timeline,
     autosaved_at: Instant,
     autosaved_revision: u64,
     /// Запасная копия, записанная сейчас, и поток, который её дописывает.
@@ -654,6 +656,7 @@ impl App {
             tag_rows: None,
             plugins: PluginTools::default(),
             thumbs: Thumbs::default(),
+            timeline: Default::default(),
             autosaved_at: Instant::now(),
             autosaved_revision: 0,
             spare_copy: None,
@@ -725,6 +728,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.finish_points();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_loading();
@@ -794,6 +801,7 @@ impl eframe::App for App {
         self.unsaved_dialog(&ctx);
         self.screenshot_step(&ctx);
         self.autosave();
+        self.track_timeline(&ctx);
         if self.settings.watch_textures && self.settings_path.is_some() {
             self.watch_textures(&ctx);
         }

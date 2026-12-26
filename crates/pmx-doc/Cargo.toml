@@ -7,6 +7,9 @@ license.workspace = true
 
 [dependencies]
 earcutr = "0.5"
+flate2 = "1"
 glam = "0.34"
 mmd-format = { path = "../mmd-format" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 ttf-parser = "0.25"

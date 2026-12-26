@@ -302,6 +302,7 @@ impl App {
                 let name = model.doc.path().map(file_name).unwrap_or_default();
                 self.notice = Some((t!("Сохранено: {}", name), Instant::now()));
                 self.drop_spare_copy();
+                self.point_saved();
                 true
             }
             Err(e) => {
@@ -472,6 +473,7 @@ impl App {
         // Движение относится к прежней модели.
         self.playback = None;
         self.pose_history = Default::default();
+        self.begin_timeline();
     }
 
     pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {
@@ -554,6 +556,9 @@ impl App {
         }
         let Some(answer) = answer else { return };
         let Some(action) = self.pending.take() else { return };
+        if answer == Answer::Discard {
+            self.keep_point(pmx_doc::points::Kind::Discarded, None);
+        }
         // Копия, оставшаяся с прошлого раза, при отказе не пропадает: стирается только записанная сейчас.
         if answer == Answer::Discard && self.spare_copy.as_ref().is_some_and(|(_, job)| job.is_some()) {
             self.drop_spare_copy();

@@ -290,3 +290,51 @@ fn an_amendment_joins_the_last_step_and_is_undone_with_it() {
     assert!(doc.undo());
     assert_eq!(*doc.pmx(), model(), "оба раздела вернулись разом");
 }
+
+#[test]
+fn any_step_of_the_history_can_be_reached() {
+    let mut doc = Document::new(model(), None);
+    let mut states = vec![doc.pmx().clone()];
+    doc.edit("Переименовать", Sections::INFO, |p| p.info.name = "б".into());
+    states.push(doc.pmx().clone());
+    doc.edit("Добавить кости", Sections::BONES, |p| {
+        p.bones.insert(0, Bone { name: "рука".into(), ..Bone::default() });
+        p.bones.insert(1, Bone { name: "нога".into(), ..Bone::default() });
+    });
+    states.push(doc.pmx().clone());
+    doc.edit("Удалить материал", Sections::MATERIALS | Sections::FACES, |p| drop(p.materials.remove(0)));
+    states.push(doc.pmx().clone());
+    for steps in [1, 3, 0, 2, 0, 3] {
+        doc.go_to(steps);
+        assert_eq!((doc.undo_steps(), doc.pmx()), (steps, &states[steps]));
+        assert_eq!(doc.first_state(), states[0]);
+        // Список шагов от того, где мы сейчас, не зависит.
+        let steps: Vec<_> = doc.steps().map(|s| (s.label.to_owned(), s.touched.name.clone(), s.touched.count)).collect();
+        let expected = [("Переименовать", "", 0), ("Добавить кости", "рука", 2), ("Удалить материал", "ткань", 1)];
+        assert_eq!(steps, expected.map(|(label, name, count)| (label.to_owned(), name.to_owned(), count)));
+    }
+    assert!(!doc.go_to(99) && !doc.go_to(3), "дальше последнего шага идти некуда");
+}
+
+#[test]
+fn a_discarded_branch_is_handed_over() {
+    let mut doc = Document::new(model(), None);
+    doc.keep_branches(2);
+    for name in ["а", "б", "в"] {
+        doc.edit(name, Sections::INFO, |p| p.info.name = name.into());
+    }
+    doc.edit("кость", Sections::BONES, |p| p.bones[0].name = "низ".into());
+    let end = doc.pmx().clone();
+    // Один отменённый шаг — обычное дело, о нём не вспоминают.
+    doc.go_to(3);
+    doc.edit("кость", Sections::BONES, |p| p.bones[0].name = "низ".into());
+    assert!(doc.take_branch().is_none());
+    doc.go_to(1);
+    // Правка без изменений ничего не стирает.
+    doc.edit("пусто", Sections::ALL, |_| ());
+    assert!(doc.take_branch().is_none() && doc.redo_label().is_some());
+    doc.edit("иначе", Sections::BONES, |p| p.bones.clear());
+    let branch = doc.take_branch().unwrap();
+    assert_eq!((branch.label.as_str(), branch.steps), ("кость", 4));
+    assert_eq!(branch.pmx, end);
+}

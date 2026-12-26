@@ -17,6 +17,7 @@ pub mod merge;
 pub mod morphs;
 pub mod names;
 pub mod ops;
+pub mod points;
 pub mod primitive;
 mod sections;
 pub mod softbody;
@@ -30,10 +31,11 @@ pub mod weights;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use mmd_format::pmx::{Pmx, SaveError, WriteOptions};
 
+pub use history::Touched;
 use history::{Entry, Saved};
 pub use sections::Sections;
 
@@ -78,6 +80,31 @@ pub struct Document {
     merge: Option<(u64, Instant)>,
     /// Файл, для которого в этом сеансе уже сделана резервная копия.
     backed_up: Option<PathBuf>,
+    /// Сколько самых старых шагов забыто, чтобы история не съела память.
+    forgotten: usize,
+    /// С какого числа отменённых шагов их потеря запоминается; 0 — никогда.
+    keep_branches: usize,
+    branch: Option<Branch>,
+}
+
+/// Отменённые шаги, которые стёрла новая правка: модель после последнего из них.
+pub struct Branch {
+    pub pmx: Pmx,
+    /// Название последнего шага.
+    pub label: String,
+    /// Сколько всего шагов привело к этому состоянию.
+    pub steps: usize,
+}
+
+/// Шаг истории, каким его показывают человеку.
+pub struct Step<'a> {
+    pub label: &'a str,
+    pub at: SystemTime,
+    /// Разделы, которые шаг изменил.
+    pub sections: Sections,
+    pub touched: &'a Touched,
+    /// Состояние после этого шага записано в файл.
+    pub saved: bool,
 }
 
 impl Document {
@@ -93,6 +120,9 @@ impl Document {
             changes: Sections::NONE,
             merge: None,
             backed_up: None,
+            forgotten: 0,
+            keep_branches: 0,
+            branch: None,
         }
     }
 
@@ -158,6 +188,7 @@ impl Document {
             self.revision = self.fresh_revision();
             if let Some(entry) = self.undo.last_mut() {
                 entry.revision_after = self.revision;
+                entry.at = SystemTime::now();
             }
             self.changes |= sections;
             self.merge = Some((key, now));
@@ -218,9 +249,25 @@ impl Document {
             return result;
         }
         saved.retain(changed);
+        if self.keep_branches > 0 && self.redo.len() >= self.keep_branches {
+            // После отмены шаги хранят то, что было после них: наложенные по порядку, они дают конец ветки.
+            let mut pmx = self.pmx.clone();
+            saved.put(&mut pmx);
+            self.redo.iter().rev().for_each(|e| e.saved.put(&mut pmx));
+            self.branch = Some(Branch { pmx, label: self.redo[0].label.clone(), steps: self.undo.len() + self.redo.len() });
+        }
+        let touched = Touched::between(&saved, &self.pmx);
         let revision_before = self.revision;
         self.revision = self.fresh_revision();
-        self.undo.push(Entry { label: label.to_owned(), saved, revision_before, revision_after: self.revision, merge_key });
+        self.undo.push(Entry {
+            label: label.to_owned(),
+            saved,
+            revision_before,
+            revision_after: self.revision,
+            merge_key,
+            at: SystemTime::now(),
+            touched,
+        });
         self.redo.clear();
         self.changes |= changed;
         self.trim_history();
@@ -237,6 +284,7 @@ impl Document {
         let mut bytes: usize = self.undo.iter().map(|e| e.saved.bytes()).sum();
         while self.undo.len() > 1 && (self.undo.len() > MAX_UNDO_STEPS || bytes > MAX_UNDO_BYTES) {
             bytes -= self.undo.remove(0).saved.bytes();
+            self.forgotten += 1;
         }
     }
 
@@ -273,6 +321,47 @@ impl Document {
         self.changes |= entry.saved.sections();
         self.undo.push(entry);
         true
+    }
+
+    /// Все шаги по порядку: сначала сделанные (их `undo_steps`), затем отменённые.
+    pub fn steps(&self) -> impl Iterator<Item = Step<'_>> {
+        self.undo.iter().chain(self.redo.iter().rev()).map(|e| Step {
+            label: &e.label,
+            at: e.at,
+            sections: e.saved.sections(),
+            touched: &e.touched,
+            saved: e.revision_after == self.saved_revision,
+        })
+    }
+
+    /// Сколько самых старых шагов уже забыто: раньше них не вернуться.
+    pub fn forgotten_steps(&self) -> usize {
+        self.forgotten
+    }
+
+    /// Перейти к состоянию после `steps` первых шагов из [`Document::steps`].
+    pub fn go_to(&mut self, steps: usize) -> bool {
+        let start = self.revision;
+        while self.undo.len() > steps && self.undo() {}
+        while self.undo.len() < steps && self.redo() {}
+        self.revision != start
+    }
+
+    /// Запоминать отменённые шаги, стёртые новой правкой, если их не меньше `steps`.
+    pub fn keep_branches(&mut self, steps: usize) {
+        self.keep_branches = steps;
+    }
+
+    /// Забрать последнюю запомненную ветку.
+    pub fn take_branch(&mut self) -> Option<Branch> {
+        self.branch.take()
+    }
+
+    /// Модель до самого первого из помнимых шагов.
+    pub fn first_state(&self) -> Pmx {
+        let mut pmx = self.pmx.clone();
+        self.undo.iter().rev().for_each(|e| e.saved.put(&mut pmx));
+        pmx
     }
 
     /// Сохранить в прежний файл.

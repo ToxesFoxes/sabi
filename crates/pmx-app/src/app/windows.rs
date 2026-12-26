@@ -103,6 +103,7 @@ impl App {
         self.figure_ui(ctx);
         self.tags_ui(ctx);
         self.measure_ui(ctx);
+        self.timeline_ui(ctx);
         self.plugins_ui(ctx);
         self.settings_ui(ctx);
         self.help_ui(ctx);
@@ -771,8 +772,15 @@ impl App {
                 {
                     next.autosave_minutes = v.round() as u32;
                 }
+                if let Some(v) = number_row(ui, t!("Точка возврата, минут"), next.points_minutes as f32, 0.1, 0.0..=120.0) {
+                    next.points_minutes = v.round() as u32;
+                }
+                if let Some(v) = number_row(ui, t!("Место под точки, МБ"), next.points_megabytes as f32, 16.0, 0.0..=65536.0) {
+                    next.points_megabytes = v.round() as u32;
+                }
             });
             ui.weak(t!("Запасная копия несохранённой модели пишется рядом с файлом: «имя.autosave.pmx». Ноль — не писать."));
+            ui.weak(t!("Точки возврата видны в окне «История изменений». Когда места не хватает, убираются самые старые; ноль мегабайт — не писать вовсе."));
             ui.checkbox(&mut next.watch_textures, t!("Перечитывать текстуры, когда меняются их файлы"));
             props::section(ui, t!("Части программы"));
             ui.weak(t!("Выключенная часть исчезает из меню и поиска команд. Модель это не меняет."));

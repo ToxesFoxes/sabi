@@ -158,6 +158,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     // ── Правка ──
     c(M::Edit, P::Core, "Отменить", "Вернуть модель на шаг назад", "Ctrl+Z", |a| a.undo_name().is_some(), |a, _| a.undo()),
     c(M::Edit, P::Core, "Повторить", "Снова сделать отменённое", "Ctrl+Y", |a| a.redo_name().is_some(), |a, _| a.redo()),
+    c(M::Edit, P::Core, "История изменений…", "Все шаги по порядку и точки возврата на диске: можно вернуться к любому", "F8", when::model, |a, _| a.show_timeline()).switch(|a| a.timeline.shown),
     c(M::Edit, P::Core, "Удалить выбранное", "Строки списка, а в 3D-виде — выбранные вершины или грани", "Delete", when::model, |a, _| a.remove_selected()),
     c(M::Edit, P::Exchange, "Копировать строки", "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель", "", App::can_copy_rows, |a, x| a.copy_rows_to_clipboard(x)).below(),
     c(M::Edit, P::Exchange, "Вставить строки", "Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец", "", |a| a.model.is_some() && (a.tab.list().is_some() || a.tab == Tab::Vertices), |_, x| x.send_viewport_cmd(egui::ViewportCommand::RequestPaste)),

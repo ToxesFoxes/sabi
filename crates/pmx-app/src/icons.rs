@@ -10,6 +10,7 @@ pub enum Icon {
     Save,
     Undo,
     Redo,
+    History,
     Knife,
     Cube,
     Unwrap,
@@ -67,6 +68,7 @@ pub fn of(title: &str) -> Option<Icon> {
         "Сохранить" => Icon::Save,
         "Отменить" => Icon::Undo,
         "Повторить" => Icon::Redo,
+        "История изменений…" => Icon::History,
         "Нож" => Icon::Knife,
         "Создать фигуру…" => Icon::Cube,
         "Развёртка UV…" => Icon::Unwrap,
@@ -204,6 +206,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(13.5, 6.0), (6.5, 6.0)]);
             arc((6.5, 9.75), 3.75, 3.0, 1.0);
             line(&[(6.5, 13.5), (10.0, 13.5)]);
+        }
+        Icon::History => {
+            // Циферблат со стрелками.
+            arc((8.0, 8.0), 6.0, 0.0, 2.0);
+            arc((8.0, 8.0), 6.0, 2.0, 4.0);
+            line(&[(8.0, 4.5), (8.0, 8.0), (10.5, 9.5)]);
         }
         Icon::Knife => {
             ring(&[(2.0, 9.5), (12.0, 1.5), (14.0, 3.0), (6.0, 11.0)]);

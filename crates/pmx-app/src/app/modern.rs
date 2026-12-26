@@ -623,17 +623,21 @@ impl App {
     }
 
     /// Строка состояния: файл, формат, размер модели, шаги отмены.
-    pub(super) fn model_status(&self, ui: &mut egui::Ui) {
+    pub(super) fn model_status(&mut self, ui: &mut egui::Ui) {
         let Some(model) = &self.model else { return };
         let p = model.doc.pmx();
         let triangles = grouped(p.triangle_count());
-        ui.weak(t!("Отмен: {}", self.undo_count()));
+        let steps = egui::Button::new(egui::RichText::new(t!("Отмен: {}", self.undo_count())).weak()).frame(false);
+        let history = ui.add(steps).on_hover_text(t!("Открыть историю изменений")).clicked();
         ui.separator();
         ui.weak(t!("{} верш. · {} тр.", grouped(p.vertices.len()), triangles));
         ui.separator();
         ui.weak(format!("PMX {:.1}", p.header.version));
         ui.separator();
         ui.weak(model.display_name());
+        if history {
+            self.show_timeline();
+        }
     }
 
     // ───────────────────────────── знакомство ─────────────────────────────

@@ -3874,3 +3874,99 @@ fn a_pose_is_undone_redone_and_brought_back() {
     undo(&mut harness);
     assert_eq!(shift(&harness, 0), 3.0, "сам вход в режим тоже отменяется — это та же последняя поза");
 }
+
+/// Окно с настройками на диске: только в нём пишутся точки возврата.
+fn open_with_settings(model: &Path, settings: &Path) -> Harness<'static, App> {
+    let launch =
+        Launch { model: Some(model.to_owned()), settings: Some(settings.to_owned()), tab: Some("bones".into()), ..Launch::default() };
+    let mut harness = Harness::builder()
+        .with_size([1510.0, 890.0])
+        .with_max_steps(12)
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
+    for _ in 0..1000 {
+        harness.step();
+        if !harness.state().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.run();
+    harness
+}
+
+#[test]
+fn the_history_leads_back_to_any_step_and_survives_closing() {
+    use pmx_app::settings::Settings;
+    use pmx_doc::points::Kind;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("timeline");
+    let place = fixture.dir.join("settings.json");
+    Settings { welcomed: true, ..Settings::default() }.save(&place).unwrap();
+    let kinds = |app: &App| app.restore_points().iter().map(|p| p.kind).collect::<Vec<_>>();
+    let mut harness = open_with_settings(&fixture.path, &place);
+    let original = pmx(&harness).clone();
+    harness.run_steps(3);
+    assert!(!fixture.dir.join("history").exists(), "просто посмотренная модель места не занимает");
+
+    // Четыре правки, затем щелчок по второй в окне истории.
+    for bone in 0..4 {
+        click(&mut harness, "Добавить");
+        assert_eq!(pmx(&harness).bones.len(), original.bones.len() + bone + 1);
+    }
+    let end = pmx(&harness).clone();
+    click(&mut harness, "Отмен: 4");
+    harness.run_steps(3);
+    shot(&mut harness, "timeline_steps");
+    click(&mut harness, "Модель открыта");
+    assert_eq!(pmx(&harness), &original);
+    harness.state_mut().go_to_step(4);
+    harness.run();
+    assert_eq!(pmx(&harness), &end);
+
+    // Вернулись назад и повели модель иначе: стёртые шаги остались точкой на диске.
+    harness.state_mut().go_to_step(1);
+    harness.run();
+    click(&mut harness, "голова");
+    click(&mut harness, "Копия");
+    harness.state_mut().finish_points();
+    assert_eq!(kinds(harness.state()), [Kind::Opened, Kind::Branch]);
+
+    // Своя точка с именем.
+    click(&mut harness, "Поставить точку");
+    harness.state_mut().finish_points();
+    harness.run_steps(3);
+    assert_eq!(kinds(harness.state()), [Kind::Opened, Kind::Branch, Kind::Named]);
+    shot(&mut harness, "timeline_points");
+    assert!(harness.state_mut().save_as(fixture.path.clone()));
+    harness.state_mut().finish_points();
+    let saved = pmx(&harness).clone();
+    // Под новым именем прежние точки не теряются.
+    let renamed = fixture.dir.join("другое имя.pmx");
+    click(&mut harness, "Добавить");
+    assert!(harness.state_mut().save_as(renamed.clone()));
+    drop(harness);
+
+    // Программу закрыли и открыли снова: шагов нет, а точки на месте.
+    let mut harness = open_with_settings(&renamed, &place);
+    run(&mut harness, "История изменений…");
+    harness.state_mut().finish_points();
+    harness.run_steps(3);
+    let points = harness.state().restore_points();
+    // Моя точка и сохранение той же модели — одно и то же состояние.
+    assert_eq!(kinds(harness.state()), [Kind::Opened, Kind::Branch, Kind::Named, Kind::Saved]);
+    shot(&mut harness, "timeline_reopened");
+    harness.state_mut().restore_point(&points[1]);
+    harness.run();
+    assert_eq!(pmx(&harness), &end);
+    harness.state_mut().restore_point(&points[2]);
+    harness.run();
+    assert_eq!(pmx(&harness), &saved);
+    harness.state_mut().restore_point(&points[0]);
+    harness.run();
+    assert_eq!(pmx(&harness), &original);
+    // Возврат — обычный шаг.
+    undo(&mut harness);
+    assert_eq!(pmx(&harness), &saved);
+}
