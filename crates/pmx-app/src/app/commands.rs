@@ -156,8 +156,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::File, P::Core, "Выход", "Закрыть программу", "", when::always, |a, x| a.request(Pending::Close, x)).below(),
 
     // ── Правка ──
-    c(M::Edit, P::Core, "Отменить", "Вернуть модель на шаг назад", "Ctrl+Z", |a| a.document().is_some_and(|d| d.undo_label().is_some()), |a, _| a.undo()),
-    c(M::Edit, P::Core, "Повторить", "Снова сделать отменённое", "Ctrl+Y", |a| a.document().is_some_and(|d| d.redo_label().is_some()), |a, _| a.redo()),
+    c(M::Edit, P::Core, "Отменить", "Вернуть модель на шаг назад", "Ctrl+Z", |a| a.undo_name().is_some(), |a, _| a.undo()),
+    c(M::Edit, P::Core, "Повторить", "Снова сделать отменённое", "Ctrl+Y", |a| a.redo_name().is_some(), |a, _| a.redo()),
     c(M::Edit, P::Core, "Удалить выбранное", "Строки списка, а в 3D-виде — выбранные вершины или грани", "Delete", when::model, |a, _| a.remove_selected()),
     c(M::Edit, P::Exchange, "Копировать строки", "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель", "", App::can_copy_rows, |a, x| a.copy_rows_to_clipboard(x)).below(),
     c(M::Edit, P::Exchange, "Вставить строки", "Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец", "", |a| a.model.is_some() && (a.tab.list().is_some() || a.tab == Tab::Vertices), |_, x| x.send_viewport_cmd(egui::ViewportCommand::RequestPaste)),
@@ -286,6 +286,7 @@ pub(crate) const COMMANDS: &[Command] = &[
 
     // ── Поза ──
     c(M::Pose, P::Poses, "Режим позы", "Кости двигают и вращают манипулятором на вкладке «Кости», работают физика и ползунки морфов; сама модель при этом не меняется", "", when::model, |a, _| if a.is_posing() { a.clear_motion() } else { a.enter_pose() }).switch(App::is_posing),
+    c(M::Pose, P::Poses, "Вернуть последнюю позу", "Поза, с которой вы в прошлый раз вышли из режима позы", "", App::has_last_pose, |a, _| a.restore_last_pose()),
     c(M::Pose, P::Poses, "Отправить в MMD…", "Модель, позу, движение или камеру — в запущенный MikuMikuDance", "", when::model, |a, _| a.send.shown = true),
     c(M::Pose, P::Poses, "Открыть позу VPD…", "Поза из файла MMD", "", when::model, |a, _| a.open_pose_dialog()),
     c(M::Pose, P::Poses, "Сохранить позу VPD…", "Поза в файл, который читает MMD", "", when::posing, |a, _| a.save_pose_dialog()),

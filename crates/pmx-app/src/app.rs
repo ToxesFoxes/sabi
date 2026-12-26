@@ -10,6 +10,7 @@ mod mmd;
 mod modern;
 mod playback;
 mod pose;
+mod pose_history;
 mod screen;
 mod select;
 mod view;
@@ -511,6 +512,7 @@ pub struct App {
     object_box: Option<egui::Pos2>,
     /// Кости, которые сейчас тянет манипулятор позы.
     pose_grab: Option<PoseGrab>,
+    pose_history: pose_history::PoseHistory,
     /// Нажато Ctrl+A: список выберет все свои строки.
     select_all: bool,
     gizmo: GizmoTools,
@@ -624,6 +626,7 @@ impl App {
             selection_rect: None,
             object_box: None,
             pose_grab: None,
+            pose_history: Default::default(),
             select_all: false,
             gizmo: GizmoTools::default(),
             view: ViewTools::default(),
@@ -742,6 +745,7 @@ impl eframe::App for App {
 
         self.frame_ui(ui);
 
+        self.track_pose(&ctx);
         // Правки этого кадра попадают в 3D-вид в этом же кадре.
         self.sync_model(&ctx);
         // Поза накладывается после синхронизации: та возвращает буферы в исходную позу.

@@ -119,8 +119,8 @@ impl App {
     pub(super) fn menu_item(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, command: &Command, label: &'static str) {
         // У отмены и повтора в меню видно, что именно вернётся.
         let step = match command.title {
-            "Отменить" => self.document().and_then(|d| d.undo_label()),
-            "Повторить" => self.document().and_then(|d| d.redo_label()),
+            "Отменить" => self.undo_name(),
+            "Повторить" => self.redo_name(),
             _ => None,
         };
         let name = crate::i18n::tr(label);
@@ -343,7 +343,7 @@ impl App {
         } else if self.picks_vertices() {
             t!("ЛКМ — выбор вершин · ПКМ — вращение · СКМ — сдвиг · колесо — масштаб")
         } else if gizmo::has_gizmo(self.view_tab()) {
-            t!("Щелчок — выбор, с Ctrl — ещё один · Ctrl+рамка — выбор рамкой · ПКМ — вращение · СКМ — сдвиг")
+            t!("Щелчок — выбор, мимо — снять, с Ctrl — ещё один · Ctrl+рамка — выбор рамкой · ПКМ — вращение · СКМ — сдвиг")
         } else {
             t!("ЛКМ или ПКМ — вращение · СКМ или Shift — сдвиг · колесо — масштаб")
         }
@@ -520,14 +520,15 @@ impl App {
         }
     }
 
-    pub(super) fn undo(&mut self) {
+    /// Отменить правку модели, не трогая позу.
+    pub(super) fn undo_model(&mut self) {
         if let Some(model) = &mut self.model {
             model.doc.undo();
         }
         self.guest_undone(false);
     }
 
-    pub(super) fn redo(&mut self) {
+    pub(super) fn redo_model(&mut self) {
         if let Some(model) = &mut self.model {
             model.doc.redo();
         }
@@ -651,7 +652,7 @@ impl App {
             },
         );
         if revert {
-            self.undo();
+            self.undo_model();
         }
         if close || revert || !open {
             self.clean_report = None;

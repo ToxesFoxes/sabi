@@ -471,6 +471,7 @@ impl App {
         self.spare_copy = None;
         // Движение относится к прежней модели.
         self.playback = None;
+        self.pose_history = Default::default();
     }
 
     pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {

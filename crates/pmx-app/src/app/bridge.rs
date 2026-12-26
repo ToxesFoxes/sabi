@@ -431,11 +431,11 @@ impl App {
                 Ok(Vec::new())
             }
             "undo" => {
-                self.undo();
+                self.undo_model();
                 Ok(Vec::new())
             }
             "redo" => {
-                self.redo();
+                self.redo_model();
                 Ok(Vec::new())
             }
             "save" => {

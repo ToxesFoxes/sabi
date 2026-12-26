@@ -263,11 +263,14 @@ impl App {
             }
             _ => return false,
         };
-        // Щелчок мимо выбор не снимает: иначе его сбивал бы каждый промах.
+        let picked = model.selection.of(list);
+        // Щелчок по пустому месту снимает выбор, как и у вершин. С Ctrl выбор набирают: промах его не сбивает.
         if found.is_empty() {
+            if !add {
+                picked.set(None);
+            }
             return false;
         }
-        let picked = model.selection.of(list);
         if add {
             picked.toggle(found[0]);
         } else {

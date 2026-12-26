@@ -1,0 +1,4 @@
+# Библиотека Visual C++ вшивается в программу: на чужом компьютере её может не быть,
+# и тогда Windows не открыла бы программу вовсе.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -627,7 +627,7 @@ impl App {
         let Some(model) = &self.model else { return };
         let p = model.doc.pmx();
         let triangles = grouped(p.triangle_count());
-        ui.weak(t!("Отмен: {}", model.doc.undo_steps()));
+        ui.weak(t!("Отмен: {}", self.undo_count()));
         ui.separator();
         ui.weak(t!("{} верш. · {} тр.", grouped(p.vertices.len()), triangles));
         ui.separator();

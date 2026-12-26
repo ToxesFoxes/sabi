@@ -32,7 +32,7 @@ pub fn bezier(curve: [f32; 4], t: f32) -> f32 {
     at(y1, y2, (low + high) * 0.5)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct BoneKey {
     frame: u32,
     translation: Vec3,
@@ -48,7 +48,7 @@ pub struct BoneSample {
     pub rotation: Quat,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Motion {
     bones: HashMap<String, Vec<BoneKey>>,
     morphs: HashMap<String, Vec<(u32, f32)>>,
@@ -129,6 +129,12 @@ impl Motion {
     /// Движение ничего не трогает.
     pub fn is_empty(&self) -> bool {
         self.bones.is_empty() && self.morphs.is_empty()
+    }
+
+    /// Все кости остаются на своих местах, хотя ключи у них могут быть.
+    pub fn is_still(&self) -> bool {
+        let still = |k: &BoneKey| k.translation.length_squared() < 1e-12 && k.rotation.w.abs() > 1.0 - 1e-7;
+        self.morphs.is_empty() && self.bones.values().flatten().all(still)
     }
 
     /// Есть ли в движении ключи для кости или морфа с таким именем.

@@ -26,6 +26,7 @@ impl App {
                     t!("в модели нет {} костей и морфов из движения", missing)
                 };
                 self.notice = Some((t!("Движение {}: {}", file_name(&path), note), Instant::now()));
+                self.end_pose();
                 self.playback = Some(Playback::new(file_name(&path), Motion::from_vmd(&vmd), false));
             }
             Err(message) => self.error = Some(format!("{}: {message}", file_name(&path))),
@@ -70,6 +71,7 @@ impl App {
 
     /// Убрать движение и вернуть модель в исходную позу.
     pub fn clear_motion(&mut self) {
+        self.end_pose();
         if self.playback.take().is_some() {
             self.restore_rest();
         }

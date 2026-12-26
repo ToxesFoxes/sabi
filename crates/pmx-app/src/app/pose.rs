@@ -110,6 +110,7 @@ impl App {
     /// Войти в режим позы: кости двигают и вращают, а модель остаётся как в файле.
     pub fn enter_pose(&mut self) {
         if self.model.is_some() && !self.is_posing() {
+            self.begin_pose();
             self.playback = Some(Playback::new(t!("ручная поза").to_owned(), Motion::default(), true));
         }
     }
@@ -150,7 +151,7 @@ impl App {
 
     /// Прочитать позу из файла VPD. Включает режим позы.
     pub fn load_pose(&mut self, path: PathBuf) {
-        let Some(model) = &mut self.model else {
+        if self.model.is_none() {
             self.error = Some(t!("Чтобы открыть позу, сначала откройте модель").to_owned());
             return;
         };
@@ -163,13 +164,17 @@ impl App {
             }
         };
         self.error = None;
+        self.begin_pose();
+        let Some(model) = &mut self.model else { return };
         let pmx = model.doc.pmx();
         let mut motion = Motion::default();
         let mut missing = 0;
         for bone in &vpd.bones {
             let track = motion_name(&bone.name);
             missing += usize::from(!pmx.bones.iter().any(|b| motion_name(&b.name) == track));
-            motion.set_bone(&track, BoneSample { translation: bone.translation.into(), rotation: unit(bone.rotation) });
+            let shift = Vec3::from(bone.translation);
+            let translation = if shift.is_finite() { shift } else { Vec3::ZERO };
+            motion.set_bone(&track, BoneSample { translation, rotation: unit(bone.rotation) });
         }
         // Веса морфов из файла встают на ползунки вкладки «Морфы».
         model.morph_weights.fill(0.0);
@@ -229,6 +234,7 @@ impl App {
     /// Сделать показанную позу исходным состоянием модели: вершины, кости,
     /// тела и соединения остаются там, где они сейчас показаны.
     pub fn bake_pose(&mut self) {
+        self.keep_pose();
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
         let Some(pose) = &playback.pose else { return };
         let pmx = model.doc.pmx();
@@ -237,7 +243,7 @@ impl App {
         }
         let posed = &playback.posed;
         let sections = Sections::VERTICES | Sections::BONES | Sections::BODIES | Sections::JOINTS | Sections::MORPHS;
-        model.doc.edit("Записать позу в модель", sections, |p| {
+        model.doc.edit(pose_history::BAKE, sections, |p| {
             // Сначала то, что считается по прежним местам вершин и костей, затем сами вершины.
             transform::rebase(p, &pose.global, &pose.skin);
             let mut moved = Vec::new();
@@ -259,6 +265,7 @@ impl App {
         playback.shown = None;
         playback.physics = None;
         playback.pose = None;
+        self.pose_baked();
         self.notice = Some((t!("Поза записана в модель: теперь это её исходное положение").to_owned(), Instant::now()));
     }
 
@@ -344,12 +351,21 @@ impl App {
             ResetAll,
             Bake,
             Leave,
+            Last,
         }
         let mut action = None;
         let mut toggled = false;
         ui.horizontal(|ui| {
             ui.strong(t!("Режим позы"));
-            ui.weak(t!("кости двигают и вращают на вкладке «Кости», сама модель не меняется"));
+            if self.has_last_pose() {
+                let hint = t!("Поза, с которой вы в прошлый раз вышли из режима позы");
+                let button = egui::Button::new(egui::RichText::new(t!("Вернуть последнюю позу")).strong());
+                if ui.add(button.fill(ui.visuals().selection.bg_fill)).on_hover_text(hint).clicked() {
+                    action = Some(Action::Last);
+                }
+            } else {
+                ui.weak(t!("кости двигают и вращают на вкладке «Кости», сама модель не меняется"));
+            }
             toggled = ui
                 .checkbox(&mut self.physics_enabled, t!("Физика"))
                 .on_hover_text(t!("Тела и соединения считаются всё время: волосы и одежда провисают и качаются вслед за костями."))
@@ -359,7 +375,7 @@ impl App {
                 for (title, hint, result) in [
                     (
                         t!("Выйти из позы"),
-                        t!("Вернуть модель в исходное положение; поза будет потеряна, если её не сохранить"),
+                        t!("Вернуть модель в исходное положение; к позе можно будет вернуться, пока модель открыта"),
                         Action::Leave,
                     ),
                     (t!("Записать в модель"), t!("Сделать показанную позу исходным положением модели"), Action::Bake),
@@ -381,6 +397,7 @@ impl App {
             Some(Action::ResetAll) => self.reset_pose(true),
             Some(Action::Bake) => self.bake_pose(),
             Some(Action::Leave) => self.clear_motion(),
+            Some(Action::Last) => self.restore_last_pose(),
             None => {}
         }
     }

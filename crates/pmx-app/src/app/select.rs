@@ -305,8 +305,11 @@ impl App {
         };
         let mut found: Vec<usize> = shown.into_iter().filter(|(_, at)| view.project(*at).is_some_and(&holds)).map(|(i, _)| i).collect();
         found.sort_unstable();
-        // Пустая область выбор не снимает, как и щелчок мимо.
+        // Пустая рамка снимает выбор, как и щелчок по пустому месту.
         if found.is_empty() {
+            if mode == SelectMode::Replace {
+                model.selection.of(list).set(None);
+            }
             return;
         }
         let picked = model.selection.of(list);

@@ -1132,14 +1132,22 @@ fn a_bone_is_picked_in_the_view_and_moved_and_turned_with_the_gizmo() {
     let mut harness = open(&fixture.path, "bones");
     assert_eq!(harness.state().selected(List::Bones), None);
 
-    // Щелчок по кости в 3D-виде выбирает её, щелчок мимо выбор не снимает.
+    // Щелчок по кости в 3D-виде выбирает её, щелчок по пустому месту снимает выбор, а с Ctrl — нет.
     let head = at(&harness, [0.0, 8.0, 0.0]);
     drag(&mut harness, head, head);
     assert_eq!(harness.state().selected(List::Bones), Some(1));
     assert!(harness.query_by_role_and_label(Role::TextInput, "Имя").is_some(), "свойства выбранной кости открыты");
     let aside = at(&harness, [4.0, 4.0, 0.0]);
-    drag(&mut harness, aside, aside);
+    drag_with(&mut harness, Modifiers::COMMAND, aside, aside);
     assert_eq!(harness.state().selected(List::Bones), Some(1));
+    drag(&mut harness, aside, aside);
+    assert_eq!(harness.state().selected(List::Bones), None);
+    drag(&mut harness, head, head);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().selected(List::Bones), None);
+    drag(&mut harness, head, head);
     assert!(!is_dirty(&harness), "выбор модель не меняет");
 
     // Стрелка X: кость едет вправо ровно за мышью и никуда больше.
@@ -2200,6 +2208,10 @@ fn a_pose_is_set_with_the_gizmo_saved_loaded_and_written_into_the_model() {
     assert_eq!(harness.state().document().unwrap().undo_label(), Some("Записать позу в модель"));
     undo(&mut harness);
     assert_eq!(*pmx(&harness), original);
+    // Вместе с моделью вернулась и сама поза: её убирают, дальше нужна исходная.
+    assert!(harness.state().pose_of(0).is_some());
+    harness.state_mut().reset_pose(true);
+    harness.run();
 
     // Физика в режиме позы идёт сама, без движения: груз падает.
     harness.state_mut().set_physics(true);
@@ -3762,4 +3774,103 @@ fn bones_are_handles_with_icons_and_beams() {
     drag(&mut harness, place, place);
     assert_eq!(harness.state().selected(List::Bones), Some(4));
     shot(&mut harness, "bones_posed");
+}
+
+/// Поза отменяется и повторяется по шагам, а после выхода из режима к ней можно вернуться.
+#[test]
+fn a_pose_is_undone_redone_and_brought_back() {
+    use eframe::egui::vec2;
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("pose-history");
+    let mut harness = open(&fixture.path, "bones");
+    let original = pmx(&harness).clone();
+    harness.state_mut().set_physics(false);
+    let redo = |harness: &mut Harness<'_, App>| {
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+        harness.run();
+    };
+    let shift = |harness: &Harness<'_, App>, bone: usize| harness.state().pose_of(bone).map_or(0.0, |(shift, _)| shift[1]);
+    // Правка модели до режима позы: отмена в позе до неё не дойдёт.
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.run();
+    click(&mut harness, "Перемещение");
+    let edited = pmx(&harness).clone();
+    assert_ne!(edited, original);
+
+    run(&mut harness, "Режим позы");
+    assert_eq!(harness.state().undo_name(), None);
+    assert!(!harness.state().has_last_pose());
+    let still = [0.0, 0.0, 0.0, 1.0];
+    harness.state_mut().set_pose(0, [0.0, 1.0, 0.0], still);
+    harness.run();
+    harness.state_mut().set_pose(0, [0.0, 2.0, 0.0], still);
+    harness.run();
+    assert_eq!(harness.state().undo_name(), Some("поза"));
+    undo(&mut harness);
+    assert_eq!(shift(&harness, 0), 1.0);
+    assert!(near(harness.state().posed_bone(1).unwrap(), [0.0, 9.0, 0.0], 1e-4), "отмена видна и в 3D-виде");
+    undo(&mut harness);
+    assert_eq!(shift(&harness, 0), 0.0);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), edited, "модель за пределами позы не тронута");
+    redo(&mut harness);
+    redo(&mut harness);
+    assert_eq!(shift(&harness, 0), 2.0);
+
+    // Протащили манипулятор — это один шаг, сколько бы кадров он ни длился.
+    let head = at(&harness, [0.0, 10.0, 0.0]);
+    drag(&mut harness, head + vec2(50.0, 0.0), head + vec2(110.0, 0.0));
+    let along = |harness: &Harness<'_, App>| harness.state().pose_of(1).map_or(0.0, |(shift, _)| shift[0]);
+    let dragged = along(&harness);
+    assert!(dragged > 0.5, "{dragged}");
+    undo(&mut harness);
+    assert_eq!((along(&harness), shift(&harness, 0)), (0.0, 2.0));
+    redo(&mut harness);
+    assert_eq!(along(&harness), dragged);
+
+    // Правка модели посреди позирования отменяется в свою очередь.
+    harness.state_mut().set_morph_weight(0, 0.5);
+    harness.run();
+    run(&mut harness, "Имена тел по костям");
+    let renamed = pmx(&harness).clone();
+    assert_ne!(renamed, edited);
+    harness.state_mut().set_pose(0, [0.0, 3.0, 0.0], still);
+    harness.run();
+    undo(&mut harness);
+    assert_eq!((shift(&harness, 0), pmx(&harness) == &renamed), (2.0, true));
+    undo(&mut harness);
+    assert_eq!((shift(&harness, 0), pmx(&harness) == &edited), (2.0, true));
+    undo(&mut harness);
+    assert_eq!((shift(&harness, 0), harness.state().morph_weight(0)), (2.0, 0.0));
+    for _ in 0..3 {
+        redo(&mut harness);
+    }
+    assert_eq!((shift(&harness, 0), pmx(&harness) == &renamed, harness.state().morph_weight(0)), (3.0, true, 0.5));
+
+    // Запись в модель — один шаг: вместе с моделью возвращается и поза.
+    harness.state_mut().bake_pose();
+    harness.run();
+    let baked = pmx(&harness).clone();
+    assert!(baked != renamed && shift(&harness, 0) == 0.0);
+    undo(&mut harness);
+    assert_eq!((shift(&harness, 0), pmx(&harness) == &renamed), (3.0, true));
+    redo(&mut harness);
+    assert_eq!((shift(&harness, 0), pmx(&harness) == &baked), (0.0, true));
+    undo(&mut harness);
+
+    // Вышли и вернулись: программа предлагает последнюю позу, и это тоже можно отменить.
+    click(&mut harness, "Выйти из позы");
+    assert!(!harness.state().is_posing() && harness.state().has_last_pose());
+    run(&mut harness, "Режим позы");
+    assert_eq!(shift(&harness, 0), 0.0);
+    shot(&mut harness, "pose_offer");
+    click(&mut harness, "Вернуть последнюю позу");
+    assert_eq!(shift(&harness, 0), 3.0);
+    assert!(!harness.state().has_last_pose() && harness.query_by_label("Вернуть последнюю позу").is_none());
+    shot(&mut harness, "pose_back");
+    undo(&mut harness);
+    assert_eq!(shift(&harness, 0), 0.0);
+    undo(&mut harness);
+    assert_eq!(shift(&harness, 0), 3.0, "сам вход в режим тоже отменяется — это та же последняя поза");
 }
