@@ -11,6 +11,7 @@ struct Still {
     pixels: image::RgbaImage,
     /// Картинка в видеопамяти; пропадает вместе с прежним отрисовщиком.
     picture: Option<Picture>,
+    view: Option<wgpu::TextureView>,
 }
 
 impl Still {
@@ -33,7 +34,9 @@ impl Still {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
             size,
         );
-        self.picture = Some(renderer.picture(&gpu.device, &texture.create_view(&wgpu::TextureViewDescriptor::default())));
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.picture = Some(renderer.picture(&gpu.device, &view));
+        self.view = Some(view);
     }
 }
 
@@ -91,7 +94,7 @@ impl Backs {
         let Some(pixels) = std::fs::read(path).ok().and_then(|d| image::load_from_memory(&d).ok()) else { return false };
         let limit = gpu.device.limits().max_texture_dimension_2d;
         let pixels = if pixels.width() > limit || pixels.height() > limit { pixels.thumbnail(limit, limit) } else { pixels };
-        let mut still = Still { pixels: pixels.to_rgba8(), picture: None };
+        let mut still = Still { pixels: pixels.to_rgba8(), picture: None, view: None };
         still.upload(gpu, renderer);
         self.picture = Some(still);
         true
@@ -118,10 +121,15 @@ impl Backs {
         }
         let first = if wait { film.images.recv().ok().flatten() } else { None };
         if let Some(pixels) = film.images.try_iter().flatten().last().or(first) {
-            let mut still = Still { pixels, picture: None };
+            let mut still = Still { pixels, picture: None, view: None };
             still.upload(gpu, renderer);
             film.still = Some(still);
         }
+    }
+
+    /// Нынешний кадр фонового видео.
+    pub fn film_view(&self) -> Option<&wgpu::TextureView> {
+        self.film.as_ref()?.still.as_ref()?.view.as_ref()
     }
 
     pub fn clear(&mut self) {

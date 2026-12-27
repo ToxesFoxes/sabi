@@ -5,14 +5,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
 use mmd_format::pmm::Pmm;
-use mmd_scene::{Asset, Missing, Opened, Project, Resolution};
+use mmd_scene::{Asset, Missing, Opened, Project, Resolution, Vac};
 use pmx_render::PrepareOptions;
 
 use crate::cast::Ready;
 
 pub enum Done {
     Model(Box<Ready>),
-    Accessory(Box<Ready>),
+    /// Аксессуар и его место, если открыт `.vac`.
+    Accessory(Box<Ready>, Option<Vac>),
     Project(Box<(PathBuf, Opened, Vec<(u32, Ready)>)>),
     /// Текстуры и модели, которых не хватало для показа.
     Figures(Vec<(u32, Ready)>),
@@ -51,8 +52,9 @@ pub fn name(path: &Path) -> String {
 /// Прочитать модель или аксессуар.
 pub fn read(path: PathBuf, accessory: bool, options: PrepareOptions, ctx: &egui::Context) -> Job {
     job(name(&path), ctx, move |_| {
+        let vac = if Vac::is(&path) { Some(Vac::read(&path)?) } else { None };
         let ready = Box::new(Ready::new(Asset::load(&path)?, &options));
-        Ok(if accessory { Done::Accessory(ready) } else { Done::Model(ready) })
+        Ok(if accessory { Done::Accessory(ready, vac) } else { Done::Model(ready) })
     })
 }
 

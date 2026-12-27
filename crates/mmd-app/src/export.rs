@@ -21,10 +21,9 @@ pub fn frame(app: &mut App, target: &RenderTarget) -> Result<image::RgbaImage, S
     let project = &app.studio.project;
     let lens = crate::cast::lens(&project.camera_now, app.stage.camera_target(project), target.width as f32 / target.height as f32);
     let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, ground: true };
-    let cloths = app.backs.cloths(&project.settings, [target.width as f32, target.height as f32]);
     let (device, queue) = (&app.gpu.device, &app.gpu.queue);
     let pixels = read_back(device, queue, target, |encoder| {
-        app.cast.render(device, queue, &app.renderer, encoder, target, project, lens, shown, &cloths);
+        app.cast.render(device, queue, &app.renderer, encoder, target, project, lens, shown, &app.backs);
     })?;
     image::RgbaImage::from_raw(target.width, target.height, pixels).ok_or_else(|| "размер кадра".into())
 }

@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::backdrop::Backs;
 use mmd_scene::{Accessory, Asset, CameraValue, Id, Model, Project, Stage};
 use pmx_anim::{Pose, deform, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
-    Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, PrepareOptions, PreparedModel, RenderTarget, Renderer,
-    StageFrame, describe_materials, geometry, prepare, wgpu,
+    Actor, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, PrepareOptions, PreparedModel, RenderTarget, Renderer,
+    StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
 };
 
 /// Файл, прочитанный и подготовленный к показу: это можно делать мимо окна.
@@ -33,6 +34,12 @@ struct Figure {
     bounds: (Vec3, Vec3),
     rest: Vec<MeshVertex>,
     wired: bool,
+    /// Материалы с текстурой `screen.bmp`: на ней может быть виден сам кадр.
+    screens: Vec<usize>,
+    /// Что на ней сейчас, если не файл.
+    seen: Option<wgpu::TextureView>,
+    /// Материалы, какими их записали в последний раз.
+    painted: Vec<MaterialDesc>,
 }
 
 /// Всё, от чего зависят цвета материалов.
@@ -63,6 +70,8 @@ pub struct Shown {
 pub struct Cast {
     figures: HashMap<Id, Figure>,
     grid: Option<LineSet>,
+    /// Прошлый кадр для текстур `screen.bmp`.
+    screen: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Cast {
@@ -73,10 +82,15 @@ impl Cast {
     /// Показать файл под этим номером.
     pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, id: Id, ready: &Ready) {
         let gpu = renderer.upload(device, queue, &ready.prepared);
+        let plain = describe_materials(&ready.asset.pmx);
+        let screens = plain.iter().enumerate().filter(|(_, m)| is_screen(&ready.asset.pmx, m.texture)).map(|(i, _)| i).collect();
         let figure = Figure {
             asset: ready.asset.clone(),
             gpu,
-            plain: describe_materials(&ready.asset.pmx),
+            painted: plain.clone(),
+            plain,
+            screens,
+            seen: None,
             written: None,
             bounds: ready.prepared.bounds,
             rest: geometry(&ready.asset.pmx).0,
@@ -156,9 +170,18 @@ impl Cast {
         project: &Project,
         lens: Lens,
         shown: Shown,
-        backcloths: &[Backcloth],
+        backs: &Backs,
     ) {
         let settings = &project.settings;
+        let seen = match settings.capture {
+            1 | 2 => self.screen.as_ref().map(|s| s.1.clone()),
+            3 => backs.film_view().cloned(),
+            _ => None,
+        };
+        for figure in self.figures.values_mut() {
+            figure.reflect(device, renderer, seen.as_ref());
+        }
+        let backcloths = &backs.cloths(settings, [target.width as f32, target.height as f32])[..];
         self.grid.get_or_insert_with(|| renderer.line_set(device, &grid()));
         let grid: Vec<&LineSet> = self.grid.iter().filter(|_| shown.axes).collect();
         let visible = |m: &&Model| m.now.show.visible && !shown.hidden;
@@ -200,7 +223,45 @@ impl Cast {
             wireframe: shown.wireframe,
         };
         renderer.render_stage(queue, encoder, target, &frame);
+        if matches!(settings.capture, 1 | 2) && self.has_screens() {
+            self.keep_screen(device, encoder, target, settings.capture == 2);
+        }
     }
+
+    /// Есть ли в сцене текстуры `screen.bmp`.
+    pub fn has_screens(&self) -> bool {
+        self.figures.values().any(|f| !f.screens.is_empty())
+    }
+
+    /// Запомнить нарисованное: в следующем кадре оно будет на текстурах `screen.bmp`.
+    fn keep_screen(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &RenderTarget, narrow: bool) {
+        let width = if narrow { (target.height * 4 / 3).clamp(1, target.width) } else { target.width };
+        let size = wgpu::Extent3d { width, height: target.height, depth_or_array_layers: 1 };
+        if self.screen.as_ref().is_none_or(|(t, _)| t.size() != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("прошлый кадр"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: target.color.format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.screen = Some((texture, view));
+        }
+        let Some((texture, _)) = &self.screen else { return };
+        let mut from = target.color.as_image_copy();
+        from.origin.x = (target.width - width) / 2;
+        encoder.copy_texture_to_texture(from, texture.as_image_copy(), size);
+    }
+}
+
+fn is_screen(pmx: &mmd_format::pmx::Pmx, key: Option<TextureKey>) -> bool {
+    let Some(TextureKey::File(i)) = key else { return false };
+    let name = pmx.textures.get(i).and_then(|t| t.rsplit(['/', '\\']).next());
+    name.is_some_and(|n| n.eq_ignore_ascii_case("screen.bmp"))
 }
 
 impl Figure {
@@ -264,6 +325,21 @@ impl Figure {
         }
         renderer.write_material_colors(queue, &self.gpu, &materials);
         self.written = Some(look);
+        self.painted = materials;
+    }
+
+    /// Показать на текстурах `screen.bmp` эту картинку, а без неё — сам файл.
+    fn reflect(&mut self, device: &wgpu::Device, renderer: &Renderer, view: Option<&wgpu::TextureView>) {
+        if self.screens.is_empty() || self.seen.as_ref() == view {
+            return;
+        }
+        let mut materials = self.painted.clone();
+        if view.is_some() {
+            self.screens.iter().for_each(|i| materials[*i].texture = Some(TextureKey::Given(0)));
+        }
+        renderer.give_view(&mut self.gpu, 0, view.cloned());
+        renderer.set_materials(device, &mut self.gpu, &materials);
+        self.seen = view.cloned();
     }
 
     fn wire(&mut self, device: &wgpu::Device, renderer: &Renderer, wanted: bool) {

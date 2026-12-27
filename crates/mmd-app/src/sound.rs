@@ -1,6 +1,6 @@
 //! Звук проекта: чтение WAV, проигрывание и волна для показа над шкалой.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -8,7 +8,6 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// Разобранный WAV: два канала подряд, числа от −1 до 1.
 pub struct Wave {
-    pub path: PathBuf,
     pub rate: u32,
     pub samples: Vec<[f32; 2]>,
 }
@@ -20,13 +19,13 @@ impl Wave {
     pub fn load(path: &Path) -> Result<Self, String> {
         let data = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
         // Не WAV — может быть, MP3 или другое, что умеет проигрывать сама Windows.
-        Self::parse(path, &data).or_else(|e| {
+        Self::parse(&data).or_else(|e| {
             let (rate, samples) = crate::media::sound(path).ok_or(e)?;
-            Ok(Self { path: path.to_owned(), rate, samples })
+            Ok(Self { rate, samples })
         })
     }
 
-    pub fn parse(path: &Path, data: &[u8]) -> Result<Self, String> {
+    pub fn parse(data: &[u8]) -> Result<Self, String> {
         let bad = || t!("это не звук WAV").to_owned();
         let word = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
         let long = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -76,7 +75,7 @@ impl Wave {
                 [left, if channels > 1 { read(&frame[step..step * 2]) } else { left }]
             })
             .collect();
-        Ok(Self { path: path.to_owned(), rate, samples })
+        Ok(Self { rate, samples })
     }
 
     pub fn seconds(&self) -> f32 {
@@ -203,14 +202,14 @@ mod tests {
             // Длина нарочно больше настоящей.
             out.extend(0xFFFF_FFF0u32.to_le_bytes());
             out.extend(body);
-            Wave::parse(Path::new("a.wav"), &out)
+            Wave::parse(&out)
         };
         assert_eq!(file(1, 2, 16, &[0, 0x40, 0, 0xC0]).unwrap().samples, [[0.5, -0.5]]);
         assert_eq!(file(1, 1, 8, &[192, 64]).unwrap().samples, [[0.5, 0.5], [-0.5, -0.5]]);
         assert_eq!(file(1, 1, 24, &[0, 0, 0x40]).unwrap().samples, [[0.5, 0.5]]);
         assert_eq!(file(3, 1, 32, &0.25f32.to_le_bytes()).unwrap().samples, [[0.25, 0.25]]);
         assert!(file(85, 2, 16, &[]).is_err());
-        assert!(Wave::parse(Path::new("a.wav"), b"RIFF").is_err());
+        assert!(Wave::parse(b"RIFF").is_err());
         let wave = file(1, 1, 16, &[0, 0x40].repeat(8000)).unwrap();
         assert_eq!((wave.seconds(), wave.peak(0.0, 1.0), wave.peak(40.0, 50.0)), (1.0, [0.5; 2], [0.0; 2]));
     }

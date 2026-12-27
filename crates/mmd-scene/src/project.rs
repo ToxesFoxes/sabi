@@ -373,6 +373,8 @@ pub struct Settings {
     pub to: u32,
     /// Аксессуары, начиная с этого номера, рисуются после моделей.
     pub accessories_after: usize,
+    /// Что видно на текстурах с именем `screen.bmp`: 0 — сам файл, 1 — весь кадр, 2 — его середина 4:3, 3 — видео с фона.
+    pub capture: u8,
 }
 
 impl Default for Settings {
@@ -399,6 +401,7 @@ impl Default for Settings {
             from: 0,
             to: 0,
             accessories_after: 1,
+            capture: 0,
         }
     }
 }

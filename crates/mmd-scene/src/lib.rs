@@ -12,6 +12,7 @@ mod project;
 mod stage;
 mod studio;
 mod track;
+mod vac;
 
 pub use asset::{Asset, Panel, RowGroup};
 pub use edit::{Channel, Clipboard, PoseClip, RangeKind, mirrored_name};
@@ -21,6 +22,7 @@ pub use project::*;
 pub use stage::{PhysicsMode, Stage, Staging};
 pub use studio::{Studio, Target};
 pub use track::{Blend, Key, Lane, Track};
+pub use vac::Vac;
 
 /// Поворот по углам в том виде, в каком их показывает MMD: градусы, Y и Z с обратным знаком.
 pub fn angles_to_rotation(degrees: [f32; 3]) -> glam::Quat {

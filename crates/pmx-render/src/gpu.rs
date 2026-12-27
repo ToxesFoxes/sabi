@@ -955,6 +955,11 @@ impl Renderer {
         model.textures.insert(TextureKey::Given(number), view);
     }
 
+    /// То же, но картинка уже в видеопамяти; `None` убирает её.
+    pub fn give_view(&self, model: &mut ModelGpu, number: usize, view: Option<wgpu::TextureView>) {
+        model.textures.insert(TextureKey::Given(number), view);
+    }
+
     /// Заменить описания материалов. Берутся только уже загруженные картинки.
     pub fn set_materials(&self, device: &wgpu::Device, model: &mut ModelGpu, materials: &[MaterialDesc]) {
         model.materials = self.build_materials(device, materials, &model.textures);

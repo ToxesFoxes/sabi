@@ -98,7 +98,6 @@ pub struct App {
     /// Идущая запись видео.
     pub(crate) export: Option<crate::export::Export>,
     /// Что показывают текстуры-экраны: строка меню «background».
-    pub(crate) capture: usize,
     /// Строка списка IK и галочки «модель» и «кость» у кнопки слежения.
     pub(crate) ik: usize,
     pub(crate) aim: (bool, bool),
@@ -147,7 +146,6 @@ impl App {
             fps: 0.0,
             leaving: false,
             export: None,
-            capture: 0,
             ik: 0,
             aim: (false, false),
             trace: false,
@@ -204,7 +202,11 @@ impl App {
         }
     }
 
-    pub(crate) fn load(&mut self, path: &Path, accessory: bool, ctx: &egui::Context) {
+    pub fn save_picture(&mut self, path: &Path) -> Result<(), String> {
+        crate::export::picture(self, path)
+    }
+
+    pub fn load(&mut self, path: &Path, accessory: bool, ctx: &egui::Context) {
         self.waiting.push_back((path.to_owned(), accessory));
         self.next_load(ctx);
     }
@@ -265,10 +267,13 @@ impl App {
                     self.dialogs.push(Dialog::Terms { name: name.clone(), text: comment.clone() });
                 }
             }
-            Ok(Done::Accessory(ready)) => {
+            Ok(Done::Accessory(ready, vac)) => {
                 let before = self.studio.accessory;
                 self.studio.checkpoint();
                 let id = self.studio.project.add_accessory(ready.asset.clone());
+                if let Some(vac) = vac {
+                    self.studio.project.place_accessory(id, &vac, self.studio.target);
+                }
                 self.studio.accessory = Some(id).or(before);
                 self.put(id, &ready);
             }

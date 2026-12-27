@@ -10,7 +10,7 @@ use mmd_format::pmx::BoneFlags;
 use mmd_scene::{BoneRef, CameraValue, PhysicsMode, Target};
 use pmx_render::bones::{BoneKind, BoneView, bone_handles};
 use pmx_render::glam::{Mat3, Quat, Vec3};
-use pmx_render::{Backcloth, Lens, RenderTarget};
+use pmx_render::{Lens, RenderTarget};
 
 use crate::app::App;
 use crate::theme;
@@ -121,9 +121,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
     let shown = app.shown();
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D-вид") });
     let view = app.view.targets[slot].as_ref().expect("цель отрисовки только что создана");
-    let size = [w as f32, h as f32];
-    let cloths: Vec<Backcloth> = app.backs.cloths(&app.studio.project.settings, size);
-    app.cast.render(device, &app.gpu.queue, &app.renderer, &mut encoder, &view.target, &app.studio.project, lens, shown, &cloths);
+    app.cast.render(device, &app.gpu.queue, &app.renderer, &mut encoder, &view.target, &app.studio.project, lens, shown, &app.backs);
     app.gpu.queue.submit([encoder.finish()]);
     view.texture
 }
@@ -148,6 +146,10 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     let lens = crate::cast::lens(&app.studio.project.camera_now, target, rect.width() / rect.height());
     app.view.last = Some((rect, lens));
     let texture = draw(app, ui.ctx(), slot, rect, lens);
+    if matches!(app.studio.project.settings.capture, 1 | 2) && app.cast.has_screens() {
+        // Кадр виден на текстурах самого кадра: он меняется, даже когда в сцене всё стоит.
+        ui.ctx().request_repaint();
+    }
     ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     overlay(app, ui, rect, &lens, target);
 }

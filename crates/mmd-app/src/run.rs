@@ -190,7 +190,8 @@ impl App {
             C::ShowBackVideo => set.video.shown && set.video.path.is_some(),
             C::ShowBackPicture => set.picture.shown && set.picture.path.is_some(),
             C::CaptureOff | C::CaptureScreen | C::Capture43 | C::CaptureVideo => {
-                self.capture == [C::CaptureOff, C::CaptureScreen, C::Capture43, C::CaptureVideo].iter().position(|c| *c == command)?
+                usize::from(self.studio.project.settings.capture)
+                    == [C::CaptureOff, C::CaptureScreen, C::Capture43, C::CaptureVideo].iter().position(|c| *c == command)?
             }
             C::PhysicsOnOff => set.physics == PhysicsMode::OnOff,
             C::PhysicsAlways => set.physics == PhysicsMode::Anytime,
@@ -422,10 +423,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::ShowBackVideo => flip(&mut app.studio.project.settings.video.shown),
         C::ShowBackPicture => flip(&mut app.studio.project.settings.picture.shown),
-        C::CaptureOff => app.capture = 0,
-        C::CaptureScreen => app.capture = 1,
-        C::Capture43 => app.capture = 2,
-        C::CaptureVideo => app.capture = 3,
+        C::CaptureOff => app.studio.project.settings.capture = 0,
+        C::CaptureScreen => app.studio.project.settings.capture = 1,
+        C::Capture43 => app.studio.project.settings.capture = 2,
+        C::CaptureVideo => app.studio.project.settings.capture = 3,
 
         C::DeleteLips => app.studio.edit(|s| s.delete_panel_keys(Panel::Mouth)),
         C::DeleteEyes => app.studio.edit(|s| s.delete_panel_keys(Panel::Eye)),

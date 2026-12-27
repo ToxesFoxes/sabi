@@ -321,6 +321,7 @@ impl Project {
             from: p.from.max(0) as u32,
             to: p.to.max(0) as u32,
             accessories_after: p.accessories_after.max(0) as usize,
+            capture: p.capture_mode.clamp(0, 3) as u8,
         };
         let frame = p.frame.max(0) as u32;
         // Нынешнее положение в файле лежит отдельно от ключей: незаписанные правки возвращаются вместе с проектом.
@@ -541,7 +542,7 @@ impl Project {
                 axes: flag(s.axes),
                 ground_shadow: flag(s.ground_shadow),
                 fps: s.fps_limit.map_or(1000.0, |v| v as f32),
-                capture_mode: 0,
+                capture_mode: s.capture.into(),
                 accessories_after: s.accessories_after as i32,
                 ground_shadow_brightness: s.ground_shadow_brightness,
                 ground_shadow_clear: flag(s.ground_shadow_clear),

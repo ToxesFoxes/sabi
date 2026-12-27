@@ -57,6 +57,9 @@ impl std::fmt::Debug for Asset {
 
 impl Asset {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
+        if crate::Vac::is(path) {
+            return Self::load(&crate::Vac::read(path)?.file);
+        }
         let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
         Ok(Self::new(path.to_owned(), opened.pmx))
     }

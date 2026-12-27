@@ -348,3 +348,42 @@ fn click_if(harness: &mut Harness<App>, label: &str) {
         click(harness, label);
     }
 }
+
+/// Чёрный щит с текстурой `screen.bmp`: по ней видно, что показывает сцена.
+fn shield(folder: &Folder) -> PathBuf {
+    image::RgbImage::new(4, 4).save(folder.file("screen.bmp")).unwrap();
+    let x = "xof 0303txt 0032\r\nMesh {\r\n4;\r\n-1.0;0.0;0.0;,\r\n-1.0;2.0;0.0;,\r\n1.0;2.0;0.0;,\r\n1.0;0.0;0.0;;\r\n\
+        1;\r\n4;0,1,2,3;;\r\nMeshMaterialList {\r\n1;\r\n1;\r\n0;;\r\nMaterial {\r\n1.0;1.0;1.0;1.0;;\r\n5.0;\r\n0.0;0.0;0.0;;\r\n\
+        1.0;1.0;1.0;;\r\nTextureFilename { \"screen.bmp\"; }\r\n}\r\n}\r\n\
+        MeshTextureCoords {\r\n4;\r\n0.0;1.0;,\r\n0.0;0.0;,\r\n1.0;0.0;,\r\n1.0;1.0;;\r\n}\r\n}\r\n";
+    std::fs::write(folder.file("щит.x"), x).unwrap();
+    let vac = folder.file("щит.vac");
+    std::fs::write(&vac, "щит\r\nщит.x\r\n1.0\r\n0.0,-4.0,-1.0\r\n0.0,0.0,0.0\r\nセンター\r\n").unwrap();
+    vac
+}
+
+#[test]
+fn an_accessory_comes_with_its_place_and_shows_the_screen() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("щит");
+    let mut h = with_model(&folder, Look::Legacy);
+    let (vac, ctx) = (shield(&folder), h.ctx.clone());
+    h.state_mut().load(&vac, true, &ctx);
+    wait(&mut h);
+    let accessory = &h.state().studio().project.accessories[0];
+    assert_eq!((accessory.name.as_str(), accessory.now.position.y), ("щит", -4.0));
+    assert_eq!(accessory.now.parent.map(|p| p.bone), Some(0));
+
+    h.state_mut().studio_mut().project.settings.size = [320, 180];
+    let mut dark = |capture: u8| {
+        h.state_mut().studio_mut().project.settings.capture = capture;
+        (0..4).for_each(|_| h.step());
+        let path = folder.file("кадр.png");
+        h.state_mut().save_picture(&path).unwrap();
+        image::open(path).unwrap().to_rgb8().pixels().filter(|p| p.0.iter().all(|c| *c < 40)).count()
+    };
+    let (file, screen, again) = (dark(0), dark(1), dark(0));
+    assert!(file > 1000, "щит чёрный: {file}");
+    assert!(screen < file / 2, "на щите виден кадр: {screen} против {file}");
+    assert_eq!(again, file);
+}
