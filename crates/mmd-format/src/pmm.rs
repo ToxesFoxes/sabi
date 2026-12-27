@@ -438,6 +438,22 @@ record! {
     }
 }
 record! {
+    /// То же вне ключей: поля идут в другом порядке.
+    PlacementNow { look: u8, parent: Parent, rotation: [f32; 3], scale: f32, position: [f32; 3], shadow: u8, }
+}
+
+impl From<PlacementNow> for Placement {
+    fn from(PlacementNow { look, parent, rotation, scale, position, shadow }: PlacementNow) -> Self {
+        Self { look, parent, position, rotation, scale, shadow }
+    }
+}
+impl From<Placement> for PlacementNow {
+    fn from(Placement { look, parent, position, rotation, scale, shadow }: Placement) -> Self {
+        Self { look, parent, rotation, scale, position, shadow }
+    }
+}
+
+record! {
     AccessoryKey { place: Placement, selected: u8, }
 }
 
@@ -595,7 +611,7 @@ impl Pmm {
                     path: c.fixed()?,
                     draw_order: c.u8()?,
                     keys: simple_keys(c, 1)?,
-                    now: Placement::read(c)?,
+                    now: PlacementNow::read(c)?.into(),
                     additive: c.u8()?,
                 })
             })
@@ -651,7 +667,7 @@ impl Pmm {
             a.path.write(s);
             s.u8(a.draw_order);
             write_simple(s, &a.keys);
-            a.now.write(s);
+            PlacementNow::from(a.now.clone()).write(s);
             s.u8(a.additive);
         }
         self.playback.write(s);

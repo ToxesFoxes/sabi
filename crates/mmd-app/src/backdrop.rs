@@ -52,6 +52,10 @@ impl Backs {
         true
     }
 
+    pub fn picture_size(&self) -> [u32; 2] {
+        self.picture.as_ref().map_or([1, 1], |s| s.pixels.dimensions().into())
+    }
+
     pub fn load_video(&mut self, _path: &Path, _ctx: &egui::Context) {}
 
     pub fn clear(&mut self) {
@@ -68,15 +72,25 @@ impl Backs {
     /// Что и где стоит на кадре этого размера.
     pub fn cloths(&self, settings: &Settings, size: [f32; 2]) -> Vec<Backcloth<'_>> {
         let still = self.picture.as_ref().and_then(|s| Some((s.picture.as_ref()?, s.pixels.dimensions())));
-        [place(still, &settings.picture, settings.size[0] as f32, size[0])].into_iter().flatten().collect()
+        [place(still, &settings.picture, size[0])].into_iter().flatten().collect()
     }
 }
 
-/// Место и величина записаны в точках готовой картинки, а окно может быть меньше неё.
-/// Величина 1 — картинка по ширине кадра.
-fn place<'a>(picture: Option<(&'a Picture, (u32, u32))>, back: &Backdrop, whole: f32, wide: f32) -> Option<Backcloth<'a>> {
+/// Ширина кадра, в точках которого MMD записывает место и величину фона, каким бы ни было окно.
+pub const WIDE: f32 = 1280.0;
+
+/// Только что выбранный фон: вписан в кадр и стоит посередине.
+pub fn fitted(path: &Path, [w, h]: [u32; 2], frame: [u32; 2]) -> Backdrop {
+    let tall = WIDE * frame[1] as f32 / frame[0].max(1) as f32;
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (WIDE / w).min(tall / h);
+    let middle = |room: f32, own: f32| ((room - own * scale) * 0.5).round() as i32;
+    Backdrop { path: Some(path.to_owned()), shown: true, x: middle(WIDE, w), y: middle(tall, h), scale }
+}
+
+fn place<'a>(picture: Option<(&'a Picture, (u32, u32))>, back: &Backdrop, wide: f32) -> Option<Backcloth<'a>> {
     let (picture, (w, h)) = picture.filter(|_| back.shown && back.path.is_some())?;
-    let scale = wide / whole.max(1.0);
-    let fit = whole / w.max(1) as f32 * back.scale * scale;
+    let scale = wide / WIDE;
+    let fit = back.scale * scale;
     Some(Backcloth { picture, at: [back.x as f32 * scale, back.y as f32 * scale], size: [w as f32 * fit, h as f32 * fit] })
 }

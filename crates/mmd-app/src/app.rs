@@ -8,6 +8,7 @@ use eframe::{egui, egui_wgpu};
 use mmd_scene::{Curve, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target};
 use pmx_render::{PrepareOptions, Quality, Renderer};
 
+use crate::backdrop;
 use crate::cast::{Cast, Ready, Shown};
 use crate::command::Command;
 use crate::dialogs::Dialog;
@@ -374,8 +375,9 @@ impl App {
 
     pub(crate) fn load_back_picture(&mut self, path: &Path) {
         if self.backs.load_picture(path, &self.gpu, &self.renderer) {
-            let picture = &mut self.studio.project.settings.picture;
-            (picture.path, picture.shown) = (Some(path.to_owned()), true);
+            let size = self.backs.picture_size();
+            let settings = &mut self.studio.project.settings;
+            settings.picture = backdrop::fitted(path, size, settings.size);
         } else {
             self.fail(t!("{}: не удалось прочитать картинку", files::name(path)));
         }

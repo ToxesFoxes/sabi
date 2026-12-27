@@ -49,12 +49,11 @@ impl Studio {
         Self::default()
     }
 
-    /// Начать с готового проекта.
+    /// Начать с готового проекта. Он показан таким, каким сохранён, с незаписанными правками.
     pub fn open(project: Project, frame: u32, target: Target) -> Self {
         let mut studio = Self { project, target, ..Self::default() };
         studio.accessory = studio.project.accessories.first().map(|a| a.id);
         studio.frame = frame as f32;
-        studio.project.seek(studio.frame);
         studio
     }
 
