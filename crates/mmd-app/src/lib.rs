@@ -1,3 +1,28 @@
-//! Окно Sabi Dance: сцена, шкала кадров и панели в духе MikuMikuDance.
+//! Sabi Dance: MikuMikuDance на Rust. Окно поверх сцены из `mmd-scene`.
 
+#[macro_use]
+extern crate sabi_ui;
+
+mod app;
+mod backdrop;
 pub mod cast;
+mod colors;
+pub mod command;
+mod curve;
+mod dialogs;
+mod enhance;
+mod export;
+mod files;
+mod i18n;
+mod legacy;
+mod lips;
+mod modern;
+mod run;
+pub mod settings;
+mod sound;
+mod theme;
+mod timeline;
+mod view;
+mod widgets;
+
+pub use app::{APP_NAME, App, Launch};

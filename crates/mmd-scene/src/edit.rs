@@ -134,8 +134,7 @@ impl Studio {
 
     /// Взять нынешнее состояние из ключей заново: ключи под текущим кадром изменились.
     pub fn refresh(&mut self) {
-        let frame = self.frame;
-        self.project.seek(frame);
+        self.seek(self.frame);
     }
 
     /// Сдвинуть выбранные ключи на столько кадров.

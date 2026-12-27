@@ -1,0 +1,651 @@
+//! 3D-вид: кадр сцены, камера мышью, выбор костей, кольца поворота и стрелки сдвига.
+
+use eframe::egui::emath::GuiRounding as _;
+use eframe::egui::{
+    self, Align2, Color32, Event, FontId, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
+    vec2,
+};
+use eframe::egui_wgpu::wgpu;
+use mmd_format::pmx::BoneFlags;
+use mmd_scene::{BoneRef, CameraValue, PhysicsMode, Target};
+use pmx_render::bones::{BoneKind, BoneView, bone_handles};
+use pmx_render::glam::{Mat3, Quat, Vec3};
+use pmx_render::{Backcloth, Lens, RenderTarget};
+
+use crate::app::App;
+use crate::theme;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Box,
+    Rotate,
+    Move,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    Turn,
+    Pan,
+    Zoom,
+    /// Кольцо поворота: ось и направление на экране, в котором угол растёт.
+    Ring(usize, Vec2),
+    /// Свободный поворот внутри колец.
+    Ball,
+    Arrow(usize, Vec2),
+    /// Сдвиг в плоскости экрана.
+    Slide,
+    /// Значок в углу: поворот или сдвиг вокруг оси.
+    Corner(bool, usize),
+    Box(Pos2),
+}
+
+struct Viewport {
+    /// Нарисована прежним отрисовщиком: нужна новая цель.
+    stale: bool,
+    target: RenderTarget,
+    texture: egui::TextureId,
+}
+
+#[derive(Default)]
+pub struct View {
+    pub ctx: Option<egui::Context>,
+    targets: [Option<Viewport>; 2],
+    pub wireframe: bool,
+    pub ghost: bool,
+    pub hide_models: bool,
+    pub bodies: bool,
+    pub full_screen: bool,
+    pub separate: bool,
+    pub on_top: bool,
+    pub tool: Tool,
+    /// Оси кости вместо осей сцены.
+    pub local: bool,
+    drag: Option<Drag>,
+    /// Кадр, запомненный кнопкой «set».
+    pub mark: u32,
+    /// Где в прошлый раз стоял вид: место картинки в окне и объектив.
+    pub last: Option<(Rect, Lens)>,
+}
+
+impl View {
+    pub fn drop_target(&mut self) {
+        // Текстуры остаются у egui под теми же номерами, но рисовать в них надо заново.
+        for slot in &mut self.targets {
+            if let Some(v) = slot {
+                v.stale = true;
+            }
+        }
+    }
+}
+
+const RING: f32 = 45.0;
+const RED: Color32 = Color32::from_rgb(230, 0, 20);
+const GREEN: Color32 = Color32::from_rgb(0, 170, 30);
+const BLUE: Color32 = Color32::from_rgb(20, 90, 230);
+
+/// Самый большой прямоугольник с такими сторонами внутри отведённого места.
+pub fn fit(area: Rect, size: [u32; 2]) -> Rect {
+    let ratio = size[0].max(1) as f32 / size[1].max(1) as f32;
+    let (w, h) = if area.width() / area.height().max(1.0) > ratio {
+        (area.height() * ratio, area.height())
+    } else {
+        (area.width(), area.width() / ratio)
+    };
+    Rect::from_center_size(area.center(), vec2(w, h)).round_ui()
+}
+
+/// Нарисовать кадр сцены в текстуру окна номер `slot`.
+fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens) -> egui::TextureId {
+    let scale = ctx.pixels_per_point();
+    let limit = app.gpu.device.limits().max_texture_dimension_2d;
+    let [w, h] = [rect.width(), rect.height()].map(|v| ((v * scale).round() as u32).clamp(1, limit));
+    let device = &app.gpu.device;
+    if app.view.targets[slot].as_ref().is_none_or(|v| v.stale || (v.target.width, v.target.height) != (w, h)) {
+        let target = RenderTarget::with(device, w, h, app.quality);
+        let mut egui = app.gpu.renderer.write();
+        let texture = match app.view.targets[slot].take() {
+            Some(old) => {
+                egui.update_egui_texture_from_wgpu_texture(device, &target.color_view, wgpu::FilterMode::Linear, old.texture);
+                old.texture
+            }
+            None => egui.register_native_texture(device, &target.color_view, wgpu::FilterMode::Linear),
+        };
+        app.view.targets[slot] = Some(Viewport { stale: false, target, texture });
+    }
+    let shown = app.shown();
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D-вид") });
+    let view = app.view.targets[slot].as_ref().expect("цель отрисовки только что создана");
+    let size = [w as f32, h as f32];
+    let cloths: Vec<Backcloth> = app.backs.cloths(&app.studio.project.settings, size);
+    app.cast.render(device, &app.gpu.queue, &app.renderer, &mut encoder, &view.target, &app.studio.project, lens, shown, &cloths);
+    app.gpu.queue.submit([encoder.finish()]);
+    view.texture
+}
+
+/// Показать сцену в отведённом месте вместе со значками и мышью.
+pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
+    ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+    let rect = fit(area, app.studio.project.settings.size);
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let response = ui.interact(area, egui::Id::unique(("3D-вид", slot)), Sense::click_and_drag());
+    response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("3D-вид")));
+    let target = app.stage.camera_target(&app.studio.project);
+    let lens = crate::cast::lens(&app.studio.project.camera_now, target, rect.width() / rect.height());
+    if app.play.is_none() || app.studio.target != Target::Stage {
+        mouse(app, ui, &response, rect, &lens);
+    }
+    // Мышь могла сдвинуть камеру: кадр рисуется уже новой.
+    let target = app.stage.camera_target(&app.studio.project);
+    let lens = crate::cast::lens(&app.studio.project.camera_now, target, rect.width() / rect.height());
+    app.view.last = Some((rect, lens));
+    let texture = draw(app, ui.ctx(), slot, rect, lens);
+    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    overlay(app, ui, rect, &lens, target);
+}
+
+/// Активная кость: её место, оси в сцене и те же оси в самой кости.
+struct Handle {
+    at: Vec3,
+    axes: Mat3,
+    own: Mat3,
+    turns: bool,
+    moves: bool,
+}
+
+fn handle(app: &App) -> Option<Handle> {
+    let Target::Model(id) = app.studio.target else { return None };
+    let m = app.studio.model()?;
+    if !*m.selected.get(m.active)? {
+        return None;
+    }
+    let global = app.stage.pose(id)?.global.get(m.active)?;
+    let bone = &m.asset.pmx.bones[m.active];
+    let own = if app.view.local && bone.flags.contains(BoneFlags::LOCAL_AXES) {
+        let x = Vec3::from(bone.local_x).normalize_or(Vec3::X);
+        let y = Vec3::from(bone.local_z).cross(x).normalize_or(Vec3::Y);
+        Mat3::from_cols(x, y, x.cross(y))
+    } else {
+        Mat3::IDENTITY
+    };
+    let turn = Mat3::from_quat(global.to_scale_rotation_translation().1);
+    Some(Handle {
+        at: global.w_axis.truncate(),
+        axes: if app.view.local { turn * own } else { Mat3::IDENTITY },
+        own: if app.view.local { own } else { Mat3::IDENTITY },
+        turns: bone.flags.contains(BoneFlags::ROTATABLE),
+        moves: bone.flags.contains(BoneFlags::MOVABLE),
+    })
+}
+
+/// Кольцо вокруг оси на экране: точка за точкой.
+fn ring(handle: &Handle, lens: &Lens, rect: Rect, axis: usize) -> Vec<Pos2> {
+    let radius = lens.units_per_pixel(handle.at, rect.height()) * RING;
+    let (u, v) = (handle.axes.col((axis + 1) % 3), handle.axes.col((axis + 2) % 3));
+    (0..=48)
+        .filter_map(|i| {
+            let (s, c) = (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos();
+            lens.project(handle.at + (u * c + v * s) * radius, rect.width(), rect.height()).map(|p| rect.min + vec2(p.x, p.y))
+        })
+        .collect()
+}
+
+fn near_line(line: &[Pos2], at: Pos2) -> Option<(f32, usize)> {
+    let distance = |i: usize| {
+        let (a, b) = (line[i], line[i + 1]);
+        let t = ((at - a).dot(b - a) / (b - a).length_sq().max(1e-6)).clamp(0.0, 1.0);
+        at.distance(a + (b - a) * t)
+    };
+    (0..line.len().saturating_sub(1)).map(|i| (distance(i), i)).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Стрелка сдвига: конец на экране.
+fn arrow(handle: &Handle, lens: &Lens, rect: Rect, axis: usize) -> Option<(Pos2, Pos2)> {
+    let length = lens.units_per_pixel(handle.at, rect.height()) * RING;
+    let place = |p| lens.project(p, rect.width(), rect.height()).map(|p| rect.min + vec2(p.x, p.y));
+    Some((place(handle.at)?, place(handle.at + handle.axes.col(axis) * length)?))
+}
+
+/// Место значка в правом нижнем углу: верхний ряд поворачивает, нижний двигает.
+fn corner(rect: Rect, turns: bool, axis: usize) -> Rect {
+    let x = rect.right() - [115.0, 73.0, 32.0][axis];
+    let y = rect.bottom() - if turns { 68.0 } else { 26.0 };
+    Rect::from_center_size(pos2(x, y), vec2(36.0, 32.0))
+}
+fn corner_words(rect: Rect) -> Rect {
+    Rect::from_center_size(pos2(rect.right() - 75.0, rect.bottom() - 107.0), vec2(80.0, 24.0))
+}
+
+fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
+    for turns in [true, false] {
+        for axis in 0..3 {
+            if corner(rect, turns, axis).contains(at) {
+                return Some(Drag::Corner(turns, axis));
+            }
+        }
+    }
+    let gizmo = handle(app);
+    match (app.view.tool, gizmo) {
+        (Tool::Rotate, Some(h)) if h.turns => {
+            let rings = (0..3).filter_map(|axis| {
+                let line = ring(&h, lens, rect, axis);
+                let (distance, i) = near_line(&line, at)?;
+                Some((distance, axis, line[i + 1] - line[i]))
+            });
+            if let Some((_, axis, along)) = rings.filter(|r| r.0 < 8.0).min_by(|a, b| a.0.total_cmp(&b.0)) {
+                // Отрезок кольца — 1/48 оборота: так движение мыши переводится в угол.
+                return Some(Drag::Ring(axis, along));
+            }
+            let c = lens.project(h.at, rect.width(), rect.height())?;
+            ((rect.min + vec2(c.x, c.y)).distance(at) < RING).then_some(Drag::Ball)
+        }
+        (Tool::Move, Some(h)) if h.moves => {
+            let arrows = (0..3).filter_map(|axis| {
+                let (a, b) = arrow(&h, lens, rect, axis)?;
+                Some((near_line(&[a, b], at)?.0, axis, b - a))
+            });
+            if let Some((_, axis, along)) = arrows.filter(|a| a.0 < 8.0).min_by(|a, b| a.0.total_cmp(&b.0)) {
+                return Some(Drag::Arrow(axis, along));
+            }
+            let c = lens.project(h.at, rect.width(), rect.height())?;
+            ((rect.min + vec2(c.x, c.y)).distance(at) < RING).then_some(Drag::Slide)
+        }
+        (Tool::Box, _) => Some(Drag::Box(at)),
+        _ => None,
+    }
+}
+
+/// Повернуть кости вокруг оси рукоятки.
+fn turn(app: &mut App, axis: usize, angle: f32) {
+    let Target::Model(id) = app.studio.target else { return };
+    let Some(h) = handle(app) else { return };
+    let local = app.view.local;
+    if let Some(pose) = app.stage.pose(id) {
+        app.studio.turn_bones(pose, Quat::from_axis_angle(h.own.col(axis).normalize_or(Vec3::X), angle), local);
+    }
+}
+fn shift(app: &mut App, by: Vec3, local: bool) {
+    let Target::Model(id) = app.studio.target else { return };
+    if let Some(pose) = app.stage.pose(id) {
+        app.studio.move_bones(pose, by, local);
+    }
+}
+
+pub fn orbit(camera: &mut CameraValue, by: Vec2) {
+    let speed = 0.008;
+    camera.rotation.y -= by.x * speed;
+    camera.rotation.x -= by.y * speed;
+}
+
+fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens: &Lens) {
+    let (modifiers, delta, pointer) = ui.input(|i| (i.modifiers, i.pointer.delta(), i.pointer.latest_pos()));
+    let camera = |app: &mut App, change: &dyn Fn(&mut CameraValue)| change(&mut app.studio.project.camera_now);
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
+        let drag = if response.dragged_by(PointerButton::Secondary) {
+            Some(if modifiers.command {
+                Drag::Zoom
+            } else if modifiers.shift {
+                Drag::Pan
+            } else {
+                Drag::Turn
+            })
+        } else if response.dragged_by(PointerButton::Middle) {
+            Some(Drag::Pan)
+        } else {
+            grab(app, rect, lens, origin)
+        };
+        if matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Corner(..))) {
+            app.studio.checkpoint();
+        }
+        app.view.drag = drag;
+    }
+    let camera_units = lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height());
+    let wide = |by: Vec2| lens.right() * by.x - lens.up() * by.y;
+    if response.dragged() && delta != Vec2::ZERO {
+        match app.view.drag {
+            Some(Drag::Turn) => camera(app, &|c| orbit(c, delta)),
+            Some(Drag::Pan) => camera(app, &|c| c.target -= wide(delta) * camera_units),
+            Some(Drag::Zoom) => camera(app, &|c| c.distance += delta.y * 0.1 * (1.0 + c.distance.abs() * 0.05)),
+            Some(Drag::Ring(axis, along)) => turn(
+                app,
+                axis,
+                delta.dot(along) / along.length_sq().max(0.05) * (std::f32::consts::TAU / 48.0) * (along.length() / 6.0).min(1.0),
+            ),
+            Some(Drag::Ball) => {
+                if let Target::Model(id) = app.studio.target
+                    && let Some(pose) = app.stage.pose(id)
+                {
+                    let axis = (lens.up() * delta.x + lens.right() * delta.y).normalize_or(Vec3::Y);
+                    app.studio.turn_bones(pose, Quat::from_axis_angle(-axis, delta.length() * 0.01), false);
+                }
+            }
+            Some(Drag::Arrow(axis, along)) => {
+                if let Some(h) = handle(app) {
+                    let units = lens.units_per_pixel(h.at, rect.height()) * RING * delta.dot(along) / along.length_sq().max(25.0);
+                    shift(app, h.axes.col(axis) * units, false);
+                }
+            }
+            Some(Drag::Slide) => {
+                if let Some(h) = handle(app) {
+                    shift(app, wide(delta) * lens.units_per_pixel(h.at, rect.height()), false);
+                }
+            }
+            Some(Drag::Corner(turns, axis)) => corner_drag(app, turns, axis, delta.x - delta.y, camera_units),
+            _ => {}
+        }
+    }
+    if response.drag_stopped()
+        && let Some(Drag::Box(from)) = app.view.drag.take()
+        && let Some(to) = pointer
+    {
+        let zone = Rect::from_two_pos(from, to);
+        let inside: Vec<usize> =
+            handles(app, false).iter().filter(|h| spot(lens, rect, h.head).is_some_and(|p| zone.contains(p))).map(|h| h.bone).collect();
+        app.studio.select_bones(|b| inside.contains(&b), modifiers.shift || modifiers.command);
+    }
+    if !response.dragged() {
+        app.view.drag = None;
+    }
+    if response.clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        if corner_words(rect).contains(at) {
+            app.view.local = !app.view.local;
+        } else {
+            pick(app, lens, rect, at, modifiers.shift || modifiers.command);
+        }
+    }
+    if response.double_clicked_by(PointerButton::Secondary) {
+        let command =
+            if app.studio.target == Target::Stage { crate::command::Command::NextTarget } else { crate::command::Command::ToStage };
+        app.run(command, &ui.ctx().clone());
+    }
+    if response.hovered() {
+        let steps: f32 = ui.input(|i| {
+            let step = |e: &Event| {
+                if let Event::MouseWheel { delta, unit, .. } = e {
+                    delta.y * if *unit == egui::MouseWheelUnit::Point { 0.02 } else { 1.0 }
+                } else {
+                    0.0
+                }
+            };
+            i.events.iter().map(step).sum()
+        });
+        if steps != 0.0 {
+            camera(app, &|c| c.distance += steps * (c.distance.abs() * 0.08).max(0.5));
+        }
+    }
+}
+
+/// Тянуть значок в углу: крутит или двигает кость, а без модели — камеру.
+fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, units: f32) {
+    if app.studio.target == Target::Stage {
+        let camera = &mut app.studio.project.camera_now;
+        if turns {
+            camera.rotation[axis] += by * 0.01;
+        } else {
+            camera.target[axis] += by * units;
+        }
+        return;
+    }
+    if turns {
+        turn(app, axis, by * 0.01);
+    } else if let Some(h) = handle(app) {
+        shift(app, h.axes.col(axis) * by * units, false);
+    }
+}
+
+fn spot(lens: &Lens, rect: Rect, at: Vec3) -> Option<Pos2> {
+    lens.project(at, rect.width(), rect.height()).map(|p| rect.min + vec2(p.x, p.y))
+}
+
+fn handles(app: &App, only_selected: bool) -> Vec<pmx_render::bones::BoneHandle> {
+    let (Target::Model(id), Some(m)) = (app.studio.target, app.studio.model()) else { return Vec::new() };
+    let selected: Vec<usize> = m.selected_bones().collect();
+    let moved: Vec<usize> = m.now.changed.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
+    let pose = app.stage.pose(id).map(|p| p.global.as_slice());
+    let mut all = bone_handles(&m.asset.pmx, &BoneView { pose, selected: &selected, moved: &moved, hidden: false });
+    all.retain(|h| h.selected || !only_selected);
+    all
+}
+
+/// Кость под указателем. Если в одном месте их несколько, повторный щелчок берёт следующую.
+fn pick(app: &mut App, lens: &Lens, rect: Rect, at: Pos2, add: bool) {
+    if app.studio.target == Target::Stage {
+        return;
+    }
+    let mut near: Vec<(f32, usize)> = handles(app, false)
+        .iter()
+        .filter_map(|h| Some((spot(lens, rect, h.head)?.distance(at), h.bone)))
+        .filter(|(d, _)| *d < 8.0)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let active = app.studio.model().map(|m| m.active);
+    let next = near.iter().position(|(_, b)| Some(*b) == active).map_or(0, |i| (i + 1) % near.len());
+    if let Some((_, bone)) = near.get(next) {
+        app.studio.select_bone(*bone, add);
+    }
+}
+
+fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
+    let painter = ui.painter_at(rect);
+    let playing = app.play.is_some();
+    let settings = &app.studio.project.settings;
+    if app.view.bodies {
+        bodies(app, &painter, rect, lens);
+    }
+    if settings.information {
+        let last = app.studio.project.last_frame();
+        let text = t!("кадр {} из {}\n{} кадров/с", app.studio.at(), last, format!("{:.0}", app.fps));
+        let color = if settings.black_background { Color32::WHITE } else { Color32::from_rgb(40, 40, 200) };
+        painter.text(rect.min + vec2(8.0, 6.0), Align2::LEFT_TOP, text, theme::classic(14.0), color);
+    }
+    if playing {
+        return;
+    }
+    if app.studio.target == Target::Stage {
+        // Точка, на которую смотрит камера.
+        if settings.axes
+            && let Some(p) = spot(lens, rect, target)
+        {
+            painter.circle(p, 7.0, Color32::from_rgba_unmultiplied(255, 120, 170, 90), Stroke::new(1.5, Color32::from_rgb(255, 60, 130)));
+            painter.circle_filled(p, 2.0, Color32::from_rgb(255, 60, 130));
+        }
+    } else {
+        skeleton(app, &painter, rect, lens);
+        gizmo(app, &painter, rect, lens);
+    }
+    if let (Some(Drag::Box(from)), Some(to)) = (app.view.drag, ui.input(|i| i.pointer.latest_pos())) {
+        let zone = Rect::from_two_pos(from, to);
+        painter.rect(
+            zone,
+            0.0,
+            Color32::from_rgba_unmultiplied(255, 120, 60, 30),
+            Stroke::new(1.0, Color32::from_rgb(255, 90, 40)),
+            StrokeKind::Inside,
+        );
+    }
+    corners(app, ui, &painter, rect);
+}
+
+fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+    let picking = matches!(app.view.tool, Tool::Select | Tool::Box);
+    if !picking && app.view.drag.is_some() {
+        return;
+    }
+    for h in handles(app, !picking) {
+        let Some(head) = spot(lens, rect, h.head) else { continue };
+        let color = match h.kind {
+            _ if h.selected => Color32::from_rgb(230, 0, 40),
+            _ if h.moved => Color32::from_rgb(0, 170, 60),
+            BoneKind::Ik | BoneKind::IkChain => Color32::from_rgb(255, 130, 0),
+            BoneKind::Twist => Color32::from_rgb(150, 60, 220),
+            _ => Color32::from_rgb(0, 40, 240),
+        };
+        if picking && let Some(tail) = h.tail.and_then(|t| spot(lens, rect, t)) {
+            let side = (tail - head).rot90().normalized() * 3.0;
+            painter.add(Shape::line(vec![head + side, tail, head - side], Stroke::new(1.0, color)));
+        }
+        let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70);
+        let line = Stroke::new(1.5, color);
+        if h.kind == BoneKind::Move || h.kind == BoneKind::Ik {
+            painter.rect(Rect::from_center_size(head, vec2(11.0, 11.0)), 0.0, fill, line, StrokeKind::Inside);
+            painter.rect_filled(Rect::from_center_size(head, vec2(3.0, 3.0)), 0.0, color);
+        } else {
+            painter.circle(head, 5.5, fill, line);
+            painter.circle_filled(head, 1.5, color);
+        }
+    }
+}
+
+fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+    let Some(h) = handle(app) else { return };
+    let held = |axis: usize| matches!(app.view.drag, Some(Drag::Ring(a, _) | Drag::Arrow(a, _)) if a == axis);
+    // У колец MMD свои цвета: X красное, Y синее, Z зелёное.
+    match app.view.tool {
+        Tool::Rotate if h.turns => {
+            for (axis, (r, g, b)) in [(230, 30, 30), (40, 130, 230), (20, 210, 70)].into_iter().enumerate() {
+                let line = ring(&h, lens, rect, axis);
+                let strong = if held(axis) { 235 } else { 130 };
+                painter.add(Shape::line(line, Stroke::new(9.0, Color32::from_rgba_unmultiplied(r, g, b, strong))));
+            }
+        }
+        Tool::Move if h.moves => {
+            for (axis, color) in [RED, GREEN, BLUE].into_iter().enumerate() {
+                if let Some((from, to)) = arrow(&h, lens, rect, axis) {
+                    let color = if held(axis) { color } else { color.gamma_multiply(0.75) };
+                    painter.line_segment([from, to], Stroke::new(4.0, color));
+                    let along = (to - from).normalized() * 12.0;
+                    let head = vec![to + along, to + along.rot90() * 0.6, to - along.rot90() * 0.6];
+                    painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
+    if rect.width() < 260.0 || rect.height() < 200.0 {
+        return;
+    }
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let font = |size: f32| FontId::new(size, egui::FontFamily::Name("classic bold".into()));
+    let words = if app.view.local { t!("оси кости") } else { t!("оси сцены") };
+    let zone = corner_words(rect);
+    painter.text(zone.center(), Align2::CENTER_CENTER, words, font(17.0), Color32::from_rgb(60, 80, 220));
+    let bone = handle(app);
+    for turns in [true, false] {
+        let able = app.studio.target == Target::Stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
+        for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
+            let place = corner(rect, turns, axis);
+            let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
+            let grey = if hot { Color32::from_gray(60) } else { Color32::from_gray(120) };
+            let c = place.center();
+            if turns {
+                painter.add(egui::epaint::EllipseShape {
+                    center: c + vec2(0.0, 2.0),
+                    radius: vec2(15.0, 8.0),
+                    fill: Color32::TRANSPARENT,
+                    stroke: Stroke::new(4.0, grey),
+                    angle: 0.0,
+                });
+            } else {
+                painter.hline((c.x - 14.0)..=(c.x + 14.0), c.y + 1.0, Stroke::new(4.0, grey));
+                for side in [-1.0, 1.0] {
+                    let tip = c + vec2(18.0 * side, 1.0);
+                    painter.add(Shape::convex_polygon(
+                        vec![tip, tip + vec2(-8.0 * side, -7.0), tip + vec2(-8.0 * side, 7.0)],
+                        grey,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            let color = if able { color } else { Color32::from_gray(150) };
+            for shift in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+                painter.text(c + shift, Align2::CENTER_CENTER, letter, font(25.0), Color32::from_gray(40));
+            }
+            painter.text(c, Align2::CENTER_CENTER, letter, font(25.0), color);
+        }
+    }
+}
+
+fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+    for model in app.studio.project.models.iter().filter(|m| m.now.show.visible) {
+        for (i, body) in model.asset.pmx.rigid_bodies.iter().enumerate() {
+            let placed = if app.physics() == PhysicsMode::Never { None } else { app.stage.body(model.id, i) };
+            let follow = || {
+                let bone = usize::try_from(body.bone).ok()?;
+                let start = pmx_render::glam::Mat4::from_rotation_translation(
+                    Quat::from_mat3(&pmx_render::shapes::rotation(body.rotation)),
+                    body.position.into(),
+                );
+                let rest = pmx_render::glam::Mat4::from_translation(model.asset.pmx.bones.get(bone)?.position.into());
+                Some(app.stage.bone(BoneRef { model: model.id, bone })? * rest.inverse() * start)
+            };
+            let Some(place) = placed.or_else(follow) else { continue };
+            let still = mmd_format::pmx::RigidBody { position: [0.0; 3], rotation: [0.0; 3], ..body.clone() };
+            let mut lines = Vec::new();
+            pmx_render::shapes::body_lines(&still, pmx_render::shapes::body_color(body.mode), &mut lines);
+            for pair in lines.as_chunks::<2>().0 {
+                let [a, b] = [&pair[0], &pair[1]].map(|v| spot(lens, rect, place.transform_point3(v.position.into())));
+                if let (Some(a), Some(b)) = (a, b) {
+                    let [r, g, blue, _] = pair[0].color.map(|c| (c * 255.0) as u8);
+                    painter.line_segment([a, b], Stroke::new(1.0, Color32::from_rgb(r, g, blue)));
+                }
+            }
+        }
+    }
+}
+
+/// Поставить камеру с одной из сторон.
+pub fn side(app: &mut App, degrees: [f32; 2]) {
+    let camera = &mut app.studio.project.camera_now;
+    camera.set_angles([degrees[0], degrees[1], 0.0]);
+}
+
+/// Навести камеру на модель или её кость: так делает «track» с галочками «model» и «bone».
+pub fn aim(app: &mut App, bone: bool) {
+    let point = match app.studio.target {
+        Target::Model(id) => app.studio.model().and_then(|m| {
+            let bones = &app.stage.pose(id)?.global;
+            let index = if bone { m.active } else { m.asset.bone("センター").unwrap_or(0) };
+            Some(bones.get(index)?.w_axis.truncate())
+        }),
+        Target::Stage => None,
+    };
+    if let Some(point) = point.filter(|p| p.is_finite()) {
+        let camera = &mut app.studio.project.camera_now;
+        camera.follow = None;
+        camera.target = point;
+    }
+}
+
+pub fn full_screen(app: &mut App, ui: &mut Ui) {
+    let area = ui.max_rect();
+    show(app, ui, area, 0);
+}
+
+/// Отдельное окно с картинкой: например, на втором экране.
+pub fn separate(app: &mut App, ctx: &egui::Context) {
+    if !app.view.separate {
+        return;
+    }
+    let level = if app.view.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+    let size = app.studio.project.settings.size.map(|v| v as f32);
+    let builder = egui::ViewportBuilder::default()
+        .with_title(t!("{}: картинка", crate::app::APP_NAME))
+        .with_inner_size(size)
+        .with_window_level(level);
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("отдельное окно"), builder, |ui, _| {
+        let area = ui.max_rect();
+        show(app, ui, area, 1);
+        if ui.input(|i| i.viewport().close_requested()) {
+            app.view.separate = false;
+        }
+    });
+}

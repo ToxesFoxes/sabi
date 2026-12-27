@@ -1,0 +1,46 @@
+//! Снимок окна без самого окна: `SABI_FILES` — что открыть (через `;`), `SABI_SHOT` — куда положить картинку.
+//! Без этих переменных тест ничего не делает.
+
+use egui_kittest::Harness;
+use eframe::egui::{self, vec2};
+use mmd_app::command::Command;
+use mmd_app::settings::{Look, Settings};
+use mmd_app::{App, Launch};
+
+#[test]
+fn shot() {
+    let Some(out) = std::env::var_os("SABI_SHOT") else { return };
+    let get = |name: &str| std::env::var(name).ok();
+    let files = get("SABI_FILES").unwrap_or_default().split(';').filter(|f| !f.is_empty()).map(Into::into).collect();
+    let settings = std::env::temp_dir().join(format!("sabi-shot-{}.json", std::process::id()));
+    let look = if get("SABI_LOOK").as_deref() == Some("new") { Look::Modern } else { Look::Legacy };
+    let own = Settings { language: get("SABI_LANG").unwrap_or_else(|| "en".into()), look, ..Settings::default() };
+    own.save(&settings).unwrap();
+    let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
+    let launch = Launch { files, settings: Some(settings.clone()) };
+    let mut harness = Harness::builder()
+        .with_size(size.unwrap_or(vec2(1584.0, 971.0)))
+        .with_max_steps(1)
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
+    for _ in 0..3000 {
+        harness.step();
+        if !harness.state().is_loading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if let Some(frame) = get("SABI_FRAME") {
+        let frame = frame.parse().unwrap();
+        harness.state_mut().studio_mut().seek(frame);
+    }
+    for name in get("SABI_RUN").unwrap_or_default().split(',') {
+        if let Some(command) = Command::ALL.iter().find(|c| format!("{c:?}") == name) {
+            let ctx: egui::Context = harness.ctx.clone();
+            harness.state_mut().run(*command, &ctx);
+        }
+    }
+    (0..6).for_each(|_| harness.step());
+    harness.render().unwrap().save(out).unwrap();
+    let _ = std::fs::remove_file(settings);
+}

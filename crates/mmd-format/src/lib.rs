@@ -17,6 +17,8 @@ pub mod vpd;
 pub mod xfile;
 pub mod zip;
 
+pub use pmx::write_atomic as write_file;
+
 use std::fmt;
 use std::path::Path;
 

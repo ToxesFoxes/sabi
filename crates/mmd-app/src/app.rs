@@ -1,0 +1,677 @@
+//! Состояние программы и то, что происходит между кадрами окна: загрузка, проигрывание, физика.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use eframe::{egui, egui_wgpu};
+use mmd_scene::{Curve, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target};
+use pmx_render::{PrepareOptions, Quality, Renderer};
+
+use crate::cast::{Cast, Ready, Shown};
+use crate::command::Command;
+use crate::dialogs::Dialog;
+use crate::files::{self, Done, Job};
+use crate::settings::{Look, Settings};
+use crate::sound::{FPS, Player, Wave};
+use crate::timeline::Timeline;
+use crate::view::View;
+
+pub const APP_NAME: &str = "Sabi Dance";
+
+/// Параметры запуска.
+#[derive(Default)]
+pub struct Launch {
+    /// Проекты, модели и движения, которые надо открыть сразу.
+    pub files: Vec<PathBuf>,
+    /// Файл настроек; без него программа берёт обычные и ничего не записывает.
+    pub settings: Option<PathBuf>,
+}
+
+/// Идущее проигрывание.
+pub(crate) struct Play {
+    since: Instant,
+    from: f32,
+    to: f32,
+    /// Кадр, на котором стояли до проигрывания.
+    home: f32,
+}
+
+/// Панель кривых.
+pub(crate) struct Curves {
+    /// Какая кривая показана: номер строки списка.
+    pub row: usize,
+    /// Кривые панели, когда ключа под рукой нет; они же пишутся при «auto».
+    pub own: [Curve; 6],
+    pub copied: Option<Curve>,
+    pub drag: Option<usize>,
+}
+
+/// То, по чему видно, надо ли пересчитывать позы.
+#[derive(Clone, PartialEq)]
+struct Now {
+    frame: f32,
+    models: Vec<(Id, ModelNow, f32, bool)>,
+    places: Vec<(Id, PlaceValue)>,
+    gravity: mmd_scene::GravityValue,
+    settings: SceneSettings,
+    ghost: bool,
+    wireframe: bool,
+}
+
+pub struct App {
+    pub(crate) gpu: egui_wgpu::RenderState,
+    pub(crate) renderer: Renderer,
+    pub(crate) quality: Quality,
+    pub(crate) cast: Cast,
+    pub(crate) studio: Studio,
+    pub(crate) stage: Stage,
+    pub(crate) settings: Settings,
+    settings_path: Option<PathBuf>,
+    written: Settings,
+    /// Файл проекта.
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) view: View,
+    pub(crate) timeline: Timeline,
+    pub(crate) curves: Curves,
+    pub(crate) play: Option<Play>,
+    pub(crate) player: Option<Player>,
+    pub(crate) backs: crate::backdrop::Backs,
+    pub(crate) dialogs: Vec<Dialog>,
+    pub(crate) job: Option<Job>,
+    /// Что загрузить, когда освободится чтение.
+    waiting: VecDeque<(PathBuf, bool)>,
+    /// Последнее сообщение и когда оно показано.
+    pub(crate) notice: Option<(String, Instant)>,
+    now: Option<Now>,
+    /// До какого времени считать физику без новых изменений.
+    awake: Instant,
+    last: Instant,
+    /// Тела надо поставить на места заново.
+    pub(crate) jump: bool,
+    pub(crate) fps: f32,
+    /// Окно закрывается после вопроса о несохранённом.
+    pub(crate) leaving: bool,
+    /// Идущая запись видео.
+    pub(crate) export: Option<crate::export::Export>,
+    /// Что показывают текстуры-экраны: строка меню «background».
+    pub(crate) capture: usize,
+    /// Строка списка IK и галочки «модель» и «кость» у кнопки слежения.
+    pub(crate) ik: usize,
+    pub(crate) aim: (bool, bool),
+    /// Свёрнутые панели прежнего вида, по биту на панель.
+    pub(crate) folded: u8,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let gpu = cc.wgpu_render_state.clone().ok_or(t!("не удалось запустить отрисовку на видеокарте"))?;
+        let settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
+        crate::i18n::set_language(&settings.language);
+        crate::theme::fonts(&cc.egui_ctx);
+        crate::theme::apply(&cc.egui_ctx, &settings);
+        let quality = Quality { smooth: settings.antialias, mipmaps: settings.mipmap };
+        let renderer = Renderer::with(&gpu.device, &gpu.queue, quality);
+        let now = Instant::now();
+        let mut app = Self {
+            renderer,
+            quality,
+            gpu,
+            cast: Cast::default(),
+            studio: Studio::new(),
+            stage: Stage::new(),
+            written: settings.clone(),
+            settings,
+            settings_path: launch.settings,
+            path: None,
+            view: View::default(),
+            timeline: Timeline::default(),
+            curves: Curves { row: 0, own: [mmd_scene::LINEAR; 6], copied: None, drag: None },
+            play: None,
+            player: None,
+            backs: crate::backdrop::Backs::default(),
+            dialogs: Vec::new(),
+            job: None,
+            waiting: VecDeque::new(),
+            notice: None,
+            now: None,
+            awake: now,
+            last: now,
+            jump: true,
+            fps: 0.0,
+            leaving: false,
+            export: None,
+            capture: 0,
+            ik: 0,
+            aim: (true, false),
+            folded: 0,
+        };
+        app.studio.tracking = app.settings.tracking;
+        for file in launch.files {
+            app.open_file(&file, &cc.egui_ctx);
+        }
+        Ok(app)
+    }
+
+    pub(crate) fn options(&self) -> PrepareOptions {
+        PrepareOptions { max_texture_size: self.gpu.device.limits().max_texture_dimension_2d, ..PrepareOptions::default() }
+    }
+
+    pub fn studio(&self) -> &Studio {
+        &self.studio
+    }
+
+    pub fn studio_mut(&mut self) -> &mut Studio {
+        &mut self.studio
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.job.is_some() || !self.waiting.is_empty()
+    }
+
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// Показать ошибку отдельным окном: её нельзя пропустить.
+    pub(crate) fn fail(&mut self, text: impl Into<String>) {
+        self.dialogs.push(Dialog::Message(text.into()));
+    }
+
+    // ─────────────── файлы ───────────────
+
+    /// Открыть файл любого известного рода: так же, как если бросить его в окно.
+    pub fn open_file(&mut self, path: &Path, ctx: &egui::Context) {
+        let kind = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match kind.as_str() {
+            "pmx" | "pmd" => self.load(path, false, ctx),
+            "x" | "vac" => self.load(path, true, ctx),
+            "pmm" => self.open_project(path, ctx),
+            "vmd" => self.load_motion(path),
+            "vpd" => self.load_pose(path),
+            "wav" => self.load_sound(path),
+            "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" => self.load_back_picture(path),
+            _ => self.fail(t!("{}: такие файлы программа не открывает", files::name(path))),
+        }
+    }
+
+    pub(crate) fn load(&mut self, path: &Path, accessory: bool, ctx: &egui::Context) {
+        self.waiting.push_back((path.to_owned(), accessory));
+        self.next_load(ctx);
+    }
+
+    fn next_load(&mut self, ctx: &egui::Context) {
+        if self.job.is_none()
+            && let Some((path, accessory)) = self.waiting.pop_front()
+        {
+            self.job = Some(files::read(path, accessory, self.options(), ctx));
+        }
+    }
+
+    pub(crate) fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        self.stop();
+        self.waiting.clear();
+        self.job = Some(files::open_project(path.to_owned(), self.options(), ctx));
+    }
+
+    fn put(&mut self, id: Id, ready: &Ready) {
+        self.cast.put(&self.gpu.device, &self.gpu.queue, &self.renderer, id, ready);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else {
+            // Отмена удаления возвращает модель, а её фигуры в видеопамяти уже может не быть.
+            let missing = self.cast.missing(&self.studio.project);
+            if !missing.is_empty() {
+                self.job = Some(files::prepare(missing, self.options(), ctx));
+            } else {
+                self.next_load(ctx);
+            }
+            return;
+        };
+        if let Ok(question) = job.questions.try_recv() {
+            self.dialogs.push(Dialog::Missing(question));
+        }
+        let Ok(result) = job.result.try_recv() else { return };
+        self.job = None;
+        match result {
+            Err(message) => self.fail(message),
+            Ok(Done::Cancelled) => {}
+            Ok(Done::Model(ready)) => {
+                let id = self.studio.add_model(ready.asset.clone());
+                self.put(id, &ready);
+                self.jump = true;
+                self.timeline.home();
+                if !ready.prepared.problems.is_empty() {
+                    self.say(ready.prepared.problems.iter().map(|p| crate::i18n::dynamic(p)).collect::<Vec<_>>().join("; "));
+                }
+                let info = &ready.asset.pmx.info;
+                let (name, comment) = if crate::i18n::prefers_english() && !info.comment_en.trim().is_empty() {
+                    (&info.name_en, &info.comment_en)
+                } else {
+                    (&info.name, &info.comment)
+                };
+                // MMD при загрузке показывает условия автора модели.
+                if !comment.trim().is_empty() {
+                    self.dialogs.push(Dialog::Terms { name: name.clone(), text: comment.clone() });
+                }
+            }
+            Ok(Done::Accessory(ready)) => {
+                let before = self.studio.accessory;
+                self.studio.checkpoint();
+                let id = self.studio.project.add_accessory(ready.asset.clone());
+                self.studio.accessory = Some(id).or(before);
+                self.put(id, &ready);
+            }
+            Ok(Done::Figures(all)) => all.iter().for_each(|(id, ready)| self.put(*id, ready)),
+            Ok(Done::Project(done)) => {
+                let (path, opened, ready) = *done;
+                self.set_project(opened, ctx);
+                ready.iter().for_each(|(id, ready)| self.put(*id, ready));
+                self.settings.remember(&path);
+                self.path = Some(path);
+            }
+        }
+        self.next_load(ctx);
+        ctx.request_repaint();
+    }
+
+    fn set_project(&mut self, opened: Opened, ctx: &egui::Context) {
+        let Opened { project, frame, target, notes } = opened;
+        self.reset(project, frame, target);
+        let settings = self.studio.project.settings.clone();
+        if let Some(path) = &settings.sound {
+            self.load_sound(path);
+        }
+        if let Some(path) = &settings.picture.path {
+            self.backs.load_picture(path, &self.gpu, &self.renderer);
+        }
+        if let Some(path) = &settings.video.path {
+            self.backs.load_video(path, ctx);
+        }
+        self.studio.project.settings = settings;
+        self.studio.mark_saved();
+        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. }));
+        if !notes.is_empty() {
+            self.fail(notes.iter().map(|n| crate::i18n::dynamic(n)).collect::<Vec<_>>().join("\n"));
+        }
+    }
+
+    pub(crate) fn reset(&mut self, project: Project, frame: u32, target: Target) {
+        self.stop();
+        self.cast.clear();
+        self.stage = Stage::new();
+        self.studio = Studio::open(project, frame, target);
+        self.studio.tracking = self.settings.tracking;
+        (self.path, self.player, self.now, self.jump) = (None, None, None, true);
+        self.backs.clear();
+        self.timeline.home();
+        self.timeline.follow(frame as f32);
+    }
+
+    pub(crate) fn save_project(&mut self, path: &Path) -> bool {
+        let pmm = self.studio.project.to_pmm(self.studio.at(), self.studio.target);
+        match mmd_format::write_file(path, &pmm.to_bytes()) {
+            Ok(()) => {
+                self.studio.mark_saved();
+                self.settings.remember(path);
+                self.path = Some(path.to_owned());
+                self.say(t!("проект сохранён: {}", files::name(path)));
+                true
+            }
+            Err(e) => {
+                self.fail(t!("не удалось сохранить: {}", e));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn load_motion(&mut self, path: &Path) {
+        let read = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e));
+        let vmd = match read.and_then(|d| mmd_format::vmd::Vmd::from_bytes(&d).map_err(|e| e.to_string())) {
+            Ok(vmd) => vmd,
+            Err(e) => return self.fail(e),
+        };
+        if vmd.is_camera_motion() && self.studio.target != Target::Stage {
+            self.studio.set_target(Target::Stage);
+        } else if !vmd.is_camera_motion() && self.studio.target == Target::Stage {
+            return self.fail(t!("это движение модели: сначала выберите модель"));
+        }
+        let (used, all) = self.studio.edit(|s| s.load_vmd(&vmd));
+        self.say(t!("движение загружено: костей {}, морфов {}", used, all));
+        self.jump = true;
+    }
+
+    pub(crate) fn load_pose(&mut self, path: &Path) {
+        if self.studio.target == Target::Stage {
+            return self.fail(t!("сначала выберите модель"));
+        }
+        let read = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e));
+        match read.and_then(|d| mmd_format::vpd::Vpd::from_bytes(&d)) {
+            Ok(vpd) => {
+                let count = self.studio.edit(|s| s.load_vpd(&vpd));
+                if count > 0 {
+                    self.say(t!("поза загружена; у модели нет костей: {}", count));
+                }
+            }
+            Err(e) => self.fail(crate::i18n::dynamic(&e)),
+        }
+    }
+
+    pub(crate) fn load_sound(&mut self, path: &Path) {
+        match Wave::load(path) {
+            Ok(wave) => {
+                self.player = Some(Player::new(wave, self.settings.volume));
+                self.studio.project.settings.sound = Some(path.to_owned());
+            }
+            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+        }
+    }
+
+    pub(crate) fn load_back_picture(&mut self, path: &Path) {
+        if self.backs.load_picture(path, &self.gpu, &self.renderer) {
+            let picture = &mut self.studio.project.settings.picture;
+            (picture.path, picture.shown) = (Some(path.to_owned()), true);
+        } else {
+            self.fail(t!("{}: не удалось прочитать картинку", files::name(path)));
+        }
+    }
+
+    pub(crate) fn load_back_video(&mut self, path: &Path) {
+        let ctx = self.view.ctx.clone();
+        self.backs.load_video(path, &ctx.unwrap_or_default());
+        let video = &mut self.studio.project.settings.video;
+        (video.path, video.shown) = (Some(path.to_owned()), true);
+    }
+
+    // ─────────────── проигрывание ───────────────
+
+    pub fn is_playing(&self) -> bool {
+        self.play.is_some()
+    }
+
+    pub(crate) fn start(&mut self) {
+        let set = &self.studio.project.settings;
+        let last = self.studio.project.last_frame() as f32;
+        let end = if set.to > 0 { set.to as f32 } else { last };
+        let from = if set.start_here { self.studio.frame() } else { set.from as f32 };
+        // Без единого движения играть нечего, но звук проиграть можно.
+        let sound = self.player.as_ref().filter(|_| !self.settings.sound_off).map_or(0.0, |p| p.wave.seconds() * FPS);
+        let to = if set.to > 0 { end } else { end.max(sound) };
+        if to <= from {
+            return self.say(t!("проигрывать нечего"));
+        }
+        self.play = Some(Play { since: Instant::now(), from, to, home: self.studio.frame() });
+        self.studio.seek(from);
+        self.jump = true;
+        self.sound_from(from);
+    }
+
+    fn sound_from(&mut self, frame: f32) {
+        if !self.settings.sound_off
+            && let Some(player) = &mut self.player
+            && !player.play(frame)
+        {
+            self.say(t!("звуковое устройство не найдено"));
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(player) = &self.player {
+            player.stop();
+        }
+        if let Some(play) = self.play.take() {
+            let here = self.studio.project.settings.stop_here;
+            let frame = if here { self.studio.frame().floor() } else { play.home };
+            self.studio.seek(frame);
+            self.timeline.follow(frame);
+            self.jump = true;
+        }
+    }
+
+    /// Перейти на кадр руками.
+    pub(crate) fn go(&mut self, frame: f32) {
+        let frame = frame.max(0.0).round();
+        if frame == self.studio.frame() {
+            return;
+        }
+        self.jump |= (frame - self.studio.frame()).abs() > 1.0;
+        self.studio.seek(frame);
+        self.timeline.follow(frame);
+        if self.settings.sound_with_frame
+            && !self.settings.sound_off
+            && let Some(player) = &mut self.player
+        {
+            player.blip(frame);
+        }
+    }
+
+    /// Сдвинуть время. Возвращает, сколько секунд сцены прошло.
+    fn tick(&mut self) -> f32 {
+        let now = Instant::now();
+        let real = now.duration_since(self.last).as_secs_f32();
+        self.last = now;
+        self.fps += (1.0 / real.max(1e-3) - self.fps) * 0.1;
+        let Some(play) = &self.play else { return real.min(0.1) };
+        let frame = play.from + play.since.elapsed().as_secs_f32() * FPS;
+        let (from, to) = (play.from, play.to);
+        let was = self.studio.frame();
+        if frame < to {
+            self.studio.seek(frame);
+            self.timeline.follow(frame);
+            return ((frame - was) / FPS).max(0.0);
+        }
+        if self.studio.project.settings.repeat {
+            self.studio.seek(from);
+            if let Some(play) = &mut self.play {
+                play.since = Instant::now();
+            }
+            self.sound_from(from);
+            self.jump = true;
+        } else {
+            self.studio.seek(to);
+            self.stop();
+        }
+        0.0
+    }
+
+    pub(crate) fn physics(&self) -> PhysicsMode {
+        if self.play.is_some() && self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics }
+    }
+
+    pub(crate) fn shown(&self) -> Shown {
+        Shown {
+            axes: self.studio.project.settings.axes,
+            wireframe: self.view.wireframe,
+            ghost: self.view.ghost,
+            hidden: self.view.hide_models,
+        }
+    }
+
+    /// Пересчитать позы и вершины, если что-то изменилось или физика ещё не успокоилась.
+    fn settle(&mut self, seconds: f32) {
+        let project = &self.studio.project;
+        let now = Now {
+            frame: self.studio.frame(),
+            models: project.models.iter().map(|m| (m.id, m.now.clone(), m.edge_width, m.self_shadow)).collect(),
+            places: project.accessories.iter().map(|a| (a.id, a.now)).collect(),
+            gravity: project.gravity_now,
+            settings: project.settings.clone(),
+            ghost: self.view.ghost,
+            wireframe: self.view.wireframe,
+        };
+        let changed = self.jump || self.now.as_ref() != Some(&now);
+        let time = Instant::now();
+        let mode = self.physics();
+        if changed {
+            self.now = Some(now);
+            let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
+            self.awake = time + Duration::from_secs(if lively { 4 } else { 0 });
+        } else if time >= self.awake || self.settings.save_cpu {
+            return;
+        }
+        let staging = if self.jump { Staging::Jump } else { Staging::Advance(seconds) };
+        self.jump = false;
+        self.stage.update(project, mode, staging);
+        if mode == PhysicsMode::Trace {
+            self.stage.trace(&mut self.studio.project);
+        }
+        self.redraw();
+    }
+
+    /// Записать вершины нынешних поз в видеопамять.
+    pub(crate) fn redraw(&mut self) {
+        let shown = self.shown();
+        self.cast.update(&self.gpu.device, &self.gpu.queue, &self.renderer, &self.studio.project, &self.stage, shown);
+    }
+
+    /// Поставить сцену на кадр и посчитать её: для записи картинок и видео.
+    pub(crate) fn stand(&mut self, frame: f32, staging: Staging) {
+        self.studio.seek(frame);
+        if self.studio.target != Target::Stage {
+            // Запись всегда идёт из камеры сцены.
+            self.studio.project.seek_stage(frame);
+        }
+        let mode = if self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics };
+        self.stage.update(&self.studio.project, mode, staging);
+        self.redraw();
+        self.now = None;
+    }
+
+    /// Сменить качество: отрисовщик создаётся заново, модели загружаются в него ещё раз.
+    pub(crate) fn set_quality(&mut self) {
+        let quality = Quality { smooth: self.settings.antialias, mipmaps: self.settings.mipmap };
+        if quality != self.quality {
+            self.quality = quality;
+            self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, quality);
+            self.cast = Cast::default();
+            self.view.drop_target();
+            self.backs.refresh(&self.gpu, &self.renderer);
+            self.now = None;
+        }
+    }
+
+    /// Выполнить команду: пункт меню, кнопку или клавишу.
+    pub fn run(&mut self, command: Command, ctx: &egui::Context) {
+        if self.enabled(command) {
+            crate::run::run(self, command, ctx);
+            ctx.request_repaint();
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        // Пока набирают текст или открыт вопрос, буквы — это буквы.
+        if ctx.text_edit_focused() || self.dialogs.iter().any(Dialog::is_modal) {
+            return;
+        }
+        let mut pressed: Vec<Command> = Vec::new();
+        ctx.input_mut(|input| {
+            // Сначала сочетания с Ctrl, Shift и Alt: простая клавиша подошла бы и к ним.
+            let mut keys: Vec<_> = crate::command::KEYS.iter().collect();
+            keys.sort_by_key(|(_, m, _)| *m == egui::Modifiers::NONE);
+            for (command, modifiers, key) in keys {
+                let plain =
+                    *modifiers != egui::Modifiers::NONE || !(input.modifiers.command || input.modifiers.alt || input.modifiers.shift);
+                if plain && input.consume_key(*modifiers, *key) {
+                    pressed.push(*command);
+                }
+            }
+            // egui сам превращает Ctrl+C, Ctrl+V и Ctrl+X в отдельные события.
+            input.events.retain(|event| {
+                let command = match event {
+                    egui::Event::Copy => Command::CopyKeys,
+                    egui::Event::Paste(_) => Command::PasteKeys,
+                    egui::Event::Cut => Command::Redo,
+                    _ => return true,
+                };
+                pressed.push(command);
+                false
+            });
+        });
+        for command in pressed {
+            self.run(command, ctx);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop();
+            if self.view.full_screen {
+                self.run(Command::FullScreen, ctx);
+            }
+        }
+    }
+
+    fn drops(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        for path in dropped {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {
+                self.ask_then(crate::dialogs::After::Open(path), ctx);
+            } else {
+                self.open_file(&path, ctx);
+            }
+        }
+    }
+
+    pub(crate) fn save_settings(&mut self) {
+        if self.settings != self.written {
+            self.written = self.settings.clone();
+            if let Some(path) = &self.settings_path
+                && let Err(e) = self.settings.save(path)
+            {
+                self.say(t!("не удалось сохранить настройки: {}", e));
+            }
+        }
+    }
+
+    fn title(&self) -> String {
+        let name = self.path.as_deref().map_or_else(|| t!("новый проект").to_owned(), files::name);
+        format!("{}{name} — {APP_NAME}", if self.studio.is_dirty() { "* " } else { "" })
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.view.ctx = Some(ctx.clone());
+        // Щелчок и Tab не должны оставлять клавиатуру у кнопки: Enter и пробел — клавиши программы.
+        if !ctx.text_edit_focused() {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id)
+                }
+            });
+        }
+        self.poll(&ctx);
+        self.drops(&ctx);
+        self.keys(&ctx);
+        let seconds = self.tick();
+        self.settle(seconds);
+        crate::export::step(self, &ctx);
+
+        if self.view.full_screen {
+            crate::view::full_screen(self, ui);
+        } else {
+            match self.settings.look {
+                Look::Legacy => crate::legacy::show(self, ui),
+                Look::Modern => crate::modern::show(self, ui),
+            }
+        }
+        crate::view::separate(self, &ctx);
+        crate::dialogs::show(self, &ctx);
+
+        let title = self.title();
+        if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.studio.is_dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_then(crate::dialogs::After::Exit, &ctx);
+        }
+        self.save_settings();
+
+        // Окно перерисовывается само, только пока что-то движется.
+        if self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
+            let limit = self.studio.project.settings.fps_limit.filter(|_| self.play.is_some());
+            ctx.request_repaint_after(limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32)));
+        }
+    }
+}

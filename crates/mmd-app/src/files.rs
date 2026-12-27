@@ -1,0 +1,93 @@
+//! Чтение файлов мимо окна: модели, аксессуары и проекты с вопросами о ненайденных моделях.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui;
+use mmd_format::pmm::Pmm;
+use mmd_scene::{Asset, Missing, Opened, Project, Resolution};
+use pmx_render::PrepareOptions;
+
+use crate::cast::Ready;
+
+pub enum Done {
+    Model(Box<Ready>),
+    Accessory(Box<Ready>),
+    Project(Box<(PathBuf, Opened, Vec<(u32, Ready)>)>),
+    /// Текстуры и модели, которых не хватало для показа.
+    Figures(Vec<(u32, Ready)>),
+    /// Человек передумал.
+    Cancelled,
+}
+
+/// Вопрос о файле, которого нет: ответ ждёт поток, читающий проект.
+pub struct Question {
+    pub missing: Missing,
+    pub answer: Sender<Resolution>,
+}
+
+pub struct Job {
+    /// Что читается: показывается в окне.
+    pub title: String,
+    pub result: Receiver<Result<Done, String>>,
+    pub questions: Receiver<Question>,
+}
+
+fn job(title: String, ctx: &egui::Context, work: impl FnOnce(&Sender<Question>) -> Result<Done, String> + Send + 'static) -> Job {
+    let (sender, result) = channel();
+    let (ask, questions) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(work(&ask));
+        ctx.request_repaint();
+    });
+    Job { title, result, questions }
+}
+
+pub fn name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Прочитать модель или аксессуар.
+pub fn read(path: PathBuf, accessory: bool, options: PrepareOptions, ctx: &egui::Context) -> Job {
+    job(name(&path), ctx, move |_| {
+        let ready = Box::new(Ready::new(Asset::load(&path)?, &options));
+        Ok(if accessory { Done::Accessory(ready) } else { Done::Model(ready) })
+    })
+}
+
+/// Подготовить к показу уже прочитанные файлы: после отмены удаления или смены текстур.
+pub fn prepare(assets: Vec<(u32, std::sync::Arc<Asset>)>, options: PrepareOptions, ctx: &egui::Context) -> Job {
+    job(t!("текстуры").to_owned(), ctx, move |_| Ok(Done::Figures(all_ready(assets, &options))))
+}
+
+fn all_ready(assets: Vec<(u32, std::sync::Arc<Asset>)>, options: &PrepareOptions) -> Vec<(u32, Ready)> {
+    assets.into_iter().map(|(id, asset)| (id, Ready::new(asset, options))).collect()
+}
+
+pub fn open_project(path: PathBuf, options: PrepareOptions, ctx: &egui::Context) -> Job {
+    let wake = ctx.clone();
+    job(name(&path), ctx, move |ask| {
+        let data = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
+        let pmm = Pmm::from_bytes(&data).map_err(|e| e.to_string())?;
+        let mut cancelled = false;
+        let mut resolve = |missing: &Missing| {
+            let (answer, reply) = channel();
+            let asked = ask.send(Question { missing: missing.clone(), answer });
+            wake.request_repaint();
+            let resolution = asked.ok().and_then(|()| reply.recv().ok()).unwrap_or(Resolution::Cancel);
+            cancelled |= matches!(resolution, Resolution::Cancel);
+            resolution
+        };
+        let opened = Project::from_pmm(&pmm, Some(&path), &mut resolve);
+        if cancelled {
+            return Ok(Done::Cancelled);
+        }
+        let opened = opened?;
+        let p = &opened.project;
+        let models = p.models.iter().map(|m| (m.id, m.asset.clone()));
+        let assets = models.chain(p.accessories.iter().map(|a| (a.id, a.asset.clone()))).collect();
+        let ready = all_ready(assets, &options);
+        Ok(Done::Project(Box::new((path, opened, ready))))
+    })
+}

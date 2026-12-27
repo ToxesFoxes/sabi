@@ -1,0 +1,99 @@
+//! Что программа помнит между запусками.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Два вида окна.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    /// Как в MMD: те же места и подписи.
+    #[default]
+    Legacy,
+    Modern,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    pub look: Look,
+    pub recent: Vec<PathBuf>,
+    /// Последняя папка каждого рода файлов.
+    pub folders: BTreeMap<String, PathBuf>,
+    /// Открывать каждый раз прошлую папку, а не ту, что рядом с программой.
+    pub same_folder: bool,
+    /// Цвета прежнего вида в порядке файла `Data\color.txt`; пусто — обычные цвета MMD.
+    pub colors: Vec<[u8; 3]>,
+    /// Ширина левой части окна в прежнем виде.
+    pub split: f32,
+    pub volume: f32,
+    pub sound_with_frame: bool,
+    pub sound_off: bool,
+    pub auto_curve: bool,
+    pub antialias: bool,
+    pub mipmap: bool,
+    pub save_cpu: bool,
+    pub physics_play: bool,
+    pub tracking: bool,
+    pub accent: [u8; 3],
+    pub dark: bool,
+    pub scale: f32,
+    pub window: Option<[f32; 2]>,
+    /// Окно «Что нового в этой программе» уже показывали.
+    pub welcomed: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "ru".into(),
+            look: Look::Legacy,
+            recent: Vec::new(),
+            folders: BTreeMap::new(),
+            same_folder: true,
+            colors: Vec::new(),
+            split: 431.0,
+            volume: 0.5,
+            sound_with_frame: false,
+            sound_off: false,
+            auto_curve: false,
+            antialias: true,
+            mipmap: true,
+            save_cpu: false,
+            physics_play: false,
+            tracking: false,
+            accent: [61, 123, 255],
+            dark: true,
+            scale: 1.0,
+            window: None,
+            welcomed: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn default_path() -> Option<PathBuf> {
+        let base =
+            std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+        Some(base.join("Sabi").join("dance.json"))
+    }
+
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+
+    pub fn remember(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(10);
+    }
+}

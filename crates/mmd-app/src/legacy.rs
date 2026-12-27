@@ -1,0 +1,830 @@
+//! Прежний вид: окно MMD с теми же местами кнопок. Числа сняты с окна MMD 9.31:
+//! верх и левая часть отсчитываются от верхнего края, панели — от нижнего.
+
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use mmd_scene::{BoneRef, Panel, Target};
+
+use crate::app::App;
+use crate::colors::Colors;
+use crate::command::{Command as C, Item, MENUS};
+use crate::curve;
+use crate::dialogs::subject;
+use crate::i18n::shown;
+use crate::theme;
+use crate::timeline::{self, Look};
+use crate::widgets::{Classic, shade};
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    egui::Panel::top("меню")
+        .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(2, 0)))
+        .show(ui, |ui| menu(app, ui));
+    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| window(app, ui));
+}
+
+/// Меню программы: одно и то же в обоих видах.
+pub fn menu(app: &mut App, ui: &mut Ui) {
+    egui::MenuBar::new().ui(ui, |ui| {
+        for menu in &MENUS {
+            let title = format!("{}({})", sabi_ui::i18n::tr(menu.key), menu.letter);
+            ui.menu_button(title, |ui| {
+                ui.set_min_width(220.0);
+                egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 60.0).show(ui, |ui| items(app, ui, menu.items));
+            });
+        }
+    });
+}
+
+fn items(app: &mut App, ui: &mut Ui, list: &[Item]) {
+    for item in list {
+        match *item {
+            Item::Line => {
+                ui.separator();
+            }
+            Item::Sub(key, letter, list) => {
+                ui.menu_button(format!("{}({letter})", sabi_ui::i18n::tr(key)), |ui| items(app, ui, list));
+            }
+            Item::Languages => crate::dialogs::languages(app, ui),
+            Item::Recent => {
+                if !app.settings.recent.is_empty() {
+                    ui.menu_button(t!("недавние проекты"), |ui| {
+                        for path in app.settings.recent.clone() {
+                            if ui.button(crate::files::name(&path)).on_hover_text(path.display().to_string()).clicked() {
+                                app.ask_then(crate::dialogs::After::Open(path), &ui.ctx().clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            }
+            Item::Do(command) => {
+                let letter = command.letter();
+                let label = if letter.is_empty() { command.label().to_owned() } else { format!("{}({letter})", command.label()) };
+                let mark = match app.checked(command) {
+                    Some(true) => "✔ ",
+                    _ => "    ",
+                };
+                let mut button = egui::Button::new(format!("{mark}{label}")).min_size(vec2(200.0, 0.0));
+                if let Some(keys) = command.shortcut() {
+                    button = button.shortcut_text(ui.ctx().format_shortcut(&keys));
+                }
+                if ui.add_enabled(app.enabled(command), button).clicked() {
+                    app.run(command, &ui.ctx().clone());
+                    ui.close();
+                }
+            }
+        }
+    }
+}
+
+/// Кнопка, за которой стоит команда.
+fn press(app: &mut App, c: &mut Classic, rect: Rect, text: &str, command: C) {
+    let (on, enabled) = (app.checked(command) == Some(true), app.enabled(command));
+    if c.button(rect, text, on, enabled).clicked() {
+        app.run(command, &c.ui.ctx().clone());
+    }
+}
+
+fn window(app: &mut App, ui: &mut Ui) {
+    let area = ui.max_rect();
+    let (w, h) = (area.width(), area.height());
+    let colors = Colors::from_list(&app.settings.colors);
+    let most = (w - 260.0).max(280.0);
+    let l = app.settings.split.clamp(270.0, most).round();
+    let mut c = Classic::new(ui, area.min, colors);
+    shade(c.ui, area, colors.background());
+    let bottom = h - 165.0;
+
+    // Разделитель: левую часть можно расширить.
+    let bar = c.at(l + 3.0, 0.0, 8.0, bottom);
+    c.ui.painter().rect(bar, 0.0, Color32::from_gray(220), Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+    let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+    if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged()) {
+        app.settings.split = (at.x - area.left() - 7.0).clamp(270.0, most);
+    }
+
+    left(app, &mut c, l, h);
+    scene(app, &mut c, l + 11.0, w, h);
+
+    curve_panel(app, &mut c, h);
+    model_panel(app, &mut c, h);
+    let x = if app.studio.target == Target::Stage {
+        camera_panel(app, &mut c, h);
+        light_panel(app, &mut c, h);
+        shadow_panel(app, &mut c, h);
+        accessory_panel(app, &mut c, h);
+        1080.0
+    } else {
+        bone_panel(app, &mut c, h);
+        face_panel(app, &mut c, h);
+        834.0
+    };
+    view_panel(app, &mut c, x, h);
+
+    // Строка о том, что произошло, и что сейчас читается.
+    let busy = app.job.as_ref().map(|j| t!("загружается: {}", j.title));
+    let text = busy.or_else(|| app.notice.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 6.0).map(|(text, _)| text.clone()));
+    if let Some(text) = text {
+        c.ui.painter().text(area.min + vec2(x + 170.0, h - 14.0), Align2::LEFT_CENTER, text, theme::classic(12.0), colors.text());
+        c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
+    let colors = c.colors;
+    let centre = l / 2.0;
+    c.panel(c.at(3.0, 2.0, l - 1.0, 46.0), colors.bone_frame(), t!("правка костей и кадров"));
+    press(app, c, c.at(centre - 79.0, 21.0, 70.0, 24.0), t!("отменить"), C::Undo);
+    press(app, c, c.at(centre + 11.0, 21.0, 70.0, 24.0), t!("вернуть"), C::Redo);
+    c.panel(c.at(3.0, 51.0, l - 1.0, h - 165.0 - 51.0), colors.frames(), t!("правка кадров"));
+
+    for (x, text, command) in [
+        (15.0, "|<", C::FirstFrame),
+        (centre - 78.0, ".<", C::PreviousKey),
+        (centre - 48.0, "<", C::PreviousFrame),
+        (centre + 29.0, ">", C::NextFrame),
+        (centre + 60.0, ">.", C::NextKey),
+        (l - 28.0, ">|", C::LastFrame),
+    ] {
+        let tall = if text == "<" || text == ">" { 24.0 } else { 22.0 };
+        press(app, c, c.at(x, if tall > 23.0 { 67.0 } else { 69.0 }, 20.0, tall), text, command);
+    }
+    if let Some(frame) = c.whole(t!("кадр"), c.at(centre - 26.0, 66.0, 54.0, 24.0), Some(app.studio.at())) {
+        app.go(frame.unwrap_or(0) as f32);
+    }
+
+    // Белое поле с волной звука.
+    let wave = c.at(6.0, 95.0, l - 8.0, 49.0);
+    let cells = c.at(97.0, 160.0, l - 114.0, h - 259.0 - 160.0);
+    let painter = c.ui.painter();
+    painter.rect(wave, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+    timeline::wave(app, c.ui, wave, cells, 13.0, Color32::from_rgb(0, 60, 200));
+    c.ui.painter().hline(wave.x_range(), wave.center().y, Stroke::new(1.0, Color32::BLACK));
+
+    let look = Look {
+        cells: colors.cells(),
+        cell_line: colors.cell_line(),
+        names: colors.names(),
+        name_line: colors.name_line(),
+        chosen: colors.chosen(),
+        every: colors.every(),
+        fifth: colors.fifth(),
+        current: colors.current(),
+        name: colors.name(),
+        chosen_name: colors.chosen_name(),
+        header: colors.names()[0],
+        number: colors.name(),
+        keys: [Color32::from_rgb(230, 30, 60), Color32::WHITE, Color32::from_gray(128), Color32::from_rgb(200, 190, 0)],
+        cell: vec2(13.0, 14.0),
+        font: theme::gothic(12.0),
+        gothic: true,
+        modern: false,
+    };
+    let header = c.at(97.0, 146.0, l - 114.0, 14.0);
+    let names = c.at(7.0, 160.0, 89.0, cells.height());
+    c.ui.painter().rect_filled(cells.union(names).expand(1.0), 0.0, Color32::BLACK);
+    let total = timeline::show(app, c.ui, header, names, cells, &look);
+    let fits = app.timeline.rows_shown as f32;
+    if let Some(row) = c.scrollbar(t!("строки"), c.at(l - 17.0, 162.0, 16.0, h - 410.0), app.timeline.row, fits, total as f32) {
+        app.timeline.row = row;
+    }
+    let span = cells.width() / 13.0;
+    let last = (app.studio.project.last_frame() as f32 + span).max(app.timeline.first + span).max(300.0);
+    if let Some(first) = c.scrollbar(t!("кадры"), c.at(97.0, h - 247.0, l - 114.0, 16.0), app.timeline.first, span, last) {
+        app.timeline.first = first.floor();
+    }
+    if c.button(c.at(8.0, h - 247.0, 80.0, 18.0), t!("к кадру"), false, true).clicked() {
+        let frame = app.studio.frame();
+        app.timeline.follow(frame);
+    }
+
+    // Нижний ряд кнопок стоит посередине.
+    let x = (centre - 118.5).max(4.0).round();
+    let row = |c: &Classic, dx: f32, y: f32, w: f32| c.at(x + dx, h - y, w, 18.0);
+    press(app, c, row(c, 0.0, 224.0, 40.0), t!("копир."), C::CopyKeys);
+    press(app, c, row(c, 43.0, 224.0, 40.0), t!("встав."), C::PasteKeys);
+    press(app, c, row(c, 86.0, 224.0, 40.0), t!("зерк."), C::PasteReversed);
+    let kinds = timeline::range_kinds(&app.studio);
+    app.timeline.kind = app.timeline.kind.min(kinds.len() - 1);
+    let kind = kinds[app.timeline.kind].1;
+    let here = app.studio.at();
+    if c.button(row(c, 134.0, 224.0, 50.0), t!("столбец"), false, true).clicked() {
+        app.studio.select_range(kind, here, here, false);
+    }
+    press(app, c, row(c, 189.0, 224.0, 50.0), t!("удалить"), C::DeleteKeys);
+    let names: Vec<String> = kinds.iter().map(|k| k.0.to_owned()).collect();
+    if let Some(i) = c.combo(t!("что выбирать"), c.at(x + 1.0, h - 193.0, 100.0, 21.0), &names, Some(app.timeline.kind), true) {
+        app.timeline.kind = i;
+    }
+    let (from, to) = app.timeline.range;
+    if let Some(v) = c.whole(t!("от кадра"), c.at(x + 116.0, h - 201.0, 50.0, 14.0), from) {
+        app.timeline.range.0 = v;
+    }
+    c.text(x + 173.0, h - 203.0, "-");
+    if let Some(v) = c.whole(t!("до кадра"), c.at(x + 188.0, h - 201.0, 50.0, 14.0), to) {
+        app.timeline.range.1 = v;
+    }
+    if c.button(row(c, 115.0, 181.0, 60.0), t!("отрезок"), false, true).clicked() {
+        app.studio.select_range(kind, from.unwrap_or(0), to.unwrap_or(u32::MAX), false);
+    }
+    press(app, c, row(c, 179.0, 181.0, 60.0), t!("растянуть"), C::Stretch);
+}
+
+fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
+    let place = c.at(x, 0.0, (w - x).max(10.0), (h - 169.0).max(80.0));
+    c.ui.painter().rect_filled(place, 0.0, Color32::BLACK);
+    let picture =
+        crate::view::fit(place.with_min_y(place.top() + 24.0).with_max_y(place.bottom() - 32.0), app.studio.project.settings.size);
+    // Полосы сверху и снизу держатся за картинку.
+    let up = ((place.height() - picture.height() - 56.0) * 0.5).max(0.0).round();
+    let top = Rect::from_min_size(pos2(place.left(), place.top() + up), vec2(place.width(), 24.0));
+    let picture = Rect::from_min_size(pos2(picture.left(), top.bottom()), picture.size());
+    let bottom = Rect::from_min_size(pos2(place.left(), picture.bottom()), vec2(place.width(), 32.0));
+    let steel = (Color32::from_gray(150), Color32::from_gray(98));
+    shade(c.ui, top, steel);
+    shade(c.ui, bottom, steel);
+    crate::view::show(app, c.ui, picture, 0);
+
+    let title = subject(app);
+    let room = (top.width() - 460.0).max(40.0);
+    let font = crate::widgets::fit(c.ui, &title, theme::title(&title, 20.0), room);
+    let at = top.left_center() + vec2(9.0, 0.0);
+    for (shift, color) in [(vec2(1.0, 1.0), Color32::from_gray(60)), (vec2(0.0, 0.0), Color32::WHITE)] {
+        c.ui.painter().text(at + shift, Align2::LEFT_CENTER, &title, font.clone(), color);
+    }
+    let y = top.top() - c.origin.y + 2.0;
+    let mark = app.view.mark;
+    if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
+        app.view.mark = app.studio.at();
+    }
+    if let Some(v) = c.whole(t!("метка кадра"), c.at(w - 398.0, y + 3.0, 34.0, 14.0), Some(mark)) {
+        app.view.mark = v.unwrap_or(0);
+    }
+    if c.button(c.at(w - 360.0, y, 38.0, 19.0), t!("туда"), false, true).clicked() {
+        app.go(mark as f32);
+    }
+    for (dx, text, command) in [
+        (305.0, t!("тень"), C::GroundShadow),
+        (250.0, t!("сведения"), C::Information),
+        (195.0, t!("беречь"), C::SaveCpu),
+        (140.0, t!("оси"), C::Axes),
+    ] {
+        press(app, c, c.at(w - dx, y, 48.0, 19.0), text, command);
+    }
+    corner_tools(app, c, pos2(c.origin.x + w - 48.0, top.center().y));
+    fields(app, c, bottom);
+}
+
+/// Лупа и стрелки справа вверху: потянуть — приблизить или сдвинуть камеру.
+fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
+    let painter = c.ui.painter();
+    let yellow = Color32::from_rgb(250, 220, 40);
+    painter.line_segment([at + vec2(4.0, 4.0), at + vec2(9.0, 9.0)], Stroke::new(3.0, yellow));
+    painter.circle(at, 7.0, Color32::from_rgb(150, 220, 240), Stroke::new(2.0, yellow));
+    let (m, green) = (at + vec2(28.0, 0.0), Color32::from_rgb(40, 200, 40));
+    for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+        painter.line_segment([m, m + d * 6.0], Stroke::new(3.0, green));
+        let (tip, side) = (m + d * 10.0, vec2(d.y, d.x) * 5.0);
+        painter.add(Shape::convex_polygon(vec![tip, m + d * 5.0 + side, m + d * 5.0 - side], green, Stroke::NONE));
+    }
+    let units = app.view.last.map_or(0.05, |(rect, lens)| lens.units_per_pixel(app.studio.project.camera_now.target, rect.height()));
+    for (i, centre) in [at, m].into_iter().enumerate() {
+        let id = egui::Id::unique(("значок камеры", i));
+        let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
+        if response.dragged() {
+            let delta = c.ui.input(|i| i.pointer.delta());
+            let camera = &mut app.studio.project.camera_now;
+            if i == 0 {
+                camera.distance += -delta.y * 0.1 * (1.0 + camera.distance.abs() * 0.05);
+            } else if let Some((_, lens)) = app.view.last {
+                camera.target -= (lens.right() * delta.x - lens.up() * delta.y) * units;
+            }
+        }
+    }
+}
+
+/// Полоса с числами под картинкой.
+fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
+    let stage = app.studio.target == Target::Stage;
+    let (x, y) = (bar.left() - c.origin.x, bar.top() - c.origin.y);
+    let command = if stage { C::NextTarget } else { C::ToStage };
+    press(app, c, c.at(x + 5.0, y + 3.0, 55.0, 27.0), if stage { t!("к модели") } else { t!("к камере") }, command);
+    let colors = [Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 130, 0), Color32::from_rgb(0, 0, 200)];
+    let word = |c: &Classic, at: f32, width: f32, text: &str| {
+        let font = crate::widgets::fit(c.ui, text, theme::title(text, 13.0), width);
+        for shift in [0.0, 0.7] {
+            c.ui.painter().text(bar.left_top() + vec2(at + shift, 16.0), Align2::LEFT_CENTER, text, font.clone(), Color32::BLACK);
+        }
+    };
+    let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
+    let (mut place, mut angles, able) = match bone.filter(|_| !stage) {
+        Some((b, selected)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), selected),
+        None => (app.studio.project.camera_now.target.to_array(), app.studio.project.camera_now.angles(), stage),
+    };
+    word(c, 66.0, 70.0, if stage { t!("камера") } else { t!("место кости") });
+    word(c, 364.0, 34.0, t!("угол"));
+    let mut changed = false;
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let i_f = i as f32;
+        for (dx, width, values, digits, kind) in
+            [(140.0 + 73.0 * i_f, 53.0, &mut place, 2, t!("место")), (400.0 + 58.0 * i_f, 38.0, &mut angles, 1, t!("угол"))]
+        {
+            let sign = c.at(x + dx, y + 9.0, 14.0, 14.0);
+            c.ui.painter().rect_filled(sign, 1.0, Color32::from_gray(235));
+            c.ui.painter().text(sign.center(), Align2::CENTER_CENTER, axis, theme::classic_bold(12.0), colors[i]);
+            let name = format!("{kind} {axis}");
+            if let Some(v) = c.number(&name, c.at(x + dx + 17.0, y + 11.0, width, 14.0), values[i], digits, able) {
+                values[i] = v;
+                changed = true;
+            }
+        }
+    }
+    if stage {
+        word(c, 579.0, 34.0, t!("даль"));
+        let distance = -app.studio.project.camera_now.distance;
+        if let Some(v) = c.number(t!("расстояние"), c.at(x + 616.0, y + 11.0, 53.0, 14.0), distance, 2, true) {
+            app.studio.project.camera_now.distance = -v;
+        }
+    }
+    if changed && stage {
+        app.studio.project.camera_now.target = place.into();
+        app.studio.project.camera_now.set_angles(angles);
+    } else if changed {
+        let value = (place.into(), mmd_scene::angles_to_rotation(angles));
+        app.studio.edit(|s| {
+            let active = s.model().map_or(0, |m| m.active);
+            if let Some(m) = s.model_mut() {
+                (m.now.bones[active].position, m.now.bones[active].rotation) = value;
+                m.now.changed[active] = true;
+            }
+        });
+    }
+}
+
+// ─────────────── нижние панели ───────────────
+
+fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(2.0, h - 157.0, 214.0, 153.0), c.colors.curve(), t!("кривая сглаживания"));
+    let canvas = c.at(8.0, h - 135.0, 128.0, 128.0);
+    curve::canvas(
+        app,
+        c.ui,
+        canvas,
+        curve::Style { back: Color32::WHITE, line: Color32::BLACK, knob: Color32::from_rgb(220, 0, 0), legacy: true },
+    );
+    let names: Vec<String> = curve::rows(app).iter().map(|r| r.0.to_owned()).collect();
+    if let Some(i) = c.combo(t!("какая кривая"), c.at(144.0, h - 135.0, 63.0, 21.0), &names, Some(app.curves.row), true) {
+        app.curves.row = i;
+    }
+    if c.check(144.0, h - 105.0, 68.0, t!("авто"), app.settings.auto_curve, true) {
+        app.run(C::AutoCurve, &c.ui.ctx().clone());
+    }
+    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, true).clicked() {
+        app.curves.copied = Some(curve::now(app));
+    }
+    let copied = app.curves.copied;
+    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some()).clicked()
+        && let Some(copied) = copied
+    {
+        curve::set(app, copied, true);
+    }
+    if c.button(c.at(144.0, h - 26.0, 63.0, 18.0), t!("прямая"), false, true).clicked() {
+        curve::set(app, mmd_scene::LINEAR, true);
+    }
+}
+
+fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(218.0, h - 157.0, 140.0, 153.0), c.colors.model(), t!("модели"));
+    // Первая строка списка — камера, за ней модели.
+    let mut names = vec![t!("камера, свет, аксессуары").to_owned()];
+    names.extend(app.studio.project.models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
+    let chosen = match app.studio.target {
+        Target::Stage => 0,
+        Target::Model(id) => app.studio.project.models.iter().position(|m| m.id == id).map_or(0, |i| i + 1),
+    };
+    if let Some(i) = c.combo(t!("что править"), c.at(225.0, h - 138.0, 125.0, 21.0), &names, Some(chosen), app.play.is_none()) {
+        let id = i.checked_sub(1).and_then(|i| app.studio.project.models.get(i)).map(|m| m.id);
+        app.studio.set_target(id.map_or(Target::Stage, Target::Model));
+        app.timeline.home();
+    }
+    press(app, c, c.at(225.0, h - 112.0, 60.0, 21.0), t!("загрузить"), C::LoadModel);
+    press(app, c, c.at(291.0, h - 112.0, 60.0, 21.0), t!("удалить"), C::DeleteModel);
+    let model = app.studio.model().filter(|_| app.studio.target != Target::Stage);
+    let able = model.is_some();
+    let (visible, own_shadow, additive) = model.map_or((false, false, false), |m| (m.now.show.visible, m.self_shadow, m.additive));
+    let ik: Vec<(String, bool)> = model
+        .map(|m| {
+            m.asset
+                .ik
+                .iter()
+                .zip(&m.now.show.ik)
+                .map(|(b, on)| (shown(&m.asset.pmx.bones[*b].name, &m.asset.pmx.bones[*b].name_en).to_owned(), *on))
+                .collect()
+        })
+        .unwrap_or_default();
+    if c.check(225.0, h - 84.0, 41.0, t!("вид."), visible, able) {
+        app.studio.edit(|s| {
+            if let Some(m) = s.model_mut() {
+                m.now.show.visible = !visible
+            }
+        });
+    }
+    if c.button(c.at(267.0, h - 86.0, 40.0, 18.0), t!("тени"), own_shadow, able).clicked() {
+        app.studio.edit(|s| {
+            if let Some(m) = s.model_mut() {
+                m.self_shadow = !own_shadow
+            }
+        });
+    }
+    if c.button(c.at(310.0, h - 86.0, 41.0, 18.0), t!("слож."), additive, able).clicked() {
+        app.studio.edit(|s| {
+            if let Some(m) = s.model_mut() {
+                m.additive = !additive
+            }
+        });
+    }
+    let index = app.ik.min(ik.len().saturating_sub(1));
+    let names: Vec<String> = ik.iter().map(|i| i.0.clone()).collect();
+    if let Some(i) = c.combo("IK", c.at(225.0, h - 61.0, 100.0, 21.0), &names, (!ik.is_empty()).then_some(index), !ik.is_empty()) {
+        app.ik = i;
+    }
+    press(app, c, c.at(328.0, h - 62.0, 22.0, 22.0), "OP", C::OutsideParent);
+    let on = ik.get(index).is_some_and(|i| i.1);
+    for (y, text, value) in [(36.0, t!("вкл"), true), (19.0, t!("выкл"), false)] {
+        if c.radio(227.0, h - y, 60.0, text, !ik.is_empty() && on == value, !ik.is_empty()) && on != value {
+            app.studio.edit(|s| {
+                if let Some(m) = s.model_mut() {
+                    m.now.show.ik[index] = value
+                }
+            });
+        }
+    }
+    if c.button(c.at(291.0, h - 35.0, 60.0, 28.0), t!("записать"), false, able).clicked() {
+        app.studio.edit(|s| s.register_show());
+    }
+}
+
+/// Кнопка «−» в углу панели: в MMD прячет её.
+fn fold(app: &mut App, c: &mut Classic, x: f32, h: f32, bit: u8) -> bool {
+    let hidden = app.folded & (1 << bit) != 0;
+    if c.button(c.at(x, h - 155.0, 14.0, 14.0), if hidden { "+" } else { "-" }, false, true).clicked() {
+        app.folded ^= 1 << bit;
+    }
+    hidden
+}
+
+fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(361.0, h - 157.0, 198.0, 153.0), c.colors.camera(), t!("правка костей"));
+    if fold(app, c, 363.0, h, 0) {
+        return;
+    }
+    let grid = [
+        [(t!("выбор"), C::ToolSelect), (t!("поворот"), C::ToolRotate), (t!("сдвиг"), C::ToolMove)],
+        [(t!("рамкой"), C::ToolBox), (t!("все"), C::SelectAllBones), (t!("незапис."), C::SelectChanged)],
+        [(t!("копир."), C::CopyPose), (t!("встав."), C::PastePose), (t!("зерк."), C::PastePoseReversed)],
+    ];
+    for (row, (y, tall)) in grid.iter().zip([(140.0, 28.0), (105.0, 24.0), (70.0, 24.0)]) {
+        for (i, (text, command)) in row.iter().enumerate() {
+            press(app, c, c.at(366.0 + 64.0 * i as f32, h - y, 60.0, tall), text, *command);
+        }
+    }
+    press(app, c, c.at(366.0, h - 36.0, 60.0, 28.0), t!("записать"), C::Register);
+    press(app, c, c.at(430.0, h - 32.0, 60.0, 24.0), t!("сбросить"), C::ResetBones);
+    // Физика выбранных костей: ключ запоминает, ведёт ли кость расчёт.
+    let state = app.studio.model().and_then(|m| {
+        let mut physical = m.selected_bones().filter(|b| m.asset.physical[*b]).peekable();
+        physical.peek()?;
+        Some(physical.all(|b| !m.now.bones[b].physics_off))
+    });
+    if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), state == Some(true), state.is_some()).clicked() {
+        let off = state == Some(true);
+        app.studio.edit(|s| {
+            let physical = s.model().map(|m| m.asset.physical.clone()).unwrap_or_default();
+            if let Some(m) = s.model_mut() {
+                for (b, own) in physical.iter().enumerate() {
+                    if m.selected[b] && *own {
+                        m.now.bones[b].physics_off = off;
+                        m.now.changed[b] = true;
+                    }
+                }
+            }
+        });
+        app.jump = true;
+    }
+}
+
+fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(562.0, h - 157.0, 268.0, 153.0), c.colors.light(), t!("правка лица"));
+    if fold(app, c, 563.0, h, 1) {
+        return;
+    }
+    for (panel, title, x, y) in [
+        (Panel::Eye, t!("глаза"), 567.0, 138.0),
+        (Panel::Mouth, t!("рот"), 698.0, 138.0),
+        (Panel::Brow, t!("брови"), 567.0, 68.0),
+        (Panel::Other, t!("прочее"), 698.0, 68.0),
+    ] {
+        let Some((names, list, chosen)) = app.studio.model().map(|m| {
+            let list = m.asset.panels[panel as usize].clone();
+            let names: Vec<String> =
+                list.iter().map(|i| shown(&m.asset.pmx.morphs[*i].name, &m.asset.pmx.morphs[*i].name_en).to_owned()).collect();
+            let chosen = m.panel_morphs[panel as usize].and_then(|c| list.iter().position(|i| *i == c));
+            (names, list, chosen)
+        }) else {
+            return;
+        };
+        let able = chosen.is_some();
+        c.text_in(x + 2.0, h - y, 38.0, title);
+        let morph = chosen.map(|i| list[i]);
+        let weight = morph.and_then(|i| Some(app.studio.model()?.now.morphs[i])).unwrap_or(0.0);
+        let put = |app: &mut App, value: f32| {
+            if let (Some(i), Some(m)) = (morph, app.studio.model_mut()) {
+                m.now.morphs[i] = value;
+            }
+        };
+        if let Some(v) = c.number(title, c.at(x + 40.0, h - y, 28.0, 14.0), weight, 3, able) {
+            app.studio.checkpoint();
+            put(app, v);
+        }
+        if c.button(c.at(x + 74.0, h - y - 3.0, 49.0, 18.0), t!("записать"), false, able).clicked()
+            && let Some(i) = morph
+        {
+            app.studio.edit(|s| s.register_morph(i));
+        }
+        let last = list.len().saturating_sub(1);
+        let step = |app: &mut App, to: Option<usize>| {
+            if let (Some(i), Some(m)) = (to.and_then(|i| list.get(i)), app.studio.model_mut()) {
+                m.panel_morphs[panel as usize] = Some(*i);
+            }
+        };
+        if c.button(c.at(x, h - y + 17.0, 15.0, 21.0), "<<", false, able && chosen != Some(0)).clicked() {
+            step(app, chosen.and_then(|i| i.checked_sub(1)));
+        }
+        if let Some(i) = c.combo(&format!("{title}…"), c.at(x + 16.0, h - y + 18.0, 91.0, 21.0), &names, chosen, !list.is_empty()) {
+            step(app, Some(i));
+        }
+        if c.button(c.at(x + 108.0, h - y + 17.0, 15.0, 21.0), ">>", false, able && chosen != Some(last)).clicked() {
+            step(app, chosen.map(|i| i + 1));
+        }
+        let (response, moved) =
+            c.slider(&format!("{title}: {}", t!("сила")), c.at(x - 4.0, h - y + 38.0, 132.0, 25.0), weight, (0.0, 1.0), 2, able);
+        if response.drag_started() || response.clicked() {
+            app.studio.checkpoint();
+        }
+        if let Some(v) = moved {
+            put(app, v);
+        }
+    }
+}
+
+fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(361.0, h - 157.0, 154.0, 153.0), c.colors.camera(), t!("камера"));
+    if fold(app, c, 363.0, h, 2) {
+        return;
+    }
+    if c.button(c.at(368.0, h - 139.0, 70.0, 23.0), t!("сбросить"), false, true).clicked() {
+        app.studio.edit(|s| s.project.camera_now = mmd_scene::CameraValue::default());
+    }
+    let flat = app.studio.project.camera_now.flat;
+    if c.button(c.at(443.0, h - 139.0, 65.0, 23.0), t!("перспект."), !flat, true).clicked() {
+        app.studio.project.camera_now.flat = !flat;
+    }
+    c.text_in(368.0, h - 111.0, 100.0, t!("угол обзора"));
+    let fov = app.studio.project.camera_now.fov;
+    if let Some(v) = c.number(t!("угол обзора"), c.at(477.0, h - 111.0, 30.0, 14.0), fov, 0, true) {
+        app.studio.project.camera_now.fov = v.clamp(1.0, 125.0);
+    }
+    if let (_, Some(v)) = c.slider(t!("угол обзора, ползунок"), c.at(363.0, h - 95.0, 151.0, 20.0), fov, (1.0, 125.0), 2, true)
+    {
+        app.studio.project.camera_now.fov = v.round();
+    }
+    c.text_in(368.0, h - 69.0, 138.0, t!("за какой костью"));
+    let follow = app.studio.project.camera_now.follow;
+    let models = &app.studio.project.models;
+    let mut names = vec![t!("нет").to_owned()];
+    names.extend(models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
+    let chosen = follow.and_then(|f| models.iter().position(|m| m.id == f.model)).map_or(0, |i| i + 1);
+    if let Some(i) = c.combo(t!("за какой моделью"), c.at(368.0, h - 53.0, 90.0, 21.0), &names, Some(chosen), true) {
+        let to = i.checked_sub(1).map(|i| {
+            let m = &app.studio.project.models[i];
+            BoneRef { model: m.id, bone: m.asset.bone("センター").unwrap_or(0) }
+        });
+        app.studio.project.camera_now.follow = to;
+        app.studio.project.camera_now.target = if to.is_some() { Default::default() } else { pmx_render::glam::vec3(0.0, 10.0, 0.0) };
+    }
+    let bones: Vec<String> = follow
+        .and_then(|f| app.studio.project.model(f.model))
+        .map(|m| m.asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect())
+        .unwrap_or_default();
+    if let Some(i) = c.combo(t!("за какой костью"), c.at(368.0, h - 28.0, 90.0, 21.0), &bones, follow.map(|f| f.bone), follow.is_some())
+        && let Some(f) = &mut app.studio.project.camera_now.follow
+    {
+        f.bone = i;
+    }
+    if c.button(c.at(463.0, h - 40.0, 45.0, 33.0), t!("записать"), false, app.play.is_none()).clicked() {
+        app.register_main();
+    }
+}
+
+fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(517.0, h - 157.0, 181.0, 153.0), c.colors.light(), t!("свет"));
+    if fold(app, c, 519.0, h, 3) {
+        return;
+    }
+    for (i, name) in ["R", "G", "B"].into_iter().enumerate() {
+        let y = h - 140.0 + 18.0 * i as f32;
+        c.text(520.0, y, name);
+        // В окне MMD цвет — числа до 255, а в проекте — доли от 256.
+        let value = app.studio.project.light_now.color[i] * 256.0;
+        if let (_, Some(v)) = c.slider(&t!("свет {}, ползунок", name), c.at(530.0, y - 2.0, 136.0, 18.0), value, (0.0, 255.0), 0, true)
+        {
+            app.studio.project.light_now.color[i] = v.round() / 256.0;
+        }
+        if let Some(v) = c.number(&t!("свет {}", name), c.at(668.0, y, 24.0, 14.0), value.round(), 0, true) {
+            app.studio.project.light_now.color[i] = v.clamp(0.0, 255.0) / 256.0;
+        }
+    }
+    for (i, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let y = h - 84.0 + 18.0 * i as f32;
+        c.text(520.0, y, name);
+        let value = app.studio.project.light_now.direction[i];
+        if let (_, Some(v)) =
+            c.slider(&t!("направление света {}, ползунок", name), c.at(530.0, y - 2.0, 132.0, 20.0), value, (-1.0, 1.0), 0, true)
+        {
+            app.studio.project.light_now.direction[i] = (v * 100.0).round() / 100.0;
+        }
+        if let Some(v) = c.number(&t!("направление света {}", name), c.at(664.0, y, 28.0, 14.0), value, 1, true) {
+            app.studio.project.light_now.direction[i] = v.clamp(-1.0, 1.0);
+        }
+    }
+    if c.button(c.at(542.0, h - 26.0, 50.0, 20.0), t!("сбросить"), false, true).clicked() {
+        app.studio.edit(|s| s.project.light_now = Default::default());
+    }
+    if c.button(c.at(608.0, h - 26.0, 75.0, 20.0), t!("записать"), false, app.play.is_none()).clicked() {
+        app.studio.edit(|s| s.register_light());
+    }
+}
+
+fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(700.0, h - 157.0, 180.0, 153.0), c.colors.shadow(), t!("тени на моделях"));
+    if fold(app, c, 702.0, h, 4) {
+        return;
+    }
+    let shadow = app.studio.project.shadow_now;
+    for (i, (x, text)) in [(706.0, t!("нет")), (763.0, t!("способ 1")), (820.0, t!("способ 2"))].into_iter().enumerate() {
+        if c.button(c.at(x, h - 135.0, 54.0, 22.0), text, usize::from(shadow.mode) == i, true).clicked() {
+            app.studio.project.shadow_now.mode = i as u8;
+        }
+    }
+    c.text_in(708.0, h - 100.0, 120.0, t!("дальность теней"));
+    if let Some(v) = c.number(t!("дальность теней"), c.at(836.0, h - 100.0, 32.0, 14.0), shadow.range(), 0, true) {
+        app.studio.project.shadow_now.set_range(v);
+    }
+    if let (_, Some(v)) =
+        c.slider(t!("дальность теней, ползунок"), c.at(701.0, h - 80.0, 176.0, 25.0), shadow.range(), (0.0, 9999.0), 11, true)
+    {
+        app.studio.project.shadow_now.set_range(v.round());
+    }
+    c.text_in(708.0, h - 53.0, 60.0, t!("подробно"));
+    c.ui.painter().text(c.origin + vec2(872.0, h - 46.0), Align2::RIGHT_CENTER, t!("далеко"), theme::classic(12.0), c.colors.text());
+    if c.button(c.at(763.0, h - 36.0, 54.0, 30.0), t!("записать"), false, app.play.is_none()).clicked() {
+        app.studio.edit(|s| s.register_shadow());
+    }
+}
+
+fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
+    c.panel(c.at(882.0, h - 157.0, 196.0, 153.0), c.colors.accessory(), t!("аксессуары"));
+    if fold(app, c, 882.0, h, 5) {
+        return;
+    }
+    let list = &app.studio.project.accessories;
+    let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
+    let index = app.studio.accessory.and_then(|id| list.iter().position(|a| a.id == id));
+    if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, !names.is_empty()) {
+        app.studio.accessory = Some(app.studio.project.accessories[i].id);
+    }
+    press(app, c, c.at(886.0, h - 116.0, 60.0, 18.0), t!("загрузить"), C::LoadAccessory);
+    press(app, c, c.at(952.0, h - 116.0, 60.0, 18.0), t!("удалить"), C::DeleteAccessory);
+    let id = app.studio.accessory;
+    let own = id.and_then(|id| app.studio.project.accessory(id));
+    let able = own.is_some();
+    let (mut now, additive) = own.map_or((mmd_scene::PlaceValue::default(), false), |a| (a.now, a.additive));
+    let before = now;
+    if c.check(1018.0, h - 142.0, 58.0, t!("вид."), able && now.visible, able) {
+        now.visible = !now.visible;
+    }
+    if c.check(1018.0, h - 127.0, 58.0, t!("тень"), able && now.shadow, able) {
+        now.shadow = !now.shadow;
+    }
+    if c.button(c.at(1017.0, h - 113.0, 55.0, 17.0), t!("слож."), additive, able).clicked()
+        && let Some(a) = id.and_then(|id| app.studio.project.accessory_mut(id))
+    {
+        a.additive = !additive;
+    }
+    let models = &app.studio.project.models;
+    let mut names = vec![t!("земля").to_owned()];
+    names.extend(models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
+    let chosen = now.parent.and_then(|p| models.iter().position(|m| m.id == p.model)).map_or(0, |i| i + 1);
+    if let Some(i) = c.combo(t!("на какой модели"), c.at(886.0, h - 95.0, 90.0, 21.0), &names, able.then_some(chosen), able) {
+        now.parent = i.checked_sub(1).map(|i| BoneRef { model: models[i].id, bone: models[i].asset.bone("センター").unwrap_or(0) });
+    }
+    let bones: Vec<String> = now
+        .parent
+        .and_then(|p| app.studio.project.model(p.model))
+        .map(|m| m.asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect())
+        .unwrap_or_default();
+    if let Some(i) =
+        c.combo(t!("на какой кости"), c.at(980.0, h - 95.0, 90.0, 21.0), &bones, now.parent.map(|p| p.bone), now.parent.is_some())
+        && let Some(p) = &mut now.parent
+    {
+        p.bone = i;
+    }
+    let mut rotation = now.rotation.to_array().map(f32::to_degrees);
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let x = [895.0, 958.0, 1021.0][i];
+        c.text(x - 13.0, h - 71.0, axis);
+        if let Some(v) = c.number(&t!("аксессуар {}", axis), c.at(x, h - 70.0, 48.0, 14.0), now.position[i], 2, able) {
+            now.position[i] = v;
+        }
+        c.text(x - 15.0, h - 51.0, &format!("R{}", axis.to_lowercase()));
+        if let Some(v) = c.number(&t!("поворот аксессуара {}", axis), c.at(x, h - 50.0, 48.0, 14.0), rotation[i], 1, able)
+        {
+            rotation[i] = v;
+            now.rotation[i] = v.to_radians();
+        }
+    }
+    c.text(882.0, h - 31.0, "Si");
+    if let Some(v) = c.number(t!("размер аксессуара"), c.at(895.0, h - 30.0, 48.0, 14.0), now.scale, 3, able) {
+        now.scale = v;
+    }
+    c.text(944.0, h - 31.0, "Tr");
+    if let Some(v) = c.number(t!("прозрачность аксессуара"), c.at(958.0, h - 30.0, 48.0, 14.0), now.opacity, 2, able)
+    {
+        now.opacity = v.clamp(0.0, 1.0);
+    }
+    if now != before {
+        app.studio.edit(|s| {
+            if let Some(a) = s.accessory.and_then(|id| s.project.accessory_mut(id)) {
+                a.now = now;
+            }
+        });
+    }
+    if c.button(c.at(1013.0, h - 32.0, 58.0, 26.0), t!("записать"), false, able && app.play.is_none()).clicked() {
+        app.studio.edit(|s| s.register_accessory());
+    }
+}
+
+fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
+    let stage = app.studio.target == Target::Stage;
+    c.panel(c.at(x, h - 157.0, 160.0, 76.0), c.colors.view(), t!("вид"));
+    let last = if stage { (t!("снизу"), C::ViewBottom) } else { (t!("камера"), C::ViewCamera) };
+    let rows = [
+        [(t!("перед"), C::ViewFront), (t!("зад"), C::ViewBack), (t!("сверху"), C::ViewTop)],
+        [(t!("слева"), C::ViewLeft), (t!("справа"), C::ViewRight), last],
+    ];
+    for (row, y) in rows.iter().zip([141.0, 121.0]) {
+        for (i, (text, command)) in row.iter().enumerate() {
+            press(app, c, c.at(x + 4.0 + 38.5 * i as f32, h - y, 38.0, 17.0), text, *command);
+        }
+    }
+    let (aim_model, aim_bone) = app.aim;
+    if c.button(c.at(x + 120.0, h - 141.0, 35.0, 37.0), t!("следить"), false, true).clicked() && (aim_model || aim_bone) {
+        crate::view::aim(app, aim_bone);
+    }
+    if c.check(x + 20.0, h - 99.0, 66.0, t!("модель"), aim_model, true) {
+        app.aim.0 = !aim_model;
+    }
+    if c.check(x + 89.0, h - 99.0, 66.0, t!("кость"), aim_bone, true) {
+        app.aim.1 = !aim_bone;
+    }
+
+    c.panel(c.at(x, h - 79.0, 131.0, 75.0), c.colors.play(), t!("проигрывание"));
+    let text = if app.play.is_some() { t!("стоп") } else { t!("играть") };
+    if c.button(c.at(x + 5.0, h - 63.0, 50.0, 24.0), text, app.play.is_some(), true).clicked() {
+        app.run(C::Play, &c.ui.ctx().clone());
+    }
+    let set = app.studio.project.settings.clone();
+    if c.check(x + 70.0, h - 58.0, 60.0, t!("по кругу"), set.repeat, true) {
+        app.studio.project.settings.repeat = !set.repeat;
+    }
+    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), (set.from > 0).then_some(set.from)) {
+        app.studio.project.settings.from = v.unwrap_or(0);
+    }
+    c.text(x + 60.0, h - 37.0, "-");
+    if let Some(v) = c.whole(t!("играть до кадра"), c.at(x + 70.0, h - 36.0, 50.0, 14.0), (set.to > 0).then_some(set.to)) {
+        app.studio.project.settings.to = v.unwrap_or(0);
+    }
+    if c.check(x + 6.0, h - 19.0, 63.0, t!("отсюда"), set.start_here, true) {
+        app.studio.project.settings.start_here = !set.start_here;
+    }
+    if c.check(x + 70.0, h - 19.0, 60.0, t!("там и стоп"), set.stop_here, true) {
+        app.studio.project.settings.stop_here = !set.stop_here;
+    }
+    c.panel(c.at(x + 134.0, h - 79.0, 26.0, 75.0), c.colors.play(), t!("звук"));
+    let volume = app.settings.volume;
+    if let (_, Some(v)) = c.slider(t!("громкость"), c.at(x + 135.0, h - 64.0, 22.0, 58.0), volume, (0.0, 1.0), 2, true) {
+        app.settings.volume = v;
+        if let Some(player) = &app.player {
+            player.set_volume(v);
+        }
+    }
+}

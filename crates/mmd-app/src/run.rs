@@ -1,0 +1,586 @@
+//! Исполнение команд, их доступность и галочки в меню.
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use mmd_scene::{Channel, Panel, PhysicsMode, Project, RangeKind, Target};
+
+use crate::app::{APP_NAME, App};
+use crate::command::Command as C;
+use crate::dialogs::{After, Dialog};
+use crate::files;
+use crate::settings::Look;
+use crate::view::{self, Tool};
+
+const MODELS: &[&str] = &["pmx", "pmd"];
+const ACCESSORIES: &[&str] = &["x", "vac"];
+const VIDEOS: &[&str] = &["avi", "mp4", "mkv", "webm", "mov", "wmv"];
+const PICTURES: &[&str] = &["png", "bmp", "jpg", "jpeg", "tga"];
+
+impl App {
+    /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
+    pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(title, extensions);
+        if let Some(folder) = self.settings.folders.get(kind).filter(|f| self.settings.same_folder && f.is_dir()) {
+            dialog = dialog.set_directory(folder);
+        }
+        let path = dialog.pick_file()?;
+        self.keep_folder(kind, &path);
+        Some(path)
+    }
+
+    pub(crate) fn pick_new(&mut self, kind: &str, title: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
+        for extension in extensions {
+            dialog = dialog.add_filter(extension.to_uppercase(), &[*extension]);
+        }
+        if let Some(folder) = self.settings.folders.get(kind).filter(|f| f.is_dir()) {
+            dialog = dialog.set_directory(folder);
+        }
+        let mut path = dialog.save_file()?;
+        if path.extension().is_none() {
+            path.set_extension(extensions[0]);
+        }
+        self.keep_folder(kind, &path);
+        Some(path)
+    }
+
+    fn keep_folder(&mut self, kind: &str, path: &std::path::Path) {
+        if let Some(folder) = path.parent() {
+            self.settings.folders.insert(kind.to_owned(), folder.to_owned());
+        }
+    }
+
+    pub(crate) fn save(&mut self, new_name: bool) -> bool {
+        let path = match (&self.path, new_name) {
+            (Some(path), false) => Some(path.clone()),
+            _ => {
+                let name = self.path.as_deref().map_or_else(|| "project.pmm".to_owned(), files::name);
+                self.pick_new("pmm", t!("сохранить проект"), &name, &["pmm"])
+            }
+        };
+        path.is_some_and(|path| self.save_project(&path))
+    }
+
+    /// Сделать что-то, что закрывает проект: сначала спросить о несохранённом.
+    pub(crate) fn ask_then(&mut self, after: After, ctx: &egui::Context) {
+        if self.studio.is_dirty() {
+            self.dialogs.push(Dialog::Unsaved(after));
+        } else {
+            self.after(after, ctx);
+        }
+    }
+
+    pub(crate) fn after(&mut self, after: After, ctx: &egui::Context) {
+        match after {
+            After::New => {
+                self.reset(Project::default(), 0, Target::Stage);
+            }
+            After::Ask => {
+                if let Some(path) = self.pick("pmm", t!("открыть проект"), &["pmm"]) {
+                    self.open_project(&path, ctx);
+                }
+            }
+            After::Open(path) => self.open_project(&path, ctx),
+            After::Exit => {
+                self.leaving = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    pub fn enabled(&self, command: C) -> bool {
+        let model = self.studio.target != Target::Stage;
+        let stage = !model;
+        let idle = self.play.is_none() && self.export.is_none();
+        if !idle {
+            return command == C::Play || command == C::FullScreen || command == C::Exit;
+        }
+        match command {
+            C::Undo => self.studio.can_undo(),
+            C::Redo => self.studio.can_redo(),
+            C::LoadPose | C::SavePose => model,
+            C::SelectCamera | C::SelectLight | C::SelectShadow | C::SelectGravity | C::ScaleCamera => stage,
+            C::SelectAccessory => stage && self.studio.accessory.is_some(),
+            C::SelectBones
+            | C::SelectMorphs
+            | C::SelectShow
+            | C::ScaleBones
+            | C::ScaleMorphs
+            | C::BiasCenter
+            | C::DeleteLips
+            | C::LipSync
+            | C::ShiftLips
+            | C::DeleteEyes
+            | C::Blink
+            | C::DeleteBrows
+            | C::ResetMorphs
+            | C::RegisterMorphs
+            | C::SelectPhysical
+            | C::SelectPhysicsKeys
+            | C::ChangePhysicsKeys
+            | C::EnglishNames
+            | C::ToonTextures
+            | C::PhysicsModel
+            | C::SaveModel
+            | C::SelectAllBones
+            | C::SelectChanged
+            | C::ResetBones
+            | C::CopyPose
+            | C::OutsideParent
+            | C::DeleteModel
+            | C::PreviousBone
+            | C::NextBone
+            | C::ToolSelect
+            | C::ToolBox
+            | C::ToolRotate
+            | C::ToolMove => model,
+            C::PastePose | C::PastePoseReversed => model && self.studio.pose.is_some(),
+            C::CopyKeys | C::DeleteKeys => self.studio.has_selected_keys(),
+            C::PasteKeys | C::PasteReversed | C::PasteElsewhere => self.studio.clipboard.is_some(),
+            C::ShowBackVideo => self.studio.project.settings.video.path.is_some(),
+            C::ShowBackPicture => self.studio.project.settings.picture.path.is_some(),
+            C::OnTop => self.view.separate,
+            C::SoundWithFrame | C::SoundOff => self.player.is_some(),
+            C::GroundShadowColor | C::GroundShadowClear => self.studio.project.settings.ground_shadow,
+            C::DeleteAccessory => self.studio.accessory.is_some(),
+            C::Accessories => !self.studio.project.accessories.is_empty(),
+            C::DrawOrder | C::CalcOrder => !self.studio.project.models.is_empty(),
+            // Датчику Kinect нужны его драйверы, которых давно не выпускают.
+            C::Kinect | C::CaptureMotion | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => false,
+            C::NextTarget | C::PreviousTarget => !self.studio.project.models.is_empty(),
+            C::ToStage => model,
+            _ => true,
+        }
+    }
+
+    /// Галочка у пункта меню; `None` — пункт без галочки.
+    pub fn checked(&self, command: C) -> Option<bool> {
+        let (set, own) = (&self.studio.project.settings, &self.settings);
+        Some(match command {
+            C::SoundWithFrame => own.sound_with_frame,
+            C::SoundOff => own.sound_off,
+            C::SameFolder => own.same_folder,
+            C::SeparateWindow => self.view.separate,
+            C::OnTop => self.view.on_top,
+            C::Tracking => own.tracking,
+            C::Information => set.information,
+            C::Axes => set.axes,
+            C::GroundShadow => set.ground_shadow,
+            C::GroundShadowClear => set.ground_shadow_clear,
+            C::Ghost => self.view.ghost,
+            C::HideModels => self.view.hide_models,
+            C::Antialias => own.antialias,
+            C::Mipmap => own.mipmap,
+            C::SelfShadow => set.self_shadow,
+            C::Wireframe => self.view.wireframe,
+            C::FullScreen => self.view.full_screen,
+            C::FpsFree => set.fps_limit.is_none(),
+            C::Fps30 => set.fps_limit == Some(30),
+            C::Fps60 => set.fps_limit == Some(60),
+            C::SaveCpu => own.save_cpu,
+            C::BlackBackground => set.black_background,
+            C::ShowBackVideo => set.video.shown && set.video.path.is_some(),
+            C::ShowBackPicture => set.picture.shown && set.picture.path.is_some(),
+            C::CaptureOff | C::CaptureScreen | C::Capture43 | C::CaptureVideo => {
+                self.capture == [C::CaptureOff, C::CaptureScreen, C::Capture43, C::CaptureVideo].iter().position(|c| *c == command)?
+            }
+            C::PhysicsOnOff => set.physics == PhysicsMode::OnOff,
+            C::PhysicsAlways => set.physics == PhysicsMode::Anytime,
+            C::PhysicsTrace => set.physics == PhysicsMode::Trace,
+            C::PhysicsNever => set.physics == PhysicsMode::Never,
+            C::PhysicsPlay => own.physics_play,
+            C::Bodies => self.view.bodies,
+            C::Floor => set.floor,
+            C::ToolSelect => self.view.tool == Tool::Select,
+            C::ToolBox => self.view.tool == Tool::Box,
+            C::ToolRotate => self.view.tool == Tool::Rotate,
+            C::ToolMove => self.view.tool == Tool::Move,
+            C::LocalAxes => self.view.local,
+            C::AutoCurve => own.auto_curve,
+            C::LegacyView => own.look == Look::Legacy,
+            C::ModernView => own.look == Look::Modern,
+            _ => return None,
+        })
+    }
+
+    /// Кривые для новых ключей: с панели, если стоит «auto».
+    pub(crate) fn curves_for_key<const N: usize>(&self) -> Option<[mmd_scene::Curve; N]> {
+        self.settings.auto_curve.then(|| std::array::from_fn(|i| self.curves.own[i]))
+    }
+
+    pub(crate) fn register_main(&mut self) {
+        if self.studio.target == Target::Stage {
+            let curves = self.curves_for_key();
+            self.studio.edit(|s| s.register_camera(curves));
+        } else {
+            let curves = self.curves_for_key();
+            self.studio.edit(|s| s.register_bones(curves));
+        }
+    }
+
+    fn step_bone(&mut self, by: i64) {
+        let rows = crate::timeline::rows(&self.studio, 0);
+        let Some(m) = self.studio.model() else { return };
+        // Порядок — как на шкале, вместе со свёрнутыми группами.
+        let mut bones: Vec<usize> = Vec::new();
+        for channel in rows.iter().flat_map(|r| &r.channels) {
+            if let Channel::Bone(b) = channel
+                && !bones.contains(b)
+            {
+                bones.push(*b);
+            }
+        }
+        let now = bones.iter().position(|b| *b == m.active).map_or(0, |i| i as i64 + by);
+        if let Some(bone) = usize::try_from(now).ok().and_then(|i| bones.get(i)) {
+            self.studio.select_bone(*bone, false);
+        }
+    }
+
+    fn step_target(&mut self, by: i64) {
+        let ids: Vec<_> = self.studio.project.models.iter().map(|m| m.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let next = match self.studio.target {
+            Target::Stage => 0,
+            Target::Model(id) => (ids.iter().position(|i| *i == id).unwrap_or(0) as i64 + by).rem_euclid(ids.len() as i64) as usize,
+        };
+        self.studio.set_target(Target::Model(ids[next]));
+        self.timeline.home();
+    }
+
+    fn reload_textures(&mut self) {
+        self.cast.clear();
+        self.jump = true;
+    }
+}
+
+fn flip(value: &mut bool) {
+    *value = !*value;
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
+    let stage = app.studio.target == Target::Stage;
+    let kind = |model, other| if stage { RangeKind::One(other) } else { model };
+    macro_rules! set {
+        ($field:ident) => {{ flip(&mut app.studio.project.settings.$field) }};
+    }
+    let select = |app: &mut App, kind| app.studio.select_range(kind, 0, u32::MAX, false);
+    let physics = |app: &mut App, mode| {
+        app.studio.project.settings.physics = mode;
+        app.jump = true;
+    };
+    match command {
+        C::New => app.ask_then(After::New, ctx),
+        C::Open => app.ask_then(After::Ask, ctx),
+        C::Save => {
+            app.save(false);
+        }
+        C::SaveAs => {
+            app.save(true);
+        }
+        C::ExportVideo => app.dialogs.push(Dialog::video(app)),
+        C::ExportPicture => {
+            if let Some(path) = app.pick_new("picture", t!("сохранить картинку"), "picture.png", &["png", "bmp", "jpg"]) {
+                match crate::export::picture(app, &path) {
+                    Ok(()) => app.say(t!("картинка сохранена: {}", files::name(&path))),
+                    Err(e) => app.fail(e),
+                }
+            }
+        }
+        C::LoadPose => {
+            if let Some(path) = app.pick("vpd", t!("загрузить позу"), &["vpd"]) {
+                app.load_pose(&path);
+            }
+        }
+        C::SavePose => {
+            let Some(vpd) = app.studio.save_vpd() else { return app.fail(t!("выберите кости, поза которых нужна")) };
+            if let Some(path) = app.pick_new("vpd", t!("сохранить позу"), "pose.vpd", &["vpd"])
+                && let Err(e) = mmd_format::write_file(&path, &vpd.to_bytes())
+            {
+                app.fail(t!("не удалось сохранить: {}", e));
+            }
+        }
+        C::LoadMotion => {
+            if let Some(path) = app.pick("vmd", t!("загрузить движение"), &["vmd"]) {
+                app.load_motion(&path);
+            }
+        }
+        C::SaveMotion => {
+            if !app.studio.has_selected_keys() {
+                return app.fail(t!("выберите ключи, которые надо сохранить"));
+            }
+            let vmd = match app.studio.model().filter(|_| !stage) {
+                Some(m) => mmd_scene::model_vmd(m),
+                None => mmd_scene::camera_vmd(&app.studio.project),
+            };
+            let Some(vmd) = vmd else { return };
+            if let Some(path) = app.pick_new("vmd", t!("сохранить движение"), "motion.vmd", &["vmd"])
+                && let Err(e) = mmd_format::write_file(&path, &vmd.to_bytes())
+            {
+                app.fail(t!("не удалось сохранить: {}", e));
+            }
+        }
+        C::LoadSound => {
+            if let Some(path) = app.pick("wav", t!("загрузить звук WAV"), &["wav"]) {
+                app.load_sound(&path);
+            }
+        }
+        C::SoundWithFrame => flip(&mut app.settings.sound_with_frame),
+        C::SoundOff => flip(&mut app.settings.sound_off),
+        C::SameFolder => flip(&mut app.settings.same_folder),
+        C::Exit => app.ask_then(After::Exit, ctx),
+
+        C::NumericInput => app.dialogs.push(Dialog::Numeric),
+        C::ZeroAngles if stage => app.studio.project.camera_now.set_angles([0.0; 3]),
+        C::ZeroAngles => app.studio.edit(|s| s.change_bones(|b| b.rotation = Default::default())),
+        C::DeleteUnused => {
+            let gone = app.studio.edit(|s| s.delete_unused_keys());
+            app.say(t!("удалено лишних ключей: {}", gone));
+        }
+        C::SelectCamera => select(app, RangeKind::One(Channel::Camera)),
+        C::SelectLight => select(app, RangeKind::One(Channel::Light)),
+        C::SelectShadow => select(app, RangeKind::One(Channel::Shadow)),
+        C::SelectGravity => select(app, RangeKind::One(Channel::Gravity)),
+        C::SelectAccessory => select(app, app.studio.accessory.map_or(RangeKind::AllAccessories, |id| RangeKind::One(Channel::Accessory(id)))),
+        C::SelectBones => select(app, RangeKind::AllBones),
+        C::SelectMorphs => select(app, RangeKind::AllMorphs),
+        C::SelectShow => select(app, RangeKind::Show),
+        C::ScaleCamera => app.dialogs.push(Dialog::ScaleCamera([(1.0, 0.0); 8])),
+        C::ScaleBones => app.dialogs.push(Dialog::ScaleBones([(1.0, 0.0); 6])),
+        C::ScaleMorphs => app.dialogs.push(Dialog::ScaleMorphs((1.0, 0.0))),
+        C::PasteElsewhere => app.dialogs.push(Dialog::PasteAt(app.studio.at())),
+        C::InsertMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), 1)),
+        C::DeleteMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), -1)),
+        C::InsertSecond => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllMorphs, Channel::Light), 1)),
+        C::DeleteSecond => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllMorphs, Channel::Light), -1)),
+        C::BiasCenter => app.dialogs.push(Dialog::Bias([0.0; 3])),
+
+        C::ScreenSize => app.dialogs.push(Dialog::ScreenSize(app.studio.project.settings.size)),
+        C::SeparateWindow => flip(&mut app.view.separate),
+        C::OnTop => flip(&mut app.view.on_top),
+        C::Tracking => {
+            flip(&mut app.settings.tracking);
+            app.studio.tracking = app.settings.tracking;
+        }
+        C::Information => set!(information),
+        C::Axes => set!(axes),
+        C::GroundShadow => set!(ground_shadow),
+        C::GroundShadowColor => app.dialogs.push(Dialog::GroundShadow),
+        C::GroundShadowClear => set!(ground_shadow_clear),
+        C::Ghost => flip(&mut app.view.ghost),
+        C::HideModels => flip(&mut app.view.hide_models),
+        C::EdgeWidth => app.dialogs.push(Dialog::EdgeWidth),
+        C::EdgeColor => app.dialogs.push(Dialog::EdgeColor),
+        C::Antialias => {
+            flip(&mut app.settings.antialias);
+            app.set_quality();
+        }
+        C::Mipmap => {
+            flip(&mut app.settings.mipmap);
+            app.set_quality();
+        }
+        C::SelfShadow => set!(self_shadow),
+        C::Wireframe => flip(&mut app.view.wireframe),
+        C::FullScreen => {
+            flip(&mut app.view.full_screen);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(app.view.full_screen));
+        }
+        C::FpsFree => app.studio.project.settings.fps_limit = None,
+        C::Fps30 => app.studio.project.settings.fps_limit = Some(30),
+        C::Fps60 => app.studio.project.settings.fps_limit = Some(60),
+        C::SaveCpu => flip(&mut app.settings.save_cpu),
+
+        C::Accessories => app.dialogs.push(Dialog::Accessories),
+        C::DrawOrder => app.dialogs.push(Dialog::Order(false)),
+        C::CalcOrder => app.dialogs.push(Dialog::Order(true)),
+        C::BlackBackground => set!(black_background),
+        C::LoadBackVideo => {
+            if let Some(path) = app.pick("video", t!("загрузить видео на фон"), VIDEOS) {
+                app.load_back_video(&path);
+                app.dialogs.push(Dialog::Backdrop(true));
+            }
+        }
+        C::LoadBackPicture => {
+            if let Some(path) = app.pick("back", t!("загрузить картинку на фон"), PICTURES) {
+                app.load_back_picture(&path);
+                app.dialogs.push(Dialog::Backdrop(false));
+            }
+        }
+        C::ShowBackVideo => flip(&mut app.studio.project.settings.video.shown),
+        C::ShowBackPicture => flip(&mut app.studio.project.settings.picture.shown),
+        C::CaptureOff => app.capture = 0,
+        C::CaptureScreen => app.capture = 1,
+        C::Capture43 => app.capture = 2,
+        C::CaptureVideo => app.capture = 3,
+
+        C::DeleteLips => app.studio.edit(|s| s.delete_panel_keys(Panel::Mouth)),
+        C::DeleteEyes => app.studio.edit(|s| s.delete_panel_keys(Panel::Eye)),
+        C::DeleteBrows => app.studio.edit(|s| s.delete_panel_keys(Panel::Brow)),
+        C::LipSync => {
+            if let Some(path) = app.pick("vsq", t!("движения губ по файлу VSQ"), &["vsq", "mid"]) {
+                match crate::lips::load(&path) {
+                    Ok(notes) => {
+                        let count = app.studio.edit(|s| crate::lips::apply(s, &notes));
+                        app.say(t!("поставлено ключей рта: {}", count));
+                    }
+                    Err(e) => app.fail(e),
+                }
+            }
+        }
+        C::ShiftLips => app.dialogs.push(Dialog::ShiftLips(0)),
+        C::Blink => app.dialogs.push(Dialog::Blink(app.studio.at(), app.studio.project.last_frame().max(300))),
+        C::ResetMorphs => app.studio.edit(|s| s.reset_morphs()),
+        C::RegisterMorphs => app.studio.edit(|s| s.register_all_morphs()),
+
+        C::PhysicsOnOff => physics(app, PhysicsMode::OnOff),
+        C::PhysicsAlways => physics(app, PhysicsMode::Anytime),
+        C::PhysicsTrace => {
+            app.studio.checkpoint();
+            physics(app, PhysicsMode::Trace);
+        }
+        C::PhysicsNever => physics(app, PhysicsMode::Never),
+        C::PhysicsPlay => flip(&mut app.settings.physics_play),
+        C::Bodies => flip(&mut app.view.bodies),
+        C::Gravity => app.dialogs.push(Dialog::Gravity),
+        C::ResetBodies => {
+            app.stage.reset();
+            app.jump = true;
+        }
+        C::Floor => {
+            set!(floor);
+            app.jump = true;
+        }
+        C::SelectPhysical => app.studio.select_physical_bones(),
+        C::SelectPhysicsKeys => app.studio.select_physics_keys(),
+        C::ChangePhysicsKeys => app.dialogs.push(Dialog::PhysicsKeys),
+        C::AboutPhysics => app.dialogs.push(Dialog::Message(
+            t!("Физику считает Bullet Physics — та же библиотека, что в MMD.\nРасчёт идёт 65 раз в секунду сцены, все модели стоят в одном мире и задевают друг друга.").into(),
+        )),
+
+        C::Kinect | C::CaptureMotion | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => {}
+
+        C::EnglishNames => app.dialogs.push(Dialog::Names(String::new())),
+        C::ToonTextures => app.dialogs.push(Dialog::Toons),
+        C::PhysicsModel => {
+            if let Some(path) = app.pick("model", t!("физика модели"), MODELS) {
+                crate::enhance::take_physics(app, &path);
+            }
+        }
+        C::SaveModel => {
+            let name = app.studio.model().map_or_else(String::new, |m| files::name(&m.asset.path.with_extension("pmx")));
+            if let Some(path) = app.pick_new("model", t!("сохранить модель как"), &name, &["pmx"])
+                && let Some(m) = app.studio.model()
+                && let Err(e) = m.asset.pmx.save(&path)
+            {
+                app.fail(t!("не удалось сохранить: {}", e));
+            }
+        }
+        C::ReloadTextures => app.reload_textures(),
+        C::About => app.dialogs.push(Dialog::Message(t!(
+            "{} {}\nПереписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0.",
+            APP_NAME,
+            env!("CARGO_PKG_VERSION")
+        ))),
+
+        C::Undo => {
+            app.studio.undo();
+            app.jump = true;
+        }
+        C::Redo => {
+            app.studio.redo();
+            app.jump = true;
+        }
+        C::Play => {
+            if app.play.is_some() {
+                app.stop();
+            } else {
+                app.start();
+            }
+        }
+        C::CopyKeys => {
+            app.studio.copy_keys();
+        }
+        C::PasteKeys => app.studio.edit(|s| s.paste_keys(false)),
+        C::PasteReversed => app.studio.edit(|s| s.paste_keys(true)),
+        C::DeleteKeys => app.studio.edit(|s| s.delete_selected_keys()),
+        C::CopyPose => {
+            app.studio.copy_pose();
+        }
+        C::PastePose => app.studio.edit(|s| s.paste_pose(false)),
+        C::PastePoseReversed => app.studio.edit(|s| s.paste_pose(true)),
+        C::Register => app.register_main(),
+        C::SelectAllBones => {
+            let asset = app.studio.model().map(|m| m.asset.clone());
+            if let Some(asset) = asset {
+                app.studio.select_bones(|b| asset.bone_flag(b, mmd_format::pmx::BoneFlags::VISIBLE), false);
+            }
+        }
+        C::SelectChanged => app.studio.select_unregistered(),
+        C::ResetBones => app.studio.edit(|s| s.reset_bones()),
+        C::ToolSelect => app.view.tool = Tool::Select,
+        C::ToolBox => app.view.tool = Tool::Box,
+        C::ToolRotate => app.view.tool = Tool::Rotate,
+        C::ToolMove => app.view.tool = Tool::Move,
+        C::LocalAxes => flip(&mut app.view.local),
+        C::PreviousFrame => app.go(app.studio.frame() - 1.0),
+        C::NextFrame => app.go(app.studio.frame() + 1.0),
+        C::PreviousKey => {
+            if let Some(frame) = app.studio.previous_key() {
+                app.go(frame as f32);
+            }
+        }
+        C::NextKey => {
+            if let Some(frame) = app.studio.next_key() {
+                app.go(frame as f32);
+            }
+        }
+        C::FirstFrame => app.go(0.0),
+        C::LastFrame => app.go(app.studio.project.last_frame() as f32),
+        C::NextTarget => app.step_target(1),
+        C::PreviousTarget => app.step_target(-1),
+        C::ToStage => {
+            app.studio.set_target(Target::Stage);
+            app.timeline.home();
+        }
+        C::PreviousBone => app.step_bone(-1),
+        C::NextBone => app.step_bone(1),
+        C::AutoCurve => flip(&mut app.settings.auto_curve),
+        C::ViewFront => view::side(app, [0.0, 0.0]),
+        C::ViewBack => view::side(app, [0.0, 180.0]),
+        C::ViewLeft => view::side(app, [0.0, -90.0]),
+        C::ViewRight => view::side(app, [0.0, 90.0]),
+        C::ViewTop => view::side(app, [90.0, 0.0]),
+        C::ViewBottom => view::side(app, [-90.0, 0.0]),
+        C::ViewCamera => app.studio.project.seek_stage(app.studio.frame()),
+        C::LoadModel => {
+            if let Some(path) = app.pick("model", t!("загрузить модель"), MODELS) {
+                app.load(&path, false, ctx);
+            }
+        }
+        C::LoadAccessory => {
+            if let Some(path) = app.pick("accessory", t!("загрузить аксессуар"), &[ACCESSORIES, MODELS].concat()) {
+                app.load(&path, true, ctx);
+            }
+        }
+        C::DeleteModel => app.dialogs.push(Dialog::Delete(true)),
+        C::DeleteAccessory => app.dialogs.push(Dialog::Delete(false)),
+        C::OutsideParent => app.dialogs.push(Dialog::outside(app)),
+        C::Stretch => app.dialogs.push(Dialog::stretch(app)),
+        C::LegacyView | C::ModernView => {
+            app.settings.look = if command == C::LegacyView { Look::Legacy } else { Look::Modern };
+            crate::theme::apply(ctx, &app.settings);
+        }
+        C::Colors => {
+            if let Some(path) = app.pick("colors", t!("цвета из color.txt"), &["txt"]) {
+                match crate::colors::Colors::read(&path) {
+                    Ok(colors) => app.settings.colors = colors,
+                    Err(e) => app.fail(e),
+                }
+            }
+        }
+        C::Settings => app.dialogs.push(Dialog::Settings),
+    }
+}

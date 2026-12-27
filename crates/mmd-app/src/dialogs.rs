@@ -1,0 +1,814 @@
+//! Окна программы: те же, что в MMD, общие для обоих видов.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, Align2, DragValue, Ui};
+use mmd_scene::{BoneRef, Channel, Id, Resolution, Target};
+use pmx_render::glam::Vec3;
+
+use crate::app::App;
+use crate::command::Command;
+use crate::files::{self, Question};
+use crate::i18n::shown;
+use crate::settings::Look;
+
+/// Что сделать после вопроса о несохранённом проекте.
+#[derive(Clone, Debug)]
+pub enum After {
+    New,
+    /// Спросить, какой проект открыть.
+    Ask,
+    Open(PathBuf),
+    Exit,
+}
+
+/// Куда привязать кость и как она потом стоит.
+#[derive(Clone)]
+pub struct Outside {
+    slot: usize,
+    model: Option<Id>,
+    bone: usize,
+}
+
+#[derive(Clone)]
+pub struct Stretch {
+    from: u32,
+    to: u32,
+    by: f32,
+    kinds: [bool; 3],
+}
+
+pub enum Dialog {
+    Message(String),
+    /// Условия автора модели.
+    Terms {
+        name: String,
+        text: String,
+    },
+    Missing(Question),
+    Unsaved(After),
+    /// Удалить модель (или аксессуар).
+    Delete(bool),
+    Numeric,
+    Bias([f32; 3]),
+    Stretch(Stretch),
+    ScreenSize([u32; 2]),
+    PasteAt(u32),
+    ShiftLips(i32),
+    Blink(u32, u32),
+    ScaleCamera([(f32, f32); 8]),
+    ScaleBones([(f32, f32); 6]),
+    ScaleMorphs((f32, f32)),
+    GroundShadow,
+    EdgeWidth,
+    EdgeColor,
+    Backdrop(bool),
+    Accessories,
+    /// Порядок рисования или, если `true`, расчёта.
+    Order(bool),
+    Gravity,
+    PhysicsKeys,
+    Outside(Outside),
+    Names(String),
+    Toons,
+    Video(crate::export::Plan),
+    Settings,
+}
+
+impl Dialog {
+    /// Пока открыто такое окно, клавиши программы молчат.
+    pub fn is_modal(&self) -> bool {
+        matches!(
+            self,
+            Dialog::Message(_) | Dialog::Terms { .. } | Dialog::Missing(_) | Dialog::Unsaved(_) | Dialog::Delete(_) | Dialog::Video(_)
+        )
+    }
+
+    pub fn stretch(app: &App) -> Self {
+        let (from, to) = app.timeline.range;
+        let last = app.studio.project.last_frame();
+        Dialog::Stretch(Stretch { from: from.unwrap_or(0), to: to.unwrap_or(last), by: 1.0, kinds: [true; 3] })
+    }
+
+    pub fn outside(app: &App) -> Self {
+        let slot = app.studio.model().and_then(|m| m.asset.parentable.iter().position(|b| *b == m.active)).unwrap_or(0);
+        let parent = app.studio.model().and_then(|m| m.now.show.parents.get(slot).copied().flatten());
+        Dialog::Outside(Outside { slot, model: parent.map(|p| p.model), bone: parent.map_or(0, |p| p.bone) })
+    }
+
+    pub fn video(app: &App) -> Self {
+        Dialog::Video(crate::export::Plan::new(app))
+    }
+
+    fn title(&self) -> String {
+        use Command as C;
+        match self {
+            Dialog::Message(_) => crate::app::APP_NAME.into(),
+            Dialog::Terms { name, .. } => name.clone(),
+            Dialog::Missing(_) => t!("файл не найден").into(),
+            Dialog::Unsaved(_) => t!("проект не сохранён").into(),
+            Dialog::Delete(model) => if *model { C::DeleteModel } else { C::DeleteAccessory }.label().into(),
+            Dialog::Numeric => C::NumericInput.label().into(),
+            Dialog::Bias(_) => C::BiasCenter.label().into(),
+            Dialog::Stretch(_) => C::Stretch.label().into(),
+            Dialog::ScreenSize(_) => C::ScreenSize.label().into(),
+            Dialog::PasteAt(_) => C::PasteElsewhere.label().into(),
+            Dialog::ShiftLips(_) => C::ShiftLips.label().into(),
+            Dialog::Blink(..) => C::Blink.label().into(),
+            Dialog::ScaleCamera(_) => C::ScaleCamera.label().into(),
+            Dialog::ScaleBones(_) => C::ScaleBones.label().into(),
+            Dialog::ScaleMorphs(_) => C::ScaleMorphs.label().into(),
+            Dialog::GroundShadow => C::GroundShadowColor.label().into(),
+            Dialog::EdgeWidth => C::EdgeWidth.label().into(),
+            Dialog::EdgeColor => C::EdgeColor.label().into(),
+            Dialog::Backdrop(video) => if *video { C::LoadBackVideo } else { C::LoadBackPicture }.label().into(),
+            Dialog::Accessories => C::Accessories.label().into(),
+            Dialog::Order(calc) => if *calc { C::CalcOrder } else { C::DrawOrder }.label().into(),
+            Dialog::Gravity => C::Gravity.label().into(),
+            Dialog::PhysicsKeys => C::ChangePhysicsKeys.label().into(),
+            Dialog::Outside(_) => C::OutsideParent.label().into(),
+            Dialog::Names(_) => C::EnglishNames.label().into(),
+            Dialog::Toons => C::ToonTextures.label().into(),
+            Dialog::Video(_) => C::ExportVideo.label().into(),
+            Dialog::Settings => C::Settings.label().into(),
+        }
+    }
+}
+
+/// Кнопки внизу окна. Возвращает нажатую.
+fn buttons(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| labels.iter().position(|label| ui.add(egui::Button::new(*label).min_size(egui::vec2(72.0, 0.0))).clicked())).inner
+}
+
+fn number(ui: &mut Ui, value: &mut f32, speed: f32) -> egui::Response {
+    ui.add(DragValue::new(value).speed(speed).max_decimals(3).min_decimals(1))
+}
+
+pub fn show(app: &mut App, ctx: &egui::Context) {
+    let mut open = std::mem::take(&mut app.dialogs);
+    let mut index = 0;
+    open.retain_mut(|dialog| {
+        index += 1;
+        one(app, ctx, dialog, index)
+    });
+    // Второе такое же окно не нужно: остаётся открытое, но с новым содержимым.
+    for new in std::mem::take(&mut app.dialogs) {
+        let same = |d: &Dialog| std::mem::discriminant(d) == std::mem::discriminant(&new);
+        if !matches!(new, Dialog::Message(_) | Dialog::Terms { .. } | Dialog::Missing(_)) {
+            open.retain(|d| !same(d));
+        }
+        open.push(new);
+    }
+    app.dialogs = open;
+}
+
+/// Нарисовать окно. `false` — оно закрыто.
+fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) -> bool {
+    let mut stay = true;
+    let mut keep = true;
+    let title = dialog.title();
+    let mut window = egui::Window::new(&title)
+        .id(egui::Id::unique(("окно", index, std::mem::discriminant(dialog))))
+        .collapsible(false)
+        .resizable(matches!(dialog, Dialog::Terms { .. } | Dialog::Names(_)))
+        .pivot(Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center());
+    if !matches!(dialog, Dialog::Missing(_) | Dialog::Unsaved(_)) {
+        window = window.open(&mut stay);
+    }
+    window.show(ctx, |ui| keep = body(app, ui, dialog));
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(dialog, Dialog::Missing(_)) {
+        keep = false;
+    }
+    if !(keep && stay)
+        && let Dialog::Gravity | Dialog::Numeric = dialog
+    {
+        ctx.request_repaint();
+    }
+    keep && stay
+}
+
+/// Содержимое окна. `false` — пора закрыть.
+fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
+    let ctx = ui.ctx().clone();
+    let close = t!("закрыть");
+    let done = [t!("ОК"), t!("отмена")];
+    match dialog {
+        Dialog::Message(text) => {
+            ui.set_max_width(460.0);
+            ui.label(text.as_str());
+            buttons(ui, &[t!("ОК")]).is_none() && !ui.input(|i| i.key_pressed(egui::Key::Enter))
+        }
+        Dialog::Terms { text, .. } => {
+            ui.label(t!("Автор модели просит прочитать это перед использованием:"));
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                ui.set_min_width(420.0);
+                ui.label(text.as_str());
+            });
+            buttons(ui, &[t!("ОК")]).is_none()
+        }
+        Dialog::Missing(question) => {
+            ui.set_max_width(520.0);
+            let missing = &question.missing;
+            ui.label(match (&missing.reason, missing.accessory) {
+                (Some(reason), _) => t!("Файл не подошёл: {}", crate::i18n::dynamic(reason)),
+                (None, true) => t!("Проекту нужен аксессуар, которого нет на прежнем месте:").to_owned(),
+                (None, false) => t!("Проекту нужна модель, которой нет на прежнем месте:").to_owned(),
+            });
+            ui.label(egui::RichText::new(missing.path.display().to_string()).strong());
+            let (accessory, name) = (missing.accessory, files::name(&missing.path));
+            let answer = match buttons(ui, &[t!("указать место"), t!("пропустить"), t!("отмена")]) {
+                Some(0) => {
+                    let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
+                    match app.pick(if accessory { "accessory" } else { "model" }, &name, kinds) {
+                        Some(path) => Resolution::Use(path),
+                        None => return true,
+                    }
+                }
+                Some(1) => Resolution::Skip,
+                Some(_) => Resolution::Cancel,
+                None => return true,
+            };
+            let _ = question.answer.send(answer);
+            false
+        }
+        Dialog::Unsaved(after) => {
+            ui.label(t!("Сохранить изменения в проекте?"));
+            match buttons(ui, &[t!("сохранить"), t!("не сохранять"), t!("отмена")]) {
+                Some(0) => {
+                    if app.save(false) {
+                        app.after(after.clone(), &ctx);
+                    }
+                    false
+                }
+                Some(1) => {
+                    app.after(after.clone(), &ctx);
+                    false
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+        Dialog::Delete(model) => {
+            let name = if *model {
+                app.studio.model().map(|m| m.name.clone())
+            } else {
+                app.studio.accessory.and_then(|id| app.studio.project.accessory(id)).map(|a| a.name.clone())
+            };
+            let Some(name) = name else { return false };
+            ui.label(t!("Удалить «{}» вместе со всеми ключами?", name));
+            match buttons(ui, &[t!("удалить"), t!("отмена")]) {
+                Some(0) => {
+                    match (*model, app.studio.target, app.studio.accessory) {
+                        (true, Target::Model(id), _) => app.studio.remove_model(id),
+                        (false, _, Some(id)) => app.studio.remove_accessory(id),
+                        _ => {}
+                    }
+                    app.jump = true;
+                    false
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+        Dialog::Numeric => {
+            numeric(app, ui);
+            match buttons(ui, &[t!("записать"), close]) {
+                Some(0) => {
+                    app.register_main();
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+        Dialog::Bias(by) => {
+            ui.label(t!("Сдвинуть центр у всех ключей:"));
+            ui.horizontal(|ui| {
+                for (value, name) in by.iter_mut().zip(["X", "Y", "Z"]) {
+                    ui.label(name);
+                    number(ui, value, 0.05);
+                }
+            });
+            let by = Vec3::from(*by);
+            finish(ui, &done, || app.studio.edit(|s| s.bias_center(by)))
+        }
+        Dialog::Stretch(s) => {
+            ui.horizontal(|ui| {
+                ui.label(t!("кадры"));
+                ui.add(DragValue::new(&mut s.from));
+                ui.label("–");
+                ui.add(DragValue::new(&mut s.to));
+            });
+            ui.horizontal(|ui| {
+                ui.label(t!("во сколько раз"));
+                ui.add(DragValue::new(&mut s.by).speed(0.01).range(0.01..=100.0).max_decimals(3));
+            });
+            let names = if app.studio.target == Target::Stage {
+                [t!("все ключи"), "", ""]
+            } else {
+                [t!("кости"), t!("лицо"), t!("показ, IK, привязка")]
+            };
+            for (on, name) in s.kinds.iter_mut().zip(names).filter(|(_, n)| !n.is_empty()) {
+                ui.checkbox(on, name);
+            }
+            let s = s.clone();
+            finish(ui, &done, || app.studio.edit(|studio| studio.stretch(s.from, s.to, s.by, s.kinds[0], s.kinds[1], s.kinds[2])))
+        }
+        Dialog::ScreenSize(size) => {
+            ui.horizontal(|ui| {
+                ui.label(t!("ширина"));
+                ui.add(DragValue::new(&mut size[0]).range(16..=8192));
+                ui.label(t!("высота"));
+                ui.add(DragValue::new(&mut size[1]).range(16..=8192));
+            });
+            ui.horizontal(|ui| {
+                for (w, h) in [(512, 384), (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1080, 1920)] {
+                    if ui.small_button(format!("{w}×{h}")).clicked() {
+                        *size = [w, h];
+                    }
+                }
+            });
+            let size = *size;
+            finish(ui, &done, || app.studio.edit(|s| s.project.settings.size = size))
+        }
+        Dialog::PasteAt(frame) => {
+            ui.horizontal(|ui| {
+                ui.label(t!("вставить в кадр"));
+                ui.add(DragValue::new(frame));
+            });
+            let frame = *frame;
+            finish(ui, &done, || app.studio.edit(|s| s.paste_keys_at(frame, false)))
+        }
+        Dialog::ShiftLips(by) => {
+            ui.horizontal(|ui| {
+                ui.label(t!("на сколько кадров"));
+                ui.add(DragValue::new(by));
+            });
+            let by = *by;
+            finish(ui, &done, || app.studio.edit(|s| s.shift_panel_keys(mmd_scene::Panel::Mouth, by)))
+        }
+        Dialog::Blink(from, to) => {
+            ui.horizontal(|ui| {
+                ui.label(t!("кадры"));
+                ui.add(DragValue::new(from));
+                ui.label("–");
+                ui.add(DragValue::new(to));
+            });
+            let (from, to) = (*from, *to);
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+            finish(ui, &done, || {
+                if !app.studio.edit(|s| s.random_blinks(from, to, seed)) {
+                    app.fail(t!("у модели нет морфа «まばたき»"));
+                }
+            })
+        }
+        Dialog::ScaleCamera(parts) => {
+            let names = [
+                t!("место X"),
+                t!("место Y"),
+                t!("место Z"),
+                t!("угол X"),
+                t!("угол Y"),
+                t!("угол Z"),
+                t!("расстояние"),
+                t!("угол обзора"),
+            ];
+            scales(ui, parts, &names);
+            let p = *parts;
+            finish(ui, &done, || app.studio.edit(|s| s.scale_camera_keys([p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6], p[7])))
+        }
+        Dialog::ScaleBones(parts) => {
+            scales(ui, parts, &[t!("место X"), t!("место Y"), t!("место Z"), t!("угол X"), t!("угол Y"), t!("угол Z")]);
+            let p = *parts;
+            finish(ui, &done, || app.studio.edit(|s| s.scale_bone_keys([p[0], p[1], p[2]], [p[3], p[4], p[5]])))
+        }
+        Dialog::ScaleMorphs(part) => {
+            scales(ui, std::slice::from_mut(part), &[t!("сила")]);
+            let (by, plus) = *part;
+            finish(ui, &done, || app.studio.edit(|s| s.scale_morph_keys(by, plus)))
+        }
+        Dialog::GroundShadow => {
+            ui.label(t!("0 — чёрная, 2 — белая"));
+            ui.add(egui::Slider::new(&mut app.studio.project.settings.ground_shadow_brightness, 0.0..=2.0));
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::EdgeWidth => {
+            let Some(m) = app.studio.model_mut() else {
+                ui.label(t!("сначала выберите модель"));
+                return buttons(ui, &[close]).is_none();
+            };
+            ui.label(m.name.clone());
+            ui.add(egui::Slider::new(&mut m.edge_width, 0.0..=2.0));
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::EdgeColor => {
+            ui.color_edit_button_srgb(&mut app.studio.project.settings.edge_color);
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::Backdrop(video) => {
+            let set = &mut app.studio.project.settings;
+            let back = if *video { &mut set.video } else { &mut set.picture };
+            ui.label(back.path.as_deref().map(files::name).unwrap_or_default());
+            ui.horizontal(|ui| {
+                ui.label("X");
+                ui.add(DragValue::new(&mut back.x));
+                ui.label("Y");
+                ui.add(DragValue::new(&mut back.y));
+                ui.label(t!("размер"));
+                ui.add(DragValue::new(&mut back.scale).speed(0.01).range(0.01..=100.0).max_decimals(3));
+            });
+            ui.checkbox(&mut back.shown, t!("показывать"));
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::Accessories => {
+            accessories(app, ui);
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::Order(calc) => {
+            order(app, ui, *calc);
+            buttons(ui, &[close]).is_none()
+        }
+        Dialog::Gravity => {
+            let g = &mut app.studio.project.gravity_now;
+            egui::Grid::new("притяжение").show(ui, |ui| {
+                ui.label(t!("ускорение"));
+                number(ui, &mut g.acceleration, 0.05);
+                ui.end_row();
+                for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    ui.label(t!("направление {}", name));
+                    ui.add(egui::Slider::new(&mut g.direction[axis], -1.0..=1.0));
+                    ui.end_row();
+                }
+                ui.checkbox(&mut g.noisy, t!("дрожание"));
+                ui.add_enabled(g.noisy, DragValue::new(&mut g.noise).range(0..=100));
+                ui.end_row();
+            });
+            match buttons(ui, &[t!("записать"), close]) {
+                Some(0) => {
+                    app.studio.edit(|s| s.register_gravity());
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+        Dialog::PhysicsKeys => {
+            ui.label(t!("Физика костей в выбранных ключах:"));
+            match buttons(ui, &[t!("включить"), t!("выключить"), t!("отмена")]) {
+                Some(i @ 0..=1) => {
+                    app.studio.edit(|s| s.set_physics_of_selected_keys(i == 0));
+                    app.jump = true;
+                    false
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+        Dialog::Outside(o) => outside(app, ui, o),
+        Dialog::Names(filter) => names(app, ui, filter),
+        Dialog::Toons => toons(app, ui),
+        Dialog::Video(plan) => crate::export::dialog(app, ui, plan),
+        Dialog::Settings => settings(app, ui),
+    }
+}
+
+/// «ОК» делает и закрывает, «отмена» только закрывает. Enter — то же, что «ОК».
+fn finish(ui: &mut Ui, labels: &[&str], work: impl FnOnce()) -> bool {
+    let entered = ui.input(|i| i.key_pressed(egui::Key::Enter)) && !ui.ctx().text_edit_focused();
+    match buttons(ui, labels) {
+        Some(0) => work(),
+        None if entered => work(),
+        None => return true,
+        _ => {}
+    }
+    false
+}
+
+/// Таблица «умножить и прибавить».
+fn scales(ui: &mut Ui, parts: &mut [(f32, f32)], names: &[&str]) {
+    ui.label(t!("Значения выбранных ключей умножаются и складываются:"));
+    egui::Grid::new("множители").show(ui, |ui| {
+        for ((by, plus), name) in parts.iter_mut().zip(names) {
+            ui.label(*name);
+            ui.label("×");
+            number(ui, by, 0.01);
+            ui.label("+");
+            number(ui, plus, 0.05);
+            ui.end_row();
+        }
+    });
+}
+
+fn numeric(app: &mut App, ui: &mut Ui) {
+    let row = |ui: &mut Ui, name: &str, values: &mut [f32], speed: f32| -> bool {
+        ui.label(name);
+        let changed = values.iter_mut().zip(["X", "Y", "Z"]).fold(false, |changed, (value, axis)| {
+            ui.label(axis);
+            number(ui, value, speed).changed() || changed
+        });
+        ui.end_row();
+        changed
+    };
+    if app.studio.target == Target::Stage {
+        let camera = &mut app.studio.project.camera_now;
+        let (mut place, mut angles) = (camera.target.to_array(), camera.angles());
+        egui::Grid::new("камера числами").show(ui, |ui| {
+            if row(ui, t!("место"), &mut place, 0.05) {
+                camera.target = place.into();
+            }
+            if row(ui, t!("угол"), &mut angles, 0.5) {
+                camera.set_angles(angles);
+            }
+            ui.label(t!("расстояние"));
+            ui.label("");
+            let mut distance = -camera.distance;
+            if number(ui, &mut distance, 0.1).changed() {
+                camera.distance = -distance;
+            }
+            ui.end_row();
+        });
+        return;
+    }
+    let Some(m) = app.studio.model() else { return };
+    let Some(bone) = m.now.bones.get(m.active) else { return };
+    let (mut place, mut angles) = (bone.position.to_array(), mmd_scene::rotation_to_angles(bone.rotation));
+    let own = &m.asset.pmx.bones[m.active];
+    ui.label(egui::RichText::new(shown(&own.name, &own.name_en)).strong());
+    let changed = egui::Grid::new("кость числами")
+        .show(ui, |ui| {
+            let moved = row(ui, t!("место"), &mut place, 0.02);
+            row(ui, t!("угол"), &mut angles, 0.5) || moved
+        })
+        .inner;
+    if changed {
+        app.studio.change_bones(|b| (b.position, b.rotation) = (place.into(), mmd_scene::angles_to_rotation(angles)));
+    }
+}
+
+fn accessories(app: &mut App, ui: &mut Ui) {
+    let count = app.studio.project.accessories.len();
+    let chosen = app.studio.accessory.and_then(|id| app.studio.project.accessories.iter().position(|a| a.id == id));
+    let mut swap = None;
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        for (i, a) in app.studio.project.accessories.iter().enumerate() {
+            if ui.selectable_label(chosen == Some(i), format!("{}. {}", i + 1, a.name)).clicked() {
+                app.studio.accessory = Some(a.id);
+            }
+        }
+    });
+    if let Some(i) = chosen {
+        ui.horizontal(|ui| {
+            ui.label(t!("имя"));
+            ui.text_edit_singleline(&mut app.studio.project.accessories[i].name);
+        });
+        ui.horizontal(|ui| {
+            if ui.add_enabled(i > 0, egui::Button::new(t!("выше"))).clicked() {
+                swap = Some((i, i - 1));
+            }
+            if ui.add_enabled(i + 1 < count, egui::Button::new(t!("ниже"))).clicked() {
+                swap = Some((i, i + 1));
+            }
+        });
+    }
+    if let Some((a, b)) = swap {
+        app.studio.edit(|s| s.project.accessories.swap(a, b));
+    }
+    ui.horizontal(|ui| {
+        ui.label(t!("рисовать после моделей, начиная с номера"));
+        ui.add(DragValue::new(&mut app.studio.project.settings.accessories_after).range(1..=count + 1));
+    });
+}
+
+fn order(app: &mut App, ui: &mut Ui, calc: bool) {
+    // Порядок рисования — порядок моделей в проекте, порядок расчёта — отдельный список.
+    let ids: Vec<Id> = if calc { app.studio.project.order.clone() } else { app.studio.project.models.iter().map(|m| m.id).collect() };
+    let mut swap = None;
+    egui::Grid::new("порядок моделей").striped(true).show(ui, |ui| {
+        for (i, id) in ids.iter().enumerate() {
+            ui.label((i + 1).to_string());
+            ui.label(app.studio.project.model(*id).map_or("", |m| shown(&m.name, &m.name_en)));
+            if ui.add_enabled(i > 0, egui::Button::new(t!("выше"))).clicked() {
+                swap = Some((i, i - 1));
+            }
+            if ui.add_enabled(i + 1 < ids.len(), egui::Button::new(t!("ниже"))).clicked() {
+                swap = Some((i, i + 1));
+            }
+            ui.end_row();
+        }
+    });
+    if let Some((a, b)) = swap {
+        app.studio.edit(|s| if calc { s.project.order.swap(a, b) } else { s.project.models.swap(a, b) });
+        app.jump = true;
+    }
+}
+
+fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
+    let Some(own) = app.studio.model().map(|m| m.id) else { return false };
+    let project = &app.studio.project;
+    let bone_name = |model: Id, bone: usize| {
+        project.model(model).and_then(|m| m.asset.pmx.bones.get(bone)).map_or_else(String::new, |b| shown(&b.name, &b.name_en).to_owned())
+    };
+    let Some(asset) = project.model(own).map(|m| m.asset.clone()) else { return false };
+    egui::Grid::new("привязка").show(ui, |ui| {
+        ui.label(t!("кость этой модели"));
+        egui::ComboBox::from_id_salt("чья")
+            .width(220.0)
+            .selected_text(asset.parentable.get(o.slot).map_or_else(String::new, |b| bone_name(own, *b)))
+            .show_ui(ui, |ui| {
+                for (slot, bone) in asset.parentable.iter().enumerate() {
+                    ui.selectable_value(&mut o.slot, slot, bone_name(own, *bone));
+                }
+            });
+        ui.end_row();
+        ui.label(t!("к какой модели"));
+        let name = o.model.and_then(|id| project.model(id)).map_or(t!("ни к какой"), |m| shown(&m.name, &m.name_en)).to_owned();
+        egui::ComboBox::from_id_salt("к чему").width(220.0).selected_text(name).show_ui(ui, |ui| {
+            ui.selectable_value(&mut o.model, None, t!("ни к какой"));
+            for m in project.models.iter().filter(|m| m.id != own) {
+                if ui.selectable_value(&mut o.model, Some(m.id), shown(&m.name, &m.name_en)).changed() {
+                    o.bone = 0;
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(t!("к какой кости"));
+        if let Some(target) = o.model {
+            let bones = project.model(target).map_or(0, |m| m.asset.pmx.bones.len());
+            egui::ComboBox::from_id_salt("к кости").width(220.0).selected_text(bone_name(target, o.bone)).show_ui(ui, |ui| {
+                for bone in 0..bones {
+                    ui.selectable_value(&mut o.bone, bone, bone_name(target, bone));
+                }
+            });
+        }
+        ui.end_row();
+    });
+    ui.weak(t!("Кость остаётся на том же месте сцены и дальше движется вместе с чужой костью."));
+    match buttons(ui, &[t!("привязать"), t!("записать"), t!("закрыть")]) {
+        Some(0) => {
+            let parent = o.model.map(|model| BoneRef { model, bone: o.bone });
+            let place = parent.and_then(|p| app.stage.bone(p)).unwrap_or_default();
+            if let (Some(bone), Some(pose)) = (asset.parentable.get(o.slot), app.stage.pose(own)) {
+                app.studio.checkpoint();
+                app.studio.attach(*bone, parent, pose, place);
+            }
+            true
+        }
+        Some(1) => {
+            let curves = app.curves_for_key();
+            app.studio.edit(|s| {
+                s.register_show();
+                s.register_bones(curves);
+            });
+            true
+        }
+        Some(_) => false,
+        None => true,
+    }
+}
+
+fn names(app: &mut App, ui: &mut Ui, filter: &mut String) -> bool {
+    let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
+    ui.horizontal(|ui| {
+        ui.label(t!("найти"));
+        ui.text_edit_singleline(filter);
+    });
+    let pmx = &asset.pmx;
+    let mut list: Vec<(&str, &str)> = vec![(&pmx.info.name, &pmx.info.name_en)];
+    list.extend(pmx.bones.iter().map(|b| (b.name.as_str(), b.name_en.as_str())));
+    list.extend(pmx.morphs.iter().map(|m| (m.name.as_str(), m.name_en.as_str())));
+    list.extend(pmx.display_frames.iter().map(|f| (f.name.as_str(), f.name_en.as_str())));
+    let rows: Vec<usize> = (0..list.len())
+        .filter(|i| filter.is_empty() || list[*i].0.contains(filter.as_str()) || list[*i].1.contains(filter.as_str()))
+        .collect();
+    let mut changed = None;
+    egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(360.0).show_rows(ui, 22.0, rows.len(), |ui, range| {
+        for i in &rows[range] {
+            ui.horizontal(|ui| {
+                let (name, english) = list[*i];
+                ui.add_sized([190.0, 20.0], egui::Label::new(name).truncate());
+                let id = ui.scope_id().with(("имя", *i));
+                let mut text = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| english.to_owned());
+                let edit = ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut text));
+                if edit.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                    if text != english {
+                        changed = Some((*i, text));
+                    }
+                } else if edit.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                }
+            });
+        }
+    });
+    if let Some((i, text)) = changed {
+        crate::enhance::change(app, |pmx| {
+            let (bones, morphs) = (pmx.bones.len(), pmx.morphs.len());
+            *match i {
+                0 => &mut pmx.info.name_en,
+                i if i <= bones => &mut pmx.bones[i - 1].name_en,
+                i if i <= bones + morphs => &mut pmx.morphs[i - 1 - bones].name_en,
+                i => &mut pmx.display_frames[i - 1 - bones - morphs].name_en,
+            } = text;
+        });
+    }
+    ui.weak(t!("Меняется модель в проекте. Чтобы имена попали в файл, сохраните модель."));
+    buttons(ui, &[t!("закрыть")]).is_none()
+}
+
+fn toons(app: &mut App, ui: &mut Ui) -> bool {
+    let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
+    let mut change = None;
+    egui::Grid::new("toon").striped(true).show(ui, |ui| {
+        for number in 0..10u8 {
+            let used = asset.pmx.materials.iter().filter(|m| m.toon == mmd_format::pmx::Toon::Shared(number)).count();
+            ui.label(format!("toon{:02}.bmp", number + 1));
+            ui.label(t!("материалов: {}", used));
+            if ui.add_enabled(used > 0, egui::Button::new(t!("заменить…"))).clicked() {
+                change = Some(number);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(number) = change
+        && let Some(path) = app.pick("toon", t!("картинки теней (toon)"), &["bmp", "png", "tga", "jpg"])
+    {
+        crate::enhance::set_toon(app, number, &path);
+    }
+    buttons(ui, &[t!("закрыть")]).is_none()
+}
+
+fn settings(app: &mut App, ui: &mut Ui) -> bool {
+    let before = app.settings.clone();
+    egui::Grid::new("настройки").spacing([16.0, 6.0]).show(ui, |ui| {
+        ui.label(t!("вид окна"));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut app.settings.look, Look::Legacy, t!("как в MMD"));
+            ui.selectable_value(&mut app.settings.look, Look::Modern, t!("новый"));
+        });
+        ui.end_row();
+        ui.label(t!("язык"));
+        ui.horizontal(|ui| languages(app, ui));
+        ui.end_row();
+        ui.label(t!("масштаб"));
+        ui.add(egui::Slider::new(&mut app.settings.scale, 0.75..=2.0).step_by(0.05).update_while_editing(false));
+        ui.end_row();
+        ui.label(t!("цвета вида MMD"));
+        ui.horizontal(|ui| {
+            if ui.button(t!("взять из color.txt")).clicked() {
+                app.run(Command::Colors, &ui.ctx().clone());
+            }
+            if ui.add_enabled(!app.settings.colors.is_empty(), egui::Button::new(t!("обычные"))).clicked() {
+                app.settings.colors.clear();
+            }
+        });
+        ui.end_row();
+        ui.label(t!("новый вид"));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut app.settings.dark, t!("тёмный"));
+            ui.color_edit_button_srgb(&mut app.settings.accent);
+        });
+        ui.end_row();
+        ui.label(t!("громкость"));
+        ui.add(egui::Slider::new(&mut app.settings.volume, 0.0..=1.0));
+        ui.end_row();
+    });
+    if before != app.settings {
+        crate::theme::apply(ui.ctx(), &app.settings);
+        if let Some(player) = &app.player {
+            player.set_volume(app.settings.volume);
+        }
+    }
+    buttons(ui, &[t!("закрыть")]).is_none()
+}
+
+/// Кнопки языков: общие для меню и окна настроек.
+pub fn languages(app: &mut App, ui: &mut Ui) {
+    for (code, name) in std::iter::once(("ru".to_owned(), "Русский".to_owned())).chain(crate::i18n::languages()) {
+        if ui.selectable_label(app.settings.language == code, name).clicked() {
+            crate::i18n::set_language(&code);
+            app.settings.language = code;
+        }
+    }
+}
+
+/// Что правит панель: пригодится заголовку вида.
+pub fn subject(app: &App) -> String {
+    match app.studio.model().filter(|_| app.studio.target != Target::Stage) {
+        None => t!("камера, свет, аксессуары").into(),
+        Some(m) => {
+            let bone = m.asset.pmx.bones.get(m.active).map_or("", |b| shown(&b.name, &b.name_en));
+            format!("{} : {bone}", shown(&m.name, &m.name_en))
+        }
+    }
+}
+
+/// Есть ли у активной кости ключ на этом кадре.
+pub fn keyed(app: &App) -> bool {
+    let channel = match app.studio.model().filter(|_| app.studio.target != Target::Stage) {
+        None => Channel::Camera,
+        Some(m) => Channel::Bone(m.active),
+    };
+    app.studio.lane(channel).and_then(|l| l.has(app.studio.at())).is_some()
+}

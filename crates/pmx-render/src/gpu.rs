@@ -25,6 +25,21 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Цель отрисовки хранит цвет в гамма-пространстве, как MMD.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SAMPLES: u32 = 4;
+
+/// Качество картинки: выбирается при создании отрисовщика.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quality {
+    /// Сглаживание краёв.
+    pub smooth: bool,
+    /// Уменьшенные копии текстур и анизотропия вдали.
+    pub mipmaps: bool,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self { smooth: true, mipmaps: true }
+    }
+}
 const SHADOW_SIZE: u32 = 2048;
 /// Режим показа для шейдера: цвет материала и текстура без света.
 const FLAT_COLOR: f32 = 5.0;
@@ -195,12 +210,19 @@ pub struct RenderTarget {
     pub height: u32,
     pub color: wgpu::Texture,
     pub color_view: wgpu::TextureView,
-    msaa_view: wgpu::TextureView,
+    /// Кадр со сглаживанием; без сглаживания рисуется сразу в `color`.
+    msaa_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
 }
 
 impl RenderTarget {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        Self::with(device, width, height, Quality::default())
+    }
+
+    /// Текстура для отрисовщика с тем же качеством.
+    pub fn with(device: &wgpu::Device, width: u32, height: u32, quality: Quality) -> Self {
+        let samples = if quality.smooth { SAMPLES } else { 1 };
         let (width, height) = (width.max(1), height.max(1));
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = |label, format, sample_count, usage| {
@@ -217,10 +239,28 @@ impl RenderTarget {
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let color = texture("кадр", COLOR_FORMAT, 1, attachment | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let msaa = texture("кадр со сглаживанием", COLOR_FORMAT, SAMPLES, attachment);
-        let depth = texture("глубина", DEPTH_FORMAT, SAMPLES, attachment);
+        let msaa = quality.smooth.then(|| texture("кадр со сглаживанием", COLOR_FORMAT, SAMPLES, attachment));
+        let depth = texture("глубина", DEPTH_FORMAT, samples, attachment);
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { width, height, color_view: view(&color), msaa_view: view(&msaa), depth_view: view(&depth), color }
+        Self { width, height, color_view: view(&color), msaa_view: msaa.as_ref().map(view), depth_view: view(&depth), color }
+    }
+}
+
+impl RenderTarget {
+    /// Куда рисовать и куда сводить сглаженное.
+    fn attachment(&self, load: wgpu::LoadOp<wgpu::Color>, store: wgpu::StoreOp) -> wgpu::RenderPassColorAttachment<'_> {
+        let ops = |store| wgpu::Operations { load, store };
+        match &self.msaa_view {
+            Some(view) => {
+                wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: Some(&self.color_view), ops: ops(store) }
+            }
+            None => wgpu::RenderPassColorAttachment {
+                view: &self.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: ops(wgpu::StoreOp::Store),
+            },
+        }
     }
 }
 
@@ -358,6 +398,11 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with(device, queue, Quality::default())
+    }
+
+    pub fn with(device: &wgpu::Device, queue: &wgpu::Queue, quality: Quality) -> Self {
+        let samples = if quality.smooth { SAMPLES } else { 1 };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("модель"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -528,7 +573,7 @@ impl Renderer {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(spec.fragment),
@@ -785,7 +830,8 @@ impl Renderer {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 8,
+                lod_max_clamp: if quality.mipmaps { 32.0 } else { 0.0 },
+                anisotropy_clamp: if quality.mipmaps { 8 } else { 1 },
                 ..Default::default()
             })
         };
@@ -1153,12 +1199,7 @@ impl Renderer {
             let depth = if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("отдельные модели"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.msaa_view,
-                    depth_slice: None,
-                    resolve_target: Some(&target.color_view),
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
+                color_attachments: &[Some(target.attachment(wgpu::LoadOp::Load, wgpu::StoreOp::Store))],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &target.depth_view,
                     depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
@@ -1243,12 +1284,7 @@ impl Renderer {
         let store = if settings.guests.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("кадр"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.msaa_view,
-                depth_slice: None,
-                resolve_target: Some(&target.color_view),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store },
-            })],
+            color_attachments: &[Some(target.attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth_view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }),

@@ -33,6 +33,8 @@ pub struct Studio {
     pub(crate) frame: f32,
     pub target: Target,
     pub accessory: Option<Id>,
+    /// При правке модели камера и свет идут за ключами; иначе остаются, где их поставили.
+    pub tracking: bool,
     pub clipboard: Option<Clipboard>,
     pub pose: Option<PoseClip>,
     undo: VecDeque<Snapshot>,
@@ -68,7 +70,20 @@ impl Studio {
     /// Перейти на кадр. Незаписанные правки пропадают.
     pub fn seek(&mut self, frame: f32) {
         self.frame = frame.max(0.0);
+        let p = &self.project;
+        let kept = (self.target != Target::Stage && !self.tracking).then(|| (p.camera_now.clone(), p.light_now));
         self.project.seek(self.frame);
+        if let Some(kept) = kept {
+            (self.project.camera_now, self.project.light_now) = kept;
+        }
+    }
+
+    /// Выбрать, что правится. У сцены камера и свет встают по ключам.
+    pub fn set_target(&mut self, target: Target) {
+        self.target = target;
+        if target == Target::Stage {
+            self.project.seek_stage(self.frame);
+        }
     }
 
     pub fn revision(&self) -> u64 {

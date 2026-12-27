@@ -184,12 +184,7 @@ impl Renderer {
         let [r, g, b] = frame.background.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("сцена"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.msaa_view,
-                depth_slice: None,
-                resolve_target: Some(&target.color_view),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Discard },
-            })],
+            color_attachments: &[Some(target.attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), wgpu::StoreOp::Discard))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth_view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
