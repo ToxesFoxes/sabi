@@ -1,6 +1,7 @@
 //! Картинка и видео позади сцены.
 
 use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::{egui, egui_wgpu, egui_wgpu::wgpu};
 use mmd_scene::{Backdrop, Settings};
@@ -36,9 +37,53 @@ impl Still {
     }
 }
 
+/// Просьба показать секунду видео; `true` — ответ нужен обязательно.
+type Wish = (f64, bool);
+
+/// Фоновое видео: читает и разжимает его отдельный поток.
+struct Film {
+    ask: Sender<Wish>,
+    images: Receiver<Option<image::RgbaImage>>,
+    asked: f64,
+    size: [u32; 2],
+    still: Option<Still>,
+}
+
+impl Film {
+    fn open(path: &Path, ctx: &egui::Context) -> Result<Self, String> {
+        let (ask, wishes) = channel::<Wish>();
+        let (give, images) = channel();
+        let (tell, opened) = channel();
+        let (path, ctx) = (path.to_owned(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut movie = match crate::media::Movie::open(&path) {
+                Ok(movie) => movie,
+                Err(e) => return drop(tell.send(Err(e))),
+            };
+            let _ = tell.send(Ok(movie.size().into()));
+            while let Ok(mut wish) = wishes.recv() {
+                // Если просьбы копятся, нужна только последняя.
+                while !wish.1
+                    && let Ok(newer) = wishes.try_recv()
+                {
+                    wish = newer;
+                }
+                let image = movie.frame(wish.0);
+                if (image.is_some() || wish.1) && give.send(image).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        let size = opened.recv().map_err(|e| e.to_string())??;
+        Ok(Self { ask, images, asked: f64::NAN, size, still: None })
+    }
+}
+
 #[derive(Default)]
 pub struct Backs {
     picture: Option<Still>,
+    film: Option<Film>,
 }
 
 impl Backs {
@@ -56,7 +101,28 @@ impl Backs {
         self.picture.as_ref().map_or([1, 1], |s| s.pixels.dimensions().into())
     }
 
-    pub fn load_video(&mut self, _path: &Path, _ctx: &egui::Context) {}
+    /// Открыть видео. Возвращает размер его кадра.
+    pub fn load_video(&mut self, path: &Path, ctx: &egui::Context) -> Result<[u32; 2], String> {
+        self.film = None;
+        let film = Film::open(path, ctx)?;
+        let size = film.size;
+        self.film = Some(film);
+        Ok(size)
+    }
+
+    /// Показать эту секунду видео; `wait` — дождаться кадра, а не брать тот, что готов.
+    pub fn film(&mut self, seconds: f64, wait: bool, gpu: &egui_wgpu::RenderState, renderer: &Renderer) {
+        let Some(film) = &mut self.film else { return };
+        if (seconds != film.asked || wait) && film.ask.send((seconds, wait)).is_ok() {
+            film.asked = seconds;
+        }
+        let first = if wait { film.images.recv().ok().flatten() } else { None };
+        if let Some(pixels) = film.images.try_iter().flatten().last().or(first) {
+            let mut still = Still { pixels, picture: None };
+            still.upload(gpu, renderer);
+            film.still = Some(still);
+        }
+    }
 
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -64,15 +130,21 @@ impl Backs {
 
     /// Отрисовщик сменился: картинки надо загрузить в видеопамять ещё раз.
     pub fn refresh(&mut self, gpu: &egui_wgpu::RenderState, renderer: &Renderer) {
-        if let Some(still) = &mut self.picture {
+        for still in self.picture.iter_mut().chain(self.film.as_mut().and_then(|f| f.still.as_mut())) {
             still.upload(gpu, renderer);
         }
     }
 
     /// Что и где стоит на кадре этого размера.
     pub fn cloths(&self, settings: &Settings, size: [f32; 2]) -> Vec<Backcloth<'_>> {
-        let still = self.picture.as_ref().and_then(|s| Some((s.picture.as_ref()?, s.pixels.dimensions())));
-        [place(still, &settings.picture, size[0])].into_iter().flatten().collect()
+        fn ready_picture(s: Option<&Still>) -> Option<(&Picture, (u32, u32))> {
+            s.and_then(|s| Some((s.picture.as_ref()?, s.pixels.dimensions())))
+        }
+        let film = self.film.as_ref().and_then(|f| f.still.as_ref());
+        [place(ready_picture(film), &settings.video, size[0]), place(ready_picture(self.picture.as_ref()), &settings.picture, size[0])]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 

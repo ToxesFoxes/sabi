@@ -19,7 +19,11 @@ pub const FPS: f32 = 30.0;
 impl Wave {
     pub fn load(path: &Path) -> Result<Self, String> {
         let data = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
-        Self::parse(path, &data)
+        // Не WAV — может быть, MP3 или другое, что умеет проигрывать сама Windows.
+        Self::parse(path, &data).or_else(|e| {
+            let (rate, samples) = crate::media::sound(path).ok_or(e)?;
+            Ok(Self { path: path.to_owned(), rate, samples })
+        })
     }
 
     pub fn parse(path: &Path, data: &[u8]) -> Result<Self, String> {

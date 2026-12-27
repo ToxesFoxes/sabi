@@ -20,6 +20,9 @@ const PICTURES: &[&str] = &["png", "bmp", "jpg", "jpeg", "tga"];
 impl App {
     /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
     pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
+        if self.headless {
+            return None;
+        }
         let mut dialog = rfd::FileDialog::new().set_title(title).add_filter(title, extensions);
         if let Some(folder) = self.settings.folders.get(kind).filter(|f| self.settings.same_folder && f.is_dir()) {
             dialog = dialog.set_directory(folder);
@@ -30,6 +33,9 @@ impl App {
     }
 
     pub(crate) fn pick_new(&mut self, kind: &str, title: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        if self.headless {
+            return None;
+        }
         let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
         for extension in extensions {
             dialog = dialog.add_filter(extension.to_uppercase(), &[*extension]);

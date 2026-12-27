@@ -17,7 +17,7 @@ fn shot() {
     let own = Settings { language: get("SABI_LANG").unwrap_or_else(|| "en".into()), look, ..Settings::default() };
     own.save(&settings).unwrap();
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
-    let launch = Launch { files, settings: Some(settings.clone()) };
+    let launch = Launch { files, settings: Some(settings.clone()), headless: true };
     let mut harness = Harness::builder()
         .with_size(size.unwrap_or(vec2(1584.0, 971.0)))
         .with_max_steps(1)

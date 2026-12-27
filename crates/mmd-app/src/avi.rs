@@ -1,0 +1,301 @@
+//! Запись AVI: без сжатия или кадрами JPEG, со звуком PCM. Файлы больше гигабайта
+//! делятся на части по правилам OpenDML, поэтому длинное видео не обрывается на 2 ГБ.
+
+use std::io::{Result, Seek, SeekFrom, Write};
+
+/// Сколько данных кладётся в одну часть RIFF.
+const PART: u64 = 1 << 30;
+/// Записей в одном указателе ix и указателей на поток.
+const PIECES: usize = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Coding {
+    Raw,
+    Jpeg,
+}
+
+struct Entry {
+    at: u64,
+    size: u32,
+}
+
+#[derive(Default)]
+struct Track {
+    /// Куски нынешней части: место данных и их размер.
+    fresh: Vec<Entry>,
+    /// Готовые указатели: место, размер и сколько в них единиц времени.
+    done: Vec<(u64, u32, u32)>,
+    /// Место таблицы указателей в заголовке.
+    table: u64,
+    length_at: u64,
+    length: u32,
+    biggest: u32,
+}
+
+pub struct Avi<W: Write + Seek> {
+    out: W,
+    coding: Coding,
+    sound: Option<(u32, u16)>,
+    tracks: Vec<Track>,
+    riff: u64,
+    movi: u64,
+    frames_at: [u64; 2],
+    first_frames: u32,
+    old_index: Vec<([u8; 4], u32, u32)>,
+    parts: u32,
+}
+
+impl<W: Write + Seek> Avi<W> {
+    /// `sound` — частота и число каналов.
+    pub fn new(out: W, [w, h]: [u32; 2], fps: u32, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
+        let count = 1 + usize::from(sound.is_some());
+        let mut avi = Self {
+            out,
+            coding,
+            sound,
+            tracks: (0..count).map(|_| Track::default()).collect(),
+            riff: 0,
+            movi: 0,
+            frames_at: [0; 2],
+            first_frames: 0,
+            old_index: Vec::new(),
+            parts: 0,
+        };
+        avi.riff = avi.open(b"RIFF", Some(b"AVI "))?;
+        let head = avi.open(b"LIST", Some(b"hdrl"))?;
+        let whole = Self::stride(w) * h;
+        let main = avi.open(b"avih", None)?;
+        avi.words(&[1_000_000 / fps.max(1), 0, 0, 0x910])?;
+        avi.frames_at[0] = avi.out.stream_position()?;
+        avi.words(&[0, 0, count as u32, whole, w, h, 0, 0, 0, 0])?;
+        avi.close(main)?;
+
+        let list = avi.open(b"LIST", Some(b"strl"))?;
+        let strh = avi.open(b"strh", None)?;
+        let kind = if coding == Coding::Jpeg { b"MJPG" } else { b"DIB " };
+        avi.out.write_all(b"vids")?;
+        avi.out.write_all(kind)?;
+        avi.words(&[0, 0, 0, 1, fps, 0])?;
+        avi.length_field(0)?;
+        avi.words(&[whole, u32::MAX, 0, 0, w | h << 16])?;
+        avi.close(strh)?;
+        let strf = avi.open(b"strf", None)?;
+        let compression = if coding == Coding::Jpeg { u32::from_le_bytes(*b"MJPG") } else { 0 };
+        avi.words(&[40, w, h, 1 | 24 << 16, compression, whole, 0, 0, 0, 0])?;
+        avi.close(strf)?;
+        avi.table(0)?;
+        avi.close(list)?;
+
+        if let Some((rate, channels)) = sound {
+            let block = u32::from(channels) * 2;
+            let list = avi.open(b"LIST", Some(b"strl"))?;
+            let strh = avi.open(b"strh", None)?;
+            avi.out.write_all(b"auds\0\0\0\0")?;
+            avi.words(&[0, 0, 0, block, rate * block, 0])?;
+            avi.length_field(1)?;
+            avi.words(&[rate * block, u32::MAX, block, 0, 0])?;
+            avi.close(strh)?;
+            let strf = avi.open(b"strf", None)?;
+            avi.words(&[1 | u32::from(channels) << 16, rate, rate * block, block | 16 << 16])?;
+            avi.close(strf)?;
+            avi.table(1)?;
+            avi.close(list)?;
+        }
+        let odml = avi.open(b"LIST", Some(b"odml"))?;
+        let dmlh = avi.open(b"dmlh", None)?;
+        avi.frames_at[1] = avi.out.stream_position()?;
+        avi.words(&[0; 62])?;
+        avi.close(dmlh)?;
+        avi.close(odml)?;
+        avi.close(head)?;
+        avi.movi = avi.open(b"LIST", Some(b"movi"))?;
+        Ok(avi)
+    }
+
+    fn stride(width: u32) -> u32 {
+        (width * 3).next_multiple_of(4)
+    }
+
+    fn words(&mut self, values: &[u32]) -> Result<()> {
+        values.iter().try_for_each(|v| self.out.write_all(&v.to_le_bytes()))
+    }
+
+    /// Начать блок. Возвращает место его размера.
+    fn open(&mut self, name: &[u8; 4], kind: Option<&[u8; 4]>) -> Result<u64> {
+        self.out.write_all(name)?;
+        let at = self.out.stream_position()?;
+        self.words(&[0])?;
+        kind.map_or(Ok(()), |k| self.out.write_all(k))?;
+        Ok(at)
+    }
+
+    fn close(&mut self, at: u64) -> Result<()> {
+        let end = self.out.stream_position()?;
+        self.patch(at, (end - at - 4) as u32)?;
+        if (end - at) % 2 == 1 { self.out.write_all(&[0]) } else { Ok(()) }
+    }
+
+    fn patch(&mut self, at: u64, value: u32) -> Result<()> {
+        let end = self.out.stream_position()?;
+        self.out.seek(SeekFrom::Start(at))?;
+        self.words(&[value])?;
+        self.out.seek(SeekFrom::Start(end)).map(|_| ())
+    }
+
+    fn length_field(&mut self, track: usize) -> Result<()> {
+        self.tracks[track].length_at = self.out.stream_position()?;
+        self.words(&[0])
+    }
+
+    fn id(&self, track: usize) -> [u8; 4] {
+        match (track, self.coding) {
+            (0, Coding::Raw) => *b"00db",
+            (0, Coding::Jpeg) => *b"00dc",
+            _ => *b"01wb",
+        }
+    }
+
+    /// Пустая таблица указателей: заполняется в конце.
+    fn table(&mut self, track: usize) -> Result<()> {
+        let indx = self.open(b"indx", None)?;
+        self.tracks[track].table = self.out.stream_position()?;
+        let id = u32::from_le_bytes(self.id(track));
+        self.words(&[4, 0, id, 0, 0, 0])?;
+        self.words(&[0; PIECES * 4])?;
+        self.close(indx)
+    }
+
+    fn chunk(&mut self, track: usize, data: &[u8], length: u32) -> Result<()> {
+        if self.out.stream_position()? - self.riff + data.len() as u64 > PART && !self.tracks[0].fresh.is_empty() {
+            self.finish_part()?;
+            self.riff = self.open(b"RIFF", Some(b"AVIX"))?;
+            self.movi = self.open(b"LIST", Some(b"movi"))?;
+        }
+        let id = self.id(track);
+        let at = self.open(&id, None)?;
+        self.out.write_all(data)?;
+        self.close(at)?;
+        if self.parts == 0 {
+            // Место в старом указателе считается от слова «movi».
+            self.old_index.push((id, (at - self.movi - 8) as u32, data.len() as u32));
+        }
+        let t = &mut self.tracks[track];
+        t.fresh.push(Entry { at: at + 4, size: data.len() as u32 });
+        t.length += length;
+        t.biggest = t.biggest.max(data.len() as u32);
+        Ok(())
+    }
+
+    /// Кадр: строки сверху вниз по четыре байта RGBA.
+    pub fn frame(&mut self, image: &image::RgbaImage) -> Result<()> {
+        let data = match self.coding {
+            Coding::Raw => {
+                let (w, h) = image.dimensions();
+                let stride = Self::stride(w) as usize;
+                let mut data = vec![0; stride * h as usize];
+                for (row, line) in image.as_raw().chunks_exact(w as usize * 4).rev().zip(data.chunks_exact_mut(stride)) {
+                    for (from, to) in row.as_chunks::<4>().0.iter().zip(line.as_chunks_mut::<3>().0) {
+                        *to = [from[2], from[1], from[0]];
+                    }
+                }
+                data
+            }
+            Coding::Jpeg => jpeg(image)?,
+        };
+        self.chunk(0, &data, 1)
+    }
+
+    /// Звук этого кадра: каналы вперемежку.
+    pub fn sound(&mut self, samples: &[i16]) -> Result<()> {
+        let Some((_, channels)) = self.sound.filter(|_| !samples.is_empty()) else { return Ok(()) };
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        self.chunk(1, &data, (samples.len() / usize::from(channels)) as u32)
+    }
+
+    fn finish_part(&mut self) -> Result<()> {
+        for track in 0..self.tracks.len() {
+            let fresh = std::mem::take(&mut self.tracks[track].fresh);
+            let Some(first) = fresh.first() else { continue };
+            let (base, id) = (first.at, u32::from_le_bytes(self.id(track)));
+            let place = self.out.stream_position()?;
+            let at = self.open(if track == 0 { b"ix00" } else { b"ix01" }, None)?;
+            self.words(&[2 | 1 << 24, fresh.len() as u32, id, base as u32, (base >> 32) as u32, 0])?;
+            for e in &fresh {
+                self.words(&[(e.at - base) as u32, e.size])?;
+            }
+            self.close(at)?;
+            let size = (self.out.stream_position()? - place) as u32;
+            let block = self.sound.map_or(2, |(_, c)| u32::from(c) * 2);
+            let length = if track == 0 { fresh.len() as u32 } else { fresh.iter().map(|e| e.size / block).sum() };
+            self.tracks[track].done.push((place, size, length));
+        }
+        self.close(self.movi)?;
+        if self.parts == 0 {
+            self.first_frames = self.tracks[0].length;
+            let index = self.open(b"idx1", None)?;
+            for (id, at, size) in std::mem::take(&mut self.old_index) {
+                self.out.write_all(&id)?;
+                self.words(&[0x10, at, size])?;
+            }
+            self.close(index)?;
+        }
+        self.parts += 1;
+        self.close(self.riff)
+    }
+
+    pub fn finish(mut self) -> Result<W> {
+        self.finish_part()?;
+        self.patch(self.frames_at[0], self.first_frames)?;
+        self.patch(self.frames_at[1], self.tracks[0].length)?;
+        for t in std::mem::take(&mut self.tracks) {
+            self.patch(t.length_at, t.length)?;
+            self.patch(t.length_at + 4, t.biggest)?;
+            self.patch(t.table + 4, t.done.len().min(PIECES) as u32)?;
+            for (i, (at, size, length)) in t.done.iter().take(PIECES).enumerate() {
+                for (k, value) in [*at as u32, (*at >> 32) as u32, *size, *length].into_iter().enumerate() {
+                    self.patch(t.table + 24 + (i * 16 + k * 4) as u64, value)?;
+                }
+            }
+        }
+        self.out.flush()?;
+        Ok(self.out)
+    }
+}
+
+fn jpeg(image: &image::RgbaImage) -> Result<Vec<u8>> {
+    let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+    let mut data = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 92).encode_image(&rgb).map_err(std::io::Error::other)?;
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_add_up() {
+        let sound = Some((48_000, 2));
+        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [5, 3], 30, Coding::Raw, sound).unwrap();
+        for i in 0..4 {
+            avi.frame(&image::RgbaImage::from_pixel(5, 3, image::Rgba([i, 2, 3, 255]))).unwrap();
+            avi.sound(&[7; 3200]).unwrap();
+        }
+        let data = avi.finish().unwrap().into_inner();
+        let long = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        assert_eq!(long(4) as usize, data.len() - 8);
+        // Старый указатель: у каждой записи по её месту стоит то же имя и тот же размер.
+        let find = |name: &[u8]| data.windows(4).position(|w| w == name).unwrap();
+        let (movi, index) = (find(b"movi"), find(b"idx1"));
+        assert_eq!(long(index + 4), 8 * 16);
+        for i in 0..8 {
+            let entry = index + 8 + i * 16;
+            let at = movi + long(entry + 8) as usize;
+            assert_eq!(data[entry..entry + 4], data[at..at + 4]);
+            assert_eq!(long(entry + 12), long(at + 4));
+        }
+        // Синий, зелёный, красный; строка дополнена до четырёх байт.
+        let first = movi + long(index + 16) as usize;
+        assert_eq!((long(first + 4), &data[first + 8..first + 11]), (48, [3, 2, 0].as_slice()));
+    }
+}

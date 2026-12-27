@@ -1987,6 +1987,7 @@ dependencies = [
  "sabi-ui",
  "serde",
  "serde_json",
+ "windows",
  "winresource",
 ]
 

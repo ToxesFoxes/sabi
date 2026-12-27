@@ -57,6 +57,11 @@ impl Studio {
         studio
     }
 
+    /// Запомнить, на каком кадре стоит уже расставленный проект.
+    pub fn look_at(&mut self, frame: f32) {
+        self.frame = frame;
+    }
+
     pub fn frame(&self) -> f32 {
         self.frame
     }

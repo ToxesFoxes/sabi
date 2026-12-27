@@ -8,7 +8,8 @@ use mmd_app::settings::Settings;
 use mmd_app::{APP_NAME, App, Launch};
 
 fn main() -> eframe::Result {
-    let launch = Launch { settings: Settings::default_path(), files: std::env::args_os().skip(1).map(PathBuf::from).collect() };
+    let launch =
+        Launch { settings: Settings::default_path(), files: std::env::args_os().skip(1).map(PathBuf::from).collect(), headless: false };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)

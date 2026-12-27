@@ -1,13 +1,20 @@
 //! Запись картинок и видео.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use eframe::egui;
-use mmd_scene::{Staging, Target};
+use mmd_scene::{Project, Staging};
 use pmx_render::{RenderTarget, read_back};
 
 use crate::app::App;
+use crate::avi::{Avi, Coding};
 use crate::cast::Shown;
+use crate::media::Mp4;
+use crate::sound::{FPS, Wave};
 
 /// Нарисовать нынешнюю сцену без сетки и значков.
 pub fn frame(app: &mut App, target: &RenderTarget) -> Result<image::RgbaImage, String> {
@@ -38,20 +45,26 @@ pub fn picture(app: &mut App, path: &Path) -> Result<(), String> {
     done.map_err(|e| t!("не удалось сохранить: {}", e))
 }
 
-/// Идущая запись видео.
-pub struct Export {
-    pub frame: u32,
+/// Чем сжать видео.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Mp4,
+    Jpeg,
+    Raw,
 }
 
-/// Сделать очередную часть записи: окно при этом живо.
-pub fn step(app: &mut App, _ctx: &egui::Context) {
-    if app.export.is_none() {
-        return;
+impl Format {
+    const ALL: [Self; 3] = [Self::Mp4, Self::Jpeg, Self::Raw];
+
+    fn name(self) -> &'static str {
+        match self {
+            Format::Mp4 => "MP4, H.264",
+            Format::Jpeg => t!("AVI, кадры JPEG"),
+            Format::Raw => t!("AVI без сжатия"),
+        }
     }
-    let was = (app.studio.frame(), app.studio.target);
-    app.stand(was.0, Staging::Jump);
-    if was.1 == Target::Stage {
-        app.export = None;
+    fn extension(self) -> &'static str {
+        if self == Format::Mp4 { "mp4" } else { "avi" }
     }
 }
 
@@ -59,16 +72,239 @@ pub fn step(app: &mut App, _ctx: &egui::Context) {
 pub struct Plan {
     pub from: u32,
     pub to: u32,
+    pub fps: u32,
+    pub format: Format,
+    pub sound: bool,
+    /// Мегабит в секунду для MP4.
+    pub rate: u32,
 }
 
 impl Plan {
     pub fn new(app: &App) -> Self {
-        Self { from: 0, to: app.studio.project.last_frame() }
+        let set = &app.studio.project.settings;
+        let [w, h] = set.size;
+        // Столько, чтобы мелкие узоры ткани не рассыпались на квадраты.
+        let rate = (u64::from(w) * u64::from(h) * 60 / 10_000_000).clamp(8, 160) as u32;
+        let to = if set.to > 0 { set.to } else { app.studio.project.last_frame() };
+        Self { from: set.from, to, fps: 60, format: Format::Mp4, sound: app.player.is_some(), rate }
     }
 }
 
-pub fn dialog(_app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
-    ui.add(egui::DragValue::new(&mut plan.from));
-    ui.add(egui::DragValue::new(&mut plan.to));
-    true
+/// Окно вывода видео. Возвращает, оставить ли его открытым.
+pub fn dialog(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
+    let mut open = true;
+    egui::Grid::new("вывод видео").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label(t!("вид файла"));
+        egui::ComboBox::from_id_salt("вид файла").selected_text(plan.format.name()).width(170.0).show_ui(ui, |ui| {
+            for format in Format::ALL {
+                ui.selectable_value(&mut plan.format, format, format.name());
+            }
+        });
+        ui.end_row();
+        ui.label(t!("размер картинки"));
+        let size = &mut app.studio.project.settings.size;
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut size[0]).range(16..=16384));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut size[1]).range(16..=16384));
+        });
+        ui.end_row();
+        ui.label(t!("кадры"));
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut plan.from).range(0..=plan.to));
+            ui.label("–");
+            ui.add(egui::DragValue::new(&mut plan.to).range(plan.from..=u32::MAX));
+        });
+        ui.end_row();
+        ui.label(t!("кадров в секунде"));
+        ui.horizontal(|ui| {
+            for fps in [24, 30, 60] {
+                ui.selectable_value(&mut plan.fps, fps, fps.to_string());
+            }
+        });
+        ui.end_row();
+        if plan.format == Format::Mp4 {
+            ui.label(t!("мегабит в секунду"));
+            ui.add(egui::DragValue::new(&mut plan.rate).range(1..=400));
+            ui.end_row();
+        }
+    });
+    ui.add_enabled(app.player.is_some(), egui::Checkbox::new(&mut plan.sound, t!("со звуком")));
+    let seconds = (plan.to - plan.from) as f32 / FPS;
+    ui.weak(t!("длина: {} с", format!("{seconds:.1}")));
+    let too_big = plan.format == Format::Mp4 && app.studio.project.settings.size.iter().any(|s| *s > 4096 || s % 2 == 1);
+    if too_big {
+        ui.label(t!("Для MP4 стороны картинки должны быть чётными и не больше 4096."));
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!too_big, egui::Button::new(t!("записать…"))).clicked() {
+            let name = app.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "video".into(), |n| n.to_string_lossy().into_owned());
+            let extension = plan.format.extension();
+            if let Some(path) = app.pick_new("видео", t!("записать видео"), &format!("{name}.{extension}"), &[extension])
+            {
+                match Export::start(app, &path, plan) {
+                    Ok(export) => app.export = Some(export),
+                    Err(e) => app.fail(e),
+                }
+                open = false;
+            }
+        }
+        open &= !ui.button(t!("отмена")).clicked();
+    });
+    open
+}
+
+/// Кадр и его звук.
+type Piece = (image::RgbaImage, Vec<i16>);
+
+/// Идущая запись видео: рисует окно, сжимает и пишет отдельный поток.
+pub struct Export {
+    path: PathBuf,
+    target: RenderTarget,
+    send: Option<SyncSender<Piece>>,
+    writer: Option<JoinHandle<Result<(), String>>>,
+    sound: Option<(Arc<Wave>, u32)>,
+    from: u32,
+    fps: u32,
+    done: u32,
+    count: u32,
+    /// Проект и кадр до записи: незаписанные правки возвращаются на место.
+    before: Option<(Project, f32)>,
+}
+
+impl Export {
+    pub fn start(app: &mut App, path: &Path, plan: &Plan) -> Result<Self, String> {
+        app.stop();
+        let size = app.studio.project.settings.size;
+        // Кодировщики MP4 знают только две частоты.
+        let rate = |wave: &Wave| if wave.rate == 44_100 { 44_100 } else { 48_000 };
+        let sound = app.player.as_ref().filter(|_| plan.sound).map(|p| (p.wave.clone(), rate(&p.wave)));
+        let heard = sound.as_ref().map(|s| (s.1, 2));
+        let (send, receive) = sync_channel::<Piece>(3);
+        let (own, format, fps, bits) = (path.to_owned(), plan.format, plan.fps, plan.rate.saturating_mul(1_000_000));
+        let writer = std::thread::spawn(move || write(&own, size, format, fps, bits, heard, &receive));
+        let frames = plan.to.saturating_sub(plan.from);
+        Ok(Self {
+            path: path.to_owned(),
+            target: RenderTarget::with(&app.gpu.device, size[0], size[1], app.quality),
+            send: Some(send),
+            writer: Some(writer),
+            sound,
+            from: plan.from,
+            fps: plan.fps,
+            done: 0,
+            count: (u64::from(frames) * u64::from(plan.fps) / 30) as u32 + 1,
+            before: Some((app.studio.project.clone(), app.studio.frame())),
+        })
+    }
+
+    pub fn progress(&self) -> f32 {
+        self.done as f32 / self.count.max(1) as f32
+    }
+
+    /// Звук одного кадра видео.
+    fn heard(&self) -> Vec<i16> {
+        let Some((wave, rate)) = &self.sound else { return Vec::new() };
+        let place = |frame: u32| u64::from(frame) * u64::from(*rate) / u64::from(self.fps);
+        let start = f64::from(self.from) / f64::from(FPS);
+        (place(self.done)..place(self.done + 1))
+            .flat_map(|i| {
+                let at = (start + i as f64 / f64::from(*rate)) * f64::from(wave.rate);
+                let (index, part) = (at as usize, at.fract() as f32);
+                let [a, b] = [index, index + 1].map(|k| wave.samples.get(k).copied().unwrap_or_default());
+                [0, 1].map(|c| ((a[c] + (b[c] - a[c]) * part).clamp(-1.0, 1.0) * 32767.0) as i16)
+            })
+            .collect()
+    }
+}
+
+fn write(
+    path: &Path,
+    size: [u32; 2],
+    format: Format,
+    fps: u32,
+    bits: u32,
+    sound: Option<(u32, u16)>,
+    receive: &Receiver<Piece>,
+) -> Result<(), String> {
+    if format == Format::Mp4 {
+        let mut out = Mp4::create(path, size, fps, bits, sound)?;
+        for (image, heard) in receive {
+            out.frame(&image)?;
+            out.sound(&heard)?;
+        }
+        return out.finish();
+    }
+    let coding = if format == Format::Raw { Coding::Raw } else { Coding::Jpeg };
+    let work = || -> std::io::Result<()> {
+        let file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
+        let mut out = Avi::new(file, size, fps, coding, sound)?;
+        for (image, heard) in receive {
+            out.frame(&image)?;
+            out.sound(&heard)?;
+        }
+        out.finish().map(|_| ())
+    };
+    work().map_err(|e| e.to_string())
+}
+
+/// Сделать очередную часть записи: окно при этом живо.
+pub fn step(app: &mut App, ctx: &egui::Context) {
+    let Some(mut export) = app.export.take() else { return };
+    let began = Instant::now();
+    let mut cancelled = false;
+    egui::Modal::new(egui::Id::unique("идёт запись")).show(ctx, |ui| {
+        ui.set_width(320.0);
+        ui.label(t!("Записывается видео: {}", crate::files::name(&export.path)));
+        ui.add(egui::ProgressBar::new(export.progress()).show_percentage());
+        ui.weak(t!("кадр {} из {}", export.done, export.count));
+        cancelled = ui.button(t!("прервать")).clicked();
+    });
+    let mut failed = None;
+    while !cancelled && failed.is_none() && export.done < export.count && began.elapsed().as_millis() < 60 {
+        let frame = export.from as f32 + export.done as f32 * FPS / export.fps as f32;
+        let staging = if export.done == 0 { Staging::Jump } else { Staging::Advance(1.0 / export.fps as f32) };
+        app.stand(frame, staging);
+        app.film(true);
+        let heard = export.heard();
+        match self::frame(app, &export.target) {
+            Ok(image) => {
+                // Поток записи закрылся раньше времени — причина придёт от него.
+                if export.send.as_ref().is_none_or(|s| s.send((image, heard)).is_err()) {
+                    export.done = export.count;
+                }
+            }
+            Err(e) => failed = Some(e),
+        }
+        export.done += 1;
+    }
+    ctx.request_repaint();
+    if !cancelled && failed.is_none() {
+        if export.done < export.count {
+            app.export = Some(export);
+            return;
+        }
+        export.send = None;
+        if export.writer.as_ref().is_some_and(|w| !w.is_finished()) {
+            export.done = export.count;
+            app.export = Some(export);
+            return;
+        }
+    }
+    export.send = None;
+    let written = export.writer.take().map_or(Ok(()), |w| w.join().unwrap_or_else(|_| Err("panic".into())));
+    if let Some((project, frame)) = export.before.take() {
+        app.studio.project = project;
+        app.studio.look_at(frame);
+        app.jump = true;
+    }
+    if cancelled {
+        let _ = std::fs::remove_file(&export.path);
+        app.say(t!("запись видео прервана"));
+    } else if let Err(e) = failed.map_or(written, Err) {
+        app.fail(t!("не удалось записать видео: {}", e));
+    } else {
+        app.say(t!("видео записано: {}", crate::files::name(&export.path)));
+    }
 }

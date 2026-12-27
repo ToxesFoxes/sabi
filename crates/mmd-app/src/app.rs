@@ -27,6 +27,8 @@ pub struct Launch {
     pub files: Vec<PathBuf>,
     /// Файл настроек; без него программа берёт обычные и ничего не записывает.
     pub settings: Option<PathBuf>,
+    /// Работа без человека: системные окна выбора файла не открываются, звук молчит.
+    pub headless: bool,
 }
 
 /// Идущее проигрывание.
@@ -102,6 +104,7 @@ pub struct App {
     pub(crate) aim: (bool, bool),
     /// «track»: камера идёт за костью.
     pub(crate) trace: bool,
+    pub(crate) headless: bool,
     /// Свёрнутые панели прежнего вида, по биту на панель.
     pub(crate) folded: u8,
 }
@@ -148,6 +151,7 @@ impl App {
             ik: 0,
             aim: (false, false),
             trace: false,
+            headless: launch.headless,
             folded: 0,
         };
         app.studio.tracking = app.settings.tracking;
@@ -292,7 +296,10 @@ impl App {
             self.backs.load_picture(path, &self.gpu, &self.renderer);
         }
         if let Some(path) = &settings.video.path {
-            self.backs.load_video(path, ctx);
+            // Проект остаётся рабочим и без видео.
+            if let Err(e) = self.backs.load_video(path, ctx) {
+                self.say(format!("{}: {e}", files::name(path)));
+            }
         }
         self.studio.project.settings = settings;
         self.studio.mark_saved();
@@ -314,7 +321,7 @@ impl App {
         self.timeline.follow(frame as f32);
     }
 
-    pub(crate) fn save_project(&mut self, path: &Path) -> bool {
+    pub fn save_project(&mut self, path: &Path) -> bool {
         let pmm = self.studio.project.to_pmm(self.studio.at(), self.studio.target);
         match mmd_format::write_file(path, &pmm.to_bytes()) {
             Ok(()) => {
@@ -385,12 +392,42 @@ impl App {
 
     pub(crate) fn load_back_video(&mut self, path: &Path) {
         let ctx = self.view.ctx.clone();
-        self.backs.load_video(path, &ctx.unwrap_or_default());
-        let video = &mut self.studio.project.settings.video;
-        (video.path, video.shown) = (Some(path.to_owned()), true);
+        match self.backs.load_video(path, &ctx.unwrap_or_default()) {
+            Ok(size) => {
+                let settings = &mut self.studio.project.settings;
+                settings.video = backdrop::fitted(path, size, settings.size);
+            }
+            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+        }
+    }
+
+    /// Поставить фоновое видео на нынешний кадр.
+    pub(crate) fn film(&mut self, wait: bool) {
+        if self.studio.project.settings.video.shown {
+            self.backs.film(f64::from(self.studio.frame() / FPS), wait, &self.gpu, &self.renderer);
+        }
     }
 
     // ─────────────── проигрывание ───────────────
+
+    pub fn is_recording(&self) -> bool {
+        self.export.is_some()
+    }
+
+    /// Начать запись видео в файл; вид файла — по расширению.
+    pub fn record(&mut self, path: &Path, frames: std::ops::RangeInclusive<u32>, fps: u32) -> Result<(), String> {
+        let mut plan = crate::export::Plan::new(self);
+        (plan.from, plan.to, plan.fps) = (*frames.start(), *frames.end(), fps);
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) {
+            plan.format = crate::export::Format::Jpeg;
+        }
+        self.export = Some(crate::export::Export::start(self, path, &plan)?);
+        Ok(())
+    }
+
+    pub fn close_dialogs(&mut self) {
+        self.dialogs.clear();
+    }
 
     pub fn is_playing(&self) -> bool {
         self.play.is_some()
@@ -415,6 +452,7 @@ impl App {
 
     fn sound_from(&mut self, frame: f32) {
         if !self.settings.sound_off
+            && !self.headless
             && let Some(player) = &mut self.player
             && !player.play(frame)
         {
@@ -568,7 +606,7 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context) {
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
-        if ctx.text_edit_focused() || self.dialogs.iter().any(Dialog::is_modal) {
+        if ctx.text_edit_focused() || self.export.is_some() || self.dialogs.iter().any(Dialog::is_modal) {
             return;
         }
         let mut pressed: Vec<Command> = Vec::new();
@@ -650,7 +688,10 @@ impl eframe::App for App {
         self.drops(&ctx);
         self.keys(&ctx);
         let seconds = self.tick();
-        self.settle(seconds);
+        if self.export.is_none() {
+            self.settle(seconds);
+            self.film(false);
+        }
         crate::export::step(self, &ctx);
 
         if self.view.full_screen {

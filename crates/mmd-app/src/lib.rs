@@ -4,6 +4,7 @@
 extern crate sabi_ui;
 
 mod app;
+mod avi;
 mod backdrop;
 pub mod cast;
 mod colors;
@@ -16,6 +17,7 @@ mod files;
 mod i18n;
 mod legacy;
 mod lips;
+mod media;
 mod modern;
 mod run;
 pub mod settings;
