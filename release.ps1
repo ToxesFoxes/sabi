@@ -20,7 +20,9 @@ $archive = "$folder.zip"
 if (-not (Test-Path "$folder\LICENSE.txt")) { throw "В $folder нет LICENSE.txt: GPL требует прикладывать её" }
 $commit = git rev-parse --short "v$Version^{commit}"
 $built = (Get-Item "$folder\sabi.exe").VersionInfo.ProductVersion
-if ($built -notlike "$Version (*, $commit)") { throw "Сборка не от метки v${Version}: «$built», а нужен $commit" }
+# В 0.1.0 номер в файл ещё не вписывался.
+if (-not $built) { Write-Warning "В sabi.exe нет номера версии" }
+elseif ($built -notlike "$Version (*, $commit)") { throw "Сборка не от метки v${Version}: «$built», а нужен $commit" }
 
 # Описание выпуска — раздел этой версии из CHANGELOG.md.
 $news = [IO.File]::ReadAllText("$PSScriptRoot\CHANGELOG.md").Replace("`r", '')

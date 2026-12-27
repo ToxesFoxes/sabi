@@ -1,8 +1,8 @@
 # Sabi
 
-Редактор моделей MikuMikuDance (PMX 2.0 и 2.1, PMD), написанный заново на Rust. Замена PMX Editor, который давно не обновляется.
+**Sabi** (錆, «ржавчина») — редактор моделей MikuMikuDance (PMX 2.0 и 2.1, PMD), написанный на Rust. Замена PMX Editor, который давно не обновляется.
 
-*A MikuMikuDance model editor (PMX 2.0/2.1, PMD) rewritten in Rust. The interface is available in Russian, English, Japanese and Chinese.*
+*Sabi (錆, "rust") is a MikuMikuDance model editor (PMX 2.0/2.1, PMD) written in Rust. The interface is available in Russian, English, Japanese and Chinese.*
 
 - Файл, который не правили, сохраняется байт в байт таким же.
 - Кости, морфы, веса, физика, материалы, UV, сетка: списками и мышью в 3D-виде.

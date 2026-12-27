@@ -262,12 +262,19 @@ impl Default for Settings {
     }
 }
 
+/// Папка настроек. Пробные сборки звались PMX Rusted: их папка с настройками
+/// и точками возврата переезжает целиком, а если занята — служит дальше.
+fn home(base: &Path) -> PathBuf {
+    let (new, old) = (base.join("Sabi"), base.join("PMX Rusted"));
+    if new.exists() || !old.exists() || std::fs::rename(&old, &new).is_ok() { new } else { old }
+}
+
 impl Settings {
     /// Место файла настроек по умолчанию.
     pub fn default_path() -> Option<PathBuf> {
         let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")).map(PathBuf::from);
         let base = base.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-        Some(base?.join("Sabi").join("settings.json"))
+        Some(home(&base?).join("settings.json"))
     }
 
     /// Прочитать настройки. Испорченный или отсутствующий файл даёт обычные.
@@ -305,6 +312,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_the_old_name_moves_once() {
+        let base = std::env::temp_dir().join(format!("sabi-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(home(&base), base.join("Sabi"), "первый запуск");
+        std::fs::create_dir_all(base.join("PMX Rusted/history")).unwrap();
+        std::fs::write(base.join("PMX Rusted/history/точка"), "1").unwrap();
+        assert_eq!(home(&base), base.join("Sabi"));
+        assert!(base.join("Sabi/history/точка").exists() && !base.join("PMX Rusted").exists());
+        // Прежняя версия снова завела свою папку: новую она не затирает.
+        std::fs::create_dir_all(base.join("PMX Rusted")).unwrap();
+        assert_eq!(home(&base), base.join("Sabi"));
+        assert!(base.join("Sabi/history/точка").exists() && base.join("PMX Rusted").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn settings_survive_the_disk_and_broken_files() {

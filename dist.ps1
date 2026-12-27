@@ -3,63 +3,86 @@
 #
 # Новый выпуск: поднять version в Cargo.toml, описать его в CHANGELOG.md (по-английски),
 # закоммитить, поставить метку (git tag -a v<версия>) и запустить этот файл.
+#
+# Прежняя версия: dist.ps1 -Old 0.3.0 — соберётся из своей метки.
+param([string]$Old)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
-$version = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
-if (-not $version) { throw 'В Cargo.toml не найдена версия' }
-$news = [IO.File]::ReadAllText("$PSScriptRoot\CHANGELOG.md")
-if ($news -notmatch "(?m)^## $([regex]::Escape($version)) — ") { throw "В CHANGELOG.md нет версии $version" }
-
-$commit = git rev-parse --short HEAD
-if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
-# Плюс: в сборку попали правки, которых в этом коммите нет.
-if (git status --porcelain) { $commit += '+' }
-$tag = git tag --points-at HEAD --list "v$version"
-if ($commit.EndsWith('+') -or -not $tag) { Write-Warning "Это не выпуск: на коммите нет метки v$version или есть незакоммиченные правки" }
-
-$env:PMX_BUILD = "$(Get-Date -Format 'yyyy-MM-dd'), $commit"
+# Исходники прежней версии лежат вне этой папки: иначе cargo взял бы здешние настройки сборки.
+$source = $PSScriptRoot
+$output = "$PSScriptRoot\target"
+if ($Old) {
+    $source = Join-Path $env:TEMP "sabi-$Old"
+    $output = "$PSScriptRoot\target\old"
+    git worktree add --quiet --detach $source "v$Old"
+    if ($LASTEXITCODE -ne 0) { throw 'git worktree failed' }
+}
 try {
-    cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-} finally {
-    Remove-Item Env:PMX_BUILD
-}
+    Set-Location $source
 
-$target = Join-Path $PSScriptRoot "dist\Sabi $version"
-if (Get-Process sabi, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
-if (Test-Path $target) { Remove-Item $target -Recurse -Force }
-New-Item -ItemType Directory -Force $target, "$target\lang" | Out-Null
-Copy-Item 'target\release\sabi.exe', 'target\release\pmx.exe' $target
-Copy-Item 'plugins' $target -Recurse
-Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
-Copy-Item 'docs\*.txt' $target
-Copy-Item 'LICENSE' "$target\LICENSE.txt"
-Copy-Item 'CHANGELOG.md' $target
+    $version = [regex]::Match([IO.File]::ReadAllText("$source\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
+    if (-not $version) { throw 'В Cargo.toml не найдена версия' }
+    $news = [IO.File]::ReadAllText("$PSScriptRoot\CHANGELOG.md")
+    if ($news -notmatch "(?m)^## $([regex]::Escape($version)) — ") { throw "В CHANGELOG.md нет версии $version" }
 
-# Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
-$sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
-$list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
-$texts = [ordered]@{}
-$packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p pmx-app -p pmx-cli --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
-if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
-foreach ($line in $packages) {
-    if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
-    $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
-    $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $folder) { throw "Не найден исходник библиотеки $name" }
-    [void]$list.Append("$name — $license`n")
-    Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
-        $text = [IO.File]::ReadAllText($_.FullName).Replace("`r", '').Trim()
-        if (-not $texts.Contains($text)) { $texts[$text] = [Collections.Generic.List[string]]::new() }
-        if (-not $texts[$text].Contains($name)) { $texts[$text].Add($name) }
+    $commit = git rev-parse --short HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
+    # Плюс: в сборку попали правки, которых в этом коммите нет.
+    if (git status --porcelain) { $commit += '+' }
+    $tag = git tag --points-at HEAD --list "v$version"
+    if ($commit.EndsWith('+') -or -not $tag) { Write-Warning "Это не выпуск: на коммите нет метки v$version или есть незакоммиченные правки" }
+
+    $env:PMX_BUILD = "$(Get-Date -Format 'yyyy-MM-dd'), $commit"
+    try {
+        cargo build --release --locked --target-dir $output
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    } finally {
+        Remove-Item Env:PMX_BUILD
     }
+
+    $target = Join-Path $PSScriptRoot "dist\Sabi $version"
+    if (Get-Process sabi, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
+    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+    New-Item -ItemType Directory -Force $target | Out-Null
+    Copy-Item "$output\release\sabi.exe", "$output\release\pmx.exe" $target
+    Copy-Item 'LICENSE' "$target\LICENSE.txt"
+    # В первых версиях есть ещё не всё.
+    if (Test-Path 'plugins') { Copy-Item 'plugins' $target -Recurse }
+    if (Test-Path 'docs') { Copy-Item 'docs\*.txt' $target }
+    if (Test-Path 'CHANGELOG.md') { Copy-Item 'CHANGELOG.md' $target }
+    if (Test-Path 'crates\pmx-app\lang') {
+        New-Item -ItemType Directory "$target\lang" | Out-Null
+        Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
+    }
+
+    # Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
+    $sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
+    $list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
+    $texts = [ordered]@{}
+    $packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p pmx-app -p pmx-cli --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+    foreach ($line in $packages) {
+        if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
+        $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
+        $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $folder) { throw "Не найден исходник библиотеки $name" }
+        [void]$list.Append("$name — $license`n")
+        Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName).Replace("`r", '').Trim()
+            if (-not $texts.Contains($text)) { $texts[$text] = [Collections.Generic.List[string]]::new() }
+            if (-not $texts[$text].Contains($name)) { $texts[$text].Add($name) }
+        }
+    }
+    foreach ($text in $texts.Keys) { [void]$list.Append("`n$('=' * 80)`n$($texts[$text] -join ', ')`n$('=' * 80)`n`n$text`n") }
+    [IO.File]::WriteAllText("$target\Лицензии библиотек.txt", $list.ToString().Replace("`n", "`r`n"))
+
+    $archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
+    Compress-Archive -Path $target -DestinationPath $archive -Force
+
+    Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length
+    "$archive ($([math]::Round((Get-Item $archive).Length / 1MB, 1)) МБ), сборка $version ($commit)"
+} finally {
+    Set-Location $PSScriptRoot
+    if ($Old) { git worktree remove --force $source }
 }
-foreach ($text in $texts.Keys) { [void]$list.Append("`n$('=' * 80)`n$($texts[$text] -join ', ')`n$('=' * 80)`n`n$text`n") }
-[IO.File]::WriteAllText("$target\Лицензии библиотек.txt", $list.ToString().Replace("`n", "`r`n"))
-
-$archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
-Compress-Archive -Path $target -DestinationPath $archive -Force
-
-Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length
-"$archive ($([math]::Round((Get-Item $archive).Length / 1MB, 1)) МБ), сборка $version ($commit)"
