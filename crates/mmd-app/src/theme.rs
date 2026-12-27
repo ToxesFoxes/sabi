@@ -135,7 +135,8 @@ fn visuals(dark: bool, legacy: bool, accent: Color32) -> egui::Visuals {
         [(&mut v.widgets.inactive, idle), (&mut v.widgets.hovered, hover), (&mut v.widgets.active, hover), (&mut v.widgets.open, hover)]
     {
         state.weak_bg_fill = fill;
-        state.bg_fill = fill;
+        // Ею закрашены флажки и дорожки ползунков: они должны быть видны на панели.
+        state.bg_fill = if legacy { fill } else { mix(fill, text, 0.16) };
         state.corner_radius = CornerRadius::same(if legacy { 4 } else { 5 });
         state.expansion = 0.0;
     }

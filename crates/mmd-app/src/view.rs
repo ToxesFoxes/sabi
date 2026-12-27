@@ -561,9 +561,16 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     }
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let font = theme::serif;
+    let modern = app.settings.look == crate::settings::Look::Modern;
     let words = if app.view.local { t!("оси кости") } else { t!("оси сцены") };
     let zone = corner_words(rect);
-    painter.text(zone.center(), Align2::CENTER_CENTER, words, font(23.0), Color32::from_rgb(68, 78, 214));
+    painter.text(
+        zone.center(),
+        Align2::CENTER_CENTER,
+        words,
+        if modern { FontId::proportional(16.0) } else { font(23.0) },
+        Color32::from_rgb(68, 78, 214),
+    );
     let bone = handle(app);
     for turns in [true, false] {
         let able = app.studio.target == Target::Stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });

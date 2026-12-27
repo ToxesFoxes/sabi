@@ -269,3 +269,47 @@ fn video_is_recorded() {
         assert!(size > 1000, "{name}: {size}");
     }
 }
+
+#[test]
+fn the_new_look_edits_the_same_project() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("новый вид");
+    let mut h = with_model(&folder, Look::Modern);
+    run(&mut h, Command::NextFrame);
+    click(&mut h, "записать: blink");
+    assert!(h.state().studio().model().unwrap().morphs[0].get(1).is_some(), "ключ морфа записан");
+    h.query_all_by_role_and_label(Role::Button, "камера, свет, тени").next().expect("строка сцены").click();
+    (0..2).for_each(|_| h.step());
+    assert_eq!(h.state().studio().target, Target::Stage);
+    click(&mut h, "вид как в MMD");
+    // В прежнем виде та же сцена: поле кадра показывает тот же кадр.
+    assert!(h.query_by_role_and_label(Role::TextInput, "кадр").is_some());
+    assert_eq!(h.state().studio().at(), 1);
+}
+
+#[test]
+fn keys_are_chosen_and_moved_on_the_timeline() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("шкала");
+    let mut h = with_model(&folder, Look::Modern);
+    h.state_mut().studio_mut().seek(5.0);
+    h.step();
+    run(&mut h, Command::Register);
+    let cells = h.get_by_label("шкала кадров").rect();
+    // Ширина кадра — 12 точек, высота строки — 20; первая строка — главная кость.
+    let at = |frame: f32| cells.left_top() + vec2((frame + 0.5) * 12.0, 10.0);
+    h.hover_at(at(5.0));
+    h.step();
+    h.drag_at(at(5.0));
+    h.step();
+    for frame in [6.0, 7.0, 8.0] {
+        h.hover_at(at(frame));
+        h.step();
+    }
+    h.drop_at(at(8.0));
+    (0..2).for_each(|_| h.step());
+    let bone = |h: &Harness<App>, frame| h.state().studio().model().unwrap().bones[0].get(frame).is_some();
+    assert!(!bone(&h, 5) && bone(&h, 8), "ключ переехал с 5 на 8");
+    run(&mut h, Command::Undo);
+    assert!(bone(&h, 5) && !bone(&h, 8), "и вернулся одной отменой");
+}

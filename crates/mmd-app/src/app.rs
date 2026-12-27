@@ -684,6 +684,9 @@ impl eframe::App for App {
                 }
             });
         }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.studio.end_edit();
+        }
         self.poll(&ctx);
         self.drops(&ctx);
         self.keys(&ctx);

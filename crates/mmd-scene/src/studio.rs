@@ -39,6 +39,8 @@ pub struct Studio {
     pub pose: Option<PoseClip>,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Тянущаяся правка: её метка и номер правки, при котором она началась.
+    along: Option<(u64, u64)>,
     /// Растёт с каждой правкой: по нему видно, сохранён ли проект.
     revision: u64,
     saved: u64,
@@ -114,6 +116,20 @@ impl Studio {
         }
         self.redo.clear();
         self.revision += 1;
+    }
+
+    /// Правка, которая тянется: пока `tag` тот же и между делом ничего не меняли, отмена одна на всё.
+    pub fn edit_along<R>(&mut self, tag: u64, change: impl FnOnce(&mut Self) -> R) -> R {
+        if self.along != Some((tag, self.revision)) {
+            self.checkpoint();
+            self.along = Some((tag, self.revision));
+        }
+        change(self)
+    }
+
+    /// Мышь отпустили: следующая правка — уже другая.
+    pub fn end_edit(&mut self) {
+        self.along = None;
     }
 
     /// Правка, которую можно отменить.

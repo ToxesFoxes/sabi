@@ -7,8 +7,9 @@ use mmd_scene::{Channel, RangeKind, Studio, Target};
 use crate::app::App;
 use crate::i18n::shown;
 
-#[derive(Default)]
 pub struct Timeline {
+    /// Ширина кадра в новом виде.
+    pub zoom: f32,
     /// Первая видимая строка и первый видимый кадр.
     pub row: f32,
     pub first: f32,
@@ -60,6 +61,24 @@ pub struct Look {
     pub gothic: bool,
     /// Ключи можно таскать мышью, а у щелчка правой кнопкой есть меню.
     pub modern: bool,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            zoom: 12.0,
+            row: 0.0,
+            first: 0.0,
+            centre: None,
+            from: None,
+            moving: None,
+            last: None,
+            stage_row: 0,
+            range: (None, None),
+            kind: 0,
+            rows_shown: 0,
+        }
+    }
 }
 
 impl Timeline {
@@ -172,15 +191,17 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     let all = names.union(cells).union(header);
     let hovered = ui.rect_contains_pointer(all);
     if hovered {
-        let (wheel, along) = ui.input(|i| {
+        let (wheel, along, zooming) = ui.input(|i| {
             let wheel: egui::Vec2 = i
                 .events
                 .iter()
                 .map(|e| if let egui::Event::MouseWheel { delta, .. } = e { *delta } else { vec2(0.0, 0.0) })
                 .fold(vec2(0.0, 0.0), |a, b| a + b);
-            (wheel, i.modifiers.shift || i.modifiers.command)
+            (wheel, i.modifiers.shift || i.modifiers.command && !look.modern, i.modifiers.command && look.modern)
         });
-        if along {
+        if zooming {
+            // Колесо с Ctrl в новом виде меняет ширину кадра.
+        } else if along {
             time.first = (time.first - (wheel.y + wheel.x) * 5.0).max(0.0);
         } else {
             time.row = (time.row - wheel.y * 3.0).clamp(0.0, rows.len().saturating_sub(fits) as f32);
@@ -205,7 +226,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         let odd = (top + i) % 2;
         let strip = |r: Rect| Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), size.y)).intersect(r);
         painter.rect_filled(strip(cells), 0.0, if chosen { look.chosen[1 - odd] } else { look.cells[1 - odd] });
-        painter.rect_filled(strip(names), 0.0, look.names[1 - odd]);
+        painter.rect_filled(strip(names), 0.0, if chosen && look.modern { look.chosen[1 - odd] } else { look.names[1 - odd] });
         painter.hline(names.x_range(), y - 0.5, Stroke::new(1.0, look.name_line));
         painter.hline(cells.x_range(), y - 0.5, Stroke::new(1.0, look.cell_line));
         let Some(row) = row else { continue };
@@ -232,23 +253,34 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         }
     }
     let grid = painter.with_clip_rect(cells);
+    // Подписи не должны налезать друг на друга, а частые линии — сливаться.
+    let steps = [5, 10, 30, 60, 150, 300, 600];
+    let step = if look.gothic { 5 } else { steps.into_iter().find(|s| *s as f32 * size.x >= 38.0).unwrap_or(600) };
+    let dense = size.x < 6.0;
     for i in 0..=columns.ceil() as u32 {
         let frame = first as u32 + i;
         let x = column(frame as f32).round() + 0.5;
         if x > cells.right() {
             break;
         }
-        let fifth = frame.is_multiple_of(5);
-        grid.vline(x, cells.y_range(), Stroke::new(1.0, if fifth { look.fifth } else { look.every }));
+        let fifth = frame.is_multiple_of(step);
         let current = frame == now.floor() as u32;
+        if dense && !fifth && !current {
+            continue;
+        }
+        grid.vline(x, cells.y_range(), Stroke::new(1.0, if fifth { look.fifth } else { look.every }));
         if fifth || current {
-            let near = !current && (frame as f32 - now.floor()).abs() < 2.0;
+            let near = !current && (frame as f32 - now.floor()).abs() < if look.gothic { 2.0 } else { 24.0 / size.x };
             if !near {
                 let color = if current { look.current } else { look.number };
                 let at = pos2(x, header.center().y);
                 if look.gothic {
                     crate::theme::bold(&painter, at, Align2::CENTER_CENTER, &frame.to_string(), look.font.size, color);
                 } else {
+                    if current {
+                        painter.rect_filled(Rect::from_center_size(at, vec2(30.0, 15.0)), 4.0, look.current);
+                    }
+                    let color = if current { Color32::WHITE } else { color };
                     painter.text(at, Align2::CENTER_CENTER, frame.to_string(), look.font.clone(), color);
                 }
             }
@@ -294,7 +326,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
                 }
                 continue;
             }
-            marks.push(diamond(at, (size.x.min(size.y) * 0.5 - 1.0).min(6.0), fill, look.keys[3]));
+            marks.push(diamond(at, (size.x.min(size.y) * 0.5 - 1.0).clamp(3.0, 6.0), fill, look.keys[3]));
         }
     }
     grid.extend(marks);
@@ -316,10 +348,16 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         && let Some(at) = ui.input(|i| i.pointer.press_origin())
     {
         let (row, frame) = (row_at(at.y), frame_at(at.x));
-        let on_selected =
-            rows.get(row).is_some_and(|r| r.channels.iter().any(|c| app.studio.lane(*c).and_then(|l| l.has(frame)) == Some(true)));
-        if look.modern && on_selected {
+        // Взяли невыбранный ключ — едет он один; взяли выбранный — едут все выбранные.
+        let under = rows.get(row).filter(|_| look.modern).and_then(|r| {
+            let found = r.channels.iter().filter_map(|c| app.studio.lane(*c)?.has(frame)).reduce(|a, b| a || b)?;
+            Some((r, found))
+        });
+        if let Some((row, selected)) = under {
             app.studio.checkpoint();
+            if !selected {
+                app.studio.select_key(&row.channels, frame, add);
+            }
             app.timeline.moving = Some((frame, 0));
         } else {
             app.timeline.from = Some((row, frame));

@@ -3229,6 +3229,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "sabi-ui"
 version = "0.5.0"
+dependencies = [
+ "egui",
+]
 
 [[package]]
 name = "scoped-tls"

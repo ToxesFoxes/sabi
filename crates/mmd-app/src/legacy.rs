@@ -354,7 +354,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         app.studio.project.camera_now.set_angles(angles);
     } else if changed {
         let value = (place.into(), mmd_scene::angles_to_rotation(angles));
-        app.studio.edit(|s| {
+        app.studio.edit_along(1, |s| {
             let active = s.model().map_or(0, |m| m.active);
             if let Some(m) = s.model_mut() {
                 (m.now.bones[active].position, m.now.bones[active].rotation) = value;

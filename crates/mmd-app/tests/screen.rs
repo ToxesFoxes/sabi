@@ -21,6 +21,7 @@ fn shot() {
     let mut harness = Harness::builder()
         .with_size(size.unwrap_or(vec2(1584.0, 971.0)))
         .with_max_steps(1)
+        .with_context_setup(|ctx| ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new())))
         .wgpu()
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
     for _ in 0..3000 {

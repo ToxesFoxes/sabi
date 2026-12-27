@@ -31,7 +31,7 @@ fn mix(a: Vec3, b: Vec3, curves: &[Curve], t: f32) -> Vec3 {
     Vec3::from_array(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * ease(curves[i], t)))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoneValue {
     pub position: Vec3,
     pub rotation: Quat,
@@ -73,7 +73,7 @@ impl Blend for ShowValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraValue {
     /// Точка, на которую смотрит камера.
     pub target: Vec3,

@@ -6,3 +6,4 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+egui = { version = "0.38.1", default-features = false }
