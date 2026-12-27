@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, DragValue, Ui};
-use mmd_scene::{BoneRef, Channel, Id, Resolution, Target};
+use mmd_scene::{BoneRef, Id, Resolution, Target};
 use pmx_render::glam::Vec3;
 
 use crate::app::App;
@@ -25,17 +25,17 @@ pub enum After {
 /// Куда привязать кость и как она потом стоит.
 #[derive(Clone)]
 pub struct Outside {
-    slot: usize,
-    model: Option<Id>,
-    bone: usize,
+    pub slot: usize,
+    pub model: Option<Id>,
+    pub bone: usize,
 }
 
 #[derive(Clone)]
 pub struct Stretch {
-    from: u32,
-    to: u32,
-    by: f32,
-    kinds: [bool; 3],
+    pub from: u32,
+    pub to: u32,
+    pub by: f32,
+    pub kinds: [bool; 3],
 }
 
 pub enum Dialog {
@@ -71,6 +71,7 @@ pub enum Dialog {
     Outside(Outside),
     Names(String),
     Toons,
+    Rig(crate::rig::Rig),
     Video(crate::export::Plan),
     Settings,
 }
@@ -129,6 +130,7 @@ impl Dialog {
             Dialog::Outside(_) => C::OutsideParent.label().into(),
             Dialog::Names(_) => C::EnglishNames.label().into(),
             Dialog::Toons => C::ToonTextures.label().into(),
+            Dialog::Rig(_) => C::PhysicsModel.label().into(),
             Dialog::Video(_) => C::ExportVideo.label().into(),
             Dialog::Settings => C::Settings.label().into(),
         }
@@ -177,7 +179,25 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     if !matches!(dialog, Dialog::Missing(_) | Dialog::Unsaved(_)) {
         window = window.open(&mut stay);
     }
-    window.show(ctx, |ui| keep = body(app, ui, dialog));
+    let rig = matches!(dialog, Dialog::Rig(_));
+    if app.settings.look == Look::Legacy || rig {
+        let mut edge = egui::Frame::window(&ctx.global_style()).inner_margin(0.0);
+        if rig {
+            // Окно физики в обоих видах одно, светлое.
+            edge = edge.fill(egui::Color32::from_gray(240));
+        }
+        let mut closed = false;
+        window.title_bar(false).frame(edge).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            closed = crate::sheets::frame(ui, &title, |ui| {
+                keep = crate::sheets::show(app, ui, dialog)
+                    .unwrap_or_else(|| egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| body(app, ui, dialog)).inner);
+            });
+        });
+        stay = !closed || matches!(dialog, Dialog::Missing(_) | Dialog::Unsaved(_));
+    } else {
+        window.show(ctx, |ui| keep = body(app, ui, dialog));
+    }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(dialog, Dialog::Missing(_)) {
         keep = false;
     }
@@ -185,6 +205,9 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         && let Dialog::Gravity | Dialog::Numeric = dialog
     {
         ctx.request_repaint();
+    }
+    if !(keep && stay) {
+        crate::sheets::forget(ctx, dialog);
     }
     keep && stay
 }
@@ -357,12 +380,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
                 ui.add(DragValue::new(to));
             });
             let (from, to) = (*from, *to);
-            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-            finish(ui, &done, || {
-                if !app.studio.edit(|s| s.random_blinks(from, to, seed)) {
-                    app.fail(t!("у модели нет морфа «まばたき»"));
-                }
-            })
+            finish(ui, &done, || blink(app, from, to))
         }
         Dialog::ScaleCamera(parts) => {
             let names = [
@@ -469,6 +487,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         Dialog::Outside(o) => outside(app, ui, o),
         Dialog::Names(filter) => names(app, ui, filter),
         Dialog::Toons => toons(app, ui),
+        Dialog::Rig(rig) => crate::rig::show(app, ui, rig),
         Dialog::Video(plan) => crate::export::dialog(app, ui, plan),
         Dialog::Settings => settings(app, ui),
     }
@@ -647,24 +666,40 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     ui.weak(t!("Кость остаётся на том же месте сцены и дальше движется вместе с чужой костью."));
     match buttons(ui, &[t!("привязать"), t!("записать"), t!("закрыть")]) {
         Some(0) => {
-            let parent = o.model.map(|model| BoneRef { model, bone: o.bone });
-            let place = parent.and_then(|p| app.stage.bone(p)).unwrap_or_default();
-            if let (Some(bone), Some(pose)) = (asset.parentable.get(o.slot), app.stage.pose(own)) {
-                app.studio.checkpoint();
-                app.studio.attach(*bone, parent, pose, place);
-            }
+            attach(app, o);
             true
         }
         Some(1) => {
-            let curves = app.curves_for_key();
-            app.studio.edit(|s| {
-                s.register_show();
-                s.register_bones(curves);
-            });
+            register_attached(app);
             true
         }
         Some(_) => false,
         None => true,
+    }
+}
+
+pub fn attach(app: &mut App, o: &Outside) {
+    let Some((own, asset)) = app.studio.model().map(|m| (m.id, m.asset.clone())) else { return };
+    let parent = o.model.map(|model| BoneRef { model, bone: o.bone });
+    let place = parent.and_then(|p| app.stage.bone(p)).unwrap_or_default();
+    if let (Some(bone), Some(pose)) = (asset.parentable.get(o.slot), app.stage.pose(own)) {
+        app.studio.checkpoint();
+        app.studio.attach(*bone, parent, pose, place);
+    }
+}
+
+pub fn register_attached(app: &mut App) {
+    let curves = app.curves_for_key();
+    app.studio.edit(|s| {
+        s.register_show();
+        s.register_bones(curves);
+    });
+}
+
+pub fn blink(app: &mut App, from: u32, to: u32) {
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+    if !app.studio.edit(|s| s.random_blinks(from, to, seed)) {
+        app.fail(t!("у модели нет морфа «まばたき»"));
     }
 }
 
@@ -785,7 +820,7 @@ fn settings(app: &mut App, ui: &mut Ui) -> bool {
 
 /// Кнопки языков: общие для меню и окна настроек.
 pub fn languages(app: &mut App, ui: &mut Ui) {
-    for (code, name) in std::iter::once(("ru".to_owned(), "Русский".to_owned())).chain(crate::i18n::languages()) {
+    for (code, name) in crate::i18n::languages() {
         if ui.selectable_label(app.settings.language == code, name).clicked() {
             crate::i18n::set_language(&code);
             app.settings.language = code;
@@ -806,13 +841,4 @@ pub fn subject(app: &App) -> String {
             format!("{} : {bone}", shown(&m.name, &m.name_en))
         }
     }
-}
-
-/// Есть ли у активной кости ключ на этом кадре.
-pub fn keyed(app: &App) -> bool {
-    let channel = match app.studio.model().filter(|_| app.studio.target != Target::Stage) {
-        None => Channel::Camera,
-        Some(m) => Channel::Bone(m.active),
-    };
-    app.studio.lane(channel).and_then(|l| l.has(app.studio.at())).is_some()
 }

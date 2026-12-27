@@ -1,0 +1,694 @@
+//! Окна прежнего вида. Места взяты из ресурсов MMD и записаны в тех же единицах: четверть
+//! ширины и восьмая часть высоты буквы.
+
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use mmd_scene::{Id, Target};
+
+use crate::app::App;
+use crate::colors::Colors;
+use crate::dialogs::{Dialog, Outside};
+use crate::files;
+use crate::i18n::shown;
+use crate::theme;
+use crate::widgets::{Classic, fit};
+
+const UNIT: egui::Vec2 = vec2(1.75, 1.875);
+const LINE: Color32 = Color32::from_rgb(220, 220, 220);
+
+pub struct Sheet<'a> {
+    c: Classic<'a>,
+}
+
+impl<'a> Sheet<'a> {
+    pub fn new(ui: &'a mut Ui, w: f32, h: f32) -> Self {
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h) * UNIT, Sense::hover());
+        let mut c = Classic::new(ui, rect.min, Colors::default());
+        (c.ink, c.framed) = (Color32::BLACK, true);
+        Self { c }
+    }
+
+    pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(self.c.origin + vec2(x, y) * UNIT, vec2(w, h) * UNIT)
+    }
+
+    /// Подпись; слишком длинная ужимается до `w`.
+    pub fn text(&mut self, x: f32, y: f32, w: f32, text: &str) {
+        let place = self.at(x, y, w, 8.0);
+        let font = fit(self.c.ui, text, theme::dialog(12.0), place.width());
+        self.c.ui.painter().text(place.left_center(), Align2::LEFT_CENTER, text, font, Color32::BLACK);
+    }
+
+    pub fn number(&mut self, name: &str, x: f32, y: f32, w: f32, value: f32, digits: usize) -> Option<f32> {
+        let place = self.at(x, y, w, 12.0);
+        self.c.number(name, place, value, digits, true)
+    }
+
+    pub fn field(&mut self, name: &str, x: f32, y: f32, w: f32, value: &str) -> Option<String> {
+        let place = self.at(x, y, w, 12.0);
+        self.c.field(name, place, value, true)
+    }
+
+    pub fn button(&mut self, [x, y, w, h]: [f32; 4], text: &str, enabled: bool) -> bool {
+        let place = self.at(x, y, w, h);
+        self.c.button(place, text, false, enabled).clicked()
+    }
+
+    pub fn combo(&mut self, name: &str, x: f32, y: f32, w: f32, items: &[String], chosen: Option<usize>, enabled: bool) -> Option<usize> {
+        let place = Rect::from_min_size(self.at(x, y, w, 0.0).min, vec2(w * UNIT.x, 22.0));
+        self.c.combo(name, place, items, chosen, enabled)
+    }
+
+    pub fn check(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
+        let place = self.at(x, y, w, 8.0);
+        let at = place.min - self.c.origin;
+        self.c.check(at.x, at.y, place.width(), text, on, true)
+    }
+
+    pub fn radio(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
+        let place = self.at(x, y, w, 8.0);
+        let at = place.min - self.c.origin;
+        self.c.radio(at.x, at.y, place.width(), text, on, true) && !on
+    }
+
+    pub fn slider(&mut self, name: &str, [x, y, w]: [f32; 3], value: f32, ends: (f32, f32)) -> Option<f32> {
+        let place = Rect::from_min_size(self.at(x, y, w, 0.0).min, vec2(w * UNIT.x, 20.0));
+        self.c.slider(name, place, value, ends, 3, true).1
+    }
+
+    /// Рамка с подписью в верхней кромке.
+    pub fn group(&mut self, x: f32, y: f32, w: f32, h: f32, title: &str) {
+        let place = self.at(x, y, w, h);
+        let frame = place.with_min_y(place.top() + 7.0);
+        let painter = self.c.ui.painter();
+        painter.rect_stroke(frame, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let text = painter.layout_no_wrap(title.to_owned(), theme::dialog(12.0), Color32::BLACK);
+        let at = place.min + vec2(9.0, 0.0);
+        let fill = Color32::from_gray(240);
+        let painter = self.c.ui.painter();
+        painter.rect_filled(Rect::from_min_size(at - vec2(2.0, 0.0), text.size() + vec2(4.0, 0.0)), 0.0, fill);
+        painter.galley(at, text, Color32::BLACK);
+    }
+
+    /// Список с одной выбранной строкой.
+    pub fn list(&mut self, name: &str, [x, y, w, h]: [f32; 4], items: &[String], chosen: usize) -> Option<usize> {
+        let place = self.at(x, y, w, h);
+        self.c.ui.painter().rect(place, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
+        let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(place.shrink(2.0)));
+        child.spacing_mut().item_spacing.y = 0.0;
+        let mut picked = None;
+        egui::ScrollArea::vertical().id_salt(name).auto_shrink(false).show(&mut child, |ui| {
+            for (i, item) in items.iter().enumerate() {
+                let row = egui::Button::selectable(i == chosen, item).corner_radius(0.0).min_size(vec2(ui.available_width(), 16.0));
+                if ui.add(row.truncate()).clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+        picked
+    }
+
+    /// «ОК» и «отмена». Enter — то же, что «ОК».
+    pub fn finish(&mut self, ok: [f32; 2], cancel: [f32; 2], w: f32) -> Option<bool> {
+        let entered = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.c.ui.ctx().text_edit_focused();
+        if self.button([ok[0], ok[1], w, 14.0], t!("ОК"), true) || entered {
+            return Some(true);
+        }
+        self.button([cancel[0], cancel[1], w, 14.0], t!("отмена"), true).then_some(false)
+    }
+
+    /// Значение, которое живёт, пока окно открыто.
+    pub fn keep<T: Clone + Send + Sync + 'static>(&self, name: &str, first: impl FnOnce() -> T) -> T {
+        let id = memory(name);
+        let kept = self.c.ui.data(|d| d.get_temp(id));
+        kept.unwrap_or_else(|| {
+            let value = first();
+            self.c.ui.data_mut(|d| d.insert_temp(id, value.clone()));
+            value
+        })
+    }
+
+    pub fn put<T: Clone + Send + Sync + 'static>(&self, name: &str, value: T) {
+        self.c.ui.data_mut(|d| d.insert_temp(memory(name), value));
+    }
+}
+
+fn memory(name: &str) -> egui::Id {
+    egui::Id::unique(("окно MMD", name))
+}
+
+/// Забыть всё, что окно помнило: следующее откроется заново.
+pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
+    ctx.data_mut(|d| match dialog {
+        Dialog::Numeric => d.remove::<[f32; 7]>(memory("числа")),
+        Dialog::Order(_) => {
+            d.remove::<Vec<Id>>(memory("порядок"));
+            d.remove::<usize>(memory("строка"));
+        }
+        Dialog::Accessories => d.remove::<Vec<Id>>(memory("порядок аксессуаров")),
+        Dialog::Names(_) => d.remove::<[usize; 3]>(memory("имена")),
+        Dialog::PhysicsKeys => d.remove::<usize>(memory("физика ключей")),
+        _ => {}
+    });
+}
+
+/// Рамка окна Windows: полоса с названием слева и крестиком справа. Возвращает, нажат ли крестик.
+pub fn frame(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) -> bool {
+    let bar = 28.0;
+    let top = ui.max_rect().min;
+    ui.add_space(bar);
+    content(ui);
+    let width = ui.min_rect().width().max(130.0);
+    let strip = Rect::from_min_size(top, vec2(width, bar - 1.0));
+    ui.painter().rect_filled(strip, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgb(249, 243, 241));
+    let cross = Rect::from_min_max(pos2(strip.right() - 34.0, strip.top()), strip.max);
+    // Длинное название обрывается многоточием, как в Windows.
+    let text = egui::WidgetText::from(egui::RichText::new(title).font(theme::dialog(12.0)).color(Color32::BLACK));
+    let text = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), strip.width() - 46.0, egui::TextStyle::Body);
+    ui.painter().galley(strip.left_center() + vec2(8.0, -0.5 * text.size().y), text, Color32::BLACK);
+    let response = ui.interact(cross, ui.scope_id().with("крестик"), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("закрыть")));
+    if response.hovered() {
+        ui.painter().rect_filled(cross, egui::CornerRadius { ne: 6, ..Default::default() }, Color32::from_rgb(232, 17, 35));
+    }
+    let (c, color): (Pos2, _) = (cross.center(), if response.hovered() { Color32::WHITE } else { Color32::BLACK });
+    for d in [vec2(4.5, 4.5), vec2(4.5, -4.5)] {
+        ui.painter().line_segment([c - d, c + d], Stroke::new(1.0, color));
+    }
+    response.clicked()
+}
+
+/// Нарисовать окно по раскладке MMD. `None` — у этого окна раскладка своя, общая для обоих видов.
+pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
+    Some(match dialog {
+        Dialog::Numeric => numeric(app, ui),
+        Dialog::Bias(by) => {
+            let mut s = Sheet::new(ui, 75.0, 75.0);
+            for (i, axis) in ["X:", "Y:", "Z:"].into_iter().enumerate() {
+                let y = 5.0 + 15.0 * i as f32;
+                s.text(7.0, y + 2.0, 9.0, axis);
+                if let Some(v) = s.number(axis, 16.0, y, 45.0, by[i], 3) {
+                    by[i] = v;
+                }
+            }
+            let by = (*by).into();
+            done(s.finish([6.0, 55.0], [40.0, 55.0], 30.0), || app.studio.edit(|s| s.bias_center(by)))
+        }
+        Dialog::Stretch(o) => {
+            let mut s = Sheet::new(ui, 150.0, 80.0);
+            s.text(8.0, 7.0, 30.0, t!("кадры"));
+            s.text(79.0, 7.0, 5.0, "-");
+            s.text(8.0, 24.0, 45.0, t!("во сколько раз"));
+            if let Some(v) = s.number(t!("от кадра…"), 40.0, 5.0, 35.0, o.from as f32, 0) {
+                o.from = v.max(0.0) as u32;
+            }
+            if let Some(v) = s.number(t!("до кадра…"), 85.0, 5.0, 35.0, o.to as f32, 0) {
+                o.to = v.max(0.0) as u32;
+            }
+            if let Some(v) = s.number(t!("во сколько раз"), 55.0, 22.0, 30.0, o.by, 2) {
+                o.by = v.clamp(0.01, 100.0);
+            }
+            if app.studio.target != Target::Stage {
+                for (i, (x, w, text)) in
+                    [(8.0, 35.0, t!("кости")), (48.0, 35.0, t!("лицо")), (84.0, 62.0, t!("показ, IK, привязка"))].into_iter().enumerate()
+                {
+                    if s.check(x, 43.0, w, text, o.kinds[i]) {
+                        o.kinds[i] = !o.kinds[i];
+                    }
+                }
+            }
+            let (from, to, by, k) = (o.from, o.to, o.by, o.kinds);
+            done(s.finish([40.0, 60.0], [80.0, 60.0], 30.0), || {
+                app.studio.edit(|s| s.stretch(from, to, by, k[0], k[1], k[2]));
+            })
+        }
+        Dialog::ScreenSize(size) => {
+            let mut s = Sheet::new(ui, 100.0, 50.0);
+            for (i, (x, text)) in [(10.0, t!("ширина")), (55.0, t!("высота"))].into_iter().enumerate() {
+                s.text(x + 3.0, 5.0, 33.0, text);
+                if let Some(v) = s.number(text, x, 15.0, 36.0, size[i] as f32, 0) {
+                    size[i] = v.clamp(16.0, 16384.0) as u32;
+                }
+            }
+            let size = *size;
+            done(s.finish([16.0, 32.0], [55.0, 32.0], 30.0), || app.studio.edit(|s| s.project.settings.size = size))
+        }
+        Dialog::ShiftLips(by) => {
+            let mut s = Sheet::new(ui, 75.0, 45.0);
+            if let Some(v) = s.number(t!("на сколько кадров"), 16.0, 5.0, 45.0, *by as f32, 0) {
+                *by = v as i32;
+            }
+            let by = *by;
+            done(s.finish([6.0, 25.0], [40.0, 25.0], 30.0), || {
+                app.studio.edit(|s| s.shift_panel_keys(mmd_scene::Panel::Mouth, by));
+            })
+        }
+        Dialog::Blink(from, to) => {
+            let mut s = Sheet::new(ui, 100.0, 50.0);
+            for (x, text, value) in [(10.0, t!("с кадра"), &mut *from), (55.0, t!("по кадр"), &mut *to)] {
+                s.text(x + 1.0, 5.0, 36.0, text);
+                if let Some(v) = s.number(text, x, 15.0, 36.0, *value as f32, 0) {
+                    *value = v.max(0.0) as u32;
+                }
+            }
+            let (from, to) = (*from, *to);
+            done(s.finish([16.0, 32.0], [55.0, 32.0], 30.0), || crate::dialogs::blink(app, from, to))
+        }
+        Dialog::ScaleCamera(parts) => {
+            let mut s = Sheet::new(ui, 120.0, 190.0);
+            multiply(&mut s, &mut parts[..6], t!("камера"));
+            for (i, (y, text)) in [(125.0, t!("даль")), (150.0, t!("обзор"))].into_iter().enumerate() {
+                pair(&mut s, text, y, 8.0, &mut parts[6 + i]);
+            }
+            let p = *parts;
+            done(s.finish([25.0, 170.0], [65.0, 170.0], 30.0), || {
+                app.studio.edit(|s| s.scale_camera_keys([p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6], p[7]));
+            })
+        }
+        Dialog::ScaleBones(parts) => {
+            let mut s = Sheet::new(ui, 120.0, 150.0);
+            multiply(&mut s, parts, t!("место кости"));
+            let p = *parts;
+            done(s.finish([25.0, 130.0], [65.0, 130.0], 30.0), || {
+                app.studio.edit(|s| s.scale_bone_keys([p[0], p[1], p[2]], [p[3], p[4], p[5]]));
+            })
+        }
+        Dialog::ScaleMorphs(part) => {
+            let mut s = Sheet::new(ui, 120.0, 45.0);
+            pair(&mut s, t!("сила"), 5.0, 6.0, part);
+            let (by, plus) = *part;
+            done(s.finish([26.0, 25.0], [65.0, 25.0], 30.0), || app.studio.edit(|s| s.scale_morph_keys(by, plus)))
+        }
+        Dialog::GroundShadow => {
+            let value = &mut app.studio.project.settings.ground_shadow_brightness;
+            level(ui, t!("яркость"), value);
+            true
+        }
+        Dialog::EdgeWidth => {
+            let m = app.studio.model_mut()?;
+            level(ui, t!("толщина"), &mut m.edge_width);
+            true
+        }
+        Dialog::Accessories => accessories(app, ui),
+        Dialog::Order(calc) => order(app, ui, *calc),
+        Dialog::Gravity => gravity(app, ui),
+        Dialog::PhysicsKeys => {
+            let mut s = Sheet::new(ui, 170.0, 70.0);
+            s.text(5.0, 13.0, 160.0, t!("Физика костей в выбранных ключах:"));
+            let now = s.keep("физика ключей", || 0);
+            if let Some(i) =
+                s.combo(t!("физика ключей"), 40.0, 27.0, 60.0, &[t!("включить").into(), t!("выключить").into()], Some(now), true)
+            {
+                s.put("физика ключей", i);
+            }
+            done(s.finish([50.0, 50.0], [100.0, 50.0], 30.0), || {
+                app.studio.edit(|s| s.set_physics_of_selected_keys(now == 0));
+                app.jump = true;
+            })
+        }
+        Dialog::Outside(o) => outside(app, ui, o),
+        Dialog::Names(_) => names(app, ui),
+        Dialog::Toons => toons(app, ui),
+        Dialog::Rig(rig) => crate::rig::show(app, ui, rig),
+        _ => return None,
+    })
+}
+
+fn done<R>(answer: Option<bool>, work: impl FnOnce() -> R) -> bool {
+    if answer == Some(true) {
+        work();
+    }
+    answer.is_none()
+}
+
+/// Строка «имя * [ ] + [ ]».
+fn pair(s: &mut Sheet, name: &str, y: f32, x: f32, part: &mut (f32, f32)) {
+    s.text(x, y + 2.0, 40.0 - x - 1.0, &format!("{name} *"));
+    s.text(74.0, y + 2.0, 6.0, "+");
+    if let Some(v) = s.number(&format!("{name} *"), 40.0, y, 30.0, part.0, 3) {
+        part.0 = v;
+    }
+    if let Some(v) = s.number(&format!("{name} +"), 82.0, y, 30.0, part.1, 3) {
+        part.1 = v;
+    }
+}
+
+fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
+    s.text(8.0, 5.0, 100.0, place);
+    s.text(8.0, 60.0, 100.0, t!("угол"));
+    for (i, part) in parts.iter_mut().enumerate() {
+        let (y, axis) = ([15.0, 30.0, 45.0, 70.0, 85.0, 100.0][i], ["X", "Y", "Z"][i % 3]);
+        // Имена полей не должны совпасть: у места и угла одни и те же оси.
+        s.text(26.0, y + 2.0, 13.0, &format!("{axis} *"));
+        s.text(74.0, y + 2.0, 6.0, "+");
+        let what = if i < 3 { t!("место") } else { t!("угол") };
+        if let Some(v) = s.number(&format!("{what} {axis} *"), 40.0, y, 30.0, part.0, 3) {
+            part.0 = v;
+        }
+        if let Some(v) = s.number(&format!("{what} {axis} +"), 82.0, y, 30.0, part.1, 3) {
+            part.1 = v;
+        }
+    }
+}
+
+/// Окно с одним ползунком от 0 до 2.
+fn level(ui: &mut Ui, name: &str, value: &mut f32) {
+    let mut s = Sheet::new(ui, 135.0, 40.0);
+    s.text(3.0, 3.0, 100.0, name);
+    if let Some(v) = s.slider(&format!("{name}, {}", t!("ползунок")), [0.0, 14.0, 110.0], *value, (0.0, 2.0)) {
+        *value = (v * 20.0).round() / 20.0;
+    }
+    if let Some(v) = s.number(name, 112.0, 14.0, 20.0, *value, 2) {
+        *value = v.clamp(0.0, 2.0);
+    }
+    for (x, text) in [(4.5, "0"), (53.5, "1"), (102.5, "2")] {
+        s.text(x, 29.0, 6.0, text);
+    }
+}
+
+fn numeric(app: &mut App, ui: &mut Ui) -> bool {
+    let stage = app.studio.target == Target::Stage;
+    let now = if stage {
+        let c = &app.studio.project.camera_now;
+        let (p, a) = (c.target.to_array(), c.angles());
+        [p[0], p[1], p[2], a[0], a[1], a[2], -c.distance]
+    } else {
+        let Some(b) = app.studio.model().and_then(|m| m.now.bones.get(m.active)) else { return false };
+        let (p, a) = (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation));
+        [p[0], p[1], p[2], a[0], a[1], a[2], 0.0]
+    };
+    let mut s = Sheet::new(ui, 82.0, if stage { 166.0 } else { 138.0 });
+    let mut wanted: [f32; 7] = s.keep("числа", || now);
+    let before = wanted;
+    s.text(8.0, 5.0, 70.0, if stage { t!("точка, куда смотрит камера") } else { t!("место") });
+    s.text(8.0, 60.0, 70.0, t!("угол"));
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        for (first, y, name) in [(0, 15.0, t!("место")), (3, 70.0, t!("угол"))] {
+            let (y, name) = (y + 15.0 * i as f32, format!("{name} {axis}"));
+            s.text(14.0, y + 2.0, 25.0, &name);
+            if let Some(v) = s.number(&format!("{name}…"), 40.0, y, 35.0, wanted[first + i], 3) {
+                wanted[first + i] = v;
+            }
+        }
+    }
+    if stage {
+        s.text(8.0, 117.0, 70.0, t!("расстояние"));
+        if let Some(v) = s.number(&format!("{}…", t!("расстояние")), 40.0, 128.0, 35.0, wanted[6], 3) {
+            wanted[6] = v;
+        }
+    }
+    if wanted != before {
+        s.put("числа", wanted);
+    }
+    let y = if stage { 148.0 } else { 120.0 };
+    done(s.finish([10.0, y], [45.0, y], 30.0), || {
+        let w = wanted;
+        app.studio.edit(|s| {
+            if stage {
+                let c = &mut s.project.camera_now;
+                (c.target, c.distance) = ([w[0], w[1], w[2]].into(), -w[6]);
+                c.set_angles([w[3], w[4], w[5]]);
+            } else {
+                let turn = mmd_scene::angles_to_rotation([w[3], w[4], w[5]]);
+                s.change_bones(|b| (b.position, b.rotation) = ([w[0], w[1], w[2]].into(), turn));
+            }
+        });
+    })
+}
+
+fn gravity(app: &mut App, ui: &mut Ui) -> bool {
+    let mut s = Sheet::new(ui, 160.0, 102.0);
+    let g = &mut app.studio.project.gravity_now;
+    s.text(11.0, 6.0, 41.0, t!("ускорение"));
+    if let Some(v) = s.number(t!("ускорение"), 53.0, 4.0, 20.0, g.acceleration, 2) {
+        g.acceleration = v;
+    }
+    if s.check(100.0, 6.0, 28.0, t!("дрожание"), g.noisy) {
+        g.noisy = !g.noisy;
+    }
+    let place = s.at(128.0, 4.0, 26.0, 12.0);
+    if let Some(v) = s.c.number(t!("дрожание"), place, g.noise as f32, 0, g.noisy) {
+        g.noise = v.clamp(0.0, 100.0) as _;
+    }
+    for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let (y, name) = (25.0 + 14.0 * i as f32, t!("направление {}", axis));
+        s.text(if i == 0 { 5.0 } else { 23.0 }, y + 2.0, if i == 0 { 25.0 } else { 8.0 }, if i == 0 { &name } else { axis });
+        if let Some(v) = s.slider(&format!("{name}…"), [31.0, y + 0.5, 97.0], g.direction[i], (-1.0, 1.0)) {
+            g.direction[i] = (v * 100.0).round() / 100.0;
+        }
+        if let Some(v) = s.number(&name, 128.0, y, 21.0, g.direction[i], 2) {
+            g.direction[i] = v.clamp(-1.0, 1.0);
+        }
+    }
+    for (x, text) in [(34.0, "-1"), (78.0, "0"), (120.5, "1")] {
+        s.text(x, 66.0, 8.0, text);
+    }
+    if s.button([30.0, 81.0, 40.0, 15.0], t!("записать"), true) {
+        app.studio.edit(|s| s.register_gravity());
+    }
+    !s.button([90.0, 81.0, 40.0, 15.0], t!("закрыть"), true)
+}
+
+/// Список слева и кнопки «выше» и «ниже» справа. Возвращает новую строку и сдвиг.
+fn ordered(s: &mut Sheet, title: &str, items: &[String], chosen: usize) -> (usize, bool) {
+    let mut row = s.list(title, [3.0, 3.0, 95.0, 140.0], items, chosen).unwrap_or(chosen);
+    s.text(108.0, 35.0, 60.0, title);
+    let mut moved = false;
+    if s.button([115.0, 50.0, 18.0, 15.0], t!("выше"), row > 0) {
+        (row, moved) = (row - 1, true);
+    } else if s.button([145.0, 50.0, 18.0, 15.0], t!("ниже"), row + 1 < items.len()) {
+        (row, moved) = (row + 1, true);
+    }
+    (row, moved)
+}
+
+fn order(app: &mut App, ui: &mut Ui, calc: bool) -> bool {
+    let ids: Vec<Id> = if calc { app.studio.project.order.clone() } else { app.studio.project.models.iter().map(|m| m.id).collect() };
+    let names: Vec<String> =
+        ids.iter().map(|id| app.studio.project.model(*id).map_or("", |m| shown(&m.name, &m.name_en)).to_owned()).collect();
+    let mut s = Sheet::new(ui, 175.0, 145.0);
+    let before: Vec<Id> = s.keep("порядок", || ids.clone());
+    let chosen = s.keep("строка", || 0usize).min(ids.len().saturating_sub(1));
+    let (row, moved) = ordered(&mut s, if calc { t!("порядок расчёта") } else { t!("порядок рисования") }, &names, chosen);
+    s.put("строка", row);
+    let answer = s.finish([105.0, 117.0], [140.0, 117.0], 30.0);
+    let wanted = match answer {
+        Some(false) => before,
+        _ if moved => {
+            let mut ids = ids.clone();
+            let from = if row > chosen { row - 1 } else { row + 1 };
+            ids.swap(from, row);
+            ids
+        }
+        _ => return answer.is_none(),
+    };
+    if wanted != ids {
+        app.studio.edit(|s| {
+            if calc {
+                s.project.order = wanted;
+            } else {
+                s.project.models.sort_by_key(|m| wanted.iter().position(|id| *id == m.id));
+            }
+        });
+        app.jump = true;
+    }
+    answer.is_none()
+}
+
+fn accessories(app: &mut App, ui: &mut Ui) -> bool {
+    let list = &app.studio.project.accessories;
+    let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
+    let ids: Vec<Id> = list.iter().map(|a| a.id).collect();
+    let chosen = app.studio.accessory.and_then(|id| ids.iter().position(|i| *i == id)).unwrap_or(0);
+    let mut s = Sheet::new(ui, 175.0, 145.0);
+    let before: Vec<Id> = s.keep("порядок аксессуаров", || ids.clone());
+    let (row, moved) = ordered(&mut s, t!("порядок рисования"), &names, chosen);
+    if moved {
+        let from = if row > chosen { row - 1 } else { row + 1 };
+        app.studio.edit(|s| s.project.accessories.swap(from, row));
+    }
+    app.studio.accessory = app.studio.project.accessories.get(row).map(|a| a.id);
+    s.text(104.0, 4.0, 68.0, t!("имя (Enter — принять)"));
+    if let Some(name) = names.get(chosen)
+        && let Some(text) = s.field(t!("имя аксессуара"), 106.0, 15.0, 65.0, name)
+        && !text.trim().is_empty()
+    {
+        app.studio.edit(|s| s.project.accessories[chosen].name = text);
+    }
+    s.text(102.0, 82.0, 17.0, t!("после"));
+    let after = app.studio.project.settings.accessories_after;
+    if let Some(v) = s.number(t!("после какого"), 120.0, 78.0, 25.0, after as f32, 0) {
+        app.studio.project.settings.accessories_after = (v.max(1.0) as usize).min(ids.len() + 1) as _;
+    }
+    s.text(102.0, 94.0, 71.0, t!("-го — уже поверх моделей"));
+    match s.finish([105.0, 117.0], [140.0, 117.0], 30.0) {
+        Some(false) => {
+            let now: Vec<Id> = app.studio.project.accessories.iter().map(|a| a.id).collect();
+            if now != before {
+                app.studio.edit(|s| s.project.accessories.sort_by_key(|a| before.iter().position(|id| *id == a.id)));
+            }
+            false
+        }
+        answer => answer.is_none(),
+    }
+}
+
+fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
+    let project = &app.studio.project;
+    let Some((own, asset)) = app.studio.model().map(|m| (m.id, m.asset.clone())) else { return false };
+    let bones = |asset: &mmd_scene::Asset| asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect::<Vec<_>>();
+    let all = bones(&asset);
+    let subjects: Vec<String> = asset.parentable.iter().map(|b| all[*b].clone()).collect();
+    let others: Vec<(Id, String)> =
+        project.models.iter().filter(|m| m.id != own).map(|m| (m.id, shown(&m.name, &m.name_en).to_owned())).collect();
+    let mut targets = vec![t!("ни к какой").to_owned()];
+    targets.extend(others.iter().map(|m| m.1.clone()));
+    let target_bones = o.model.and_then(|id| project.model(id)).map(|m| bones(&m.asset)).unwrap_or_default();
+
+    let mut s = Sheet::new(ui, 210.0, 180.0);
+    s.group(5.0, 5.0, 200.0, 90.0, t!("привязка к чужой кости"));
+    s.text(15.0, 15.0, 90.0, t!("кость этой модели"));
+    let last = subjects.len().saturating_sub(1);
+    if s.button([20.0, 25.0, 10.0, 12.0], "<", o.slot > 0) {
+        o.slot -= 1;
+    }
+    if s.button([94.0, 25.0, 10.0, 12.0], ">", o.slot < last) {
+        o.slot += 1;
+    }
+    if let Some(i) = s.combo(t!("кость этой модели"), 31.0, 25.0, 62.0, &subjects, Some(o.slot), true) {
+        o.slot = i;
+    }
+    s.text(26.0, 45.0, 80.0, t!("к какой модели"));
+    let chosen = o.model.and_then(|id| others.iter().position(|m| m.0 == id)).map_or(0, |i| i + 1);
+    if let Some(i) = s.combo(t!("к какой модели"), 31.0, 55.0, 62.0, &targets, Some(chosen), true) {
+        (o.model, o.bone) = (i.checked_sub(1).map(|i| others[i].0), 0);
+    }
+    s.text(120.0, 45.0, 80.0, t!("к какой кости"));
+    if let Some(i) = s.combo(t!("к какой кости"), 125.0, 55.0, 62.0, &target_bones, Some(o.bone), !target_bones.is_empty()) {
+        o.bone = i;
+    }
+    let attach = s.button([80.0, 75.0, 50.0, 15.0], t!("привязать"), true);
+    s.group(5.0, 105.0, 200.0, 70.0, t!("место относительно чужой кости (считается само)"));
+    let bone = asset.parentable.get(o.slot).copied();
+    let now = bone.and_then(|b| app.studio.model()?.now.bones.get(b).copied());
+    let (place, turn) = now.map_or(([0.0; 3], [0.0; 3]), |b| (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation)));
+    for (values, y, name) in [(place, 120.0, t!("место")), (turn, 135.0, t!("угол"))] {
+        for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+            let x = 35.0 + 55.0 * i as f32;
+            s.text(
+                if i == 0 { 10.0 } else { x - 6.0 },
+                y + 2.0,
+                if i == 0 { 24.0 } else { 5.0 },
+                &if i == 0 { format!("{name} {axis}") } else { axis.to_owned() },
+            );
+            let rect = s.at(x, y, 45.0, 12.0);
+            s.c.number(&format!("{name} {axis}, {}", t!("относительно")), rect, values[i], 6, false);
+        }
+    }
+    let write = s.button([80.0, 155.0, 50.0, 15.0], t!("записать"), true);
+    if attach {
+        crate::dialogs::attach(app, o);
+    }
+    if write {
+        crate::dialogs::register_attached(app);
+    }
+    true
+}
+
+fn names(app: &mut App, ui: &mut Ui) -> bool {
+    let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
+    let pmx = &asset.pmx;
+    let mut s = Sheet::new(ui, 226.0, 228.0);
+    s.text(12.0, 5.0, 41.0, t!("имя модели"));
+    if let Some(text) = s.field(t!("имя модели"), 54.0, 3.0, 72.0, &pmx.info.name_en) {
+        crate::enhance::change(app, |p| p.info.name_en = text);
+    }
+    s.text(12.0, 27.0, 41.0, t!("описание"));
+    let place = s.at(54.0, 23.0, 160.0, 59.0);
+    s.c.ui.painter().rect_filled(place, 0.0, Color32::WHITE);
+    let id = memory("описание");
+    let mut text: String = s.c.ui.data(|d| d.get_temp(id)).unwrap_or_else(|| pmx.info.comment_en.clone());
+    let mut child = s.c.ui.new_child(egui::UiBuilder::new().max_rect(place.shrink(3.0)));
+    let edit = egui::ScrollArea::both().id_salt("описание").show(&mut child, |ui| {
+        ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .code_editor()
+                .font(theme::dialog(12.0)),
+        )
+    });
+    let edit = edit.inner;
+    if edit.lost_focus() {
+        s.c.ui.data_mut(|d| d.remove::<String>(id));
+        if text != pmx.info.comment_en {
+            crate::enhance::change(app, |p| p.info.comment_en = text);
+        }
+    } else if edit.has_focus() {
+        s.c.ui.data_mut(|d| d.insert_temp(id, text));
+    }
+    let mut chosen: [usize; 3] = s.keep("имена", Default::default);
+    let lists: [(&str, Vec<(&str, &str)>); 3] = [
+        (t!("имя кости"), pmx.bones.iter().map(|b| (b.name.as_str(), b.name_en.as_str())).collect()),
+        (t!("имя морфа"), pmx.morphs.iter().map(|m| (m.name.as_str(), m.name_en.as_str())).collect()),
+        (t!("имя группы"), pmx.display_frames.iter().map(|f| (f.name.as_str(), f.name_en.as_str())).collect()),
+    ];
+    for (kind, (title, list)) in lists.into_iter().enumerate() {
+        let y = 92.0 + 38.0 * kind as f32;
+        s.group(8.0, y, 209.0, 31.0, title);
+        let last = list.len().saturating_sub(1);
+        let i = chosen[kind].min(last);
+        let names: Vec<String> = list.iter().map(|n| n.0.to_owned()).collect();
+        if let Some(i) = s.combo(&format!("{title}…"), 15.0, y + 13.0, 62.0, &names, Some(i), !list.is_empty()) {
+            chosen[kind] = i;
+        }
+        if s.button([82.0, y + 13.0, 11.0, 12.0], "<", i > 0) {
+            chosen[kind] = i - 1;
+        }
+        if s.button([93.0, y + 13.0, 11.0, 12.0], ">", i < last) {
+            chosen[kind] = i + 1;
+        }
+        if let Some((_, english)) = list.get(i)
+            && let Some(text) = s.field(title, 124.0, y + 13.0, 84.0, english)
+        {
+            crate::enhance::change(app, |p| {
+                *(match kind {
+                    0 => &mut p.bones[i].name_en,
+                    1 => &mut p.morphs[i].name_en,
+                    _ => &mut p.display_frames[i].name_en,
+                }) = text;
+            });
+        }
+    }
+    s.put("имена", chosen);
+    !s.button([90.0, 207.0, 37.0, 14.0], t!("ОК"), true)
+}
+
+fn toons(app: &mut App, ui: &mut Ui) -> bool {
+    let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
+    let mut s = Sheet::new(ui, 193.0, 103.0);
+    let mut change = None;
+    for number in 0..10u8 {
+        let (x, y) = (f32::from(number / 5) * 97.0, 8.0 + 14.0 * f32::from(number % 5));
+        let used = asset.pmx.materials.iter().any(|m| m.toon == mmd_format::pmx::Toon::Shared(number));
+        s.text(3.0 + x, y + 2.0, 24.0, &format!("tex{:02}", number + 1));
+        let place = s.at(28.0 + x, y, 47.0, 12.0);
+        let name = format!("toon{:02}.bmp", number + 1);
+        if let Some(text) = s.c.field(&name, place, &name, used) {
+            let path = asset.path.parent().map(|p| p.join(text.trim())).filter(|p| p.is_file());
+            match path {
+                Some(path) => change = Some((number, path)),
+                None => app.fail(t!("файл не найден: {}", text)),
+            }
+        }
+        if s.button([76.0 + x, y, 11.0, 12.0], "…", used)
+            && let Some(path) = app.pick("toon", t!("картинки теней (toon)"), &["bmp", "png", "tga", "jpg"])
+        {
+            change = Some((number, path));
+        }
+    }
+    if let Some((number, path)) = change {
+        crate::enhance::set_toon(app, number, &path);
+        app.say(files::name(&path));
+    }
+    s.finish([42.0, 84.0], [107.0, 84.0], 43.0).is_none()
+}

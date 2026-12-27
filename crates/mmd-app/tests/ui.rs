@@ -313,3 +313,38 @@ fn keys_are_chosen_and_moved_on_the_timeline() {
     run(&mut h, Command::Undo);
     assert!(bone(&h, 5) && !bone(&h, 8), "и вернулся одной отменой");
 }
+
+#[test]
+fn windows_of_the_old_look_change_the_project() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("окна");
+    let mut h = with_model(&folder, Look::Legacy);
+    // Число уходит в проект только по «ОК».
+    run(&mut h, Command::NumericInput);
+    enter(&mut h, "место Y…", "7.5");
+    let height = |h: &Harness<App>| h.state().studio().model().unwrap().now.bones[0].position.y;
+    assert!(height(&h).abs() < 1e-5 || (height(&h) - 7.5).abs() < 1e-5);
+    if height(&h).abs() < 1e-5 {
+        click(&mut h, "ОК");
+    }
+    assert!((height(&h) - 7.5).abs() < 1e-5, "место кости {}", height(&h));
+
+    run(&mut h, Command::ScreenSize);
+    enter(&mut h, "ширина", "800");
+    click_if(&mut h, "ОК");
+    assert_eq!(h.state().studio().project.settings.size[0], 800);
+
+    run(&mut h, Command::PhysicsModel);
+    click(&mut h, "добавить");
+    click(&mut h, "ОК");
+    assert_eq!(h.state().studio().model().unwrap().asset.pmx.rigid_bodies.len(), 2);
+    run(&mut h, Command::Undo);
+    assert_eq!(h.state().studio().model().unwrap().asset.pmx.rigid_bodies.len(), 1);
+}
+
+/// Нажать кнопку, если окно с ней ещё открыто: Enter в поле мог его уже закрыть.
+fn click_if(harness: &mut Harness<App>, label: &str) {
+    if harness.query_by_role_and_label(Role::Button, label).is_some() {
+        click(harness, label);
+    }
+}

@@ -10,6 +10,10 @@ use crate::settings::{Look, Settings};
 pub fn classic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("classic".into()))
 }
+/// Надписи отдельных окон MMD.
+pub fn dialog(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("dialog".into()))
+}
 pub fn classic_bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("classic bold".into()))
 }
@@ -60,6 +64,7 @@ pub fn fonts(ctx: &egui::Context) {
         ("ms gothic", "msgothic.ttc", 1),
         ("ms pgothic", "msgothic.ttc", 2),
         ("cambria", "cambriab.ttf", 0),
+        ("arial", "arial.ttf", 0),
     ]
     .map(|(name, file, index)| (name, load(name, file, index)))
     .to_vec();
@@ -71,6 +76,7 @@ pub fn fonts(ctx: &egui::Context) {
         ("gothic", ["ms gothic", "tahoma"]),
         ("names", ["ms pgothic", "tahoma bold"]),
         ("serif", ["cambria", "tahoma bold"]),
+        ("dialog", ["arial", "ms gothic"]),
     ] {
         let list = wanted.iter().filter(|n| has(n)).map(|n| (*n).to_owned()).chain(usual.iter().cloned()).collect();
         all.families.insert(FontFamily::Name(family.into()), list);
@@ -141,6 +147,8 @@ fn visuals(dark: bool, legacy: bool, accent: Color32) -> egui::Visuals {
         state.expansion = 0.0;
     }
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, text);
+    // Этим же цветом egui пишет выделенный жирный текст.
+    v.widgets.active.fg_stroke = Stroke::new(1.0, if dark { Color32::WHITE } else { text });
     if legacy {
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, line);
     }

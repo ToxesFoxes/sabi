@@ -476,8 +476,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::EnglishNames => app.dialogs.push(Dialog::Names(String::new())),
         C::ToonTextures => app.dialogs.push(Dialog::Toons),
         C::PhysicsModel => {
-            if let Some(path) = app.pick("model", t!("физика модели"), MODELS) {
-                crate::enhance::take_physics(app, &path);
+            if let Some(rig) = crate::rig::Rig::new(app) {
+                app.dialogs.push(Dialog::Rig(rig));
             }
         }
         C::SaveModel => {

@@ -18,6 +18,10 @@ pub struct Classic<'a> {
     pub colors: Colors,
     /// Число посередине поля, а не у правого края.
     pub middle: bool,
+    /// Цвет подписей.
+    pub ink: Color32,
+    /// Поля с кромкой, как в отдельных окнах Windows.
+    pub framed: bool,
 }
 
 /// Залить прямоугольник переливом сверху вниз.
@@ -39,7 +43,8 @@ pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
 
 impl<'a> Classic<'a> {
     pub fn new(ui: &'a mut Ui, origin: Pos2, colors: Colors) -> Self {
-        Self { ui, origin, colors, middle: false }
+        let ink = colors.text();
+        Self { ui, origin, colors, middle: false, ink, framed: false }
     }
 
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -56,13 +61,13 @@ impl<'a> Classic<'a> {
     }
 
     pub fn text(&mut self, x: f32, y: f32, text: &str) {
-        self.ui.painter().text(self.origin + vec2(x, y), Align2::LEFT_TOP, text, theme::title(text, 12.0), self.colors.text());
+        self.ui.painter().text(self.origin + vec2(x, y), Align2::LEFT_TOP, text, theme::title(text, 12.0), self.ink);
     }
 
     /// Подпись не шире указанного.
     pub fn text_in(&mut self, x: f32, y: f32, width: f32, text: &str) {
         let font = fit(self.ui, text, theme::title(text, 12.0), width);
-        self.ui.painter().text(self.origin + vec2(x, y + 7.0), Align2::LEFT_CENTER, text, font, self.colors.text());
+        self.ui.painter().text(self.origin + vec2(x, y + 7.0), Align2::LEFT_CENTER, text, font, self.ink);
     }
 
     /// Кнопка: `on` — нажатая, голубая с жирной синей надписью.
@@ -127,14 +132,24 @@ impl<'a> Classic<'a> {
     pub fn field(&mut self, name: &str, rect: Rect, value: &str, enabled: bool) -> Option<String> {
         let id = Id::unique(("поле", name));
         self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+        if self.framed {
+            let painter = self.ui.painter();
+            painter.rect_stroke(rect, 2.0, Stroke::new(1.0, Color32::from_gray(225)), StrokeKind::Inside);
+            let line = if self.ui.memory(|m| m.has_focus(id)) { Stroke::new(2.0, BLUE) } else { Stroke::new(1.0, Color32::from_gray(140)) };
+            painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+        }
         let kept: Option<String> = self.ui.data(|d| d.get_temp(id));
         let mut text = kept.clone().unwrap_or_else(|| value.to_owned());
         let edit = egui::TextEdit::singleline(&mut text)
             .id(id)
             .font(theme::classic(11.5))
             .text_color(if enabled { Color32::BLACK } else { GREY })
-            .align(if self.middle { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER })
-            .margin(egui::Margin::symmetric(2, 0))
+            .align(match (self.middle, self.framed) {
+                (true, _) => Align2::CENTER_CENTER,
+                (_, true) => Align2::LEFT_CENTER,
+                _ => Align2::RIGHT_CENTER,
+            })
+            .margin(egui::Margin::symmetric(if self.framed { 5 } else { 2 }, 0))
             .frame(egui::Frame::NONE)
             .interactive(enabled)
             .desired_width(rect.width() - 4.0)
