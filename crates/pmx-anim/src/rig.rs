@@ -6,7 +6,7 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use mmd_format::pmx::{BoneFlags, MorphOffsets, Pmx};
 
-use crate::motion::{Motion, motion_name};
+use crate::motion::{BoneSample, Motion, motion_name};
 
 #[derive(Clone, Copy)]
 struct IkLinkData {
@@ -58,6 +58,8 @@ struct State {
     global: Mat4,
     /// Положение кости задано извне (её ведёт физика) и по родителю не пересчитывается.
     pinned: bool,
+    /// Кость привязана к чужой: её положение отсчитывается отсюда, а не от родителя.
+    outside: Option<Mat4>,
 }
 
 impl Default for State {
@@ -73,6 +75,7 @@ impl Default for State {
             local: Mat4::IDENTITY,
             global: Mat4::IDENTITY,
             pinned: false,
+            outside: None,
         }
     }
 }
@@ -118,11 +121,23 @@ impl Pose {
     }
 }
 
+/// Из чего считается поза, если всё уже выбрано на нужный кадр. Списки идут по
+/// номерам костей и морфов; чего в них не хватает, стоит в исходном положении.
+#[derive(Clone, Copy, Default)]
+pub struct Inputs<'a> {
+    pub bones: &'a [BoneSample],
+    pub morphs: &'a [f32],
+    /// Выключенные кости IK.
+    pub ik_off: &'a [bool],
+    /// Кости, привязанные к чужим: номер и положение чужой кости.
+    pub outside: &'a [(usize, Mat4)],
+}
+
 /// Поза в работе: кости «до физики» уже посчитаны, кости «после физики» — ещё нет.
 pub struct Staged<'a> {
     rig: &'a Rig,
-    motion: Option<&'a Motion>,
-    frame: f32,
+    /// Кости, чей IK сейчас выключен.
+    ik_off: Vec<bool>,
     state: Vec<State>,
     morph_weights: Vec<f32>,
 }
@@ -140,7 +155,7 @@ impl Staged<'_> {
             }
             rig.update_global(&mut self.state, i);
             if let Some(ik) = &rig.nodes[i].ik
-                && self.motion.is_none_or(|m| m.ik_enabled(&rig.nodes[i].track, self.frame))
+                && !self.ik_off.get(i).copied().unwrap_or(false)
             {
                 rig.solve_ik(&mut self.state, i, ik);
                 rig.update_global(&mut self.state, i);
@@ -284,7 +299,7 @@ impl Rig {
     fn update_local(&self, state: &mut [State], i: usize) {
         let node = &self.nodes[i];
         let s = &mut state[i];
-        let mut translation = node.offset + s.translation;
+        let mut translation = if s.outside.is_some() { Vec3::ZERO } else { node.offset } + s.translation;
         if node.inherit_translation {
             translation += s.inherited_translation;
         }
@@ -303,9 +318,10 @@ impl Rig {
         let mut stack = vec![start];
         while let Some(i) = stack.pop() {
             if !state[i].pinned {
-                state[i].global = match self.nodes[i].parent {
-                    Some(parent) => state[parent].global * state[i].local,
-                    None => state[i].local,
+                state[i].global = match (state[i].outside, self.nodes[i].parent) {
+                    (Some(place), _) => place * state[i].local,
+                    (None, Some(parent)) => state[parent].global * state[i].local,
+                    (None, None) => state[i].local,
                 };
             }
             stack.extend_from_slice(&self.nodes[i].children);
@@ -349,39 +365,57 @@ impl Rig {
     /// Дальше физика может поставить свои кости туда, куда их привели тела
     /// (`Staged::set_global`), после чего `Staged::finish` досчитывает кости
     /// «после физики» и выдаёт готовую позу.
-    pub fn begin<'a>(&'a self, pmx: &Pmx, motion: Option<&'a Motion>, frame: f32, extra: &[f32]) -> Staged<'a> {
-        self.stage(pmx, motion, frame, extra, &[])
-    }
-
-    /// Поза, заданная прямо: сдвиг каждой кости по её номеру и веса морфов.
-    pub fn pose_shifted(&self, pmx: &Pmx, shifts: &[BoneShift], weights: &[f32]) -> Pose {
-        self.stage(pmx, None, 0.0, weights, shifts).finish()
-    }
-
-    fn stage<'a>(&'a self, pmx: &Pmx, motion: Option<&'a Motion>, frame: f32, extra: &[f32], shifts: &[BoneShift]) -> Staged<'a> {
+    pub fn begin(&self, pmx: &Pmx, motion: Option<&Motion>, frame: f32, extra: &[f32]) -> Staged<'_> {
         let mut state = vec![State::default(); self.nodes.len()];
-        for (s, shift) in state.iter_mut().zip(shifts) {
-            (s.growth, s.rotation, s.translation) = (shift.scale - Vec3::ONE, shift.rotation, shift.translation);
-        }
-        let mut morph_weights = vec![0.0f32; pmx.morphs.len()];
-
+        let mut weights = vec![0.0f32; pmx.morphs.len()];
+        let mut ik_off = Vec::new();
         if let Some(motion) = motion {
             for (node, s) in self.nodes.iter().zip(&mut state) {
                 if let Some(sample) = motion.bone(&node.track, frame) {
                     (s.translation, s.rotation) = (sample.translation, sample.rotation);
                 }
             }
-            for (weight, track) in morph_weights.iter_mut().zip(&self.morph_tracks) {
+            for (weight, track) in weights.iter_mut().zip(&self.morph_tracks) {
                 *weight = motion.morph(track, frame).unwrap_or(0.0);
             }
+            ik_off = self.nodes.iter().map(|node| node.ik.is_some() && !motion.ik_enabled(&node.track, frame)).collect();
         }
-
-        for (weight, extra) in morph_weights.iter_mut().zip(extra) {
+        for (weight, extra) in weights.iter_mut().zip(extra) {
             if extra.is_finite() {
                 *weight += extra;
             }
         }
+        self.stage(pmx, state, weights, ik_off)
+    }
 
+    /// То же по готовым числам кадра.
+    pub fn begin_with(&self, pmx: &Pmx, inputs: &Inputs) -> Staged<'_> {
+        let mut state = vec![State::default(); self.nodes.len()];
+        for (s, sample) in state.iter_mut().zip(inputs.bones) {
+            (s.translation, s.rotation) = (sample.translation, sample.rotation);
+        }
+        for (bone, place) in inputs.outside {
+            if let Some(s) = state.get_mut(*bone) {
+                s.outside = Some(*place);
+            }
+        }
+        let mut weights = inputs.morphs.to_vec();
+        weights.resize(pmx.morphs.len(), 0.0);
+        self.stage(pmx, state, weights, inputs.ik_off.to_vec())
+    }
+
+    /// Поза, заданная прямо: сдвиг каждой кости по её номеру и веса морфов.
+    pub fn pose_shifted(&self, pmx: &Pmx, shifts: &[BoneShift], weights: &[f32]) -> Pose {
+        let mut state = vec![State::default(); self.nodes.len()];
+        for (s, shift) in state.iter_mut().zip(shifts) {
+            (s.growth, s.rotation, s.translation) = (shift.scale - Vec3::ONE, shift.rotation, shift.translation);
+        }
+        let mut weights: Vec<f32> = weights.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
+        weights.resize(pmx.morphs.len(), 0.0);
+        self.stage(pmx, state, weights, Vec::new()).finish()
+    }
+
+    fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>) -> Staged<'_> {
         // Групповой морф раздаёт свой вес составляющим морфам.
         let direct = morph_weights.clone();
         for (morph, &weight) in pmx.morphs.iter().zip(&direct) {
@@ -415,7 +449,7 @@ impl Rig {
         for &root in &self.roots {
             self.update_global(&mut state, root);
         }
-        let mut staged = Staged { rig: self, motion, frame, state, morph_weights };
+        let mut staged = Staged { rig: self, ik_off, state, morph_weights };
         staged.run(false);
         staged
     }
