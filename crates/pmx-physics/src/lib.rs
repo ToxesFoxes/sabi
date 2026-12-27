@@ -44,18 +44,26 @@ struct Body {
     last_target: Mat4,
 }
 
-/// Мир физики одной модели.
-pub struct World {
-    /// `None` — движок не запустился: тела остаются на местах.
-    physics: Option<BulletWorld>,
+/// Тела одной модели.
+struct Group {
     /// По номерам тел модели; `None` — тело с негодными числами в расчёт не взято.
     bodies: Vec<Option<Body>>,
     /// Тела, ведущие кости, в порядке номеров костей: родитель ставится раньше потомка.
     drivers: Vec<usize>,
+    joints: usize,
+}
+
+/// Мир физики: одна модель или несколько, тела которых сталкиваются между собой.
+/// Модели нумеруются в том порядке, в котором их добавили.
+pub struct World {
+    /// `None` — движок не запустился: тела остаются на местах.
+    physics: Option<BulletWorld>,
+    models: Vec<Group>,
     /// Время, ещё не превращённое в шаги.
     pending: f32,
-    joints: usize,
     gravity: [f32; 3],
+    /// Какие группы столкновений уже лежат полом; `None` — пола нет.
+    floor: Option<u16>,
 }
 
 fn rotation(euler: [f32; 3]) -> Quat {
@@ -88,15 +96,14 @@ fn bone_global(bones: &[Mat4], bone: Option<usize>) -> Mat4 {
 /// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
 /// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
 /// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
-fn lay_floor(world: &mut BulletWorld, pmx: &Pmx) {
+fn lay_floor(world: &mut BulletWorld, pmx: &Pmx, laid: &mut u16) {
     const THICKNESS: f32 = 50.0;
-    let mut laid = 0u16;
     for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static && b.collision_mask != 0) {
-        if body.collision_mask & laid != 0 {
+        if body.collision_mask & *laid != 0 {
             continue;
         }
         let group = body.collision_mask.trailing_zeros() as u16;
-        laid |= 1 << group;
+        *laid |= 1 << group;
         let _ = world.add_rigidbody(RigidBodyDesc {
             shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
             position: [0.0, -THICKNESS, 0.0],
@@ -131,10 +138,27 @@ impl World {
     /// То же, но с полом в плоскости Y = 0, если `floor`: тела, отданные
     /// физике, ложатся на него, а не падают без конца.
     pub fn with_floor(pmx: &Pmx, bones: &[Mat4], floor: bool) -> Self {
-        let mut physics = BulletWorld::new().ok();
-        if let Some(world) = &mut physics {
-            let _ = world.set_gravity([0.0, -GRAVITY, 0.0]);
-        }
+        let mut world = Self::empty(floor);
+        world.add(pmx, bones);
+        world
+    }
+
+    /// Мир без моделей.
+    pub fn empty(floor: bool) -> Self {
+        let mut world =
+            Self { physics: BulletWorld::new().ok(), models: Vec::new(), pending: 0.0, gravity: [0.0; 3], floor: floor.then_some(0) };
+        world.set_gravity([0.0, -GRAVITY, 0.0]);
+        world
+    }
+
+    /// Добавить модель. Тела остальных моделей остаются, где были. Возвращает её номер.
+    pub fn add(&mut self, pmx: &Pmx, bones: &[Mat4]) -> usize {
+        self.add_held(pmx, bones, &[])
+    }
+
+    /// То же, но у отмеченных костей физика выключена: их тела идут за костями.
+    pub fn add_held(&mut self, pmx: &Pmx, bones: &[Mat4], held: &[bool]) -> usize {
+        let physics = &mut self.physics;
         let mut bodies: Vec<Option<Body>> = Vec::with_capacity(pmx.rigid_bodies.len());
         for body in &pmx.rigid_bodies {
             if !finite(&body.position) || !finite(&body.rotation) || !finite(&body.size) || !body.mass.is_finite() {
@@ -148,6 +172,7 @@ impl World {
             let offset = bind.inverse() * rest;
             let start = bone_global(bones, bone) * offset;
             let kind = match body.mode {
+                _ if bone.is_some_and(|b| held.get(b) == Some(&true)) => Kind::Follow,
                 BodyMode::Static | BodyMode::Unknown(_) => Kind::Follow,
                 BodyMode::Dynamic => Kind::Free,
                 BodyMode::DynamicWithBone => Kind::FreeKeepPosition,
@@ -208,27 +233,56 @@ impl World {
             };
             joints += usize::from(physics.as_mut().is_some_and(|world| world.add_6dof_spring_joint(desc).is_ok()));
         }
-        if let Some(world) = physics.as_mut().filter(|_| floor) {
-            lay_floor(world, pmx);
+        if let (Some(world), Some(laid)) = (physics.as_mut(), &mut self.floor) {
+            lay_floor(world, pmx, laid);
         }
 
         let mut drivers: Vec<usize> =
             (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.bone.is_some())).collect();
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
-        let mut world = Self { physics, bodies, drivers, pending: 0.0, joints, gravity: [0.0, -GRAVITY, 0.0] };
-        world.reset(bones);
-        world
+        self.models.push(Group { bodies, drivers, joints });
+        self.place(self.models.len() - 1, bones);
+        self.models.len() - 1
+    }
+
+    /// Взять положения тел из прежнего мира с теми же моделями: он строится
+    /// заново, когда у костей включают или выключают физику.
+    pub fn carry(&mut self, old: &World) {
+        for (model, group) in self.models.iter().enumerate() {
+            for (index, body) in group.bodies.iter().enumerate() {
+                if let (Some(body), Some(pose), Some(world)) = (body, old.body_of(model, index), &mut self.physics) {
+                    let _ = world.set_rigidbody_transform(body.handle, to_pose(pose));
+                }
+            }
+        }
+        if let Some(world) = &mut self.physics {
+            let _ = world.settle_to_current();
+        }
+        self.pending = old.pending;
     }
 
     /// Сколько тел и соединений вошло в расчёт.
     pub fn counts(&self) -> (usize, usize) {
-        (self.bodies.iter().flatten().count(), self.joints)
+        self.models.iter().fold((0, 0), |(bodies, joints), g| (bodies + g.bodies.iter().flatten().count(), joints + g.joints))
     }
 
     /// Вернуть все тела на места, заданные костями, и остановить их. Нужно
     /// после скачка по времени: иначе тела рванулись бы к новой позе через всю сцену.
     pub fn reset(&mut self, bones: &[Mat4]) {
-        for body in self.bodies.iter_mut().flatten() {
+        self.reset_all(&[bones]);
+    }
+
+    /// То же для нескольких моделей: положения костей каждой, по порядку моделей.
+    pub fn reset_all(&mut self, bones: &[&[Mat4]]) {
+        for (model, bones) in bones.iter().enumerate().take(self.models.len()) {
+            self.place(model, bones);
+        }
+        self.pending = 0.0;
+    }
+
+    /// Поставить тела одной модели по костям.
+    fn place(&mut self, model: usize, bones: &[Mat4]) {
+        for body in self.models[model].bodies.iter_mut().flatten() {
             let place = bone_global(bones, body.bone) * body.offset;
             body.last_target = place;
             if let Some(world) = &mut self.physics {
@@ -238,7 +292,6 @@ impl World {
         if let Some(world) = &mut self.physics {
             let _ = world.settle_to_current();
         }
-        self.pending = 0.0;
     }
 
     /// Дать телам улечься после сброса, не двигая кости: иначе натянутые
@@ -253,6 +306,11 @@ impl World {
     /// Продвинуть физику на `seconds`. `bones` — положения костей, посчитанные
     /// до физики: по ним ставятся тела, ведомые костями. Возвращает число сделанных шагов.
     pub fn advance(&mut self, bones: &[Mat4], seconds: f32) -> usize {
+        self.advance_all(&[bones], seconds)
+    }
+
+    /// То же для нескольких моделей: положения костей каждой, по порядку моделей.
+    pub fn advance_all(&mut self, bones: &[&[Mat4]], seconds: f32) -> usize {
         if !seconds.is_finite() || seconds <= 0.0 {
             return 0;
         }
@@ -263,13 +321,15 @@ impl World {
         for step in 1..=steps {
             // Ведомые тела идут к новому месту равными долями, а не скачком на первом шаге.
             let share = step as f32 / steps as f32;
-            for body in self.bodies.iter().flatten().filter(|b| b.kind == Kind::Follow) {
-                let target = bone_global(bones, body.bone) * body.offset;
-                let (_, from_turn, from_place) = body.last_target.to_scale_rotation_translation();
-                let (_, to_turn, to_place) = target.to_scale_rotation_translation();
-                let between = Mat4::from_rotation_translation(from_turn.slerp(to_turn, share), from_place.lerp(to_place, share));
-                if let Some(world) = &mut self.physics {
-                    let _ = world.set_rigidbody_transform(body.handle, to_pose(between));
+            for (group, bones) in self.models.iter().zip(bones) {
+                for body in group.bodies.iter().flatten().filter(|b| b.kind == Kind::Follow) {
+                    let target = bone_global(bones, body.bone) * body.offset;
+                    let (_, from_turn, from_place) = body.last_target.to_scale_rotation_translation();
+                    let (_, to_turn, to_place) = target.to_scale_rotation_translation();
+                    let between = Mat4::from_rotation_translation(from_turn.slerp(to_turn, share), from_place.lerp(to_place, share));
+                    if let Some(world) = &mut self.physics {
+                        let _ = world.set_rigidbody_transform(body.handle, to_pose(between));
+                    }
                 }
             }
             if let Some(world) = &mut self.physics {
@@ -278,8 +338,10 @@ impl World {
             }
         }
         if steps > 0 {
-            for body in self.bodies.iter_mut().flatten().filter(|b| b.kind == Kind::Follow) {
-                body.last_target = bone_global(bones, body.bone) * body.offset;
+            for (group, bones) in self.models.iter_mut().zip(bones) {
+                for body in group.bodies.iter_mut().flatten().filter(|b| b.kind == Kind::Follow) {
+                    body.last_target = bone_global(bones, body.bone) * body.offset;
+                }
             }
         }
         steps
@@ -287,7 +349,11 @@ impl World {
 
     /// Положение тела в пространстве модели. `None` — тело в расчёт не взято.
     pub fn body(&self, index: usize) -> Option<Mat4> {
-        let body = self.bodies.get(index)?.as_ref()?;
+        self.body_of(0, index)
+    }
+
+    pub fn body_of(&self, model: usize, index: usize) -> Option<Mat4> {
+        let body = self.models.get(model)?.bodies.get(index)?.as_ref()?;
         let pose = from_pose(&self.physics.as_ref()?.rigidbody_transform(body.handle).ok()?);
         pose.is_finite().then_some(pose)
     }
@@ -295,8 +361,13 @@ impl World {
     /// Поставить кости туда, куда их привели тела. Кости идут от корня к
     /// концам, чтобы потомок считался от уже поставленного родителя.
     pub fn drive(&self, staged: &mut Staged<'_>) {
-        for &index in &self.drivers {
-            let (Some(body), Some(pose)) = (self.bodies[index].as_ref(), self.body(index)) else { continue };
+        self.drive_model(0, staged);
+    }
+
+    pub fn drive_model(&self, model: usize, staged: &mut Staged<'_>) {
+        let Some(group) = self.models.get(model) else { return };
+        for &index in &group.drivers {
+            let (Some(body), Some(pose)) = (group.bodies[index].as_ref(), self.body_of(model, index)) else { continue };
             let Some(bone) = body.bone.filter(|b| *b < staged.bone_count()) else { continue };
             let mut global = pose * body.inverse_offset;
             if body.kind == Kind::FreeKeepPosition {

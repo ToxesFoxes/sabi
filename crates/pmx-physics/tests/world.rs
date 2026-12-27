@@ -417,3 +417,67 @@ fn real_models_stay_put_with_the_floor_on() {
         assert!(farthest < 30.0, "{name}: пол раскидал тела на {farthest}");
     }
 }
+
+/// Две модели в одном мире: шар одной лежит на ящике другой.
+#[test]
+fn bodies_of_two_models_collide() {
+    let one = |body: RigidBody| Pmx { rigid_bodies: vec![body], ..Default::default() };
+    let shelf = one(RigidBody {
+        size: [5.0, 1.0, 5.0],
+        shape: BodyShape::Box,
+        mode: BodyMode::Static,
+        bone: -1,
+        mass: 1.0,
+        collision_mask: 0xFFFF,
+        ..Default::default()
+    });
+    let ball = one(RigidBody {
+        position: [0.0, 6.0, 0.0],
+        size: [1.0; 3],
+        shape: BodyShape::Sphere,
+        mode: BodyMode::Dynamic,
+        bone: -1,
+        mass: 1.0,
+        friction: 0.5,
+        collision_mask: 0xFFFF,
+        ..Default::default()
+    });
+    let mut world = World::empty(false);
+    assert_eq!((world.add(&shelf, &[]), world.add(&ball, &[])), (0, 1));
+    for _ in 0..240 {
+        world.advance_all(&[&[], &[]], 1.0 / 60.0);
+    }
+    let height = world.body_of(1, 0).unwrap().w_axis.y;
+    assert!((1.7..2.3).contains(&height), "шар должен лежать на ящике, а он на высоте {height}");
+}
+
+/// Физика кости выключена ключом: её тело стоит, где кость.
+#[test]
+fn a_held_bone_does_not_fall() {
+    let pmx = Pmx {
+        bones: vec![Bone { position: [0.0, 10.0, 0.0], parent: -1, ..Default::default() }],
+        rigid_bodies: vec![RigidBody {
+            position: [0.0, 10.0, 0.0],
+            size: [1.0; 3],
+            mode: BodyMode::Dynamic,
+            bone: 0,
+            mass: 1.0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bones = [Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0))];
+    let mut world = World::empty(false);
+    world.add_held(&pmx, &bones, &[true]);
+    for _ in 0..30 {
+        world.advance(&bones, 1.0 / 60.0);
+    }
+    assert!((world.body(0).unwrap().w_axis.y - 10.0).abs() < 0.01);
+    let mut free = World::new(&pmx, &bones);
+    free.carry(&world);
+    let mut world = free;
+    for _ in 0..30 {
+        world.advance(&bones, 1.0 / 60.0);
+    }
+    assert!(world.body(0).unwrap().w_axis.y < 5.0, "после включения тело падает");
+}
