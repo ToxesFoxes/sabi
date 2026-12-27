@@ -1,0 +1,315 @@
+//! Сцена в видеопамяти: фигуры моделей и аксессуаров, их вершины в нынешней позе и рисование кадра.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mmd_scene::{Accessory, Asset, CameraValue, Id, Model, Project, Stage};
+use pmx_anim::{Pose, deform, morphed_materials};
+use pmx_render::glam::{Mat4, Vec3};
+use pmx_render::{
+    Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, PrepareOptions, PreparedModel, RenderTarget, Renderer,
+    StageFrame, describe_materials, geometry, prepare, wgpu,
+};
+
+/// Файл, прочитанный и подготовленный к показу: это можно делать мимо окна.
+pub struct Ready {
+    pub asset: Arc<Asset>,
+    pub prepared: PreparedModel,
+}
+
+impl Ready {
+    pub fn new(asset: Arc<Asset>, options: &PrepareOptions) -> Self {
+        Self { prepared: prepare(&asset.pmx, asset.folder(), options), asset }
+    }
+}
+
+struct Figure {
+    asset: Arc<Asset>,
+    gpu: ModelGpu,
+    /// Описания материалов без морфов.
+    plain: Vec<MaterialDesc>,
+    /// Что уже лежит в видеопамяти: цвета материалов записываются, только когда изменились.
+    written: Option<Look>,
+    bounds: (Vec3, Vec3),
+    rest: Vec<MeshVertex>,
+    wired: bool,
+}
+
+/// Всё, от чего зависят цвета материалов.
+#[derive(Clone, PartialEq)]
+struct Look {
+    morphs: Vec<f32>,
+    edge: f32,
+    edge_color: [f32; 3],
+    opacity: f32,
+    self_shadow: bool,
+}
+
+/// Чем кадр в окне отличается от готовой картинки.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    /// Сетка и оси.
+    pub axes: bool,
+    pub wireframe: bool,
+    /// Полупрозрачные модели, чтобы видеть кости сквозь них.
+    pub ghost: bool,
+    /// Моделей не видно совсем.
+    pub hidden: bool,
+}
+
+#[derive(Default)]
+pub struct Cast {
+    figures: HashMap<Id, Figure>,
+    grid: Option<LineSet>,
+}
+
+impl Cast {
+    pub fn has(&self, id: Id, asset: &Arc<Asset>) -> bool {
+        self.figures.get(&id).is_some_and(|f| Arc::ptr_eq(&f.asset, asset))
+    }
+
+    /// Показать файл под этим номером.
+    pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, id: Id, ready: &Ready) {
+        let gpu = renderer.upload(device, queue, &ready.prepared);
+        let figure = Figure {
+            asset: ready.asset.clone(),
+            gpu,
+            plain: describe_materials(&ready.asset.pmx),
+            written: None,
+            bounds: ready.prepared.bounds,
+            rest: geometry(&ready.asset.pmx).0,
+            wired: false,
+        };
+        self.figures.insert(id, figure);
+    }
+
+    /// Забыть всё загруженное: картинки перечитаются с диска.
+    pub fn clear(&mut self) {
+        self.figures.clear();
+    }
+
+    /// Каких фигур не хватает для показа сцены.
+    pub fn missing(&self, project: &Project) -> Vec<(Id, Arc<Asset>)> {
+        let models = project.models.iter().map(|m| (m.id, &m.asset));
+        let all = models.chain(project.accessories.iter().map(|a| (a.id, &a.asset)));
+        all.filter(|(id, asset)| !self.has(*id, asset)).map(|(id, asset)| (id, asset.clone())).collect()
+    }
+
+    /// Поставить вершины и цвета всех фигур по нынешнему состоянию сцены.
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &Renderer,
+        project: &Project,
+        stage: &Stage,
+        shown: Shown,
+    ) {
+        let edge_color = project.settings.edge_color.map(|c| f32::from(c) / 255.0);
+        for model in &project.models {
+            let (Some(figure), Some(pose)) = (self.figures.get_mut(&model.id), stage.pose(model.id)) else { continue };
+            if !model.now.show.visible {
+                continue;
+            }
+            figure.pose(queue, renderer, model, pose);
+            let look = Look {
+                morphs: pose.morph_weights.clone(),
+                edge: model.edge_width,
+                edge_color,
+                opacity: if shown.ghost { 0.5 } else { 1.0 },
+                self_shadow: model.self_shadow,
+            };
+            figure.paint(device, queue, renderer, look, Some(pose));
+            figure.wire(device, renderer, shown.wireframe);
+        }
+        for accessory in &project.accessories {
+            let Some(figure) = self.figures.get_mut(&accessory.id) else { continue };
+            figure.stand(queue, renderer, stage.accessory(&accessory.now));
+            let look = Look { morphs: Vec::new(), edge: 0.0, edge_color, opacity: accessory.now.opacity, self_shadow: true };
+            figure.paint(device, queue, renderer, look, None);
+            figure.wire(device, renderer, shown.wireframe);
+        }
+    }
+
+    /// Габариты всего видимого.
+    pub fn bounds(&self, project: &Project) -> Option<(Vec3, Vec3)> {
+        let models = project.models.iter().filter(|m| m.now.show.visible).map(|m| m.id);
+        let all = models.chain(project.accessories.iter().filter(|a| a.now.visible).map(|a| a.id));
+        let boxes = all.filter_map(|id| self.figures.get(&id)).map(|f| f.bounds);
+        boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
+    pub fn model_bounds(&self, id: Id) -> Option<(Vec3, Vec3)> {
+        self.figures.get(&id).map(|f| f.bounds)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &RenderTarget,
+        project: &Project,
+        lens: Lens,
+        shown: Shown,
+        backcloths: &[Backcloth],
+    ) {
+        let settings = &project.settings;
+        self.grid.get_or_insert_with(|| renderer.line_set(device, &grid()));
+        let grid: Vec<&LineSet> = self.grid.iter().filter(|_| shown.axes).collect();
+        let visible = |m: &&Model| m.now.show.visible && !shown.hidden;
+        let actor = |id: Id, additive, ground_shadow| {
+            self.figures.get(&id).map(|f| Actor { model: &f.gpu, additive, ground_shadow, cast_shadow: true })
+        };
+        let place = |a: &Accessory| actor(a.id, a.additive, a.now.shadow);
+        let on = |a: &&Accessory| a.now.visible && a.now.opacity > 0.0;
+        // Номер в настройке считается с единицы: с него аксессуары рисуются после моделей.
+        let split = settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+        let before: Vec<Actor> = project.accessories[..split].iter().filter(on).filter_map(place).collect();
+        let mut actors: Vec<Actor> =
+            project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow)).collect();
+        actors.extend(project.accessories[split..].iter().filter(on).filter_map(place));
+
+        let light = &project.light_now;
+        let color = light.color * (256.0 / 255.0);
+        let brightness = settings.ground_shadow_brightness;
+        let ground = if settings.ground_shadow_clear {
+            [0.0, 0.0, 0.0, (0.26 * (2.0 - brightness)).clamp(0.0, 1.0)]
+        } else {
+            let grey = (0.74 * brightness).clamp(0.0, 1.0);
+            [grey, grey, grey, 1.0]
+        };
+        let shadow = project.shadow_now;
+        let reach = (settings.self_shadow && shadow.mode > 0)
+            .then(|| self.bounds(project))
+            .flatten()
+            .map(|(min, max)| ((min + max) * 0.5, (min.distance(max) * 0.52).clamp(0.5, 20.0 + shadow.distance * 8000.0)));
+        let frame = StageFrame {
+            lens,
+            background: if settings.black_background { [0.0; 3] } else { [1.0; 3] },
+            backcloths,
+            lines: &grid,
+            before: &before,
+            actors: &actors,
+            light_direction: light.direction,
+            light_color: color.into(),
+            ground_shadow: settings.ground_shadow.then_some(ground),
+            shadow_reach: reach,
+            edges: true,
+            wireframe: shown.wireframe,
+        };
+        renderer.render_stage(queue, encoder, target, &frame);
+    }
+}
+
+impl Figure {
+    fn pose(&mut self, queue: &wgpu::Queue, renderer: &Renderer, model: &Model, pose: &Pose) {
+        let posed = deform(&model.asset.pmx, pose);
+        let vertices: Vec<MeshVertex> = posed
+            .iter()
+            .zip(&self.rest)
+            .map(|(d, r)| MeshVertex { position: d.position, normal: d.normal, uv: d.uv, uv1: d.uv1, edge_scale: r.edge_scale })
+            .collect();
+        self.place(queue, renderer, &vertices);
+    }
+
+    fn stand(&mut self, queue: &wgpu::Queue, renderer: &Renderer, place: Mat4) {
+        let turn = place.inverse().transpose();
+        let vertices: Vec<MeshVertex> = self
+            .rest
+            .iter()
+            .map(|v| MeshVertex {
+                position: place.transform_point3(v.position.into()).into(),
+                normal: turn.transform_vector3(v.normal.into()).normalize_or_zero().into(),
+                ..*v
+            })
+            .collect();
+        self.place(queue, renderer, &vertices);
+    }
+
+    fn place(&mut self, queue: &wgpu::Queue, renderer: &Renderer, vertices: &[MeshVertex]) {
+        renderer.write_vertices(queue, &self.gpu, vertices);
+        let points = vertices.iter().map(|v| Vec3::from(v.position)).filter(|p| p.is_finite());
+        self.bounds =
+            points.fold(None, |b: Option<(Vec3, Vec3)>, p| Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p))))).unwrap_or(self.bounds);
+    }
+
+    fn paint(&mut self, _device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, look: Look, pose: Option<&Pose>) {
+        if self.written.as_ref() == Some(&look) {
+            return;
+        }
+        let mut materials = self.plain.clone();
+        if let Some(pose) = pose {
+            for (desc, (material, tints)) in materials.iter_mut().zip(morphed_materials(&self.asset.pmx, pose)) {
+                desc.diffuse = material.diffuse;
+                desc.specular = material.specular;
+                desc.specular_power = material.specular_power;
+                desc.ambient = material.ambient;
+                desc.edge_color = material.edge_color;
+                desc.edge_size = material.edge_size;
+                let ([a, b], [c, d], [e, f]) = (tints.texture, tints.sphere, tints.toon);
+                desc.tints = [a, b, c, d, e, f];
+            }
+        }
+        for desc in &mut materials {
+            desc.diffuse[3] *= look.opacity;
+            desc.edge_size *= look.edge;
+            desc.edge_color[3] *= look.opacity;
+            // Цвет контура из меню прибавляется к цвету материала: у чёрного он его и задаёт.
+            for (own, add) in desc.edge_color.iter_mut().zip(look.edge_color) {
+                *own = (*own + add).min(1.0);
+            }
+            desc.receive_shadow &= look.self_shadow;
+        }
+        renderer.write_material_colors(queue, &self.gpu, &materials);
+        self.written = Some(look);
+    }
+
+    fn wire(&mut self, device: &wgpu::Device, renderer: &Renderer, wanted: bool) {
+        if wanted && !self.wired {
+            let mut edges: Vec<[u32; 2]> = self
+                .asset
+                .pmx
+                .faces
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+                .map(|[a, b]| [a.min(b), a.max(b)])
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            renderer.set_wire(device, &mut self.gpu, &edges);
+        }
+        self.wired |= wanted;
+    }
+}
+
+/// Объектив по камере сцены; `target` — точка, на которую она смотрит.
+pub fn lens(camera: &CameraValue, target: Vec3, aspect: f32) -> Lens {
+    Lens::new(target, camera.turn(), -camera.distance, camera.fov, camera.flat, aspect)
+}
+
+/// Сетка MMD: серые линии через 5 единиц, ось X красная, Y зелёная, Z синяя.
+fn grid() -> Vec<LineVertex> {
+    let mut lines = Vec::new();
+    let mut line = |a: [f32; 3], b: [f32; 3], [r, g, b_]: [f32; 3]| {
+        for position in [a, b] {
+            lines.push(LineVertex { position, color: [r, g, b_, 1.0] });
+        }
+    };
+    let grey = [0.7; 3];
+    for i in -10..=10 {
+        let p = i as f32 * 5.0;
+        // Там, где идут оси, серой линии нет.
+        let (from, to) = if i == 0 { (-50.0, 0.0) } else { (-50.0, 50.0) };
+        line([from, 0.0, p], [to, 0.0, p], grey);
+        line([p, 0.0, if i == 0 { 0.0 } else { from }], [p, 0.0, 50.0], grey);
+    }
+    line([0.0; 3], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    line([0.0; 3], [0.0, 50.0, 0.0], [0.0, 1.0, 0.0]);
+    line([0.0; 3], [0.0, 0.0, -50.0], [0.0, 0.0, 1.0]);
+    lines
+}

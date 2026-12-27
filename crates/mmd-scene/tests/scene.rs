@@ -252,7 +252,7 @@ fn camera_motion_goes_out_and_comes_back() {
 fn the_camera_turns_like_in_mmd() {
     let mut camera = CameraValue { target: Vec3::new(1.0, 12.0, 2.0), distance: -50.0, fov: 35.0, ..Default::default() };
     camera.set_angles([20.0, 30.0, 10.0]);
-    assert!((camera.rotation - Vec3::new(-0.34906584, 0.5235988, 0.17453292)).length() < 1e-5);
+    assert!((camera.rotation - Vec3::new(-20.0, 30.0, 10.0) * (std::f32::consts::PI / 180.0)).length() < 1e-5);
     let turn = camera.turn();
     // Картинка оригинала: 1142 × 630, середина в точке (1021, 438).
     let project = |p: Vec3| {

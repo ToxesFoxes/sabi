@@ -15,8 +15,11 @@ pub mod shapes;
 
 pub use camera::Camera;
 pub use glam;
-pub use gpu::{COLOR_FORMAT, FrameSettings, Guest, GuestView, Layer, ModelGpu, Picture, PointInstance, RenderTarget, Renderer, Shading};
-pub use headless::Headless;
+pub use gpu::{
+    Actor, Backcloth, COLOR_FORMAT, FrameSettings, Guest, GuestView, Layer, Lens, LineSet, ModelGpu, Picture, PointInstance, RenderTarget,
+    Renderer, Shading, StageFrame,
+};
+pub use headless::{Headless, read_back};
 pub use prepare::{
     LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, Strokes, TextureImage, TextureKey, describe_materials,
     geometry, load_texture, prepare, visible_faces,

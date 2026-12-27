@@ -56,7 +56,7 @@ impl BoneKey {
             }
         }
         let mut table = [0u8; 64];
-        for (shift, row) in table.chunks_exact_mut(16).enumerate() {
+        for (shift, row) in table.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             row[..16 - shift].copy_from_slice(&first[shift..]);
         }
         (table[2], table[3]) = if physics_off { (0x63, 0x0F) } else { (0, 0) };

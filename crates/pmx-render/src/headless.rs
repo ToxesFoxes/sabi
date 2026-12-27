@@ -43,50 +43,57 @@ impl Headless {
         settings: &FrameSettings,
     ) -> Result<Vec<u8>, String> {
         let target = RenderTarget::new(&self.device, width, height);
-        let (width, height) = (target.width, target.height);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("кадр") });
-        self.renderer.render(&self.queue, &mut encoder, &target, camera, model, settings);
-
-        // Строки в буфере должны быть выровнены на 256 байт.
-        let unpadded = width * 4;
-        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("снимок"),
-            size: padded as u64 * height as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        debug_assert_eq!(COLOR_FORMAT, wgpu::TextureFormat::Rgba8Unorm);
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target.color,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([encoder.finish()]);
-
-        let slice = buffer.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        // Зависший драйвер — это ошибка, а не вечное ожидание.
-        let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(60)) };
-        self.device.poll(wait).map_err(|e| format!("сбой видеокарты: {e}"))?;
-        receiver.recv().map_err(|e| e.to_string())?.map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
-
-        let mapped = slice.get_mapped_range().map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
-        let mut pixels = Vec::with_capacity((unpadded * height) as usize);
-        for row in mapped.chunks_exact(padded as usize) {
-            pixels.extend_from_slice(&row[..unpadded as usize]);
-        }
-        Ok(pixels)
+        read_back(&self.device, &self.queue, &target, |encoder| {
+            self.renderer.render(&self.queue, encoder, &target, camera, model, settings);
+        })
     }
+}
+
+/// Нарисовать кадр и забрать пиксели `target` из видеопамяти: RGBA8 построчно, без отступов.
+pub fn read_back(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &RenderTarget,
+    draw: impl FnOnce(&mut wgpu::CommandEncoder),
+) -> Result<Vec<u8>, String> {
+    let (width, height) = (target.width, target.height);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("кадр") });
+    draw(&mut encoder);
+
+    // Строки в буфере должны быть выровнены на 256 байт.
+    let unpadded = width * 4;
+    let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("снимок"),
+        size: padded as u64 * height as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    debug_assert_eq!(COLOR_FORMAT, wgpu::TextureFormat::Rgba8Unorm);
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture: &target.color, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+        },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+
+    let slice = buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    // Зависший драйвер — это ошибка, а не вечное ожидание.
+    let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(60)) };
+    device.poll(wait).map_err(|e| format!("сбой видеокарты: {e}"))?;
+    receiver.recv().map_err(|e| e.to_string())?.map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
+
+    let mapped = slice.get_mapped_range().map_err(|e| format!("не удалось прочитать кадр: {e}"))?;
+    let mut pixels = Vec::with_capacity((unpadded * height) as usize);
+    for row in mapped.chunks_exact(padded as usize) {
+        pixels.extend_from_slice(&row[..unpadded as usize]);
+    }
+    Ok(pixels)
 }

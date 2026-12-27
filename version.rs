@@ -12,7 +12,14 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set("ProductName", "Sabi")
-        .set("FileDescription", if std::env::var("CARGO_PKG_NAME").unwrap() == "pmx-cli" { "Sabi: командная строка" } else { "Sabi" })
+        .set(
+            "FileDescription",
+            match std::env::var("CARGO_PKG_NAME").unwrap().as_str() {
+                "pmx-cli" => "Sabi: командная строка",
+                "mmd-app" => "Sabi Dance",
+                _ => "Sabi",
+            },
+        )
         .set("FileVersion", &version)
         .set("ProductVersion", &format!("{version} ({build})"));
     resource.compile().expect("не удалось вписать версию в .exe");

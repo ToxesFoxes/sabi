@@ -16,6 +16,8 @@ struct Globals {
     extra: vec4<f32>,
     ground_color: vec4<f32>,
     wire_color: vec4<f32>,
+    // Место картинки позади сцены: угол и размер в долях экрана.
+    backdrop: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -277,13 +279,33 @@ fn vs_normal(in: MeshIn, @builtin(vertex_index) end: u32) -> LineOut {
 }
 
 // Тень на полу: модель, сплющенная вдоль света в плоскость Y = 0.
-@vertex
-fn vs_ground(in: MeshIn) -> LineOut {
+fn on_ground(in: MeshIn) -> LineOut {
     var out: LineOut;
     let height = max(in.position.y, 0.0);
     let flat_point = in.position - g.light_dir.xyz * (height / g.light_dir.y);
     out.clip = g.view_proj * vec4<f32>(flat_point.x, 0.0, flat_point.z, 1.0);
     out.color = g.ground_color;
+    return out;
+}
+
+@vertex
+fn vs_ground(in: MeshIn) -> LineOut {
+    return on_ground(in);
+}
+
+struct Painted {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Глубина тени берётся из уравнения пола, поэтому у всех её граней она в пикселе
+// одна и та же, и каждый пиксель красится один раз: тень можно делать прозрачной.
+@fragment
+fn fs_ground_once(in: LineOut) -> Painted {
+    let at = in.clip.xy / g.viewport.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    var out: Painted;
+    out.color = in.color;
+    out.depth = clamp(dot(g.backdrop.xyz, vec3<f32>(at, 1.0)), 0.0, 1.0);
     return out;
 }
 
@@ -305,6 +327,29 @@ fn vs_picture(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_picture(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(t_picture, s_picture, at.xy / g.viewport.xy).rgb, 1.0);
+}
+
+struct Backdrop {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+// Картинка позади сцены: прямоугольник в заданном месте кадра.
+@vertex
+fn vs_backdrop(@builtin(vertex_index) corner: u32) -> Backdrop {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    var out: Backdrop;
+    out.uv = corners[corner];
+    out.clip = vec4<f32>(g.backdrop.xy + out.uv * g.backdrop.zw, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_backdrop(in: Backdrop) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSampleLevel(t_picture, s_picture, in.uv, 0.0).rgb, 1.0);
 }
 
 // Только глубина: чтобы сетка и точки прятались за моделью, которую нарисовал эффект.

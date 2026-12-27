@@ -2,6 +2,8 @@
 //! проверять тестами без открытия настоящего окна.
 
 #[macro_use]
+extern crate sabi_ui;
+
 pub mod i18n;
 
 mod app;

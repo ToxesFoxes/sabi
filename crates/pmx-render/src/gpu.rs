@@ -1,6 +1,10 @@
 //! Отрисовка на видеокарте. Модуль не знает про окно: он рисует в текстуру,
 //! которую потом показывает интерфейс или сохраняет в файл проверочный запуск.
 
+mod stage;
+
+pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame};
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -40,6 +44,12 @@ struct Globals {
     extra: [f32; 4],
     ground_color: [f32; 4],
     wire_color: [f32; 4],
+    /// Место картинки позади сцены: левый верхний угол и размер в долях экрана. У самой сцены — глубина пола.
+    backdrop: [f32; 4],
+}
+
+fn bytemuck_bytes(globals: &Globals) -> &[u8] {
+    bytemuck::bytes_of(globals)
 }
 
 #[repr(C)]
@@ -316,6 +326,7 @@ pub struct Renderer {
     material_layout: wgpu::BindGroupLayout,
     surface: Surface,
     flat: Surface,
+    additive: Surface,
     edge: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
@@ -327,6 +338,11 @@ pub struct Renderer {
     wire: wgpu::RenderPipeline,
     normals: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
+    /// Тень на полу, которая красит каждый пиксель один раз: её можно делать прозрачной.
+    ground_once: wgpu::RenderPipeline,
+    backdrop: wgpu::RenderPipeline,
+    /// Своё место у каждой картинки позади сцены: видео и неподвижной.
+    backdrops: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     shadow: wgpu::RenderPipeline,
     picture: wgpu::RenderPipeline,
     picture_layout: wgpu::BindGroupLayout,
@@ -378,7 +394,8 @@ impl Renderer {
             entries: &[uniform_entry(0, both), texture_entry(1), texture_entry(2), texture_entry(3), sampler_entry(4), sampler_entry(5)],
         });
 
-        let (globals_buffer, globals_bind_group) = globals_buffer(device, &globals_layout);
+        let new_globals = || globals_buffer(device, &globals_layout);
+        let (globals_buffer, globals_bind_group) = new_globals();
 
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("карта теней"),
@@ -468,7 +485,21 @@ impl Renderer {
             topology: wgpu::PrimitiveTopology,
             cull: Option<wgpu::Face>,
             depth_test: bool,
+            /// Сложение цвета вместо смешивания.
+            additive: bool,
+            /// Второй раз тот же пиксель не красится.
+            once: bool,
         }
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let adding = [Some(wgpu::ColorTargetState {
+            format: COLOR_FORMAT,
+            blend: Some(wgpu::BlendState { color: add, alpha: add }),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         let pipeline = |spec: Spec| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(spec.label),
@@ -489,7 +520,11 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(spec.depth_test),
-                    depth_compare: Some(if spec.depth_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+                    depth_compare: Some(match (spec.depth_test, spec.once) {
+                        (_, true) => wgpu::CompareFunction::Less,
+                        (true, _) => wgpu::CompareFunction::LessEqual,
+                        _ => wgpu::CompareFunction::Always,
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -498,7 +533,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(spec.fragment),
                     compilation_options: Default::default(),
-                    targets: &targets,
+                    targets: if spec.additive { &adding } else { &targets },
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -512,9 +547,20 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &mesh_attributes,
         })];
-        let surface = |depth_test| {
+        let surface = |depth_test, additive| {
             let mesh = |label, vertex, buffers, topology, cull| {
-                pipeline(Spec { label, layout: &mesh_layout, vertex, fragment: "fs_mesh", buffers, topology, cull, depth_test })
+                pipeline(Spec {
+                    label,
+                    layout: &mesh_layout,
+                    vertex,
+                    fragment: "fs_mesh",
+                    buffers,
+                    topology,
+                    cull,
+                    depth_test,
+                    additive,
+                    once: false,
+                })
             };
             Surface {
                 cull: mesh("модель", "vs_mesh", &mesh_buffers, triangles, Some(wgpu::Face::Back)),
@@ -523,7 +569,7 @@ impl Renderer {
                 points: mesh("материал точками", "vs_dot", &normal_buffers, triangles, None),
             }
         };
-        let (surface, flat) = (surface(true), surface(false));
+        let (surface, flat, additive) = (surface(true, false), surface(false, false), surface(true, true));
         let edge = pipeline(Spec {
             label: "контур",
             layout: &mesh_layout,
@@ -533,6 +579,8 @@ impl Renderer {
             topology: triangles,
             cull: Some(wgpu::Face::Front),
             depth_test: true,
+            additive: false,
+            once: false,
         });
         let line = |label, depth_test| {
             pipeline(Spec {
@@ -544,6 +592,8 @@ impl Renderer {
                 topology: wgpu::PrimitiveTopology::LineList,
                 cull: None,
                 depth_test,
+                additive: false,
+                once: false,
             })
         };
         let point_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
@@ -563,6 +613,8 @@ impl Renderer {
                 topology: triangles,
                 cull: None,
                 depth_test,
+                additive: false,
+                once: false,
             })
         };
         let bone_attributes =
@@ -582,6 +634,8 @@ impl Renderer {
                 topology: triangles,
                 cull: None,
                 depth_test: false,
+                additive: false,
+                once: false,
             })
         };
         let bone_beams = bone("лучи костей", "vs_bone_beam", "fs_bone_beam");
@@ -599,6 +653,8 @@ impl Renderer {
             topology: triangles,
             cull: None,
             depth_test: true,
+            additive: false,
+            once: false,
         });
 
         let wire = pipeline(Spec {
@@ -610,6 +666,8 @@ impl Renderer {
             topology: wgpu::PrimitiveTopology::LineList,
             cull: None,
             depth_test: true,
+            additive: false,
+            once: false,
         });
         let normals = pipeline(Spec {
             label: "нормали",
@@ -620,6 +678,8 @@ impl Renderer {
             topology: wgpu::PrimitiveTopology::LineList,
             cull: None,
             depth_test: true,
+            additive: false,
+            once: false,
         });
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("картинка"),
@@ -639,6 +699,8 @@ impl Renderer {
             topology: triangles,
             cull: None,
             depth_test: false,
+            additive: false,
+            once: false,
         });
         // Цвет с нулевой непрозрачностью ничего не меняет, а глубина пишется.
         let depth_only = pipeline(Spec {
@@ -650,6 +712,8 @@ impl Renderer {
             topology: triangles,
             cull: None,
             depth_test: true,
+            additive: false,
+            once: false,
         });
         let ground = pipeline(Spec {
             label: "тень на полу",
@@ -660,7 +724,34 @@ impl Renderer {
             topology: triangles,
             cull: None,
             depth_test: false,
+            additive: false,
+            once: false,
         });
+        let ground_once = pipeline(Spec {
+            label: "тень на полу сцены",
+            layout: &line_layout,
+            vertex: "vs_ground",
+            fragment: "fs_ground_once",
+            buffers: &mesh_buffers,
+            topology: triangles,
+            cull: None,
+            depth_test: true,
+            additive: false,
+            once: true,
+        });
+        let backdrop = pipeline(Spec {
+            label: "картинка позади сцены",
+            layout: &picture_pipeline_layout,
+            vertex: "vs_backdrop",
+            fragment: "fs_backdrop",
+            buffers: &[],
+            topology: triangles,
+            cull: None,
+            depth_test: false,
+            additive: false,
+            once: false,
+        });
+        let backdrops = (0..2).map(|_| new_globals()).collect();
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("карта теней"),
             layout: Some(&line_layout),
@@ -716,6 +807,7 @@ impl Renderer {
             material_layout,
             surface,
             flat,
+            additive,
             edge,
             lines,
             lines_overlay,
@@ -727,6 +819,9 @@ impl Renderer {
             wire,
             normals,
             ground,
+            ground_once,
+            backdrop,
+            backdrops,
             shadow,
             picture,
             picture_layout,
@@ -1359,6 +1454,14 @@ fn globals_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> (wgp
     (buffer, bind_group)
 }
 
+/// Вид из света без перспективы: круг радиуса `reach` вокруг середины.
+fn light_view(light: Vec3, middle: Vec3, reach: f32) -> Mat4 {
+    let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
+    let up = right.cross(light);
+    let row = |axis: Vec3, scale: f32, shift: f32| (axis * scale).extend(shift - axis.dot(middle) * scale);
+    Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W).transpose()
+}
+
 /// Общие для кадра данные шейдера.
 fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu>, settings: &FrameSettings) -> Globals {
     let (width, height) = (target.width as f32, target.height as f32);
@@ -1366,13 +1469,8 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
     let view_proj: Mat4 = camera.projection(width / height) * view;
     let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
     // Вид из света охватывает модель с запасом: в позе она выходит за исходные границы.
-    let shadow_view = model.map_or(Mat4::IDENTITY, |m| {
-        let (middle, reach) = ((m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65);
-        let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
-        let up = right.cross(light);
-        let row = |axis: Vec3, scale: f32, shift: f32| (axis * scale).extend(shift - axis.dot(middle) * scale);
-        Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W).transpose()
-    });
+    let shadow_view = model
+        .map_or(Mat4::IDENTITY, |m| light_view(light, (m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65));
     let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
@@ -1380,6 +1478,7 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
         ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
         wire_color: settings.wire_color,
+        backdrop: [0.0; 4],
         view_proj: view_proj.to_cols_array_2d(),
         view: view.to_cols_array_2d(),
         light_dir: light.extend(0.0).into(),
