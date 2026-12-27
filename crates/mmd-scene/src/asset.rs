@@ -1,0 +1,156 @@
+//! Файл модели, готовый к сцене: сама модель, расчёт поз и списки, по которым строятся панели и шкала.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mmd_format::pmx::{BodyMode, BoneFlags, FrameItem, MorphPanel, Pmx};
+use pmx_anim::{Rig, motion_name};
+
+/// Четыре списка морфов на панели, в порядке файла проекта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Panel {
+    Brow,
+    Eye,
+    Mouth,
+    Other,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 4] = [Panel::Brow, Panel::Eye, Panel::Mouth, Panel::Other];
+}
+
+/// Раскрывающаяся строка шкалы.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowGroup {
+    pub name: String,
+    pub name_en: String,
+    /// Группа «表情»: в ней морфы.
+    pub facial: bool,
+    pub bones: Vec<usize>,
+    pub morphs: Vec<usize>,
+}
+
+pub struct Asset {
+    pub path: PathBuf,
+    pub pmx: Pmx,
+    pub rig: Rig,
+    /// Кость по имени, как её называют движения.
+    bones: HashMap<String, usize>,
+    morphs: HashMap<String, usize>,
+    /// Кости с IK.
+    pub ik: Vec<usize>,
+    /// Кости, которые можно привязать к чужой модели: все подвижные.
+    pub parentable: Vec<usize>,
+    pub panels: [Vec<usize>; 4],
+    /// Группы шкалы без первых двух строк: корня и «показ/IK/привязка».
+    pub groups: Vec<RowGroup>,
+    /// Кость ведут тела физики.
+    pub physical: Vec<bool>,
+}
+
+impl std::fmt::Debug for Asset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Asset({})", self.path.display())
+    }
+}
+
+impl Asset {
+    pub fn load(path: &Path) -> Result<Arc<Self>, String> {
+        let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
+        Ok(Self::new(path.to_owned(), opened.pmx))
+    }
+
+    pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {
+        // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
+        let index = |names: Vec<&str>| {
+            let mut map = HashMap::new();
+            for (i, name) in names.into_iter().enumerate() {
+                map.entry(motion_name(name)).or_insert(i);
+            }
+            map
+        };
+        let bones = index(pmx.bones.iter().map(|b| b.name.as_str()).collect());
+        let morphs = index(pmx.morphs.iter().map(|m| m.name.as_str()).collect());
+        let with = |flag| pmx.bones.iter().enumerate().filter(move |(_, b)| b.flags.contains(flag)).map(|(i, _)| i).collect::<Vec<_>>();
+        let panel = |wanted| {
+            pmx.morphs
+                .iter()
+                .enumerate()
+                .filter(move |(_, m)| {
+                    wanted
+                        == match m.panel {
+                            MorphPanel::Eyebrow => Some(Panel::Brow),
+                            MorphPanel::Eye => Some(Panel::Eye),
+                            MorphPanel::Mouth => Some(Panel::Mouth),
+                            MorphPanel::Other => Some(Panel::Other),
+                            _ => None,
+                        }
+                })
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let groups = Self::rows(&pmx);
+        let mut physical = vec![false; pmx.bones.len()];
+        for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static) {
+            if let Some(slot) = usize::try_from(body.bone).ok().and_then(|b| physical.get_mut(b)) {
+                *slot = true;
+            }
+        }
+        Arc::new(Self {
+            rig: Rig::new(&pmx),
+            ik: with(BoneFlags::IK),
+            parentable: with(BoneFlags::MOVABLE),
+            panels: Panel::ALL.map(|p| panel(Some(p))),
+            bones,
+            morphs,
+            groups,
+            physical,
+            path,
+            pmx,
+        })
+    }
+
+    fn rows(pmx: &Pmx) -> Vec<RowGroup> {
+        let mut groups = Vec::new();
+        for (number, frame) in pmx.display_frames.iter().enumerate() {
+            // Первая рамка — корень: он показан отдельной строкой.
+            if number == 0 && frame.special {
+                continue;
+            }
+            let mut group = RowGroup {
+                facial: number == 1 && frame.special,
+                name: frame.name.clone(),
+                name_en: frame.name_en.clone(),
+                bones: Vec::new(),
+                morphs: Vec::new(),
+            };
+            for item in &frame.items {
+                match *item {
+                    FrameItem::Bone(b) if (b as usize) < pmx.bones.len() => group.bones.push(b as usize),
+                    FrameItem::Morph(m) if (m as usize) < pmx.morphs.len() => group.morphs.push(m as usize),
+                    _ => {}
+                }
+            }
+            groups.push(group);
+        }
+        groups
+    }
+
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        self.bones.get(&motion_name(name)).copied()
+    }
+
+    pub fn morph(&self, name: &str) -> Option<usize> {
+        self.morphs.get(&motion_name(name)).copied()
+    }
+
+    /// Папка модели: от неё считаются пути текстур.
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    pub fn bone_flag(&self, bone: usize, flag: BoneFlags) -> bool {
+        self.pmx.bones.get(bone).is_some_and(|b| b.flags.contains(flag))
+    }
+}

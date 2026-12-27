@@ -1,0 +1,309 @@
+//! Сцена: выборка по ключам, правка шкалы, отмена, привязки, физика, проекты и движения MMD.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+use mmd_format::pmm::Pmm;
+use mmd_format::pmx::{BodyMode, Bone, BoneFlags, DisplayFrame, FrameItem, Morph, MorphPanel, Pmx, RigidBody};
+use mmd_format::vmd::Vmd;
+use mmd_scene::*;
+
+const PLAIN: u16 = 0x1A;
+const MOVABLE: u16 = 0x1E;
+
+fn bone(name: &str, parent: i32, position: [f32; 3], flags: u16) -> Bone {
+    Bone { name: name.into(), parent, position, flags: BoneFlags(flags), ..Bone::default() }
+}
+
+fn asset() -> Arc<Asset> {
+    let mut pmx = Pmx {
+        bones: vec![
+            bone("センター", -1, [0.0, 8.0, 0.0], MOVABLE),
+            bone("左腕", 0, [2.0, 12.0, 0.0], PLAIN),
+            bone("右腕", 0, [-2.0, 12.0, 0.0], PLAIN),
+            bone("髪", 0, [0.0, 16.0, 0.0], PLAIN),
+        ],
+        display_frames: vec![
+            DisplayFrame { name: "Root".into(), special: true, items: vec![FrameItem::Bone(0)], ..Default::default() },
+            DisplayFrame { name: "表情".into(), special: true, items: vec![FrameItem::Morph(0)], ..Default::default() },
+            DisplayFrame { name: "腕".into(), items: vec![FrameItem::Bone(1), FrameItem::Bone(2)], ..Default::default() },
+        ],
+        rigid_bodies: vec![RigidBody {
+            bone: 3,
+            position: [0.0, 17.0, 0.0],
+            size: [0.5; 3],
+            mass: 1.0,
+            mode: BodyMode::Dynamic,
+            ..Default::default()
+        }],
+        ..Pmx::default()
+    };
+    pmx.info.name = "проба".into();
+    let mut blink = Morph { name: "まばたき".into(), ..pmx.morphs.pop().unwrap_or_else(new_morph) };
+    blink.panel = MorphPanel::Eye;
+    pmx.morphs = vec![blink];
+    Asset::new(PathBuf::from("C:/нет/проба.pmx"), pmx)
+}
+
+fn new_morph() -> Morph {
+    Morph {
+        name: String::new(),
+        name_en: String::new(),
+        panel: MorphPanel::Eye,
+        offsets: mmd_format::pmx::MorphOffsets::Vertex(Vec::new()),
+    }
+}
+
+fn studio() -> Studio {
+    let mut studio = Studio::new();
+    studio.add_model(asset());
+    studio
+}
+
+/// Поставить ключ кости: повёрнута вокруг Z на столько градусов.
+fn turn(studio: &mut Studio, bone: usize, frame: u32, degrees: f32) {
+    studio.seek(frame as f32);
+    studio.select_bone(bone, false);
+    studio.change_bones(|b| b.rotation = Quat::from_rotation_z(degrees.to_radians()));
+    studio.register_bones(None);
+}
+
+fn degrees(studio: &Studio, bone: usize) -> f32 {
+    studio.model().unwrap().now.bones[bone].rotation.to_scaled_axis().z.to_degrees()
+}
+
+#[test]
+fn unregistered_changes_are_lost_and_registered_are_blended() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    s.seek(5.0);
+    assert!((degrees(&s, 1) - 30.0).abs() < 0.01, "середина прямой кривой");
+    s.change_bones(|b| b.rotation = Quat::IDENTITY);
+    assert!(s.model().unwrap().now.changed[1]);
+    s.seek(5.0);
+    assert!((degrees(&s, 1) - 30.0).abs() < 0.01, "незаписанное пропадает");
+    assert_eq!((s.previous_key(), s.next_key()), (Some(0), Some(10)));
+}
+
+#[test]
+fn undo_brings_back_keys_and_even_a_deleted_model() {
+    let mut s = studio();
+    let id = s.model().unwrap().id;
+    s.edit(|s| turn(s, 1, 10, 60.0));
+    s.remove_model(id);
+    assert!(s.project.models.is_empty() && s.target == Target::Stage);
+    s.undo();
+    assert_eq!(s.model().unwrap().bones[1].len(), 2);
+    s.undo();
+    assert_eq!(s.model().unwrap().bones[1].len(), 1);
+    s.redo();
+    assert_eq!(s.model().unwrap().bones[1].len(), 2);
+}
+
+#[test]
+fn keys_are_copied_pasted_and_mirrored() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    turn(&mut s, 1, 12, 30.0);
+    s.select_range(RangeKind::All, 10, 12, false);
+    assert!(s.copy_keys());
+    s.seek(100.0);
+    s.paste_keys(true);
+    let m = s.model().unwrap();
+    assert_eq!(m.bones[2].keys().map(|(f, _)| f).collect::<Vec<_>>(), [0, 100, 102], "ключи левой руки встали на правую");
+    assert!((degrees(&s, 2) + 60.0).abs() < 0.01, "и отразились");
+    s.delete_selected_keys();
+    assert_eq!(s.model().unwrap().bones[2].len(), 1, "вставленные ключи остаются выбранными, и удаляются именно они");
+}
+
+#[test]
+fn frames_are_inserted_removed_and_stretched() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    turn(&mut s, 1, 20, 0.0);
+    let frames = |s: &Studio| s.model().unwrap().bones[1].keys().map(|(f, _)| f).collect::<Vec<_>>();
+    s.seek(10.0);
+    s.shift_frames(RangeKind::AllBones, 1);
+    assert_eq!(frames(&s), [0, 11, 21]);
+    s.shift_frames(RangeKind::AllBones, -1);
+    assert_eq!(frames(&s), [0, 10, 20]);
+    s.stretch(0, 10, 2.0, true, false, false);
+    assert_eq!(frames(&s), [0, 20, 30]);
+    turn(&mut s, 1, 25, 0.0);
+    turn(&mut s, 1, 40, 0.0);
+    assert_eq!(s.delete_unused_keys(), 2, "между одинаковыми ключами и после них лишние не нужны");
+    assert_eq!(frames(&s), [0, 20, 25]);
+}
+
+#[test]
+fn curves_belong_to_the_segment_under_the_frame() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    s.seek(5.0);
+    assert_eq!(s.curve_frame(Channel::Bone(1)), Some(10));
+    s.set_curves(&[None, None, None, Some([0, 127, 0, 127])]);
+    s.refresh();
+    assert!(degrees(&s, 1) > 50.0, "кривая сразу действует: {}", degrees(&s, 1));
+    s.seek(0.0);
+    assert_eq!(s.curves(), None, "у первого ключа отрезка нет");
+    s.seek(20.0);
+    assert_eq!(s.curves(), None, "и после последнего тоже");
+}
+
+#[test]
+fn bones_turn_in_scene_axes_and_in_their_own() {
+    let mut s = studio();
+    s.select_bone(0, false);
+    s.change_bones(|b| b.rotation = Quat::from_rotation_y(90f32.to_radians()));
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let id = s.model().unwrap().id;
+    let pose = stage.pose(id).unwrap();
+    s.select_bone(1, false);
+    s.turn_bones(pose, Quat::from_rotation_x(0.5), false);
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let global = stage.pose(id).unwrap().global[1].to_scale_rotation_translation().1;
+    let wanted = Quat::from_rotation_x(0.5) * Quat::from_rotation_y(90f32.to_radians());
+    assert!(global.angle_between(wanted) < 1e-3, "поворот шёл вокруг оси сцены, хотя родитель повёрнут");
+}
+
+#[test]
+fn a_model_follows_the_bone_it_is_attached_to() {
+    let mut s = studio();
+    let first = s.model().unwrap().id;
+    let second = s.add_model(asset());
+    let mut stage = Stage::new();
+    s.target = Target::Model(first);
+    s.select_bone(1, false);
+    s.change_bones(|b| b.rotation = Quat::from_rotation_z(1.0));
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let hand = BoneRef { model: first, bone: 1 };
+    s.target = Target::Model(second);
+    let (own, place) = (stage.pose(second).unwrap().clone(), stage.bone(hand).unwrap());
+    s.attach(0, Some(hand), &own, place);
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let same = |a: Mat4, b: Mat4| a.abs_diff_eq(b, 1e-3);
+    assert!(same(stage.pose(second).unwrap().global[0], own.global[0]), "при привязке кость остаётся на месте");
+    s.target = Target::Model(first);
+    s.select_bone(0, false);
+    s.change_bones(|b| b.position = Vec3::new(5.0, 0.0, 0.0));
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let moved = stage.pose(second).unwrap().global[0].w_axis.truncate() - own.global[0].w_axis.truncate();
+    assert!((moved - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-3, "а дальше едет за чужой: {moved}");
+    s.remove_model(first);
+    assert_eq!(s.project.model(second).unwrap().now.show.parents, [None], "с моделью уходят и привязки к ней");
+}
+
+#[test]
+fn physics_can_be_switched_off_by_a_key() {
+    let mut s = studio();
+    let id = s.model().unwrap().id;
+    let fall = |s: &Studio| {
+        let mut stage = Stage::new();
+        stage.update(&s.project, s.project.settings.physics, Staging::Jump);
+        for _ in 0..30 {
+            stage.update(&s.project, s.project.settings.physics, Staging::Advance(1.0 / 60.0));
+        }
+        stage.pose(id).unwrap().global[3].w_axis.y
+    };
+    assert!(fall(&s) < 12.0, "волосы без соединений падают");
+    s.select_bone(3, false);
+    s.change_bones(|b| b.physics_off = true);
+    assert!((fall(&s) - 16.0).abs() < 0.1, "с выключенной физикой висят на кости");
+}
+
+#[test]
+fn a_motion_goes_out_and_comes_back() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    s.set_curves(&[None, None, None, Some([1, 2, 3, 4])]);
+    s.model_mut().unwrap().now.morphs[0] = 0.5;
+    s.register_all_morphs();
+    s.select_range(RangeKind::All, 0, 100, false);
+    let vmd = model_vmd(s.model().unwrap()).unwrap();
+    let vmd = Vmd::from_bytes(&vmd.to_bytes()).unwrap();
+    let mut t = studio();
+    t.seek(100.0);
+    assert_eq!(t.load_vmd(&vmd), (4, 1));
+    let m = t.model().unwrap();
+    assert_eq!(m.bones[1].get(110).unwrap().value.curves[3], [1, 2, 3, 4]);
+    assert_eq!(m.morphs[0].get(110).unwrap().value, 0.5);
+}
+
+#[test]
+fn camera_motion_goes_out_and_comes_back() {
+    let mut s = Studio::new();
+    s.seek(30.0);
+    s.project.camera_now.target = Vec3::new(1.0, 2.0, 3.0);
+    s.project.camera_now.set_angles([20.0, 30.0, 10.0]);
+    s.register_camera(Some([[1, 2, 3, 4]; 6]));
+    s.select_range(RangeKind::One(Channel::Camera), 0, 100, false);
+    let vmd = Vmd::from_bytes(&camera_vmd(&s.project).unwrap().to_bytes()).unwrap();
+    assert!(vmd.is_camera_motion());
+    let mut t = Studio::new();
+    t.load_vmd(&vmd);
+    let (a, b) = (s.project.camera.get(30).unwrap(), t.project.camera.get(30).unwrap());
+    assert_eq!(a.value, b.value);
+}
+
+/// Камера MMD: числа сняты с картинки оригинала (расстояние 50, точка 1;12;2, углы 20;30;10, обзор 35).
+#[test]
+fn the_camera_turns_like_in_mmd() {
+    let mut camera = CameraValue { target: Vec3::new(1.0, 12.0, 2.0), distance: -50.0, fov: 35.0, ..Default::default() };
+    camera.set_angles([20.0, 30.0, 10.0]);
+    assert!((camera.rotation - Vec3::new(-0.34906584, 0.5235988, 0.17453292)).length() < 1e-5);
+    let turn = camera.turn();
+    // Картинка оригинала: 1142 × 630, середина в точке (1021, 438).
+    let project = |p: Vec3| {
+        let local = turn.inverse() * (p - camera.target) - Vec3::new(0.0, 0.0, camera.distance);
+        let scale = 315.0 / 17.5f32.to_radians().tan() / local.z;
+        (1021.0 + local.x * scale, 438.0 - local.y * scale)
+    };
+    let (x, y) = project(Vec3::ZERO);
+    assert!((x - 1026.0).abs() < 2.0 && (y - 661.0).abs() < 2.0, "начало координат в {x}, {y}");
+    // Зелёная ось уходит вверх через (922, 123), красная — вправо через (1592, 737).
+    let slope = |p: Vec3| {
+        let (px, py) = project(p);
+        (px - x) / (py - y)
+    };
+    assert!((slope(Vec3::Y * 10.0) - (922.0 - 1026.0) / (123.0 - 661.0)).abs() < 0.01, "ось Y");
+    assert!((1.0 / slope(Vec3::X * 10.0) - (737.0 - 661.0) / (1592.0 - 1026.0)).abs() < 0.01, "ось X");
+}
+
+/// Углы кости, как их показал оригинал для поворота Y 40° · X 25° · Z −60°.
+#[test]
+fn bone_angles_are_shown_like_in_mmd() {
+    let q =
+        Quat::from_rotation_y(40f32.to_radians()) * Quat::from_rotation_x(25f32.to_radians()) * Quat::from_rotation_z(-60f32.to_radians());
+    let angles = rotation_to_angles(q);
+    assert!(angles.iter().zip([25.0, -40.0, 60.0]).all(|(a, b)| (a - b).abs() < 0.01), "{angles:?}");
+    assert!(angles_to_rotation(angles).angle_between(q) < 1e-3);
+}
+
+/// Проект, сохранённый MMD 9.31 на настоящей модели. Файлы лежат вне репозитория: без них проверка пропускается.
+#[test]
+fn a_real_project_opens_and_is_written_back_the_same() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../порт MMD/снимки/exp.pmm");
+    let Ok(bytes) = std::fs::read(&file) else { return };
+    let pmm = Pmm::from_bytes(&bytes).unwrap();
+    let opened = Project::from_pmm(&pmm, Some(&file), &mut |_| Resolution::Cancel);
+    let Ok(opened) = opened else { return };
+    assert!(opened.notes.is_empty(), "{:?}", opened.notes);
+    assert_eq!((opened.frame, opened.target), (30, Target::Stage));
+    let back = opened.project.to_pmm(opened.frame, opened.target);
+    let (a, b) = (&pmm.models[0], &back.models[0]);
+    assert_eq!((&a.bones, &a.morphs, &a.ik, &a.parentable), (&b.bones, &b.morphs, &b.ik, &b.parentable));
+    assert_eq!(a.bone_keys.chains(), b.bone_keys.chains());
+    assert_eq!(a.morph_keys.chains(), b.morph_keys.chains());
+    assert_eq!(a.show_keys.chains(), b.show_keys.chains());
+    assert_eq!((&a.bones_now, &a.morphs_now, &a.parents_now), (&b.bones_now, &b.morphs_now, &b.parents_now));
+    assert_eq!((a.top_rows, &a.open_rows, a.selected_morphs), (b.top_rows, &b.open_rows, b.selected_morphs));
+    assert_eq!(pmm.camera_keys, back.camera_keys);
+    assert_eq!((&pmm.camera_now, &pmm.light_now), (&back.camera_now, &back.light_now));
+    assert_eq!((&pmm.light_keys, &pmm.shadow_keys, &pmm.gravity_keys), (&back.light_keys, &back.shadow_keys, &back.gravity_keys));
+    // Сравнивается написанное: после пустых путей MMD оставляет случайные байты.
+    let text = |p: &Pmm| format!("{:?} {:?} {:?}", p.playback, p.tail, p.trailing);
+    assert_eq!(text(&pmm), text(&back));
+    assert_eq!(bytes.len(), back.to_bytes().len());
+}

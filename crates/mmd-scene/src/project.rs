@@ -1,0 +1,522 @@
+//! Данные сцены. Копия проекта дешёвая: модели и дорожки общие, пока их не правят.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use glam::{Quat, Vec3};
+use pmx_anim::bezier;
+
+use crate::asset::Asset;
+use crate::track::{Blend, Track};
+
+/// Модель или аксессуар сцены. Номер не меняется при перестановке и не достаётся другим.
+pub type Id = u32;
+
+/// Кость другой модели.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BoneRef {
+    pub model: Id,
+    pub bone: usize,
+}
+
+/// Кривая сглаживания: x1, y1, x2, y2 от 0 до 127.
+pub type Curve = [u8; 4];
+pub const LINEAR: Curve = [20, 20, 107, 107];
+
+fn ease(curve: Curve, t: f32) -> f32 {
+    bezier(curve.map(|v| f32::from(v) / 127.0), t)
+}
+
+fn mix(a: Vec3, b: Vec3, curves: &[Curve], t: f32) -> Vec3 {
+    Vec3::from_array(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * ease(curves[i], t)))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoneValue {
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// X, Y, Z, поворот.
+    pub curves: [Curve; 4],
+    pub physics_off: bool,
+}
+
+impl Default for BoneValue {
+    fn default() -> Self {
+        Self { position: Vec3::ZERO, rotation: Quat::IDENTITY, curves: [LINEAR; 4], physics_off: false }
+    }
+}
+
+impl Blend for BoneValue {
+    fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
+        Self {
+            position: mix(self.position, next.position, &next.curves, t),
+            rotation: self.rotation.slerp(next.rotation, ease(next.curves[3], t)),
+            curves: next.curves,
+            physics_off: self.physics_off,
+        }
+    }
+}
+
+/// Показ модели, включённые IK и привязки к чужим костям.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShowValue {
+    pub visible: bool,
+    /// По списку `Asset::ik`.
+    pub ik: Vec<bool>,
+    /// По списку `Asset::parentable`.
+    pub parents: Vec<Option<BoneRef>>,
+}
+
+impl Blend for ShowValue {
+    fn blend(&self, _: &Self, _: f32, _: bool) -> Self {
+        self.clone()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraValue {
+    /// Точка, на которую смотрит камера.
+    pub target: Vec3,
+    /// Углы как в файле, радианы.
+    pub rotation: Vec3,
+    /// От точки до глаза; у обычной камеры отрицательное.
+    pub distance: f32,
+    pub fov: f32,
+    /// Без перспективы.
+    pub flat: bool,
+    pub follow: Option<BoneRef>,
+    /// X, Y, Z, поворот, расстояние, угол обзора.
+    pub curves: [Curve; 6],
+}
+
+impl Default for CameraValue {
+    fn default() -> Self {
+        Self {
+            target: Vec3::new(0.0, 10.0, 0.0),
+            rotation: Vec3::ZERO,
+            distance: -45.0,
+            fov: 30.0,
+            flat: false,
+            follow: None,
+            curves: [LINEAR; 6],
+        }
+    }
+}
+
+impl Blend for CameraValue {
+    fn blend(&self, next: &Self, t: f32, cut: bool) -> Self {
+        // Соседние кадры — это смена плана, а не движение.
+        if cut {
+            return self.clone();
+        }
+        Self {
+            target: mix(self.target, next.target, &next.curves, t),
+            rotation: self.rotation.lerp(next.rotation, ease(next.curves[3], t)),
+            distance: self.distance + (next.distance - self.distance) * ease(next.curves[4], t),
+            fov: self.fov + (next.fov - self.fov) * ease(next.curves[5], t),
+            flat: self.flat,
+            follow: self.follow,
+            curves: next.curves,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightValue {
+    pub color: Vec3,
+    pub direction: Vec3,
+}
+
+impl Default for LightValue {
+    fn default() -> Self {
+        Self { color: Vec3::splat(154.0 / 256.0), direction: Vec3::new(-0.5, -1.0, 0.5) }
+    }
+}
+
+impl Blend for LightValue {
+    fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
+        Self { color: self.color.lerp(next.color, t), direction: self.direction.lerp(next.direction, t) }
+    }
+}
+
+/// Тень моделей друг на друге: 0 — нет, 1 и 2 — способы MMD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowValue {
+    pub mode: u8,
+    /// Как в файле: (10000 − число на панели) / 100000.
+    pub distance: f32,
+}
+
+impl Default for ShadowValue {
+    fn default() -> Self {
+        Self { mode: 1, distance: 0.01125 }
+    }
+}
+
+impl ShadowValue {
+    /// Число на панели, 0..=9999.
+    pub fn range(&self) -> f32 {
+        10000.0 - self.distance * 100_000.0
+    }
+    pub fn set_range(&mut self, range: f32) {
+        self.distance = (10000.0 - range.clamp(0.0, 9999.0)) / 100_000.0;
+    }
+}
+
+impl Blend for ShadowValue {
+    fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
+        Self { mode: self.mode, distance: self.distance + (next.distance - self.distance) * t }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GravityValue {
+    pub acceleration: f32,
+    pub direction: Vec3,
+    pub noise: i32,
+    pub noisy: bool,
+}
+
+impl Default for GravityValue {
+    fn default() -> Self {
+        Self { acceleration: 9.8, direction: Vec3::NEG_Y, noise: 10, noisy: false }
+    }
+}
+
+impl Blend for GravityValue {
+    fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
+        Self {
+            acceleration: self.acceleration + (next.acceleration - self.acceleration) * t,
+            direction: self.direction.lerp(next.direction, t),
+            ..*self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceValue {
+    pub visible: bool,
+    /// Непрозрачность, 0..=1.
+    pub opacity: f32,
+    pub shadow: bool,
+    pub parent: Option<BoneRef>,
+    pub position: Vec3,
+    /// Радианы.
+    pub rotation: Vec3,
+    pub scale: f32,
+}
+
+impl Default for PlaceValue {
+    fn default() -> Self {
+        Self { visible: true, opacity: 1.0, shadow: true, parent: None, position: Vec3::ZERO, rotation: Vec3::ZERO, scale: 1.0 }
+    }
+}
+
+impl Blend for PlaceValue {
+    fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
+        Self {
+            opacity: self.opacity + (next.opacity - self.opacity) * t,
+            position: self.position.lerp(next.position, t),
+            rotation: self.rotation.lerp(next.rotation, t),
+            scale: self.scale + (next.scale - self.scale) * t,
+            ..*self
+        }
+    }
+}
+
+/// Нынешнее состояние модели: то, что на экране.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelNow {
+    pub bones: Vec<BoneValue>,
+    /// Кость изменена, а ключ не записан.
+    pub changed: Vec<bool>,
+    pub morphs: Vec<f32>,
+    pub show: ShowValue,
+}
+
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub id: Id,
+    pub asset: Arc<Asset>,
+    pub name: String,
+    pub name_en: String,
+    pub bones: Vec<Track<BoneValue>>,
+    pub morphs: Vec<Track<f32>>,
+    pub show: Track<ShowValue>,
+    pub now: ModelNow,
+    pub edge_width: f32,
+    /// Сложение цвета вместо смешивания.
+    pub additive: bool,
+    pub self_shadow: bool,
+    /// Выбранные кости: их поворачивают, двигают и записывают.
+    pub selected: Vec<bool>,
+    /// Кость, чьё имя и числа показаны.
+    pub active: usize,
+    /// Выбранный морф каждой панели — номер морфа модели.
+    pub panel_morphs: [Option<usize>; 4],
+    /// Раскрыта ли группа шкалы.
+    pub open: Vec<bool>,
+}
+
+impl Model {
+    pub fn new(id: Id, asset: Arc<Asset>) -> Self {
+        let show = ShowValue { visible: true, ik: vec![true; asset.ik.len()], parents: vec![None; asset.parentable.len()] };
+        let (bones, morphs) = (asset.pmx.bones.len(), asset.pmx.morphs.len());
+        let mut selected = vec![false; bones];
+        selected.iter_mut().take(1).for_each(|s| *s = true);
+        Self {
+            id,
+            name: asset.pmx.info.name.clone(),
+            name_en: if asset.pmx.info.name_en.is_empty() { asset.pmx.info.name.clone() } else { asset.pmx.info.name_en.clone() },
+            bones: vec![Track::new(BoneValue::default()); bones],
+            morphs: vec![Track::new(0.0); morphs],
+            show: Track::new(show.clone()),
+            now: ModelNow { bones: vec![BoneValue::default(); bones], changed: vec![false; bones], morphs: vec![0.0; morphs], show },
+            edge_width: 1.0,
+            additive: false,
+            self_shadow: true,
+            selected,
+            active: 0,
+            panel_morphs: std::array::from_fn(|p| asset.panels[p].first().copied()),
+            open: vec![false; asset.groups.len()],
+            asset,
+        }
+    }
+
+    /// Состояние по ключам на этом кадре.
+    pub fn sample(&self, frame: f32) -> ModelNow {
+        ModelNow {
+            bones: self.bones.iter().map(|t| t.at(frame)).collect(),
+            changed: vec![false; self.bones.len()],
+            morphs: self.morphs.iter().map(|t| t.at(frame)).collect(),
+            show: self.show.at(frame),
+        }
+    }
+
+    pub fn last_frame(&self) -> u32 {
+        let bones = self.bones.iter().map(Track::last_frame);
+        bones.chain(self.morphs.iter().map(Track::last_frame)).chain([self.show.last_frame()]).max().unwrap_or(0)
+    }
+
+    pub fn selected_bones(&self) -> impl Iterator<Item = usize> + '_ {
+        self.selected.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Accessory {
+    pub id: Id,
+    pub asset: Arc<Asset>,
+    pub name: String,
+    pub track: Track<PlaceValue>,
+    pub now: PlaceValue,
+    pub additive: bool,
+}
+
+impl Accessory {
+    pub fn new(id: Id, asset: Arc<Asset>) -> Self {
+        let name = asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let first = PlaceValue { visible: true, ..Default::default() };
+        Self { id, asset, name, track: Track::new(first), now: first, additive: false }
+    }
+
+    /// Положение аксессуара без привязки. Поворот собирается, как у MMD: Z, затем X, затем Y.
+    pub fn local(place: &PlaceValue) -> glam::Mat4 {
+        let r = place.rotation;
+        let turn = Quat::from_rotation_y(r.y) * Quat::from_rotation_x(r.x) * Quat::from_rotation_z(r.z);
+        glam::Mat4::from_scale_rotation_translation(Vec3::splat(place.scale), turn, place.position)
+    }
+}
+
+/// Картинка или видео позади сцены.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backdrop {
+    pub path: Option<PathBuf>,
+    pub shown: bool,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f32,
+}
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self { path: None, shown: false, x: 0, y: 0, scale: 1.0 }
+    }
+}
+
+/// Всё, что настраивается пунктами меню и хранится в проекте.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Размер картинки.
+    pub size: [u32; 2],
+    pub sound: Option<PathBuf>,
+    pub video: Backdrop,
+    pub picture: Backdrop,
+    pub information: bool,
+    pub axes: bool,
+    pub ground_shadow: bool,
+    pub ground_shadow_brightness: f32,
+    pub ground_shadow_clear: bool,
+    pub self_shadow: bool,
+    pub black_background: bool,
+    pub edge_color: [u8; 3],
+    /// Предел кадров в секунду; `None` — без предела.
+    pub fps_limit: Option<u32>,
+    pub physics: crate::stage::PhysicsMode,
+    pub floor: bool,
+    pub repeat: bool,
+    /// Проигрывать с текущего кадра и остаться на том, где остановились.
+    pub start_here: bool,
+    pub stop_here: bool,
+    /// Отрезок проигрывания; 0 — не задан.
+    pub from: u32,
+    pub to: u32,
+    /// Аксессуары, начиная с этого номера, рисуются после моделей.
+    pub accessories_after: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            size: [512, 384],
+            sound: None,
+            video: Backdrop::default(),
+            picture: Backdrop::default(),
+            information: false,
+            axes: true,
+            ground_shadow: true,
+            ground_shadow_brightness: 1.0,
+            ground_shadow_clear: false,
+            self_shadow: true,
+            black_background: false,
+            edge_color: [0; 3],
+            fps_limit: Some(60),
+            physics: crate::stage::PhysicsMode::OnOff,
+            floor: true,
+            repeat: false,
+            start_here: false,
+            stop_here: false,
+            from: 0,
+            to: 0,
+            accessories_after: 1,
+        }
+    }
+}
+
+/// Сцена целиком. Порядок моделей — порядок рисования.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub models: Vec<Model>,
+    /// Порядок расчёта: модель, к которой привязана другая, считается раньше.
+    pub order: Vec<Id>,
+    pub accessories: Vec<Accessory>,
+    pub camera: Track<CameraValue>,
+    pub light: Track<LightValue>,
+    pub shadow: Track<ShadowValue>,
+    pub gravity: Track<GravityValue>,
+    pub camera_now: CameraValue,
+    pub light_now: LightValue,
+    pub shadow_now: ShadowValue,
+    pub gravity_now: GravityValue,
+    pub settings: Settings,
+    pub(crate) next_id: Id,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            order: Vec::new(),
+            accessories: Vec::new(),
+            camera: Track::new(CameraValue::default()),
+            light: Track::new(LightValue::default()),
+            shadow: Track::new(ShadowValue::default()),
+            gravity: Track::new(GravityValue::default()),
+            camera_now: CameraValue::default(),
+            light_now: LightValue::default(),
+            shadow_now: ShadowValue::default(),
+            gravity_now: GravityValue::default(),
+            settings: Settings::default(),
+            next_id: 1,
+        }
+    }
+}
+
+impl Project {
+    pub fn add_model(&mut self, asset: Arc<Asset>) -> Id {
+        let id = self.new_id();
+        self.models.push(Model::new(id, asset));
+        self.order.push(id);
+        id
+    }
+
+    pub fn add_accessory(&mut self, asset: Arc<Asset>) -> Id {
+        let id = self.new_id();
+        self.accessories.push(Accessory::new(id, asset));
+        id
+    }
+
+    fn new_id(&mut self) -> Id {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    /// Убрать модель и все привязки к ней.
+    pub fn remove_model(&mut self, id: Id) {
+        self.models.retain(|m| m.id != id);
+        self.order.retain(|m| *m != id);
+        let gone = |r: &Option<BoneRef>| r.is_some_and(|r| r.model == id);
+        for model in &mut self.models {
+            let clear = |show: &mut ShowValue| show.parents.iter_mut().filter(|p| gone(p)).for_each(|p| *p = None);
+            model.show.each(|_, k| k.value.parents.iter().any(gone), |k| clear(&mut k.value));
+            clear(&mut model.now.show);
+        }
+        for accessory in &mut self.accessories {
+            accessory.track.each(|_, k| gone(&k.value.parent), |k| k.value.parent = None);
+            accessory.now.parent = accessory.now.parent.filter(|r| r.model != id);
+        }
+        self.camera.each(|_, k| gone(&k.value.follow), |k| k.value.follow = None);
+        self.camera_now.follow = self.camera_now.follow.filter(|r| r.model != id);
+    }
+
+    pub fn model(&self, id: Id) -> Option<&Model> {
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    pub fn model_mut(&mut self, id: Id) -> Option<&mut Model> {
+        self.models.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn accessory(&self, id: Id) -> Option<&Accessory> {
+        self.accessories.iter().find(|a| a.id == id)
+    }
+
+    pub fn accessory_mut(&mut self, id: Id) -> Option<&mut Accessory> {
+        self.accessories.iter_mut().find(|a| a.id == id)
+    }
+
+    /// Заполнить нынешнее состояние из ключей. Незаписанные правки пропадают, как в MMD.
+    pub fn seek(&mut self, frame: f32) {
+        for model in &mut self.models {
+            model.now = model.sample(frame);
+        }
+        self.seek_stage(frame);
+    }
+
+    /// То же для камеры, света и аксессуаров.
+    pub fn seek_stage(&mut self, frame: f32) {
+        self.camera_now = self.camera.at(frame);
+        self.light_now = self.light.at(frame);
+        self.shadow_now = self.shadow.at(frame);
+        self.gravity_now = self.gravity.at(frame);
+        for accessory in &mut self.accessories {
+            accessory.now = accessory.track.at(frame);
+        }
+    }
+
+    pub fn last_frame(&self) -> u32 {
+        let stage = [self.camera.last_frame(), self.light.last_frame(), self.shadow.last_frame(), self.gravity.last_frame()];
+        let accessories = self.accessories.iter().map(|a| a.track.last_frame());
+        self.models.iter().map(Model::last_frame).chain(stage).chain(accessories).max().unwrap_or(0)
+    }
+}

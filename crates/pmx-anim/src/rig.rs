@@ -105,6 +105,7 @@ impl Default for BoneShift {
 }
 
 /// Готовая поза.
+#[derive(Clone)]
 pub struct Pose {
     /// Положение каждой кости в пространстве модели.
     pub global: Vec<Mat4>,

@@ -1,0 +1,711 @@
+//! Действия над ключами и нынешним положением: всё, что в MMD делают кнопки панелей и меню «edit».
+//!
+//! Действия сами не запоминают состояние для отмены: их оборачивают в [`Studio::edit`].
+
+use glam::{Mat4, Quat, Vec3};
+use pmx_anim::Pose;
+
+use crate::asset::Panel;
+use crate::project::{BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LightValue, PlaceValue, ShadowValue, ShowValue};
+use crate::studio::{Studio, Target};
+use crate::track::{Key, Lane};
+
+/// Строка шкалы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Channel {
+    Camera,
+    Light,
+    Shadow,
+    Gravity,
+    Accessory(Id),
+    Show,
+    Bone(usize),
+    Morph(usize),
+}
+
+/// Какие строки берут кнопки «v-sel» и «range-sel».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeKind {
+    All,
+    /// Выбранные кости.
+    SelectedBones,
+    AllBones,
+    /// Морфы, выбранные на панелях.
+    SelectedMorphs,
+    AllMorphs,
+    Show,
+    One(Channel),
+    AllAccessories,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Bone(String, BoneValue),
+    Morph(String, f32),
+    Show(ShowValue),
+    Camera(CameraValue),
+    Light(LightValue),
+    Shadow(ShadowValue),
+    Gravity(GravityValue),
+    Place(Id, PlaceValue),
+}
+
+/// Скопированные ключи. Кадры отсчитываются от первого из них, кости и морфы — по именам.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clipboard {
+    keys: Vec<(u32, Value)>,
+    /// С какого кадра скопировано.
+    pub from: u32,
+}
+
+/// Скопированная поза: выбранные кости с их положением.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseClip {
+    pub bones: Vec<(String, Vec3, Quat)>,
+}
+
+/// Имя кости с другой стороны тела.
+pub fn mirrored_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '左' => '右',
+            '右' => '左',
+            other => other,
+        })
+        .collect()
+}
+
+fn mirror(position: Vec3, rotation: Quat) -> (Vec3, Quat) {
+    (Vec3::new(-position.x, position.y, position.z), Quat::from_xyzw(rotation.x, -rotation.y, -rotation.z, rotation.w))
+}
+
+impl Studio {
+    // ─────────────── выбор ключей ───────────────
+
+    fn wanted(&self, kind: RangeKind) -> Box<dyn Fn(Channel) -> bool> {
+        let selected: Vec<usize> = self.model().map(|m| m.selected_bones().collect()).unwrap_or_default();
+        let morphs: Vec<usize> = self.model().map(|m| m.panel_morphs.iter().flatten().copied().collect()).unwrap_or_default();
+        Box::new(move |c| match kind {
+            RangeKind::All => true,
+            RangeKind::SelectedBones => matches!(c, Channel::Bone(b) if selected.contains(&b)),
+            RangeKind::AllBones => matches!(c, Channel::Bone(_)),
+            RangeKind::SelectedMorphs => matches!(c, Channel::Morph(m) if morphs.contains(&m)),
+            RangeKind::AllMorphs => matches!(c, Channel::Morph(_)),
+            RangeKind::Show => c == Channel::Show,
+            RangeKind::One(one) => c == one,
+            RangeKind::AllAccessories => matches!(c, Channel::Accessory(_)),
+        })
+    }
+
+    pub fn clear_key_selection(&mut self) {
+        self.lanes_mut().into_iter().for_each(|(_, lane)| lane.set_selected(false, &|_| true));
+    }
+
+    /// Выбрать ключи отрезка кадров в строках этого вида.
+    pub fn select_range(&mut self, kind: RangeKind, from: u32, to: u32, add: bool) {
+        if !add {
+            self.clear_key_selection();
+        }
+        let wanted = self.wanted(kind);
+        for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| wanted(*c)) {
+            lane.set_selected(true, &|f| (from..=to).contains(&f));
+        }
+    }
+
+    /// Выбрать или снять один ключ.
+    pub fn select_key(&mut self, channels: &[Channel], frame: u32, add: bool) {
+        let was = channels.iter().all(|c| self.lane(*c).and_then(|l| l.has(frame)) != Some(false));
+        if !add {
+            self.clear_key_selection();
+        }
+        for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| channels.contains(c)) {
+            lane.set_selected(!(add && was), &|f| f == frame);
+        }
+    }
+
+    pub fn has_selected_keys(&self) -> bool {
+        self.lanes().iter().any(|(_, lane)| lane.frames().any(|(_, s)| s))
+    }
+
+    pub fn delete_selected_keys(&mut self) {
+        self.lanes_mut().into_iter().for_each(|(_, lane)| lane.delete_selected());
+        self.refresh();
+    }
+
+    /// Взять нынешнее состояние из ключей заново: ключи под текущим кадром изменились.
+    pub fn refresh(&mut self) {
+        let frame = self.frame;
+        self.project.seek(frame);
+    }
+
+    /// Сдвинуть выбранные ключи на столько кадров.
+    pub fn shift_selected_keys(&mut self, by: i64) {
+        let first = self.lanes().iter().flat_map(|(_, l)| l.frames().filter(|(_, s)| *s).map(|(f, _)| f)).min().unwrap_or(0);
+        let by = by.max(-i64::from(first));
+        for (_, lane) in self.lanes_mut() {
+            lane.shift(&|f, selected| Some(if selected { (i64::from(f) + by) as u32 } else { f }));
+        }
+        self.refresh();
+    }
+
+    // ─────────────── копирование ключей ───────────────
+
+    pub fn copy_keys(&mut self) -> bool {
+        let mut keys = Vec::new();
+        match self.target {
+            Target::Stage => {
+                let p = &self.project;
+                keys.extend(p.camera.selected().map(|(f, v)| (f, Value::Camera(v.clone()))));
+                keys.extend(p.light.selected().map(|(f, v)| (f, Value::Light(*v))));
+                keys.extend(p.shadow.selected().map(|(f, v)| (f, Value::Shadow(*v))));
+                keys.extend(p.gravity.selected().map(|(f, v)| (f, Value::Gravity(*v))));
+                for a in &p.accessories {
+                    keys.extend(a.track.selected().map(|(f, v)| (f, Value::Place(a.id, *v))));
+                }
+            }
+            Target::Model(id) => {
+                let Some(m) = self.project.model(id) else { return false };
+                keys.extend(m.show.selected().map(|(f, v)| (f, Value::Show(v.clone()))));
+                for (track, bone) in m.bones.iter().zip(&m.asset.pmx.bones) {
+                    keys.extend(track.selected().map(|(f, v)| (f, Value::Bone(bone.name.clone(), v.clone()))));
+                }
+                for (track, morph) in m.morphs.iter().zip(&m.asset.pmx.morphs) {
+                    keys.extend(track.selected().map(|(f, v)| (f, Value::Morph(morph.name.clone(), *v))));
+                }
+            }
+        }
+        let Some(from) = keys.iter().map(|(f, _)| *f).min() else { return false };
+        keys.iter_mut().for_each(|(f, _)| *f -= from);
+        self.clipboard = Some(Clipboard { keys, from });
+        true
+    }
+
+    /// Вставить ключи с текущего кадра. `reversed` меняет левую и правую стороны.
+    pub fn paste_keys(&mut self, reversed: bool) {
+        let at = self.at();
+        self.paste_keys_at(at, reversed);
+    }
+
+    pub fn paste_keys_at(&mut self, at: u32, reversed: bool) {
+        let Some(clipboard) = self.clipboard.clone() else { return };
+        self.clear_key_selection();
+        let target = self.target;
+        for (offset, value) in clipboard.keys {
+            let frame = at + offset;
+            let p = &mut self.project;
+            if target == Target::Stage {
+                match value {
+                    Value::Camera(value) => p.camera.insert(frame, Key { value, selected: true }),
+                    Value::Light(value) => p.light.insert(frame, Key { value, selected: true }),
+                    Value::Shadow(value) => p.shadow.insert(frame, Key { value, selected: true }),
+                    Value::Gravity(value) => p.gravity.insert(frame, Key { value, selected: true }),
+                    Value::Place(id, value) => {
+                        if let Some(a) = p.accessory_mut(id) {
+                            a.track.insert(frame, Key { value, selected: true });
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let Some(m) = self.model_mut() else { return };
+            match value {
+                Value::Bone(mut name, mut value) => {
+                    if reversed {
+                        name = mirrored_name(&name);
+                        (value.position, value.rotation) = mirror(value.position, value.rotation);
+                    }
+                    if let Some(bone) = m.asset.bone(&name) {
+                        m.bones[bone].insert(frame, Key { value, selected: true });
+                    }
+                }
+                Value::Morph(name, value) => {
+                    if let Some(morph) = m.asset.morph(&name) {
+                        m.morphs[morph].insert(frame, Key { value, selected: true });
+                    }
+                }
+                Value::Show(value) if value.ik.len() == m.asset.ik.len() && value.parents.len() == m.asset.parentable.len() => {
+                    m.show.insert(frame, Key { value, selected: true });
+                }
+                _ => {}
+            }
+        }
+        self.refresh();
+    }
+
+    // ─────────────── запись нынешнего состояния ───────────────
+
+    /// Записать выбранные кости ключами текущего кадра. `curves` — кривые для новых ключей.
+    pub fn register_bones(&mut self, curves: Option<[Curve; 4]>) {
+        let frame = self.at();
+        let Some(m) = self.model_mut() else { return };
+        for bone in 0..m.bones.len() {
+            if m.selected[bone] {
+                let mut value = m.now.bones[bone].clone();
+                value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([crate::project::LINEAR; 4], |k| k.value.curves));
+                m.bones[bone].set(frame, value);
+                m.now.changed[bone] = false;
+            }
+        }
+    }
+
+    pub fn register_morph(&mut self, morph: usize) {
+        let frame = self.at();
+        if let Some(m) = self.model_mut()
+            && let (Some(track), Some(weight)) = (m.morphs.get_mut(morph), m.now.morphs.get(morph))
+        {
+            track.set(frame, *weight);
+        }
+    }
+
+    pub fn register_all_morphs(&mut self) {
+        (0..self.model().map_or(0, |m| m.morphs.len())).for_each(|morph| self.register_morph(morph));
+    }
+
+    pub fn register_show(&mut self) {
+        let frame = self.at();
+        if let Some(m) = self.model_mut() {
+            m.show.set(frame, m.now.show.clone());
+        }
+    }
+
+    pub fn register_camera(&mut self, curves: Option<[Curve; 6]>) {
+        let frame = self.at();
+        let mut value = self.project.camera_now.clone();
+        value.curves = curves.unwrap_or_else(|| self.project.camera.get(frame).map_or([crate::project::LINEAR; 6], |k| k.value.curves));
+        self.project.camera.set(frame, value);
+    }
+
+    pub fn register_light(&mut self) {
+        self.project.light.set(self.at(), self.project.light_now);
+    }
+
+    pub fn register_shadow(&mut self) {
+        self.project.shadow.set(self.at(), self.project.shadow_now);
+    }
+
+    pub fn register_gravity(&mut self) {
+        self.project.gravity.set(self.at(), self.project.gravity_now);
+    }
+
+    pub fn register_accessory(&mut self) {
+        let frame = self.at();
+        if let Some(a) = self.accessory.and_then(|id| self.project.accessory_mut(id)) {
+            a.track.set(frame, a.now);
+        }
+    }
+
+    // ─────────────── поза ───────────────
+
+    /// Повернуть выбранные кости. `turn` — поворот в осях сцены или, если `local`, в осях самой кости.
+    pub fn turn_bones(&mut self, pose: &Pose, turn: Quat, local: bool) {
+        let Some(m) = self.model_mut() else { return };
+        let asset = m.asset.clone();
+        for bone in 0..m.bones.len() {
+            if !m.selected[bone] || !asset.bone_flag(bone, mmd_format::pmx::BoneFlags::ROTATABLE) {
+                continue;
+            }
+            let now = &mut m.now.bones[bone];
+            let mut turn = turn;
+            let data = &asset.pmx.bones[bone];
+            if data.flags.contains(mmd_format::pmx::BoneFlags::FIXED_AXIS) {
+                // Кость с заданной осью крутится только вокруг неё.
+                let axis = Vec3::from(data.fixed_axis).normalize_or(Vec3::X);
+                let global = pose.global[bone].to_scale_rotation_translation().1;
+                let own = if local { turn } else { global.inverse() * turn * global };
+                turn = Quat::from_axis_angle(axis, 2.0 * own.xyz().dot(axis).atan2(own.w));
+                now.rotation = (now.rotation * turn).normalize();
+            } else if local {
+                now.rotation = (now.rotation * turn).normalize();
+            } else {
+                // Поворот сцены переводится в оси родителя: в них хранится поворот кости.
+                let base = pose.global[bone].to_scale_rotation_translation().1 * now.rotation.inverse();
+                now.rotation = (base.inverse() * turn * base * now.rotation).normalize();
+            }
+            m.now.changed[bone] = true;
+        }
+    }
+
+    /// Сдвинуть выбранные кости.
+    pub fn move_bones(&mut self, pose: &Pose, by: Vec3, local: bool) {
+        let Some(m) = self.model_mut() else { return };
+        let asset = m.asset.clone();
+        for bone in 0..m.bones.len() {
+            if !m.selected[bone] || !asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) {
+                continue;
+            }
+            let now = &mut m.now.bones[bone];
+            let base = pose.global[bone].to_scale_rotation_translation().1 * now.rotation.inverse();
+            now.position += if local { now.rotation * by } else { base.inverse() * by };
+            m.now.changed[bone] = true;
+        }
+    }
+
+    /// Вернуть выбранные кости в исходное положение.
+    pub fn reset_bones(&mut self) {
+        self.change_bones(|now| (now.position, now.rotation) = (Vec3::ZERO, Quat::IDENTITY));
+    }
+
+    /// Изменить выбранные кости.
+    pub fn change_bones(&mut self, mut change: impl FnMut(&mut BoneValue)) {
+        if let Some(m) = self.model_mut() {
+            for bone in 0..m.bones.len() {
+                if m.selected[bone] {
+                    change(&mut m.now.bones[bone]);
+                    m.now.changed[bone] = true;
+                }
+            }
+        }
+    }
+
+    pub fn copy_pose(&mut self) -> bool {
+        let Some(m) = self.model() else { return false };
+        let bones: Vec<_> =
+            m.selected_bones().map(|b| (m.asset.pmx.bones[b].name.clone(), m.now.bones[b].position, m.now.bones[b].rotation)).collect();
+        let some = !bones.is_empty();
+        self.pose = some.then_some(PoseClip { bones }).or(self.pose.take());
+        some
+    }
+
+    pub fn paste_pose(&mut self, reversed: bool) {
+        let Some(clip) = self.pose.clone() else { return };
+        if let Some(m) = self.model_mut() {
+            for (mut name, mut position, mut rotation) in clip.bones {
+                if reversed {
+                    name = mirrored_name(&name);
+                    (position, rotation) = mirror(position, rotation);
+                }
+                if let Some(bone) = m.asset.bone(&name) {
+                    (m.now.bones[bone].position, m.now.bones[bone].rotation) = (position, rotation);
+                    m.now.changed[bone] = true;
+                }
+            }
+        }
+    }
+
+    pub fn select_bones(&mut self, wants: impl Fn(usize) -> bool, add: bool) {
+        if let Some(m) = self.model_mut() {
+            for bone in 0..m.selected.len() {
+                m.selected[bone] = wants(bone) || (add && m.selected[bone]);
+            }
+            if !m.selected.get(m.active).copied().unwrap_or(false) {
+                m.active = m.selected.iter().position(|s| *s).unwrap_or(m.active);
+            }
+        }
+    }
+
+    pub fn select_bone(&mut self, bone: usize, add: bool) {
+        if let Some(m) = self.model_mut()
+            && bone < m.selected.len()
+        {
+            if add {
+                m.selected[bone] = !m.selected[bone];
+            } else {
+                m.selected.fill(false);
+                m.selected[bone] = true;
+            }
+            if m.selected[bone] {
+                m.active = bone;
+            }
+        }
+    }
+
+    /// Кости, которые изменены и не записаны.
+    pub fn select_unregistered(&mut self) {
+        let changed = self.model().map(|m| m.now.changed.clone()).unwrap_or_default();
+        self.select_bones(|b| changed[b], false);
+    }
+
+    /// Привязать кость к чужой так, чтобы она осталась на месте.
+    pub fn attach(&mut self, bone: usize, parent: Option<BoneRef>, own: &Pose, place: Mat4) {
+        let Some(m) = self.model_mut() else { return };
+        let Some(slot) = m.asset.parentable.iter().position(|b| *b == bone) else { return };
+        let global = own.global[bone];
+        let (base, offset) = match parent {
+            Some(_) => (place, Vec3::ZERO),
+            None => {
+                // Обратно к своему родителю: место отсчитывается от исходного положения кости.
+                let pmx = &m.asset.pmx;
+                let origin = Vec3::from(pmx.bones[bone].position);
+                match usize::try_from(pmx.bones[bone].parent).ok().filter(|p| *p < pmx.bones.len()) {
+                    Some(p) => (own.global[p], origin - Vec3::from(pmx.bones[p].position)),
+                    None => (Mat4::IDENTITY, origin),
+                }
+            }
+        };
+        let (_, turn, at) = (base.inverse() * global).to_scale_rotation_translation();
+        m.now.show.parents[slot] = parent;
+        (m.now.bones[bone].position, m.now.bones[bone].rotation) = (at - offset, turn);
+        m.now.changed[bone] = true;
+    }
+
+    // ─────────────── кривые ───────────────
+
+    /// Кадр ключа, чью кривую показывает панель: отрезок, на котором стоит текущий кадр.
+    pub fn curve_frame(&self, channel: Channel) -> Option<u32> {
+        let lane = self.lane(channel)?;
+        let frame = self.at();
+        let key = if lane.has(frame).is_some() { Some(frame) } else { lane.next(frame) };
+        key.filter(|f| *f > 0)
+    }
+
+    /// Кривые активной кости или камеры на текущем отрезке.
+    pub fn curves(&self) -> Option<Vec<Curve>> {
+        match self.target {
+            Target::Stage => self.curve_frame(Channel::Camera).and_then(|f| self.project.camera.get(f)).map(|k| k.value.curves.to_vec()),
+            Target::Model(_) => {
+                let m = self.model()?;
+                let frame = self.curve_frame(Channel::Bone(m.active))?;
+                m.bones[m.active].get(frame).map(|k| k.value.curves.to_vec())
+            }
+        }
+    }
+
+    /// Задать кривые: у выбранных костей (или камеры) на текущем отрезке. `None` в списке — не менять.
+    pub fn set_curves(&mut self, curves: &[Option<Curve>]) {
+        let apply = |own: &mut [Curve]| own.iter_mut().zip(curves).for_each(|(own, new)| *own = new.unwrap_or(*own));
+        if self.target == Target::Stage {
+            if let Some(frame) = self.curve_frame(Channel::Camera) {
+                self.project.camera.each(|f, _| f == frame, |k| apply(&mut k.value.curves));
+            }
+            return;
+        }
+        let bones: Vec<usize> = self.model().map(|m| m.selected_bones().collect()).unwrap_or_default();
+        for bone in bones {
+            let frame = self.curve_frame(Channel::Bone(bone));
+            if let (Some(frame), Some(m)) = (frame, self.model_mut()) {
+                m.bones[bone].each(|f, _| f == frame, |k| apply(&mut k.value.curves));
+            }
+        }
+    }
+
+    // ─────────────── меню «edit» ───────────────
+
+    /// Вставить (`by` = 1) или убрать (`by` = −1) кадр у этих строк.
+    pub fn shift_frames(&mut self, kind: RangeKind, by: i32) {
+        let (at, wanted) = (self.at(), self.wanted(kind));
+        for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| wanted(*c)) {
+            lane.shift(&|f, _| {
+                if by > 0 {
+                    Some(if f >= at.max(1) { f + 1 } else { f })
+                } else if f == at && f > 0 {
+                    None
+                } else {
+                    Some(if f > at { f - 1 } else { f })
+                }
+            });
+        }
+        self.refresh();
+    }
+
+    /// Растянуть отрезок кадров в `factor` раз; ключи после него сдвигаются.
+    pub fn stretch(&mut self, from: u32, to: u32, factor: f32, bones: bool, morphs: bool, show: bool) {
+        if to <= from || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let new_end = from + ((to - from) as f32 * factor).round() as u32;
+        let wanted = |c: Channel| match c {
+            Channel::Morph(_) | Channel::Light => morphs,
+            Channel::Show | Channel::Shadow | Channel::Gravity | Channel::Accessory(_) => show,
+            Channel::Bone(_) | Channel::Camera => bones,
+        };
+        for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| wanted(*c)) {
+            lane.shift(&|f, _| {
+                Some(match f {
+                    f if f <= from => f,
+                    f if f <= to => from + ((f - from) as f32 * factor).round() as u32,
+                    f => f - to + new_end,
+                })
+            });
+        }
+        self.refresh();
+    }
+
+    /// Умножить и сдвинуть место и углы выбранных ключей костей; углы в градусах, как в окне MMD.
+    pub fn scale_bone_keys(&mut self, place: [(f32, f32); 3], angle: [(f32, f32); 3]) {
+        let Some(m) = self.model_mut() else { return };
+        for track in &mut m.bones {
+            track.each(
+                |_, k| k.selected,
+                |k| {
+                    let v = &mut k.value;
+                    v.position = Vec3::from_array(std::array::from_fn(|i| v.position[i] * place[i].0 + place[i].1));
+                    let now = crate::rotation_to_angles(v.rotation);
+                    v.rotation = crate::angles_to_rotation(std::array::from_fn(|i| now[i] * angle[i].0 + angle[i].1));
+                },
+            );
+        }
+        self.refresh();
+    }
+
+    /// То же для камеры: место, углы (градусы, X с обратным знаком), расстояние, угол обзора.
+    pub fn scale_camera_keys(&mut self, place: [(f32, f32); 3], angle: [(f32, f32); 3], distance: (f32, f32), fov: (f32, f32)) {
+        self.project.camera.each(
+            |_, k| k.selected,
+            |k| {
+                let v = &mut k.value;
+                v.target = Vec3::from_array(std::array::from_fn(|i| v.target[i] * place[i].0 + place[i].1));
+                let mut now = v.angles();
+                (0..3).for_each(|i| now[i] = now[i] * angle[i].0 + angle[i].1);
+                v.set_angles(now);
+                v.distance = v.distance * distance.0 - distance.1;
+                v.fov = (v.fov * fov.0 + fov.1).clamp(1.0, 125.0);
+            },
+        );
+        self.refresh();
+    }
+
+    pub fn scale_morph_keys(&mut self, by: f32, plus: f32) {
+        if let Some(m) = self.model_mut() {
+            m.morphs.iter_mut().for_each(|t| t.each(|_, k| k.selected, |k| k.value = k.value * by + plus));
+        }
+        self.refresh();
+    }
+
+    /// Прибавить сдвиг к выбранным ключам кости «センター».
+    pub fn bias_center(&mut self, by: Vec3) {
+        if let Some(m) = self.model_mut()
+            && let Some(bone) = m.asset.bone("センター")
+        {
+            m.bones[bone].each(|_, k| k.selected, |k| k.value.position += by);
+        }
+        self.refresh();
+    }
+
+    /// Убрать ключи, без которых движение не изменится: такие же, как оба соседа.
+    pub fn delete_unused_keys(&mut self) -> usize {
+        fn unused<T: crate::track::Blend>(track: &mut crate::track::Track<T>, same: impl Fn(&T, &T) -> bool) -> usize {
+            let keys: Vec<(u32, T)> = track.keys().map(|(f, k)| (f, k.value.clone())).collect();
+            let gone: Vec<u32> = (1..keys.len())
+                .filter(|&i| same(&keys[i - 1].1, &keys[i].1) && keys.get(i + 1).is_none_or(|next| same(&keys[i].1, &next.1)))
+                .map(|i| keys[i].0)
+                .collect();
+            track.retain(|f, _| !gone.contains(&f));
+            gone.len()
+        }
+        let removed = match self.model_mut() {
+            Some(m) => {
+                let bones: usize = m
+                    .bones
+                    .iter_mut()
+                    .map(|t| unused(t, |a, b| (a.position, a.rotation, a.physics_off) == (b.position, b.rotation, b.physics_off)))
+                    .sum();
+                bones + m.morphs.iter_mut().map(|t| unused(t, |a, b| a == b)).sum::<usize>() + unused(&mut m.show, |a, b| a == b)
+            }
+            None => 0,
+        };
+        self.refresh();
+        removed
+    }
+
+    // ─────────────── меню «facial expression» ───────────────
+
+    pub fn delete_panel_keys(&mut self, panel: Panel) {
+        if let Some(m) = self.model_mut() {
+            for morph in m.asset.clone().panels[panel as usize].iter() {
+                m.morphs[*morph].retain(|_, _| false);
+            }
+        }
+        self.refresh();
+    }
+
+    pub fn shift_panel_keys(&mut self, panel: Panel, by: i32) {
+        if let Some(m) = self.model_mut() {
+            for morph in m.asset.clone().panels[panel as usize].iter() {
+                m.morphs[*morph].move_keys(|f, _| Some(if f == 0 { 0 } else { (i64::from(f) + i64::from(by)).max(0) as u32 }));
+            }
+        }
+        self.refresh();
+    }
+
+    /// Поставить моргания в случайных местах отрезка: закрыть и открыть глаза за шесть кадров.
+    pub fn random_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> bool {
+        let Some(m) = self.model_mut() else { return false };
+        let Some(morph) = m.asset.morph("まばたき") else { return false };
+        let mut next = |low: u32, high: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low + (seed >> 8) % (high - low)
+        };
+        let mut frame = from + next(0, 60);
+        while frame + 6 <= to {
+            for (offset, weight) in [(0, 0.0), (2, 1.0), (4, 1.0), (6, 0.0)] {
+                m.morphs[morph].set(frame + offset, weight);
+            }
+            frame += 6 + next(30, 180);
+        }
+        self.refresh();
+        true
+    }
+
+    pub fn reset_morphs(&mut self) {
+        if let Some(m) = self.model_mut() {
+            m.now.morphs.fill(0.0);
+        }
+    }
+
+    // ─────────────── меню «physical operation» ───────────────
+
+    pub fn select_physical_bones(&mut self) {
+        let physical = self.model().map(|m| m.asset.physical.clone()).unwrap_or_default();
+        self.select_bones(|b| physical[b], false);
+    }
+
+    /// Выбрать ключи, на которых физика костей включена.
+    pub fn select_physics_keys(&mut self) {
+        self.clear_key_selection();
+        if let Some(m) = self.model_mut() {
+            for (track, _) in m.bones.iter_mut().zip(&m.asset.physical).filter(|(_, p)| **p) {
+                track.each(|_, k| !k.value.physics_off, |k| k.selected = true);
+            }
+        }
+    }
+
+    pub fn set_physics_of_selected_keys(&mut self, on: bool) {
+        if let Some(m) = self.model_mut() {
+            for (track, _) in m.bones.iter_mut().zip(&m.asset.physical).filter(|(_, p)| **p) {
+                track.each(|_, k| k.selected, |k| k.value.physics_off = !on);
+            }
+        }
+        self.refresh();
+    }
+
+    // ─────────────── переходы ───────────────
+
+    /// Строки, по ключам которых ходят кнопки «.<» и «>.»: выбранные кости или камера.
+    fn walk_lanes(&self) -> Vec<&dyn Lane> {
+        let wanted = self.wanted(match self.target {
+            Target::Stage => RangeKind::One(Channel::Camera),
+            Target::Model(_) => RangeKind::SelectedBones,
+        });
+        self.lanes().into_iter().filter(|(c, _)| wanted(*c)).map(|(_, l)| l).collect()
+    }
+
+    pub fn previous_key(&self) -> Option<u32> {
+        let frame = self.at();
+        self.walk_lanes().iter().filter_map(|l| l.previous(frame)).max()
+    }
+
+    pub fn next_key(&self) -> Option<u32> {
+        let frame = self.at();
+        self.walk_lanes().iter().filter_map(|l| l.next(frame)).min()
+    }
+}
+
+impl CameraValue {
+    /// Углы, как их показывает панель: градусы, X с обратным знаком.
+    pub fn angles(&self) -> [f32; 3] {
+        let r = self.rotation;
+        [-r.x, r.y, r.z].map(|v| v.to_degrees() + 0.0)
+    }
+
+    pub fn set_angles(&mut self, degrees: [f32; 3]) {
+        let [x, y, z] = degrees.map(f32::to_radians);
+        self.rotation = Vec3::new(-x, y, z);
+    }
+
+    /// Поворот камеры в сцене.
+    pub fn turn(&self) -> Quat {
+        let r = self.rotation;
+        Quat::from_rotation_y(-r.y) * Quat::from_rotation_x(-r.x) * Quat::from_rotation_z(-r.z)
+    }
+}

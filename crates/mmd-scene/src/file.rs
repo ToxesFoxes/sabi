@@ -1,0 +1,786 @@
+//! Обмен с файлами MMD: проекты `.pmm`, движения `.vmd`, позы `.vpd`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use glam::{Quat, Vec3};
+use mmd_format::pmm::{self, Keys, Pmm};
+use mmd_format::text::{FixedText, encode_sjis};
+use mmd_format::vmd::{self, Vmd};
+use mmd_format::vpd::{Vpd, VpdBone};
+
+use crate::asset::Asset;
+use crate::project::*;
+use crate::stage::PhysicsMode;
+use crate::studio::{Studio, Target};
+use crate::track::{Blend, Key, Track};
+
+/// Файл проекта ссылается на то, чего нет на диске.
+#[derive(Clone, Debug)]
+pub struct Missing {
+    pub path: PathBuf,
+    /// Аксессуар, а не модель.
+    pub accessory: bool,
+    /// Почему файл не подошёл, если он есть.
+    pub reason: Option<String>,
+}
+
+/// Что делать с ненайденным файлом.
+#[derive(Clone, Debug)]
+pub enum Resolution {
+    Use(PathBuf),
+    Skip,
+    Cancel,
+}
+
+/// Открытый проект и на чём он был оставлен.
+pub struct Opened {
+    pub project: Project,
+    pub frame: u32,
+    pub target: Target,
+    /// Что в проекте не удалось перенести.
+    pub notes: Vec<String>,
+}
+
+fn flag(value: bool) -> u8 {
+    u8::from(value)
+}
+
+fn quat(q: [f32; 4]) -> Quat {
+    let q = Quat::from_array(q);
+    if q.is_finite() && q.length_squared() > 1e-12 { q.normalize() } else { Quat::IDENTITY }
+}
+
+/// Где искать файл, которого нет по записанному пути: MMD считает папку `UserFile`
+/// общей для всех, а людям привычно класть модель рядом с проектом.
+fn find(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
+    let path = PathBuf::from(saved);
+    if path.is_file() {
+        return Some(path);
+    }
+    let parts: Vec<&str> = saved.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    let folder = project?.parent()?;
+    let mut base = Some(folder);
+    // Самое длинное окончание пути, которое нашлось у самой близкой папки.
+    while let Some(dir) = base {
+        for from in (0..parts.len()).skip(1) {
+            let candidate = parts[from..].iter().fold(dir.to_owned(), |p, part| p.join(part));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if dir.join("UserFile").is_dir() {
+            break;
+        }
+        base = dir.parent();
+    }
+    None
+}
+
+fn load(
+    saved: &str,
+    accessory: bool,
+    project: Option<&Path>,
+    resolve: &mut dyn FnMut(&Missing) -> Resolution,
+) -> Result<Option<std::sync::Arc<Asset>>, String> {
+    let mut found = find(saved, project);
+    let mut reason = None;
+    loop {
+        if let Some(path) = &found {
+            match Asset::load(path) {
+                Ok(asset) => return Ok(Some(asset)),
+                Err(e) => reason = Some(e),
+            }
+        }
+        match resolve(&Missing { path: found.take().unwrap_or_else(|| saved.into()), accessory, reason: reason.take() }) {
+            Resolution::Use(path) => found = Some(path),
+            Resolution::Skip => return Ok(None),
+            Resolution::Cancel => return Err("открытие проекта отменено".to_owned()),
+        }
+    }
+}
+
+fn track<T: Blend, K: Clone>(rest: T, keys: &[(u32, K)], convert: impl Fn(&K) -> (T, bool)) -> Track<T> {
+    let mut track = Track::new(rest);
+    for (frame, key) in keys {
+        let (value, selected) = convert(key);
+        track.insert(*frame, Key { value, selected });
+    }
+    track
+}
+
+impl Project {
+    /// Открыть проект MMD. `place` — путь файла: по нему ищутся модели, переехавшие вместе с проектом.
+    pub fn from_pmm(pmm: &Pmm, place: Option<&Path>, resolve: &mut dyn FnMut(&Missing) -> Resolution) -> Result<Opened, String> {
+        let mut project = Project::default();
+        let mut notes = Vec::new();
+        // Номер модели в файле → номер в сцене. Модели ссылаются друг на друга, поэтому сначала открываются все.
+        let mut ids: HashMap<i32, Id> = HashMap::new();
+        let mut loaded = Vec::new();
+        let mut sorted: Vec<&pmm::Model> = pmm.models.iter().collect();
+        sorted.sort_by_key(|m| m.draw_order);
+        for source in sorted {
+            if let Some(asset) = load(&source.path.text(), false, place, resolve)? {
+                let id = project.add_model(asset);
+                ids.insert(source.index.into(), id);
+                loaded.push((id, source));
+            }
+        }
+        let mut by_order: Vec<(u8, Id)> = loaded.iter().map(|(id, m)| (m.calculate_order, *id)).collect();
+        by_order.sort();
+        project.order = by_order.into_iter().map(|(_, id)| id).collect();
+
+        // Номер кости в файле → кость модели на диске: файл модели мог измениться.
+        let bone_maps: HashMap<Id, Vec<Option<usize>>> = loaded
+            .iter()
+            .map(|(id, source)| {
+                let asset = &project.model(*id).expect("только что добавлена").asset;
+                let same = |i: usize, name: &str| asset.pmx.bones.get(i).is_some_and(|b| b.name == name);
+                let map = source.bones.iter().enumerate().map(|(i, name)| {
+                    let name = name.text();
+                    if same(i, &name) { Some(i) } else { asset.bone(&name) }
+                });
+                (*id, map.collect())
+            })
+            .collect();
+        let bone_ref = |[model, bone]: [i32; 2]| -> Option<BoneRef> {
+            let model = *ids.get(&model)?;
+            let bone = (*bone_maps[&model].get(usize::try_from(bone).ok()?)?)?;
+            Some(BoneRef { model, bone })
+        };
+
+        for (id, source) in &loaded {
+            let bones = &bone_maps[id];
+            let model = project.model_mut(*id).expect("только что добавлена");
+            let asset = model.asset.clone();
+            let lost: Vec<String> = source
+                .bones
+                .iter()
+                .zip(bones)
+                .filter(|(_, b)| b.is_none())
+                .map(|(name, _)| name.text())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if !lost.is_empty() {
+                notes.push(format!("{}: в модели больше нет костей: {}", source.name.text(), lost.join(", ")));
+            }
+            model.name = source.name.text();
+            model.name_en = source.name_en.text();
+            let value = |k: &pmm::BoneKey| BoneValue {
+                position: k.position.into(),
+                rotation: quat(k.rotation),
+                curves: k.curves,
+                physics_off: k.physics_off != 0,
+            };
+            for (keys, bone) in source.bone_keys.chains().iter().zip(bones) {
+                if let Some(bone) = bone {
+                    model.bones[*bone] = track(BoneValue::default(), keys, |k| (value(k), k.selected != 0));
+                }
+            }
+            let morphs: Vec<Option<usize>> = source
+                .morphs
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let name = name.text();
+                    if asset.pmx.morphs.get(i).is_some_and(|m| m.name == name) { Some(i) } else { asset.morph(&name) }
+                })
+                .collect();
+            for (keys, morph) in source.morph_keys.chains().iter().zip(&morphs) {
+                if let Some(morph) = morph {
+                    model.morphs[*morph] = track(0.0, keys, |k| (k.weight, k.selected != 0));
+                }
+            }
+            let own = |bone: i32| usize::try_from(bone).ok().and_then(|b| bones.get(b).copied().flatten());
+            let show = |visible: u8, ik: &[u8], parents: &mut dyn Iterator<Item = [i32; 2]>| {
+                let mut value = model.show.rest().clone();
+                value.visible = visible != 0;
+                for (bone, on) in source.ik.iter().zip(ik) {
+                    if let Some(slot) = own(*bone).and_then(|b| asset.ik.iter().position(|i| *i == b)) {
+                        value.ik[slot] = *on != 0;
+                    }
+                }
+                for (bone, parent) in source.parentable.iter().zip(parents) {
+                    if let Some(slot) = own(*bone).and_then(|b| asset.parentable.iter().position(|i| *i == b)) {
+                        value.parents[slot] = bone_ref(parent);
+                    }
+                }
+                value
+            };
+            let chain = source.show_keys.chains().into_iter().next().unwrap_or_default();
+            let shows =
+                track(model.show.rest().clone(), &chain, |k| (show(k.visible, &k.ik, &mut k.parents.iter().copied()), k.selected != 0));
+            let show_now = show(source.visible, &source.ik_now, &mut source.parents_now.iter().map(|p| [p.model, p.bone]));
+            model.show = shows;
+            model.now.show = show_now;
+            for (now, bone) in source.bones_now.iter().zip(bones) {
+                if let Some(bone) = bone {
+                    let value = &mut model.now.bones[*bone];
+                    (value.position, value.rotation, value.physics_off) = (now.position.into(), quat(now.rotation), now.physics_off != 0);
+                    model.now.changed[*bone] = now.changed != 0;
+                    model.selected[*bone] = now.row_selected != 0;
+                }
+            }
+            for (weight, morph) in source.morphs_now.iter().zip(&morphs) {
+                if let Some(morph) = morph {
+                    model.now.morphs[*morph] = *weight;
+                }
+            }
+            model.active = own(source.selected_bone).unwrap_or(0);
+            for (panel, chosen) in source.selected_morphs.iter().enumerate() {
+                let morph = usize::try_from(*chosen).ok().and_then(|m| morphs.get(m).copied().flatten());
+                model.panel_morphs[panel] = morph.filter(|m| asset.panels[panel].contains(m)).or(model.panel_morphs[panel]);
+            }
+            for (open, saved) in model.open.iter_mut().zip(source.open_rows.iter().skip(2)) {
+                *open = *saved != 0;
+            }
+            (model.edge_width, model.additive, model.self_shadow) = (source.edge_width, source.additive != 0, source.self_shadow != 0);
+        }
+
+        let camera = |k: &pmm::CameraKey| CameraValue {
+            target: k.position.into(),
+            rotation: k.rotation.into(),
+            distance: k.distance,
+            fov: k.fov as f32,
+            flat: k.flat != 0,
+            follow: bone_ref(k.follow),
+            curves: k.curves,
+        };
+        let first = |keys: Vec<Vec<(u32, pmm::CameraKey)>>| keys.into_iter().next().unwrap_or_default();
+        project.camera = track(CameraValue::default(), &first(pmm.camera_keys.chains()), |k| (camera(k), k.selected != 0));
+        project.light = track(LightValue::default(), &pmm.light_keys.chains()[0], |k| {
+            (LightValue { color: k.color.into(), direction: k.direction.into() }, k.selected != 0)
+        });
+        project.gravity = track(GravityValue::default(), &pmm.gravity_keys.chains()[0], |k| {
+            let value = GravityValue { acceleration: k.acceleration, direction: k.direction.into(), noise: k.noise, noisy: k.noisy != 0 };
+            (value, k.selected != 0)
+        });
+        project.shadow = track(ShadowValue::default(), &pmm.shadow_keys.chains()[0], |k| {
+            (ShadowValue { mode: k.mode, distance: k.distance }, k.selected != 0)
+        });
+        let place_value = |p: &pmm::Placement| PlaceValue {
+            visible: p.look & 1 != 0,
+            opacity: (1.0 - f32::from(p.look >> 1) / 100.0).clamp(0.0, 1.0),
+            shadow: p.shadow != 0,
+            parent: bone_ref(p.parent),
+            position: p.position.into(),
+            rotation: p.rotation.into(),
+            scale: p.scale,
+        };
+        let mut accessories: Vec<&pmm::Accessory> = pmm.accessories.iter().collect();
+        accessories.sort_by_key(|a| a.draw_order);
+        let mut nows = Vec::new();
+        for source in accessories {
+            let Some(asset) = load(&source.path.text(), true, place, resolve)? else { continue };
+            let id = project.add_accessory(asset);
+            let target = project.accessory_mut(id).expect("только что добавлен");
+            target.name = source.name.text();
+            target.additive = source.additive != 0;
+            let keys = source.keys.chains().into_iter().next().unwrap_or_default();
+            target.track = track(PlaceValue::default(), &keys, |k| (place_value(&k.place), k.selected != 0));
+            nows.push((id, place_value(&source.now)));
+        }
+
+        let p = &pmm.playback;
+        let sound = |on: bool, path: &FixedText<256>| {
+            let text = path.text();
+            (on && !text.is_empty()).then(|| find(&text, place).unwrap_or_else(|| text.into()))
+        };
+        let backdrop = |b: &pmm::Backdrop, on: bool| Backdrop {
+            path: sound(true, &b.path),
+            shown: on && !b.path.text().is_empty(),
+            x: b.x,
+            y: b.y,
+            scale: if b.scale > 0.0 { b.scale } else { 1.0 },
+        };
+        let tail = pmm.tail.as_ref();
+        project.settings = Settings {
+            size: [pmm.layout.width, pmm.layout.height].map(|v| v.clamp(16, 16384) as u32),
+            sound: sound(p.sound_on != 0, &p.sound),
+            video: backdrop(&p.video, p.video_on != 0),
+            picture: backdrop(&p.picture, p.picture_on != 0),
+            information: p.information != 0,
+            axes: p.axes != 0,
+            ground_shadow: p.ground_shadow != 0,
+            ground_shadow_brightness: p.ground_shadow_brightness,
+            ground_shadow_clear: p.ground_shadow_clear != 0,
+            self_shadow: pmm.shadow_on != 0,
+            black_background: tail.is_some_and(|t| t.black_background != 0),
+            edge_color: tail.map_or([0; 3], |t| t.edge_color.map(|v| v.clamp(0, 255) as u8)),
+            fps_limit: (p.fps > 0.0 && p.fps < 1000.0).then_some(p.fps as u32),
+            physics: match p.physics_mode {
+                0 => PhysicsMode::Never,
+                1 => PhysicsMode::Anytime,
+                3 => PhysicsMode::Trace,
+                _ => PhysicsMode::OnOff,
+            },
+            floor: tail.is_none_or(|t| t.floor != 0),
+            repeat: p.repeat != 0,
+            start_here: p.start_here != 0,
+            stop_here: p.stop_here != 0,
+            from: p.from.max(0) as u32,
+            to: p.to.max(0) as u32,
+            accessories_after: p.accessories_after.max(0) as usize,
+        };
+        let frame = p.frame.max(0) as u32;
+        // Нынешнее положение в файле лежит отдельно от ключей: незаписанные правки возвращаются вместе с проектом.
+        project.seek_stage(frame as f32);
+        let now = &pmm.camera_now;
+        project.camera_now.target = now.eye.into();
+        project.camera_now.distance = now.target[2];
+        project.camera_now.rotation = now.rotation.into();
+        project.camera_now.flat = now.flat != 0;
+        project.camera_now.fov = pmm.layout.fov;
+        project.light_now = LightValue { color: pmm.light_now.color.into(), direction: pmm.light_now.direction.into() };
+        for (id, now) in nows {
+            if let Some(accessory) = project.accessory_mut(id) {
+                accessory.now = now;
+            }
+        }
+        let target = match ids.get(&i32::from(pmm.layout.selected_model)) {
+            Some(id) if pmm.layout.camera_mode == 0 => Target::Model(*id),
+            _ => Target::Stage,
+        };
+        Ok(Opened { project, frame, target, notes })
+    }
+
+    /// Собрать проект MMD.
+    pub fn to_pmm(&self, frame: u32, target: Target) -> Pmm {
+        let index = |id: Id| self.models.iter().position(|m| m.id == id);
+        let link = |parent: Option<BoneRef>| match parent.and_then(|p| Some((index(p.model)?, p.bone))) {
+            Some((model, bone)) => [model as i32, bone as i32],
+            None => [-1, 0],
+        };
+        let path = |p: &Path| FixedText::<256>::new(&p.to_string_lossy());
+        let models = self
+            .models
+            .iter()
+            .enumerate()
+            .map(|(number, m)| {
+                let asset = &m.asset;
+                // Первая строка списка привязок — «ничего».
+                let parentable: Vec<i32> = [-1].into_iter().chain(asset.parentable.iter().map(|b| *b as i32)).collect();
+                let show = |v: &ShowValue, selected| pmm::ShowKey {
+                    visible: flag(v.visible),
+                    ik: v.ik.iter().map(|v| flag(*v)).collect(),
+                    parents: [None].into_iter().chain(v.parents.iter().copied()).map(link).collect(),
+                    selected,
+                };
+                let bones = m.bones.iter().map(|t| {
+                    let key = |(f, k): (u32, &Key<BoneValue>)| {
+                        let v = &k.value;
+                        let key = pmm::BoneKey {
+                            curves: v.curves,
+                            position: v.position.to_array(),
+                            rotation: v.rotation.to_array(),
+                            selected: flag(k.selected),
+                            physics_off: flag(v.physics_off),
+                        };
+                        (f, key)
+                    };
+                    t.keys().map(key).collect()
+                });
+                let morphs = m
+                    .morphs
+                    .iter()
+                    .map(|t| t.keys().map(|(f, k)| (f, pmm::MorphKey { weight: k.value, selected: flag(k.selected) })).collect());
+                let open_rows: Vec<u8> = [0, 0].into_iter().chain(m.open.iter().map(|o| flag(*o))).collect();
+                pmm::Model {
+                    index: number as u8,
+                    name: pmm::ShortText::new(&m.name),
+                    name_en: pmm::ShortText::new(&m.name_en),
+                    path: path(&asset.path),
+                    top_rows: open_rows.len() as u8,
+                    bones: asset.pmx.bones.iter().map(|b| pmm::ShortText::new(&b.name)).collect(),
+                    morphs: asset.pmx.morphs.iter().map(|b| pmm::ShortText::new(&b.name)).collect(),
+                    ik: asset.ik.iter().map(|b| *b as i32).collect(),
+                    draw_order: number as u8 + 1,
+                    visible: flag(m.now.show.visible),
+                    selected_bone: m.active as i32,
+                    selected_morphs: m.panel_morphs.map(|m| m.unwrap_or(0) as i32),
+                    open_rows,
+                    scroll: 0,
+                    last_frame: m.last_frame() as i32,
+                    bone_keys: Keys::link(bones.collect()),
+                    morph_keys: Keys::link(morphs.collect()),
+                    show_keys: Keys::link(vec![m.show.keys().map(|(f, k)| (f, show(&k.value, flag(k.selected)))).collect()]),
+                    bones_now: m
+                        .now
+                        .bones
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| pmm::BoneNow {
+                            position: b.position.to_array(),
+                            rotation: b.rotation.to_array(),
+                            changed: flag(m.now.changed[i]),
+                            physics_off: flag(b.physics_off),
+                            row_selected: flag(m.selected[i]),
+                        })
+                        .collect(),
+                    morphs_now: m.now.morphs.clone(),
+                    ik_now: m.now.show.ik.iter().map(|v| flag(*v)).collect(),
+                    parents_now: [None]
+                        .into_iter()
+                        .chain(m.now.show.parents.iter().copied())
+                        .map(link)
+                        .map(|[model, bone]| pmm::ParentNow { from: 0, to: 0, model, bone })
+                        .collect(),
+                    parentable,
+                    additive: flag(m.additive),
+                    edge_width: m.edge_width,
+                    self_shadow: flag(m.self_shadow),
+                    calculate_order: self.order.iter().position(|id| *id == m.id).unwrap_or(number) as u8 + 1,
+                }
+            })
+            .collect();
+        let place = |v: &PlaceValue| pmm::Placement {
+            look: flag(v.visible) | (((1.0 - v.opacity.clamp(0.0, 1.0)) * 100.0).round() as u8) << 1,
+            parent: link(v.parent),
+            position: v.position.to_array(),
+            rotation: v.rotation.to_array(),
+            scale: v.scale,
+            shadow: flag(v.shadow),
+        };
+        let accessories: Vec<pmm::Accessory> = self
+            .accessories
+            .iter()
+            .enumerate()
+            .map(|(number, a)| pmm::Accessory {
+                index: number as u8,
+                name: FixedText::new(&a.name),
+                path: path(&a.asset.path),
+                draw_order: number as u8,
+                keys: Keys::link(vec![
+                    a.track.keys().map(|(f, k)| (f, pmm::AccessoryKey { place: place(&k.value), selected: flag(k.selected) })).collect(),
+                ]),
+                now: place(&a.now),
+                additive: flag(a.additive),
+            })
+            .collect();
+        let s = &self.settings;
+        let camera = &self.camera_now;
+        let backdrop = |b: &Backdrop| pmm::Backdrop {
+            x: b.x,
+            y: b.y,
+            scale: if b.path.is_some() { b.scale } else { 0.0 },
+            path: b.path.as_deref().map(path).unwrap_or_else(|| FixedText::new("")),
+        };
+        let gravity = &self.gravity_now;
+        Pmm {
+            magic: Pmm::magic(),
+            layout: pmm::Layout {
+                width: s.size[0] as i32,
+                height: s.size[1] as i32,
+                timeline_width: 250,
+                fov: camera.fov,
+                camera_mode: flag(target == Target::Stage),
+                panels: [1; 6],
+                selected_model: match target {
+                    Target::Model(id) => index(id).unwrap_or(0) as u8,
+                    Target::Stage => 0,
+                },
+            },
+            models,
+            camera_keys: Keys::link(vec![
+                self.camera
+                    .keys()
+                    .map(|(f, k)| {
+                        let v = &k.value;
+                        let key = pmm::CameraKey {
+                            distance: v.distance,
+                            position: v.target.to_array(),
+                            rotation: v.rotation.to_array(),
+                            follow: link(v.follow),
+                            curves: v.curves,
+                            flat: flag(v.flat),
+                            fov: v.fov.round() as i32,
+                            selected: flag(k.selected),
+                        };
+                        (f, key)
+                    })
+                    .collect(),
+            ]),
+            camera_now: pmm::CameraNow {
+                eye: camera.target.to_array(),
+                target: [0.0, 0.0, camera.distance],
+                rotation: camera.rotation.to_array(),
+                flat: flag(camera.flat),
+            },
+            light_keys: Keys::link(vec![
+                self.light
+                    .keys()
+                    .map(|(f, k)| {
+                        let v = &k.value;
+                        (f, pmm::LightKey { color: v.color.to_array(), direction: v.direction.to_array(), selected: flag(k.selected) })
+                    })
+                    .collect(),
+            ]),
+            light_now: pmm::LightNow { color: self.light_now.color.to_array(), direction: self.light_now.direction.to_array() },
+            selected_accessory: 0,
+            accessory_scroll: 0,
+            accessory_names: accessories.iter().map(|a| a.name).collect(),
+            accessories,
+            playback: pmm::Playback {
+                frame: frame as i32,
+                scroll: frame.saturating_sub(13) as i32,
+                scroll_length: self.last_frame() as i32,
+                bone_tool: 2,
+                tracking: 0,
+                repeat: flag(s.repeat),
+                stop_here: flag(s.stop_here),
+                start_here: flag(s.start_here),
+                from: s.from as i32,
+                to: s.to as i32,
+                sound_on: flag(s.sound.is_some()),
+                sound: s.sound.as_deref().map(path).unwrap_or_else(|| FixedText::new("")),
+                video: backdrop(&s.video),
+                video_on: i32::from(s.video.shown),
+                picture: backdrop(&s.picture),
+                picture_on: flag(s.picture.shown),
+                information: flag(s.information),
+                axes: flag(s.axes),
+                ground_shadow: flag(s.ground_shadow),
+                fps: s.fps_limit.map_or(1000.0, |v| v as f32),
+                capture_mode: 0,
+                accessories_after: s.accessories_after as i32,
+                ground_shadow_brightness: s.ground_shadow_brightness,
+                ground_shadow_clear: flag(s.ground_shadow_clear),
+                physics_mode: match s.physics {
+                    PhysicsMode::Never => 0,
+                    PhysicsMode::Anytime => 1,
+                    PhysicsMode::OnOff => 2,
+                    PhysicsMode::Trace => 3,
+                },
+                gravity: pmm::GravityNow {
+                    acceleration: gravity.acceleration,
+                    noise: gravity.noise,
+                    direction: gravity.direction.to_array(),
+                    noisy: flag(gravity.noisy),
+                },
+            },
+            gravity_keys: Keys::link(vec![
+                self.gravity
+                    .keys()
+                    .map(|(f, k)| {
+                        let v = &k.value;
+                        let key = pmm::GravityKey {
+                            noisy: flag(v.noisy),
+                            noise: v.noise,
+                            acceleration: v.acceleration,
+                            direction: v.direction.to_array(),
+                            selected: flag(k.selected),
+                        };
+                        (f, key)
+                    })
+                    .collect(),
+            ]),
+            shadow_on: flag(s.self_shadow),
+            shadow_distance: self.shadow_now.distance,
+            shadow_keys: Keys::link(vec![
+                self.shadow
+                    .keys()
+                    .map(|(f, k)| (f, pmm::ShadowKey { mode: k.value.mode, distance: k.value.distance, selected: flag(k.selected) }))
+                    .collect(),
+            ]),
+            tail: Some(pmm::Tail {
+                edge_color: s.edge_color.map(i32::from),
+                black_background: flag(s.black_background),
+                follow: link(camera.follow),
+                matrix: glam::Mat4::IDENTITY.to_cols_array(),
+                camera_follows: flag(camera.follow.is_some()),
+                unknown: 0,
+                floor: flag(s.floor),
+                frame_field: 0,
+            }),
+            // Список «выбор отрезка» каждой модели.
+            trailing: [1].into_iter().chain((0..self.models.len() as u8).flat_map(|i| [i, 3, 0, 0, 0])).collect(),
+        }
+    }
+}
+
+// ─────────────────────────────── движения и позы ───────────────────────────────
+
+/// Кривые камеры VMD: у каждой кривой x1, x2, y1, y2.
+fn camera_curves(table: &[u8; 24]) -> [Curve; 6] {
+    std::array::from_fn(|c| [table[c * 4], table[c * 4 + 2], table[c * 4 + 1], table[c * 4 + 3]])
+}
+
+fn camera_table(curves: &[Curve; 6]) -> [u8; 24] {
+    let mut table = [0; 24];
+    for (c, [x1, y1, x2, y2]) in curves.iter().enumerate() {
+        table[c * 4..c * 4 + 4].copy_from_slice(&[*x1, *x2, *y1, *y2]);
+    }
+    table
+}
+
+fn finite3(v: [f32; 3]) -> Vec3 {
+    let v = Vec3::from(v);
+    if v.is_finite() { v } else { Vec3::ZERO }
+}
+
+impl Studio {
+    /// Влить движение, начиная с текущего кадра. Возвращает, сколько костей и морфов нашлось.
+    /// Движение камеры идёт в камеру и свет, что бы ни правилось.
+    pub fn load_vmd(&mut self, vmd: &Vmd) -> (usize, usize) {
+        let at = self.at();
+        if vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明" {
+            let p = &mut self.project;
+            for k in vmd.cameras.iter().flatten() {
+                let value = CameraValue {
+                    target: finite3(k.position),
+                    rotation: finite3(k.rotation),
+                    distance: k.distance,
+                    fov: k.fov as f32,
+                    flat: k.orthographic != 0,
+                    follow: None,
+                    curves: camera_curves(&k.interpolation),
+                };
+                p.camera.set(at + k.frame, value);
+            }
+            for k in vmd.lights.iter().flatten() {
+                p.light.set(at + k.frame, LightValue { color: finite3(k.color), direction: finite3(k.direction) });
+            }
+            for k in vmd.shadows.iter().flatten() {
+                p.shadow.set(at + k.frame, ShadowValue { mode: k.mode, distance: k.distance });
+            }
+            self.refresh();
+            return (0, 0);
+        }
+        let Some(m) = self.model_mut() else { return (0, 0) };
+        let mut bones = std::collections::HashSet::new();
+        let mut morphs = std::collections::HashSet::new();
+        for k in &vmd.bones {
+            if let Some(bone) = m.asset.bone(&k.name.text()) {
+                let value = BoneValue {
+                    position: finite3(k.position),
+                    rotation: quat(k.rotation),
+                    curves: k.curves(),
+                    physics_off: k.physics_off(),
+                };
+                m.bones[bone].set(at + k.frame, value);
+                bones.insert(bone);
+            }
+        }
+        for k in &vmd.morphs {
+            if let Some(morph) = m.asset.morph(&k.name.text()) {
+                m.morphs[morph].set(at + k.frame, if k.weight.is_finite() { k.weight } else { 0.0 });
+                morphs.insert(morph);
+            }
+        }
+        for k in vmd.ik.iter().flatten() {
+            let mut value = m.show.at((at + k.frame) as f32);
+            value.visible = k.visible != 0;
+            for (name, on) in &k.states {
+                if let Some(slot) = m.asset.bone(&name.text()).and_then(|b| m.asset.ik.iter().position(|i| *i == b)) {
+                    value.ik[slot] = *on != 0;
+                }
+            }
+            m.show.set(at + k.frame, value);
+        }
+        self.refresh();
+        (bones.len(), morphs.len())
+    }
+
+    /// Применить позу к модели: кости и морфы меняются, но ключами не записываются.
+    /// Возвращает, скольких костей у модели не нашлось.
+    pub fn load_vpd(&mut self, vpd: &Vpd) -> usize {
+        let Some(m) = self.model_mut() else { return 0 };
+        let mut lost = 0;
+        for bone in &vpd.bones {
+            match m.asset.bone(&bone.name) {
+                Some(b) => {
+                    (m.now.bones[b].position, m.now.bones[b].rotation) = (finite3(bone.translation), quat(bone.rotation));
+                    m.now.changed[b] = true;
+                    m.selected[b] = true;
+                }
+                None => lost += 1,
+            }
+        }
+        for (name, weight) in &vpd.morphs {
+            if let Some(morph) = m.asset.morph(name) {
+                m.now.morphs[morph] = *weight;
+            }
+        }
+        lost
+    }
+
+    /// Поза выбранных костей, как её сохраняет MMD.
+    pub fn save_vpd(&self) -> Option<Vpd> {
+        let m = self.model()?;
+        let bones = m.selected_bones().map(|b| VpdBone {
+            name: m.asset.pmx.bones[b].name.clone(),
+            translation: m.now.bones[b].position.to_array(),
+            rotation: m.now.bones[b].rotation.to_array(),
+        });
+        let bones: Vec<_> = bones.collect();
+        let model = m.asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let morphs = m.asset.pmx.morphs.iter().zip(&m.now.morphs).filter(|(_, w)| **w != 0.0).map(|(m, w)| (m.name.clone(), *w)).collect();
+        (!bones.is_empty()).then_some(Vpd { model, bones, morphs })
+    }
+}
+
+fn name_bytes(name: &str) -> Vec<u8> {
+    let mut bytes = encode_sjis(name, 20);
+    bytes.resize(20, 0);
+    bytes
+}
+
+/// Выбранные ключи модели отдельным движением; кадры считаются от первого из них, как в MMD.
+/// `None` — ничего не выбрано.
+pub fn model_vmd(model: &Model) -> Option<Vmd> {
+    let mut vmd = Vmd { model_name: name_bytes(&model.name), ..Vmd::default() };
+    for (track, bone) in model.bones.iter().zip(&model.asset.pmx.bones) {
+        vmd.bones.extend(track.selected().map(|(frame, v)| vmd::BoneKey {
+            name: FixedText::new(&bone.name),
+            frame,
+            position: v.position.to_array(),
+            rotation: v.rotation.to_array(),
+            interpolation: vmd::BoneKey::pack(v.curves, v.physics_off),
+        }));
+    }
+    for (track, morph) in model.morphs.iter().zip(&model.asset.pmx.morphs) {
+        vmd.morphs.extend(track.selected().map(|(frame, v)| vmd::MorphKey { name: FixedText::new(&morph.name), frame, weight: *v }));
+    }
+    let ik = model.show.selected().map(|(frame, v)| vmd::IkKey {
+        frame,
+        visible: flag(v.visible),
+        states: model.asset.ik.iter().zip(&v.ik).map(|(b, on)| (FixedText::new(&model.asset.pmx.bones[*b].name), flag(*on))).collect(),
+    });
+    vmd.ik = Some(ik.collect());
+    let frames =
+        vmd.bones.iter().map(|k| k.frame).chain(vmd.morphs.iter().map(|k| k.frame)).chain(vmd.ik.iter().flatten().map(|k| k.frame));
+    let first = frames.min()?;
+    vmd.bones.iter_mut().for_each(|k| k.frame -= first);
+    vmd.morphs.iter_mut().for_each(|k| k.frame -= first);
+    vmd.ik.iter_mut().flatten().for_each(|k| k.frame -= first);
+    Some(vmd)
+}
+
+/// То же для камеры, света и тени.
+pub fn camera_vmd(project: &Project) -> Option<Vmd> {
+    let cameras = project.camera.selected().map(|(frame, v)| vmd::CameraKey {
+        frame,
+        distance: v.distance,
+        position: v.target.to_array(),
+        rotation: v.rotation.to_array(),
+        interpolation: camera_table(&v.curves),
+        fov: v.fov.round() as u32,
+        orthographic: flag(v.flat),
+    });
+    let lights =
+        project.light.selected().map(|(frame, v)| vmd::LightKey { frame, color: v.color.to_array(), direction: v.direction.to_array() });
+    let shadows = project.shadow.selected().map(|(frame, v)| vmd::ShadowKey { frame, mode: v.mode, distance: v.distance });
+    let mut vmd = Vmd {
+        model_name: name_bytes("カメラ・照明"),
+        cameras: Some(cameras.collect()),
+        lights: Some(lights.collect()),
+        shadows: Some(shadows.collect()),
+        ..Vmd::default()
+    };
+    let (c, l, s) = (vmd.cameras.as_mut()?, vmd.lights.as_mut()?, vmd.shadows.as_mut()?);
+    let first = c.iter().map(|k| k.frame).chain(l.iter().map(|k| k.frame)).chain(s.iter().map(|k| k.frame)).min()?;
+    c.iter_mut().for_each(|k| k.frame -= first);
+    l.iter_mut().for_each(|k| k.frame -= first);
+    s.iter_mut().for_each(|k| k.frame -= first);
+    Some(vmd)
+}
