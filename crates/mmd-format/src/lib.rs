@@ -9,6 +9,7 @@ pub mod gltf;
 mod mesh;
 pub mod obj;
 pub mod pmd;
+pub mod pmm;
 pub mod pmx;
 pub mod text;
 pub mod vmd;
