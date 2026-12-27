@@ -73,15 +73,13 @@ impl Motion {
     pub fn from_vmd(vmd: &Vmd) -> Self {
         let mut motion = Motion { last_frame: vmd.last_frame(), ..Motion::default() };
         for key in &vmd.bones {
-            let ip = &key.interpolation;
-            let curve = |offset: usize| [ip[offset], ip[offset + 4], ip[offset + 8], ip[offset + 12]].map(|v| v as f32 / 127.0);
             let rotation = Quat::from_array(key.rotation);
             motion.bones.entry(key.name.text()).or_default().push(BoneKey {
                 frame: key.frame,
                 translation: Vec3::from(key.position),
                 // Нулевой кватернион встречается в битых файлах и превратил бы модель в точку.
                 rotation: if rotation.length_squared() > 1e-12 { rotation.normalize() } else { Quat::IDENTITY },
-                curves: [curve(0), curve(1), curve(2), curve(3)],
+                curves: key.curves().map(|curve| curve.map(|v| f32::from(v) / 127.0)),
             });
         }
         for key in &vmd.morphs {

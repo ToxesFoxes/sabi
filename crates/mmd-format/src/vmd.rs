@@ -19,6 +19,51 @@ pub struct BoneKey {
     pub interpolation: [u8; 64],
 }
 
+impl BoneKey {
+    /// Кривые X, Y, Z и поворота: x1, y1, x2, y2 каждой.
+    ///
+    /// MMD 9 хранит на месте первых чисел Z и поворота признак физики, а сами
+    /// числа остаются только в следующей строке таблицы, сдвинутой на одно место.
+    pub fn curves(&self) -> [[u8; 4]; 4] {
+        let ip = &self.interpolation;
+        let mut curves = std::array::from_fn(|c| [ip[c], ip[c + 4], ip[c + 8], ip[c + 12]]);
+        if self.physics_mark().is_some() {
+            (curves[2][0], curves[3][0]) = (ip[17], ip[18]);
+        }
+        curves
+    }
+
+    fn physics_mark(&self) -> Option<bool> {
+        match (self.interpolation[2], self.interpolation[3]) {
+            // Нули бывают и настоящими числами кривой: тогда они повторены в следующей строке.
+            (0, 0) => Some(false),
+            (0x63, 0x0F) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Ключ выключает физику кости.
+    pub fn physics_off(&self) -> bool {
+        self.physics_mark() == Some(true)
+    }
+
+    /// Таблица сглаживания так, как её пишет MMD 9.
+    pub fn pack(curves: [[u8; 4]; 4], physics_off: bool) -> [u8; 64] {
+        let mut first = [0u8; 16];
+        for (c, curve) in curves.iter().enumerate() {
+            for (n, v) in curve.iter().enumerate() {
+                first[n * 4 + c] = *v;
+            }
+        }
+        let mut table = [0u8; 64];
+        for (shift, row) in table.chunks_exact_mut(16).enumerate() {
+            row[..16 - shift].copy_from_slice(&first[shift..]);
+        }
+        (table[2], table[3]) = if physics_off { (0x63, 0x0F) } else { (0, 0) };
+        table
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MorphKey {
     pub name: FixedText<15>,
