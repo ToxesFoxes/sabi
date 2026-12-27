@@ -355,6 +355,22 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Весь путь с настоящим GitHub: `SABI_UPDATE=папка` с копией прежней версии.
+    #[test]
+    fn an_older_copy_is_updated_from_github() {
+        let Some(dir) = std::env::var_os("SABI_UPDATE").map(PathBuf::from) else { return };
+        let repo = env!("CARGO_PKG_REPOSITORY").strip_prefix("https://github.com/").unwrap();
+        let source = Source { api: "https://api.github.com".into(), repo: repo.into(), folder: dir.clone() };
+        let found = check(&source, Version::parse("0.4.0").unwrap()).unwrap().expect("новее 0.4.0");
+        assert!(check(&source, found.version).unwrap().is_none(), "новее последней ничего нет");
+        let done = AtomicU64::new(0);
+        let archive = download(&found, &done, &AtomicBool::new(false)).unwrap();
+        assert_eq!(done.into_inner(), found.size);
+        stage(&archive, &dir).unwrap();
+        let exe = install(&dir).unwrap();
+        assert!(exe.is_file() && dir.join(PREVIOUS).join(EXE).is_file());
+    }
+
     /// Архив настоящего выпуска, если он собран: `PMX_RELEASE_ZIP=путь`.
     #[test]
     fn a_real_archive_is_unpacked() {
