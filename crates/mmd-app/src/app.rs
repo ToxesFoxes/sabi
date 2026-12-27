@@ -99,6 +99,8 @@ pub struct App {
     /// Строка списка IK и галочки «модель» и «кость» у кнопки слежения.
     pub(crate) ik: usize,
     pub(crate) aim: (bool, bool),
+    /// «track»: камера идёт за костью.
+    pub(crate) trace: bool,
     /// Свёрнутые панели прежнего вида, по биту на панель.
     pub(crate) folded: u8,
 }
@@ -110,7 +112,7 @@ impl App {
         crate::i18n::set_language(&settings.language);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
-        let quality = Quality { smooth: settings.antialias, mipmaps: settings.mipmap };
+        let quality = Quality { smooth: settings.antialias, mipmaps: settings.mipmap, fine_shadow: settings.fine_shadow };
         let renderer = Renderer::with(&gpu.device, &gpu.queue, quality);
         let now = Instant::now();
         let mut app = Self {
@@ -124,9 +126,9 @@ impl App {
             settings,
             settings_path: launch.settings,
             path: None,
-            view: View::default(),
+            view: View::new(),
             timeline: Timeline::default(),
-            curves: Curves { row: 0, own: [mmd_scene::LINEAR; 6], copied: None, drag: None },
+            curves: Curves { row: 3, own: [mmd_scene::LINEAR; 6], copied: None, drag: None },
             play: None,
             player: None,
             backs: crate::backdrop::Backs::default(),
@@ -143,7 +145,8 @@ impl App {
             export: None,
             capture: 0,
             ik: 0,
-            aim: (true, false),
+            aim: (false, false),
+            trace: false,
             folded: 0,
         };
         app.studio.tracking = app.settings.tracking;
@@ -486,6 +489,7 @@ impl App {
             wireframe: self.view.wireframe,
             ghost: self.view.ghost,
             hidden: self.view.hide_models,
+            ground: self.studio.target == Target::Stage || self.play.is_some(),
         }
     }
 
@@ -541,7 +545,7 @@ impl App {
 
     /// Сменить качество: отрисовщик создаётся заново, модели загружаются в него ещё раз.
     pub(crate) fn set_quality(&mut self) {
-        let quality = Quality { smooth: self.settings.antialias, mipmaps: self.settings.mipmap };
+        let quality = Quality { smooth: self.settings.antialias, mipmaps: self.settings.mipmap, fine_shadow: self.settings.fine_shadow };
         if quality != self.quality {
             self.quality = quality;
             self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, quality);

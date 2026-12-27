@@ -34,6 +34,8 @@ pub struct Settings {
     pub auto_curve: bool,
     pub antialias: bool,
     pub mipmap: bool,
+    /// «Fshadow»: карта теней вдвое подробнее.
+    pub fine_shadow: bool,
     pub save_cpu: bool,
     pub physics_play: bool,
     pub tracking: bool,
@@ -61,6 +63,7 @@ impl Default for Settings {
             auto_curve: false,
             antialias: true,
             mipmap: true,
+            fine_shadow: false,
             save_cpu: false,
             physics_play: false,
             tracking: false,

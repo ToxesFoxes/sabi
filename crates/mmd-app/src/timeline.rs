@@ -80,12 +80,9 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
             plain(t!("камера").into(), vec![Channel::Camera], stage_row == 0),
             plain(t!("свет").into(), vec![Channel::Light], stage_row == 1),
             plain(t!("тени").into(), vec![Channel::Shadow], stage_row == 2),
-            plain(t!("притяжение").into(), vec![Channel::Gravity], stage_row == 3),
+            plain(t!("тяжесть").into(), vec![Channel::Gravity], stage_row == 3),
         ];
-        match accessory {
-            Some(a) => rows.push(plain(a.name.clone(), vec![Channel::Accessory(a.id)], stage_row == 4)),
-            None => rows.push(plain(t!("аксессуар").into(), Vec::new(), false)),
-        }
+        rows.extend(accessory.map(|a| plain(a.name.clone(), vec![Channel::Accessory(a.id)], stage_row == 4)));
         return rows;
     };
     let pmx = &m.asset.pmx;
@@ -102,7 +99,7 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
     rows.push(plain(t!("показ, IK, привязка").into(), vec![Channel::Show], false));
     for (index, group) in m.asset.groups.iter().enumerate() {
         let open = m.open.get(index).copied().unwrap_or(false);
-        let label = if group.facial { t!("лицо").to_owned() } else { shown(&group.name, &group.name_en).to_owned() };
+        let label = if group.facial { t!("морфы").to_owned() } else { shown(&group.name, &group.name_en).to_owned() };
         let bones = group.bones.iter().map(|b| (Channel::Bone(*b), bone_name(*b), m.selected[*b]));
         let morphs = group.morphs.iter().map(|i| {
             let morph = &pmx.morphs[*i];
@@ -130,16 +127,13 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
 }
 
 /// Что стоит в списке рядом с кнопкой «range-sel».
-pub fn range_kinds(studio: &Studio) -> Vec<(&'static str, RangeKind)> {
-    match studio.target {
+pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
+    let list = match studio.target {
         Target::Stage => vec![
-            (t!("все ключи"), RangeKind::All),
             (t!("камера"), RangeKind::One(Channel::Camera)),
             (t!("свет"), RangeKind::One(Channel::Light)),
             (t!("тени"), RangeKind::One(Channel::Shadow)),
-            (t!("притяжение"), RangeKind::One(Channel::Gravity)),
-            (t!("аксессуар"), studio.accessory.map_or(RangeKind::AllAccessories, |id| RangeKind::One(Channel::Accessory(id)))),
-            (t!("все аксессуары"), RangeKind::AllAccessories),
+            (t!("тяжесть"), RangeKind::One(Channel::Gravity)),
         ],
         Target::Model(_) => vec![
             (t!("выбранные кости"), RangeKind::SelectedBones),
@@ -147,9 +141,13 @@ pub fn range_kinds(studio: &Studio) -> Vec<(&'static str, RangeKind)> {
             (t!("выбранное лицо"), RangeKind::SelectedMorphs),
             (t!("всё лицо"), RangeKind::AllMorphs),
             (t!("показ, IK, привязка"), RangeKind::Show),
-            (t!("все ключи"), RangeKind::All),
         ],
-    }
+    };
+    let own = |a: &mmd_scene::Accessory| (a.name.clone(), RangeKind::One(Channel::Accessory(a.id)));
+    let accessories: Vec<_> =
+        if studio.target == Target::Stage { studio.project.accessories.iter().map(own).collect() } else { Vec::new() };
+    let all = (t!("все ключи").to_owned(), RangeKind::All);
+    list.into_iter().map(|(name, kind)| (name.to_owned(), kind)).chain(accessories).chain([all]).collect()
 }
 
 fn diamond(centre: Pos2, size: f32, fill: Color32, line: Color32) -> Shape {
@@ -225,13 +223,12 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
                 color,
             );
         }
-        let font = if look.gothic { crate::theme::title(&row.label, look.font.size) } else { look.font.clone() };
         let clip = painter.with_clip_rect(names.intersect(painter.clip_rect()));
         let at = pos2(x, y + size.y * 0.5);
-        clip.text(at, Align2::LEFT_CENTER, &row.label, font.clone(), color);
         if look.gothic {
-            // Жирное начертание японского шрифта: MMD рисует его сдвигом.
-            clip.text(at + vec2(0.7, 0.0), Align2::LEFT_CENTER, &row.label, font, color);
+            crate::theme::bold(&clip, at, Align2::LEFT_CENTER, &row.label, look.font.size, color);
+        } else {
+            clip.text(at, Align2::LEFT_CENTER, &row.label, look.font.clone(), color);
         }
     }
     let grid = painter.with_clip_rect(cells);
@@ -248,7 +245,12 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
             let near = !current && (frame as f32 - now.floor()).abs() < 2.0;
             if !near {
                 let color = if current { look.current } else { look.number };
-                painter.text(pos2(x, header.center().y), Align2::CENTER_CENTER, frame.to_string(), look.font.clone(), color);
+                let at = pos2(x, header.center().y);
+                if look.gothic {
+                    crate::theme::bold(&painter, at, Align2::CENTER_CENTER, &frame.to_string(), look.font.size, color);
+                } else {
+                    painter.text(at, Align2::CENTER_CENTER, frame.to_string(), look.font.clone(), color);
+                }
             }
         }
     }
@@ -279,6 +281,19 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
                 1
             }];
             let at = pos2(column(frame as f32).round() + 0.5, line_of(i) + size.y * 0.5 - 0.5);
+            // Ключ кости, которую ведёт физика, — крестик.
+            let physical = app.studio.model().is_some_and(|m| {
+                row.channels.iter().any(|c| match c {
+                    Channel::Bone(b) => m.asset.physical[*b] && m.bones[*b].get(frame).is_some_and(|k| !k.value.physics_off),
+                    _ => false,
+                })
+            });
+            if physical && look.gothic {
+                for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
+                    marks.push(Shape::line_segment([at - d, at + d], Stroke::new(2.0, fill)));
+                }
+                continue;
+            }
             marks.push(diamond(at, (size.x.min(size.y) * 0.5 - 1.0).min(6.0), fill, look.keys[3]));
         }
     }

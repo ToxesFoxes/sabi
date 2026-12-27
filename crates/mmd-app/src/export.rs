@@ -13,7 +13,7 @@ use crate::cast::Shown;
 pub fn frame(app: &mut App, target: &RenderTarget) -> Result<image::RgbaImage, String> {
     let project = &app.studio.project;
     let lens = crate::cast::lens(&project.camera_now, app.stage.camera_target(project), target.width as f32 / target.height as f32);
-    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false };
+    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, ground: true };
     let cloths = app.backs.cloths(&project.settings, [target.width as f32, target.height as f32]);
     let (device, queue) = (&app.gpu.device, &app.gpu.queue);
     let pixels = read_back(device, queue, target, |encoder| {

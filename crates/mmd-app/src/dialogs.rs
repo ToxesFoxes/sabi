@@ -796,7 +796,11 @@ pub fn languages(app: &mut App, ui: &mut Ui) {
 /// Что правит панель: пригодится заголовку вида.
 pub fn subject(app: &App) -> String {
     match app.studio.model().filter(|_| app.studio.target != Target::Stage) {
-        None => t!("камера, свет, аксессуары").into(),
+        None => {
+            let accessory = app.studio.accessory.and_then(|id| app.studio.project.accessory(id));
+            let own = accessory.map(|a| format!(" / {}", a.name)).unwrap_or_default();
+            format!("{}{own}", t!("камера свет аксессуары"))
+        }
         Some(m) => {
             let bone = m.asset.pmx.bones.get(m.active).map_or("", |b| shown(&b.name, &b.name_en));
             format!("{} : {bone}", shown(&m.name, &m.name_en))

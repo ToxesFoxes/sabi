@@ -133,6 +133,7 @@ commands! {
     SaveModel "P" "сохранить модель как",
     ReloadTextures "R" "перечитать текстуры",
     About "I" "о программе",
+    FineShadow "" "чёткие тени",
 
     Undo "" "отменить",
     Redo "" "вернуть",
@@ -332,7 +333,7 @@ pub const MENUS: [Menu; 8] = [
         ],
     },
     Menu {
-        key: "лицо",
+        key: "выражение лица",
         letter: "M",
         items: &[
             Do(C::DeleteLips),
@@ -350,7 +351,7 @@ pub const MENUS: [Menu; 8] = [
         ],
     },
     Menu {
-        key: "физика",
+        key: "расчёт физики",
         letter: "P",
         items: &[
             Do(C::PhysicsOnOff),

@@ -70,6 +70,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn new() -> Self {
+        Self { local: true, ..Self::default() }
+    }
+
     pub fn drop_target(&mut self) {
         // Текстуры остаются у egui под теми же номерами, но рисовать в них надо заново.
         for slot in &mut self.targets {
@@ -127,6 +131,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
 /// Показать сцену в отведённом месте вместе со значками и мышью.
 pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+    trace(app);
     let rect = fit(area, app.studio.project.settings.size);
     if rect.width() < 2.0 || rect.height() < 2.0 {
         return;
@@ -409,7 +414,9 @@ fn handles(app: &App, only_selected: bool) -> Vec<pmx_render::bones::BoneHandle>
     let moved: Vec<usize> = m.now.changed.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
     let pose = app.stage.pose(id).map(|p| p.global.as_slice());
     let mut all = bone_handles(&m.asset.pmx, &BoneView { pose, selected: &selected, moved: &moved, hidden: false });
-    all.retain(|h| h.selected || !only_selected);
+    // Кости, которые ведёт физика, руками не поставить: MMD их не показывает.
+    let driven = |b: usize| app.physics() != PhysicsMode::Never && m.asset.physical[b] && !m.now.bones[b].physics_off;
+    all.retain(|h| (h.selected || !only_selected) && (h.selected || !driven(h.bone)));
     all
 }
 
@@ -439,10 +446,14 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         bodies(app, &painter, rect, lens);
     }
     if settings.information {
-        let last = app.studio.project.last_frame();
-        let text = t!("кадр {} из {}\n{} кадров/с", app.studio.at(), last, format!("{:.0}", app.fps));
-        let color = if settings.black_background { Color32::WHITE } else { Color32::from_rgb(40, 40, 200) };
-        painter.text(rect.min + vec2(8.0, 6.0), Align2::LEFT_TOP, text, theme::classic(14.0), color);
+        let text = format!("{:.0}fps", app.fps);
+        painter.text(
+            rect.left_bottom() + vec2(27.0, -19.0),
+            Align2::LEFT_CENTER,
+            text,
+            theme::classic_bold(20.0),
+            Color32::from_rgb(0, 0, 255),
+        );
     }
     if playing {
         return;
@@ -452,8 +463,9 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         if settings.axes
             && let Some(p) = spot(lens, rect, target)
         {
-            painter.circle(p, 7.0, Color32::from_rgba_unmultiplied(255, 120, 170, 90), Stroke::new(1.5, Color32::from_rgb(255, 60, 130)));
-            painter.circle_filled(p, 2.0, Color32::from_rgb(255, 60, 130));
+            let pink = Color32::from_rgb(240, 20, 90);
+            painter.circle_stroke(p, 7.5, Stroke::new(1.5, pink));
+            painter.circle_filled(p, 4.5, pink);
         }
     } else {
         skeleton(app, &painter, rect, lens);
@@ -477,27 +489,41 @@ fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     if !picking && app.view.drag.is_some() {
         return;
     }
+    let modern = app.settings.look == crate::settings::Look::Modern;
     for h in handles(app, !picking) {
         let Some(head) = spot(lens, rect, h.head) else { continue };
-        let color = match h.kind {
-            _ if h.selected => Color32::from_rgb(230, 0, 40),
-            _ if h.moved => Color32::from_rgb(0, 170, 60),
-            BoneKind::Ik | BoneKind::IkChain => Color32::from_rgb(255, 130, 0),
-            BoneKind::Twist => Color32::from_rgb(150, 60, 220),
-            _ => Color32::from_rgb(0, 40, 240),
+        let (blue, orange) = (Color32::from_rgb(102, 102, 230), Color32::from_rgb(247, 150, 30));
+        let own = match h.kind {
+            _ if h.selected => Color32::from_rgb(240, 20, 90),
+            _ if h.moved && modern => Color32::from_rgb(0, 170, 60),
+            _ => blue,
         };
+        let square = matches!(h.kind, BoneKind::Move | BoneKind::Ik);
+        let chained = matches!(h.kind, BoneKind::Ik | BoneKind::IkChain) && !h.selected;
         if picking && let Some(tail) = h.tail.and_then(|t| spot(lens, rect, t)) {
-            let side = (tail - head).rot90().normalized() * 3.0;
-            painter.add(Shape::line(vec![head + side, tail, head - side], Stroke::new(1.0, color)));
+            // Две линии от краёв значка к концу кости.
+            let side = (tail - head).normalized().rot90() * 8.0;
+            let color = if h.kind == BoneKind::IkChain && !h.selected { orange } else { own };
+            for from in [head + side, head - side] {
+                painter.line_segment([from, tail], Stroke::new(1.0, color));
+            }
         }
-        let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70);
-        let line = Stroke::new(1.5, color);
-        if h.kind == BoneKind::Move || h.kind == BoneKind::Ik {
-            painter.rect(Rect::from_center_size(head, vec2(11.0, 11.0)), 0.0, fill, line, StrokeKind::Inside);
-            painter.rect_filled(Rect::from_center_size(head, vec2(3.0, 3.0)), 0.0, color);
+        if square {
+            let whole = Rect::from_center_size(head, vec2(16.0, 16.0));
+            painter.rect_stroke(whole, 0.0, Stroke::new(if h.selected { 3.0 } else { 2.0 }, own), StrokeKind::Inside);
+            if chained {
+                painter.rect_stroke(whole.shrink(2.0), 0.0, Stroke::new(2.0, orange), StrokeKind::Inside);
+            }
+            painter.rect_filled(Rect::from_center_size(head, vec2(9.0, 9.0)), 0.0, own);
         } else {
-            painter.circle(head, 5.5, fill, line);
-            painter.circle_filled(head, 1.5, color);
+            painter.circle_stroke(head, 7.5, Stroke::new(1.5, if chained { orange } else { own }));
+            if h.kind == BoneKind::Twist {
+                for d in [vec2(5.3, 5.3), vec2(5.3, -5.3)] {
+                    painter.line_segment([head - d, head + d], Stroke::new(1.5, own));
+                }
+            } else {
+                painter.circle_filled(head, 4.5, own);
+            }
         }
     }
 }
@@ -534,10 +560,10 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
         return;
     }
     let pointer = ui.input(|i| i.pointer.latest_pos());
-    let font = |size: f32| FontId::new(size, egui::FontFamily::Name("classic bold".into()));
+    let font = theme::serif;
     let words = if app.view.local { t!("оси кости") } else { t!("оси сцены") };
     let zone = corner_words(rect);
-    painter.text(zone.center(), Align2::CENTER_CENTER, words, font(17.0), Color32::from_rgb(60, 80, 220));
+    painter.text(zone.center(), Align2::CENTER_CENTER, words, font(23.0), Color32::from_rgb(68, 78, 214));
     let bone = handle(app);
     for turns in [true, false] {
         let able = app.studio.target == Target::Stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
@@ -546,30 +572,31 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
             let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
             let grey = if hot { Color32::from_gray(60) } else { Color32::from_gray(120) };
             let c = place.center();
+            let dark = Color32::from_gray(45);
             if turns {
-                painter.add(egui::epaint::EllipseShape {
-                    center: c + vec2(0.0, 2.0),
-                    radius: vec2(15.0, 8.0),
-                    fill: Color32::TRANSPARENT,
-                    stroke: Stroke::new(4.0, grey),
-                    angle: 0.0,
-                });
+                for (width, color) in [(6.5, dark), (4.0, grey)] {
+                    painter.add(egui::epaint::EllipseShape {
+                        center: c + vec2(0.0, 1.0),
+                        radius: vec2(13.5, 10.0),
+                        fill: Color32::TRANSPARENT,
+                        stroke: Stroke::new(width, color),
+                        angle: 0.0,
+                    });
+                }
             } else {
-                painter.hline((c.x - 14.0)..=(c.x + 14.0), c.y + 1.0, Stroke::new(4.0, grey));
-                for side in [-1.0, 1.0] {
-                    let tip = c + vec2(18.0 * side, 1.0);
-                    painter.add(Shape::convex_polygon(
-                        vec![tip, tip + vec2(-8.0 * side, -7.0), tip + vec2(-8.0 * side, 7.0)],
-                        grey,
-                        Stroke::NONE,
-                    ));
+                for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                    let long = if d.x == 0.0 { 15.0 } else { 18.0 };
+                    let (base, tip, side) = (c + d * (long - 7.0), c + d * long, vec2(d.y, d.x) * 6.0);
+                    painter.line_segment([c, base], Stroke::new(6.0, dark));
+                    painter.line_segment([c, base], Stroke::new(4.0, grey));
+                    painter.add(Shape::convex_polygon(vec![tip, base + side, base - side], grey, Stroke::new(1.0, dark)));
                 }
             }
             let color = if able { color } else { Color32::from_gray(150) };
             for shift in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
-                painter.text(c + shift, Align2::CENTER_CENTER, letter, font(25.0), Color32::from_gray(40));
+                painter.text(c + shift, Align2::CENTER_CENTER, letter, font(30.0), Color32::from_gray(20));
             }
-            painter.text(c, Align2::CENTER_CENTER, letter, font(25.0), color);
+            painter.text(c, Align2::CENTER_CENTER, letter, font(30.0), color);
         }
     }
 }
@@ -590,7 +617,12 @@ fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
             let Some(place) = placed.or_else(follow) else { continue };
             let still = mmd_format::pmx::RigidBody { position: [0.0; 3], rotation: [0.0; 3], ..body.clone() };
             let mut lines = Vec::new();
-            pmx_render::shapes::body_lines(&still, pmx_render::shapes::body_color(body.mode), &mut lines);
+            let color = match body.mode {
+                mmd_format::pmx::BodyMode::Static => [0.61, 1.0, 0.0, 1.0],
+                mmd_format::pmx::BodyMode::Dynamic => [1.0, 0.0, 0.0, 1.0],
+                _ => [1.0, 0.6, 0.0, 1.0],
+            };
+            pmx_render::shapes::body_lines(&still, color, &mut lines);
             for pair in lines.as_chunks::<2>().0 {
                 let [a, b] = [&pair[0], &pair[1]].map(|v| spot(lens, rect, place.transform_point3(v.position.into())));
                 if let (Some(a), Some(b)) = (a, b) {
@@ -606,9 +638,21 @@ fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
 pub fn side(app: &mut App, degrees: [f32; 2]) {
     let camera = &mut app.studio.project.camera_now;
     camera.set_angles([degrees[0], degrees[1], 0.0]);
+    // Галочки «model» и «bone»: вид с этой стороны на саму модель или на кость.
+    let (model, bone) = app.aim;
+    if model || bone {
+        aim(app, bone);
+    }
 }
 
-/// Навести камеру на модель или её кость: так делает «track» с галочками «model» и «bone».
+/// Пока нажата «track», камера идёт за выбранной костью.
+pub fn trace(app: &mut App) {
+    if app.trace && app.studio.target != Target::Stage {
+        aim(app, true);
+    }
+}
+
+/// Навести камеру на модель или её кость.
 pub fn aim(app: &mut App, bone: bool) {
     let point = match app.studio.target {
         Target::Model(id) => app.studio.model().and_then(|m| {

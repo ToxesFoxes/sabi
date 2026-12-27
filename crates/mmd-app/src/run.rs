@@ -173,6 +173,7 @@ impl App {
             C::Antialias => own.antialias,
             C::Mipmap => own.mipmap,
             C::SelfShadow => set.self_shadow,
+            C::FineShadow => own.fine_shadow,
             C::Wireframe => self.view.wireframe,
             C::FullScreen => self.view.full_screen,
             C::FpsFree => set.fps_limit.is_none(),
@@ -383,6 +384,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             app.set_quality();
         }
         C::SelfShadow => set!(self_shadow),
+        C::FineShadow => {
+            flip(&mut app.settings.fine_shadow);
+            app.set_quality();
+        }
         C::Wireframe => flip(&mut app.view.wireframe),
         C::FullScreen => {
             flip(&mut app.view.full_screen);

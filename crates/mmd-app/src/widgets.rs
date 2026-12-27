@@ -16,6 +16,8 @@ pub struct Classic<'a> {
     /// Левый верхний угол окна.
     pub origin: Pos2,
     pub colors: Colors,
+    /// Число посередине поля, а не у правого края.
+    pub middle: bool,
 }
 
 /// Залить прямоугольник переливом сверху вниз.
@@ -37,7 +39,7 @@ pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
 
 impl<'a> Classic<'a> {
     pub fn new(ui: &'a mut Ui, origin: Pos2, colors: Colors) -> Self {
-        Self { ui, origin, colors }
+        Self { ui, origin, colors, middle: false }
     }
 
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -54,12 +56,12 @@ impl<'a> Classic<'a> {
     }
 
     pub fn text(&mut self, x: f32, y: f32, text: &str) {
-        self.ui.painter().text(self.origin + vec2(x, y), Align2::LEFT_TOP, text, theme::classic(12.0), self.colors.text());
+        self.ui.painter().text(self.origin + vec2(x, y), Align2::LEFT_TOP, text, theme::title(text, 12.0), self.colors.text());
     }
 
     /// Подпись не шире указанного.
     pub fn text_in(&mut self, x: f32, y: f32, width: f32, text: &str) {
-        let font = fit(self.ui, text, theme::classic(12.0), width);
+        let font = fit(self.ui, text, theme::title(text, 12.0), width);
         self.ui.painter().text(self.origin + vec2(x, y + 7.0), Align2::LEFT_CENTER, text, font, self.colors.text());
     }
 
@@ -79,7 +81,7 @@ impl<'a> Classic<'a> {
         let round = CornerRadius::same(if rect.height() > 16.0 { 4 } else { 3 });
         let painter = self.ui.painter();
         painter.rect(rect, round, fill, Stroke::new(1.0, line), StrokeKind::Inside);
-        let font = if on { theme::classic_bold(12.0) } else { theme::classic(12.0) };
+        let font = if on { theme::classic_bold(11.0) } else { theme::classic(11.0) };
         let font = fit(self.ui, text, font, rect.width() - 4.0);
         let color = if !enabled {
             GREY
@@ -98,6 +100,23 @@ impl<'a> Classic<'a> {
         self.field(name, rect, &text, enabled).and_then(|t| t.trim().replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
     }
 
+    /// Число со знаком: «+0.5».
+    pub fn signed(&mut self, name: &str, rect: Rect, value: f32) -> Option<f32> {
+        let text = format!("{:+.1}", value + 0.0);
+        self.field(name, rect, &text, true).and_then(|t| t.trim().replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
+    }
+
+    /// Подпись-ручка у поля: если потянуть её вбок, число меняется.
+    pub fn grip(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> f32 {
+        let id = Id::unique(("ручка", name));
+        let response = self.ui.interact(rect, id, if enabled { Sense::drag() } else { Sense::hover() });
+        let response = if enabled { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
+        let painter = self.ui.painter();
+        painter.rect(rect, 3.0, Color32::from_gray(253), Stroke::new(1.0, Color32::from_gray(208)), StrokeKind::Inside);
+        painter.text(rect.center(), Align2::CENTER_CENTER, text, theme::classic_bold(12.0), color);
+        if response.dragged() { response.drag_motion().x } else { 0.0 }
+    }
+
     /// Целое число; пустое поле — `None` внутри.
     pub fn whole(&mut self, name: &str, rect: Rect, value: Option<u32>) -> Option<Option<u32>> {
         let text = value.map(|v| v.to_string()).unwrap_or_default();
@@ -107,14 +126,14 @@ impl<'a> Classic<'a> {
     /// Поле с текстом: возвращает введённое, когда ввод закончен.
     pub fn field(&mut self, name: &str, rect: Rect, value: &str, enabled: bool) -> Option<String> {
         let id = Id::unique(("поле", name));
-        self.ui.painter().rect_filled(rect, 0.0, if enabled { Color32::WHITE } else { Color32::from_gray(230) });
+        self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         let kept: Option<String> = self.ui.data(|d| d.get_temp(id));
         let mut text = kept.clone().unwrap_or_else(|| value.to_owned());
         let edit = egui::TextEdit::singleline(&mut text)
             .id(id)
-            .font(theme::classic(12.0))
+            .font(theme::classic(11.5))
             .text_color(if enabled { Color32::BLACK } else { GREY })
-            .align(Align2::RIGHT_CENTER)
+            .align(if self.middle { Align2::CENTER_CENTER } else { Align2::RIGHT_CENTER })
             .margin(egui::Margin::symmetric(2, 0))
             .frame(egui::Frame::NONE)
             .interactive(enabled)
@@ -160,10 +179,10 @@ impl<'a> Classic<'a> {
         });
         let painter = self.ui.painter();
         let line = if response.hovered() && enabled { BLUE } else { Color32::from_gray(190) };
-        painter.rect(rect, 0.0, Color32::from_gray(if enabled { 253 } else { 230 }), Stroke::new(1.0, line), StrokeKind::Inside);
+        painter.rect(rect, 0.0, Color32::from_gray(253), Stroke::new(1.0, line), StrokeKind::Inside);
         let inner = Rect::from_min_max(rect.min + vec2(4.0, 0.0), rect.max - vec2(18.0, 0.0));
         let clip = painter.with_clip_rect(inner.intersect(self.ui.clip_rect()));
-        clip.text(inner.left_center(), Align2::LEFT_CENTER, shown, theme::classic(12.0), if enabled { Color32::BLACK } else { GREY });
+        clip.text(inner.left_center(), Align2::LEFT_CENTER, shown, theme::classic(11.5), if enabled { Color32::BLACK } else { GREY });
         let c = pos2(rect.right() - 11.0, rect.center().y);
         painter.add(Shape::line(
             vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)],

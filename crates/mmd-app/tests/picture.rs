@@ -22,7 +22,7 @@ fn a_frame_of_a_real_project() {
     for (id, asset) in cast.missing(&project) {
         cast.put(&gpu.device, &gpu.queue, &gpu.renderer, id, &Ready::new(asset, &PrepareOptions::default()));
     }
-    let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false };
+    let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false, ground: true };
     cast.update(&gpu.device, &gpu.queue, &gpu.renderer, &project, &stage, shown);
     let target = RenderTarget::new(&gpu.device, w, h);
     let lens = lens(&project.camera_now, stage.camera_target(&project), w as f32 / h as f32);

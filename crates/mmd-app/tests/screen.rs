@@ -1,8 +1,8 @@
 //! Снимок окна без самого окна: `SABI_FILES` — что открыть (через `;`), `SABI_SHOT` — куда положить картинку.
 //! Без этих переменных тест ничего не делает.
 
-use egui_kittest::Harness;
 use eframe::egui::{self, vec2};
+use egui_kittest::Harness;
 use mmd_app::command::Command;
 use mmd_app::settings::{Look, Settings};
 use mmd_app::{App, Launch};

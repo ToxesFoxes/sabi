@@ -8,7 +8,7 @@ use crate::app::App;
 /// Строки списка: название и номера кривых ключа.
 pub fn rows(app: &App) -> Vec<(&'static str, &'static [usize])> {
     let mut rows: Vec<(&'static str, &'static [usize])> =
-        vec![(t!("поворот"), &[3]), (t!("ось X"), &[0]), (t!("ось Y"), &[1]), (t!("ось Z"), &[2])];
+        vec![(t!("ось X"), &[0]), (t!("ось Y"), &[1]), (t!("ось Z"), &[2]), (t!("поворот"), &[3])];
     if app.studio.target == Target::Stage {
         rows.extend([(t!("расстояние"), [4usize].as_slice()), (t!("угол обзора"), &[5]), (t!("всё сразу"), &[0, 1, 2, 3, 4, 5])]);
     } else {
@@ -100,10 +100,10 @@ pub fn canvas(app: &mut App, ui: &mut Ui, rect: Rect, style: Style) {
         let mix = |p: [f32; 4]| s * s * s * p[0] + 3.0 * s * s * t * p[1] + 3.0 * s * t * t * p[2] + t * t * t * p[3];
         pos2(mix([ends[0].x, a.x, b.x, ends[1].x]), mix([ends[0].y, a.y, b.y, ends[1].y]))
     };
-    painter.add(Shape::line(
-        (0..=32).map(|i| bezier(i as f32 / 32.0)).collect(),
-        Stroke::new(if style.legacy { 1.0 } else { 2.0 }, style.line),
-    ));
+    // Линия ключа синяя, а заготовка для новых ключей чёрная.
+    let own = style.legacy && !app.settings.auto_curve && app.studio.curves().is_some();
+    let line = if own { Color32::from_rgb(0, 0, 230) } else { style.line };
+    painter.add(Shape::line((0..=32).map(|i| bezier(i as f32 / 32.0)).collect(), Stroke::new(if style.legacy { 1.0 } else { 2.0 }, line)));
     for at in [a, b] {
         if style.legacy {
             for d in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {

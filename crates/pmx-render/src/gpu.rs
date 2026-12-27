@@ -33,11 +33,13 @@ pub struct Quality {
     pub smooth: bool,
     /// Уменьшенные копии текстур и анизотропия вдали.
     pub mipmaps: bool,
+    /// Карта теней вдвое подробнее.
+    pub fine_shadow: bool,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { smooth: true, mipmaps: true }
+        Self { smooth: true, mipmaps: true, fine_shadow: false }
     }
 }
 const SHADOW_SIZE: u32 = 2048;
@@ -463,10 +465,11 @@ impl Renderer {
                 },
             ],
         });
+        let shadow_size = if quality.fine_shadow { SHADOW_SIZE * 2 } else { SHADOW_SIZE };
         let shadow_map = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("карта теней"),
-                size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: shadow_size, height: shadow_size, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,

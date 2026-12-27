@@ -148,7 +148,10 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         let tall = if text == "<" || text == ">" { 24.0 } else { 22.0 };
         press(app, c, c.at(x, if tall > 23.0 { 67.0 } else { 69.0 }, 20.0, tall), text, command);
     }
-    if let Some(frame) = c.whole(t!("кадр"), c.at(centre - 26.0, 66.0, 54.0, 24.0), Some(app.studio.at())) {
+    c.middle = true;
+    let frame = c.whole(t!("кадр"), c.at(centre - 26.0, 66.0, 54.0, 24.0), Some(app.studio.at()));
+    c.middle = false;
+    if let Some(frame) = frame {
         app.go(frame.unwrap_or(0) as f32);
     }
 
@@ -175,7 +178,7 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         number: colors.name(),
         keys: [Color32::from_rgb(230, 30, 60), Color32::WHITE, Color32::from_gray(128), Color32::from_rgb(200, 190, 0)],
         cell: vec2(13.0, 14.0),
-        font: theme::gothic(12.0),
+        font: theme::names(12.0),
         gothic: true,
         modern: false,
     };
@@ -211,7 +214,7 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         app.studio.select_range(kind, here, here, false);
     }
     press(app, c, row(c, 189.0, 224.0, 50.0), t!("удалить"), C::DeleteKeys);
-    let names: Vec<String> = kinds.iter().map(|k| k.0.to_owned()).collect();
+    let names: Vec<String> = kinds.iter().map(|k| k.0.clone()).collect();
     if let Some(i) = c.combo(t!("что выбирать"), c.at(x + 1.0, h - 193.0, 100.0, 21.0), &names, Some(app.timeline.kind), true) {
         app.timeline.kind = i;
     }
@@ -241,7 +244,7 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     let bottom = Rect::from_min_size(pos2(place.left(), picture.bottom()), vec2(place.width(), 32.0));
     let steel = (Color32::from_gray(150), Color32::from_gray(98));
     shade(c.ui, top, steel);
-    shade(c.ui, bottom, steel);
+    shade(c.ui, bottom, (Color32::from_gray(125), Color32::from_gray(200)));
     crate::view::show(app, c.ui, picture, 0);
 
     let title = subject(app);
@@ -263,7 +266,7 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
         app.go(mark as f32);
     }
     for (dx, text, command) in [
-        (305.0, t!("тень"), C::GroundShadow),
+        (305.0, t!("чёткие"), C::FineShadow),
         (250.0, t!("сведения"), C::Information),
         (195.0, t!("беречь"), C::SaveCpu),
         (140.0, t!("оси"), C::Axes),
@@ -307,31 +310,31 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     let stage = app.studio.target == Target::Stage;
     let (x, y) = (bar.left() - c.origin.x, bar.top() - c.origin.y);
     let command = if stage { C::NextTarget } else { C::ToStage };
-    press(app, c, c.at(x + 5.0, y + 3.0, 55.0, 27.0), if stage { t!("к модели") } else { t!("к камере") }, command);
+    press(app, c, c.at(x + 5.0, y + 3.0, 55.0, 27.0), if stage { t!("к модели") } else { t!("к сцене") }, command);
     let colors = [Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 130, 0), Color32::from_rgb(0, 0, 200)];
     let word = |c: &Classic, at: f32, width: f32, text: &str| {
-        let font = crate::widgets::fit(c.ui, text, theme::title(text, 13.0), width);
-        for shift in [0.0, 0.7] {
-            c.ui.painter().text(bar.left_top() + vec2(at + shift, 16.0), Align2::LEFT_CENTER, text, font.clone(), Color32::BLACK);
-        }
+        let size = crate::widgets::fit(c.ui, text, theme::names(12.0), width - text.chars().count() as f32).size;
+        theme::bold(c.ui.painter(), bar.left_top() + vec2(at, 16.0), Align2::RIGHT_CENTER, text, size, Color32::BLACK);
     };
     let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
     let (mut place, mut angles, able) = match bone.filter(|_| !stage) {
         Some((b, selected)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), selected),
         None => (app.studio.project.camera_now.target.to_array(), app.studio.project.camera_now.angles(), stage),
     };
-    word(c, 66.0, 70.0, if stage { t!("камера") } else { t!("место кости") });
-    word(c, 364.0, 34.0, t!("угол"));
+    word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
+    word(c, 397.0, 36.0, t!("угол"));
     let mut changed = false;
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let i_f = i as f32;
         for (dx, width, values, digits, kind) in
             [(140.0 + 73.0 * i_f, 53.0, &mut place, 2, t!("место")), (400.0 + 58.0 * i_f, 38.0, &mut angles, 1, t!("угол"))]
         {
-            let sign = c.at(x + dx, y + 9.0, 14.0, 14.0);
-            c.ui.painter().rect_filled(sign, 1.0, Color32::from_gray(235));
-            c.ui.painter().text(sign.center(), Align2::CENTER_CENTER, axis, theme::classic_bold(12.0), colors[i]);
             let name = format!("{kind} {axis}");
+            let pulled = c.grip(&name, c.at(x + dx - 1.0, y + 6.0, 15.0, 17.0), axis, colors[i], able);
+            if pulled != 0.0 {
+                values[i] += pulled * if digits == 2 { 0.05 } else { 0.5 };
+                changed = true;
+            }
             if let Some(v) = c.number(&name, c.at(x + dx + 17.0, y + 11.0, width, 14.0), values[i], digits, able) {
                 values[i] = v;
                 changed = true;
@@ -339,7 +342,8 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         }
     }
     if stage {
-        word(c, 579.0, 34.0, t!("даль"));
+        let pulled = c.grip(t!("расстояние"), c.at(x + 579.0, y + 5.0, 36.0, 21.0), t!("даль"), Color32::BLACK, true);
+        app.studio.project.camera_now.distance -= pulled * 0.1;
         let distance = -app.studio.project.camera_now.distance;
         if let Some(v) = c.number(t!("расстояние"), c.at(x + 616.0, y + 11.0, 53.0, 14.0), distance, 2, true) {
             app.studio.project.camera_now.distance = -v;
@@ -428,7 +432,7 @@ fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
             }
         });
     }
-    if c.button(c.at(267.0, h - 86.0, 40.0, 18.0), t!("тени"), own_shadow, able).clicked() {
+    if c.button(c.at(267.0, h - 86.0, 40.0, 18.0), t!("затен."), own_shadow, able).clicked() {
         app.studio.edit(|s| {
             if let Some(m) = s.model_mut() {
                 m.self_shadow = !own_shadow
@@ -478,7 +482,7 @@ fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
         return;
     }
     let grid = [
-        [(t!("выбор"), C::ToolSelect), (t!("поворот"), C::ToolRotate), (t!("сдвиг"), C::ToolMove)],
+        [(t!("выбор"), C::ToolSelect), (t!("вращать"), C::ToolRotate), (t!("сдвиг"), C::ToolMove)],
         [(t!("рамкой"), C::ToolBox), (t!("все"), C::SelectAllBones), (t!("незапис."), C::SelectChanged)],
         [(t!("копир."), C::CopyPose), (t!("встав."), C::PastePose), (t!("зерк."), C::PastePoseReversed)],
     ];
@@ -491,20 +495,17 @@ fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
     press(app, c, c.at(430.0, h - 32.0, 60.0, 24.0), t!("сбросить"), C::ResetBones);
     // Физика выбранных костей: ключ запоминает, ведёт ли кость расчёт.
     let state = app.studio.model().and_then(|m| {
-        let mut physical = m.selected_bones().filter(|b| m.asset.physical[*b]).peekable();
-        physical.peek()?;
-        Some(physical.all(|b| !m.now.bones[b].physics_off))
+        let mut chosen = m.selected_bones().peekable();
+        chosen.peek()?;
+        Some(chosen.all(|b| !m.now.bones[b].physics_off))
     });
     if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), state == Some(true), state.is_some()).clicked() {
         let off = state == Some(true);
         app.studio.edit(|s| {
-            let physical = s.model().map(|m| m.asset.physical.clone()).unwrap_or_default();
             if let Some(m) = s.model_mut() {
-                for (b, own) in physical.iter().enumerate() {
-                    if m.selected[b] && *own {
-                        m.now.bones[b].physics_off = off;
-                        m.now.changed[b] = true;
-                    }
+                for b in m.selected_bones().collect::<Vec<_>>() {
+                    m.now.bones[b].physics_off = off;
+                    m.now.changed[b] = true;
                 }
             }
         });
@@ -626,7 +627,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(517.0, h - 157.0, 181.0, 153.0), c.colors.light(), t!("свет"));
+    c.panel(c.at(517.0, h - 157.0, 181.0, 153.0), c.colors.light(), t!("правка света"));
     if fold(app, c, 519.0, h, 3) {
         return;
     }
@@ -652,7 +653,7 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
         {
             app.studio.project.light_now.direction[i] = (v * 100.0).round() / 100.0;
         }
-        if let Some(v) = c.number(&t!("направление света {}", name), c.at(664.0, y, 28.0, 14.0), value, 1, true) {
+        if let Some(v) = c.signed(&t!("направление света {}", name), c.at(664.0, y, 28.0, 14.0), value) {
             app.studio.project.light_now.direction[i] = v.clamp(-1.0, 1.0);
         }
     }
@@ -665,12 +666,12 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(700.0, h - 157.0, 180.0, 153.0), c.colors.shadow(), t!("тени на моделях"));
+    c.panel(c.at(700.0, h - 157.0, 180.0, 153.0), c.colors.shadow(), t!("собственные тени"));
     if fold(app, c, 702.0, h, 4) {
         return;
     }
     let shadow = app.studio.project.shadow_now;
-    for (i, (x, text)) in [(706.0, t!("нет")), (763.0, t!("способ 1")), (820.0, t!("способ 2"))].into_iter().enumerate() {
+    for (i, (x, text)) in [(706.0, t!("без")), (763.0, t!("способ 1")), (820.0, t!("способ 2"))].into_iter().enumerate() {
         if c.button(c.at(x, h - 135.0, 54.0, 22.0), text, usize::from(shadow.mode) == i, true).clicked() {
             app.studio.project.shadow_now.mode = i as u8;
         }
@@ -709,7 +710,7 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     let able = own.is_some();
     let (mut now, additive) = own.map_or((mmd_scene::PlaceValue::default(), false), |a| (a.now, a.additive));
     let before = now;
-    if c.check(1018.0, h - 142.0, 58.0, t!("вид."), able && now.visible, able) {
+    if c.check(1018.0, h - 142.0, 58.0, t!("видно"), able && now.visible, able) {
         now.visible = !now.visible;
     }
     if c.check(1018.0, h - 127.0, 58.0, t!("тень"), able && now.shadow, able) {
@@ -742,18 +743,18 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let x = [895.0, 958.0, 1021.0][i];
         c.text(x - 13.0, h - 71.0, axis);
-        if let Some(v) = c.number(&t!("аксессуар {}", axis), c.at(x, h - 70.0, 48.0, 14.0), now.position[i], 2, able) {
+        if let Some(v) = c.number(&t!("аксессуар {}", axis), c.at(x, h - 70.0, 48.0, 14.0), now.position[i], 4, able) {
             now.position[i] = v;
         }
         c.text(x - 15.0, h - 51.0, &format!("R{}", axis.to_lowercase()));
-        if let Some(v) = c.number(&t!("поворот аксессуара {}", axis), c.at(x, h - 50.0, 48.0, 14.0), rotation[i], 1, able)
+        if let Some(v) = c.number(&t!("поворот аксессуара {}", axis), c.at(x, h - 50.0, 48.0, 14.0), rotation[i], 4, able)
         {
             rotation[i] = v;
             now.rotation[i] = v.to_radians();
         }
     }
     c.text(882.0, h - 31.0, "Si");
-    if let Some(v) = c.number(t!("размер аксессуара"), c.at(895.0, h - 30.0, 48.0, 14.0), now.scale, 3, able) {
+    if let Some(v) = c.number(t!("размер аксессуара"), c.at(895.0, h - 30.0, 48.0, 14.0), now.scale, 4, able) {
         now.scale = v;
     }
     c.text(944.0, h - 31.0, "Tr");
@@ -787,8 +788,8 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
         }
     }
     let (aim_model, aim_bone) = app.aim;
-    if c.button(c.at(x + 120.0, h - 141.0, 35.0, 37.0), t!("следить"), false, true).clicked() && (aim_model || aim_bone) {
-        crate::view::aim(app, aim_bone);
+    if c.button(c.at(x + 120.0, h - 141.0, 35.0, 37.0), t!("следить"), app.trace, true).clicked() {
+        app.trace = !app.trace;
     }
     if c.check(x + 20.0, h - 99.0, 66.0, t!("модель"), aim_model, true) {
         app.aim.0 = !aim_model;

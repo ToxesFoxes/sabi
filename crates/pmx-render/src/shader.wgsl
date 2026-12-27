@@ -71,7 +71,7 @@ fn lit(world: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var x = -1; x <= 1; x++) {
         for (var y = -1; y <= 1; y++) {
-            sum += textureSampleCompareLevel(t_shadow, s_shadow, at + vec2<f32>(f32(x), f32(y)) / 2048.0, p.z - 0.0008);
+            sum += textureSampleCompareLevel(t_shadow, s_shadow, at + vec2<f32>(f32(x), f32(y)) / f32(textureDimensions(t_shadow).x), p.z - 0.0008);
         }
     }
     return sum / 9.0;

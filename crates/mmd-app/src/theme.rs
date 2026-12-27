@@ -18,6 +18,24 @@ pub fn gothic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("gothic".into()))
 }
 
+/// Имена на шкале и слова под картинкой.
+pub fn names(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("names".into()))
+}
+pub fn serif(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("serif".into()))
+}
+
+/// Жирная надпись японским шрифтом. Жирного начертания у него нет: Windows печатает
+/// каждую букву дважды со сдвигом в точку, и строка становится шире.
+pub fn bold(painter: &egui::Painter, at: egui::Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) {
+    let format = egui::TextFormat { font_id: names(size), color, extra_letter_spacing: 1.0, ..Default::default() };
+    let galley = painter.layout_job(egui::text::LayoutJob::single_section(text.to_owned(), format));
+    let place = align.anchor_size(at, galley.size()).min;
+    painter.galley(place, galley.clone(), color);
+    painter.galley(place + egui::vec2(0.8, 0.0), galley, color);
+}
+
 /// Шрифт заголовка для этого текста: в японском шрифте русские буквы слишком широкие.
 pub fn title(text: &str, size: f32) -> FontId {
     if text.chars().any(|c| ('\u{400}'..'\u{500}').contains(&c)) { classic(size) } else { gothic(size) }
@@ -36,14 +54,24 @@ pub fn fonts(ctx: &egui::Context) {
         }
         data.is_some()
     };
-    let have: Vec<(&str, bool)> = [("tahoma", "tahoma.ttf", 0), ("tahoma bold", "tahomabd.ttf", 0), ("ms gothic", "msgothic.ttc", 1)]
-        .map(|(name, file, index)| (name, load(name, file, index)))
-        .to_vec();
+    let have: Vec<(&str, bool)> = [
+        ("tahoma", "tahoma.ttf", 0),
+        ("tahoma bold", "tahomabd.ttf", 0),
+        ("ms gothic", "msgothic.ttc", 1),
+        ("ms pgothic", "msgothic.ttc", 2),
+        ("cambria", "cambriab.ttf", 0),
+    ]
+    .map(|(name, file, index)| (name, load(name, file, index)))
+    .to_vec();
     let has = |name: &str| have.iter().any(|(n, ok)| *n == name && *ok);
     let usual = all.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    for (family, wanted) in
-        [("classic", ["tahoma", "ms gothic"]), ("classic bold", ["tahoma bold", "ms gothic"]), ("gothic", ["ms gothic", "tahoma"])]
-    {
+    for (family, wanted) in [
+        ("classic", ["tahoma", "ms gothic"]),
+        ("classic bold", ["tahoma bold", "ms gothic"]),
+        ("gothic", ["ms gothic", "tahoma"]),
+        ("names", ["ms pgothic", "tahoma bold"]),
+        ("serif", ["cambria", "tahoma bold"]),
+    ] {
         let list = wanted.iter().filter(|n| has(n)).map(|n| (*n).to_owned()).chain(usual.iter().cloned()).collect();
         all.families.insert(FontFamily::Name(family.into()), list);
     }

@@ -55,6 +55,8 @@ pub struct Shown {
     pub ghost: bool,
     /// Моделей не видно совсем.
     pub hidden: bool,
+    /// Тень на земле: MMD убирает её, пока правят модель.
+    pub ground: bool,
 }
 
 #[derive(Default)]
@@ -175,12 +177,9 @@ impl Cast {
         let light = &project.light_now;
         let color = light.color * (256.0 / 255.0);
         let brightness = settings.ground_shadow_brightness;
-        let ground = if settings.ground_shadow_clear {
-            [0.0, 0.0, 0.0, (0.26 * (2.0 - brightness)).clamp(0.0, 1.0)]
-        } else {
-            let grey = (0.74 * brightness).clamp(0.0, 1.0);
-            [grey, grey, grey, 1.0]
-        };
+        let ground = if settings.ground_shadow_clear { 0.65 } else { 1.0 };
+        let grey = (0.6 * brightness).clamp(0.0, 1.0);
+        let ground = [grey, grey, grey, ground];
         let shadow = project.shadow_now;
         let reach = (settings.self_shadow && shadow.mode > 0)
             .then(|| self.bounds(project))
@@ -195,7 +194,7 @@ impl Cast {
             actors: &actors,
             light_direction: light.direction,
             light_color: color.into(),
-            ground_shadow: settings.ground_shadow.then_some(ground),
+            ground_shadow: (settings.ground_shadow && shown.ground).then_some(ground),
             shadow_reach: reach,
             edges: true,
             wireframe: shown.wireframe,
@@ -297,7 +296,7 @@ fn grid() -> Vec<LineVertex> {
     let mut lines = Vec::new();
     let mut line = |a: [f32; 3], b: [f32; 3], [r, g, b_]: [f32; 3]| {
         for position in [a, b] {
-            lines.push(LineVertex { position, color: [r, g, b_, 1.0] });
+            lines.push(LineVertex { position, color: [r, g, b_, 0.8] });
         }
     };
     let grey = [0.7; 3];
