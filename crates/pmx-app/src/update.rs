@@ -101,7 +101,9 @@ pub fn check(source: &Source, current: Version) -> Result<Option<Release>, Strin
     let Some(version) = Version::parse(&word(&release, "tag_name")).filter(|v| *v > current) else { return Ok(None) };
     let assets = release["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Выпуск, к которому архив ещё не приложен, — пока не выпуск.
-    let Some(asset) = assets.iter().find(|a| word(a, "name").ends_with(".zip")) else { return Ok(None) };
+    // Рядом лежит и sabi-cli: он другой программе не замена.
+    let ours = |name: String| name.starts_with("Sabi") && name.ends_with(".zip");
+    let Some(asset) = assets.iter().find(|a| ours(word(a, "name"))) else { return Ok(None) };
     Ok(Some(Release {
         version,
         notes: word(&release, "body").replace('\r', ""),
@@ -272,6 +274,7 @@ mod tests {
             "tag_name": tag, "body": "Новое\r\nи ещё", "html_url": "страница",
             "assets": [
                 { "name": "исходники.txt", "size": 1, "browser_download_url": "нет" },
+                { "name": "sabi-cli-9.zip", "size": 1, "browser_download_url": "нет" },
                 { "name": "Sabi.zip", "size": 5, "browser_download_url": format!("{base}/archive"), "digest": format!("sha256:{sum}") },
             ],
         })

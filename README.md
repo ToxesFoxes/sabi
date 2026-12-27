@@ -25,7 +25,7 @@ cargo run --release -p pmx-app
 cargo test --workspace
 ```
 
-Рядом с окном есть консольная утилита `pmx`: `cargo run --release -p pmx-cli -- --help`.
+Для команд и сценариев есть `sabi-cli` — отдельный архив в выпуске. Собрать: `carg run --release -p pmx-cli -- --help`.
 
 ## Лицензия
 

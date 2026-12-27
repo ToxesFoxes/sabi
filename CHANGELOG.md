@@ -5,6 +5,7 @@ Your version is shown in Help → About.
 ## 0.5.0 — 2026-12-27
 
 - Settings and restore points from the early test builds, which were named PMX Rusted, move over on the first start.
+- The command-line tool is now called `sabi-cli`.
 - The program is now free software under the GNU GPL, version 3 or later.
 - Updates: the program checks GitHub for a new release at startup and installs it if you agree. To check by hand, use Help → Check for updates. The previous version is kept next to the program.
 - The morph list is grouped by MMD panel: brows, eyes, mouth, other, system. Click a header to collapse the group, Ctrl+click to select all of it. Up and Down move a morph within its group.

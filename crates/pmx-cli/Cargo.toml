@@ -8,7 +8,7 @@ license.workspace = true
 build = "../../version.rs"
 
 [[bin]]
-name = "pmx"
+name = "sabi-cli"
 path = "src/main.rs"
 
 [build-dependencies]

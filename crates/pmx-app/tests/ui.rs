@@ -4044,7 +4044,7 @@ fn a_new_version_is_offered_loaded_and_put_in_place() {
                 "подмена".to_owned()
             } else {
                 format!(
-                    r#"{{"tag_name":"v99.0.0","body":"Кости сами встают на место","html_url":"{archive}","assets":[{{"name":"PMX.zip",
+                    r#"{{"tag_name":"v99.0.0","body":"Кости сами встают на место","html_url":"{archive}","assets":[{{"name":"Sabi.zip",
                     "size":14,"browser_download_url":"{archive}","digest":"sha256:{}"}}]}}"#,
                     "0".repeat(64)
                 )

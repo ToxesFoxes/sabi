@@ -1,4 +1,5 @@
-﻿# Собрать выпуск: папку dist\Sabi <версия> и такой же архив .zip.
+﻿# Собрать выпуск: папку dist\Sabi <версия> с архивом .zip и консольную sabi-cli отдельно, в .tar.gz.
+# Именно не в .zip: первые сборки 0.5.0 при обновлении берут из выпуска первый попавшийся .zip.
 # У каждой версии своя папка: программа, открытая из прежней, сборке не мешает.
 #
 # Новый выпуск: поднять version в Cargo.toml, описать его в CHANGELOG.md (по-английски),
@@ -8,6 +9,29 @@
 param([string]$Old)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+
+# Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
+function Write-Licenses([string]$Package, [string]$Path) {
+    $sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
+    $list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
+    $texts = [ordered]@{}
+    $packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p $Package --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+    foreach ($line in $packages) {
+        if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
+        $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
+        $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $folder) { throw "Не найден исходник библиотеки $name" }
+        [void]$list.Append("$name — $license`n")
+        Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName).Replace("`r", '').Trim()
+            if (-not $texts.Contains($text)) { $texts[$text] = [Collections.Generic.List[string]]::new() }
+            if (-not $texts[$text].Contains($name)) { $texts[$text].Add($name) }
+        }
+    }
+    foreach ($text in $texts.Keys) { [void]$list.Append("`n$('=' * 80)`n$($texts[$text] -join ', ')`n$('=' * 80)`n`n$text`n") }
+    [IO.File]::WriteAllText($Path, $list.ToString().Replace("`n", "`r`n"))
+}
 
 # Исходники прежней версии лежат вне этой папки: иначе cargo взял бы здешние настройки сборки.
 $source = $PSScriptRoot
@@ -45,7 +69,7 @@ try {
     if (Get-Process sabi, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Force $target | Out-Null
-    Copy-Item "$output\release\sabi.exe", "$output\release\pmx.exe" $target
+    Copy-Item "$output\release\sabi.exe" $target
     Copy-Item 'LICENSE' "$target\LICENSE.txt"
     # В первых версиях есть ещё не всё.
     if (Test-Path 'plugins') { Copy-Item 'plugins' $target -Recurse }
@@ -56,26 +80,26 @@ try {
         Copy-Item 'crates\pmx-app\lang\*.txt' "$target\lang"
     }
 
-    # Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
-    $sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
-    $list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
-    $texts = [ordered]@{}
-    $packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p pmx-app -p pmx-cli --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
-    if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
-    foreach ($line in $packages) {
-        if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
-        $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
-        $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $folder) { throw "Не найден исходник библиотеки $name" }
-        [void]$list.Append("$name — $license`n")
-        Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
-            $text = [IO.File]::ReadAllText($_.FullName).Replace("`r", '').Trim()
-            if (-not $texts.Contains($text)) { $texts[$text] = [Collections.Generic.List[string]]::new() }
-            if (-not $texts[$text].Contains($name)) { $texts[$text].Add($name) }
+    Write-Licenses 'pmx-app' "$target\Лицензии библиотек.txt"
+
+    # До 0.4.0 включительно консольная утилита лежала рядом и звалась pmx.exe.
+    $tool = if ([IO.File]::ReadAllText("$source\crates\pmx-cli\Cargo.toml") -match 'name = "sabi-cli"') { 'sabi-cli' } else { 'pmx' }
+    if ($tool -eq 'pmx') {
+        Get-ChildItem $target -Recurse -File -Include 'Как пользоваться.txt', 'ПРОЧТИ.md' | ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName)
+            $bom = [IO.File]::ReadAllBytes($_.FullName)[0] -eq 0xEF
+            $text = $text.Replace('  pmx.exe  ', '  sabi-cli  (скачивается отдельно) ').Replace('pmx script ', 'sabi-cli script ')
+            [IO.File]::WriteAllText($_.FullName, $text, [Text.UTF8Encoding]::new($bom))
         }
     }
-    foreach ($text in $texts.Keys) { [void]$list.Append("`n$('=' * 80)`n$($texts[$text] -join ', ')`n$('=' * 80)`n`n$text`n") }
-    [IO.File]::WriteAllText("$target\Лицензии библиотек.txt", $list.ToString().Replace("`n", "`r`n"))
+    $cli = Join-Path $PSScriptRoot "dist\sabi-cli-$version"
+    if (Test-Path $cli) { Remove-Item $cli -Recurse -Force }
+    New-Item -ItemType Directory $cli | Out-Null
+    Copy-Item "$output\release\$tool.exe" "$cli\sabi-cli.exe"
+    Copy-Item 'LICENSE' "$cli\LICENSE.txt"
+    Write-Licenses 'pmx-cli' "$cli\THIRD-PARTY-LICENSES.txt"
+    & "$env:SystemRoot\System32\tar.exe" -czf "$cli.tar.gz" -C "$PSScriptRoot\dist" "sabi-cli-$version"
+    if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
     $archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
     Compress-Archive -Path $target -DestinationPath $archive -Force

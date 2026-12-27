@@ -6,28 +6,30 @@ use std::time::Instant;
 use mmd_format::pmx::{self, FrameItem, IndexSizePolicy, Issue, Pmx, Section, Severity, Skinning, Toon, VersionPolicy, WriteOptions};
 
 const USAGE: &str = "\
-pmx — утилита для моделей PMX
+sabi-cli — утилита для моделей PMX
 
-  pmx info <файл>                    сведения о модели
-  pmx check <файл>                   проверка целостности и наличия файлов текстур
-  pmx list <файл> <раздел>           список объектов; разделы: textures, materials, bones,
+  sabi-cli info <файл>               сведения о модели
+  sabi-cli check <файл>              проверка целостности и наличия файлов текстур
+  sabi-cli list <файл> <раздел>      список объектов; разделы: textures, materials, bones,
                                      morphs, frames, bodies, joints
-  pmx roundtrip <файл|папка>...      прочитать, записать и сравнить байты с исходным файлом
+  sabi-cli roundtrip <файл|папка>...
+                                     прочитать, записать и сравнить байты с исходным файлом
                                      (PMX, PMD и VMD)
-  pmx convert <откуда> <куда>        перевести модель в другой формат: PMX, PMD, OBJ или X —
+  sabi-cli convert <откуда> <куда>   перевести модель в другой формат: PMX, PMD, OBJ или X —
                                      по расширению файла
-  pmx fix <откуда> <куда>            исправить всё, что нашла проверка и что чинится без человека
-  pmx script <плагин.rhai> <откуда> <куда>
+  sabi-cli fix <откуда> <куда>       исправить всё, что нашла проверка и что чинится без человека
+  sabi-cli script <плагин.rhai> <откуда> <куда>
                                      выполнить сценарий над моделью
-  pmx vmd <движение.vmd> [модель]    сведения о движении; с моделью — подойдёт ли оно ей
-  pmx resave <откуда> <куда> [--minimal-indices] [--auto-version]
+  sabi-cli vmd <движение.vmd> [модель]
+                                     сведения о движении; с моделью — подойдёт ли оно ей
+  sabi-cli resave <откуда> <куда> [--minimal-indices] [--auto-version]
                                      пересохранить модель
-  pmx fix-frames <откуда> <куда> [--remove-empty]
+  sabi-cli fix-frames <откуда> <куда> [--remove-empty]
                                      почистить рамки отображения: убрать повторы и лишние
                                      системные рамки; с ключом — ещё и пустые рамки
-  pmx clean <откуда> <куда>          авточистка: тела-дубли, бесполезные соединения, вершины без граней,
+  sabi-cli clean <откуда> <куда>     авточистка: тела-дубли, бесполезные соединения, вершины без граней,
                                      лишние записи в рамках — всё, что убирается без последствий
-  pmx merge <основная> <добавляемая> <куда> [--keep-bones] [--keep-morphs] [--scale N] [--offset x,y,z]
+  sabi-cli merge <основная> <добавляемая> <куда> [--keep-bones] [--keep-morphs] [--scale N] [--offset x,y,z]
                                      добавить к модели содержимое другой: одежду, причёску, аксессуар
 ";
 
