@@ -307,12 +307,14 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
         let id = egui::Id::unique(("значок камеры", i));
         let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
         if response.dragged() {
-            let delta = c.ui.input(|i| i.pointer.delta());
-            let camera = &mut app.studio.project.camera_now;
+            let (delta, keys) = c.ui.input(|i| (i.pointer.delta(), i.modifiers));
+            let pace = crate::view::pace(keys);
             if i == 0 {
-                camera.distance += -delta.y * 0.1 * (1.0 + camera.distance.abs() * 0.05);
+                app.studio.project.camera_now.distance -= delta.y * 0.1 * pace;
             } else {
-                camera.pan(-delta.x * units, delta.y * units);
+                // Значком камера двигается вдвое быстрее, чем средней кнопкой.
+                let step = if app.studio.target == Target::Stage { 0.1 } else { 0.05 };
+                crate::view::slide(app, delta, step * pace, units);
             }
         }
     }

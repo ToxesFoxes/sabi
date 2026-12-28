@@ -315,8 +315,30 @@ fn shift(app: &mut App, by: Vec3, local: bool) {
     }
 }
 
+/// С Shift мышь в MMD двигает всё вдесятеро быстрее, с Ctrl — вдесятеро медленнее.
+pub fn pace(keys: egui::Modifiers) -> f32 {
+    match (keys.shift, keys.command) {
+        (true, _) => 10.0,
+        (_, true) => 0.1,
+        _ => 1.0,
+    }
+}
+
+/// Сдвинуть камеру вслед за мышью. В прежнем виде шаг постоянный, как у MMD, в новом точка сцены остаётся
+/// под указателем: `step` — шаг MMD на одну точку, `units` — размер точки экрана в сцене.
+pub fn slide(app: &mut App, by: Vec2, step: f32, units: f32) {
+    let camera = &mut app.studio.project.camera_now;
+    let step = match app.settings.look {
+        crate::settings::Look::Modern => units * step / 0.05,
+        // Следящая камера сдвигается тем быстрее, чем она дальше.
+        _ if camera.follow.is_some() => camera.distance.abs().max(10.0) * camera.fov * 2e-5 * step / 0.05,
+        _ => step,
+    };
+    camera.pan(-by.x * step, by.y * step);
+}
+
 pub fn orbit(camera: &mut CameraValue, by: Vec2) {
-    let speed = 0.008;
+    let speed = 0.01;
     camera.rotation.y -= by.x * speed;
     camera.rotation.x -= by.y * speed;
 }
@@ -329,7 +351,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         let drag = if response.dragged_by(PointerButton::Secondary) {
             Some(if modifiers.command {
                 Drag::Zoom
-            } else if modifiers.shift {
+            } else if modifiers.shift && app.studio.target != Target::Stage {
                 Drag::Pan
             } else {
                 Drag::Turn
@@ -349,8 +371,10 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     if response.dragged() && delta != Vec2::ZERO {
         match app.view.drag {
             Some(Drag::Turn) => swing(app, delta),
-            Some(Drag::Pan) => camera(app, &|c| c.pan(-delta.x * camera_units, delta.y * camera_units)),
-            Some(Drag::Zoom) => camera(app, &|c| c.distance += delta.y * 0.1 * (1.0 + c.distance.abs() * 0.05)),
+            // Правая кнопка с Shift сдвигает вид вдвое быстрее средней.
+            Some(Drag::Pan) if response.dragged_by(PointerButton::Secondary) => slide(app, delta, 0.1, camera_units),
+            Some(Drag::Pan) => slide(app, delta, 0.05 * pace(modifiers), camera_units),
+            Some(Drag::Zoom) => camera(app, &|c| c.distance -= delta.y * 0.1),
             Some(Drag::Ring(axis, along)) => turn(
                 app,
                 axis,
@@ -375,7 +399,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
                     shift(app, wide(delta) * lens.units_per_pixel(h.at, rect.height()), false);
                 }
             }
-            Some(Drag::Corner(turns, axis)) => corner_drag(app, turns, axis, delta.x - delta.y, camera_units),
+            Some(Drag::Corner(turns, axis)) => corner_drag(app, turns, axis, delta.y * pace(modifiers)),
             _ => {}
         }
     }
@@ -417,28 +441,35 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             i.events.iter().map(step).sum()
         });
         if steps != 0.0 {
-            camera(app, &|c| c.distance += steps * (c.distance.abs() * 0.08).max(0.5));
+            let modern = app.settings.look == crate::settings::Look::Modern;
+            camera(app, &|c| c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 });
         }
     }
 }
 
-/// Тянуть значок в углу: крутит или двигает кость, а без модели — камеру.
-fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, units: f32) {
+/// Тянуть значок в углу вниз (`by` > 0) или вверх: крутит или двигает кость, а без модели — камеру.
+/// Скорости и направления — как в MMD.
+fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32) {
     if app.studio.target == Target::Stage {
+        let local = app.view.local;
         let camera = &mut app.studio.project.camera_now;
         if turns {
-            camera.rotation[axis] += by * 0.01;
+            camera.rotation[axis] += by * 0.02;
+        } else if local && camera.follow.is_none() {
+            let mut along = Vec3::ZERO;
+            along[axis] = by * 0.05;
+            camera.target += camera.turn() * along;
         } else {
             let mut place = camera.place();
-            place[axis] += by * units;
+            place[axis] += by * 0.05;
             camera.set_place(place);
         }
         return;
     }
     if turns {
-        turn(app, axis, by * 0.01);
+        turn(app, axis, -by * 0.01);
     } else if let Some(h) = handle(app) {
-        shift(app, h.axes.col(axis) * by * units, false);
+        shift(app, h.axes.col(axis) * by * if axis == 2 { 0.05 } else { -0.05 }, false);
     }
 }
 
