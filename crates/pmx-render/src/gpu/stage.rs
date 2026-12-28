@@ -1,5 +1,7 @@
 //! Кадр сцены MMD: несколько моделей и аксессуаров, вершины которых уже стоят на своих местах.
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use glam::{Mat4, Vec3, Vec4};
 
 use super::{Globals, Lines, MaterialGpu, ModelGpu, Picture, RenderTarget, Renderer, bytemuck_bytes, light_view};
@@ -103,7 +105,8 @@ pub struct StageFrame<'a> {
     pub lens: Lens,
     pub background: [f32; 3],
     pub backcloths: &'a [Backcloth<'a>],
-    /// Сетка и оси: рисуются до моделей, с глубиной.
+    /// Сетка и оси: рисуются до моделей, с глубиной. Вместе с ними MMD ставит невидимый пол: сверху он закрывает всё,
+    /// что ниже нуля, а снизу сквозь него видно.
     pub lines: &'a [&'a LineSet],
     /// Нарисовать до моделей; тень на полу ложится после них.
     pub before: &'a [Actor<'a>],
@@ -152,7 +155,14 @@ impl Renderer {
             queue.write_buffer(buffer, 0, bytemuck_bytes(&globals(place)));
         }
         let parts = |actor: &Actor| -> Vec<(usize, std::ops::Range<u32>)> {
-            actor.model.materials.iter().enumerate().filter(|(_, m)| m.index_count > 0).map(|(i, m)| (i, range(m))).collect()
+            actor
+                .model
+                .materials
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.index_count > 0 && m.seen.load(Relaxed))
+                .map(|(i, m)| (i, range(m)))
+                .collect()
         };
         let everyone = || frame.before.iter().chain(frame.actors);
 
@@ -203,6 +213,11 @@ impl Renderer {
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_bind_group(2, &self.shadow_bind_group, &[]);
 
+        if !frame.lines.is_empty() && frame.lens.eye.y > 0.0 {
+            pass.set_pipeline(&self.floor);
+            pass.set_vertex_buffer(0, self.floor_buffer.slice(..));
+            pass.draw(0..6, 0..1);
+        }
         pass.set_pipeline(&self.lines);
         for LineSet(lines) in frame.lines {
             if let Some(buffer) = &lines.buffer {

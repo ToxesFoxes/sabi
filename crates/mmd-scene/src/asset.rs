@@ -60,6 +60,22 @@ fn is_x(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x"))
 }
 
+/// Кости, которым MMD даёт внешнего родителя: все IK и видимые подвижные, кроме тех, которыми управляет IK.
+fn parentable(pmx: &Pmx) -> Vec<usize> {
+    let mut led = vec![false; pmx.bones.len()];
+    for ik in pmx.bones.iter().filter(|b| b.flags.contains(BoneFlags::IK)).map(|b| &b.ik) {
+        for bone in ik.links.iter().map(|l| l.bone).chain([ik.target]) {
+            if let Some(slot) = usize::try_from(bone).ok().and_then(|b| led.get_mut(b)) {
+                *slot = true;
+            }
+        }
+    }
+    let free = |(i, b): &(usize, &mmd_format::pmx::Bone)| {
+        b.flags.contains(BoneFlags::IK) || (b.flags.contains(BoneFlags::MOVABLE | BoneFlags::VISIBLE) && !led[*i])
+    };
+    pmx.bones.iter().enumerate().filter(free).map(|(i, _)| i).collect()
+}
+
 impl Asset {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
         if crate::Vac::is(path) {
@@ -118,7 +134,7 @@ impl Asset {
         Arc::new(Self {
             rig: Rig::new(&pmx),
             ik: with(BoneFlags::IK),
-            parentable: with(BoneFlags::MOVABLE),
+            parentable: parentable(&pmx),
             panels: Panel::ALL.map(|p| panel(Some(p))),
             bones,
             morphs,

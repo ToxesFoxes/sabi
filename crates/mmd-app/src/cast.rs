@@ -385,7 +385,7 @@ impl Figure {
             for (own, add) in desc.edge_color.iter_mut().zip(look.edge_color) {
                 *own = (*own + add).min(1.0);
             }
-            desc.receive_shadow &= look.self_shadow;
+            desc.shaded = look.self_shadow;
         }
         renderer.write_material_colors(queue, &self.gpu, &materials);
         self.written = Some(look);

@@ -316,11 +316,30 @@ fn the_model_throws_a_shadow_on_the_floor_and_on_itself() {
         Material { flags: MaterialFlags::CAST_SHADOW | MaterialFlags::GROUND_SHADOW, ambient: [0.0, 1.0, 0.0], ..pmx.materials[0].clone() };
     pmx.materials.push(caster);
     let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
+    pmx.materials[0].flags = MaterialFlags(0);
+    let free = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
     let _ = std::fs::remove_dir_all(&dir);
     let base = FrameSettings { light_direction: [-1.0, 0.0, 1.0].into(), show_edges: false, ..settings() };
     let shot = |s: &FrameSettings| centre(&gpu.render(SIZE, SIZE, &camera(), Some(&model), s).unwrap());
     assert!(shot(&base)[0] > 200, "без теней середина освещена: {:?}", shot(&base));
     assert!(shot(&FrameSettings { self_shadow: true, ..base.clone() })[0] < 60, "малый квадрат заслоняет свет");
+    let clear = {
+        let mut materials = pmx_render::describe_materials(&pmx);
+        materials[0].receive_shadow = true;
+        materials[1].diffuse[3] = 0.0;
+        materials
+    };
+    gpu.renderer.write_material_colors(&gpu.queue, &model, &clear);
+    assert!(shot(&FrameSettings { self_shadow: true, ..base.clone() })[0] > 200, "невидимый материал тени не бросает");
+    gpu.renderer.write_material_colors(&gpu.queue, &model, &pmx_render::describe_materials(&pmx));
+    // Материал, не принимающий тень, светотень всё равно считает как MMD: три косинуса до полного света, а не toon по точкам.
+    let side = |angle: f32| {
+        let light_direction = [-angle.cos(), 0.0, angle.sin()].into();
+        let s = FrameSettings { self_shadow: true, light_direction, ..base.clone() };
+        centre(&gpu.render(SIZE, SIZE, &camera(), Some(&free), &s).unwrap())[0]
+    };
+    assert!(side(0.8) > 200, "на него ничего не падает: {}", side(0.8));
+    assert!((60..200).contains(&side(0.17)), "вполовину отвёрнут: {}", side(0.17));
 
     let mut above = camera();
     above.look_from(180.0, 60.0);
@@ -399,4 +418,44 @@ fn materials_are_drawn_with_points_lines_and_vertex_colors() {
     painted.materials[0].flags = MaterialFlags::VERTEX_COLOR;
     painted.vertices.iter_mut().for_each(|v| v.additional_uv[0] = [0.0, 1.0, 0.0, 1.0]);
     assert_eq!(centre(&shot(&painted)), [0, 255, 0, 255]);
+}
+
+/// Вместе с сеткой MMD ставит невидимый пол: он закрывает то, что ниже нуля, но только если смотреть сверху.
+#[test]
+fn the_grid_brings_an_invisible_floor() {
+    use pmx_render::glam::Vec3;
+    use pmx_render::{Actor, Lens, LineVertex, StageFrame, read_back};
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = quad([0.0; 3]);
+    pmx.materials[0].diffuse = [0.0, 1.0, 0.0, 1.0];
+    pmx.materials[0].flags |= MaterialFlags::DOUBLE_SIDED;
+    pmx.vertices.iter_mut().for_each(|v| v.position[1] -= 20.0);
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, Path::new("."), &PrepareOptions::default()));
+    let far = [LineVertex { position: [900.0; 3], color: [0.0; 4] }; 2];
+    let grid = gpu.renderer.line_set(&gpu.device, &far);
+    let shot = |pitch: f32, lines: &[&pmx_render::LineSet]| {
+        let mut camera = camera();
+        camera.look_from(0.0, pitch);
+        camera.target = Vec3::new(0.0, -15.0, 0.0);
+        let frame = StageFrame {
+            lens: Lens::from_camera(&camera, 1.0),
+            background: [1.0, 0.0, 0.0],
+            backcloths: &[],
+            lines,
+            before: &[],
+            actors: &[Actor { model: &model, additive: false, ground_shadow: false, cast_shadow: false }],
+            light_direction: Vec3::NEG_Y,
+            light_color: [1.0; 3],
+            ground_shadow: None,
+            shadow_reach: None,
+            edges: false,
+            wireframe: false,
+        };
+        let target = pmx_render::RenderTarget::new(&gpu.device, SIZE, SIZE);
+        let pixels = read_back(&gpu.device, &gpu.queue, &target, |e| gpu.renderer.render_stage(&gpu.queue, e, &target, &frame));
+        centre(&pixels.unwrap())[1] > 100
+    };
+    assert!(shot(60.0, &[]), "без сетки пола нет");
+    assert!(!shot(60.0, &[&grid]), "сверху не видно");
+    assert!(shot(-30.0, &[&grid]), "снизу видно");
 }

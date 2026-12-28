@@ -118,7 +118,7 @@ fn window(folder: &Folder, files: Vec<PathBuf>, settings: &Settings) -> Harness<
         .with_max_steps(4)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
     wait(&mut harness);
     harness

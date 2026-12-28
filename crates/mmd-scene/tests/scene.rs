@@ -391,3 +391,30 @@ fn a_following_camera_is_shifted_in_its_own_axes() {
     let key = &pmm.camera_keys.chains()[0][0].1;
     assert_eq!((key.position, key.distance), ([0.0, 0.0, -20.0], -20.0));
 }
+
+/// MMD сверяет проект с моделью и чужим считает любое расхождение: длинные имена, внешних родителей, число групп.
+#[test]
+fn a_project_describes_the_model_like_mmd_does() {
+    const IK: u16 = 0x3A;
+    let mut pmx = asset().pmx.clone();
+    pmx.bones.push(bone("Bone_AccessoriesF01_L", 0, [0.0; 3], MOVABLE));
+    pmx.bones.push(bone("Bone_AccessoriesF01_R", 0, [0.0; 3], MOVABLE));
+    pmx.bones.push(bone("Костя汗腺ü", 0, [0.0; 3], MOVABLE & !8));
+    let mut ik = bone("足IK", 0, [0.0; 3], IK & !8);
+    ik.ik.target = 5;
+    pmx.bones.push(ik);
+    pmx.display_frames.extend((0..300).map(|i| DisplayFrame { name: format!("{i}"), ..Default::default() }));
+    let mut studio = Studio::new();
+    studio.add_model(Asset::new(PathBuf::from("C:/нет/проба.pmx"), pmx));
+    turn(&mut studio, 5, 10, 30.0);
+    let pmm = studio.project.to_pmm(0, Target::Stage);
+    let model = &pmm.models[0];
+    let names: Vec<&[u8]> = model.bones.iter().map(|b| b.0.as_slice()).collect();
+    assert_eq!(names[4], b"Bone_AccessoriesF01", "MMD хранит не больше 19 байт");
+    assert_eq!(names[6], b"", "имя не из Shift-JIS MMD не хранит вовсе");
+    assert_eq!(model.parentable, [-1, 0, 4, 7], "ведомые IK и скрытые кости не привязываются, сами IK — всегда");
+    assert_eq!((model.top_rows as usize, model.open_rows.len()), (304 % 256, 304 % 256));
+    // Обрезанные имена одинаковы, но кости не путаются.
+    let same = pmm.models[0].bones.clone();
+    assert_eq!(same[4], same[5]);
+}

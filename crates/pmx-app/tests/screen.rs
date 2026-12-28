@@ -28,7 +28,7 @@ fn shot() {
         .with_size(size.unwrap_or(vec2(1510.0, 890.0)))
         .with_max_steps(1)
         .with_context_setup(|ctx| ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
     for _ in 0..3000 {
         harness.step();

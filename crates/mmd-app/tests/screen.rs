@@ -21,11 +21,13 @@ fn shot() {
     own.save(&settings).unwrap();
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
     let launch = Launch { files, settings: Some(settings.clone()), headless: true };
+    // Настоящая видеокарта, как в окне: программная отрисовка тяжёлые модели не вытягивает.
+    let setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let mut harness = Harness::builder()
         .with_size(size.unwrap_or(vec2(1584.0, 971.0)))
         .with_max_steps(1)
         .with_context_setup(|ctx| ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetup::CreateNew(setup))
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
     for _ in 0..3000 {
         harness.step();
@@ -44,6 +46,13 @@ fn shot() {
             harness.state_mut().run(*command, &ctx);
         }
     }
+    harness.state_mut().close_dialogs();
+    if let Some(path) = get("SABI_SAVE") {
+        assert!(harness.state_mut().save_project(std::path::Path::new(&path)));
+    }
+    if let Some(path) = get("SABI_PICTURE") {
+        harness.state_mut().save_picture(std::path::Path::new(&path)).unwrap();
+    }
     // Первый кадр ставит сцену, дальше физика успокаивается, как в окне.
     harness.step();
     harness.state_mut().rest(get("SABI_REST").and_then(|s| s.parse().ok()).unwrap_or(3.0));
@@ -58,6 +67,7 @@ fn shot() {
             (0..2).for_each(|_| harness.step());
         }
     }
+    harness.state().effect_problems().iter().for_each(|p| println!("эффект: {p}"));
     harness.render().unwrap().save(out).unwrap();
     let _ = std::fs::remove_file(settings);
 }

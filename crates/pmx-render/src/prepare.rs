@@ -102,6 +102,8 @@ pub struct MaterialDesc {
     pub ground_shadow: bool,
     pub cast_shadow: bool,
     pub receive_shadow: bool,
+    /// Участвует ли объект в собственной тени вообще: выключатель MMD у всей модели. Без него toon читается по точкам.
+    pub shaded: bool,
     pub texture: Option<TextureKey>,
     pub sphere: Option<TextureKey>,
     /// 0 — нет, 1 — умножение, 2 — сложение, 3 — вторая текстура по доп. UV.
@@ -190,6 +192,7 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                 ground_shadow: solid && m.flags.contains(MaterialFlags::GROUND_SHADOW),
                 cast_shadow: solid && m.flags.contains(MaterialFlags::CAST_SHADOW),
                 receive_shadow: m.flags.contains(MaterialFlags::RECEIVE_SHADOW),
+                shaded: true,
                 texture: file(m.texture),
                 sphere: if sphere_mode == 0 { None } else { file(m.sphere) },
                 sphere_mode,
@@ -362,31 +365,41 @@ fn decode_file(path: &Path, max_size: u32) -> Result<TextureImage, String> {
     Ok(build_mips(width, height, rgba.into_raw(), max_size))
 }
 
-/// Приближённая замена стандартным toon-текстурам MMD: светлая половина
-/// и затенённая с мягкой границей. Оттенок тени зависит от номера.
+/// Стандартные toon MMD: 32 строки сверху вниз, от света к тени. Записаны изломы — строка и цвет, между ними цвет меняется ровно.
 fn builtin_toon(n: u8) -> TextureImage {
-    const SHADES: [[u8; 3]; 10] = [
-        [205, 205, 205],
-        [245, 215, 215],
-        [178, 178, 178],
-        [248, 232, 222],
-        [255, 232, 235],
-        [255, 255, 255],
-        [255, 255, 255],
-        [255, 255, 255],
-        [255, 255, 255],
-        [255, 255, 255],
+    type Ramp = &'static [(u8, [u8; 3])];
+    const WHITE: [u8; 3] = [255; 3];
+    const GOLD: [u8; 3] = [255, 237, 97];
+    const RAMPS: [Ramp; 7] = [
+        &[(15, WHITE), (16, [205, 205, 205])],
+        &[(15, WHITE), (16, [245, 225, 225])],
+        &[(15, WHITE), (16, [154, 154, 154])],
+        &[(15, WHITE), (16, [248, 239, 235])],
+        &[(18, WHITE), (19, [255, 254, 254]), (21, [255, 246, 242]), (22, [255, 240, 234]), (24, [255, 233, 224]), (26, [255, 231, 221])],
+        &[
+            (7, GOLD),
+            (8, [255, 238, 106]),
+            (9, [255, 246, 175]),
+            (10, [255, 254, 242]),
+            (11, [255, 242, 138]),
+            (12, GOLD),
+            (22, [254, 235, 94]),
+            (23, [238, 218, 69]),
+            (24, [209, 187, 24]),
+            (25, [197, 174, 6]),
+            (26, [195, 172, 3]),
+        ],
+        &[(0, WHITE)],
     ];
-    let shade = SHADES[(n as usize).min(9)];
+    let ramp = RAMPS[(n as usize).min(6)];
     let (width, height) = (4u32, 32u32);
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        // Верх — освещённая сторона, низ — тень; переход занимает четыре строки.
-        let t = ((y as f32 - 14.0) / 4.0).clamp(0.0, 1.0);
+    for y in 0..height as u8 {
+        let next = ramp.iter().position(|(row, _)| *row >= y).unwrap_or(ramp.len() - 1);
+        let ((from, a), (to, b)) = (ramp[next.saturating_sub(1)], ramp[next]);
+        let t = if to > from { ((y as f32 - from as f32) / (to - from) as f32).clamp(0.0, 1.0) } else { 1.0 };
         for _ in 0..width {
-            for c in shade {
-                pixels.push((255.0 + (c as f32 - 255.0) * t).round() as u8);
-            }
+            pixels.extend((0..3).map(|c| (a[c] as f32 + (b[c] as f32 - a[c] as f32) * t).round() as u8));
             pixels.push(255);
         }
     }
@@ -485,5 +498,23 @@ mod tests {
         // Второй материал заявляет больше граней, чем есть в модели.
         assert_eq!((model.materials[1].index_start, model.materials[1].index_count), (6, 3));
         assert!(model.materials[1].texture.is_none());
+    }
+}
+
+#[cfg(test)]
+mod toon_tests {
+    use super::*;
+
+    #[test]
+    fn shared_toons_have_the_shades_of_mmd() {
+        let row = |n, y: usize| {
+            let image = builtin_toon(n);
+            <[u8; 3]>::try_from(&image.mips[0][y * 16..][..3]).unwrap()
+        };
+        assert_eq!([row(0, 15), row(0, 16), row(0, 31)], [[255; 3], [205; 3], [205; 3]]);
+        assert_eq!([row(1, 31), row(2, 31), row(3, 31)], [[245, 225, 225], [154; 3], [248, 239, 235]]);
+        assert_eq!([row(4, 10), row(4, 23), row(4, 31)], [[255; 3], [255, 237, 229], [255, 231, 221]]);
+        assert_eq!([row(5, 0), row(5, 10), row(5, 31)], [[255, 237, 97], [255, 254, 242], [195, 172, 3]]);
+        assert_eq!([row(6, 31), row(9, 31)], [[255; 3]; 2]);
     }
 }

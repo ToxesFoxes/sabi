@@ -537,6 +537,11 @@ impl App {
         Ok(())
     }
 
+    /// Что не удалось в эффектах.
+    pub fn effect_problems(&self) -> Vec<String> {
+        self.effects.live.problems()
+    }
+
     pub fn close_dialogs(&mut self) {
         self.dialogs.clear();
     }

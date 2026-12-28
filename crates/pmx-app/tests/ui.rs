@@ -132,7 +132,7 @@ fn open(model: &Path, tab: &str) -> Harness<'static, App> {
         .with_max_steps(12)
         // Как и настоящее окно, тестовое берёт недостающие знаки (японские имена) из системных шрифтов.
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
     for _ in 0..1000 {
         harness.step();
@@ -2754,7 +2754,7 @@ fn settings_change_the_look_hide_modules_and_are_written_down() {
         // Таблица свойств подбирает ширину столбцов за несколько кадров.
         .with_max_steps(12)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
     for _ in 0..1000 {
         harness.step();
@@ -3348,7 +3348,7 @@ fn the_first_run_window_sets_the_layout_and_keys() {
             .with_size([1510.0, 890.0])
             .with_max_steps(12)
             .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-            .wgpu()
+            .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
             .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
         for _ in 0..1000 {
             harness.step();
@@ -3651,7 +3651,7 @@ fn with_old_plugins(fixture: &Fixture, editor: PathBuf, model: PathBuf) -> Harne
         // Обычный шаг теста — четверть секунды: два щелчка подряд не считались бы двойным.
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).unwrap());
     wait_plugin(&mut harness, "модель", &|a| !a.is_loading());
     run_command(&mut harness, "Плагины старого редактора…");
@@ -4044,7 +4044,7 @@ fn open_with_settings(model: &Path, settings: &Path) -> Harness<'static, App> {
         .with_size([1510.0, 890.0])
         .with_max_steps(12)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
     for _ in 0..1000 {
         harness.step();
@@ -4219,7 +4219,7 @@ fn a_new_version_is_offered_loaded_and_put_in_place() {
         .with_size([1510.0, 890.0])
         .with_max_steps(12)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
     let wait = |harness: &mut Harness<'_, App>, label: &str| {
         for _ in 0..2000 {
@@ -4299,7 +4299,7 @@ fn open_panels(fixture: &Fixture) -> Harness<'static, App> {
         .with_size([1510.0, 890.0])
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
+        .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
     for _ in 0..1000 {
         harness.step();

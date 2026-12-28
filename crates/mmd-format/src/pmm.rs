@@ -65,6 +65,13 @@ impl ShortText {
     pub fn new(text: &str) -> Self {
         Self(encode_sjis(text, 255))
     }
+    /// Имя кости или морфа так, как его пишет MMD: не длиннее 19 байт, даже если знак рвётся пополам,
+    /// и пустое, если в нём есть хоть один знак не из Shift-JIS. Другие имена MMD считает чужой моделью.
+    pub fn part(text: &str) -> Self {
+        let mut bytes = crate::text::encode_sjis_text(text).unwrap_or_default();
+        bytes.truncate(19);
+        Self(bytes)
+    }
     pub fn text(&self) -> String {
         decode_sjis(&self.0)
     }

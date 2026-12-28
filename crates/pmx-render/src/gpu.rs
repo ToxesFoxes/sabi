@@ -7,6 +7,7 @@ pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame};
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -282,7 +283,8 @@ struct MaterialGpu {
     edge: bool,
     ground_shadow: bool,
     cast_shadow: bool,
-    receive_shadow: bool,
+    /// Непрозрачность не нулевая: невидимый материал и тени не бросает. Меняется морфами.
+    seen: AtomicBool,
 }
 
 enum StrokesGpu {
@@ -389,6 +391,8 @@ pub struct Renderer {
     picture: wgpu::RenderPipeline,
     picture_layout: wgpu::BindGroupLayout,
     depth_only: wgpu::RenderPipeline,
+    floor: wgpu::RenderPipeline,
+    floor_buffer: wgpu::Buffer,
     shadow_map: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
     sampler_repeat: wgpu::Sampler,
@@ -763,6 +767,23 @@ impl Renderer {
             additive: false,
             once: false,
         });
+        let floor = pipeline(Spec {
+            label: "невидимый пол",
+            layout: &line_layout,
+            vertex: "vs_line",
+            fragment: "fs_line",
+            buffers: &line_buffers,
+            topology: triangles,
+            cull: None,
+            depth_test: true,
+            additive: false,
+            once: false,
+        });
+        let floor_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("невидимый пол"),
+            contents: bytemuck::cast_slice(&floor_corners()),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let ground = pipeline(Spec {
             label: "тень на полу",
             layout: &line_layout,
@@ -875,6 +896,8 @@ impl Renderer {
             picture,
             picture_layout,
             depth_only,
+            floor,
+            floor_buffer,
             shadow_map,
             shadow_bind_group,
             sampler_repeat,
@@ -985,7 +1008,7 @@ impl Renderer {
                     edge_color: m.edge_color,
                     params: [m.edge_size, sphere_mode as f32, texture.is_some() as u32 as f32, toon.is_some() as u32 as f32],
                     tints: m.tints,
-                    more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), 0.0, 0.0],
+                    more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), f32::from(u8::from(m.shaded)), 0.0],
                 };
                 let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("материал"),
@@ -1022,7 +1045,7 @@ impl Renderer {
                     edge: m.edge && m.edge_size > 0.0,
                     ground_shadow: m.ground_shadow,
                     cast_shadow: m.cast_shadow,
-                    receive_shadow: m.receive_shadow,
+                    seen: AtomicBool::new(m.diffuse[3] > 0.0),
                 }
             })
             .collect()
@@ -1109,14 +1132,15 @@ impl Renderer {
     /// материалов при этом не меняются.
     pub fn write_material_colors(&self, queue: &wgpu::Queue, model: &ModelGpu, materials: &[MaterialDesc]) {
         for (gpu, m) in model.materials.iter().zip(materials) {
+            gpu.seen.store(m.diffuse[3] > 0.0, Relaxed);
             let uniform = MaterialUniform {
                 diffuse: m.diffuse,
                 specular: [m.specular[0], m.specular[1], m.specular[2], m.specular_power],
-                ambient: [m.ambient[0], m.ambient[1], m.ambient[2], f32::from(u8::from(gpu.receive_shadow))],
+                ambient: [m.ambient[0], m.ambient[1], m.ambient[2], f32::from(u8::from(m.receive_shadow))],
                 edge_color: m.edge_color,
                 params: [m.edge_size, gpu.params[1], gpu.params[2], gpu.params[3]],
                 tints: m.tints,
-                more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), 0.0, 0.0],
+                more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), f32::from(u8::from(m.shaded)), 0.0],
             };
             queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         }
@@ -1282,7 +1306,7 @@ impl Renderer {
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             bind_mesh(&mut pass, model);
-            for (_, _, range) in parts.iter().filter(|(_, m, _)| m.cast_shadow) {
+            for (_, _, range) in parts.iter().filter(|(_, m, _)| m.cast_shadow && m.seen.load(Relaxed)) {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
@@ -1322,7 +1346,7 @@ impl Renderer {
         if let Some(model) = model.filter(|_| own_surface && settings.ground_shadow && light.y < -0.05 && camera.eye().y > 0.0) {
             pass.set_pipeline(&self.ground);
             bind_mesh(&mut pass, model);
-            for (_, _, range) in parts.iter().filter(|(_, m, _)| m.ground_shadow) {
+            for (_, _, range) in parts.iter().filter(|(_, m, _)| m.ground_shadow && m.seen.load(Relaxed)) {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
@@ -1561,6 +1585,12 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height
 }
 
 /// Сетка на полу с шагом 5 единиц и цветные оси.
+/// Пол MMD: величиной с сетку и чуть ниже неё, чтобы не спорить с её линиями. Цвета у него нет.
+pub fn floor_corners() -> [LineVertex; 6] {
+    [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0f32]]
+        .map(|[x, z]| LineVertex { position: [x * 50.0, -0.02, z * 50.0], color: [0.0; 4] })
+}
+
 fn grid_lines() -> Vec<LineVertex> {
     const HALF: i32 = 10;
     const STEP: f32 = 5.0;

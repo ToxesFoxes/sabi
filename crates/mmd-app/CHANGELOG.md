@@ -6,6 +6,13 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 - As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.
 - The pressed bone button is saved in the project and restored from it.
+- AutoLuminous and other glow, blur and sketch effects (ikDiffusion, ikDryBrush, Stillness, p_GrayBlue) now give the same picture as in MikuMikuDance with MikuMikuEffect. Before, blurs were spread too wide and glow could be missing or wash out the model.
+- Shading matches MikuMikuDance when self shadow is on, including materials that do not receive shadows, and the ten standard toon ramps have exactly its shades.
+- While the grid is shown, an invisible floor hides whatever is below it, as in MikuMikuDance.
+- Fully transparent materials no longer cast shadows.
+- The self shadow switch of a model works without effects too.
+- Projects saved by Sabi Dance open in MikuMikuDance without the "Model structure is different from pmm" message: long and non-Japanese bone names, outside parents and models with more than 255 groups are written the way it expects.
+- Mappings saved in `.emm` files are read by MikuMikuEffect.
 
 ## 0.1.0 — 2026-12-28
 

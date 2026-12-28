@@ -38,7 +38,7 @@ struct Material {
     sphere_add: vec4<f32>,
     toon_mul: vec4<f32>,
     toon_add: vec4<f32>,
-    // x — цвет вершин в доп. UV1, y — свет считается, как у аксессуара.
+    // x — цвет вершин в доп. UV1, y — свет считается, как у аксессуара, z — объект участвует в собственной тени.
     more: vec4<f32>,
 };
 
@@ -60,7 +60,7 @@ fn tinted(color: vec3<f32>, multiply: vec4<f32>, add: vec4<f32>, empty: f32) -> 
 // Какая доля света дошла до точки: 1 — освещена, 0 — в тени.
 fn lit(world: vec3<f32>) -> f32 {
     // Выключенная тень не должна ничего стоить: на слабых видеокартах девять выборок на точку заметны.
-    if g.extra.x < 0.5 || m.ambient.a < 0.5 {
+    if g.extra.x < 0.5 || m.ambient.a < 0.5 || m.more.z < 0.5 {
         return 1.0;
     }
     let p = (g.shadow_view * vec4<f32>(world, 1.0)).xyz;
@@ -195,10 +195,13 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(color.rgb * sph, color.a);
     }
 
-    // В тени поверхность красится нижним краем toon, как отвёрнутая от света.
-    let facing = mix(-1.0, dot(n, -g.light_dir.xyz), open);
-    let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, 0.5 - facing * 0.5)).rgb;
-    let toon = tinted(ramp, m.toon_mul, m.toon_add, 1.0);
+    // С собственной тенью MMD не читает toon по точкам, а переходит к его нижнему цвету: и в тени, и на отвёрнутом от света.
+    let facing = dot(n, -g.light_dir.xyz);
+    // Материал, который чужую тень не принимает, рисуется так же — просто на него ничего не падает.
+    let shadowed = g.extra.x > 0.5 && m.more.z > 0.5 && !accessory;
+    let reached = select(open, min(clamp(facing * 3.0, 0.0, 1.0), open), shadowed);
+    let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, select(0.5 - facing * 0.5, 1.0, shadowed))).rgb;
+    let toon = mix(tinted(ramp, m.toon_mul, m.toon_add, 1.0), vec3<f32>(1.0), select(0.0, reached, shadowed));
     color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, m.params.w), color.a);
 
     if accessory {
@@ -207,7 +210,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         let to_eye = normalize(g.camera_pos.xyz - in.world);
         let half_vec = normalize(to_eye - g.light_dir.xyz);
         let s = pow(max(dot(half_vec, n), 0.0), m.specular.a);
-        color = vec4<f32>(color.rgb + m.specular.rgb * light * open * s, color.a);
+        color = vec4<f32>(color.rgb + m.specular.rgb * light * reached * s, color.a);
     }
 
     if color.a <= 0.0 {

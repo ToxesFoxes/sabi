@@ -200,7 +200,8 @@ impl Mesh {
     fn shown(&self, object: &Object) -> Vec<usize> {
         let seen = |i: &usize| {
             let m = &self.materials[*i];
-            m.index_count > 0 && m.diffuse[3] > 0.0 && !object.hidden.get(*i).copied().unwrap_or(false)
+            // Аксессуары эффектов часто сами прозрачны: их точки красит эффект.
+            m.index_count > 0 && (m.diffuse[3] > 0.0 || object.accessory) && !object.hidden.get(*i).copied().unwrap_or(false)
         };
         (0..self.materials.len()).filter(seen).collect()
     }
@@ -236,9 +237,10 @@ pub struct Engine {
     place: RefCell<Option<Place>>,
     moved: Cell<bool>,
     smooth: Cell<bool>,
+    /// Свет для объекта, который рисуется: окружающий, прямой и цвет бликов.
+    lit: Cell<[Vec3; 3]>,
     /// Цели, в которые рисуют сейчас: сглаженные ещё надо свести.
     drawn: RefCell<Vec<Target>>,
-    viewport: Cell<(u32, u32)>,
     // Библиотека хранит общие значения эффектов и потому уходит последней.
     d3dx: D3dx,
 }
@@ -358,8 +360,8 @@ impl Engine {
                 place: RefCell::default(),
                 moved: Cell::new(false),
                 smooth: Cell::new(true),
+                lit: Cell::new([Vec3::ONE, Vec3::ZERO, Vec3::ONE]),
                 drawn: RefCell::default(),
-                viewport: Cell::new((1, 1)),
                 d3dx,
                 device,
             };
@@ -647,12 +649,18 @@ impl Engine {
     ) -> Result<(), Failure> {
         let Some(technique) = effect.techniques.first() else { return external() };
         let object = &frame.objects[owner];
-        let ready = || self.set_object(effect, frame, owner, None, &Scene { world: object.world, ..*scene });
-        ready();
+        // Проходы на весь экран видят цвет первого материала: через него эффекты узнают «Tr» аксессуара.
+        let ready = || {
+            self.set_object(effect, frame, owner, None, &Scene { world: object.world, ..*scene });
+            match self.meshes.get(&object.mesh).filter(|m| !m.materials.is_empty()) {
+                Some(mesh) => self.set_material(effect, mesh, object, 0),
+                None => Ok(()),
+            }
+        };
+        ready()?;
         let outside = || {
             external()?;
-            ready();
-            Ok(())
+            ready()
         };
         self.run(effect, technique, &outside, &|_| {
             let Some(mesh) = self.meshes.get(&object.mesh) else { return Ok(()) };
@@ -703,7 +711,6 @@ impl Engine {
     fn aim(&self, target: &Target, depth: &Target) {
         *self.place.borrow_mut() = Some(Place { colors: [Some(target.clone()), None, None, None], depth: depth.clone() });
         self.moved.set(true);
-        self.viewport.set(target.size);
     }
 
     fn turn(&self, change: impl FnOnce(&mut Place)) {
@@ -828,7 +835,7 @@ impl Engine {
         for m in &shown {
             let material = &mesh.materials[*m];
             self.cull(if material.double_sided { D3DCULL_NONE } else { D3DCULL_CCW })?;
-            let shadowed = frame.shadow.is_some() && material.receive_shadow;
+            let shadowed = frame.shadow.is_some() && material.shaded;
             self.draw_part(object, mesh, paint, *m, if shadowed { Stage::ObjectShadowed } else { Stage::Object })?;
         }
         self.state(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA.0 as u32)?;
@@ -861,7 +868,6 @@ impl Engine {
             return Ok(());
         };
         self.set_material(effect, mesh, object, index)?;
-        self.set_viewport(effect);
         // Толщину, которую эффект считает сам, нельзя добавить дважды.
         let grown = stage == Stage::Edge && !effect.sizes_edges();
         self.run(effect, technique, &|| Ok(()), &|_| unsafe {
@@ -918,7 +924,19 @@ impl Engine {
         self.set_matrices(&self.basic, scene);
         self.run(&self.basic, technique, &|| Ok(()), &|_| unsafe {
             self.device.SetVertexDeclaration(&self.line_layout)?;
-            let (count, size) = (frame.lines.len() as u32 / 2, size_of::<LineVertex>() as u32);
+            let size = size_of::<LineVertex>() as u32;
+            // Невидимый пол MMD: сверху он закрывает всё, что ниже сетки.
+            if frame.lens.eye.y > 0.0 {
+                let floor = pmx_render::floor_corners();
+                self.state(D3DRS_COLORWRITEENABLE, 0)?;
+                self.state(D3DRS_ALPHATESTENABLE, 0)?;
+                self.cull(D3DCULL_NONE)?;
+                self.device.DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, floor.as_ptr().cast(), size)?;
+                self.cull(D3DCULL_CCW)?;
+                self.state(D3DRS_ALPHATESTENABLE, 1)?;
+                self.state(D3DRS_COLORWRITEENABLE, 15)?;
+            }
+            let count = frame.lines.len() as u32 / 2;
             Ok(self.device.DrawPrimitiveUP(D3DPT_LINELIST, count, frame.lines.as_ptr().cast(), size)?)
         })
     }
@@ -958,10 +976,6 @@ impl Engine {
                 Step::Target(slot, name) => {
                     let target = name.as_ref().and_then(|n| effect.targets.borrow().get(n).cloned());
                     let target = target.or_else(|| home.colors[*slot].clone());
-                    if let Some(target) = target.as_ref().filter(|_| *slot == 0) {
-                        self.viewport.set(target.size);
-                        self.set_viewport(effect);
-                    }
                     self.turn(|p| p.colors[*slot] = target);
                 }
                 Step::Depth(name) => {
@@ -979,7 +993,6 @@ impl Engine {
                 Step::External => {
                     external()?;
                     self.usual_states()?;
-                    self.set_viewport(effect);
                 }
                 Step::Pass(name) => {
                     if let Some(i) = technique.passes.iter().position(|p| p.name == *name) {
@@ -1017,9 +1030,6 @@ impl Engine {
                     }
                 }
             }
-        }
-        if let Some(target) = &home.colors[0] {
-            self.viewport.set(target.size);
         }
         self.turn(|p| *p = home);
         Ok(())
@@ -1094,13 +1104,6 @@ impl Engine {
         }
     }
 
-    fn set_viewport(&self, effect: &Effect) {
-        let (w, h) = self.viewport.get();
-        for (parameter, _) in effect.roles.iter().filter(|(_, r)| *r == Role::Viewport) {
-            effect.raw.set(parameter, &[w as f32, h as f32]);
-        }
-    }
-
     /// Значения, одинаковые для всего кадра.
     fn set_frame(&self, effect: &Effect, frame: &Frame, scene: &Scene) -> Result<(), Failure> {
         self.set_matrices(effect, scene);
@@ -1159,6 +1162,7 @@ impl Engine {
         let light = Vec3::from(frame.light_color);
         // У аксессуаров MMD половина света идёт со всех сторон, а остальное — прямо.
         let (ambient, diffuse) = if now.accessory { (light - 77.0 / 256.0, Vec3::ONE) } else { (light, Vec3::ZERO) };
+        self.lit.set([ambient, diffuse, light]);
         let solid = |v: Vec3| [v.x.min(1.0), v.y.min(1.0), v.z.min(1.0), 1.0];
         for (parameter, role) in &effect.roles {
             match role {
@@ -1187,6 +1191,8 @@ impl Engine {
         let (raw, m) = (&effect.raw, &mesh.materials[index]);
         let [r, g, b, _] = m.diffuse;
         let solid = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+        let [ambient, straight, shine] = self.lit.get();
+        let base_color = Vec3::new(r, g, b);
         for (parameter, role) in &effect.roles {
             match role {
                 Role::Color { what, light: false } => {
@@ -1204,6 +1210,13 @@ impl Engine {
                         Color::AddTexture => m.tints[1],
                         Color::MulSphere => m.tints[2],
                         Color::AddSphere => m.tints[3],
+                        Color::Shade => (base_color * ambient + Vec3::from(m.ambient)).min(Vec3::ONE).extend(m.diffuse[3]).into(),
+                        // Нулевую степень MMD заменяет на 0,1.
+                        Color::Gloss => {
+                            let power = if m.specular_power == 0.0 { 0.1 } else { m.specular_power };
+                            (Vec3::from(m.specular) * shine).extend(power).into()
+                        }
+                        Color::Straight => (base_color * straight).extend(1.0).into(),
                         Color::GroundShadow => continue,
                     };
                     raw.set(parameter, &value);
@@ -1224,6 +1237,7 @@ impl Engine {
                         "use_spheremap" => mesh.texture(m.sphere).is_some(),
                         "use_toon" => !object.accessory,
                         "sabi_accessory" => object.accessory,
+                        "sabi_receives" => m.receive_shadow,
                         "spadd" => m.sphere_mode == 2,
                         "subtex" | "use_subtexture" => m.sphere_mode == 3,
                         _ => continue,

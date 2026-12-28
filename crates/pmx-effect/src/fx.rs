@@ -40,6 +40,12 @@ pub enum Color {
     MulTexture,
     AddSphere,
     MulSphere,
+    /// `EgColor` MMD: рассеянный цвет в окружающем свете вместе с окружающим, не ярче единицы.
+    Shade,
+    /// `SpcColor` MMD: блеск на свету, а в четвёртом числе — его степень.
+    Gloss,
+    /// `DifColor` MMD: прямой свет аксессуара.
+    Straight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,8 +313,9 @@ impl<'a> Notes<'a> {
     }
 }
 
-const FIXED: [&str; 13] = [
+const FIXED: [&str; 14] = [
     "sabi_accessory",
+    "sabi_receives",
     "parthf",
     "spadd",
     "transp",
@@ -385,6 +392,29 @@ pub fn role(parameter: &Parameter, notes: &Notes) -> Option<Role> {
         }
         "TEXTUREVALUE" => notes.text("TextureName").map(Role::TextureValue),
         _ if FIXED.contains(&parameter.name.as_str()) => Some(Role::Fixed(parameter.name.clone())),
+        "" => builtin(parameter),
+        _ => None,
+    }
+}
+
+/// Переменные шейдера самого MMD: MME передаёт их эффекту просто по имени. Ими пользуется, например, AutoLuminous.
+fn builtin(parameter: &Parameter) -> Option<Role> {
+    let matrix = |world, view, light| Some(Role::Matrix { world, view, projection: view, light, inverse: false, transpose: false });
+    let color = |what| Some(Role::Color { what, light: false });
+    match (parameter.name.as_str(), parameter.kind == Kind::Matrix) {
+        ("matWorldViewProj", true) => matrix(true, true, false),
+        ("matLightViewProj", true) => matrix(true, true, true),
+        ("matWorld", true) => matrix(true, false, false),
+        ("EgColor", false) => color(Color::Shade),
+        ("SpcColor", false) => color(Color::Gloss),
+        ("DifColor", false) => color(Color::Straight),
+        ("ToonColor", false) => color(Color::Toon),
+        ("TexCAdd", false) => color(Color::AddTexture),
+        ("TexCMul", false) => color(Color::MulTexture),
+        ("SphCAdd", false) => color(Color::AddSphere),
+        ("SphCMul", false) => color(Color::MulSphere),
+        ("LightDir", false) => Some(Role::Direction { light: true }),
+        ("Place", false) => Some(Role::Position { light: false }),
         _ => None,
     }
 }

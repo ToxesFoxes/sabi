@@ -126,7 +126,6 @@ pub fn read_emm(bytes: &[u8]) -> Emm {
 pub fn write_emm(emm: &Emm) -> Vec<u8> {
     let show = |p: &Option<PathBuf>| p.as_ref().map_or_else(|| "none".to_owned(), |p| p.to_string_lossy().replace('/', "\\"));
     let table = |text: &mut String, table: &Table<String>| {
-        *text += &format!("Default = {}\r\n", show(&table.default));
         // Объекты идут в том же порядке, что и в списке, материалы — следом за своим объектом.
         for (object, _) in &emm.objects {
             for ((_, part), entry) in table.rows.range((object.clone(), None)..).take_while(|((name, _), _)| name == object) {
@@ -144,7 +143,8 @@ pub fn write_emm(emm: &Emm) -> Vec<u8> {
     for (name, path) in &emm.objects {
         text += &format!("{name} = {}\r\n", show(&Some(path.clone())));
     }
-    text += "\r\n[Effect]\r\n";
+    // Строку `Default` MME знает только здесь: в сторонних кадрах он из-за неё отвергает весь файл.
+    text += &format!("\r\n[Effect]\r\nDefault = {}\r\n", show(&emm.main.default));
     table(&mut text, &emm.main);
     for (i, aside) in emm.asides.iter().enumerate() {
         let same = emm.asides[..i].iter().filter(|a| a.target == aside.target).count();
@@ -164,8 +164,8 @@ mod tests {
     fn assignments_of_a_scene_survive_writing() {
         let source = "[Info]\r\nVersion = 3\r\n\r\n[Object]\r\nPmd4 = UserFile\\Model\\ミク.pmd\r\nAcs10 = UserFile\\a.x\r\n\r\n\
             [Effect]\r\nDefault = none\r\nPmd4 = none\r\nPmd4.show = false\r\nPmd4[2] = fx\\目.fx\r\nAcs10 = a.fx\r\n\r\n\
-            [Effect@AL(x)Rt]\r\nOwner = Acs10\r\nDefault = none\r\nPmd4 = al.fxsub\r\n\r\n\
-            [Effect@AL(x)Rt(1)]\r\nOwner = Pmd4\r\nDefault = b.fx\r\nAcs10.show = true\r\n";
+            [Effect@AL(x)Rt]\r\nOwner = Acs10\r\nPmd4 = al.fxsub\r\n\r\n\
+            [Effect@AL(x)Rt(1)]\r\nOwner = Pmd4\r\nAcs10.show = true\r\n";
         let emm = read_emm(&encode_sjis_text(source).unwrap());
         assert_eq!(emm.objects.len(), 2);
         assert_eq!(emm.main.row(&"Pmd4".into(), Some(2)).unwrap().effect, Some(Some("fx/目.fx".into())));

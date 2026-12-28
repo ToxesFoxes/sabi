@@ -111,6 +111,23 @@ fn track<T: Blend, K: Clone>(rest: T, keys: &[(u32, K)], convert: impl Fn(&K) ->
     track
 }
 
+/// Где в модели лежат кости или морфы с именами из проекта. В проекте имена обрезаны, поэтому сперва сверяется
+/// место, потом обрезанное имя, и только затем ищется похожее.
+fn places(saved: &[pmm::ShortText], names: &[&str], like: impl Fn(&str) -> Option<usize>) -> Vec<Option<usize>> {
+    let short: Vec<pmm::ShortText> = names.iter().map(|n| pmm::ShortText::part(n)).collect();
+    let find = |(i, name): (usize, &pmm::ShortText)| {
+        let text = name.text();
+        if short.get(i) == Some(name) || names.get(i).is_some_and(|n| *n == text) {
+            return Some(i);
+        }
+        if name.0.is_empty() {
+            return None;
+        }
+        short.iter().position(|s| s == name).or_else(|| like(&text))
+    };
+    saved.iter().enumerate().map(find).collect()
+}
+
 /// Из чего состоит модель: этого нет в проектах прежнего вида.
 fn skeleton(path: &Path) -> Result<Skeleton, String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -176,12 +193,8 @@ impl Project {
             .iter()
             .map(|(id, source)| {
                 let asset = &project.model(*id).expect("только что добавлена").asset;
-                let same = |i: usize, name: &str| asset.pmx.bones.get(i).is_some_and(|b| b.name == name);
-                let map = source.bones.iter().enumerate().map(|(i, name)| {
-                    let name = name.text();
-                    if same(i, &name) { Some(i) } else { asset.bone(&name) }
-                });
-                (*id, map.collect())
+                let names: Vec<&str> = asset.pmx.bones.iter().map(|b| b.name.as_str()).collect();
+                (*id, places(&source.bones, &names, |name| asset.bone(name)))
             })
             .collect();
         let bone_ref = |[model, bone]: [i32; 2]| -> Option<BoneRef> {
@@ -218,15 +231,8 @@ impl Project {
                     model.bones[*bone] = track(BoneValue::default(), keys, |k| (value(k), k.selected != 0));
                 }
             }
-            let morphs: Vec<Option<usize>> = source
-                .morphs
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let name = name.text();
-                    if asset.pmx.morphs.get(i).is_some_and(|m| m.name == name) { Some(i) } else { asset.morph(&name) }
-                })
-                .collect();
+            let names: Vec<&str> = asset.pmx.morphs.iter().map(|m| m.name.as_str()).collect();
+            let morphs = places(&source.morphs, &names, |name| asset.morph(name));
             for (keys, morph) in source.morph_keys.chains().iter().zip(&morphs) {
                 if let Some(morph) = morph {
                     model.morphs[*morph] = track(0.0, keys, |k| (k.weight, k.selected != 0));
@@ -401,7 +407,8 @@ impl Project {
             Some((model, bone)) => [model as i32, bone as i32],
             None => [-1, 0],
         };
-        let path = |p: &Path| FixedText::<256>::new(&p.to_string_lossy());
+        // Папку модели MMD ищет по обратной косой черте.
+        let path = |p: &Path| FixedText::<256>::new(&p.to_string_lossy().replace('/', "\\"));
         let models = self
             .models
             .iter()
@@ -434,15 +441,17 @@ impl Project {
                     .morphs
                     .iter()
                     .map(|t| t.keys().map(|(f, k)| (f, pmm::MorphKey { weight: k.value, selected: flag(k.selected) })).collect());
-                let open_rows: Vec<u8> = [0, 0].into_iter().chain(m.open.iter().map(|o| flag(*o))).collect();
+                let mut open_rows: Vec<u8> = [0, 0].into_iter().chain(m.open.iter().map(|o| flag(*o))).collect();
+                // Число групп — один байт. Когда их больше, MMD пишет остаток и столько же строк.
+                open_rows.truncate(open_rows.len() % 256);
                 pmm::Model {
                     index: number as u8,
                     name: pmm::ShortText::new(&m.name),
                     name_en: pmm::ShortText::new(&m.name_en),
                     path: path(&asset.path),
                     top_rows: open_rows.len() as u8,
-                    bones: asset.pmx.bones.iter().map(|b| pmm::ShortText::new(&b.name)).collect(),
-                    morphs: asset.pmx.morphs.iter().map(|b| pmm::ShortText::new(&b.name)).collect(),
+                    bones: asset.pmx.bones.iter().map(|b| pmm::ShortText::part(&b.name)).collect(),
+                    morphs: asset.pmx.morphs.iter().map(|b| pmm::ShortText::part(&b.name)).collect(),
                     ik: asset.ik.iter().map(|b| *b as i32).collect(),
                     draw_order: number as u8 + 1,
                     visible: flag(m.now.show.visible),

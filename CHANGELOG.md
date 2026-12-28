@@ -2,6 +2,12 @@
 
 Your version is shown in Help → About.
 
+## Unreleased
+
+- The ten standard toon ramps have exactly the shades of MikuMikuDance; before, they were approximate.
+- With self shadow on, materials are shaded as in MikuMikuDance, including those that do not receive shadows.
+- Fully transparent materials no longer cast shadows.
+
 ## 0.6.0 — 2026-12-28
 
 - New look: every part of the window is a panel you can move. Drag a tab to another edge, into another panel or out of the window; drag the border between panels to resize them; double-click a tab to expand it.

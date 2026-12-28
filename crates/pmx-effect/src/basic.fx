@@ -25,6 +25,9 @@ bool spadd;
 bool subtex;
 // У аксессуаров MMD свой свет.
 bool sabi_accessory;
+// Падает ли на материал чужая тень.
+bool sabi_receives;
+float4 ToonColor : TOONCOLOR;
 
 texture Picture : MATERIALTEXTURE;
 texture SpherePicture : MATERIALSPHEREMAP;
@@ -80,7 +83,7 @@ float Lit(float4 at) {
 
 float4 ObjectPS(Point i, uniform bool shadowed) : COLOR {
     float3 n = normalize(i.normal);
-    float open = shadowed ? Lit(i.light) : 1;
+    float open = shadowed && sabi_receives ? Lit(i.light) : 1;
     float4 color = float4(saturate(Emissive + Diffuse.rgb * LightColor), Diffuse.a);
     if (sabi_accessory) color.rgb = lerp(color.rgb, i.bright, open);
     float4 picture = tex2D(Color, i.uv);
@@ -90,12 +93,19 @@ float4 ObjectPS(Point i, uniform bool shadowed) : COLOR {
         if (spadd) color.rgb += Tint(sphere, MulSphere, AddSphere, 0);
         else color.rgb *= Tint(sphere, MulSphere, AddSphere, 1);
     }
-    float facing = lerp(-1, dot(n, -LightDirection), open);
-    if (use_toon) color.rgb *= tex2D(Toon, float2(0, 0.5 - facing * 0.5)).rgb;
+    float facing = dot(n, -LightDirection);
+    if (use_toon) {
+        // С собственной тенью MMD не читает toon по точкам, а переходит к его нижнему цвету.
+        if (shadowed) {
+            open = min(saturate(facing * 3), open);
+            color.rgb *= lerp(ToonColor.rgb, 1, open);
+        } else color.rgb *= tex2D(Toon, float2(0, 0.5 - facing * 0.5)).rgb;
+    }
     float3 middle = normalize(normalize(i.eye) - LightDirection);
     if (sabi_accessory) color.rgb += i.gloss * open;
     else if (Power > 0) color.rgb += Specular * LightColor * pow(max(dot(middle, n), 0.0001), Power) * open;
-    return color;
+    // Без собственной тени MMD рисует не шейдером, и ярче белого точка не бывает; с ней — бывает, и её видят эффекты.
+    return shadowed ? color : saturate(color);
 }
 
 float4 FlatVS(float4 position : POSITION) : POSITION { return mul(position, WorldViewProj); }

@@ -348,3 +348,67 @@ fn a_stage_of_objects_shares_effects() {
     assert!((0..60).any(|y| at(&picture, 150, y)[1] > 60), "линия нарисована");
     assert_ne!(at(&picture, 95, 100), [255, 0, 0], "шар поверх подложки");
 }
+
+const PASSES: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+float4 EgColor;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 Red() : COLOR { return float4(1, 0, 0, 1); }
+float4 Own() : COLOR { return float4(0, EgColor.g, 0, 1); }
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Red(); } }
+technique B < string MMDPass = "object_ss"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Own(); } }
+"#;
+
+/// Проходом с тенью MMD рисует и те материалы, что тень не принимают; решает выключатель у всего объекта.
+/// Прозрачный целиком материал модели не рисуется, а аксессуара — рисуется: точки красит его эффект.
+#[test]
+fn passes_and_hidden_materials_are_chosen_like_in_mmd() {
+    let Some(mut stand) = Stand::new("passes") else { return };
+    let effect = stand.engine.load(&stand.write("passes.fx", PASSES)).unwrap();
+    let shadow = |f: &mut Frame| f.shadow = Some((Vec3::ZERO, 8.0));
+    let mut materials = stand.model.materials.clone();
+    materials[0].receive_shadow = false;
+    stand.engine.set_materials(0, &materials);
+    // 0,4 × 0,6 + 0,1 — цвет, который MMD зовёт в своих шейдерах EgColor.
+    let lit = [0, 87, 0];
+    let picture = stand.draw(Paint::One(effect.clone()), None, shadow);
+    assert!(close(at(&picture, 100, 100), lit, 2), "{:?}", at(&picture, 100, 100));
+    assert_eq!(at(&stand.draw(Paint::One(effect.clone()), None, |_| ()), 100, 100), [255, 0, 0]);
+    materials[0].shaded = false;
+    stand.engine.set_materials(0, &materials);
+    assert_eq!(at(&stand.draw(Paint::One(effect.clone()), None, shadow), 100, 100), [255, 0, 0]);
+
+    materials[0].diffuse[3] = 0.0;
+    stand.engine.set_materials(0, &materials);
+    let mut seen = |name| {
+        let objects = [Object { paint: Paint::One(effect.clone()), ..object(0, name) }];
+        at(&stand.stage(&objects, |_| ()), 100, 100)
+    };
+    assert_eq!(seen("шар.pmx"), [0, 0, 255]);
+    assert_eq!(seen("шар.x"), [255, 0, 0]);
+}
+
+const SMALL: &str = r#"
+float Script : STANDARDSGLOBAL < string ScriptClass = "scene"; string ScriptOrder = "postprocess"; > = 0.8;
+float2 Size : VIEWPORTPIXELSIZE;
+texture Depth : RENDERDEPTHSTENCILTARGET;
+texture Small : RENDERCOLORTARGET < float2 ViewPortRatio = {0.25, 0.25}; >;
+sampler S = sampler_state { texture = <Small>; };
+void VS(float4 p : POSITION, float2 t : TEXCOORD0, out float4 o : POSITION, out float2 u : TEXCOORD0) { o = p; u = t; }
+float4 Write() : COLOR { return float4(Size / 255, 0, 1); }
+float4 Read(float2 u : TEXCOORD0) : COLOR { return tex2D(S, u); }
+technique T < string Script = "RenderColorTarget0=Small; Pass=A; RenderColorTarget0=; Pass=B;"; > {
+    pass A < string Script = "Draw=Buffer;"; > { AlphaBlendEnable = false; VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Write(); }
+    pass B < string Script = "Draw=Buffer;"; > { AlphaBlendEnable = false; ZEnable = false; VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Read(); }
+}
+"#;
+
+/// Размер окна в эффекте — это размер кадра, даже когда рисуют в маленькую картинку: иначе размытие расползается.
+#[test]
+fn the_viewport_size_does_not_follow_the_target() {
+    let Some(mut stand) = Stand::new("small") else { return };
+    let effect = stand.engine.load(&stand.write("small.fx", SMALL)).unwrap();
+    assert!(effect.problems.is_empty(), "{:?}", effect.problems);
+    let picture = stand.draw(Paint::Plain, Some(effect), |_| ());
+    assert!(close(at(&picture, 100, 100), [SIZE as u8, SIZE as u8, 0], 1), "{:?}", at(&picture, 100, 100));
+}
