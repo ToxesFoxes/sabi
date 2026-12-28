@@ -920,6 +920,6 @@ impl App {
 }
 
 /// Что за программа у пользователя — одной строкой, чтобы вставить в сообщение об ошибке.
-fn version_line() -> String {
+pub fn version_line() -> String {
     format!("{APP_NAME} {} ({})", env!("CARGO_PKG_VERSION"), option_env!("PMX_BUILD").unwrap_or("сборка разработчика"))
 }

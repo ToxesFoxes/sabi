@@ -24,6 +24,7 @@ mod lips;
 mod mapping;
 mod media;
 mod modern;
+mod report;
 mod rig;
 mod run;
 pub mod settings;
@@ -34,4 +35,4 @@ mod timeline;
 mod view;
 mod widgets;
 
-pub use app::{APP_NAME, App, Launch};
+pub use app::{APP_NAME, App, Launch, version};

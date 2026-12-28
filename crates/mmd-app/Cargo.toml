@@ -21,6 +21,7 @@ pmx-anim = { path = "../pmx-anim" }
 pmx-effect = { path = "../pmx-effect" }
 pmx-render = { path = "../pmx-render" }
 rfd = "0.17.2"
+sabi-report = { path = "../sabi-report" }
 sabi-ui = { path = "../sabi-ui" }
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }

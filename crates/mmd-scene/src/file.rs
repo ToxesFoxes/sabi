@@ -78,7 +78,7 @@ fn fits_sjis(c: char) -> bool {
 
 /// Где искать файл, которого нет по записанному пути: MMD считает папку `UserFile`
 /// общей для всех, а людям привычно класть модель рядом с проектом.
-fn find(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
+pub fn find_file(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
     let path = PathBuf::from(saved);
     if path.is_file() {
         return Some(path);
@@ -114,7 +114,7 @@ fn load(
     project: Option<&Path>,
     resolve: &mut dyn FnMut(&Missing) -> Resolution,
 ) -> Result<Option<std::sync::Arc<Asset>>, String> {
-    let mut found = find(saved, project);
+    let mut found = find_file(saved, project);
     let mut reason = None;
     loop {
         if let Some(path) = &found {
@@ -369,7 +369,7 @@ impl Project {
         let p = &pmm.playback;
         let sound = |on: bool, path: &FixedText<256>| {
             let text = path.text();
-            (on && !text.is_empty()).then(|| find(&text, place).unwrap_or_else(|| text.into()))
+            (on && !text.is_empty()).then(|| find_file(&text, place).unwrap_or_else(|| text.into()))
         };
         let backdrop = |b: &pmm::Backdrop, on: bool| Backdrop {
             path: sound(true, &b.path),
@@ -448,13 +448,18 @@ impl Project {
 
     /// Собрать проект MMD.
     pub fn to_pmm(&self, frame: u32, target: Target) -> Pmm {
+        self.to_pmm_with(frame, target, &Path::to_owned)
+    }
+
+    /// То же, но файлы записаны под теми путями, какие назовёт `place`.
+    pub fn to_pmm_with(&self, frame: u32, target: Target, place: &dyn Fn(&Path) -> PathBuf) -> Pmm {
         let index = |id: Id| self.models.iter().position(|m| m.id == id);
         let link = |parent: Option<BoneRef>| match parent.and_then(|p| Some((index(p.model)?, p.bone))) {
             Some((model, bone)) => [model as i32, bone as i32],
             None => [-1, 0],
         };
         // Папку модели MMD ищет по обратной косой черте.
-        let path = |p: &Path| FixedText::<256>::new(&p.to_string_lossy().replace('/', "\\"));
+        let path = |p: &Path| FixedText::<256>::new(&place(p).to_string_lossy().replace('/', "\\"));
         let models = self
             .models
             .iter()

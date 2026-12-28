@@ -14,6 +14,7 @@ mod modern;
 mod playback;
 mod pose;
 mod pose_history;
+mod report;
 mod screen;
 mod select;
 mod timeline;
@@ -65,6 +66,7 @@ use dialogs::Dialogs;
 use select::ViewTools;
 pub use select::{Build, SelectTool};
 pub(crate) use view::heat_color;
+pub use windows::version_line;
 use windows::{FigureTools, Palette, PluginTools, Windows};
 
 pub const APP_NAME: &str = "Sabi";
@@ -537,6 +539,8 @@ pub struct App {
     bare: bool,
     /// Форма прежнего вида.
     form: form::FormState,
+    /// Архив для отладки.
+    desk: sabi_report::Desk,
     /// Панели нового вида: что тащат и что развёрнуто; макеты, как они записаны на диск; вопрос о макете.
     dock: sabi_ui::dock::State,
     written_layouts: crate::layouts::Layouts,
@@ -662,6 +666,7 @@ impl App {
             on_top: false,
             bare: false,
             form: Default::default(),
+            desk: Default::default(),
             dock: Default::default(),
             written_layouts: settings.layouts.clone(),
             layout_question: None,
@@ -721,7 +726,7 @@ impl App {
             app.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
         }
         if let Some(report) = sabi_ui::crash::last() {
-            app.error = Some(t!("В прошлый раз программа закрылась из-за ошибки. Отчёт: {}", report.display()));
+            app.desk.fallen(report);
         }
         if let Some(path) = launch.model {
             app.open(path, &cc.egui_ctx);
@@ -848,7 +853,10 @@ impl eframe::App for App {
             self.notice = Some((message, Instant::now()));
         }
         for text in sabi_ui::crash::troubles() {
-            self.error = Some(t!("Видеокарта не справилась: сохраните модель под новым именем и перезапустите программу. {}", text));
+            self.error = Some(t!(
+                "Видеокарта не справилась: сохраните модель под новым именем и перезапустите программу. Чтобы ошибку исправили, пришлите разработчику архив: Справка → Собрать архив для отладки. {}",
+                text
+            ));
         }
         let shrunk = pmx_render::shrunk();
         if shrunk > 0 {
@@ -856,6 +864,7 @@ impl eframe::App for App {
             self.notice = Some((t!("Видеопамяти не хватает: уменьшено текстур — {}", shrunk), Instant::now()));
         }
         self.windows_ui(&ctx);
+        self.report_ui(&ctx);
         self.layout_window(&ctx);
         self.keep_layouts(&ctx);
         self.unsaved_dialog(&ctx);

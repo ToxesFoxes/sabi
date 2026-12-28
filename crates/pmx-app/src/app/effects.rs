@@ -124,6 +124,11 @@ impl App {
         self.effects.on = true;
     }
 
+    /// Файлы назначенных эффектов.
+    pub(super) fn effect_files(&self) -> Vec<PathBuf> {
+        self.effects.list.iter().map(|i| i.path.clone()).collect()
+    }
+
     /// Что не удалось: сам движок и каждый эффект.
     pub fn effect_problems(&self) -> Vec<String> {
         let mut out: Vec<String> = self.effects.problem.iter().cloned().collect();

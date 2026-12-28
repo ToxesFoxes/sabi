@@ -134,6 +134,7 @@ commands! {
     PhysicsModel "B" "физика модели",
     SaveModel "P" "сохранить модель как",
     ReloadTextures "R" "перечитать текстуры",
+    DebugArchive "D" "собрать архив для отладки",
     About "I" "о программе",
     FineShadow "" "чёткие тени",
 
@@ -411,6 +412,8 @@ pub const MENUS: [Menu; 8] = [
             Do(C::ReloadTextures),
             Line,
             Do(C::Settings),
+            Line,
+            Do(C::DebugArchive),
             Do(C::About),
         ],
     },

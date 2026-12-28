@@ -191,12 +191,12 @@ impl Effects {
                 }
                 let same = |(_, asset): &(Id, &Arc<Asset>)| {
                     asset.is_accessory() == name.starts_with("Acs")
-                        && if exact { root(&asset.path, file).is_some() } else { asset.path.file_name() == file.file_name() }
+                        && if exact { file_root(&asset.path, file).is_some() } else { asset.path.file_name() == file.file_name() }
                 };
                 if let Some(i) = free.iter().position(same) {
                     let (id, asset) = free.remove(i);
                     names.insert(name.clone(), id);
-                    roots.extend(root(&asset.path, file).filter(|r| !roots.contains(r)));
+                    roots.extend(file_root(&asset.path, file).filter(|r| !roots.contains(r)));
                 }
             }
         }
@@ -227,7 +227,13 @@ impl Effects {
         let base = path.ancestors().skip(1).find(|p| p.join("UserFile").is_dir());
         let base = base.or_else(|| all.iter().flat_map(|(_, a)| a.path.ancestors().skip(1)).find(|p| p.join("UserFile").is_dir()));
         let base = base.or(path.parent()).unwrap_or(Path::new(""));
-        let short = |p: &Path| p.strip_prefix(base).unwrap_or(p).to_owned();
+        let emm = self.emm(project, &|p| p.strip_prefix(base).unwrap_or(p).to_owned());
+        mmd_format::write_file(path, &pmx_effect::write_emm(&emm)).map_err(|e| t!("не удалось сохранить: {}", e))
+    }
+
+    /// Назначения сцены; `short` — под каким путём записать файл.
+    pub fn emm(&self, project: &Project, short: &dyn Fn(&Path) -> PathBuf) -> Emm {
+        let all = objects(project);
         let name = |id: &Id| {
             let i = all.iter().position(|(other, _)| other == id)?;
             Some(format!("{}{}", if all[i].1.is_accessory() { "Acs" } else { "Pmd" }, i + 1))
@@ -260,12 +266,19 @@ impl Effects {
             let Tab::Aside(owner, target) = &tab else { return None };
             Some(EmmAside { target: target.clone(), owner: name(owner)?, table: table(&tab) })
         });
-        let emm = Emm {
+        Emm {
             objects: all.iter().filter_map(|(id, asset)| Some((name(id)?, short(&asset.path)))).collect(),
             main: table(&Tab::Main),
             asides: asides.collect(),
-        };
-        mmd_format::write_file(path, &pmx_effect::write_emm(&emm)).map_err(|e| t!("не удалось сохранить: {}", e))
+        }
+    }
+
+    /// Файлы всех собранных эффектов, и тех, что принесли с собой другие.
+    pub fn files(&self) -> Vec<PathBuf> {
+        #[cfg(windows)]
+        return self.live.files();
+        #[cfg(not(windows))]
+        Vec::new()
     }
 }
 
@@ -288,7 +301,7 @@ pub fn give(table: &Table<Id>, id: Id, file: &Path) -> Emd {
 }
 
 /// Папка, от которой путь к файлу записан как `end`.
-fn root(path: &Path, end: &Path) -> Option<PathBuf> {
+pub fn file_root(path: &Path, end: &Path) -> Option<PathBuf> {
     let count = end.components().count();
     let tail: PathBuf = path.components().skip(path.components().count().checked_sub(count)?).collect();
     let same = tail.to_string_lossy().to_lowercase() == end.to_string_lossy().to_lowercase().replace('/', "\\")

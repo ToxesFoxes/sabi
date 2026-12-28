@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Help → Make a debug archive: the model with its unsaved changes, the file it was opened from, textures, effects, the log and a screenshot in one `.zip` for the developer. You choose what goes in, and nothing is sent anywhere. After a crash the program offers to make it.
 - When the video card runs out of memory, textures or the 3D view become smaller; before, the program closed. The log of a run with such errors is kept in the `reports` folder.
 - The ten standard toon ramps have exactly the shades of MikuMikuDance; before, they were approximate.
 - With self shadow on, materials are shaded as in MikuMikuDance, including those that do not receive shadows.

@@ -62,7 +62,15 @@ struct Now {
     wireframe: bool,
 }
 
+/// Номер версии и, у пробных сборок, из чего они собраны.
+pub fn version() -> String {
+    let build = option_env!("PMX_BUILD").map(|b| format!(" ({b})")).unwrap_or_default();
+    format!("{}{build}", env!("CARGO_PKG_VERSION"))
+}
+
 pub struct App {
+    /// Архив для отладки.
+    pub(crate) desk: sabi_report::Desk,
     pub(crate) gpu: egui_wgpu::RenderState,
     pub(crate) renderer: Renderer,
     pub(crate) quality: Quality,
@@ -125,6 +133,7 @@ impl App {
         let renderer = Renderer::with(&gpu.device, &gpu.queue, quality);
         let now = Instant::now();
         let mut app = Self {
+            desk: Default::default(),
             renderer,
             quality,
             gpu,
@@ -178,7 +187,7 @@ impl App {
         self.gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: eframe::wgpu::Error| sabi_ui::crash::trouble(e.to_string())));
         self.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
         if let Some(report) = sabi_ui::crash::last() {
-            self.dialogs.push(Dialog::Fallen(report));
+            self.desk.fallen(report);
         }
     }
 
@@ -231,7 +240,6 @@ impl App {
 
     /// Открыть файл любого известного рода: так же, как если бросить его в окно.
     pub fn open_file(&mut self, path: &Path, ctx: &egui::Context) {
-        sabi_ui::crash::note(format!("открыть {}", path.display()));
         let kind = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match kind.as_str() {
             "pmx" | "pmd" => self.load(path, false, ctx),
@@ -252,9 +260,27 @@ impl App {
         crate::export::picture(self, path)
     }
 
+    /// Записать, что файл открывают: и в журнал, и в список для архива.
+    fn touch(&mut self, path: &Path) {
+        sabi_ui::crash::note(format!("открыть {}", path.display()));
+        self.desk.opened(path);
+    }
+
     pub fn load(&mut self, path: &Path, accessory: bool, ctx: &egui::Context) {
+        self.touch(path);
         self.waiting.push_back((path.to_owned(), accessory));
         self.next_load(ctx);
+    }
+
+    /// Рассказать об оборвавшемся запуске: `report` — его журнал.
+    pub fn after_crash(&mut self, report: PathBuf) {
+        self.desk.fallen(report);
+    }
+
+    /// Записать собранный архив для отладки, не спрашивая, куда.
+    pub fn save_archive(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let settings = serde_json::to_value(&self.settings).unwrap_or_default();
+        self.desk.save(path, &format!("{APP_NAME} {}", version()), settings, ctx);
     }
 
     fn next_load(&mut self, ctx: &egui::Context) {
@@ -266,6 +292,7 @@ impl App {
     }
 
     pub(crate) fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
+        self.touch(path);
         self.stop();
         self.waiting.clear();
         self.job = Some(files::open_project(path.to_owned(), self.options(), ctx));
@@ -384,6 +411,7 @@ impl App {
         (self.path, self.player, self.now, self.jump) = (None, None, None, true);
         self.backs.clear();
         self.effects.clear();
+        self.desk.forget();
         self.timeline.home();
         self.timeline.follow(frame as f32);
     }
@@ -408,6 +436,7 @@ impl App {
     }
 
     pub(crate) fn load_motion(&mut self, path: &Path) {
+        self.touch(path);
         let read = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e));
         let vmd = match read.and_then(|d| mmd_format::vmd::Vmd::from_bytes(&d).map_err(|e| e.to_string())) {
             Ok(vmd) => vmd,
@@ -424,6 +453,7 @@ impl App {
     }
 
     pub(crate) fn load_pose(&mut self, path: &Path) {
+        self.touch(path);
         if self.studio.target == Target::Stage {
             return self.fail(t!("сначала выберите модель"));
         }
@@ -440,6 +470,7 @@ impl App {
     }
 
     pub(crate) fn load_sound(&mut self, path: &Path) {
+        self.touch(path);
         match Wave::load(path) {
             Ok(wave) => {
                 self.player = Some(Player::new(wave, self.settings.volume));
@@ -460,6 +491,7 @@ impl App {
     }
 
     pub(crate) fn load_back_video(&mut self, path: &Path) {
+        self.touch(path);
         let ctx = self.view.ctx.clone();
         match self.backs.load_video(path, &ctx.unwrap_or_default()) {
             Ok(size) => {
@@ -473,6 +505,7 @@ impl App {
     // ─────────────── эффекты ───────────────
 
     pub(crate) fn read_effects(&mut self, path: &Path) {
+        self.touch(path);
         if let Err(e) = self.effects.read(path, &self.studio.project) {
             self.fail(e);
         }
@@ -794,7 +827,7 @@ impl App {
 
     pub(crate) fn keys(&mut self, ctx: &egui::Context) {
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
-        if ctx.text_edit_focused() || self.export.is_some() || self.dialogs.iter().any(Dialog::is_modal) {
+        if ctx.text_edit_focused() || self.export.is_some() || self.desk.is_open() || self.dialogs.iter().any(Dialog::is_modal) {
             return;
         }
         let mut pressed: Vec<Command> = Vec::new();
@@ -889,7 +922,9 @@ impl eframe::App for App {
         self.poll(&ctx);
         for text in sabi_ui::crash::troubles() {
             let memory = if text.contains("Memory") { t!("Ей не хватило памяти.") } else { "" };
-            let advice = t!("Сохраните проект под новым именем и перезапустите программу. Подробности останутся в журнале.");
+            let advice = t!(
+                "Сохраните проект под новым именем и перезапустите программу. Чтобы ошибку исправили, пришлите разработчику архив: Справка → собрать архив для отладки."
+            );
             self.fail(format!("{} {memory}\n{advice}\n\n{text}", t!("Видеокарта не справилась со сценой.")));
         }
         let shrunk = pmx_render::shrunk();
@@ -916,6 +951,12 @@ impl eframe::App for App {
         }
         crate::view::separate(self, &ctx);
         crate::dialogs::show(self, &ctx);
+        if let Some(source) = self.desk.wants() {
+            let draft = crate::report::gather(self, &source);
+            self.desk.give(draft);
+        }
+        let settings = &self.settings;
+        self.desk.show(&ctx, &format!("{APP_NAME} {}", version()), || serde_json::to_value(settings).unwrap_or_default());
 
         let title = self.title();
         if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {

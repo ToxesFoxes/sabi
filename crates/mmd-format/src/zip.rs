@@ -97,8 +97,149 @@ pub fn entries(data: &[u8]) -> Result<Vec<Entry>, String> {
     Ok(found)
 }
 
+const TABLE: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut n = 0;
+    while n < 256 {
+        let (mut c, mut bit) = (n as u32, 0);
+        while bit < 8 {
+            c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+            bit += 1;
+        }
+        table[n] = c;
+        n += 1;
+    }
+    table
+};
+
+fn crc_more(crc: u32, data: &[u8]) -> u32 {
+    data.iter().fold(crc, |crc, b| TABLE[usize::from(crc as u8 ^ b)] ^ crc >> 8)
+}
+
 fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |crc, b| (0..8).fold(crc ^ u32::from(*b), |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }))
+    !crc_more(!0, data)
+}
+
+// ───────────────────────────── запись ─────────────────────────────
+
+/// Файлы длиннее пишутся кусками и без сжатия: видео и так сжато, а в память целиком может не поместиться.
+const WHOLE: u64 = 64 << 20;
+
+/// Запись архива: файл за файлом, имена в UTF-8.
+pub struct Writer<W: std::io::Write> {
+    out: W,
+    at: u64,
+    names: std::collections::HashSet<String>,
+    /// Оглавление и сколько в нём файлов.
+    list: Vec<u8>,
+    count: u16,
+}
+
+fn too_big() -> std::io::Error {
+    std::io::Error::other("архив zip не вмещает больше 4 ГБ и 65 тысяч файлов")
+}
+
+impl<W: std::io::Write> Writer<W> {
+    pub fn new(out: W) -> Self {
+        Self { out, at: 0, names: Default::default(), list: Vec::new(), count: 0 }
+    }
+
+    /// Сколько байт уже записано.
+    pub fn written(&self) -> u64 {
+        self.at
+    }
+
+    fn head(&mut self, name: &str, method: u16, crc: u32, packed: u64, size: u64) -> std::io::Result<()> {
+        let small = |v: u64| u32::try_from(v).ok().filter(|v| *v != u32::MAX).ok_or_else(too_big);
+        let (at, packed, size) = (small(self.at)?, small(packed)?, small(size)?);
+        // Место должно остаться и под оглавление.
+        small(self.at + u64::from(packed) + self.list.len() as u64 + (1 << 20))?;
+        self.count = self.count.checked_add(1).filter(|n| *n < u16::MAX).ok_or_else(too_big)?;
+        let mut common = Vec::new();
+        for v in [20u16, 0x800, method, 0, 0x21] {
+            common.extend(v.to_le_bytes());
+        }
+        for v in [crc, packed, size] {
+            common.extend(v.to_le_bytes());
+        }
+        common.extend((name.len() as u16).to_le_bytes());
+        common.extend([0; 2]);
+        let head = [b"PK\x03\x04".as_slice(), &common, name.as_bytes()].concat();
+        self.out.write_all(&head)?;
+        self.at += head.len() as u64 + u64::from(packed);
+        self.list.extend([b"PK\x01\x02".as_slice(), &20u16.to_le_bytes(), &common, &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat());
+        Ok(())
+    }
+
+    /// Имя, которого в архиве ещё не было.
+    fn fresh(&mut self, name: &str) -> String {
+        let (stem, end) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+        let mut own = name.to_owned();
+        for n in 2.. {
+            if self.names.insert(own.to_lowercase()) {
+                break;
+            }
+            own = format!("{stem} ({n}){end}");
+        }
+        own
+    }
+
+    pub fn add(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        let name = self.fresh(name);
+        let packed = miniz_oxide::deflate::compress_to_vec(data, 6);
+        let (method, body) = if packed.len() < data.len() { (8, packed.as_slice()) } else { (0, data) };
+        self.head(&name, method, crc32(data), body.len() as u64, data.len() as u64)?;
+        self.out.write_all(body)
+    }
+
+    /// Добавить файл с диска. `go` зовётся по ходу дела; `false` — человек передумал.
+    pub fn copy(&mut self, name: &str, path: &Path, go: &mut dyn FnMut(u64) -> bool) -> std::io::Result<()> {
+        let stopped = || std::io::Error::from(std::io::ErrorKind::Interrupted);
+        let size = path.metadata()?.len();
+        if size <= WHOLE {
+            let data = std::fs::read(path)?;
+            return if go(size) { self.add(name, &data) } else { Err(stopped()) };
+        }
+        let mut block = vec![0; 1 << 20];
+        let mut pass = |each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>| {
+            let mut file = std::fs::File::open(path)?;
+            loop {
+                let n = std::io::Read::read(&mut file, &mut block)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                if !go(n as u64 / 2) {
+                    return Err(stopped());
+                }
+                each(&block[..n])?;
+            }
+        };
+        let (mut crc, mut long) = (!0, 0);
+        pass(&mut |part| {
+            crc = crc_more(crc, part);
+            long += part.len() as u64;
+            Ok(())
+        })?;
+        let name = self.fresh(name);
+        self.head(&name, 0, !crc, long, long)?;
+        let mut left = long;
+        pass(&mut |part| {
+            left = left.checked_sub(part.len() as u64).ok_or_else(|| std::io::Error::other("файл изменился во время записи"))?;
+            self.out.write_all(part)
+        })?;
+        if left == 0 { Ok(()) } else { Err(std::io::Error::other("файл изменился во время записи")) }
+    }
+
+    pub fn finish(mut self) -> std::io::Result<W> {
+        let mut end = std::mem::take(&mut self.list);
+        let (size, count) = (end.len() as u32, self.count.to_le_bytes());
+        end.extend(
+            [b"PK\x05\x06\0\0\0\0".as_slice(), &count, &count, &size.to_le_bytes(), &(self.at as u32).to_le_bytes(), &[0; 2]].concat(),
+        );
+        self.out.write_all(&end)?;
+        self.out.flush()?;
+        Ok(self.out)
+    }
 }
 
 /// Содержимое файла.
@@ -152,6 +293,34 @@ pub fn unpack(data: &[u8], folder: &Path) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_written_archive_is_read_back() {
+        let folder = std::env::temp_dir().join(format!("sabi-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = folder.join("видео.mp4");
+        let long: Vec<u8> = (0..(WHOLE as usize + 12_345)).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&big, &long).unwrap();
+        let mut zip = Writer::new(Vec::new());
+        zip.add("сцена/кот.txt", "мяу ".repeat(500).as_bytes()).unwrap();
+        zip.add("сцена/КОТ.txt", b"x").unwrap();
+        zip.add("пусто", b"").unwrap();
+        let mut told = 0;
+        zip.copy("видео.mp4", &big, &mut |n| {
+            told += n;
+            true
+        })
+        .unwrap();
+        assert!(zip.copy("нет", &big, &mut |_| false).is_err());
+        let data = zip.finish().unwrap();
+        let all = entries(&data).unwrap();
+        let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["сцена/кот.txt", "сцена/КОТ (2).txt", "пусто", "видео.mp4"]);
+        assert_eq!(read(&data, &all[0]).unwrap(), "мяу ".repeat(500).as_bytes());
+        assert!(all[0].packed < 100 && read(&data, &all[2]).unwrap().is_empty() && read(&data, &all[3]).unwrap() == long);
+        assert!(told.abs_diff(long.len() as u64) < 200, "{told}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     /// Собрать архив: имя байтами, содержимое, сжимать ли.
     fn archive(files: &[(&[u8], &[u8], bool)]) -> Vec<u8> {

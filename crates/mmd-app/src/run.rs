@@ -538,6 +538,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::EffectsReload => flip(&mut app.settings.effects_reload),
         C::EffectsSave => flip(&mut app.settings.effects_save),
         C::EffectsRefresh => app.effects.forget(),
+        C::DebugArchive => app.desk.begin(ctx),
         C::EffectsLog => app.dialogs.push(Dialog::EffectLog),
         C::AboutEffects => app.dialogs.push(Dialog::Message(
             t!("Эффекты MikuMikuEffect рисует Direct3D 9, как в MMD: подходят те же файлы .fx.\nАксессуар или модель с одноимённым .fx рядом получает его сразу. Назначения хранятся в файле .emm рядом с проектом, для одной модели — в .emd рядом с ней.").into(),
@@ -545,7 +546,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::About => app.dialogs.push(Dialog::Message(t!(
             "{} {}\nПереписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0.",
             APP_NAME,
-            env!("CARGO_PKG_VERSION")
+            crate::app::version()
         ))),
 
         C::Undo => {

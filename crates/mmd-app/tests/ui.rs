@@ -442,6 +442,115 @@ fn an_accessory_comes_with_its_place_and_shows_the_screen() {
     assert_eq!(again, file);
 }
 
+/// Имена файлов архива и он сам, распакованный в папку.
+fn unpacked(archive: &Path, folder: &Path) -> Vec<String> {
+    let data = std::fs::read(archive).unwrap();
+    mmd_format::zip::unpack(&data, folder).unwrap();
+    mmd_format::zip::entries(&data).unwrap().into_iter().map(|e| e.name).collect()
+}
+
+/// Дождаться, пока окно архива дойдёт до этой надписи.
+fn until(h: &mut Harness<App>, label: &str) {
+    for _ in 0..400 {
+        h.step();
+        if h.query_by_label_contains(label).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("нет надписи «{label}»");
+}
+
+#[test]
+fn a_debug_archive_opens_elsewhere_with_everything() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("архив");
+    let deep = folder.file("папка/модели");
+    std::fs::create_dir_all(deep.join("tex")).unwrap();
+    std::fs::create_dir_all(folder.file("папка/fx/lib")).unwrap();
+    let model = deep.join("образец.pmx");
+    sample(&model);
+    let mut p = Pmx::from_bytes(&std::fs::read(&model).unwrap()).unwrap();
+    p.textures = vec!["tex\\ткань.png".into(), "tex\\потеряна.png".into()];
+    p.materials[0].texture = 0;
+    std::fs::write(&model, p.to_bytes().unwrap()).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255])).save(deep.join("tex/ткань.png")).unwrap();
+    let effect = folder.file("папка/fx/свет.fx");
+    std::fs::write(&effect, "#include \"lib/общее.fxsub\"\ntechnique t { pass p { } }").unwrap();
+    std::fs::write(folder.file("папка/fx/lib/общее.fxsub"), "// пусто\n").unwrap();
+    let motion = folder.file("битое.vmd");
+    std::fs::write(&motion, "не движение").unwrap();
+
+    let mut h = window(&folder, vec![model.clone()], &Settings::default());
+    h.state_mut().close_dialogs();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_file(&effect, &ctx);
+    let project = folder.file("сцена.pmm");
+    assert!(h.state_mut().save_project(&project));
+    h.state_mut().open_file(&motion, &ctx);
+    h.state_mut().close_dialogs();
+    run(&mut h, Command::DebugArchive);
+    until(&mut h, "Сохранить архив");
+    let archive = folder.file("архив.zip");
+    h.state_mut().save_archive(archive.clone(), &ctx);
+    until(&mut h, "Архив записан");
+    click(&mut h, "Закрыть");
+
+    // Прежние файлы пропали: всё нужное должно быть в архиве.
+    std::fs::remove_dir_all(folder.file("папка")).unwrap();
+    std::fs::remove_file(&project).unwrap();
+    let out = folder.file("у разработчика");
+    let names = unpacked(&archive, &out);
+    for end in ["образец.pmx", "ткань.png", "свет.fx", "lib/общее.fxsub", "битое.vmd", "report.txt", "log.txt", "settings.json"]
+    {
+        assert!(names.iter().any(|n| n.ends_with(end)), "{end}: {names:?}");
+    }
+    let report = std::fs::read_to_string(out.join("report.txt")).unwrap();
+    assert!(report.contains("потеряна.png") && report.contains("← образец.pmx"), "{report}");
+    for name in ["scene/сцена.pmm", "scene/original/сцена.pmm"] {
+        let path = out.join(name);
+        let opened = mmd_scene::Project::open(&std::fs::read(&path).unwrap(), Some(&path), &mut |missing| panic!("не нашлось {missing:?}"));
+        let asset = opened.unwrap().project.models[0].asset.clone();
+        assert!(asset.path.starts_with(&out) && asset.path.with_file_name("tex").join("ткань.png").is_file(), "{asset:?}");
+    }
+    // Назначенный эффект тоже находится на новом месте.
+    let settings = Settings::default();
+    let mut other = window(&folder, vec![out.join("scene/сцена.pmm")], &settings);
+    wait(&mut other);
+    other.state_mut().close_dialogs();
+    let again = folder.file("ещё.pmm");
+    assert!(other.state_mut().save_project(&again));
+    let emm = pmx_effect::read_emm(&std::fs::read(again.with_extension("emm")).unwrap());
+    let used: Vec<_> = emm.main.rows.values().filter_map(|e| e.effect.clone()?).collect();
+    assert!(used.iter().any(|p| p.ends_with("свет.fx") && p.to_string_lossy().contains("scene")), "{used:?}");
+}
+
+#[test]
+fn a_scene_that_crashed_the_program_is_packed_without_opening() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("упавшая сцена");
+    let model = folder.file("образец.pmx");
+    sample(&model);
+    let mut h = window(&folder, vec![model], &Settings::default());
+    let project = folder.file("сцена.pmm");
+    assert!(h.state_mut().save_project(&project));
+    drop(h);
+    let report = folder.file("отчёт.txt");
+    std::fs::write(&report, format!("Sabi Dance\n[1.000] открыть {}\nПАДЕНИЕ", project.display())).unwrap();
+
+    let mut h = window(&folder, vec![], &Settings::default());
+    h.state_mut().after_crash(report);
+    until(&mut h, "Собрать архив");
+    click(&mut h, "Собрать архив…");
+    until(&mut h, "Сохранить архив");
+    assert_eq!(h.state().studio().project.models.len(), 0, "сцена не открывалась");
+    let (archive, ctx) = (folder.file("архив.zip"), h.ctx.clone());
+    h.state_mut().save_archive(archive.clone(), &ctx);
+    until(&mut h, "Архив записан");
+    let names = unpacked(&archive, &folder.file("у разработчика"));
+    assert!(names.iter().any(|n| n == "scene/сцена.pmm") && names.iter().any(|n| n.ends_with("образец.pmx")), "{names:?}");
+}
+
 /// Сколько на картинке зелёных точек эффекта.
 #[cfg(windows)]
 fn green(h: &mut Harness<App>, folder: &Folder) -> usize {

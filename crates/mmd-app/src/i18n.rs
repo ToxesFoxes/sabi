@@ -37,7 +37,9 @@ mod tests {
     fn used() -> Vec<String> {
         let mut found: Vec<String> = crate::command::Command::ALL.iter().map(|c| c.key().to_owned()).collect();
         let own = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|file| file.unwrap().path());
-        for file in own.chain([concat!(env!("CARGO_MANIFEST_DIR"), "/../sabi-ui/src/layouts.rs").into()]) {
+        let shared =
+            ["/../sabi-ui/src/layouts.rs", "/../sabi-report/src/desk.rs"].map(|f| (env!("CARGO_MANIFEST_DIR").to_owned() + f).into());
+        for file in own.chain(shared) {
             let text = std::fs::read_to_string(file).unwrap();
             for (at, _) in text.match_indices(concat!("t!", "(")) {
                 // Не format! и не assert!.

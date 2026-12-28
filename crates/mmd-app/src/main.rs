@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use mmd_app::settings::Settings;
-use mmd_app::{APP_NAME, App, Launch};
+use mmd_app::{APP_NAME, App, Launch, version};
 
 fn main() -> eframe::Result {
     let launch =
         Launch { settings: Settings::default_path(), files: std::env::args_os().skip(1).map(PathBuf::from).collect(), headless: false };
     if let Some(folder) = Settings::default_path().as_deref().and_then(std::path::Path::parent) {
-        sabi_ui::crash::watch(&folder.join("reports"), "dance", &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
+        sabi_ui::crash::watch(&folder.join("reports"), "dance", &format!("{APP_NAME} {}", version()));
     }
     #[cfg(windows)]
     if let Some(folder) = std::env::var_os("LOCALAPPDATA") {

@@ -2934,6 +2934,46 @@ fn legacy(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
+fn a_debug_archive_holds_the_model_with_its_edits() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("архив", |p| p.textures.push("tex\\нет.png".into()));
+    let mut harness = open(&fixture.path, "bones");
+    let before = harness.state().document().unwrap().pmx().bones.len();
+    let broken = fixture.dir.join("битая.pmx");
+    std::fs::write(&broken, "не модель").unwrap();
+    click(&mut harness, "Добавить");
+    let (ctx, count) = (harness.ctx.clone(), harness.state().document().unwrap().pmx().bones.len());
+    assert_eq!(count, before + 1);
+    harness.state_mut().load_motion(broken.clone());
+    run(&mut harness, "Собрать архив для отладки…");
+    let until = |harness: &mut Harness<App>, label: &str| {
+        for _ in 0..400 {
+            harness.step();
+            if harness.query_by_label_contains(label).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("нет надписи «{label}»");
+    };
+    until(&mut harness, "Сохранить архив");
+    let archive = fixture.dir.join("архив.zip");
+    harness.state_mut().save_archive(archive.clone(), &ctx);
+    until(&mut harness, "Архив записан");
+    let data = std::fs::read(&archive).unwrap();
+    let all = mmd_format::zip::entries(&data).unwrap();
+    let find = |end: &str| {
+        let entry = all.iter().find(|e| e.name.ends_with(end)).unwrap_or_else(|| panic!("нет {end}: {all:?}"));
+        mmd_format::zip::read(&data, entry).unwrap()
+    };
+    assert_eq!(mmd_format::pmx::Pmx::from_bytes(&find("(now).pmx")).unwrap().bones.len(), count);
+    assert_eq!(find("битая.pmx"), "не модель".as_bytes());
+    let name = fixture.path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(find(name), std::fs::read(&fixture.path).unwrap(), "файл с диска — как был");
+    assert!(String::from_utf8(find("report.txt")).unwrap().contains("нет.png"));
+}
+
+#[test]
 fn the_old_layout_has_the_old_menus_tabs_and_keys() {
     use pmx_doc::ops::List;
     let Some(_gpu) = gpu_slot() else { return };

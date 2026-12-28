@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
     }
 
     if let Some(folder) = Settings::default_path().as_deref().and_then(std::path::Path::parent) {
-        sabi_ui::crash::watch(&folder.join("reports"), "sabi", &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
+        sabi_ui::crash::watch(&folder.join("reports"), "sabi", &pmx_app::version_line());
     }
     #[cfg(windows)]
     if let Some(folder) = std::env::var_os("LOCALAPPDATA") {

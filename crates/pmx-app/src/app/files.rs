@@ -226,9 +226,15 @@ impl App {
         chosen.or_else(|| self.shared_toon_dir.clone())
     }
 
+    /// Записать, что файл открывают: и в журнал, и в список для архива.
+    pub(super) fn touch(&mut self, path: &Path) {
+        sabi_ui::crash::note(format!("открыть {}", path.display()));
+        self.desk.opened(path);
+    }
+
     /// Начать загрузку модели в фоне. Несохранённые изменения не проверяются.
     pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
-        sabi_ui::crash::note(format!("открыть {}", path.display()));
+        self.touch(&path);
         self.error = None;
         self.loading = Some(loader::start(path, self.prepare_options(), ctx.clone()));
     }
@@ -431,6 +437,7 @@ impl App {
         }
         let Loaded { path, pmx, prepared, read_warnings, source_format, fresh, issues, elapsed } = loaded;
         self.bridge.forget_model();
+        self.desk.forget();
         if self.model.as_ref().is_none_or(|m| m.source != path) {
             self.pick_effects((!fresh).then_some(&path));
         }

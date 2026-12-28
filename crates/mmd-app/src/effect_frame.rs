@@ -162,6 +162,10 @@ impl Live {
         Some(Answer { hidden: paint.is_none(), effect: paint.and_then(|p| p.effects().first().map(|e| e.path.clone())), scene: false })
     }
 
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.loaded.keys().map(|(path, _)| path.clone()).collect()
+    }
+
     /// Всё, что не удалось: сам движок и каждый эффект.
     pub fn problems(&self) -> Vec<String> {
         let mut out: Vec<String> = self.failed.iter().chain(&self.problem).cloned().collect();

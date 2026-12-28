@@ -5,6 +5,7 @@ use super::*;
 impl App {
     /// Загрузить движение VMD для проигрывания на открытой модели.
     pub fn load_motion(&mut self, path: PathBuf) {
+        self.touch(&path);
         let Some(model) = &self.model else {
             self.error = Some(t!("Чтобы проиграть движение, сначала откройте модель").to_owned());
             return;
@@ -41,6 +42,7 @@ impl App {
 
     /// Добавить второе движение к открытому; без открытого — просто открыть.
     pub fn add_motion(&mut self, path: PathBuf) {
+        self.touch(&path);
         let Some(playback) = self.playback.as_mut().filter(|p| !p.manual) else {
             self.load_motion(path);
             return;

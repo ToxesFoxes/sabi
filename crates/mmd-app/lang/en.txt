@@ -1,9 +1,6 @@
 загрузка прервалась из-за внутренней ошибки = loading stopped because of an internal error
 Ошибка видеокарты: {} = Video card error: {}
-В прошлый раз программа закрылась из-за ошибки. Что она делала перед этим, записано в файле: = Last time the program closed because of an error. What it was doing before that is written in this file:
-Пришлите его разработчику: в нём пути открытых файлов и сведения о видеокарте. = Please send it to the developer: it holds the paths of the opened files and the name of your video card.
 собираются эффекты: осталось {} = compiling effects: {} left
-Показать файл = Show the file
 новый проект = new
 открыть проект = open
 сохранить = save
@@ -559,5 +556,6 @@ AVI без сжатия = AVI, uncompressed
 Видеокарте не хватает памяти, чтобы нарисовать сцену = The video card has not enough memory to draw the scene
 видеокарта не может нарисовать картинку {}×{}: {} = the video card cannot draw a {}×{} picture: {}
 Ей не хватило памяти. = It ran out of memory.
-Сохраните проект под новым именем и перезапустите программу. Подробности останутся в журнале. = Save the project under a new name and restart the program. The details stay in the log.
 Видеокарта не справилась со сценой. = The video card could not cope with the scene.
+Сохраните проект под новым именем и перезапустите программу. Чтобы ошибку исправили, пришлите разработчику архив: Справка → собрать архив для отладки. = Save the project under a new name and restart the program. To get the error fixed, send the developer an archive: Help → make a debug archive.
+собрать архив для отладки = make a debug archive

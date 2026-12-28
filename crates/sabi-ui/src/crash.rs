@@ -20,12 +20,18 @@ static TROUBLES: Mutex<(Vec<String>, Vec<String>)> = Mutex::new((Vec::new(), Vec
 /// Отчёт о прошлом запуске, который оборвался.
 static LEFT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Где лежат записи и как называются.
+static PLACE: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
 /// Сколько отчётов хранить.
 const KEPT: usize = 10;
 
 /// Начать запись. `name` — начало имени файлов: у каждой программы оно своё.
 pub fn watch(folder: &Path, name: &str, about: &str) {
     let found = left(folder, name);
+    if let Ok(mut place) = PLACE.lock() {
+        *place = Some((folder.to_owned(), name.to_owned()));
+    }
     if begin(folder, name, about).is_some() {
         let usual = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -57,6 +63,24 @@ fn begin(folder: &Path, name: &str, about: &str) -> Option<()> {
     let _ = writeln!(file, "{about}\n{}", system::about());
     *RUN.lock().ok()? = Some(Run { file, path, start: Instant::now() });
     Some(())
+}
+
+/// Журнал этого запуска.
+pub fn log() -> String {
+    let path = RUN.lock().ok().and_then(|run| Some(run.as_ref()?.path.clone()));
+    path.and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// Отчёты о прошлых запусках с ошибками, свежие впереди.
+pub fn reports() -> Vec<PathBuf> {
+    let Some((folder, name)) = PLACE.lock().ok().and_then(|p| p.clone()) else { return Vec::new() };
+    let ours = |p: &PathBuf| {
+        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        ["crash", "errors"].iter().any(|kind| file.starts_with(&format!("{name}-{kind}-")))
+    };
+    let mut all: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(ours).collect();
+    all.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    all
 }
 
 /// Записать шаг: что программа начинает делать.
