@@ -521,7 +521,7 @@ fn accessories(app: &mut App, ui: &mut Ui) -> bool {
     s.text(102.0, 82.0, 17.0, t!("после"));
     let after = app.studio.project.settings.accessories_after;
     if let Some(v) = s.number(t!("после какого"), 120.0, 78.0, 25.0, after as f32, 0) {
-        app.studio.project.settings.accessories_after = (v.max(1.0) as usize).min(ids.len() + 1) as _;
+        app.studio.project.settings.accessories_after = (v.max(0.0) as usize).min(ids.len());
     }
     s.text(102.0, 94.0, 71.0, t!("-го — уже поверх моделей"));
     match s.finish([105.0, 117.0], [140.0, 117.0], 30.0) {

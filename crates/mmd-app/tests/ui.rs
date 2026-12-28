@@ -387,3 +387,63 @@ fn an_accessory_comes_with_its_place_and_shows_the_screen() {
     assert!(screen < file / 2, "на щите виден кадр: {screen} против {file}");
     assert_eq!(again, file);
 }
+
+/// Сколько на картинке зелёных точек эффекта.
+#[cfg(windows)]
+fn green(h: &mut Harness<App>, folder: &Folder) -> usize {
+    (0..4).for_each(|_| h.step());
+    let path = folder.file("кадр.png");
+    h.state_mut().save_picture(&path).unwrap();
+    image::open(path).unwrap().to_rgb8().pixels().filter(|p| p.0[1] > 240 && p.0[0] < 20 && p.0[2] < 20).count()
+}
+
+#[test]
+#[cfg(windows)]
+fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("эффекты");
+    let mut h = with_model(&folder, Look::Legacy);
+    let ctx = h.ctx.clone();
+    h.state_mut().studio_mut().project.settings.size = [320, 180];
+    let fx = folder.file("зелёный.fx");
+    let text = "float4x4 m : WORLDVIEWPROJECTION;\nfloat4 VS(float4 p : POSITION) : POSITION { return mul(p, m); }\n\
+        float4 PS() : COLOR { return float4(0, 1, 0, 1); }\n\
+        technique T < string MMDPass = \"object\"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n\
+        technique S < string MMDPass = \"object_ss\"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n";
+    std::fs::write(&fx, text).unwrap();
+    assert_eq!(green(&mut h, &folder), 0);
+    h.state_mut().open_file(&fx, &ctx);
+    let all = green(&mut h, &folder);
+    assert!(all > 1000, "модель рисует её эффект: {all}");
+    run(&mut h, Command::EffectsOn);
+    assert_eq!(green(&mut h, &folder), 0, "эффекты выключены");
+    run(&mut h, Command::EffectsOn);
+
+    let row = |h: &Harness<App>, end: &str| {
+        let found = h
+            .query_all_by_role(Role::Button)
+            .any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("образец.pmx") && l.ends_with(end)));
+        assert!(found, "в списке нет строки с «{end}»");
+    };
+    run(&mut h, Command::EffectMapping);
+    row(&h, "зелёный.fx");
+    h.get_by_role_and_label(Role::CheckBox, "образец.pmx").click();
+    (0..3).for_each(|_| h.step());
+    row(&h, "(hide)");
+    assert_eq!(green(&mut h, &folder), all, "без «применить» сцена прежняя");
+    click(&mut h, "применить");
+    assert_eq!(green(&mut h, &folder), 0, "модель скрыта");
+    click(&mut h, "отмена");
+
+    let project = folder.file("сцена.pmm");
+    assert!(h.state_mut().save_project(&project));
+    let mapping = folder.file("сцена.emm");
+    assert!(mapping.is_file(), "назначения лежат рядом с проектом");
+    let saved = std::fs::read(&mapping).unwrap();
+    let mut emm = pmx_effect::read_emm(&saved);
+    emm.main.rows.values_mut().for_each(|e| e.shown = Some(true));
+    std::fs::write(&mapping, pmx_effect::write_emm(&emm)).unwrap();
+    h.state_mut().open_file(&project, &ctx);
+    wait(&mut h);
+    assert_eq!(green(&mut h, &folder), all, "назначения прочитаны вместе с проектом");
+}

@@ -260,8 +260,8 @@ impl Cast {
         // Галочка «тень» у аксессуара — это и тень на земле, и собственная: и бросать, и принимать.
         let place = |a: &Accessory| actor(a.id, a.additive, a.now.shadow, a.now.shadow);
         let on = |a: &&Accessory| a.now.visible;
-        // Номер в настройке считается с единицы: с него аксессуары рисуются после моделей.
-        let split = settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+        // Столько первых аксессуаров рисуется до моделей.
+        let split = settings.accessories_after.min(project.accessories.len());
         let before: Vec<Actor> = project.accessories[..split].iter().filter(on).filter_map(place).collect();
         let mut actors: Vec<Actor> =
             project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow, true)).collect();

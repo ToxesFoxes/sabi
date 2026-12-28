@@ -75,6 +75,8 @@ pub enum Dialog {
     Rig(crate::rig::Rig),
     Video(crate::export::Plan),
     Settings,
+    Effects(crate::mapping::Mapping),
+    EffectLog,
 }
 
 impl Dialog {
@@ -134,6 +136,8 @@ impl Dialog {
             Dialog::Rig(_) => C::PhysicsModel.label().into(),
             Dialog::Video(_) => C::ExportVideo.label().into(),
             Dialog::Settings => C::Settings.label().into(),
+            Dialog::Effects(_) => C::EffectMapping.label().into(),
+            Dialog::EffectLog => C::EffectsLog.label().into(),
         }
     }
 }
@@ -183,7 +187,7 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     let rig = matches!(dialog, Dialog::Rig(_));
     if app.settings.look == Look::Legacy || rig {
         let mut edge = egui::Frame::window(&ctx.global_style()).inner_margin(0.0);
-        if rig {
+        if rig || matches!(dialog, Dialog::Effects(_)) {
             // Окно физики в обоих видах одно, светлое.
             edge = edge.fill(egui::Color32::from_gray(240));
         }
@@ -219,6 +223,11 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
     let close = t!("закрыть");
     let done = [t!("ОК"), t!("отмена")];
     match dialog {
+        Dialog::Effects(mapping) => crate::mapping::show(app, ui, mapping),
+        Dialog::EffectLog => {
+            crate::mapping::log(app, ui);
+            true
+        }
         Dialog::Message(text) => {
             ui.set_max_width(460.0);
             ui.label(text.as_str());
@@ -596,8 +605,8 @@ fn accessories(app: &mut App, ui: &mut Ui) {
         app.studio.edit(|s| s.project.accessories.swap(a, b));
     }
     ui.horizontal(|ui| {
-        ui.label(t!("рисовать после моделей, начиная с номера"));
-        ui.add(DragValue::new(&mut app.studio.project.settings.accessories_after).range(1..=count + 1));
+        ui.label(t!("сколько первых рисовать до моделей"));
+        ui.add(DragValue::new(&mut app.studio.project.settings.accessories_after).range(0..=count));
     });
 }
 

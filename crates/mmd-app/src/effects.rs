@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mmd_scene::{Asset, Id, Project};
-use pmx_effect::{Emm, EmmAside, Table};
+use pmx_effect::{Emd, Emm, EmmAside, Table};
 
 /// Кадр, для которого назначаются эффекты: основной или сторонний кадр чьего-то эффекта.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +28,8 @@ pub struct Effects {
     pub main: Table<Id>,
     /// То, что человек назначил в сторонних кадрах; остальное решает сам эффект.
     pub asides: BTreeMap<(Id, String), Table<Id>>,
+    /// Назначения поменяли после сохранения.
+    pub changed: bool,
     #[cfg(windows)]
     pub(crate) live: crate::effect_frame::Live,
 }
@@ -38,6 +40,7 @@ impl Default for Effects {
             on: true,
             main: Table::default(),
             asides: BTreeMap::new(),
+            changed: false,
             #[cfg(windows)]
             live: crate::effect_frame::Live::default(),
         }
@@ -46,7 +49,7 @@ impl Default for Effects {
 
 /// Все объекты в порядке рисования.
 pub fn objects(project: &Project) -> Vec<(Id, &Arc<Asset>)> {
-    let split = project.settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+    let split = project.settings.accessories_after.min(project.accessories.len());
     let accessory = |a: &'_ mmd_scene::Accessory| a.id;
     let (before, after) = project.accessories.split_at(split);
     let mut all: Vec<_> = before.iter().map(|a| (accessory(a), &a.asset)).collect();
@@ -62,7 +65,7 @@ pub fn file_name(asset: &Asset) -> String {
 
 impl Effects {
     pub fn clear(&mut self) {
-        (self.main, self.asides) = (Table::default(), BTreeMap::new());
+        (self.main, self.asides, self.changed) = (Table::default(), BTreeMap::new(), false);
         self.forget();
     }
 
@@ -86,25 +89,13 @@ impl Effects {
         }
     }
 
-    pub fn table_mut(&mut self, tab: &Tab) -> &mut Table<Id> {
-        match tab {
-            Tab::Main => &mut self.main,
-            Tab::Aside(owner, target) => self.asides.entry((*owner, target.clone())).or_default(),
-        }
-    }
-
     /// Эффекты нового объекта, как в MME: из `.emd` рядом с ним, иначе из одноимённого `.fx`.
     pub fn adopt(&mut self, id: Id, asset: &Asset) {
         let near = |extension: &str| Some(asset.path.with_extension(extension)).filter(|p| p.is_file());
         if let Some(path) = near("emd")
             && let Ok(bytes) = std::fs::read(&path)
         {
-            let emd = pmx_effect::read_emd(&bytes);
-            let place = |p: PathBuf| asset.folder().join(p);
-            self.main.row_mut(&id, None).effect = Some(emd.whole.map(place));
-            for (part, file) in emd.parts {
-                self.main.row_mut(&id, Some(part)).effect = Some(file.map(place));
-            }
+            take(&mut self.main, id, &pmx_effect::read_emd(&bytes), &path);
         } else if let Some(path) = near("fx") {
             self.main.row_mut(&id, None).effect = Some(Some(path));
         }
@@ -256,6 +247,24 @@ impl Effects {
         };
         mmd_format::write_file(path, &pmx_effect::write_emm(&emm)).map_err(|e| t!("не удалось сохранить: {}", e))
     }
+}
+
+/// Назначить объекту то, что записано в файле модели.
+pub fn take(table: &mut Table<Id>, id: Id, emd: &Emd, file: &Path) {
+    let place = |p: &PathBuf| file.parent().unwrap_or(Path::new("")).join(p);
+    table.row_mut(&id, None).effect = Some(emd.whole.as_ref().map(place));
+    for (part, effect) in &emd.parts {
+        table.row_mut(&id, Some(*part)).effect = Some(effect.as_ref().map(place));
+    }
+}
+
+/// Назначения одного объекта для файла модели.
+pub fn give(table: &Table<Id>, id: Id, file: &Path) -> Emd {
+    let short = |p: &PathBuf| file.parent().and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(p).to_owned();
+    let rows = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id);
+    let parts = rows.filter_map(|((_, part), e)| Some(((*part)?, e.effect.as_ref()?.as_ref().map(short))));
+    let whole = table.row(&id, None).and_then(|e| e.effect.clone()).map_or_else(|| table.default.clone(), |e| e);
+    Emd { whole: whole.as_ref().map(short), parts: parts.collect() }
 }
 
 /// Папка, от которой путь к файлу записан как `end`.

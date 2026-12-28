@@ -20,6 +20,7 @@ mod files;
 mod i18n;
 mod legacy;
 mod lips;
+mod mapping;
 mod media;
 mod modern;
 mod rig;

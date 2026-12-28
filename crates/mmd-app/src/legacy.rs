@@ -6,7 +6,7 @@ use mmd_scene::{BoneRef, Panel, Target};
 
 use crate::app::App;
 use crate::colors::Colors;
-use crate::command::{Command as C, Item, MENUS};
+use crate::command::{Command as C, EFFECTS, Item, MENUS};
 use crate::curve;
 use crate::dialogs::subject;
 use crate::i18n::shown;
@@ -31,6 +31,12 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
                 egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 60.0).show(ui, |ui| items(app, ui, menu.items));
             });
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(EFFECTS.key, |ui| {
+                ui.set_min_width(220.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| items(app, ui, EFFECTS.items));
+            });
+        });
     });
 }
 

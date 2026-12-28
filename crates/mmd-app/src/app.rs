@@ -435,6 +435,7 @@ impl App {
     /// Записать назначения рядом с проектом, если так велено и есть что писать.
     fn keep_effects(&mut self, project: &Path) {
         let path = project.with_extension("emm");
+        self.effects.changed = false;
         let any = !self.effects.main.rows.is_empty() || self.effects.main.default.is_some() || path.is_file();
         if self.settings.effects_save
             && any
@@ -449,6 +450,7 @@ impl App {
         let target = if let Target::Model(id) = self.studio.target { Some(id) } else { self.studio.accessory };
         let Some(id) = target else { return self.fail(t!("сначала выберите модель или аксессуар")) };
         self.effects.main.row_mut(&id, None).effect = Some(Some(path.to_owned()));
+        self.effects.changed = true;
     }
 
     /// Кадр сцены с эффектами или `None`, если их нет.
@@ -783,9 +785,14 @@ impl App {
         }
     }
 
+    /// Есть ли несохранённое: в проекте или в назначениях эффектов, которые пишутся вместе с ним.
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.studio.is_dirty() || self.effects.changed && self.settings.effects_save
+    }
+
     fn title(&self) -> String {
         let name = self.path.as_deref().map_or_else(|| t!("новый проект").to_owned(), files::name);
-        format!("{}{name} — {APP_NAME}", if self.studio.is_dirty() { "* " } else { "" })
+        format!("{}{name} — {APP_NAME}", if self.is_dirty() { "* " } else { "" })
     }
 }
 
@@ -829,7 +836,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.studio.is_dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_then(crate::dialogs::After::Exit, &ctx);
         }

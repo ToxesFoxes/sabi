@@ -70,7 +70,7 @@ impl App {
 
     /// Сделать что-то, что закрывает проект: сначала спросить о несохранённом.
     pub(crate) fn ask_then(&mut self, after: After, ctx: &egui::Context) {
-        if self.studio.is_dirty() {
+        if self.is_dirty() {
             self.dialogs.push(Dialog::Unsaved(after));
         } else {
             self.after(after, ctx);
@@ -196,6 +196,9 @@ impl App {
             C::Mipmap => own.mipmap,
             C::SelfShadow => set.self_shadow,
             C::FineShadow => own.fine_shadow,
+            C::EffectsOn => self.effects.on,
+            C::EffectsReload => own.effects_reload,
+            C::EffectsSave => own.effects_save,
             C::Wireframe => self.view.wireframe,
             C::FullScreen => self.view.full_screen,
             C::FpsFree => set.fps_limit.is_none(),
@@ -511,6 +514,15 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::ReloadTextures => app.reload_textures(),
+        C::EffectMapping => app.dialogs.push(Dialog::Effects(crate::mapping::Mapping::new(app))),
+        C::EffectsOn => flip(&mut app.effects.on),
+        C::EffectsReload => flip(&mut app.settings.effects_reload),
+        C::EffectsSave => flip(&mut app.settings.effects_save),
+        C::EffectsRefresh => app.effects.forget(),
+        C::EffectsLog => app.dialogs.push(Dialog::EffectLog),
+        C::AboutEffects => app.dialogs.push(Dialog::Message(
+            t!("Эффекты MikuMikuEffect рисует Direct3D 9, как в MMD: подходят те же файлы .fx.\nАксессуар или модель с одноимённым .fx рядом получает его сразу. Назначения хранятся в файле .emm рядом с проектом, для одной модели — в .emd рядом с ней.").into(),
+        )),
         C::About => app.dialogs.push(Dialog::Message(t!(
             "{} {}\nПереписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0.",
             APP_NAME,

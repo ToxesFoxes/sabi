@@ -402,7 +402,7 @@ impl Effects {
         }
         let light = scene.cast.light(project, scene.shown);
         let lines = crate::cast::grid();
-        let split = project.settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+        let split = project.settings.accessories_after.min(project.accessories.len());
         let frame = Frame {
             width: scene.size[0],
             height: scene.size[1],

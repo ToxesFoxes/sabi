@@ -135,6 +135,14 @@ commands! {
     About "I" "о программе",
     FineShadow "" "чёткие тени",
 
+    EffectMapping "M" "назначение эффектов",
+    EffectsOn "E" "эффекты включены",
+    EffectsReload "O" "перечитывать изменённые эффекты",
+    EffectsSave "S" "сохранять назначения с проектом",
+    EffectsRefresh "R" "перечитать все эффекты",
+    EffectsLog "L" "журнал эффектов",
+    AboutEffects "A" "об эффектах",
+
     Undo "" "отменить",
     Redo "" "вернуть",
     Play "" "проиграть или остановить",
@@ -406,6 +414,24 @@ pub const MENUS: [Menu; 8] = [
     },
 ];
 
+/// Меню MikuMikuEffect: в MMD оно стоит у правого края.
+pub const EFFECTS: Menu = Menu {
+    key: "MMEffect",
+    letter: "",
+    items: &[
+        Do(C::EffectMapping),
+        Line,
+        Do(C::EffectsOn),
+        Do(C::EffectsReload),
+        Do(C::EffectsSave),
+        Line,
+        Do(C::EffectsRefresh),
+        Do(C::EffectsLog),
+        Line,
+        Do(C::AboutEffects),
+    ],
+};
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
@@ -456,6 +482,7 @@ pub const KEYS: &[(Command, Modifiers, Key)] = &[
     (C::DeleteSecond, NONE, Key::J),
     (C::PasteElsewhere, NONE, Key::F),
     (C::DeleteKeys, NONE, Key::Delete),
+    (C::EffectsOn, CTRL.plus(SHIFT), Key::E),
     (C::ViewCamera, NONE, Key::Num0),
     (C::ViewFront, NONE, Key::Num2),
     (C::ViewBack, NONE, Key::Num8),
@@ -492,7 +519,7 @@ mod tests {
             }
         }
         let mut seen = Vec::new();
-        MENUS.iter().for_each(|m| walk(m.items, &mut seen));
+        MENUS.iter().chain([&EFFECTS]).for_each(|m| walk(m.items, &mut seen));
         for (i, c) in seen.iter().enumerate() {
             assert!(!seen[..i].contains(c), "{c:?} дважды");
         }
