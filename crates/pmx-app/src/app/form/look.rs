@@ -79,6 +79,13 @@ fn chosen_materials(p: &Pmx, chosen: &[bool], whole: bool) -> Vec<bool> {
     found
 }
 
+impl FormState {
+    /// Маскировка снята: видны все вершины.
+    pub fn forget_mask(&mut self) {
+        self.look.mask = MaskBy::Nothing;
+    }
+}
+
 impl App {
     fn apply_mask(&mut self, from: MaskBy) {
         let look = &self.form.look;
@@ -88,6 +95,14 @@ impl App {
         }
         let masked = shown_vertices(model.doc.pmx(), look).iter().map(|shown| !shown).collect();
         model.set_mask(masked);
+    }
+
+    /// Оставить видимыми только вершины этого морфа, как если бы его отметили в «Маскировке».
+    pub(in crate::app) fn mask_to_morph(&mut self, morph: usize) {
+        let count = self.model.as_ref().map_or(0, |m| m.doc.pmx().morphs.len());
+        self.form.look.mask = MaskBy::Morphs;
+        self.form.look.morphs = (0..count).map(|m| m == morph).collect();
+        self.apply_mask(MaskBy::Morphs);
     }
 
     pub(in crate::app) fn old_mask(&mut self, ctx: &egui::Context) {

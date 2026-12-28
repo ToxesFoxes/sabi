@@ -24,6 +24,7 @@ mod pose;
 mod pose_history;
 mod report;
 mod screen;
+mod sculpt;
 mod second;
 mod select;
 mod stage;
@@ -283,8 +284,6 @@ pub(crate) struct OpenModel {
     pub morph_weights: Vec<f32>,
     /// Вершинный морф правят в 3D-виде: сдвиг вершин записывается в морф.
     pub morph_edit: bool,
-    /// Морф, который собирают правкой самой модели.
-    draft: Option<form::morph::Draft>,
     /// Для какой вкладки, объектов и состояния документа построено выделение в 3D-виде.
     highlighted: Option<Highlighted>,
     load_time: Duration,
@@ -322,7 +321,6 @@ impl OpenModel {
             sets: Vec::new(),
             morph_weights: vec![0.0; pmx.morphs.len()],
             morph_edit: false,
-            draft: None,
             highlighted: None,
             load_time: Duration::ZERO,
             serial: self.serial,
@@ -396,16 +394,14 @@ impl OpenModel {
 
     /// Рёбра видимых граней каждого материала отдельно.
     fn material_edges(&self) -> Vec<Vec<[u32; 2]>> {
-        let (pmx, masked) = (self.doc.pmx(), self.masked_faces());
+        let pmx = self.doc.pmx();
         let mut edges = vec![Vec::new(); pmx.materials.len()];
-        for (n, t) in mesh::triangles(pmx).iter().enumerate() {
+        for t in mesh::triangles(pmx) {
             let Some(m) = t.material.filter(|m| !self.hidden.get(*m).copied().unwrap_or(false)) else { continue };
-            if !masked.get(n).copied().unwrap_or(false) {
-                edges[m].extend([(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
-                    let (a, b) = (pmx.faces[t.start + a], pmx.faces[t.start + b]);
-                    [a.min(b), a.max(b)]
-                }));
-            }
+            edges[m].extend([(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
+                let (a, b) = (pmx.faces[t.start + a], pmx.faces[t.start + b]);
+                [a.min(b), a.max(b)]
+            }));
         }
         for own in &mut edges {
             own.sort_unstable();
@@ -414,8 +410,8 @@ impl OpenModel {
         edges
     }
 
-    fn shown_edges(&self) -> Vec<[u32; 2]> {
-        let (pmx, masked) = (self.doc.pmx(), self.masked_faces());
+    fn shown_edges(&self, legacy: bool) -> Vec<[u32; 2]> {
+        let (pmx, masked) = (self.doc.pmx(), self.hidden_faces(legacy));
         let hidden = |m: Option<usize>| m.is_some_and(|m| self.hidden.get(m).copied().unwrap_or(false));
         let mut edges: Vec<[u32; 2]> = mesh::triangles(pmx)
             .iter()
@@ -752,6 +748,8 @@ pub struct App {
     player: Option<Box<player::Player>>,
     /// «Дополнительное окно» прежнего вида и то, чем оно отличается.
     second: Option<Box<App>>,
+    /// «Редактор морфа».
+    sculpt: Option<Box<sculpt::Sculpt>>,
     second_view: Option<Box<second::Second>>,
 }
 
@@ -905,6 +903,7 @@ impl App {
             player_app: None,
             player: None,
             second: None,
+            sculpt: None,
             second_view: None,
         }
     }

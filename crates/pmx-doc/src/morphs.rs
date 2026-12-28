@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 pub mod combine;
+pub mod shape;
 pub mod sprites;
 
 use mmd_format::pmx::{BoneOffset, GroupOffset, ImpulseOffset, MaterialOffset, MaterialOp, MorphOffsets, Pmx, UvOffset, VertexOffset};

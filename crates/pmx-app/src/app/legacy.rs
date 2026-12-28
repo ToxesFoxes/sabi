@@ -795,7 +795,7 @@ impl App {
                 self.strip_switch(ui, Face::Text(if crate::i18n::is_russian() { letter } else { latin }), title, Told::Button);
             }
             edge(ui);
-            self.strip_switch(ui, Face::Icon(Icon::Gizmo), "Показывать манипулятор", Told::Button);
+            self.strip_switch(ui, Face::Sign(12), "Показывать манипулятор", Told::Button);
             self.strip_switch(ui, Face::Icon(Icon::Quad), "Четыре вида", Told::Button);
             self.strip_switch(ui, Face::Text("Fx"), "Рисовать эффекты", Told::Button);
         });
@@ -824,8 +824,8 @@ impl App {
                         }
                     }
                     Shown::Mode => {
-                        let menu = ui.menu_button(t!("Режим"), |ui| self.mode_menu(ui));
-                        menu.response.on_hover_text(t!("Режим отображения"));
+                        let button = flat_button(ui, Face::Drop(t!("Режим")), t!("Режим"), t!("Режим отображения"), false, true);
+                        egui::Popup::menu(&button).show(|ui| self.mode_menu(ui));
                     }
                 }
             }
@@ -899,8 +899,12 @@ impl App {
 pub(super) fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
     let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
     let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
-    let text = if let Face::Text(text) = face { Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)) } else { None };
-    let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0).max(23.0));
+    let arrow = if matches!(face, Face::Drop(_)) { 10.0 } else { 0.0 };
+    let text = match face {
+        Face::Text(text) | Face::Drop(text) => Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)),
+        _ => None,
+    };
+    let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0 + arrow).max(23.0));
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), sense);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, told));
@@ -915,18 +919,27 @@ pub(super) fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, 
     match face {
         Face::Icon(icon) => crate::icons::paint(ui.painter(), rect.shrink2(egui::vec2(3.5, 3.0)), icon, ink),
         Face::Sign(at) => sign(ui.painter(), rect.center(), at, if enabled { 1.0 } else { 0.4 }),
+        Face::Drop(_) => {
+            let at = egui::pos2(rect.right() - 8.0, rect.center().y + 0.5);
+            let corners = [(-3.0, -1.5), (3.0, -1.5), (0.0, 1.5)].map(|(x, y)| at + egui::vec2(x, y));
+            ui.painter().add(egui::Shape::convex_polygon(corners.to_vec(), ink, egui::Stroke::NONE));
+        }
+        Face::Text("○") => drop(ui.painter().circle_stroke(rect.center(), 4.2, egui::Stroke::new(1.0, ink))),
         Face::Text(_) => {}
     }
-    if let Some(text) = text {
-        ui.painter().galley(rect.center() - text.size() * 0.5, text, ink);
+    // Кружок в шрифте мельче остальных знаков, поэтому он нарисован.
+    if let Some(text) = text.filter(|_| face != Face::Text("○")) {
+        ui.painter().galley(rect.center() - (text.size() + egui::vec2(arrow, 0.0)) * 0.5, text, ink);
     }
     response.on_hover_text(tip).on_disabled_hover_text(tip)
 }
 
 /// Что нарисовано на кнопке полосы.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Face {
     Text(&'static str),
+    /// Подпись со стрелкой: под кнопкой открывается меню.
+    Drop(&'static str),
     Icon(Icon),
     /// Цветной значок нижней полосы.
     Sign(usize),
@@ -970,46 +983,66 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
     use egui::{Color32, Stroke, vec2};
     let color = |r, g, b| Color32::from_rgb(r, g, b).gamma_multiply(strength);
     let ring = |color| {
-        painter.circle(at, 4.8, Color32::TRANSPARENT, Stroke::new(1.0, color));
-        painter.circle_filled(at, 2.1, color);
+        painter.circle(at, 4.2, Color32::TRANSPARENT, Stroke::new(1.0, color));
+        painter.circle_filled(at, 2.0, color);
     };
-    let dots = |color| {
-        for (x, y) in [(-4.0, -3.0), (0.0, -4.5), (4.0, -2.0), (-2.0, 0.5), (2.5, 1.5), (-4.5, 3.5), (0.5, 4.5), (4.5, 4.5)] {
-            painter.rect_filled(egui::Rect::from_center_size(at + vec2(x, y), vec2(2.0, 2.0)), 0.0, color);
+    // Мелкая сетка точек: ромбом у всех вершин, квадратом у выбранных.
+    let dots = |color, round: bool| {
+        // Отдельные точки egui размывает до невидимости, а сетку треугольников — нет.
+        let mut mesh = egui::Mesh::default();
+        for (x, y) in (-6..6i32).flat_map(|y| (-6..6i32).map(move |x| (x, y))) {
+            let inside = !round || (x as f32 + 0.5).abs() + (y as f32 + 0.5).abs() < 7.5;
+            if inside && (x + 2 * y).rem_euclid(3) != 0 {
+                mesh.add_colored_rect(egui::Rect::from_min_size(at.round() + vec2(x as f32, y as f32), vec2(1.0, 1.0)), color);
+            }
         }
+        painter.add(mesh);
     };
-    let hatch = |color| {
+    let hatch = |color, tall: f32| {
         (0..4).for_each(|i| {
-            let from = at + vec2(-5.0 + 3.0 * i as f32, 3.0);
-            painter.line_segment([from, from + vec2(1.5, -6.0)], Stroke::new(1.2, color));
+            let from = at + vec2(-6.0 + 3.0 * i as f32, tall);
+            painter.line_segment([from, from + vec2(3.0, -2.0 * tall)], Stroke::new(1.0, color));
         })
     };
-    let capsule = |fill: Color32, line: Color32| {
-        let rect = egui::Rect::from_center_size(at, vec2(7.0, 12.0));
-        painter.rect(rect, 3.5, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let capsule = |fill: Color32, shine: Color32| {
+        painter.rect_filled(egui::Rect::from_center_size(at, vec2(7.0, 13.0)), 3.5, fill);
+        painter.rect_filled(egui::Rect::from_center_size(at + vec2(0.0, 1.5), vec2(2.0, 6.0)), 1.0, shine);
     };
     match which {
         0 => ring(color(64, 72, 204)),
-        1 => dots(color(96, 200, 40)),
-        2 => dots(color(255, 150, 0)),
+        1 => dots(color(130, 230, 50), true),
+        2 => dots(color(255, 160, 70), false),
         3 => ring(color(140, 140, 140)),
         4 => {
-            let points = [vec2(-5.0, -4.0), vec2(5.0, -4.0), vec2(0.0, 5.0)].map(|v| at + v);
-            painter.add(egui::Shape::convex_polygon(points.to_vec(), color(255, 90, 90), Stroke::new(1.0, color(200, 30, 30))));
+            let points = [vec2(-5.5, 4.0), vec2(0.0, -4.5), vec2(5.5, 4.0)].map(|v| at + v);
+            painter.add(egui::Shape::convex_polygon(points.to_vec(), color(255, 0, 0), Stroke::NONE));
         }
-        5 => hatch(color(120, 120, 120)),
-        6 => hatch(color(220, 190, 30)),
-        7 => capsule(Color32::TRANSPARENT, color(90, 170, 20)),
-        8 => capsule(color(150, 230, 60), color(90, 170, 20)),
+        5 => hatch(color(130, 130, 130), 2.0),
+        6 => hatch(color(255, 205, 110), 4.0),
+        7 => capsule(color(120, 235, 20), color(225, 255, 170)),
+        8 => capsule(color(150, 245, 225), color(190, 255, 240)),
         9 => {
-            let rect = egui::Rect::from_center_size(at, vec2(8.0, 8.0));
-            painter.rect(rect, 1.0, color(240, 214, 40), Stroke::new(1.0, color(120, 100, 0)), egui::StrokeKind::Inside);
+            // Жёлтый кубик.
+            let line = Stroke::new(1.0, color(120, 100, 0));
+            let lid = [vec2(-4.0, -2.5), vec2(-1.0, -5.0), vec2(5.0, -4.0), vec2(2.5, -1.5)].map(|v| at + v);
+            painter.add(egui::Shape::convex_polygon(lid.to_vec(), color(255, 240, 90), line));
+            let face = [vec2(-4.0, -2.5), vec2(2.5, -1.5), vec2(2.0, 5.0), vec2(-4.0, 4.0)].map(|v| at + v);
+            painter.add(egui::Shape::convex_polygon(face.to_vec(), color(235, 205, 0), line));
+            let side = [vec2(2.5, -1.5), vec2(5.0, -4.0), vec2(4.5, 2.0), vec2(2.0, 5.0)].map(|v| at + v);
+            painter.add(egui::Shape::convex_polygon(side.to_vec(), color(190, 160, 0), line));
         }
         11 => {
-            // Шар с резкой границей света и тени.
-            painter.circle(at, 5.5, color(255, 214, 190), Stroke::new(1.0, color(120, 80, 60)));
-            let shade: Vec<_> = (0..=12).map(|k| at + 5.0 * egui::Vec2::angled(-0.6 + std::f32::consts::PI * k as f32 / 12.0)).collect();
-            painter.add(egui::Shape::convex_polygon(shade, color(214, 140, 110), Stroke::NONE));
+            // «MMD» лесенкой.
+            let font = egui::FontId::new(8.0, egui::FontFamily::Name("classic".into()));
+            for (letter, x, y) in [("M", -5.0, -2.5), ("M", 0.0, 0.0), ("D", 5.0, 2.5)] {
+                painter.text(at + vec2(x, y), egui::Align2::CENTER_CENTER, letter, font.clone(), color(40, 40, 40));
+            }
+        }
+        12 => {
+            // Ручка: синий круг с крестом.
+            painter.line_segment([at - vec2(6.5, 0.0), at + vec2(6.5, 0.0)], Stroke::new(2.0, color(0, 220, 0)));
+            painter.line_segment([at - vec2(0.0, 6.5), at + vec2(0.0, 6.5)], Stroke::new(2.0, color(230, 0, 0)));
+            painter.circle_stroke(at, 7.0, Stroke::new(1.8, color(0, 0, 230)));
         }
         _ => {
             // Вес цветом: от синего к красному.

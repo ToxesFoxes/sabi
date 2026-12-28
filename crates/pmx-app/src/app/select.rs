@@ -407,6 +407,7 @@ impl App {
     }
 
     pub(super) fn unmask(&mut self) {
+        self.form.forget_mask();
         if let Some(model) = &mut self.model {
             model.set_mask(vec![false; model.masked.len()]);
             model.hidden.fill(false);

@@ -24,6 +24,8 @@ pub(super) struct Archived {
 pub(super) struct Classic {
     pub archive: Vec<Archived>,
     pub archive_open: bool,
+    /// Архив открыт из «Редактора морфа»: добавить к модели нельзя, только заменить.
+    pub lone: bool,
     pub chosen: usize,
     /// Все выбранные строки архива, его вид и что в нём показано.
     pub picked: BTreeSet<usize>,
@@ -47,6 +49,7 @@ impl Default for Classic {
         Self {
             archive: Vec::new(),
             archive_open: false,
+            lone: false,
             chosen: 0,
             picked: BTreeSet::new(),
             view: None,
@@ -743,7 +746,7 @@ impl App {
         }
         self.tag_rows = None;
         (d.build, self.view.build) = (false, None);
-        self.cancel_draft();
+        self.sculpt = None;
         self.windows = Default::default();
         (self.classic.archive_open, self.classic.clearing) = (false, false);
         self.question = None;

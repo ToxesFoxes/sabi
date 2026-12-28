@@ -3165,7 +3165,7 @@ fn old_menu_actions_change_the_model() {
     run(&mut harness, "Архив…");
     harness.run();
     shot(&mut harness, "legacy_archive");
-    click(&mut harness, "Открыть");
+    click(&mut harness, "Заменить");
     assert_eq!(*pmx(&harness), kept);
     undo(&mut harness);
     assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 1.0));
@@ -5078,35 +5078,81 @@ fn legacy_morph_editor_builds_a_morph_from_what_was_changed() {
     let mut harness = open(&fixture.path, "vertices");
     legacy(&mut harness);
     let before = pmx(&harness).clone();
+    let left = |h: &mut Harness<'_, App>, run: &dyn Fn(&mut App)| {
+        run(h.state_mut().sculpted().expect("редактор открыт")[0]);
+        h.run();
+    };
+    let shape = |h: &mut Harness<'_, App>, side: usize| {
+        h.state_mut().sculpted().expect("редактор открыт")[side].document().unwrap().pmx().vertices[1].position
+    };
     run(&mut harness, "Собрать морф правкой…");
     fill(&mut harness, "Имя морфа", "сдвиг");
     harness.key_press(Key::Enter);
     harness.run();
-    harness.state_mut().pick_vertices([1, 2]);
-    run(&mut harness, "Параметры объекта…");
+    let ctx = harness.ctx.clone();
+    left(&mut harness, &|a| {
+        a.pick_vertices([1, 2]);
+        assert!(a.run_command("Параметры объекта…", &ctx));
+    });
     pull_grip(&mut harness, "Тянуть: Движ X", vec2(40.0, 0.0));
-    run(&mut harness, "Параметры объекта…");
-    let shaped = pmx(&harness).vertices[1].position;
+    left(&mut harness, &|a| assert!(a.run_command("Параметры объекта…", &ctx)));
+    let shaped = shape(&mut harness, 0);
     assert_ne!(shaped, before.vertices[1].position);
-    press(&mut harness, Role::Button, "Сосчитать");
-    shot(&mut harness, "операция-морфа");
-    assert!(!harness.state_mut().save_as(fixture.path.with_file_name("рано.pmx")), "посреди правки модель не сохраняется");
+    assert_eq!(pmx(&harness), &before, "лепят копию, а не саму модель");
+    press(&mut harness, Role::Button, "Обновить");
+    assert_eq!(shape(&mut harness, 1), before.vertices[1].position, "ползунок пока на нуле");
+    let track = harness.get_by_role_and_label(Role::Slider, "Проверка морфа").rect();
+    drag(&mut harness, track.left_center() + vec2(9.0, 0.0), track.right_center() + vec2(4.0, 0.0));
+    assert_eq!(shape(&mut harness, 1), shaped, "справа морф в полную силу");
+    shot(&mut harness, "редактор-морфа");
+
+    // Клавиши слышит редактор, а не главное окно.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
     harness.run();
-    press(&mut harness, Role::Button, "OK");
+    press(&mut harness, Role::Button, "Нет");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    harness.run();
+    assert_eq!(shape(&mut harness, 0), before.vertices[1].position);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(shape(&mut harness, 0), shaped);
+
     press(&mut harness, Role::Button, "Добавить");
+    press(&mut harness, Role::Button, "Да");
+    press(&mut harness, Role::Button, "Нет");
+    assert!(harness.state_mut().sculpted().is_none());
     let p = pmx(&harness);
-    assert_eq!(p.vertices[1].position, before.vertices[1].position, "модель вернулась");
+    assert_eq!(p.vertices, before.vertices);
     assert_eq!(p.morphs.len(), before.morphs.len() + 1);
     let morph = p.morphs.last().unwrap();
     let mmd_format::pmx::MorphOffsets::Vertex(rows) = &morph.offsets else { panic!("морф вершин") };
     assert_eq!((morph.name.as_str(), rows.len(), rows[0].vertex), ("сдвиг", 2, 1));
     assert!((rows[0].offset[0] - (shaped[0] - before.vertices[1].position[0])).abs() < 1e-5);
 
-    // Готовый морф открывается в том же окне; отказ возвращает модель.
+    // Готовый морф открывается в том же окне; отказ ничего не меняет.
     run(&mut harness, "Открыть редактор морфа");
-    assert_eq!(pmx(&harness).vertices[1].position, shaped);
+    assert_eq!(shape(&mut harness, 0), shaped);
+    shot(&mut harness, "редактор-морфа-правка");
     press(&mut harness, Role::Button, "Отмена");
-    assert_eq!(pmx(&harness).vertices[1].position, before.vertices[1].position);
+    press(&mut harness, Role::Button, "Да");
+    assert!(harness.state_mut().sculpted().is_none());
+    assert_eq!(pmx(&harness).morphs.len(), before.morphs.len() + 1);
+
+    // Другая модель с той же сеткой сразу становится морфом.
+    let mut other = before.clone();
+    other.vertices[3].position[1] += 1.0;
+    let file = fixture.path.with_file_name("улыбка.pmx");
+    other.save(&file).unwrap();
+    run(&mut harness, "Собрать морф правкой…");
+    harness.state_mut().sculpt_files(vec![file]);
+    harness.run();
+    press(&mut harness, Role::Button, "Да");
+    press(&mut harness, Role::Button, "OK");
+    press(&mut harness, Role::Button, "OK");
+    press(&mut harness, Role::Button, "Нет");
+    let morph = pmx(&harness).morphs.last().unwrap();
+    assert_eq!(morph.name, "улыбка");
+    assert!(matches!(&morph.offsets, mmd_format::pmx::MorphOffsets::Vertex(rows) if rows.len() == 1 && rows[0].vertex == 3));
 }
 
 #[test]
@@ -5740,6 +5786,14 @@ fn legacy_archive_shows_copies_and_swaps_them() {
     let rows = harness.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | ")));
     let rows: Vec<_> = rows.collect();
     assert_eq!(rows.len(), 2);
+    let view = rows[0].rect().left_center() - vec2(150.0, -120.0);
+    double_click(&mut harness, view);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Параметры отображения").is_some(), "двойной щелчок открывает показ");
+    double_click(&mut harness, view);
+    harness.run_steps(3);
+    let rows: Vec<_> =
+        harness.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | "))).collect();
     rows[0].click();
     harness.run_steps(3);
     press(&mut harness, Role::Button, "Заменить");

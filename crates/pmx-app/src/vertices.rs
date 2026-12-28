@@ -199,6 +199,12 @@ impl OpenModel {
         self.doc.pmx().faces.as_chunks::<3>().0.iter().map(|t| t.iter().any(masked)).collect()
     }
 
+    /// Грани, которых не видно. В прежнем виде маска прячет только точки вершин
+    /// и не даёт их выбрать, а сама модель видна целиком.
+    pub fn hidden_faces(&self, legacy: bool) -> Vec<bool> {
+        if legacy || !self.masked.contains(&true) { Vec::new() } else { self.masked_faces() }
+    }
+
     /// Скрыть вершины, отмеченные в `masked`, и сбросить их выбор.
     pub fn set_mask(&mut self, masked: Vec<bool>) {
         self.masked = masked;

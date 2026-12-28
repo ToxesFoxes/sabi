@@ -5,6 +5,15 @@ use pmx_doc::assist;
 use super::commands::{COMMANDS, Command, Menu};
 use super::*;
 
+/// Закрыть отдельное окно от мыши, пока `on`.
+pub(super) fn hold(ctx: &egui::Context, on: bool) {
+    if on && crate::pane::is_apart(ctx) {
+        let whole = ctx.content_rect();
+        let area = egui::Area::new(egui::Id::unique("ждёт ответа")).order(egui::Order::Foreground).fixed_pos(whole.min);
+        area.show(ctx, |ui| ui.allocate_rect(whole, egui::Sense::click_and_drag()));
+    }
+}
+
 /// Забрать нажатие. Ctrl+X и Ctrl+V система отдаёт готовыми событиями «вырезать» и «вставить».
 pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
     ctx.input_mut(|i| {
@@ -375,11 +384,7 @@ impl App {
 
     /// Пока программа ждёт ответа, остальные окна не слышат мышь.
     pub(super) fn hold_window(&self, ctx: &egui::Context) {
-        if self.waits_answer() && crate::pane::is_apart(ctx) {
-            let whole = ctx.content_rect();
-            let area = egui::Area::new(egui::Id::unique("ждёт ответа")).order(egui::Order::Foreground).fixed_pos(whole.min);
-            area.show(ctx, |ui| ui.allocate_rect(whole, egui::Sense::click_and_drag()));
-        }
+        hold(ctx, self.waits_answer());
     }
 
     /// За главным окном едут его дочерние, пока не держат Shift. У 3D-окна свои.

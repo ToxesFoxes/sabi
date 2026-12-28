@@ -630,7 +630,7 @@ impl App {
             model.faces_serial += 1;
         }
         if geometry || changes.intersects(Sections::MATERIALS) || model.mask_shown != model.mask_version {
-            let hidden = if model.masked.contains(&true) { model.masked_faces() } else { Vec::new() };
+            let hidden = model.hidden_faces(old.is_some());
             self.renderer.set_mask(device, &mut model.gpu, model.doc.pmx(), &hidden);
             model.mask_shown = model.mask_version;
         }
@@ -638,7 +638,7 @@ impl App {
             let key = (model.faces_serial, model.mask_version, colored, model.hidden.clone());
             let stale = model.wire.as_ref().is_none_or(|(have, _)| *have != key);
             if stale {
-                model.wire = Some((key, if colored { Vec::new() } else { model.shown_edges() }));
+                model.wire = Some((key, if colored { Vec::new() } else { model.shown_edges(old.is_some()) }));
             }
             if (stale || geometry || !model.wire_shown)
                 && let Some((_, edges)) = &model.wire

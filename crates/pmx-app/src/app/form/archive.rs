@@ -51,8 +51,11 @@ impl App {
         let waiting = !self.messages.is_empty();
         let reveal = std::mem::take(&mut self.classic.reveal);
         let state = &self.classic;
-        let (mut open, mut deeds, mut dropped, mut look) = (true, Vec::new(), Vec::new(), false);
-        sabi_ui::classic::set_mark(ctx, 3);
+        let (mut open, mut deeds, mut dropped) = (true, Vec::new(), Vec::new());
+        let before = sabi_ui::classic::set_mark(ctx, 7);
+        if before != 0 {
+            sabi_ui::classic::set_mark(ctx, 8);
+        }
         let frame = tool::plain_frame(ctx);
         crate::pane::Window::new(t!("Архив")).frame(frame).open(&mut open).collapsible(false).resizable(true).default_size(SIZE).show(
             ctx,
@@ -72,7 +75,7 @@ impl App {
                             {
                                 if label.is_empty() {
                                     ui.separator();
-                                } else if menu_row(ui, label, "", None, true).clicked() {
+                                } else if menu_row(ui, label, "", None, deed != Deed::Join || !state.lone).clicked() {
                                     ui.close();
                                     deeds.push(deed);
                                 }
@@ -130,7 +133,6 @@ impl App {
                 view.sync_model(&ctx);
                 view.update_points();
                 view.viewport_ui(&mut inner);
-                look = ui.rect_contains_pointer(pane) && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
                 if waiting || ctx.text_edit_focused() || egui::Popup::is_any_open(&ctx) {
                     return;
                 }
@@ -146,11 +148,8 @@ impl App {
                 dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).iter().map(|f| f.path().to_owned()).collect();
             },
         );
-        if look {
-            view.run_command("Параметры отображения…", ctx);
-        }
         view.dialogs_ui(ctx, egui::ViewportId::ROOT);
-        sabi_ui::classic::set_mark(ctx, 0);
+        sabi_ui::classic::set_mark(ctx, before);
         self.classic.view = Some(view);
         for path in dropped {
             if is_pmx(&path)

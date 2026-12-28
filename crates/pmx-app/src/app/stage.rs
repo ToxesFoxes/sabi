@@ -954,7 +954,7 @@ impl App {
             self.stage_button(ui, Face::Text(t!("Д")), "Движения (M)", Act::Motion);
             edge(ui);
             let tip = t!("Манипулятор (H)");
-            if flat_button(ui, Face::Icon(Icon::Gizmo), &t!("Трансформации: {}", tip), tip, self.view.gizmo, true).clicked() {
+            if flat_button(ui, Face::Sign(12), &t!("Трансформации: {}", tip), tip, self.view.gizmo, true).clicked() {
                 self.toggle_handle();
             }
         });

@@ -1,72 +1,14 @@
 //! «Операция морфа», «Редактор материала морфа» и «Регулятор поз» прежнего вида.
 
-use mmd_format::pmx::{MaterialOffset, MaterialOp, MorphPanel, UvOffset, VertexOffset};
+use mmd_format::pmx::{MaterialOffset, MaterialOp, MorphPanel};
 use mmd_format::vpd::{Vpd, VpdBone};
 use pmx_render::glam::{Quat, Vec3};
 
+use super::super::sculpt::{Act, Sculpt, rows};
 use super::tool::tool;
 use super::*;
 
-pub(super) const PANELS: [MorphPanel; 4] = [MorphPanel::Eyebrow, MorphPanel::Eye, MorphPanel::Mouth, MorphPanel::Other];
-
-/// Место вершины и её развёртки — то, что может менять морф.
-#[derive(Clone, Copy, PartialEq)]
-struct Place {
-    position: [f32; 3],
-    normal: [f32; 3],
-    uv: [f32; 2],
-    more: [[f32; 4]; 4],
-}
-
-/// Морф, который собирают правкой самой модели: он — разница между тем, что
-/// вышло, и тем, с чего начали. После записи модель возвращается к началу.
-pub(in crate::app) struct Draft {
-    morph: Option<usize>,
-    name: String,
-    /// 0 — вершины, 1 — UV, 2..=5 — дополнительные UV.
-    kind: usize,
-    panel: usize,
-    limit: f32,
-    base: Vec<Place>,
-    /// Наработанное, пока ползунок показывает морф не в полную силу.
-    kept: Option<Vec<Place>>,
-    value: f32,
-    count: Option<usize>,
-}
-
-fn places(p: &Pmx) -> Vec<Place> {
-    p.vertices.iter().map(|v| Place { position: v.position, normal: v.normal, uv: v.uv, more: v.additional_uv }).collect()
-}
-
-fn place(p: &mut Pmx, all: &[Place]) {
-    for (v, own) in p.vertices.iter_mut().zip(all) {
-        (v.position, v.normal, v.uv, v.additional_uv) = (own.position, own.normal, own.uv, own.more);
-    }
-}
-
-fn between<const K: usize>(a: [f32; K], b: [f32; K], t: f32) -> [f32; K] {
-    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
-}
-
-/// Чем вершины отличаются от начальных больше чем на `limit`.
-fn difference(now: &[Place], base: &[Place], kind: usize, limit: f32) -> MorphOffsets {
-    let moved = |d: &[f32]| d.iter().any(|v| v.abs() > limit);
-    let pairs = now.iter().zip(base).enumerate();
-    if kind == 0 {
-        let rows = pairs.map(|(i, (a, b))| (i as u32, std::array::from_fn(|k| a.position[k] - b.position[k])));
-        return MorphOffsets::Vertex(
-            rows.filter(|(_, d): &(u32, [f32; 3])| moved(d)).map(|(vertex, offset)| VertexOffset { vertex, offset }).collect(),
-        );
-    }
-    let rows = pairs.map(|(i, (a, b))| {
-        let offset = match kind {
-            1 => [a.uv[0] - b.uv[0], a.uv[1] - b.uv[1], 0.0, 0.0],
-            n => std::array::from_fn(|k| a.more[n - 2][k] - b.more[n - 2][k]),
-        };
-        UvOffset { vertex: i as u32, offset }
-    });
-    MorphOffsets::Uv { channel: kind as u8 - 1, offsets: rows.filter(|r| moved(&r.offset)).collect() }
-}
+pub(in crate::app) const PANELS: [MorphPanel; 4] = [MorphPanel::Eyebrow, MorphPanel::Eye, MorphPanel::Mouth, MorphPanel::Other];
 
 /// Числа строки материального морфа в одном ряду: так их правят и сравнивают.
 fn flat(m: &MaterialOffset) -> [f32; 28] {
@@ -197,7 +139,7 @@ impl App {
         let Some(model) = &self.model else { return };
         let Some(i) = model.selection.morph.primary() else { return };
         match &model.doc.pmx().morphs[i].offsets {
-            MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } => self.draft_morph(Some(i)),
+            MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } => self.sculpt_morph(Some(i)),
             MorphOffsets::Material(rows) if !rows.is_empty() => {
                 let mut chosen: Vec<usize> = self.form.row.all().into_iter().filter(|n| *n < rows.len()).collect();
                 if chosen.is_empty() {
@@ -211,168 +153,67 @@ impl App {
         }
     }
 
-    /// Начать правку морфа; `None` — нового.
-    pub(in crate::app) fn draft_morph(&mut self, morph: Option<usize>) {
-        self.cancel_draft();
-        self.clear_motion();
-        let Some(model) = &mut self.model else { return };
-        let base = places(model.doc.pmx());
-        let own = morph.and_then(|i| model.doc.pmx().morphs.get(i)).cloned();
-        let kind = match own.as_ref().map(|m| &m.offsets) {
-            Some(MorphOffsets::Uv { channel, .. }) => usize::from(*channel) + 1,
-            _ => 0,
-        };
-        let draft = Draft {
-            morph,
-            name: own.as_ref().map_or_else(|| t!("Новый морф").to_owned(), |m| m.name.clone()),
-            kind,
-            panel: own.as_ref().map_or(0, |m| PANELS.iter().position(|p| *p == m.panel).unwrap_or(3)),
-            limit: 0.00001,
-            base,
-            kept: None,
-            value: 1.0,
-            count: None,
-        };
-        model.morph_weights.fill(0.0);
-        if let Some(own) = own {
-            // Модель принимает вид морфа в полную силу: его и продолжают лепить.
-            model.doc.edit("Правка морфа", Sections::VERTICES, |p| match &own.offsets {
-                MorphOffsets::Vertex(rows) => {
-                    for row in rows {
-                        if let Some(v) = p.vertices.get_mut(row.vertex as usize) {
-                            (0..3).for_each(|k| v.position[k] += row.offset[k]);
-                        }
-                    }
-                }
-                MorphOffsets::Uv { channel, offsets } => {
-                    for row in offsets {
-                        let Some(v) = p.vertices.get_mut(row.vertex as usize) else { continue };
-                        match channel {
-                            0 => (0..2).for_each(|k| v.uv[k] += row.offset[k]),
-                            n => (0..4).for_each(|k| v.additional_uv[usize::from(*n) - 1][k] += row.offset[k]),
-                        }
-                    }
-                }
-                _ => {}
-            });
-        }
-        model.draft = Some(draft);
-        self.go_to(Tab::Vertices);
-    }
-
-    /// Бросить правку морфа: модель возвращается к виду, с которого начали.
-    pub(in crate::app) fn cancel_draft(&mut self) {
-        let Some(model) = &mut self.model else { return };
-        let Some(draft) = model.draft.take() else { return };
-        if places(model.doc.pmx()) != draft.base && model.doc.pmx().vertices.len() == draft.base.len() {
-            model.doc.edit("Отменить правку морфа", Sections::VERTICES, |p| place(p, &draft.base));
-        }
-    }
-
-    fn finish_draft(&mut self) {
-        let Some(model) = &mut self.model else { return };
-        let Some(draft) = &model.draft else { return };
-        let now = draft.kept.clone().unwrap_or_else(|| places(model.doc.pmx()));
-        if now.len() != draft.base.len() {
-            self.say(t!("Число вершин изменилось: морф собрать нельзя. Отмените добавление или удаление вершин."));
-            return;
-        }
-        let offsets = difference(&now, &draft.base, draft.kind, draft.limit);
-        if offsets.is_empty() {
-            self.say(t!("Нет изменений в форме модели"));
-            return;
-        }
-        let Some(draft) = model.draft.take() else { return };
-        let panel = PANELS[draft.panel.min(3)];
-        let sections = Sections::VERTICES | List::Morphs.sections();
-        let made = model.doc.edit("Морф из правки", sections, |p| {
-            place(p, &draft.base);
-            match draft.morph.filter(|i| *i < p.morphs.len()) {
-                Some(i) => {
-                    (p.morphs[i].name, p.morphs[i].panel, p.morphs[i].offsets) = (draft.name, panel, offsets);
-                    i
-                }
-                None => add_morph(p, pmx::Morph { name: draft.name, name_en: String::new(), panel, offsets }),
-            }
-        });
-        model.reconcile();
-        model.selection.morph.set(Some(made));
-        self.go_to(Tab::Morphs);
-        self.say(t!("Морф записан, модель вернулась к исходному виду"));
-    }
-
     pub(in crate::app) fn old_shaping(&mut self, ctx: &egui::Context) {
         if !self.legacy() {
             return;
         }
-        self.old_draft(ctx);
         self.old_tint(ctx);
         self.old_poses(ctx);
     }
 
-    fn old_draft(&mut self, ctx: &egui::Context) {
-        let Some(model) = &mut self.model else { return };
-        let Some(mut draft) = model.draft.take() else { return };
-        let (mut open, mut done, mut cancel) = (true, false, false);
-        let uvs = usize::from(model.doc.pmx().header.additional_uv_count).min(4);
-        tool(ctx, t!("Операция морфа"), vec2(205.0, 293.0), &mut open, |f| {
+    /// Окошко «Добавление» или «Параметры морфа»: имя, группа, проверка и запись.
+    pub(in crate::app) fn sculpt_control(&mut self, s: &mut Sculpt, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let Some(model) = &self.model else { return };
+        let p = model.doc.pmx();
+        let mut open = true;
+        let title = if s.morph.is_some() { t!("Параметры морфа") } else { t!("Добавление") };
+        let (mut recount, mut redraw) = (false, false);
+        tool(ctx, title, vec2(205.0, 293.0), &mut open, |f| {
             f.group(9.0, 5.0, 184.0, 123.0, t!("Параметры"));
             f.label(14.0, 26.0, 58.0, t!("Модель:"));
-            f.name(76.0, 26.0, 112.0, &model.doc.pmx().info.name);
+            f.name(76.0, 26.0, 112.0, &p.info.name);
             f.label(14.0, 49.0, 58.0, t!("Имя:"));
-            if let Some(v) = f.line(t!("Имя морфа"), 78.0, 46.0, 100.0, &draft.name) {
-                draft.name = v;
+            if let Some(v) = f.line(t!("Имя морфа"), 78.0, 46.0, 100.0, &s.name) {
+                s.name = v;
             }
             f.label(14.0, 74.0, 58.0, t!("Тип:"));
             let kinds: Vec<String> =
-                [t!("Вершина").to_owned(), "UV".to_owned()].into_iter().chain((1..=uvs).map(|n| format!("UV{n}"))).collect();
-            f.when(draft.morph.is_none(), |f| {
-                if let Some(n) = f.combo(t!("Тип морфа"), 78.0, 71.0, 101.0, &kinds, Some(draft.kind)) {
-                    (draft.kind, draft.count) = (n, None);
+                [t!("Вершина").to_owned(), "UV".to_owned()].into_iter().chain((1..=4).map(|n| format!("UV{n}"))).collect();
+            f.when(s.morph.is_none(), |f| {
+                if let Some(n) = f.combo(t!("Тип морфа"), 78.0, 71.0, 101.0, &kinds, Some(s.kind)) {
+                    (s.kind, recount) = (n, true);
                 }
             });
             f.label(14.0, 100.0, 58.0, t!("Группа:"));
             let panels = [t!("Брови"), t!("Глаза"), t!("Губы"), t!("Другое")].map(str::to_owned);
-            if let Some(n) = f.combo(t!("Группа морфа"), 78.0, 97.0, 101.0, &panels, Some(draft.panel.min(3))) {
-                draft.panel = n;
+            if let Some(n) = f.combo(t!("Группа морфа"), 78.0, 97.0, 101.0, &panels, Some(s.panel.min(3))) {
+                s.panel = n;
             }
             f.group(9.0, 134.0, 184.0, 115.0, t!("Проверка"));
             f.label(117.0, 153.0, 60.0, t!("Порог"));
-            if let Some(v) = f.num(t!("Порог морфа"), 119.0, 168.0, 59.0, draft.limit) {
-                draft.limit = v.max(0.0);
+            if let Some(v) = f.num_as(t!("Порог морфа"), 119.0, 168.0, 59.0, s.typed.clone()) {
+                (s.limit, s.typed) = (v.max(0.0), format!("{}", v.max(0.0)));
             }
-            if f.press(26.0, 160.0, 75.0, 23.0, t!("Сосчитать")) {
-                let now = draft.kept.clone().unwrap_or_else(|| places(model.doc.pmx()));
-                draft.count = Some(difference(&now, &draft.base, draft.kind, draft.limit).len());
-            }
-            if let Some(v) = f.track(t!("Проверка морфа"), (22.0, 194.0, 160.0, 22.0), draft.value * 100.0, (0.0, 100.0)) {
-                let v = v.round() / 100.0;
-                let same = model.doc.pmx().vertices.len() == draft.base.len();
-                if v != draft.value && same {
-                    let (base, edited) = (&draft.base, &*draft.kept.get_or_insert_with(|| places(model.doc.pmx())));
-                    model.doc.edit_held("Проверка морфа", Sections::VERTICES, 0x6d6f_7270_6864, |p| {
-                        for ((own, a), b) in p.vertices.iter_mut().zip(base).zip(edited) {
-                            own.position = between(a.position, b.position, v);
-                            own.uv = between(a.uv, b.uv, v);
-                            own.additional_uv = std::array::from_fn(|k| between(a.more[k], b.more[k], v));
-                        }
-                    });
-                    draft.value = v;
-                    if v == 1.0 {
-                        draft.kept = None;
-                    }
-                }
+            recount |= f.press(26.0, 160.0, 75.0, 23.0, t!("Обновить"));
+            if let Some(v) = f.track(t!("Проверка морфа"), (22.0, 194.0, 160.0, 22.0), s.value * 100.0, (0.0, 100.0)) {
+                (s.value, redraw) = (v.round() / 100.0, true);
             }
             f.label(26.0, 226.0, 75.0, t!("Вершин:"));
-            f.label(100.0, 226.0, 75.0, &draft.count.map_or_else(|| "—".to_owned(), |c| c.to_string()));
-            done = f.press(38.0, 259.0, 75.0, 23.0, if draft.morph.is_some() { t!("Применить") } else { t!("Добавить") });
-            cancel = f.press(119.0, 259.0, 75.0, 23.0, t!("Отмена"));
+            f.label(100.0, 226.0, 75.0, &rows(&s.found).len().to_string());
+            if f.press(38.0, 259.0, 75.0, 23.0, if s.morph.is_some() { t!("Применить") } else { t!("Добавить") }) {
+                acts.push(Act::Make);
+            }
+            if f.press(119.0, 259.0, 75.0, 23.0, t!("Отмена")) {
+                acts.push(Act::Leave);
+            }
         });
-        model.draft = Some(draft);
-        if done {
-            self.finish_draft();
-        } else if cancel || !open {
-            self.cancel_draft();
+        if !open {
+            acts.push(Act::Leave);
+        }
+        if recount {
+            s.count(self);
+        } else if redraw {
+            s.show(self);
         }
     }
 

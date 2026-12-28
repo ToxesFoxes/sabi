@@ -59,9 +59,9 @@ fn mark() -> Id {
     Id::unique("метка окна")
 }
 
-/// Дальше рисуются окна с этой меткой; ноль — главного окна.
-pub fn set_mark(ctx: &egui::Context, of: u8) {
-    ctx.data_mut(|d| d.insert_temp(mark(), of));
+/// Дальше рисуются окна с этой меткой; ноль — главного окна. Возвращает прежнюю метку.
+pub fn set_mark(ctx: &egui::Context, of: u8) -> u8 {
+    ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(mark()), of))
 }
 
 /// Имя, своё у каждой метки.

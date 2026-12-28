@@ -315,11 +315,6 @@ impl App {
     }
 
     pub(super) fn finish_save(&mut self, save: impl FnOnce(&mut Document) -> Result<(), pmx_doc::DocumentSaveError>) -> bool {
-        if self.model.as_ref().is_some_and(|m| m.draft.is_some()) {
-            // Модель сейчас держит форму морфа: в файл ушла бы она, а не исходная.
-            self.error = Some(t!("Сначала закончите или отмените правку морфа в окне «Операция морфа»").to_owned());
-            return false;
-        }
         self.fit_format();
         let Some(model) = &mut self.model else { return false };
         match save(&mut model.doc) {
@@ -483,7 +478,6 @@ impl App {
             selection_version: 0,
             morph_weights: Vec::new(),
             morph_edit: false,
-            draft: None,
             highlighted: None,
             face_pick: None,
             old_drawn: None,

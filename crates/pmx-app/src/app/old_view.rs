@@ -160,6 +160,8 @@ impl App {
             model.highlighted = None;
             model.old_drawn = None;
             model.wire = None;
+            // Прежний вид из-за маски граней не прячет, а новый прячет.
+            model.mask_version += 1;
         }
     }
 
@@ -977,12 +979,9 @@ impl App {
             }
         };
         let colors: Vec<[f32; 3]> = pmx.vertices.iter().map(color).collect();
-        let masked = model.masked_faces();
         let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
         let mut out = Vec::with_capacity(pmx.faces.len());
-        for (_, t) in
-            mesh::triangles(pmx).iter().enumerate().filter(|(n, t)| !hidden(t.material) && !masked.get(*n).copied().unwrap_or(false))
-        {
+        for t in mesh::triangles(pmx).iter().filter(|t| !hidden(t.material)) {
             let corners = [0, 1, 2].map(|k| pmx.faces[t.start + k] as usize);
             if corners.iter().all(|v| *v < positions.len()) {
                 out.extend(corners.map(|v| {

@@ -486,7 +486,7 @@ impl App {
                 Wish::Command(title) => drop(self.run_command(title, ctx)),
                 Wish::Say(text) => self.result(text),
                 Wish::EditMorph => self.edit_morph(),
-                Wish::DraftMorph => self.draft_morph(None),
+                Wish::DraftMorph => self.sculpt_morph(None),
                 Wish::Numbers(list) => {
                     let all = self.selected_all(list);
                     ctx.copy_text(bridge::joined(&all));

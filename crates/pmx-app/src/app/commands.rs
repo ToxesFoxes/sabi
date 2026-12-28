@@ -418,7 +418,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Вершины выбранных граней", "Выбрать вершины, на которых держатся выбранные грани", "", when::model, |a, _| a.choose_vertices(|m| mesh::triangle_vertices(m.doc.pmx(), &m.chosen_faces()).into_iter().collect())),
     c(M::Classic, P::Poses, "Регулятор поз…", "Две позы и ползунки между ними", "", when::model, |a, _| a.dialogs.poses ^= true).switch(|a| a.dialogs.poses),
     c(M::Classic, P::Morphs, "Открыть редактор морфа", "Окно правки выбранного морфа", "", when::morphs, |a, _| a.edit_morph()),
-    c(M::Classic, P::Morphs, "Собрать морф правкой…", "Новый морф вершин или UV — разница между тем, что вышло, и тем, что было", "", when::model, |a, _| a.draft_morph(None)),
+    c(M::Classic, P::Morphs, "Собрать морф правкой…", "Новый морф вершин или UV — разница между тем, что вышло, и тем, что было", "", when::model, |a, _| a.sculpt_morph(None)),
     c(M::Classic, P::Morphs, "Регулятор морфа…", "Ползунки всех морфов по панелям", "", when::model, |a, _| a.dialogs.morphs ^= true).switch(|a| a.dialogs.morphs),
     c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
     c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),

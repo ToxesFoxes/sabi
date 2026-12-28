@@ -35,15 +35,16 @@ impl Message {
 impl App {
     /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
     pub(super) fn waits_answer(&self) -> bool {
-        self.legacy()
-            && (self.classic.archive_open
-                || !self.messages.is_empty()
-                || self.error.is_some()
-                || self.pending.is_some()
-                || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
-                || self.player_app.as_ref().is_some_and(|child| child.waits_answer())
-                || self.second.as_ref().is_some_and(|child| child.waits_answer())
-                || self.transform.as_ref().is_some_and(|child| child.waits_answer()))
+        self.sculpt.is_some()
+            || self.legacy()
+                && (self.classic.archive_open
+                    || !self.messages.is_empty()
+                    || self.error.is_some()
+                    || self.pending.is_some()
+                    || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
+                    || self.player_app.as_ref().is_some_and(|child| child.waits_answer())
+                    || self.second.as_ref().is_some_and(|child| child.waits_answer())
+                    || self.transform.as_ref().is_some_and(|child| child.waits_answer()))
     }
 
     fn post(&mut self, message: Message) {

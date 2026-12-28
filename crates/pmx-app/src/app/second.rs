@@ -184,8 +184,9 @@ const DEEDS: [(&str, &str, &str); 4] = [
     ("П", "Помощник выделения (F7)", "Наборы выбора…"),
 ];
 
-pub(super) fn second_window_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("дополнительное окно")
+/// Своё у главного окна и у «Редактора морфа»: их различает метка.
+fn second_window_id(ctx: &egui::Context) -> egui::ViewportId {
+    egui::ViewportId(sabi_ui::classic::own(ctx, "дополнительное окно"))
 }
 
 fn command(title: &str) -> Option<&'static commands::Command> {
@@ -254,11 +255,14 @@ impl App {
         child.settings.one_window = self.settings.one_window;
         child.take_habits(&self.settings.habits);
         child.settings.language.clone_from(&self.settings.language);
-        sabi_ui::classic::set_mark(ctx, 2);
+        let before = sabi_ui::classic::set_mark(ctx, 2);
+        if before != 0 {
+            sabi_ui::classic::set_mark(ctx, 6);
+        }
         child.second_ui(ctx, self);
-        child.dialogs_ui(ctx, second_window_id());
+        child.dialogs_ui(ctx, second_window_id(ctx));
         child.messages_ui(ctx);
-        sabi_ui::classic::set_mark(ctx, 0);
+        sabi_ui::classic::set_mark(ctx, before);
         child.share_selection(self);
         self.second = Some(child);
     }
@@ -316,9 +320,9 @@ impl App {
             .with_min_inner_size([420.0, 300.0]);
         if let Some(frame) = ctx.input(|i| i.viewport().outer_rect) {
             let first = || frame.left_top() + egui::vec2(90.0, 90.0);
-            builder = builder.with_position(crate::pane::place(ctx, second_window_id(), first));
+            builder = builder.with_position(crate::pane::place(ctx, second_window_id(ctx), first));
         }
-        let closed = ctx.show_viewport_immediate(second_window_id(), builder, |ui, class| {
+        let closed = ctx.show_viewport_immediate(second_window_id(ctx), builder, |ui, class| {
             let ctx = ui.ctx().clone();
             crate::pane::settle(&ctx);
             crate::pane::lead(&ctx, self.view_rules());
@@ -403,6 +407,13 @@ impl App {
                 self.set_old_kind(at, !self.view.kinds[at]);
             }
         }
+        self.show_keys(ctx);
+    }
+
+    /// Клавиши показа: вершины, нормали, лицевая сторона, рёбра, перспектива.
+    pub(super) fn show_keys(&mut self, ctx: &egui::Context) {
+        use egui::Key as K;
+        let plain = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         if plain(K::X) {
             self.settings.show_mut().points ^= true;
         }

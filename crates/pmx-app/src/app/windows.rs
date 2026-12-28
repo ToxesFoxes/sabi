@@ -124,6 +124,7 @@ impl App {
         self.second_window(ctx);
         self.transform_window(ctx);
         self.player_window(ctx);
+        self.sculpt_window(ctx);
         crate::pane::owned(ctx, None);
     }
 
