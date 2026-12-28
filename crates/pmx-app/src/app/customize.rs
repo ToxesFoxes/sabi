@@ -489,7 +489,7 @@ mod tests {
             let wanted = parse_keys("Ctrl+N").unwrap();
             map.active(view).into_iter().filter(|(_, m, k)| (*m, *k) == wanted).map(|(c, ..)| c.title).collect::<Vec<_>>()
         };
-        assert_eq!((run(false), run(true)), (vec!["Создать"], vec!["Ближние вершины…"]));
+        assert_eq!((run(false), run(true)), (vec!["Создать"], vec!["Оставить ближние к камере"]));
     }
 
     #[test]

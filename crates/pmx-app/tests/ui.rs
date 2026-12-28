@@ -2977,7 +2977,7 @@ fn a_debug_archive_holds_the_model_with_its_edits() {
 fn the_old_layout_has_the_old_menus_tabs_and_keys() {
     use pmx_doc::ops::List;
     let Some(_gpu) = gpu_slot() else { return };
-    let fixture = Fixture::new("legacy");
+    let fixture = Fixture::with("legacy", |p| p.vertices[0].position[2] += 3.0);
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     shot(&mut harness, "legacy");
@@ -2995,13 +2995,137 @@ fn the_old_layout_has_the_old_menus_tabs_and_keys() {
     drag(&mut harness, low, high);
     assert_eq!(harness.state().selected_vertices().len(), 4);
     shot(&mut harness, "legacy_selected");
-    // Ctrl+N в 3D-виде — «выбрать ближайшие», а не «создать».
+    // Ctrl+N в 3D-виде — «выбрать ближайшие», а не «создать»: выбранного стало меньше, модель на месте.
+    let model_before = harness.state().document().unwrap().path().map(std::path::Path::to_owned);
     harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
     harness.run();
-    assert!(harness.query_by_label("Ближние вершины").is_some() && harness.state().document().is_some());
+    assert!(harness.state().selected_vertices().len() < 4);
+    assert_eq!(harness.state().document().unwrap().path().map(std::path::Path::to_owned), model_before);
+    run(&mut harness, "Выбрать всё");
     // Меню 3D-окна: удаление объекта касается того, что выбирали в 3D-виде.
     menu(&mut harness, "3D: Правка", "Инвертировать выделение");
     assert!(harness.state().selected_vertices().is_empty());
+}
+
+fn right_click(harness: &mut Harness<'_, App>, label: &str) {
+    harness.get_by_label(label).click_secondary();
+    harness.run();
+}
+
+fn command_key(harness: &mut Harness<'_, App>, key: Key) {
+    harness.key_press_modifiers(Modifiers::COMMAND, key);
+    harness.run();
+}
+
+#[test]
+fn old_lists_have_their_own_menus_and_keys() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("старые-списки", |p| p.bones[1].parent = 0);
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let names = |h: &Harness<App>| pmx(h).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+
+    // Пока в список не щёлкнули, его клавиши не действуют; потом Ctrl+D — копия кости, а не что-то своё у окна.
+    let before = names(&harness);
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    command_key(&mut harness, Key::R);
+    assert_eq!(names(&harness).len(), before.len() + 1);
+    assert_eq!(names(&harness).last().unwrap(), "голова+");
+    undo(&mut harness);
+    assert_eq!(names(&harness), before);
+
+    // То же из меню правой кнопки, в подменю «Добавить».
+    right_click(&mut harness, "1 : голова");
+    shot(&mut harness, "legacy_bone_menu");
+    harness.get_by_role_and_label(Role::Button, "Удалить").click();
+    harness.run();
+    assert_eq!(names(&harness), ["центр"]);
+    undo(&mut harness);
+
+    // Двойной щелчок по имени родителя ведёт к нему, Ctrl+Q — обратно.
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    let link = harness.get_by_role_and_label(Role::Link, "Перейти: центр").rect().center();
+    double_click(&mut harness, link);
+    harness.run();
+    assert_eq!(harness.state().selected(List::Bones), Some(0));
+    run(&mut harness, "Вернуться после перехода");
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+}
+
+#[test]
+fn copied_numbers_fill_a_group_morph() {
+    use mmd_format::pmx::{GroupOffset, Morph, MorphOffsets, MorphPanel};
+    let Some(_gpu) = gpu_slot() else { return };
+    let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+    let fixture = Fixture::with("номера-морфов", |p| {
+        p.morphs = vec![
+            morph("а", MorphOffsets::Vertex(Vec::new())),
+            morph("б", MorphOffsets::Vertex(Vec::new())),
+            morph("группа", MorphOffsets::Group(vec![GroupOffset { morph: 0, ratio: 0.5 }])),
+        ];
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    let row = |h: &Harness<App>, name: &str| {
+        h.get_all_by_role(Role::ListBoxOption).filter_map(|n| n.accesskit_node().label()).find(|l| l.contains(name)).unwrap()
+    };
+    let second = row(&harness, "б");
+    harness.get_by_label(&second).click();
+    harness.run();
+    command_key(&mut harness, Key::X);
+    let group = row(&harness, "группа");
+    harness.get_by_label(&group).click();
+    harness.run();
+    let offset = row(&harness, "0 : 0");
+    harness.get_by_label(&offset).click();
+    harness.run();
+    let targets = |h: &Harness<App>| match &pmx(h).morphs[2].offsets {
+        MorphOffsets::Group(v) => v.iter().map(|o| (o.morph, o.ratio)).collect::<Vec<_>>(),
+        _ => panic!("не группа"),
+    };
+    // Ctrl+V во втором списке ставит скопированный морф, Ctrl+D повторяет выбранную строку.
+    harness.event(eframe::egui::Event::Paste("1".into()));
+    harness.run();
+    harness.run();
+    assert_eq!(targets(&harness), [(0, 0.5), (1, 1.0)]);
+    command_key(&mut harness, Key::D);
+    harness.run();
+    assert_eq!(targets(&harness), [(0, 0.5), (0, 0.5), (1, 1.0)]);
+}
+
+#[test]
+fn old_menu_actions_change_the_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старые-действия");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Выбрать всё");
+    run(&mut harness, "Вершины без контура");
+    assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 0.0));
+    run(&mut harness, "Сбросить все веса");
+    assert!(pmx(&harness).vertices.iter().all(|v| matches!(v.skinning, mmd_format::pmx::Skinning::Bdef1 { bone: 0 })));
+    // Копия в архиве переживает правки, а «Открыть» из архива — обычный шаг.
+    run(&mut harness, "Отложить в архив");
+    let kept = pmx(&harness).clone();
+    run(&mut harness, "Обычный контур вершин");
+    assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 1.0));
+    run(&mut harness, "Архив…");
+    harness.run();
+    shot(&mut harness, "legacy_archive");
+    click(&mut harness, "Открыть");
+    assert_eq!(*pmx(&harness), kept);
+    undo(&mut harness);
+    assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 1.0));
+    // Версия и стёртая история.
+    run(&mut harness, "Версия файла 2.1");
+    assert!((pmx(&harness).header.version - 2.1).abs() < 0.01);
+    run(&mut harness, "Стереть историю изменений…");
+    harness.run();
+    click(&mut harness, "Стереть");
+    assert!(harness.state().document().unwrap().undo_label().is_none());
 }
 
 /// Набрать в поле формы. Щелчок выделяет прежнее, поэтому новое его заменяет.
@@ -4487,7 +4611,21 @@ fn the_border_between_panels_moves() {
 }
 
 fn click_with(harness: &mut Harness<'_, App>, spot: eframe::egui::Pos2, times: usize, modifiers: Modifiers) {
-    use eframe::egui::{Event, PointerButton};
+    clicks(harness, spot, times, modifiers, eframe::egui::PointerButton::Secondary);
+}
+
+fn double_click(harness: &mut Harness<'_, App>, spot: eframe::egui::Pos2) {
+    clicks(harness, spot, 2, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+}
+
+fn clicks(
+    harness: &mut Harness<'_, App>,
+    spot: eframe::egui::Pos2,
+    times: usize,
+    modifiers: Modifiers,
+    button: eframe::egui::PointerButton,
+) {
+    use eframe::egui::Event;
     harness.hover_at(spot);
     harness.run();
     // Кадр теста длится четверть секунды, а в очереди каждое событие получает свой кадр. Чтобы
@@ -4496,7 +4634,7 @@ fn click_with(harness: &mut Harness<'_, App>, spot: eframe::egui::Pos2, times: u
     input.events.push(Event::ModifiersChanged(modifiers));
     for _ in 0..times {
         for pressed in [true, false] {
-            input.events.push(Event::PointerButton { pos: spot, button: PointerButton::Secondary, pressed, modifiers });
+            input.events.push(Event::PointerButton { pos: spot, button, pressed, modifiers });
         }
     }
     harness.step();

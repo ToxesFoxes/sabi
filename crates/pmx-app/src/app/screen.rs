@@ -5,7 +5,43 @@ use pmx_doc::assist;
 use super::commands::{COMMANDS, Command, Menu};
 use super::*;
 
+/// Забрать нажатие. Ctrl+X и Ctrl+V система отдаёт готовыми событиями «вырезать» и «вставить».
+fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    ctx.input_mut(|i| {
+        let ready = |e: &egui::Event| match e {
+            egui::Event::Cut => key == egui::Key::X,
+            egui::Event::Paste(_) => key == egui::Key::V,
+            _ => false,
+        };
+        let given = modifiers == egui::Modifiers::COMMAND && i.events.iter().any(ready);
+        if given {
+            i.events.retain(|e| !ready(e));
+        }
+        given || i.consume_key(modifiers, key)
+    })
+}
+
 impl App {
+    /// Клавиши списка, в который щёлкнули последним: в старом редакторе у каждого они свои.
+    fn list_keys(&mut self, ctx: &egui::Context) -> bool {
+        use form::Focus;
+        let hit = |keys: &str| commands::parse_keys(keys).is_some_and(|(modifiers, key)| pressed(ctx, modifiers, key));
+        match self.form.focus {
+            Focus::None => false,
+            Focus::Rows => {
+                let Some((_, act)) = menus::ROW_KEYS.into_iter().find(|(keys, _)| hit(keys)) else { return false };
+                self.form.asked = Some(act);
+                true
+            }
+            Focus::Main => {
+                let Some(list) = self.tab.list().filter(|_| self.model.is_some()) else { return false };
+                let Some((_, wish)) = menus::keys(menus::classic(list)).into_iter().find(|(keys, _)| hit(keys)) else { return false };
+                self.grant(vec![wish], ctx);
+                true
+            }
+        }
+    }
+
     pub(super) fn palette_shown(&self) -> bool {
         self.palette.is_shown()
     }
@@ -25,6 +61,9 @@ impl App {
         if self.customize.is_catching() {
             return;
         }
+        if !busy && !self.view_focus && self.legacy() && self.list_keys(ctx) {
+            return;
+        }
         for (command, modifiers, key) in self.keys.active(self.view_focus) {
             // Клавиши без Ctrl — буквы и цифры — в тексте остаются текстом, как и правка самого текста.
             let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
@@ -32,15 +71,7 @@ impl App {
             if (text && busy) || !self.offers(command) || !(command.ready)(self) {
                 continue;
             }
-            let hit = ctx.input_mut(|i| {
-                // Ctrl+X система отдаёт готовым событием «вырезать».
-                let cut = |e: &egui::Event| matches!(e, egui::Event::Cut);
-                let cutting = (modifiers, key) == (Modifiers::COMMAND, Key::X) && i.events.iter().any(cut);
-                if cutting {
-                    i.events.retain(|e| !cut(e));
-                }
-                cutting || i.consume_key(modifiers, key)
-            });
+            let hit = pressed(ctx, modifiers, key);
             if hit && editing {
                 self.finish_field_then(command.title, ctx);
             } else if hit {
@@ -61,7 +92,9 @@ impl App {
         if copy {
             self.copy_rows_to_clipboard(ctx);
         }
-        if let Some(text) = pasted {
+        if let Some(text) = pasted
+            && !self.place_from(&text)
+        {
             self.paste_rows(&text);
         }
     }

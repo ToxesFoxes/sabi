@@ -1,0 +1,722 @@
+//! Действия пунктов меню PMX Editor, которых не было у нас: архив, место
+//! выбранного, ближайшие к камере, UV-декаль, веса к ближайшей кости,
+//! переход к объекту по его имени и обратно.
+
+use std::time::SystemTime;
+
+use pmx_doc::ops::classic::{self, Nearest};
+use pmx_doc::ops::shape;
+use pmx_render::glam::Vec2;
+
+use super::*;
+use crate::settings::Habits;
+
+/// Модель, отложенная в архив: он живёт, пока открыта программа.
+pub(super) struct Archived {
+    pmx: Pmx,
+    source: PathBuf,
+    path: Option<PathBuf>,
+    at: SystemTime,
+}
+
+pub(super) struct Classic {
+    archive: Vec<Archived>,
+    archive_open: bool,
+    chosen: usize,
+    /// Спросить, стереть ли историю.
+    pub clearing: bool,
+    /// Область текстуры, на которую ложится UV-декаль: u и v от и до.
+    decal: [f32; 4],
+    /// Насколько «Сгладить вес» приближает его к среднему.
+    leveling: f32,
+    /// Откуда ушли по имени объекта.
+    came_from: Option<(Tab, Option<usize>)>,
+    /// Следующая вставка из буфера обмена — место для выбранного.
+    awaits_place: bool,
+}
+
+impl Default for Classic {
+    fn default() -> Self {
+        Self {
+            archive: Vec::new(),
+            archive_open: false,
+            chosen: 0,
+            clearing: false,
+            decal: [0.0, 1.0, 0.0, 1.0],
+            leveling: 0.5,
+            came_from: None,
+            awaits_place: false,
+        }
+    }
+}
+
+/// Какие соединения и тела создать на костях.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OnBones {
+    Bodies(pmx::BodyMode),
+    Joints,
+    Chain,
+}
+
+/// Куда встаёт новая кость.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewBone {
+    End,
+    Here,
+    Copy,
+    CopyToEnd,
+    Link,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoneType {
+    Turns,
+    Moves,
+    Ik,
+    Twist,
+    Hidden,
+}
+
+/// Дописать в морф строки с этими объектами.
+pub(super) fn add_targets(p: &mut Pmx, morph: usize, targets: &[usize]) {
+    use pmx::MorphOffsets as M;
+    for &target in targets {
+        let Some(row) = pmx_doc::morphs::add_row(p, morph) else { return };
+        let target = target as i32;
+        match &mut p.morphs[morph].offsets {
+            M::Group(v) | M::Flip(v) => v[row].morph = target,
+            M::Bone(v) => v[row].bone = target,
+            M::Material(v) => v[row].material = target,
+            M::Impulse(v) => v[row].rigid_body = target,
+            M::Vertex(v) => v[row].vertex = target as u32,
+            M::Uv { offsets: v, .. } => v[row].vertex = target as u32,
+        }
+    }
+}
+
+/// Три числа из текста: через запятую, пробел или табуляцию.
+fn numbers_in(text: &str) -> Option<[f32; 3]> {
+    let found: Vec<f32> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '<' | '>' | '{' | '}'))
+        .filter_map(|w| w.trim_start_matches(['X', 'Y', 'Z', 'x', 'y', 'z', ':', '=']).parse().ok())
+        .filter(|v: &f32| v.is_finite())
+        .collect();
+    found.get(..3)?.try_into().ok()
+}
+
+impl App {
+    /// Переключить привычку PMX Editor и запомнить это.
+    pub(super) fn habit(&mut self, of: fn(&mut Habits) -> &mut bool) {
+        *of(&mut self.settings.habits) ^= true;
+        self.store_settings();
+    }
+
+    // ───────────────────────────── файл ─────────────────────────────
+
+    pub(super) fn set_version(&mut self, version: f32) {
+        self.settings.habits.auto_version = false;
+        self.store_settings();
+        let Some(needed) = self.edit("Версия файла", Sections::HEADER, |p| {
+            p.header.version = version;
+            p.required_version()
+        }) else {
+            return;
+        };
+        if needed > version {
+            self.say(t!("В версию {} модель не помещается: в ней есть мягкие тела, QDEF или другое из 2.1", version));
+        }
+    }
+
+    /// Перед записью подобрать версию и число дополнительных UV, если это просили.
+    pub(super) fn fit_format(&mut self) {
+        let Habits { auto_version, auto_uv, .. } = self.settings.habits;
+        let Some(model) = &mut self.model else { return };
+        let p = model.doc.pmx();
+        let version = if auto_version { p.required_version() } else { p.header.version };
+        let count = if auto_uv { classic::used_uv(p) } else { p.header.additional_uv_count };
+        if (version, count) != (p.header.version, p.header.additional_uv_count) {
+            model
+                .doc
+                .edit("Формат файла", Sections::HEADER, |p| (p.header.version, p.header.additional_uv_count) = (version, count));
+        }
+    }
+
+    // ───────────────────────────── архив и история ─────────────────────────────
+
+    /// Модель открыта: по привычке старого редактора её первая копия ложится в архив.
+    pub(super) fn archive_opened(&mut self) {
+        self.classic.came_from = None;
+        if self.settings.habits.archive_fresh {
+            self.classic.archive.clear();
+        }
+        if self.settings.habits.archive_auto && self.legacy() {
+            self.archive_push();
+        }
+    }
+
+    pub(super) fn archive_push(&mut self) {
+        let Some(model) = &self.model else { return };
+        let (pmx, path) = (model.doc.pmx().clone(), model.doc.path().map(Path::to_owned));
+        self.classic.archive.push(Archived { pmx, source: model.source.clone(), path, at: SystemTime::now() });
+    }
+
+    pub(super) fn show_archive(&mut self) {
+        self.classic.archive_open = true;
+        self.classic.chosen = self.classic.archive.len().saturating_sub(1);
+    }
+
+    fn archive_take(&mut self, at: usize, join: bool) {
+        // Прежнее состояние тоже остаётся в архиве, как в старом редакторе.
+        self.archive_push();
+        let (Some(kept), Some(model)) = (self.classic.archive.get(at), &mut self.model) else { return };
+        if join {
+            let options = pmx_doc::merge::MergeOptions {
+                source_dir: kept.source.parent().map(Path::to_owned),
+                target_dir: Some(model.base_dir()),
+                ..Default::default()
+            };
+            let report = model
+                .doc
+                .edit("Добавить модель из архива", Sections::ALL, |p| pmx_doc::merge::append(p, &kept.pmx, &options));
+            model.reconcile();
+            self.say(t!("Добавлено: {}", report));
+            return;
+        }
+        model.doc.edit("Открыть из архива", Sections::ALL, |p| p.clone_from(&kept.pmx));
+        if self.settings.habits.archive_path && kept.source != model.source {
+            model.source.clone_from(&kept.source);
+            model.doc.set_path(kept.path.clone());
+            model.reconcile();
+            self.reload_textures();
+        } else {
+            model.reconcile();
+        }
+        self.frame_model = true;
+    }
+
+    pub(super) fn classic_ui(&mut self, ctx: &egui::Context) {
+        if self.model.is_none() {
+            (self.classic.archive_open, self.classic.clearing) = (false, false);
+        }
+        if self.classic.clearing {
+            let (mut open, mut sure, mut cancel) = (true, false, false);
+            dialogs::window(t!("Стереть историю изменений"), &mut open).resizable(false).show(ctx, |ui| {
+                ui.label(t!("Отменить уже сделанное будет нельзя. Сама модель и точки возврата на диске останутся."));
+                ui.horizontal(|ui| {
+                    sure = ui.button(t!("Стереть")).clicked();
+                    cancel = ui.button(t!("Отмена")).clicked();
+                });
+            });
+            self.classic.clearing = open && !sure && !cancel;
+            if let (true, Some(model)) = (sure, &mut self.model) {
+                model.doc.clear_history();
+                self.pose_history = Default::default();
+                self.say(t!("История стёрта"));
+            }
+        }
+        if !self.classic.archive_open {
+            return;
+        }
+        let (mut open, mut take, mut drop) = (true, None, false);
+        let Classic { archive, chosen, .. } = &mut self.classic;
+        dialogs::window(t!("Архив"), &mut open).show(ctx, |ui| {
+            ui.weak(t!("Копии модели, отложенные за этот запуск программы. На диск они не пишутся."));
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (n, kept) in archive.iter().enumerate() {
+                    let ago = kept.at.elapsed().map_or(0, |d| d.as_secs() / 60);
+                    let name = crate::app::file_name(&kept.source);
+                    let title = t!("{}. {} — {} мин назад, вершин {}", n + 1, name, ago, kept.pmx.vertices.len());
+                    if ui.selectable_label(*chosen == n, title).on_hover_text(kept.source.display().to_string()).clicked() {
+                        *chosen = n;
+                    }
+                }
+            });
+            let any = *chosen < archive.len();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(any, egui::Button::new(t!("Открыть"))).clicked() {
+                    take = Some(false);
+                }
+                if ui.add_enabled(any, egui::Button::new(t!("Добавить к модели"))).clicked() {
+                    take = Some(true);
+                }
+                drop = ui.add_enabled(any, egui::Button::new(t!("Убрать из архива"))).clicked();
+            });
+        });
+        self.classic.archive_open = open && take.is_none();
+        let at = self.classic.chosen;
+        if drop {
+            self.classic.archive.remove(at);
+            self.classic.chosen = at.min(self.classic.archive.len().saturating_sub(1));
+        } else if let Some(join) = take {
+            self.archive_take(at, join);
+        }
+    }
+
+    // ───────────────────────────── переход по имени ─────────────────────────────
+
+    /// Перейти к объекту, имя которого щёлкнули дважды.
+    pub(super) fn jump(&mut self, tab: Tab, index: usize) {
+        if self.settings.habits.no_jumps {
+            return;
+        }
+        let from = match self.tab.list() {
+            Some(list) => self.model.as_ref().and_then(|m| m.selection.get(list).primary()),
+            None => self.form.vertex,
+        };
+        self.classic.came_from = Some((self.tab, from));
+        self.show_row(tab, index);
+    }
+
+    fn show_row(&mut self, tab: Tab, index: usize) {
+        if let Some(list) = tab.list() {
+            self.select(list, Some(index));
+        } else if tab == Tab::Vertices {
+            self.form.vertex = Some(index);
+            self.choose_vertices(|_| vec![index]);
+        }
+        self.go_to(tab);
+    }
+
+    pub(super) fn can_jump_back(&self) -> bool {
+        self.classic.came_from.is_some()
+    }
+
+    pub(super) fn jump_back(&mut self) {
+        let Some((tab, index)) = self.classic.came_from.take() else { return };
+        match index {
+            Some(index) => self.show_row(tab, index),
+            None => self.go_to(tab),
+        }
+    }
+
+    // ───────────────────────────── место выбранного ─────────────────────────────
+
+    pub(super) fn copy_place(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.selection_centre() else { return };
+        self.dialogs.memory = Some(at.into());
+        ctx.copy_text(format!("{},{},{}", at.x, at.y, at.z));
+        self.say(t!("Место скопировано"));
+    }
+
+    /// Поставить всё выбранное в 3D-виде в одну точку по отмеченным осям.
+    pub(super) fn put_at(&mut self, at: [f32; 3], axes: [bool; 3]) {
+        let kinds = self.view_kinds();
+        let Some(model) = &mut self.model else { return };
+        let vertices = if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) { model.selected_vertices() } else { Vec::new() };
+        let of = |tab: Tab, all: Vec<usize>| if kinds.contains(&tab) { all } else { Vec::new() };
+        let bones = of(Tab::Bones, model.selection.bone.all());
+        let bodies = of(Tab::Bodies, model.selection.body.all());
+        let joints = of(Tab::Joints, model.selection.joint.all());
+        let count = vertices.len() + bones.len() + bodies.len() + joints.len();
+        let sections = Sections::VERTICES | Sections::BONES | Sections::BODIES | Sections::JOINTS;
+        model.doc.edit("Поставить в точку", sections, |p| {
+            let put = |place: &mut [f32; 3]| (0..3).filter(|k| axes[*k]).for_each(|k| place[k] = at[k]);
+            vertices.iter().for_each(|i| put(&mut p.vertices[*i].position));
+            bones.iter().for_each(|i| put(&mut p.bones[*i].position));
+            bodies.iter().for_each(|i| put(&mut p.rigid_bodies[*i].position));
+            joints.iter().for_each(|i| put(&mut p.joints[*i].position));
+        });
+        self.say(t!("Переставлено объектов: {}", count));
+    }
+
+    pub(super) fn put_at_copied(&mut self, axes: [bool; 3]) {
+        match self.dialogs.memory {
+            Some(at) => self.put_at(at, axes),
+            None => self.say(t!("Сначала скопируйте место")),
+        }
+    }
+
+    /// Попросить буфер обмена: его текст придёт событием вставки.
+    pub(super) fn put_at_clipboard(&mut self, ctx: &egui::Context) {
+        self.classic.awaits_place = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    /// Поставить в точку, записанную тремя числами. `false` — вставка предназначалась не нам.
+    pub(super) fn place_from(&mut self, text: &str) -> bool {
+        if !std::mem::take(&mut self.classic.awaits_place) {
+            return false;
+        }
+        match numbers_in(text) {
+            Some(at) => {
+                self.dialogs.memory = Some(at);
+                self.put_at(at, [true; 3]);
+            }
+            None => self.say(t!("В буфере обмена нет трёх чисел")),
+        }
+        true
+    }
+
+    /// Из выбранного оставить самое близкое к камере, а без `only_one` — ближнюю половину.
+    pub(super) fn keep_nearest(&mut self, only_one: bool) {
+        let kinds = self.view_kinds();
+        let (eye, ahead) = (self.camera.eye(), (self.camera.target - self.camera.eye()).normalize_or_zero());
+        let Some(model) = &mut self.model else { return };
+        let keep = |all: Vec<usize>, place: &dyn Fn(usize) -> [f32; 3]| -> Vec<usize> {
+            let depth: Vec<f32> = all.iter().map(|i| (Vec3::from(place(*i)) - eye).dot(ahead)).collect();
+            let (near, far) = depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(n, f), d| (n.min(*d), f.max(*d)));
+            let mut kept: Vec<usize> =
+                all.iter().zip(&depth).filter(|(_, d)| **d <= if only_one { near } else { (near + far) * 0.5 }).map(|(i, _)| *i).collect();
+            if only_one {
+                kept.truncate(1);
+            }
+            kept
+        };
+        if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) {
+            let p = model.doc.pmx();
+            let kept = keep(model.selected_vertices(), &|i| p.vertices[i].position);
+            model.remember_selection();
+            model.select_vertices(kept, SelectMode::Replace);
+        }
+        let p = model.doc.pmx();
+        for (tab, list) in [(Tab::Bones, List::Bones), (Tab::Bodies, List::Bodies), (Tab::Joints, List::Joints)] {
+            if kinds.contains(&tab) {
+                let kept = keep(model.selection.get(list).all(), &|i| match list {
+                    List::Bones => p.bones[i].position,
+                    List::Bodies => p.rigid_bodies[i].position,
+                    _ => p.joints[i].position,
+                });
+                model.selection.of(list).set_many(kept, None);
+            }
+        }
+    }
+
+    // ───────────────────────────── сетка ─────────────────────────────
+
+    /// Видимая камерой область выбранных вершин ложится на заданную область текстуры.
+    pub(super) fn decal(&mut self) {
+        let [u0, u1, v0, v1] = self.classic.decal;
+        let view = PickView::new(&self.camera, self.view_rect.width(), self.view_rect.height());
+        let chosen = self.selected_vertices();
+        let Some(p) = self.document().map(Document::pmx) else { return };
+        let seen: Vec<(usize, Vec2)> = chosen.iter().filter_map(|v| Some((*v, view.project(p.vertices[*v].position)?))).collect();
+        let (low, high) = seen.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(l, h), (_, at)| (l.min(*at), h.max(*at)));
+        let size = (high - low).max(Vec2::splat(1e-6));
+        self.edit("UV-декаль", Sections::VERTICES, |p| {
+            for (v, at) in &seen {
+                let share = (*at - low) / size;
+                p.vertices[*v].uv = [u0 + (u1 - u0) * share.x, v0 + (v1 - v0) * share.y];
+            }
+        });
+        self.say(t!("Развёрнуто вершин: {}", seen.len()));
+    }
+
+    pub(super) fn ask_decal(&mut self) {
+        let [u0, u1, v0, v1] = self.classic.decal;
+        let fields = [("U от", u0, 0.01), ("U до", u1, 0.01), ("V от", v0, 0.01), ("V до", v1, 0.01)];
+        self.ask("Область декали", &fields, |a, v| a.classic.decal = [v[0], v[1], v[2], v[3]]);
+    }
+
+    pub(super) fn ask_copy_uv(&mut self) {
+        self.ask(
+            "Скопировать UV",
+            &[("Из набора (0 — основной)", 0.0, 0.05), ("В набор (0–4)", 1.0, 0.05)],
+            |a, v| {
+                let [from, to] = [v[0], v[1]].map(|n| n.round().clamp(0.0, 4.0) as usize);
+                let sections = Sections::VERTICES | Sections::HEADER;
+                a.count_edit("Скопировать UV", sections, |p, v, _| classic::copy_uv(p, v, from, to));
+            },
+        );
+    }
+
+    /// Нормаль, с которой останется вершина, собранная из выбранных: общая, если так привыкли.
+    pub(super) fn average_before_join(&mut self) {
+        if self.settings.habits.average_normals {
+            self.on_vertices("Собрать в одну вершину", Sections::VERTICES, |p, v| {
+                classic::common_normal(p, v);
+            });
+        }
+    }
+
+    /// Собрать выбранные грани в один новый материал; `apart` — оторвав их от остальных.
+    pub(super) fn truncate_faces(&mut self, apart: bool) {
+        let mut made = None;
+        self.on_faces("Усечь в новый материал", |p, f| {
+            if apart {
+                shape::detach(p, f, false);
+            }
+            made = classic::truncate(p, f);
+        });
+        if let (Some(at), Some(model)) = (made, &mut self.model) {
+            model.selection.material.set(Some(at));
+        }
+    }
+
+    pub(super) fn remove_repeated(&mut self, same_material: bool) {
+        self.count_faces("Удалить повторы среди выбранных", |p, f| {
+            let extra = classic::repeated_faces(p, f, same_material);
+            mesh::remove_triangles(p, &extra)
+        });
+    }
+
+    /// Оставить на виду вершины, у которых толщина контура не обычная.
+    pub(super) fn mask_plain_edges(&mut self) {
+        let Some(model) = &mut self.model else { return };
+        let mask: Vec<bool> = model.doc.pmx().vertices.iter().map(|v| v.edge_scale == 1.0).collect();
+        let count = mask.iter().filter(|m| !**m).count();
+        if count > 0 {
+            model.set_mask(mask);
+        }
+        self.say(t!("Вершин с необычным контуром: {}", count));
+    }
+
+    pub(super) fn set_edges(&mut self, size: f32) {
+        self.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| {
+            v.iter().for_each(|i| p.vertices[*i].edge_scale = size);
+            v.len()
+        });
+    }
+
+    pub(super) fn flatten_normals(&mut self) {
+        self.count_faces("Нормали по граням", classic::flat_normals);
+    }
+
+    pub(super) fn one_normal(&mut self) {
+        self.count_edit("Общая нормаль", Sections::VERTICES, |p, v, _| if classic::common_normal(p, v) { v.len() } else { 0 });
+    }
+
+    // ───────────────────────────── материалы ─────────────────────────────
+
+    pub(super) fn merge_all_materials(&mut self) {
+        let Some(model) = &mut self.model else { return };
+        let all: Vec<usize> = (0..model.doc.pmx().materials.len()).collect();
+        if all.len() > 1 {
+            model.doc.edit("Объединить все материалы", Sections::ALL, |p| ops::material::merge(p, &all));
+            model.reconcile();
+            self.say(t!("Объединено материалов: {}", all.len()));
+        }
+    }
+
+    /// Выбрать в списке материалы, которые не скрыты маской.
+    pub(super) fn choose_shown_materials(&mut self) {
+        let Some(model) = &mut self.model else { return };
+        let shown: Vec<usize> = (0..model.hidden.len()).filter(|i| !model.hidden[*i]).collect();
+        model.selection.material.set_many(shown, None);
+        self.go_to(Tab::Materials);
+    }
+
+    // ───────────────────────────── кости ─────────────────────────────
+
+    /// Правка всех костей разом с сообщением, сколько изменилось.
+    pub(super) fn all_bones(&mut self, label: &'static str, apply: fn(&mut Pmx) -> usize) {
+        let count = self.edit(label, ops::skeleton::SECTIONS, apply).unwrap_or(0);
+        if let Some(model) = &mut self.model {
+            model.reconcile();
+        }
+        self.say(t!("{}: {}", crate::i18n::tr(label), count));
+    }
+
+    /// Сделать выбранные кости такими, какими их различал формат PMD.
+    pub(super) fn set_bone_type(&mut self, kind: BoneType) {
+        use pmx::BoneFlags as F;
+        let chosen = self.selected_all(List::Bones);
+        self.edit("Тип кости", Sections::BONES, |p| {
+            for i in chosen {
+                let bone = &mut p.bones[i];
+                bone.flags.set(F::ROTATABLE | F::ENABLED, true);
+                bone.flags.set(F::VISIBLE, kind != BoneType::Hidden);
+                bone.flags.set(F::MOVABLE, matches!(kind, BoneType::Moves | BoneType::Ik));
+                bone.flags.set(F::IK, kind == BoneType::Ik);
+                bone.flags.set(F::FIXED_AXIS, kind == BoneType::Twist);
+                if kind == BoneType::Ik && bone.ik.links.is_empty() && bone.ik.loop_count == 0 {
+                    (bone.ik.loop_count, bone.ik.limit_angle) = (40, 2.0);
+                }
+                if kind == BoneType::Twist && bone.fixed_axis == [0.0; 3] {
+                    bone.fixed_axis = [1.0, 0.0, 0.0];
+                }
+            }
+        });
+    }
+
+    /// Новый объект на месте выбранного или в конце списка.
+    pub(super) fn add_at(&mut self, list: List, tail: bool) {
+        let Some(model) = &mut self.model else { return };
+        let len = list.len(model.doc.pmx());
+        let at = model.selection.get(list).primary().filter(|_| !tail).unwrap_or(len);
+        if let Some(new) = model.doc.edit("Добавить в список", list.sections(), |p| ops::add(p, list, at, None)) {
+            model.selection.of(list).set(Some(new));
+            self.reveal = true;
+        }
+    }
+
+    /// Новый морф вида `kind`. Выбранные вершины, кости, материалы, тела или морфы сразу попадают в его строки.
+    pub(super) fn new_morph(&mut self, kind: u8) {
+        use pmx::MorphOffsets as M;
+        let Some(model) = &mut self.model else { return };
+        let (vertices, bones) = (model.selected_vertices(), model.selection.bone.all());
+        let (materials, bodies) = (model.selection.material.all(), model.selection.body.all());
+        let morphs = model.selection.morph.all();
+        let made = model.doc.edit("Добавить морф", List::Morphs.sections(), |p| {
+            let new = ops::add(p, List::Morphs, p.morphs.len(), None)?;
+            pmx_doc::morphs::set_kind(p, new, kind);
+            let targets = match &p.morphs[new].offsets {
+                M::Vertex(_) | M::Uv { .. } => {
+                    pmx_doc::morphs::add_vertices(p, new, &vertices);
+                    return Some(new);
+                }
+                M::Bone(_) => &bones,
+                M::Material(_) => &materials,
+                M::Impulse(_) => &bodies,
+                M::Group(_) | M::Flip(_) => &morphs,
+            };
+            add_targets(p, new, targets);
+            Some(new)
+        });
+        model.reconcile();
+        if made.is_some() {
+            model.selection.morph.set(made);
+            self.go_to(Tab::Morphs);
+        }
+    }
+
+    /// Имена выбранных тел — по их костям, а соединений — по их второму телу.
+    pub(super) fn name_by_links(&mut self, list: List) {
+        let Some(model) = &mut self.model else { return };
+        let chosen = model.selection.get(list).all();
+        model.doc.edit("Имена по связям", list.sections(), |p| {
+            for i in chosen {
+                if list == List::Bodies {
+                    let bone = usize::try_from(p.rigid_bodies[i].bone).ok().and_then(|b| p.bones.get(b));
+                    if let Some(names) = bone.map(|b| (b.name.clone(), b.name_en.clone())) {
+                        (p.rigid_bodies[i].name, p.rigid_bodies[i].name_en) = names;
+                    }
+                } else {
+                    let body = usize::try_from(p.joints[i].body_b).ok().and_then(|b| p.rigid_bodies.get(b));
+                    if let Some(names) = body.map(|b| (b.name.clone(), b.name_en.clone())) {
+                        (p.joints[i].name, p.joints[i].name_en) = names;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Выбранные строки списка — в файл CSV.
+    pub(super) fn save_rows(&mut self) {
+        let Some(text) = self.copy_rows() else { return self.say(t!("Сначала выберите строки")) };
+        let Some(path) = self.csv_dialog().set_file_name("rows.csv").save_file() else { return };
+        match std::fs::write(&path, pmx_doc::csv::to_file_bytes(&text)) {
+            Ok(()) => self.say(t!("Сохранено: {}", file_name(&path))),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub(super) fn new_bone(&mut self, how: NewBone) {
+        let Some(model) = &mut self.model else { return };
+        let (main, count) = (model.selection.bone.primary(), model.doc.pmx().bones.len());
+        let made = model.doc.edit("Добавить кость", ops::skeleton::SECTIONS, |p| match (how, main) {
+            (NewBone::End, _) | (NewBone::Here, None) => ops::add(p, List::Bones, count, None),
+            (NewBone::Here, Some(i)) => ops::add(p, List::Bones, i, None),
+            (NewBone::Copy, Some(i)) => ops::duplicate(p, List::Bones, i),
+            (NewBone::CopyToEnd, Some(i)) => classic::copy_bone_to_end(p, i),
+            (NewBone::Link, Some(i)) => classic::link_bone(p, i),
+            _ => None,
+        });
+        if made.is_some() {
+            model.selection.bone.set(made);
+            self.go_to(Tab::Bones);
+        }
+    }
+
+    pub(super) fn build_on_bones(&mut self, what: OnBones) {
+        let shown_only = self.settings.habits.shown_bones_only;
+        let Some(model) = &mut self.model else { return };
+        let p = model.doc.pmx();
+        let visible = |b: &usize| !shown_only || p.bones[*b].flags.contains(pmx::BoneFlags::VISIBLE);
+        let bones: Vec<usize> = model.selection.bone.all().into_iter().filter(visible).collect();
+        let sections = Sections::BODIES | Sections::JOINTS;
+        let (bodies, joints) = model.doc.edit("Тела и соединения на костях", sections, |p| match what {
+            OnBones::Bodies(mode) => (classic::base_bodies(p, &bones, mode), Vec::new()),
+            OnBones::Joints => (Vec::new(), classic::base_joints(p, &bones)),
+            OnBones::Chain => classic::base_chain(p, &bones),
+        });
+        self.say(if bones.is_empty() {
+            t!("Среди выбранных костей нет видимых").to_owned()
+        } else {
+            t!("Создано тел: {}, соединений: {}", bodies.len(), joints.len())
+        });
+        if let Some(model) = &mut self.model {
+            if !bodies.is_empty() {
+                model.selection.body.set_many(bodies, None);
+            }
+            if !joints.is_empty() {
+                model.selection.joint.set_many(joints, None);
+            }
+        }
+    }
+
+    pub(super) fn copy_direction(&mut self, ctx: &egui::Context) {
+        let Some(model) = &self.model else { return };
+        let found = model.selection.bone.primary().and_then(|b| classic::direction(model.doc.pmx(), b));
+        match found {
+            Some([x, y, z]) => {
+                ctx.copy_text(format!("{x},{y},{z}"));
+                self.say(t!("Направление кости скопировано"));
+            }
+            None => self.say(t!("У кости нет хвоста: направления не видно")),
+        }
+    }
+
+    // ───────────────────────────── веса ─────────────────────────────
+
+    pub(super) fn level_weights(&mut self, amount: Option<f32>) {
+        let amount = amount.unwrap_or(self.classic.leveling);
+        let Some(bone) = self.model.as_ref().and_then(|m| m.selection.bone.primary()) else {
+            self.say(t!("Выберите кость, вес которой надо выровнять"));
+            return;
+        };
+        self.count_edit("Выровнять вес кости", Sections::VERTICES, |p, v, _| {
+            classic::level_weight(p, v, bone as i32, amount)
+        });
+    }
+
+    pub(super) fn ask_leveling(&mut self) {
+        self.ask(
+            "Сила сглаживания веса",
+            &[("0 — не менять, 1 — сделать равным", self.classic.leveling, 0.01)],
+            |a, v| {
+                a.classic.leveling = v[0].clamp(0.0, 1.0);
+            },
+        );
+    }
+
+    pub(super) fn bind_nearest(&mut self, along: bool) {
+        let habits = self.settings.habits.clone();
+        let Some(model) = &self.model else { return };
+        let bones = if habits.chosen_bones_only { model.selection.bone.all() } else { (0..model.doc.pmx().bones.len()).collect() };
+        if bones.is_empty() {
+            self.say(t!("Выберите кости, между которыми делить вершины"));
+            return;
+        }
+        let how = Nearest { along, by_face: habits.weights_by_face };
+        self.count_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
+            classic::bind_to_nearest(p, v, &bones, how)
+        });
+    }
+
+    // ───────────────────────────── окна ─────────────────────────────
+
+    /// Закрыть все вспомогательные окна.
+    pub(super) fn close_windows(&mut self) {
+        let d = &mut self.dialogs;
+        for open in [&mut d.display, &mut d.select, &mut d.mask, &mut d.object, &mut d.sets, &mut d.text, &mut d.texture] {
+            *open = false;
+        }
+        (d.build, self.view.build) = (false, None);
+        self.windows = Default::default();
+        (self.classic.archive_open, self.classic.clearing) = (false, false);
+        self.question = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numbers_in;
+
+    #[test]
+    fn three_numbers_are_found_in_any_notation() {
+        assert_eq!(numbers_in("1.5, -2,3e1"), Some([1.5, -2.0, 30.0]));
+        assert_eq!(numbers_in("X:1 Y:2\tZ:3"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(numbers_in("1 2"), None);
+        assert_eq!(numbers_in("кость"), None);
+    }
+}

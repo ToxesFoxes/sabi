@@ -124,7 +124,7 @@ impl App {
         }
         let needle = self.palette.text.to_lowercase();
         let words: Vec<&str> = needle.split_whitespace().collect();
-        let menu_of = |menu: Menu| Menu::ALL.iter().find(|(m, _)| *m == menu).map_or("", |m| crate::i18n::tr(m.1));
+        let menu_of = |menu: Menu| crate::i18n::tr(menu.title());
         let fits = |text: &str| {
             let text = text.to_lowercase();
             words.iter().all(|w| text.contains(w))

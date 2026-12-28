@@ -3,10 +3,11 @@
 
 use egui::{Key, Modifiers};
 use pmx_doc::morphs::combine;
-use pmx_doc::ops::{shape, skeleton as bones, uv};
+use pmx_doc::ops::{classic, shape, skeleton as bones, uv};
 use pmx_doc::{assist, tags};
 use pmx_render::Shading;
 
+use super::classic::OnBones;
 use super::select::{Build, SelectTool};
 use super::*;
 use crate::settings::Module;
@@ -25,9 +26,15 @@ pub(crate) enum Menu {
     Plugins,
     View,
     Help,
+    /// Действия, которые стоят только в меню старого вида; найти их можно и по названию.
+    Classic,
 }
 
 impl Menu {
+    pub fn title(self) -> &'static str {
+        Self::ALL.iter().find(|(m, _)| *m == self).map_or("Старое меню", |m| m.1)
+    }
+
     pub const ALL: [(Menu, &'static str); 12] = [
         (Menu::File, "Файл"),
         (Menu::Edit, "Правка"),
@@ -217,7 +224,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Оторвать грани", "Выбранные грани перестают делить вершины с остальными", "", when::vertices, |a, _| a.on_faces("Оторвать грани", |p, f| { shape::detach(p, f, false); })).below(),
     c(M::Mesh, P::Mesh, "Оторвать каждую грань", "У каждой выбранной грани становятся свои вершины", "", when::vertices, |a, _| a.on_faces("Оторвать каждую грань", |p, f| { shape::detach(p, f, true); })),
     c(M::Mesh, P::Mesh, "Сгладить форму", "Выбранные вершины сдвигаются к среднему соседей", "", when::vertices, |a, _| a.on_vertices("Сгладить форму", Sections::VERTICES, |p, v| shape::relax(p, v, 0.5))),
-    c(M::Mesh, P::Mesh, "Собрать в одну вершину", "Все выбранные вершины сходятся в их середине и становятся одной", "", when::vertices, |a, _| { a.align([true; 3]); a.count_edit("Собрать в одну вершину", mesh::SECTIONS, |p, v, _| mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices); }).below(),
+    c(M::Mesh, P::Mesh, "Собрать в одну вершину", "Все выбранные вершины сходятся в их середине и становятся одной", "", when::vertices, |a, _| { if a.legacy() { a.average_before_join(); } a.align([true; 3]); a.count_edit("Собрать в одну вершину", mesh::SECTIONS, |p, v, _| mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices); }).below(),
     c(M::Mesh, P::Mesh, "Слить близкие вершины…", "Выбранные вершины ближе заданного расстояния становятся одной", "", when::vertices, |a, _| a.ask("Слить близкие вершины", &[("Расстояние", 0.001, 0.0005)], |a, v| { a.vertex_tools.weld_distance = v[0]; a.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, t| mesh::weld(p, v, t.weld_distance, mesh::WeldMatch { uv: t.keep_seams, normal: t.keep_edges }).1.vertices); })),
     c(M::Mesh, P::Mesh, "Удалить вершины", "Выбранные вершины вместе с их гранями", "", when::vertices, |a, _| a.count_edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| ops::remove_vertices(p, v).1.vertices)),
     c(M::Mesh, P::Mesh, "Удалить грани", "Грани, у которых выбраны все три вершины; вершины остаются", "", when::vertices, |a, _| a.count_faces("Удалить грани", mesh::remove_triangles)),
@@ -376,6 +383,55 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Help, P::Core, "Проверить обновления…", "Спросить GitHub, не вышла ли новая версия, и поставить её", "", App::can_update, |a, x| a.check_updates(true, x)),
     c(M::Help, P::Core, "Собрать архив для отладки…", "Модель, её текстуры, эффекты и журнал программы — в один файл, чтобы разработчик мог повторить ошибку", "", when::always, |a, x| a.desk.begin(x)),
     c(M::Help, P::Core, "О программе", "Версия и на чём сделано", "", when::always, |a, _| a.windows.about = true),
+
+    // ── Старые меню ──
+    c(M::Classic, P::Core, "Версия файла 2.0", "Записывать модель как PMX 2.0", "", when::model, |a, _| a.set_version(2.0)).switch(|a| !a.settings.habits.auto_version && a.document().is_some_and(|d| d.pmx().header.version < 2.05)),
+    c(M::Classic, P::Core, "Версия файла 2.1", "Записывать модель как PMX 2.1: мягкие тела и QDEF; MMD такие файлы не открывает", "", when::model, |a, _| a.set_version(2.1)).switch(|a| !a.settings.habits.auto_version && a.document().is_some_and(|d| d.pmx().header.version > 2.05)),
+    c(M::Classic, P::Core, "Архив…", "Копии модели, отложенные за этот запуск программы", "", when::model, |a, _| a.show_archive()),
+    c(M::Classic, P::Core, "Отложить в архив", "Запомнить модель такой, какая она сейчас", "", when::model, |a, _| { a.archive_push(); a.say(t!("Копия модели отложена в архив")); }),
+    c(M::Classic, P::Core, "Стереть историю изменений…", "Освободить память: отменить уже сделанное будет нельзя", "", when::model, |a, _| a.classic.clearing = true),
+    c(M::Classic, P::Core, "Обновить списки", "Перечитать картинки текстур и показать выбранную строку", "", when::model, |a, _| { a.reload_textures(); a.filter.clear(); a.reveal = true; }),
+    c(M::Classic, P::Core, "Вернуться после перехода", "Назад к объекту, от которого ушли двойным щелчком по имени", "", App::can_jump_back, |a, _| a.jump_back()),
+    c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
+    c(M::Classic, P::Core, "Объединить все материалы", "Вся модель становится одним материалом со свойствами первого", "", when::model, |a, _| a.merge_all_materials()),
+    c(M::Classic, P::Core, "Выбрать видимые материалы", "Выбрать в списке материалы, не скрытые маской", "", when::model, |a, _| a.choose_shown_materials()),
+    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", classic::hide_tips)),
+    c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", classic::offsets_to_tips)),
+    c(M::Classic, P::Core, "Скопировать место", "Середина выбранного — в память и в буфер обмена", "", when::model, |a, x| a.copy_place(x)),
+    c(M::Classic, P::Core, "Поставить в скопированное место", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true; 3])),
+    c(M::Classic, P::Core, "Поставить в скопированное место: X", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true, false, false])),
+    c(M::Classic, P::Core, "Поставить в скопированное место: Y", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([false, true, false])),
+    c(M::Classic, P::Core, "Поставить в скопированное место: Z", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([false, false, true])),
+    c(M::Classic, P::Core, "Поставить в место из буфера", "Три числа из буфера обмена — место для выбранного", "", when::model, |a, x| a.put_at_clipboard(x)),
+    c(M::Classic, P::Core, "Оставить самое близкое", "Из выбранного остаётся только ближайшее к камере", "", when::model, |a, _| a.keep_nearest(true)),
+    c(M::Classic, P::Core, "Оставить ближние к камере", "Из выбранного остаётся ближняя к камере половина", "", when::model, |a, _| a.keep_nearest(false)),
+    c(M::Classic, P::Mesh, "Вершины без контура", "Толщина контура выбранных вершин — 0", "", when::vertices, |a, _| a.set_edges(0.0)),
+    c(M::Classic, P::Mesh, "Обычный контур вершин", "Толщина контура выбранных вершин — 1", "", when::vertices, |a, _| a.set_edges(1.0)),
+    c(M::Classic, P::Mesh, "Показать необычный контур", "На виду остаются вершины, у которых толщина контура не 1", "", when::model, |a, _| a.mask_plain_edges()),
+    c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
+    c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),
+    c(M::Classic, P::Uv, "Скопировать UV между наборами…", "Перенести развёртку выбранных вершин в дополнительный набор или обратно", "", when::vertices, |a, _| a.ask_copy_uv()),
+    c(M::Classic, P::Mesh, "Усечь в новый материал", "Выбранные грани собираются в один новый материал", "", when::vertices, |a, _| a.truncate_faces(false)),
+    c(M::Classic, P::Mesh, "Усечь, оторвав вершины", "То же, но у вынесенных граней свои вершины", "", when::vertices, |a, _| a.truncate_faces(true)),
+    c(M::Classic, P::Mesh, "Удалить повторы среди выбранных", "Из выбранных граней на одних и тех же вершинах остаётся одна", "", when::vertices, |a, _| a.remove_repeated(false)),
+    c(M::Classic, P::Mesh, "Удалить повторы в одном материале", "То же, но сравниваются только грани одного материала", "", when::vertices, |a, _| a.remove_repeated(true)),
+    c(M::Classic, P::Mesh, "Нормали по граням", "Каждая вершина выбранных граней смотрит туда же, куда её грань", "", when::vertices, |a, _| a.flatten_normals()),
+    c(M::Classic, P::Mesh, "Общая нормаль", "Все выбранные вершины получают одну, среднюю нормаль", "", when::vertices, |a, _| a.one_normal()),
+    c(M::Classic, P::Physics, "Тела на костях", "По телу на каждую выбранную кость; тело следует за костью", "", when::bones, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Static))),
+    c(M::Classic, P::Physics, "Динамические тела на костях", "По телу на каждую выбранную кость; тело движет физика", "", when::bones, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Dynamic))),
+    c(M::Classic, P::Physics, "Соединения на костях", "Соединения между телами выбранных костей и их родителей", "", when::bones, |a, _| a.build_on_bones(OnBones::Joints)),
+    c(M::Classic, P::Physics, "Тела и соединения на костях", "Готовая цепочка физики по выбранным костям", "", when::bones, |a, _| a.build_on_bones(OnBones::Chain)),
+    c(M::Classic, P::Skeleton, "Скопировать направление кости", "Направление от кости к её хвосту — тремя числами в буфер обмена", "", when::bones, |a, x| a.copy_direction(x)),
+    c(M::Classic, P::Mesh, "Сбросить все веса", "Все вершины модели целиком переходят на кость 0", "", when::model, |a, _| { let all = a.document().map_or(0, |d| d.pmx().vertices.len()); a.edit("Сбросить все веса", Sections::VERTICES, |p| classic::reset_weights(p, &(0..all).collect::<Vec<_>>())); }),
+    c(M::Classic, P::Mesh, "Сбросить веса выбранных", "Выбранные вершины целиком переходят на кость 0", "", when::vertices, |a, _| a.on_vertices("Сбросить веса выбранных", Sections::VERTICES, classic::reset_weights)),
+    c(M::Classic, P::Mesh, "Выровнять вес кости", "Вес главной из выбранных костей у выбранных вершин становится одинаковым", "", when::vertices, |a, _| a.level_weights(Some(1.0))),
+    c(M::Classic, P::Mesh, "Приблизить вес кости к среднему", "То же, но не до конца: насколько — задаёт сила сглаживания", "", when::vertices, |a, _| a.level_weights(None)),
+    c(M::Classic, P::Mesh, "Сила сглаживания веса…", "Насколько вес приближается к среднему за один раз", "", when::always, |a, _| a.ask_leveling()),
+    c(M::Classic, P::Mesh, "Привязать к ближайшей кости", "Каждая выбранная вершина целиком переходит на кость, начало которой ближе", "", when::vertices, |a, _| a.bind_nearest(false)),
+    c(M::Classic, P::Mesh, "Привязать к ближайшей кости по оси", "То же, но расстояние считается до всей кости, а не до её начала", "", when::vertices, |a, _| a.bind_nearest(true)),
+    c(M::Classic, P::Core, "Рисовать эффекты", "Показывать модель с назначенными эффектами", "", when::always, |a, _| a.toggle_effects()).switch(|a| a.effects_on()),
+    c(M::Classic, P::Core, "Обновить эффекты", "Прочитать файлы эффектов заново", "", when::always, |a, _| a.reload_effects()),
+    c(M::Classic, P::Core, "Закрыть дополнительные окна", "Убрать все вспомогательные окна", "", when::always, |a, _| a.close_windows()),
 ];
 
 /// Действия команд, которым мало одной строки.
@@ -472,13 +528,13 @@ impl App {
     }
 
     /// Правка выбранных вершин.
-    fn on_vertices(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx, &[usize])) {
+    pub(super) fn on_vertices(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx, &[usize])) {
         let chosen = self.selected_vertices();
         self.edit(label, sections, |p| apply(p, &chosen));
     }
 
     /// Правка выбранных граней (все три вершины выбраны). Выбор остаётся на тех же и на новых вершинах граней.
-    fn on_faces(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize])) {
+    pub(super) fn on_faces(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize])) {
         let Some(model) = &mut self.model else { return };
         let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
         if faces.is_empty() {

@@ -4,6 +4,10 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- In the PMX Editor look the menus of both windows have the original order and rows, including the ones that were missing: the model archive, clearing the history, the file version, copying and applying a position, the UV decal, cutting faces out, resetting and evening out weights, binding to the nearest bone, bodies and joints on bones, tip bones. They can be found by name in the new look too.
+- The lists of that look have their original right-click menus and keys (Ctrl+I, P, D, R, L, J, K, X, N…). The keys work in the list you clicked last. IK links, morph offsets, frame items and anchors have menus and keys as well, and copied indices can be pasted into them.
+- Double-clicking the name of a parent, target or morph item goes to it; Edit → Lists goes back. Bones listed before their parent are red.
+- SDEF → BDEF2, "Select nearest" and "Truncate" in the old menus do what they did in PMX Editor; before, they ran other commands.
 - Help → Make a debug archive: the model with its unsaved changes, the file it was opened from, textures, effects, the log and a screenshot in one `.zip` for the developer. You choose what goes in, and nothing is sent anywhere. After a crash the program offers to make it.
 - When the video card runs out of memory, textures or the 3D view become smaller; before, the program closed. The log of a run with such errors is kept in the `reports` folder.
 - The ten standard toon ramps have exactly the shades of MikuMikuDance; before, they were approximate.

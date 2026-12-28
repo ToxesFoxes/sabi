@@ -38,7 +38,7 @@ pub(super) struct Dialogs {
     factors: [f32; 3],
     /// Повторять преобразование с другой стороны модели.
     mirrored: bool,
-    memory: Option<[f32; 3]>,
+    pub memory: Option<[f32; 3]>,
     set_name: String,
     letters: String,
     font: Option<PathBuf>,
@@ -83,7 +83,7 @@ impl Default for Dialogs {
     }
 }
 
-fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
+pub(super) fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
     // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
     let place = egui::pos2(430.0 + shift * 55.0, 120.0 + shift * 32.0);
@@ -144,6 +144,7 @@ impl App {
         self.text_ui(ctx);
         self.take_ui(ctx);
         self.texture_ui(ctx);
+        self.classic_ui(ctx);
     }
 
     /// Окна, которым нужна модель, закрываются вместе с ней.
@@ -289,7 +290,7 @@ impl App {
     }
 
     /// Середина того, что держит манипулятор.
-    fn selection_centre(&self) -> Option<Vec3> {
+    pub(super) fn selection_centre(&self) -> Option<Vec3> {
         let model = self.model.as_ref()?;
         Some(self.gizmo.grab(self.view_tab(), model)?.pivot())
     }

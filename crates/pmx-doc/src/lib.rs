@@ -339,6 +339,20 @@ impl Document {
         self.forgotten
     }
 
+    /// Забыть все шаги: отменить сделанное станет нельзя, сама модель не меняется.
+    pub fn clear_history(&mut self) {
+        self.forgotten += self.undo.len();
+        self.undo.clear();
+        self.redo.clear();
+        self.branch = None;
+        self.merge = None;
+    }
+
+    /// Считать файлом документа другой: модель взята из архива. Она считается несохранённой.
+    pub fn set_path(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+    }
+
     /// Перейти к состоянию после `steps` первых шагов из [`Document::steps`].
     pub fn go_to(&mut self, steps: usize) -> bool {
         let start = self.revision;

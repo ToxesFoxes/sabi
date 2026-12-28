@@ -360,24 +360,27 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
             if a.near { " N" } else { "" }
         )
     };
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false };
+    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
     let rect = form.at(347.0, 87.0, 101.0, 76.0);
-    let mut remove = false;
-    let mut menu = |ui: &mut Ui| {
-        if ui.button(t!("Удалить")).clicked() {
-            remove = true;
-            ui.close();
-        }
-    };
+    let mut asked = state.asked.take();
+    let can = [RowAct::Do(ListAction::Remove), RowAct::Do(ListAction::Up), RowAct::Do(ListAction::Down), RowAct::All];
+    let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, &can, &mut asked);
     if let Some((n, modifiers)) = form.c.list(t!("Анкеры"), rect, &rows, Some(&mut menu)) {
         pick(&mut state.row, n, count, modifiers);
+        state.focus = Focus::Rows;
         let a = &b.anchors[n];
         (state.anchor_body, state.anchor_vertex) = (a.rigid_body.max(0) as usize, a.vertex as usize);
         state.anchor_near = a.near;
     }
-    if remove {
-        let order = skeleton::reorder(count, &state.row.all(), ListAction::Remove);
-        doc.edit("Убрать привязки", s, |p| p.soft_bodies[i].anchors = order.iter().map(|n| b.anchors[*n]).collect());
+    let asked = asked.filter(|a| on && can.contains(a));
+    if asked == Some(RowAct::All) {
+        state.row.set_many(0..count, main);
+    }
+    if let Some(RowAct::Do(what)) = asked {
+        let order = skeleton::reorder(count, &state.row.all(), what);
+        doc.edit(if what == ListAction::Remove { "Убрать привязки" } else { "Порядок привязок" }, s, |p| {
+            p.soft_bodies[i].anchors = order.iter().map(|n| b.anchors[*n]).collect()
+        });
         skeleton::follow(&mut state.row, &order);
     }
     form.label(459.0, 93.0, 38.0, t!("Кркс:"));

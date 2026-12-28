@@ -152,6 +152,47 @@ impl Module {
 /// Сколько недавних файлов помнить.
 const RECENT: usize = 12;
 
+/// Переключатели из меню PMX Editor; изначально — как там.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Habits {
+    /// При записи ставить наименьшую подходящую версию и убирать пустые дополнительные UV.
+    pub auto_version: bool,
+    pub auto_uv: bool,
+    /// Архив: очищать при открытии модели, класть в него открытую, возвращать вместе с файлом.
+    pub archive_fresh: bool,
+    pub archive_auto: bool,
+    pub archive_path: bool,
+    /// Двойной щелчок по имени объекта не ведёт к нему.
+    pub no_jumps: bool,
+    /// Отмечать в списке красным кости, стоящие раньше своего родителя.
+    pub mark_order: bool,
+    /// Вершина, собранная из нескольких, получает их среднюю нормаль.
+    pub average_normals: bool,
+    pub shown_bones_only: bool,
+    pub chosen_bones_only: bool,
+    pub weights_by_face: bool,
+}
+
+impl Default for Habits {
+    fn default() -> Self {
+        Self {
+            // Файл без спроса не меняется, поэтому эти два выключены, хотя в PMX Editor включены.
+            auto_version: false,
+            auto_uv: false,
+            archive_fresh: true,
+            archive_auto: true,
+            archive_path: true,
+            no_jumps: false,
+            mark_order: true,
+            average_normals: true,
+            shown_bones_only: true,
+            chosen_bones_only: true,
+            weights_by_face: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -219,6 +260,7 @@ pub struct Settings {
     /// Списки справа от 3D-вида, а не слева.
     pub lists_right: bool,
     pub mouse: Mouse,
+    pub habits: Habits,
     pub display: Display,
     /// Ускорение свободного падения в единицах MMD.
     pub gravity: [f32; 3],
@@ -264,6 +306,7 @@ impl Default for Settings {
             show_view_tools: true,
             lists_right: false,
             mouse: Mouse::default(),
+            habits: Habits::default(),
             display: Display::default(),
             gravity: [0.0, -98.0, 0.0],
         }

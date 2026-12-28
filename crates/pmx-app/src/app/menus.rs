@@ -3,6 +3,7 @@
 use eframe::egui::Ui;
 use pmx_doc::ops::material::{self, Copy, Part};
 
+use super::classic::{BoneType, NewBone};
 use super::form::Wish;
 use super::*;
 use crate::panels::ListAction;
@@ -28,6 +29,275 @@ fn item(ui: &mut Ui, enabled: bool, title: &str) -> bool {
         ui.close();
     }
     clicked
+}
+
+/// Строка меню старого вида.
+pub(super) enum Item {
+    Line,
+    /// Название, клавиши списка и просьба.
+    Do(&'static str, &'static str, Wish),
+    Sub(&'static str, Vec<Item>),
+}
+
+/// Меню списка в порядке PMX Editor. Отсюда же берутся клавиши, которые действуют, пока щёлкнули в этот список.
+pub(super) fn classic(list: List) -> Vec<Item> {
+    use Item::{Do, Line, Sub};
+    let act = |title, keys, action| Do(title, keys, Wish::List(list, action));
+    let run = |title, keys, command| Do(title, keys, Wish::Command(command));
+    let mut menu = Vec::new();
+    let remove = || act(t!("Удалить"), "Delete", ListAction::Remove);
+    let order = || [Line, act(t!("Выше"), "Ctrl+Up", ListAction::Up), act(t!("Ниже"), "Ctrl+Down", ListAction::Down)];
+    let all = || [Line, run(t!("Выбрать всё"), "", "Выбрать всё")];
+    let numbers = || [Line, Do(t!("Копировать номера"), "Ctrl+X", Wish::Numbers(list))];
+    let add = |keys: [&'static str; 2]| {
+        [Do(t!("Добавить"), keys[0], Wish::AddAt(list, false)), Do(t!("Добавить в конец"), keys[1], Wish::AddAt(list, true)), Line]
+    };
+    match list {
+        List::Materials => {
+            menu.extend([Do(t!("Объединить"), "Ctrl+J", Wish::MergeMaterials), Line, remove()]);
+            menu.extend(order());
+            menu.extend(all());
+            menu.extend(numbers());
+            let copy = |title, what| Do(title, "", Wish::DuplicateMaterials(what));
+            menu.extend([
+                Line,
+                Sub(
+                    t!("Дублировать"),
+                    vec![
+                        copy(t!("Только грани"), Copy::Faces),
+                        copy(t!("Грани и вершины"), Copy::Vertices),
+                        Line,
+                        copy(t!("Всё, с морфами"), Copy::Everything),
+                    ],
+                ),
+                Line,
+                Do(t!("Копировать свойства"), "Ctrl+K", Wish::TakeMaterial(Part::ALL.to_vec())),
+                Do(t!("Копировать свойства без имени"), "Ctrl+L", Wish::TakeMaterial(unnamed())),
+                Sub(
+                    t!("Копировать одно свойство"),
+                    Part::ALL.into_iter().map(|p| Do(part_name(p), "", Wish::TakeMaterial(vec![p]))).collect(),
+                ),
+                Do(t!("Вставить свойства"), "Ctrl+P", Wish::PutMaterial),
+            ]);
+        }
+        List::Bones => {
+            let new = |title, keys, how| Do(title, keys, Wish::NewBone(how));
+            let kind = |title, kind| Do(title, "", Wish::BoneType(kind));
+            menu.extend([
+                Sub(
+                    t!("Добавить"),
+                    vec![
+                        new(t!("В конец"), "Ctrl+P", NewBone::End),
+                        new(t!("Здесь"), "Ctrl+I", NewBone::Here),
+                        Line,
+                        new(t!("Копию"), "Ctrl+D", NewBone::Copy),
+                        new(t!("Копию в конец"), "Ctrl+R", NewBone::CopyToEnd),
+                        Line,
+                        new(t!("Продолжение цепочки"), "Ctrl+L", NewBone::Link),
+                    ],
+                ),
+                remove(),
+            ]);
+            menu.extend(order());
+            menu.extend(all());
+            menu.extend(numbers());
+            menu.extend([
+                Line,
+                Sub(
+                    t!("Тип"),
+                    vec![
+                        kind(t!("Вращение"), BoneType::Turns),
+                        kind(t!("Вращение и движение"), BoneType::Moves),
+                        kind("IK", BoneType::Ik),
+                        kind(t!("Скручивание"), BoneType::Twist),
+                        kind(t!("Скрытая"), BoneType::Hidden),
+                    ],
+                ),
+            ]);
+        }
+        List::Morphs => {
+            let new = |title, kind| Do(title, "", Wish::NewMorph(kind));
+            menu.extend([
+                Sub(
+                    t!("Создать морф"),
+                    vec![
+                        new(t!("Вершины"), 1),
+                        new("UV", 3),
+                        new(t!("Кость"), 2),
+                        new(t!("Импульс"), 10),
+                        new(t!("Материал"), 8),
+                        Line,
+                        new(t!("Переключение"), 9),
+                        new(t!("Группа"), 0),
+                    ],
+                ),
+                Do(t!("Открыть редактор"), "Ctrl+E", Wish::Details(true)),
+                act(t!("Дублировать"), "Ctrl+D", ListAction::Duplicate),
+                Line,
+                run(t!("Собрать в группу"), "Ctrl+G", "Собрать в группу"),
+                run(t!("Собрать в переключатель"), "Ctrl+F", "Собрать в переключатель"),
+                run(t!("Объединить, складывая"), "Ctrl+J", "Объединить, складывая"),
+                run(t!("Объединить, дополняя"), "", "Объединить, дополняя"),
+                Line,
+                remove(),
+            ]);
+            menu.extend(order());
+            menu.extend(all());
+            menu.extend(numbers());
+        }
+        List::Frames => {
+            menu.extend([Do(t!("Добавить"), "Ctrl+P", Wish::AddAt(list, true)), remove()]);
+            menu.extend(order());
+            menu.extend(all());
+        }
+        List::Bodies | List::Joints | List::SoftBodies => {
+            menu.extend(add(["Ctrl+I", "Ctrl+P"]));
+            menu.push(remove());
+            menu.extend(order());
+            menu.extend(all());
+            match list {
+                List::Bodies => {
+                    menu.extend([Line, Do(t!("Имя из связанной кости"), "Ctrl+N", Wish::NameByLinks(list))]);
+                    menu.extend(numbers());
+                }
+                List::Joints => menu.extend([Line, Do(t!("Имя из названия тела Б"), "Ctrl+N", Wish::NameByLinks(list))]),
+                _ => {}
+            }
+        }
+        List::Textures => {
+            menu.extend(add(["Ctrl+I", "Ctrl+P"]));
+            menu.push(remove());
+            menu.extend(order());
+            menu.extend(all());
+            menu.extend(numbers());
+            return menu;
+        }
+    }
+    menu.extend(rows_csv());
+    let more: &[(&'static str, &'static str)] = match list {
+        List::Materials => &[("Выбрать вершины", "Вершины выбранных материалов")],
+        List::Bones => &[
+            ("Выбрать вершины", "Вершины выбранных костей"),
+            ("Выбрать потомков", "Кости с потомками"),
+            ("Выбрать парные", "Парные кости"),
+        ],
+        _ => &[],
+    };
+    menu.push(Line);
+    menu.extend(more.iter().map(|(title, command)| run(crate::i18n::tr(title), "", command)));
+    menu.push(run(t!("Показать в 3D"), "", "Показать выбранное"));
+    menu
+}
+
+/// Строки списка файлом и через буфер обмена.
+fn rows_csv() -> Vec<Item> {
+    use Item::{Do, Line};
+    vec![
+        Line,
+        Do(t!("Сохранить CSV…"), "", Wish::SaveRows),
+        Do(t!("Загрузить CSV…"), "", Wish::Command("Импорт из CSV…")),
+        Line,
+        Do(t!("Копировать"), "Ctrl+C", Wish::Command("Копировать строки")),
+        Do(t!("Вставить"), "Ctrl+V", Wish::Command("Вставить строки")),
+    ]
+}
+
+/// Меню списков вершин и граней.
+pub(super) fn classic_mesh(vertices: bool) -> Vec<Item> {
+    use Item::{Do, Line};
+    let mut menu = if vertices { rows_csv().split_off(1) } else { Vec::new() };
+    if vertices {
+        menu.push(Line);
+    }
+    let run = |title, keys, command| Do(title, keys, Wish::Command(command));
+    menu.extend([
+        run(t!("Удалить"), "Delete", "Удалить выбранное"),
+        run(t!("Выбрать всё"), "Ctrl+A", "Выбрать всё"),
+        run(t!("Показать в 3D"), "", "Показать выбранное"),
+    ]);
+    menu
+}
+
+pub(super) fn draw(ui: &mut Ui, items: &[Item], clip: bool, wishes: &mut Vec<Wish>) {
+    for entry in items {
+        match entry {
+            Item::Line => drop(ui.separator()),
+            Item::Sub(title, inner) => drop(ui.menu_button(*title, |ui| draw(ui, inner, clip, wishes))),
+            Item::Do(title, keys, wish) => {
+                let enabled = clip || !matches!(wish, Wish::PutMaterial);
+                let response = ui.add_enabled(enabled, eframe::egui::Button::new(*title).shortcut_text(*keys));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, *title));
+                if response.clicked() {
+                    wishes.push(wish.clone());
+                    ui.close();
+                }
+            }
+        }
+    }
+}
+
+/// Клавиши этого меню вместе с просьбами.
+pub(super) fn keys(items: Vec<Item>) -> Vec<(&'static str, Wish)> {
+    let mut found = Vec::new();
+    for entry in items {
+        match entry {
+            // Эти сочетания программа понимает и без меню.
+            Item::Do(_, "" | "Delete" | "Ctrl+C" | "Ctrl+V" | "Ctrl+A", _) | Item::Line => {}
+            Item::Do(_, keys, wish) => found.push((keys, wish)),
+            Item::Sub(_, inner) => found.extend(self::keys(inner)),
+        }
+    }
+    found
+}
+
+/// Что делают со строками второго списка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowAct {
+    Do(ListAction),
+    All,
+    /// Номера объектов, на которые указывают строки.
+    Numbers,
+    /// Строки для объектов, чьи номера скопированы.
+    Paste,
+}
+
+pub(super) const ROW_KEYS: [(&str, RowAct); 8] = [
+    ("Ctrl+P", RowAct::Do(ListAction::Add)),
+    ("Ctrl+D", RowAct::Do(ListAction::Duplicate)),
+    ("Delete", RowAct::Do(ListAction::Remove)),
+    ("Ctrl+Up", RowAct::Do(ListAction::Up)),
+    ("Ctrl+Down", RowAct::Do(ListAction::Down)),
+    ("Ctrl+A", RowAct::All),
+    ("Ctrl+X", RowAct::Numbers),
+    ("Ctrl+V", RowAct::Paste),
+];
+
+/// Меню второго списка: только то, что он умеет.
+pub(super) fn of_rows(ui: &mut Ui, can: &[RowAct], asked: &mut Option<RowAct>) {
+    for (keys, act) in ROW_KEYS {
+        let title = match act {
+            RowAct::Do(ListAction::Add) => t!("Добавить"),
+            RowAct::Do(ListAction::Duplicate) => t!("Дублировать"),
+            RowAct::Do(ListAction::Remove) => t!("Удалить"),
+            RowAct::Do(ListAction::Up) => t!("Выше"),
+            RowAct::Do(_) => t!("Ниже"),
+            RowAct::All => t!("Выбрать всё"),
+            RowAct::Numbers => t!("Копировать номера"),
+            RowAct::Paste => t!("Вставить по скопированным номерам"),
+        };
+        if can.contains(&act) {
+            let response = ui.add(eframe::egui::Button::new(title).shortcut_text(keys));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            if response.clicked() {
+                *asked = Some(act);
+                ui.close();
+            }
+        }
+    }
+}
+
+fn unnamed() -> Vec<Part> {
+    Part::ALL.into_iter().filter(|p| !matches!(p, Part::Name | Part::NameEn)).collect()
 }
 
 /// Меню списка `list`. `clip` — скопированы ли свойства материала.
@@ -89,8 +359,7 @@ pub(super) fn of_list(ui: &mut Ui, list: List, clip: bool, wishes: &mut Vec<Wish
     if list == List::Materials {
         ui.separator();
         act(ui, t!("Копировать свойства"), Wish::TakeMaterial(Part::ALL.to_vec()));
-        let unnamed = Part::ALL.into_iter().filter(|p| !matches!(p, Part::Name | Part::NameEn));
-        act(ui, t!("Копировать свойства без имени"), Wish::TakeMaterial(unnamed.collect()));
+        act(ui, t!("Копировать свойства без имени"), Wish::TakeMaterial(unnamed()));
         ui.menu_button(t!("Копировать одно свойство"), |ui| {
             for part in Part::ALL {
                 act(ui, part_name(part), Wish::TakeMaterial(vec![part]));
@@ -182,10 +451,17 @@ impl App {
                     self.store_settings();
                 }
                 Wish::Numbers(list) => {
-                    if let Some(model) = &self.model {
-                        ctx.copy_text(bridge::joined(model.selection.get(list).all()));
-                    }
+                    let all = self.selected_all(list);
+                    ctx.copy_text(bridge::joined(&all));
+                    self.form.copied = Some((list, all));
                 }
+                Wish::NewBone(how) => self.new_bone(how),
+                Wish::BoneType(kind) => self.set_bone_type(kind),
+                Wish::NewMorph(kind) => self.new_morph(kind),
+                Wish::AddAt(list, tail) => self.add_at(list, tail),
+                Wish::NameByLinks(list) => self.name_by_links(list),
+                Wish::SaveRows => self.save_rows(),
+                Wish::Jump(tab, index) => self.jump(tab, index),
                 Wish::MergeMaterials => self.merge_materials(),
                 Wish::DuplicateMaterials(what) => self.duplicate_materials(what),
                 Wish::TakeMaterial(parts) => {

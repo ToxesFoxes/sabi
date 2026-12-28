@@ -53,6 +53,8 @@ pub struct Rows<'r> {
     pub main: Option<usize>,
     /// Прокрутить так, чтобы главную было видно.
     pub reveal: bool,
+    /// Строки, с которыми что-то не так: они красные.
+    pub marked: Option<&'r dyn Fn(usize) -> bool>,
 }
 
 /// Высота строки списка.
@@ -378,7 +380,11 @@ impl<'a, C> Classic<'a, C> {
                 if on {
                     ui.painter().rect_filled(row, 0.0, Color32::from_rgb(0, 120, 215));
                 }
-                let color = if on { Color32::WHITE } else { Color32::BLACK };
+                let color = match (on, rows.marked.is_some_and(|m| m(i))) {
+                    (true, _) => Color32::WHITE,
+                    (_, true) => Color32::from_rgb(220, 0, 0),
+                    _ => Color32::BLACK,
+                };
                 ui.painter().text(row.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, text, plain(11.5), color);
                 if response.clicked() || response.secondary_clicked() && !on {
                     picked = Some((i, if response.clicked() { ui.input(|i| i.modifiers) } else { egui::Modifiers::NONE }));

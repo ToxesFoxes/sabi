@@ -10,6 +10,7 @@ mod skeleton;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
 
+use super::menus::RowAct;
 use super::*;
 use crate::panels::ListAction;
 use crate::selection::Picked;
@@ -27,6 +28,14 @@ const TABS: f32 = 22.0;
 const BAR: f32 = 20.0;
 const EXTRA: f32 = 110.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Focus {
+    #[default]
+    None,
+    Main,
+    Rows,
+}
+
 /// Что в форме помнится между кадрами. В модель и в историю не входит.
 #[derive(Default)]
 pub(super) struct FormState {
@@ -38,10 +47,16 @@ pub(super) struct FormState {
     typed: bool,
     /// Команда, которая ждёт, пока набранное попадёт в модель.
     after: Option<&'static str>,
-    vertex: Option<usize>,
+    pub vertex: Option<usize>,
     face: Option<usize>,
     /// Строка второго списка: звено IK, смещение морфа, запись рамки, привязка мягкого тела.
     row: Picked,
+    /// В какой список щёлкнули последним: ему и достаются клавиши.
+    pub focus: Focus,
+    /// Чего клавиши просят от второго списка.
+    pub asked: Option<RowAct>,
+    /// Скопированные номера: чьи они и какие.
+    pub copied: Option<(List, Vec<usize>)>,
     /// Номер дополнительного UV.
     channel: usize,
     /// Показаны точки SDEF, а не имена костей.
@@ -78,6 +93,15 @@ pub(super) enum Wish {
     Command(&'static str),
     /// Номера выбранных строк — в буфер обмена.
     Numbers(List),
+    NewBone(super::classic::NewBone),
+    BoneType(super::classic::BoneType),
+    NewMorph(u8),
+    /// Добавить на место выбранного (`false`) или в конец списка.
+    AddAt(List, bool),
+    NameByLinks(List),
+    SaveRows,
+    /// Перейти к объекту, по имени которого щёлкнули дважды.
+    Jump(Tab, usize),
     MergeMaterials,
     DuplicateMaterials(pmx_doc::ops::material::Copy),
     /// Запомнить свойства главного из выбранных материалов и нанести их на все выбранные.
@@ -147,6 +171,8 @@ pub(super) struct Form<'a> {
     low: f32,
     /// Есть что править.
     on: bool,
+    /// Имя, по которому щёлкнули дважды.
+    jump: Option<(Tab, usize)>,
 }
 
 impl Form<'_> {
@@ -171,6 +197,19 @@ impl Form<'_> {
         let rect = self.at(x, y, w, 13.0);
         let painter = self.c.ui.painter().with_clip_rect(rect.intersect(self.c.ui.clip_rect()));
         painter.text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), Color32::BLACK);
+    }
+
+    /// Имя связанного объекта: двойной щелчок ведёт к нему.
+    fn link(&mut self, (x, y, w): (f32, f32, f32), text: &str, tab: Tab, index: i32) {
+        self.name(x, y, w, text);
+        let Ok(index) = usize::try_from(index) else { return };
+        let rect = self.at(x, y, w, 13.0);
+        let id = self.c.ui.scope_id().with(("переход", x as i32, y as i32));
+        let response = self.c.ui.interact(rect, id, egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t!("Перейти: {}", text)));
+        if response.double_clicked() {
+            self.jump = Some((tab, index));
+        }
     }
 
     fn group(&mut self, x: f32, y: f32, w: f32, h: f32, title: &str) {
@@ -501,6 +540,9 @@ impl App {
         }
         if self.form.shown.is_some_and(|s| s != target) {
             self.form.row = Picked::default();
+            if self.form.shown.is_some_and(|s| s.0 != target.0) {
+                self.form.focus = Focus::None;
+            }
         }
         let extra = page.height() - PAGE.y - 6.0;
         let room = extra >= EXTRA;
@@ -510,7 +552,7 @@ impl App {
         let all = std::mem::take(&mut self.select_all);
         let mut classic = Classic::new(ui, page.min, Color32::BLACK, label_font, ());
         classic.boxed = true;
-        let mut form = Form { c: classic, dx, dy, low: if room { 0.0 } else { dy }, on: index.is_some() };
+        let mut form = Form { c: classic, dx, dy, low: if room { 0.0 } else { dy }, on: index.is_some(), jump: None };
         let state = &mut self.form;
         state.details = room && self.settings.details;
         let Some(model) = &mut self.model else { return };
@@ -541,6 +583,8 @@ impl App {
             model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
         }
         (self.form.editing, self.form.typed) = (form.c.editing, form.c.typed);
+        self.form.asked = None;
+        wishes.extend(form.jump.take().map(|(tab, index)| Wish::Jump(tab, index)));
         self.form.shown = Some(if late { target } else { (tab, index) });
         if !late {
             self.form_list(&mut form, tab, index, reveal, all, &mut wishes);
@@ -584,24 +628,23 @@ impl App {
         let clip = model.material_clip.is_some();
         let mut asked = Vec::new();
         let mut menu = |ui: &mut Ui| {
-            if let Some(list) = list {
-                super::menus::of_list(ui, list, clip, &mut asked);
-                return;
-            }
-            let of_mesh: &[(&str, &'static str)] =
-                &[("Удалить", "Удалить выбранное"), ("Выбрать всё", "Выбрать всё"), ("Показать в 3D", "Показать выбранное")];
-            for (title, wanted) in of_mesh {
-                if ui.button(crate::i18n::tr(title)).clicked() {
-                    asked.push(Wish::Command(wanted));
-                    ui.close();
-                }
-            }
+            let items = list.map_or_else(|| super::menus::classic_mesh(tab == Tab::Vertices), super::menus::classic);
+            super::menus::draw(ui, &items, clip, &mut asked);
         };
-        let rows = Rows { count, text: &text, chosen: &chosen, main: index, reveal };
+        // Кость, стоящая раньше своего родителя, в списке красная.
+        let mut late = vec![false; if tab == Tab::Bones { count } else { 0 }];
+        if tab == Tab::Bones && self.settings.habits.mark_order {
+            pmx_doc::ops::classic::bones_before_parent(p).into_iter().for_each(|b| late[b] = true);
+        }
+        let marked = |i: usize| late.get(i).copied().unwrap_or(false);
+        let rows = Rows { count, text: &text, chosen: &chosen, main: index, reveal, marked: Some(&marked) };
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
         let (picked, action) = form.list(title, places, &rows, list.is_some(), Some(&mut menu));
         if let (Some(list), Some(action)) = (list, action) {
             wishes.push(Wish::List(list, action));
+        }
+        if picked.is_some() {
+            self.form.focus = Focus::Main;
         }
         wishes.append(&mut asked);
         match (picked, list) {

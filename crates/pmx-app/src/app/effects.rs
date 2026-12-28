@@ -124,6 +124,20 @@ impl App {
         self.effects.on = true;
     }
 
+    pub(super) fn effects_on(&self) -> bool {
+        self.effects.on
+    }
+
+    pub(super) fn toggle_effects(&mut self) {
+        self.effects.on ^= true;
+    }
+
+    /// Прочитать файлы эффектов заново.
+    pub(super) fn reload_effects(&mut self) {
+        #[cfg(windows)]
+        self.effects.list.iter_mut().for_each(|item| item.loaded = None);
+    }
+
     /// Файлы назначенных эффектов.
     pub(super) fn effect_files(&self) -> Vec<PathBuf> {
         self.effects.list.iter().map(|i| i.path.clone()).collect()

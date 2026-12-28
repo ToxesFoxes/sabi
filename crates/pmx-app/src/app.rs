@@ -1,4 +1,5 @@
 mod bridge;
+mod classic;
 mod commands;
 mod customize;
 mod dialogs;
@@ -541,6 +542,8 @@ pub struct App {
     form: form::FormState,
     /// Архив для отладки.
     desk: sabi_report::Desk,
+    /// Архив и прочее, что помнят действия старых меню.
+    classic: classic::Classic,
     /// Панели нового вида: что тащат и что развёрнуто; макеты, как они записаны на диск; вопрос о макете.
     dock: sabi_ui::dock::State,
     written_layouts: crate::layouts::Layouts,
@@ -667,6 +670,7 @@ impl App {
             bare: false,
             form: Default::default(),
             desk: Default::default(),
+            classic: Default::default(),
             dock: Default::default(),
             written_layouts: settings.layouts.clone(),
             layout_question: None,

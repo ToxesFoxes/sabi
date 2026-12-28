@@ -302,6 +302,7 @@ impl App {
     }
 
     pub(super) fn finish_save(&mut self, save: impl FnOnce(&mut Document) -> Result<(), pmx_doc::DocumentSaveError>) -> bool {
+        self.fit_format();
         let Some(model) = &mut self.model else { return false };
         match save(&mut model.doc) {
             Ok(()) => {
@@ -484,6 +485,7 @@ impl App {
         self.playback = None;
         self.pose_history = Default::default();
         self.begin_timeline();
+        self.archive_opened();
     }
 
     pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {

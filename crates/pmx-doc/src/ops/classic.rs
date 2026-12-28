@@ -237,6 +237,47 @@ pub fn common_normal(pmx: &mut Pmx, vertices: &[usize]) -> bool {
     true
 }
 
+// ───────────────────────────── развёртка ─────────────────────────────
+
+/// Сколько дополнительных UV модели и правда нужно: до последнего, где есть
+/// хоть одно ненулевое число, UV-морф или вторая текстура материала.
+pub fn used_uv(pmx: &Pmx) -> u8 {
+    let mut used = 0;
+    for vertex in &pmx.vertices {
+        let own = (0..4).rev().find(|n| vertex.additional_uv[*n] != [0.0; 4]).map_or(0, |n| n as u8 + 1);
+        used = used.max(own);
+    }
+    // Числа сверх объявленных наборов в файл не попадали и раньше.
+    used = used.min(pmx.header.additional_uv_count);
+    for morph in &pmx.morphs {
+        if let MorphOffsets::Uv { channel, .. } = morph.offsets {
+            used = used.max(channel.min(4));
+        }
+    }
+    let reads = |m: &Material| m.sphere_mode == SphereMode::SubTexture || m.flags.contains(MaterialFlags::VERTEX_COLOR);
+    used.max(u8::from(pmx.materials.iter().any(reads)).min(pmx.header.additional_uv_count))
+}
+
+/// Скопировать набор UV в другой целиком, все четыре числа: 0 — основной, 1–4 —
+/// дополнительные. Недостающий набор появляется.
+pub fn copy_uv(pmx: &mut Pmx, vertices: &[usize], from: usize, to: usize) -> usize {
+    if from == to || from > 4 || to > 4 {
+        return 0;
+    }
+    pmx.header.additional_uv_count = pmx.header.additional_uv_count.max(to as u8);
+    let mut done = 0;
+    for &v in vertices {
+        let Some(vertex) = pmx.vertices.get_mut(v) else { continue };
+        let value = if from == 0 { [vertex.uv[0], vertex.uv[1], 0.0, 0.0] } else { vertex.additional_uv[from - 1] };
+        match to {
+            0 => vertex.uv = [value[0], value[1]],
+            _ => vertex.additional_uv[to - 1] = value,
+        }
+        done += 1;
+    }
+    done
+}
+
 // ───────────────────────────── веса ─────────────────────────────
 
 /// Привязать вершины целиком к кости 0.
@@ -415,6 +456,19 @@ mod tests {
         assert_eq!(p.vertices[3].normal, [0.0, 1.0, 0.0]);
         assert!(common_normal(&mut p, &[0, 3]));
         assert_eq!(p.vertices[0].normal, p.vertices[3].normal);
+    }
+
+    #[test]
+    fn uv_sets_are_copied_and_counted() {
+        let mut p = quad();
+        p.vertices[0].uv = [0.25, 0.5];
+        assert_eq!(used_uv(&p), 0);
+        assert_eq!(copy_uv(&mut p, &[0, 50], 0, 2), 1);
+        assert_eq!((p.header.additional_uv_count, p.vertices[0].additional_uv[1], used_uv(&p)), (2, [0.25, 0.5, 0.0, 0.0], 2));
+        copy_uv(&mut p, &[0], 1, 2);
+        assert_eq!((used_uv(&p), copy_uv(&mut p, &[0], 3, 3)), (0, 0));
+        p.materials[0].sphere_mode = SphereMode::SubTexture;
+        assert_eq!(used_uv(&p), 1);
     }
 
     #[test]

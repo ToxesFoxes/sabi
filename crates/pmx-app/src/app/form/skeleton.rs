@@ -67,7 +67,7 @@ pub(super) fn bone(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     if let Some(v) = form.int(t!("Родитель"), 238.0, 70.0, 45.0, if form.on { b.parent } else { 0 }) {
         doc.edit("Родитель кости", S, |p| p.bones[i].parent = v);
     }
-    form.name(289.0, 73.0, 112.0, &name(doc, b.parent));
+    form.link((289.0, 73.0, 112.0), &name(doc, b.parent), Tab::Bones, b.parent);
 
     form.group(178.0, 95.0, 226.0, 69.0, t!("Присоединить к"));
     let to_bone = b.flags.contains(BoneFlags::TAIL_IS_BONE);
@@ -82,7 +82,7 @@ pub(super) fn bone(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
         doc.edit("Хвост кости", S, |p| p.bones[i].tail_bone = v);
     }
     if to_bone {
-        form.name(298.0, 116.0, 74.0, &name(doc, b.tail_bone));
+        form.link((298.0, 116.0, 74.0), &name(doc, b.tail_bone), Tab::Bones, b.tail_bone);
     }
     form.on = on && !to_bone;
     if let Some(row) = form.row(t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &b.tail_offset, 1.0) {
@@ -116,7 +116,7 @@ pub(super) fn bone(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
         doc.edit("Источник наследования", S, |p| p.bones[i].inherit_parent = v);
     }
     if form.on {
-        form.name(304.0, 208.0, 100.0, &name(doc, b.inherit_parent));
+        form.link((304.0, 208.0, 100.0), &name(doc, b.inherit_parent), Tab::Bones, b.inherit_parent);
     }
     form.on = on;
 
@@ -165,7 +165,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
     let name = |doc: &Document, bone: i32| or_dash(item(&doc.pmx().bones, bone).map(|b| b.name.as_str())).to_owned();
     if on {
-        form.name(525.0, 85.0, 98.0, &name(doc, b.ik.target));
+        form.link((525.0, 85.0, 98.0), &name(doc, b.ik.target), Tab::Bones, b.ik.target);
     }
     form.label(415.0, 109.0, 58.0, t!("Вращение:"));
     if let Some(v) = form.int(t!("Повторы IK"), 475.0, 106.0, 45.0, b.ik.loop_count) {
@@ -186,7 +186,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         doc.edit("Кость звена IK", S, |p| p.bones[i].ik.links[main.unwrap_or(0)].bone = v);
     }
     if let Some(link) = link {
-        form.name(497.0, 131.0, 126.0, &name(doc, link.bone));
+        form.link((497.0, 131.0, 126.0), &name(doc, link.bone), Tab::Bones, link.bone);
     }
     let limited = link.is_some_and(|l| l.limit.is_some());
     let limit = link.and_then(|l| l.limit).unwrap_or(IkLimit { lower: [0.0; 3], upper: [0.0; 3] });
@@ -227,20 +227,11 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
     let mut action = None;
     let text = |n: usize| format!("{n} : {}", item(&doc.pmx().bones, links[n].bone).map_or("", |b| b.name.as_str()));
-    let rows = Rows { count: links.len(), text: &text, chosen: &|n| state.row.contains(n), main, reveal: false };
-    let mut menu = |ui: &mut Ui| {
-        for (title, what) in [
-            (t!("Добавить"), ListAction::Add),
-            (t!("Удалить"), ListAction::Remove),
-            (t!("Выше"), ListAction::Up),
-            (t!("Ниже"), ListAction::Down),
-        ] {
-            if ui.button(title).clicked() {
-                action = Some(what);
-                ui.close();
-            }
-        }
-    };
+    let rows = Rows { count: links.len(), text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
+    let mut asked = state.asked.take();
+    let copied = copied(state, &[List::Bones]);
+    let can = able(&[ListAction::Add], copied.is_some());
+    let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, &can, &mut asked);
     let rect = form.at(416.0, 149.0, 91.0, 90.0);
     let picked = form.c.list(t!("Звенья IK"), rect, &rows, Some(&mut menu));
     // В старом редакторе звенья добавлялись только из меню правой кнопки.
@@ -253,6 +244,21 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
     if let Some((n, modifiers)) = picked {
         pick(&mut state.row, n, links.len(), modifiers);
+        state.focus = Focus::Rows;
+    }
+    match asked.filter(|a| can.contains(a)) {
+        Some(RowAct::Do(what)) => action = Some(what),
+        Some(RowAct::All) => state.row.set_many(0..links.len(), main),
+        Some(RowAct::Numbers) => {
+            copy_numbers(form, state, List::Bones, state.row.all().into_iter().map(|n| links[n].bone).collect());
+        }
+        Some(RowAct::Paste) => {
+            let bones = copied.map(|(_, all)| all).unwrap_or_default();
+            doc.edit("Добавить звено IK", S, |p| {
+                p.bones[i].ik.links.extend(bones.iter().map(|b| IkLink { bone: *b as i32, limit: None }));
+            });
+        }
+        None => {}
     }
     match action {
         Some(ListAction::Add) => {
@@ -271,12 +277,66 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
 }
 
+/// Скопированные номера, если они из этих списков.
+fn copied(state: &FormState, lists: &[List]) -> Option<(List, Vec<usize>)> {
+    state.copied.clone().filter(|(list, all)| lists.contains(list) && !all.is_empty())
+}
+
+/// Что умеет второй список, кроме `extra` — всегда одно и то же.
+fn able(extra: &[ListAction], paste: bool) -> Vec<RowAct> {
+    let mut can: Vec<RowAct> = extra.iter().map(|a| RowAct::Do(*a)).collect();
+    can.extend([ListAction::Remove, ListAction::Up, ListAction::Down].map(RowAct::Do));
+    can.extend([RowAct::All, RowAct::Numbers]);
+    if paste {
+        can.push(RowAct::Paste);
+    }
+    can
+}
+
+fn copy_numbers(form: &Form<'_>, state: &mut FormState, list: List, numbers: Vec<i32>) {
+    let all: Vec<usize> = numbers.into_iter().filter_map(|n| usize::try_from(n).ok()).collect();
+    form.c.ui.ctx().copy_text(super::super::bridge::joined(&all));
+    state.copied = Some((list, all));
+}
+
+/// На объекты какого списка указывают строки морфа. У вершин списка в этом смысле нет.
+fn list_of(rows: &MorphOffsets) -> Option<List> {
+    match rows {
+        MorphOffsets::Group(_) | MorphOffsets::Flip(_) => Some(List::Morphs),
+        MorphOffsets::Bone(_) => Some(List::Bones),
+        MorphOffsets::Material(_) => Some(List::Materials),
+        MorphOffsets::Impulse(_) => Some(List::Bodies),
+        MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } => None,
+    }
+}
+
+fn tab_of(list: List) -> Tab {
+    match list {
+        List::Morphs => Tab::Morphs,
+        List::Materials => Tab::Materials,
+        List::Bodies => Tab::Bodies,
+        _ => Tab::Bones,
+    }
+}
+
+fn targets(rows: &MorphOffsets) -> Vec<i32> {
+    match rows {
+        MorphOffsets::Group(v) | MorphOffsets::Flip(v) => v.iter().map(|o| o.morph).collect(),
+        MorphOffsets::Bone(v) => v.iter().map(|o| o.bone).collect(),
+        MorphOffsets::Material(v) => v.iter().map(|o| o.material).collect(),
+        MorphOffsets::Impulse(v) => v.iter().map(|o| o.rigid_body).collect(),
+        MorphOffsets::Vertex(v) => v.iter().map(|o| o.vertex as i32).collect(),
+        MorphOffsets::Uv { offsets: v, .. } => v.iter().map(|o| o.vertex as i32).collect(),
+    }
+}
+
 /// Новый порядок строк второго списка: какая прежняя строка стоит на каждом месте.
 pub(super) fn reorder(count: usize, chosen: &[usize], action: ListAction) -> Vec<usize> {
     let mut order: Vec<usize> = (0..count).collect();
     let on = |i: &usize| chosen.contains(i);
     match action {
         ListAction::Remove => order.retain(|i| !on(i)),
+        ListAction::Duplicate => order = order.iter().flat_map(|i| std::iter::repeat_n(*i, 1 + usize::from(on(i)))).collect(),
         ListAction::Top => order.sort_by_key(|i| !on(i)),
         ListAction::Bottom => order.sort_by_key(on),
         ListAction::Up => (1..count).for_each(|i| {
@@ -401,11 +461,34 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     form.on = on;
     form.label(180.0, 80.0, 60.0, t!("Номер:"));
     let text = |n: usize| offset_text(doc.pmx(), &m.offsets, n);
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false };
+    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
     let places = (form.at(182.0, 95.0, 54.0, 20.0), form.at(274.0, 102.0, 100.0, 12.0), form.at(182.0, 118.0, 192.0, 170.0 + form.low));
-    let (picked, action) = form.list(t!("Смещения"), places, &rows, on, None);
+    let mut asked = state.asked.take();
+    let list = list_of(&m.offsets);
+    let copied = list.and_then(|l| copied(state, &[l]));
+    let can = able(&[ListAction::Add, ListAction::Duplicate], copied.is_some());
+    let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, &can, &mut asked);
+    let (picked, mut action) = form.list(t!("Смещения"), places, &rows, on, Some(&mut menu));
     if let Some((n, modifiers)) = picked {
         pick(&mut state.row, n, count, modifiers);
+        state.focus = Focus::Rows;
+    }
+    match asked.filter(|a| on && can.contains(a)) {
+        Some(RowAct::Do(what)) => action = Some(what),
+        Some(RowAct::All) => state.row.set_many(0..count, main),
+        Some(RowAct::Numbers) => {
+            let all = targets(&m.offsets);
+            let chosen = state.row.all().into_iter().map(|n| all[n]).collect();
+            match list {
+                Some(list) => copy_numbers(form, state, list, chosen),
+                None => form.c.ui.ctx().copy_text(super::super::bridge::joined(chosen)),
+            }
+        }
+        Some(RowAct::Paste) => {
+            let all = copied.map(|(_, all)| all).unwrap_or_default();
+            doc.edit("Добавить строку морфа", s, |p| super::super::classic::add_targets(p, i, &all));
+        }
+        None => {}
     }
     match action {
         Some(ListAction::Add) if matches!(m.offsets, MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. }) && !vertices.is_empty() => {
@@ -495,7 +578,10 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
             _ => {}
         });
     }
-    form.name(524.0, 98.0, 104.0, &name);
+    match list_of(rows) {
+        Some(list) => form.link((524.0, 98.0, 104.0), &name, tab_of(list), target),
+        None => form.name(524.0, 98.0, 104.0, &name),
+    }
 
     form.group(389.0, 133.0, 238.0, 165.0, t!("Смещение"));
     let xs = [404.0, 456.0, 508.0, 560.0];
@@ -577,16 +663,45 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         };
         format!("{n} : {sign}{index} | {}", name.unwrap_or(""))
     };
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main: state.row.primary(), reveal: false };
+    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main: state.row.primary(), reveal: false, marked: None };
     let places = (
         form.at(206.0, 68.0, 54.0, 20.0),
         form.at(269.0 + half, 75.0, 100.0, 12.0),
         form.at(206.0, 90.0, 163.0 + half, 198.0 + if state.details { 0.0 } else { form.dy }),
     );
     let on = form.on;
-    let (picked, action) = form.list(t!("Состав рамки"), places, &rows, on, None);
+    let mut asked = state.asked.take();
+    let copied = copied(state, &[List::Bones, List::Morphs]);
+    let can = able(&[], copied.is_some());
+    let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, &can, &mut asked);
+    let (picked, mut action) = form.list(t!("Состав рамки"), places, &rows, on, Some(&mut menu));
     if let Some((n, modifiers)) = picked {
         pick(&mut state.row, n, count, modifiers);
+        state.focus = Focus::Rows;
+    }
+    let mut pasted: Vec<FrameItem> = Vec::new();
+    match asked.filter(|a| on && can.contains(a)) {
+        Some(RowAct::Do(what)) => action = Some(what),
+        Some(RowAct::All) => state.row.set_many(0..count, state.row.primary()),
+        Some(RowAct::Numbers) => {
+            // Кости и морфы — разные списки: копируются номера того, что выбрано первым.
+            let chosen: Vec<FrameItem> = state.row.all().into_iter().map(|n| f.items[n]).collect();
+            let of_morphs = matches!(chosen.first(), Some(FrameItem::Morph(_)));
+            let number = |item: &FrameItem| match *item {
+                FrameItem::Morph(m) if of_morphs => Some(m),
+                FrameItem::Bone(b) if !of_morphs => Some(b),
+                _ => None,
+            };
+            let numbers = chosen.iter().filter_map(number).collect();
+            copy_numbers(form, state, if of_morphs { List::Morphs } else { List::Bones }, numbers);
+        }
+        Some(RowAct::Paste) => {
+            if let Some((list, all)) = copied {
+                let item = |n: usize| if list == List::Morphs { FrameItem::Morph(n as i32) } else { FrameItem::Bone(n as i32) };
+                pasted = all.into_iter().map(item).filter(|new| !f.items.contains(new)).collect();
+            }
+        }
+        None => {}
     }
     form.dx = dx;
 
@@ -613,7 +728,7 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let morph_names: Vec<String> = free_morphs.iter().map(|i| format!("{i} : {}", p.morphs[*i].name)).collect();
     let bone_names: Vec<String> = free_bones.iter().map(|i| format!("{i} : {}", p.bones[*i].name)).collect();
 
-    let mut add: Vec<FrameItem> = Vec::new();
+    let mut add = pasted;
     let all = form.c.ui.input(|i| i.modifiers.command);
     form.label(393.0, 41.0, 46.0, t!("Морф:"));
     state.add_morph = state.add_morph.min(free_morphs.len().saturating_sub(1));
