@@ -86,7 +86,7 @@ fn items(app: &mut App, ui: &mut Ui, list: &[Item]) {
 fn press(app: &mut App, c: &mut Classic, rect: Rect, text: &str, command: C) {
     let (on, enabled) = (app.checked(command) == Some(true), app.enabled(command));
     if c.button(rect, text, on, enabled).clicked() {
-        app.run(command, &c.ui.ctx().clone());
+        app.press(command, &c.ui.ctx().clone());
     }
 }
 

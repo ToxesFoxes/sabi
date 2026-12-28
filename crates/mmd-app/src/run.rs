@@ -18,6 +18,16 @@ const VIDEOS: &[&str] = &["avi", "mp4", "mkv", "webm", "mov", "wmv"];
 const PICTURES: &[&str] = &["png", "bmp", "jpg", "jpeg", "tga"];
 
 impl App {
+    /// Команда с кнопки. В MMD нажатая кнопка правки костей отжимается повторным щелчком, а клавиша
+    /// так действует только у «выбора».
+    pub(crate) fn press(&mut self, command: C, ctx: &eframe::egui::Context) {
+        if matches!(command, C::ToolBox | C::ToolRotate | C::ToolMove) && self.checked(command) == Some(true) {
+            self.view.tool = Tool::Off;
+        } else {
+            self.run(command, ctx);
+        }
+    }
+
     /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
     pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
         if self.headless {
@@ -564,7 +574,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::SelectChanged => app.studio.select_unregistered(),
         C::ResetBones => app.studio.edit(|s| s.reset_bones()),
-        C::ToolSelect => app.view.tool = Tool::Select,
+        // Повторное «выбор» прячет кости, как в MMD.
+        C::ToolSelect => app.view.tool = if app.view.tool == Tool::Select { Tool::Off } else { Tool::Select },
         C::ToolBox => app.view.tool = Tool::Box,
         C::ToolRotate => app.view.tool = Tool::Rotate,
         C::ToolMove => app.view.tool = Tool::Move,

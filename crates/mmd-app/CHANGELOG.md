@@ -2,6 +2,11 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## Unreleased
+
+- As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.
+- The pressed bone button is saved in the project and restored from it.
+
 ## 0.1.0 — 2026-12-28
 
 - Two looks: one laid out like MikuMikuDance, with the same panels, menus and dialogs in the same places, and a new one with a scene list, an inspector and a timeline at the bottom.

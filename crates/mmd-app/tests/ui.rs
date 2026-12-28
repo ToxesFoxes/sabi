@@ -194,6 +194,56 @@ fn a_bone_is_posed_registered_and_undone() {
     assert!(h.state().studio().model().unwrap().bones[0].get(10).is_some());
 }
 
+/// Сколько точек окна закрашено цветом невыбранной кости.
+fn bone_marks(h: &mut Harness<App>) -> usize {
+    h.render().unwrap().pixels().filter(|p| p.0[..3] == [102, 102, 230]).count()
+}
+
+#[test]
+fn a_pressed_bone_button_is_released_and_hides_the_bones() {
+    let Some(_gpu) = gpu() else { return };
+    for (look, select, turn) in [(Look::Legacy, "выбор", "вращать"), (Look::Modern, "выбор костей", "вращение кости")]
+    {
+        let folder = Folder::new(&format!("кости-{look:?}"));
+        let mut h = with_model(&folder, look);
+        let tool = |h: &Harness<App>| {
+            [Command::ToolSelect, Command::ToolBox, Command::ToolRotate, Command::ToolMove].map(|c| h.state().checked(c) == Some(true))
+        };
+        assert_eq!(tool(&h), [true, false, false, false]);
+        assert!(bone_marks(&mut h) > 50, "{look:?}: кости видны");
+        // С другой кнопки двойной щелчок: первый включает «выбор», второй прячет кости.
+        click(&mut h, turn);
+        assert_eq!(tool(&h), [false, false, true, false]);
+        click(&mut h, select);
+        click(&mut h, select);
+        assert_eq!((tool(&h), bone_marks(&mut h)), ([false; 4], 0), "{look:?}: костей нет");
+        // В проект попадает то же число, что записал бы MMD, а открывается он с видимыми костями.
+        let path = folder.file("проект.pmm");
+        assert!(h.state_mut().save_project(&path));
+        assert_eq!(mmd_format::pmm::Pmm::from_bytes(&std::fs::read(&path).unwrap()).unwrap().playback.bone_tool, 2);
+        click(&mut h, select);
+        assert!(tool(&h)[0] && bone_marks(&mut h) > 50, "{look:?}: кости вернулись");
+        click(&mut h, turn);
+        click(&mut h, turn);
+        assert_eq!(tool(&h), [false; 4], "{look:?}: отжимается любая из кнопок");
+        // Клавиши: C переключает, X только включает.
+        for (key, now) in [
+            (Key::C, [true, false, false, false]),
+            (Key::C, [false; 4]),
+            (Key::X, [false, false, true, false]),
+            (Key::X, [false, false, true, false]),
+        ] {
+            h.key_press(key);
+            (0..2).for_each(|_| h.step());
+            assert_eq!(tool(&h), now, "{look:?}: {key:?}");
+        }
+        assert!(h.state_mut().save_project(&path));
+        let mut again = window(&folder, vec![path], &Settings { language: "ru".into(), look, ..Settings::default() });
+        wait(&mut again);
+        assert_eq!(tool(&again), [false, false, true, false], "{look:?}: кнопка запомнилась в проекте");
+    }
+}
+
 #[test]
 fn every_command_runs_in_both_looks_and_modes() {
     let Some(_gpu) = gpu() else { return };

@@ -38,6 +38,8 @@ pub struct Opened {
     pub project: Project,
     pub frame: u32,
     pub target: Target,
+    /// Нажатая кнопка правки костей: 0 — выбор, 1 — рамка, 2 — никакая, 3 — поворот, 4 — сдвиг.
+    pub bone_tool: i32,
     /// Что в проекте не удалось перенести.
     pub notes: Vec<String>,
 }
@@ -389,7 +391,7 @@ impl Project {
             Some(id) if pmm.layout.camera_mode == 0 => Target::Model(*id),
             _ => Target::Stage,
         };
-        Ok(Opened { project, frame, target, notes })
+        Ok(Opened { project, frame, target, bone_tool: p.bone_tool, notes })
     }
 
     /// Собрать проект MMD.

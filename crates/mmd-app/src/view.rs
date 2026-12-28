@@ -22,6 +22,30 @@ pub enum Tool {
     Box,
     Rotate,
     Move,
+    /// Ни одна кнопка не нажата: костей и осей не видно, мышь их не трогает.
+    Off,
+}
+
+impl Tool {
+    /// Номер в проекте MMD.
+    pub fn number(self) -> i32 {
+        match self {
+            Tool::Select => 0,
+            Tool::Box => 1,
+            Tool::Off => 2,
+            Tool::Rotate => 3,
+            Tool::Move => 4,
+        }
+    }
+    /// Проекты Sabi Dance 0.1.0 всегда хранили 2, поэтому кости из-за этого числа не прячутся.
+    pub fn from_number(number: i32) -> Self {
+        match number {
+            1 => Tool::Box,
+            3 => Tool::Rotate,
+            4 => Tool::Move,
+            _ => Tool::Select,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -436,7 +460,7 @@ fn handles(app: &App, only_selected: bool) -> Vec<pmx_render::bones::BoneHandle>
 
 /// Кость под указателем. Если в одном месте их несколько, повторный щелчок берёт следующую.
 fn pick(app: &mut App, lens: &Lens, rect: Rect, at: Pos2, add: bool) {
-    if app.studio.target == Target::Stage {
+    if app.studio.target == Target::Stage || app.view.tool == Tool::Off {
         return;
     }
     let mut near: Vec<(f32, usize)> = handles(app, false)
@@ -510,7 +534,7 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
 
 fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     let picking = matches!(app.view.tool, Tool::Select | Tool::Box);
-    if !picking && app.view.drag.is_some() {
+    if app.view.tool == Tool::Off || !picking && app.view.drag.is_some() {
         return;
     }
     let modern = app.settings.look == crate::settings::Look::Modern;

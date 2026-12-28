@@ -271,6 +271,10 @@ impl App {
             Ok(Done::Cancelled) => {}
             Ok(Done::Model(ready)) => {
                 let id = self.studio.add_model(ready.asset.clone());
+                // Кости новой модели видны, даже если у прежней их спрятали.
+                if self.view.tool == crate::view::Tool::Off {
+                    self.view.tool = crate::view::Tool::Select;
+                }
                 self.put(id, &ready);
                 self.effects.adopt(id, &ready.asset);
                 self.jump = true;
@@ -321,8 +325,9 @@ impl App {
     }
 
     fn set_project(&mut self, opened: Opened, ctx: &egui::Context) {
-        let Opened { project, frame, target, notes } = opened;
+        let Opened { project, frame, target, bone_tool, notes } = opened;
         self.reset(project, frame, target);
+        self.view.tool = crate::view::Tool::from_number(bone_tool);
         let settings = self.studio.project.settings.clone();
         if let Some(path) = &settings.sound {
             self.load_sound(path);
@@ -358,7 +363,8 @@ impl App {
     }
 
     pub fn save_project(&mut self, path: &Path) -> bool {
-        let pmm = self.studio.project.to_pmm(self.studio.at(), self.studio.target);
+        let mut pmm = self.studio.project.to_pmm(self.studio.at(), self.studio.target);
+        pmm.playback.bone_tool = self.view.tool.number();
         match mmd_format::write_file(path, &pmm.to_bytes()) {
             Ok(()) => {
                 self.studio.mark_saved();

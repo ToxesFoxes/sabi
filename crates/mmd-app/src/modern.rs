@@ -126,7 +126,7 @@ fn tool(app: &mut App, ui: &mut Ui, icon: Icon, command: C) {
     let label = command.label();
     let hint = command.shortcut().map_or_else(|| label.to_owned(), |keys| format!("{label}   {}", ui.ctx().format_shortcut(&keys)));
     if icons::named_button(ui, enabled, on, icon, label, &hint).clicked() {
-        app.run(command, &ui.ctx().clone());
+        app.press(command, &ui.ctx().clone());
     }
 }
 
