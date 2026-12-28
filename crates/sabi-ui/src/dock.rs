@@ -125,6 +125,8 @@ pub struct State {
     held: Option<Held>,
     expanded: Option<String>,
     area: Option<Rect>,
+    /// С каким размером и где открыты отдельные окна: пока окно живо, оно само решает, где ему стоять.
+    opened: Vec<Float>,
 }
 
 impl State {
@@ -138,6 +140,7 @@ impl State {
     /// Ничего не тащат и ничего не развёрнуто: например, выбрали другой макет.
     pub fn calm(&mut self) {
         (self.held, self.expanded) = (None, None);
+        self.opened.clear();
     }
     pub fn expanded(&self) -> Option<&str> {
         self.expanded.as_deref()
@@ -525,6 +528,7 @@ pub fn show(ui: &mut Ui, dock: &mut Dock, state: &mut State, options: &Options<'
     ui.allocate_rect(area, Sense::hover());
     ui.painter().rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
     state.area = Some(area);
+    let before = dock.clone();
     let mut acts: Vec<Act> = Vec::new();
     let (mut groups, mut borders) = (Vec::new(), Vec::new());
     let expanded = state.expanded.clone();
@@ -560,7 +564,6 @@ pub fn show(ui: &mut Ui, dock: &mut Dock, state: &mut State, options: &Options<'
     }
     drag(ui, area, &groups, dock, state, host, &mut acts);
     windows(ui, dock, state, options, host, &mut acts);
-    let before = dock.clone();
     acts.iter().for_each(|act| dock.apply(act, state, area, options.main));
     if !acts.is_empty() {
         ui.ctx().request_repaint();
@@ -807,14 +810,22 @@ fn tab_center(ctx: &egui::Context, key: &str) -> Option<f32> {
 /// Отдельные окна. Закрытое окно возвращает свои панели в главное.
 fn windows(ui: &Ui, dock: &mut Dock, state: &mut State, options: &Options<'_>, host: &mut dyn Host, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
+    state.opened.retain(|o| dock.floats.iter().any(|f| f.tabs[0] == o.tabs[0]));
     for i in 0..dock.floats.len() {
         let float = dock.floats[i].clone();
+        let opened = match state.opened.iter().find(|o| o.tabs[0] == float.tabs[0]) {
+            Some(opened) => opened.clone(),
+            None => {
+                state.opened.push(float.clone());
+                float.clone()
+            }
+        };
         let titles: Vec<String> = float.tabs.iter().map(|k| host.title(k)).collect();
         let mut builder = egui::ViewportBuilder::default()
             .with_title(format!("{} — {}", titles.join(", "), options.app))
-            .with_inner_size(float.size)
+            .with_inner_size(opened.size)
             .with_min_inner_size([160.0, 120.0]);
-        if let Some(place) = float.place.filter(|p| on_screen(*p, ctx.pixels_per_point())) {
+        if let Some(place) = opened.place.filter(|p| on_screen(*p, ctx.pixels_per_point())) {
             builder = builder.with_position(place);
         }
         // Окно узнаётся по первой панели: остальные могут приходить и уходить.
