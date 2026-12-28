@@ -1,0 +1,283 @@
+//! Импорт и экспорт прежнего вида: одно окно выбора файла, а за ним — окошко с
+//! размером и тем, что взять. Туда же попадают файлы, брошенные в окно.
+
+use pmx_doc::merge::MergeOptions;
+
+use super::tool::tool;
+use super::*;
+
+/// Что берут из файла.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    #[default]
+    New,
+    Add,
+    /// Только места вершин и нормали; только развёртка.
+    Shape,
+    Uv,
+}
+
+/// Размер: набранный, в 10 раз больше или меньше.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Size {
+    chosen: usize,
+    typed: f32,
+    edge: bool,
+}
+
+impl Size {
+    fn new(chosen: usize) -> Self {
+        Self { chosen, typed: 1.0, edge: true }
+    }
+
+    fn factor(&self) -> f32 {
+        [self.typed, 10.0, 0.1][self.chosen]
+    }
+
+    fn apply(&self, p: &mut Pmx) {
+        let factor = self.factor();
+        if factor == 1.0 {
+            return;
+        }
+        merge::transform(p, factor, [0.0; 3]);
+        if self.edge {
+            p.materials.iter_mut().for_each(|m| m.edge_size *= factor);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::app) struct Port {
+    import: Option<Import>,
+    export: Option<Export>,
+}
+
+struct Import {
+    paths: Vec<PathBuf>,
+    way: Way,
+    size: Size,
+    /// Назвать кость именем файла, поставить её в середину, срастить одноимённые кости.
+    name_bone: bool,
+    place_bone: bool,
+    merge_bones: bool,
+    glow: bool,
+}
+
+struct Export {
+    path: PathBuf,
+    size: Size,
+    glow: bool,
+}
+
+fn is(path: &Path, kinds: &[&str]) -> bool {
+    path.extension().is_some_and(|e| kinds.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+impl App {
+    pub(in crate::app) fn import_dialog(&mut self) {
+        let dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).add_filter(t!("Все файлы"), &["*"]);
+        if let Some(paths) = dialog.pick_files() {
+            self.import_files(paths, true);
+        }
+    }
+
+    pub(in crate::app) fn port_export_dialog(&mut self) {
+        let Some(model) = &self.model else { return };
+        let name = model.source.file_stem().map_or_else(|| "model".to_owned(), |s| s.to_string_lossy().into_owned());
+        let mut dialog = self.dialog_here().set_file_name(name);
+        for (title, extension) in [("X (*.x)", "x"), ("PMX (*.pmx)", "pmx"), ("PMD (*.pmd)", "pmd"), ("OBJ (*.obj)", "obj")] {
+            dialog = dialog.add_filter(title, &[extension]);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.export_file(path);
+        }
+    }
+
+    /// Спросить размер и записать файл.
+    pub fn export_file(&mut self, path: PathBuf) {
+        let size = Size::new(if is(&path, &["x"]) { 2 } else { 0 });
+        self.port.export = Some(Export { path, size, glow: true });
+    }
+
+    /// Файлы, брошенные в окно или выбранные для импорта. По первому видно, что это.
+    pub fn import_files(&mut self, mut paths: Vec<PathBuf>, add: bool) {
+        let Some(first) = paths.first() else { return };
+        if is(first, &["csv"]) {
+            paths.into_iter().for_each(|path| self.import_csv(path));
+        } else if is(first, &["fx", "cfx"]) {
+            self.add_effect(paths.swap_remove(0), None);
+        } else if is(first, &["vmd"]) {
+            self.load_motion(paths.swap_remove(0));
+        } else if is(first, &["vpd"]) {
+            self.load_pose(paths.swap_remove(0));
+        } else if is(first, &mmd_format::MODEL_EXTENSIONS) || is(first, &["zip"]) {
+            let way = if add || paths.len() > 1 { Way::Add } else { Way::New };
+            // Чтение .x уже увеличивает его вдесятеро, как это делало окно импорта.
+            let size = Size::new(if is(first, &["x"]) { 1 } else { 0 });
+            self.port.import = Some(Import { paths, way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true });
+        }
+    }
+
+    pub(in crate::app) fn port_ui(&mut self, ctx: &egui::Context) {
+        if let Some(mut ask) = self.port.import.take() {
+            let (mut open, mut done) = (true, None);
+            tool(ctx, t!("Параметры импорта"), vec2(379.0, 230.0), &mut open, |f| {
+                f.group(12.0, 12.0, 130.0, 143.0, t!("Импортировать как"));
+                f.label(18.0, 84.0, 90.0, t!("-Замена-"));
+                for (y, title, way) in [
+                    (32.0, t!("Новый"), Way::New),
+                    (54.0, t!("Добавить"), Way::Add),
+                    (104.0, t!("Поз. Верш/Норм"), Way::Shape),
+                    (126.0, t!("Вершины UV"), Way::Uv),
+                ] {
+                    if f.radio(28.0, y, 108.0, title, ask.way == way) {
+                        ask.way = way;
+                    }
+                }
+                f.group(148.0, 12.0, 219.0, 177.0, t!("Настройка модели"));
+                let x = is(&ask.paths[0], &["x"]);
+                f.when(ask.way == Way::Add, |f| {
+                    f.when(x, |f| {
+                        ask.name_bone ^= f.check(166.0, 30.0, 190.0, t!("Автоименование костей"), ask.name_bone);
+                        ask.place_bone ^= f.check(166.0, 52.0, 190.0, t!("Выравнивание костей"), ask.place_bone);
+                    });
+                    ask.merge_bones ^= f.check(166.0, 74.0, 190.0, t!("Слияние похожих костей"), ask.merge_bones);
+                });
+                f.when(x && ask.way != Way::Uv, |f| {
+                    ask.glow ^= f.check(166.0, 96.0, 190.0, t!("Излучение -> Фон"), ask.glow);
+                });
+                f.when(ask.way != Way::Uv, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), &mut ask.size));
+                if f.press(211.0, 195.0, 75.0, 23.0, "OK") {
+                    done = Some(true);
+                }
+                if f.press(292.0, 195.0, 75.0, 23.0, t!("Отмена")) {
+                    done = Some(false);
+                }
+            });
+            match done {
+                Some(true) if ask.way == Way::New && self.is_dirty() => {
+                    self.agree(t!("Все несохранённые изменения будут потеряны. Продолжить?"), move |a, _| a.take_in(ask));
+                }
+                Some(true) => self.take_in(ask),
+                None if open => self.port.import = Some(ask),
+                _ => {}
+            }
+        }
+        if let Some(mut ask) = self.port.export.take() {
+            let (mut open, mut done) = (true, None);
+            tool(ctx, t!("Регулировка размера"), vec2(254.0, 159.0), &mut open, |f| {
+                f.when(is(&ask.path, &["x"]), |f| {
+                    ask.glow ^= f.check(14.0, 16.0, 226.0, t!("Emissive <- Ambient (только экспорт X)"), ask.glow);
+                });
+                size_group(f, (14.0, 43.0, 210.0, 65.0), &mut ask.size);
+                if f.press(86.0, 124.0, 75.0, 23.0, "OK") {
+                    done = Some(true);
+                }
+                if f.press(167.0, 124.0, 75.0, 23.0, t!("Отмена")) {
+                    done = Some(false);
+                }
+            });
+            match done {
+                Some(true) => self.put_out(&ask),
+                None if open => self.port.export = Some(ask),
+                _ => {}
+            }
+        }
+    }
+
+    fn put_out(&mut self, ask: &Export) {
+        let Some(model) = &self.model else { return };
+        let mut p = model.doc.pmx().clone();
+        ask.size.apply(&mut p);
+        self.write_as(&p, &ask.path, ask.glow);
+    }
+
+    fn take_in(&mut self, ask: Import) {
+        let mut found = Vec::new();
+        for path in &ask.paths {
+            match mmd_format::open_model(path) {
+                Ok(opened) => {
+                    let mut p = opened.pmx;
+                    let mut size = ask.size;
+                    if opened.format == ModelFormat::X {
+                        let grown = mmd_format::xfile::ACCESSORY_SCALE;
+                        (size.typed, size.chosen, size.edge) = (size.factor() / grown, 0, false);
+                        if !ask.glow {
+                            p.materials.iter_mut().for_each(|m| m.ambient = [0.0; 3]);
+                        }
+                    }
+                    if ask.way != Way::Uv {
+                        size.apply(&mut p);
+                    }
+                    if let (ModelFormat::X, Way::Add, Some(_)) = (opened.format, ask.way, p.bones.first()) {
+                        if ask.name_bone {
+                            p.bones[0].name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        }
+                        if ask.place_bone && !p.vertices.is_empty() {
+                            let sum: Vec3 = p.vertices.iter().map(|v| Vec3::from(v.position)).sum();
+                            p.bones[0].position = (sum / p.vertices.len() as f32).into();
+                        }
+                    }
+                    found.push((path, p));
+                }
+                Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
+            }
+        }
+        match ask.way {
+            Way::New => {
+                let Some((path, p)) = found.into_iter().next() else { return };
+                self.touch(path);
+                self.install_new(p, path.with_extension("pmx"));
+                self.tab = Tab::Info;
+            }
+            Way::Add => {
+                let Some(target) = self.model.as_ref().map(OpenModel::base_dir) else { return };
+                self.edit("Добавить модель", Sections::ALL, |p| {
+                    for (path, other) in &found {
+                        let options = MergeOptions {
+                            merge_bones: ask.merge_bones,
+                            merge_morphs: false,
+                            source_dir: path.parent().map(Path::to_owned),
+                            target_dir: Some(target.clone()),
+                            ..MergeOptions::default()
+                        };
+                        merge::append(p, other, &options);
+                    }
+                });
+            }
+            Way::Shape | Way::Uv => {
+                let other = &found[0].1;
+                self.edit("Взять вершины из файла", Sections::VERTICES, |p| {
+                    for (v, from) in p.vertices.iter_mut().zip(&other.vertices) {
+                        if ask.way == Way::Shape {
+                            (v.position, v.normal) = (from.position, from.normal);
+                        } else {
+                            let count = usize::from(other.header.additional_uv_count);
+                            v.uv = from.uv;
+                            v.additional_uv[..count].copy_from_slice(&from.additional_uv[..count]);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(model) = &mut self.model {
+            model.reconcile();
+        }
+    }
+}
+
+/// Группа «Размер»: число или готовый множитель и надо ли менять контур.
+fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), size: &mut Size) {
+    f.group(x, y, w, h, t!("Размер"));
+    for (n, (dx, dy, title)) in
+        [(12.0, 19.0, t!("Другое")), (12.0, 41.0, t!("10 раз")), (79.0, 41.0, t!("1／10 раз"))].into_iter().enumerate()
+    {
+        if f.radio(x + dx, y + dy, 64.0, title, size.chosen == n) {
+            size.chosen = n;
+        }
+    }
+    if let Some(v) = f.num(t!("Размер"), x + 75.0, y + 18.0, 49.0, size.typed) {
+        size.typed = v;
+    }
+    size.edge ^= f.check(x + 133.0, y + 19.0, 66.0, t!("Контур"), size.edge);
+}

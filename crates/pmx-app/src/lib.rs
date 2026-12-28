@@ -16,6 +16,7 @@ mod icons;
 pub mod layouts;
 mod loader;
 mod morphs;
+mod pane;
 mod panels;
 mod props;
 mod selection;
@@ -33,6 +34,9 @@ use std::path::PathBuf;
 pub use app::{APP_NAME, App, version_line};
 pub use batch::Batch;
 pub use vertices::BrushMode;
+
+/// Поле главного окна PMX Editor.
+pub const LEGACY_WINDOW: [f32; 2] = [644.0, 362.0];
 
 /// Параметры запуска.
 #[derive(Default)]

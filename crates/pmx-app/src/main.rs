@@ -26,11 +26,14 @@ fn main() -> eframe::Result {
     if let Some(folder) = std::env::var_os("LOCALAPPDATA") {
         pmx_effect::keep_compiled(PathBuf::from(folder).join("Sabi").join("effects"));
     }
+    // Прежний вид открывается сразу окном PMX Editor, а не ужимается на глазах.
+    let legacy = launch.settings.as_deref().is_some_and(|p| Settings::load(p).layout == pmx_app::settings::Layout::Legacy);
+    let (size, least) = if legacy { (pmx_app::LEGACY_WINDOW, pmx_app::LEGACY_WINDOW) } else { ([1360.0, 860.0], [720.0, 480.0]) };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_inner_size(size)
+            .with_min_inner_size(least)
             .with_drag_and_drop(true)
             // Служебный запуск для снимка не должен отбирать фокус у того, чем занят человек.
             .with_active(launch.screenshot.is_none()),

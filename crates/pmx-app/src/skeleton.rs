@@ -29,7 +29,7 @@ fn bodies_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Skeleto
     }
     let mut notice = None;
     let (mut open, mut done) = (true, false);
-    egui::Window::new(t!("Тела по костям"))
+    crate::pane::Window::new(t!("Тела по костям"))
         .open(&mut open)
         .collapsible(false)
         .default_pos(egui::pos2(380.0, 70.0))
@@ -102,9 +102,12 @@ fn ik_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut SkeletonToo
     }
     let mut notice = None;
     let (mut open, mut done) = (true, false);
-    egui::Window::new(t!("Кость IK")).open(&mut open).collapsible(false).default_pos(egui::pos2(380.0, 70.0)).default_width(400.0).show(
-        ctx,
-        |ui| {
+    crate::pane::Window::new(t!("Кость IK"))
+        .open(&mut open)
+        .collapsible(false)
+        .default_pos(egui::pos2(380.0, 70.0))
+        .default_width(400.0)
+        .show(ctx, |ui| {
             let end = model.selection.bone.primary();
             let options = &mut tools.ik;
             match end.and_then(|i| model.doc.pmx().bones.get(i)) {
@@ -147,8 +150,7 @@ fn ik_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut SkeletonToo
                     done = true;
                 }
             });
-        },
-    );
+        });
     if done || !open {
         tools.ik_open = false;
     }

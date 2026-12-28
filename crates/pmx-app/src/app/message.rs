@@ -1,0 +1,164 @@
+//! Сообщения и вопросы прежнего вида: такие же окошки, как у Windows. Пока окошко
+//! открыто, остальная программа ждёт ответа.
+
+use super::*;
+
+type Then = Box<dyn FnOnce(&mut App, &egui::Context)>;
+
+pub(super) struct Message {
+    title: &'static str,
+    text: String,
+    /// Подпись согласия и отказа; без отказа это просто сообщение.
+    yes: &'static str,
+    no: Option<&'static str>,
+    then: Option<Then>,
+    /// Поле ввода: что в нём набрано.
+    typed: Option<String>,
+    fresh: bool,
+}
+
+impl Message {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl App {
+    /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
+    pub(super) fn waits_answer(&self) -> bool {
+        self.legacy() && (!self.messages.is_empty() || self.error.is_some() || self.pending.is_some())
+    }
+
+    fn post(&mut self, message: Message) {
+        self.messages.push_back(message);
+    }
+
+    /// Сообщение с одной кнопкой. В новом виде его место — в строке состояния.
+    pub(super) fn result(&mut self, text: impl Into<String>) {
+        if !self.legacy() {
+            return self.say(text);
+        }
+        let title = t!("Результат");
+        self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
+    }
+
+    /// Вопрос «да — нет». Новый вид ни о чём таком не спрашивает: там всё отменяется.
+    pub(super) fn confirm(&mut self, text: impl Into<String>, ctx: &egui::Context, then: impl FnOnce(&mut App, &egui::Context) + 'static) {
+        if !self.legacy() {
+            return then(self, ctx);
+        }
+        let (yes, no) = (t!("Да"), Some(t!("Нет")));
+        self.post(Message {
+            title: t!("Подтверждение"), text: text.into(), yes, no, then: Some(Box::new(then)), typed: None, fresh: true
+        });
+    }
+
+    /// То же, но с кнопками «OK» и «Отмена».
+    pub(super) fn agree(&mut self, text: impl Into<String>, then: impl FnOnce(&mut App, &egui::Context) + 'static) {
+        let no = Some(t!("Отмена"));
+        self.post(Message {
+            title: t!("Подтверждение"),
+            text: text.into(),
+            yes: "OK",
+            no,
+            then: Some(Box::new(then)),
+            typed: None,
+            fresh: true,
+        });
+    }
+
+    /// Окошко с одним полем.
+    pub(super) fn enter(&mut self, title: &'static str, value: String, then: impl FnOnce(&mut App, String) + 'static) {
+        let then: Then = Box::new(move |app, _| {
+            let text = std::mem::take(&mut app.entered_text);
+            then(app, text);
+        });
+        let no = Some(t!("Отмена"));
+        self.post(Message { title, text: String::new(), yes: "OK", no, then: Some(then), typed: Some(value), fresh: true });
+    }
+
+    pub(super) fn messages_ui(&mut self, ctx: &egui::Context) {
+        // Ошибка в прежнем виде — тоже окошко: строки состояния у PMX Editor не было.
+        if self.legacy()
+            && self.screenshot.is_none()
+            && let Some(error) = &self.error
+        {
+            let text = crate::i18n::dynamic(error).to_owned();
+            if show(ctx, t!("Ошибка"), &text, "OK", None, None, false).is_some() {
+                self.error = None;
+            }
+            return;
+        }
+        let Some(message) = self.messages.front_mut() else { return };
+        let fresh = std::mem::take(&mut message.fresh);
+        let Some(answer) = show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh) else { return };
+        let Some(message) = self.messages.pop_front() else { return };
+        self.entered_text = message.typed.unwrap_or_default();
+        if let (true, Some(then)) = (answer, message.then) {
+            then(self, ctx);
+        }
+    }
+}
+
+/// Нарисовать окошко. Возвращает ответ, когда его дали.
+fn show(
+    ctx: &egui::Context,
+    title: &str,
+    text: &str,
+    yes: &str,
+    no: Option<&str>,
+    mut typed: Option<&mut String>,
+    fresh: bool,
+) -> Option<bool> {
+    let mut answer = None;
+    let mut body = |ui: &mut egui::Ui| {
+        ui.set_max_width(420.0);
+        ui.add_space(6.0);
+        if !text.is_empty() {
+            ui.label(text);
+        }
+        if let Some(typed) = typed.as_deref_mut() {
+            let field = ui.add(egui::TextEdit::singleline(typed).desired_width(240.0));
+            field.widget_info(|| {
+                let mut info = egui::WidgetInfo::text_edit(true, "", "", "");
+                info.label = Some(title.to_owned());
+                info
+            });
+            if fresh {
+                field.request_focus();
+            }
+        }
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = |text: &str| egui::Button::new(text).min_size(egui::vec2(75.0, 23.0));
+            if let Some(no) = no
+                && ui.add(button(no)).clicked()
+            {
+                answer = Some(false);
+            }
+            if ui.add(button(yes)).clicked() {
+                answer = Some(true);
+            }
+        });
+        // Enter и Escape приходят в то окно, где стоит вопрос.
+        let (enter, escape) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if answer.is_none() && (enter || escape) {
+            answer = Some(enter || no.is_none());
+        }
+    };
+    if crate::pane::is_apart(ctx) {
+        let mut open = true;
+        let window = crate::pane::Window::new(title).id(egui::Id::unique(("сообщение", title))).open(&mut open).resizable(false);
+        window.default_width(400.0).show(ctx, body);
+        if !open {
+            answer = answer.or(Some(no.is_none()));
+        }
+    } else {
+        egui::Modal::new(egui::Id::unique(("сообщение", title))).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
+            ui.strong(title);
+            ui.separator();
+            body(ui);
+        });
+    }
+    answer
+}

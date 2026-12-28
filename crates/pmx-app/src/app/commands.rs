@@ -146,11 +146,11 @@ use Module as P;
 #[rustfmt::skip]
 pub(crate) const COMMANDS: &[Command] = &[
     // ── Файл ──
-    c(M::File, P::Core, "Создать", "Пустая модель с костью «センター» и системными рамками", "Ctrl+N", when::always, |a, x| a.request(Pending::New, x)),
+    c(M::File, P::Core, "Создать", "Пустая модель с костью «センター» и системными рамками", "Ctrl+N", when::always, |a, x| if a.legacy() { a.ask_edit(super::asks::Ask::New, x) } else { a.request(Pending::New, x) }),
     c(M::File, P::Core, "Открыть…", "Модель PMX, PMD, X или OBJ", "Ctrl+O", when::always, |a, x| a.request(Pending::OpenDialog, x)),
     c(M::File, P::Core, "Сохранить", "Записать модель в её файл; прежний файл остаётся рядом с добавкой .bak", "Ctrl+S", when::model, |a, _| { a.save(); }),
     c(M::File, P::Core, "Сохранить как…", "Записать модель в другой файл", "Ctrl+Shift+S", when::model, |a, _| { a.save_as_dialog(); }),
-    c(M::File, P::Core, "Ещё одно окно программы", "Запустить программу ещё раз: удобно переносить строки между двумя моделями", "", when::always, |a, _| a.open_copy()).below(),
+    c(M::File, P::Core, "Ещё одно окно программы", "Запустить программу ещё раз: удобно переносить строки между двумя моделями", "", when::always, |a, _| a.open_copy(None)).below(),
     c(M::File, P::Exchange, "Добавить модель…", "Добавить в открытую модель всё содержимое другой: одежду, причёску, аксессуар", "", when::model, |a, _| a.append_dialog()).below(),
     c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.import_csv(path) }),
     c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.csv_dialog().set_file_name("model.csv").save_file() { a.export_csv(path); }).below(),
@@ -307,7 +307,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Batch, P::Batch, "Имена…", "Имена целого списка: правка текстом, замена, перевод", "", when::model, |a, _| a.open_names()),
     c(M::Batch, P::Batch, "Авточистка", "Убрать мусор, удаление которого ничего не меняет: тела-дубли, бесполезные соединения, вырожденные грани, вершины без граней, неиспользуемые текстуры, повторы в рамках", "", when::model, |a, _| a.auto_clean()),
     c(M::Batch, P::Batch, "Исправить все замечания", "Помощник исправляет всё, что нашла проверка и что исправляется без человека", "", when::model, |a, _| a.fix_everything()),
-    c(M::Batch, P::Batch, "Проверка модели", "Список замечаний к модели", "", when::model, |a, _| a.go_to(Tab::Check)),
+    c(M::Batch, P::Batch, "Проверка модели", "Список замечаний к модели", "", when::model, |a, _| if a.legacy() { a.form.check.shown ^= true } else { a.go_to(Tab::Check) }),
     c(M::Batch, P::Batch, "Ограничить цвета материалов", "Цвета вне промежутка 0…1 возвращаются в него", "", when::model, |a, _| a.clamp_colors()),
     c(M::Batch, P::Batch, "Размер модели…", "Увеличить или уменьшить модель целиком: вершины, кости, физику, морфы", "", when::model, |a, _| a.ask("Размер модели", &[("Во сколько раз", 1.0, 0.01)], |a, v| a.resize_model(v[0]))),
     c(M::Batch, P::Batch, "Почистить рамки отображения", "Одна «Root», одна «表情», без повторов и неверных ссылок", "", when::model, |a, _| a.clean_up(CleanUp::Frames)).below(),
@@ -367,10 +367,6 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Манипулятор: растягивать", "Рукоятки растягивают выбранное", "R", when::always, |a, _| a.gizmo.mode = Mode::Scale).switch(|a| a.gizmo.mode == Mode::Scale),
     c(M::View, P::Core, "Показывать манипулятор", "Рукоятки у выбранного в 3D-виде", "H", when::always, |a, _| a.view.gizmo ^= true).switch(|a| a.view.gizmo),
     c(M::View, P::Core, "Вид как в PMX Editor", "Меню, вкладки, кнопки и клавиши расположены как в старом редакторе", "", when::always, |a, x| a.switch_layout(x)).switch(App::legacy).below(),
-    c(M::View, P::Core, "Подробные свойства", "Под полями прежнего вида: всё, чего не было в форме PMX Editor", "", |a| a.legacy(), |a, _| {
-        a.settings.details ^= true;
-        a.store_settings();
-    }).switch(|a| a.settings.details),
     c(M::View, P::Core, "Эффекты (.fx)…", "Эффекты MikuMikuEffect: на материалы и на весь кадр", "", when::always, |a, _| a.show_effects()),
     c(M::View, P::Core, "3D-вид отдельным окном", "Вид модели уходит в своё окно — удобно для двух мониторов", "", when::always, |a, _| a.toggle_view_window()).switch(|a| a.is_view_apart()),
     c(M::View, P::Core, "Только 3D-вид", "Спрятать списки и свойства, чтобы модель была на всё окно", "Ctrl+Space", when::always, |a, _| a.bare ^= true).switch(|a| a.bare),
@@ -385,11 +381,14 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Help, P::Core, "О программе", "Версия и на чём сделано", "", when::always, |a, _| a.windows.about = true),
 
     // ── Старые меню ──
-    c(M::Classic, P::Core, "Версия файла 2.0", "Записывать модель как PMX 2.0", "", when::model, |a, _| a.set_version(2.0)).switch(|a| !a.settings.habits.auto_version && a.document().is_some_and(|d| d.pmx().header.version < 2.05)),
-    c(M::Classic, P::Core, "Версия файла 2.1", "Записывать модель как PMX 2.1: мягкие тела и QDEF; MMD такие файлы не открывает", "", when::model, |a, _| a.set_version(2.1)).switch(|a| !a.settings.habits.auto_version && a.document().is_some_and(|d| d.pmx().header.version > 2.05)),
+    c(M::Classic, P::Core, "3D-окно", "Показать окно с моделью", "", when::always, |a, x| a.show_view_window(x)),
+    c(M::Classic, P::Exchange, "Импорт…", "Взять из файла всю модель, только вершины или только развёртку", "", when::model, |a, _| a.import_dialog()),
+    c(M::Classic, P::Exchange, "Экспорт…", "Записать модель в X, PMD, OBJ или PMX другого размера", "", when::model, |a, _| a.port_export_dialog()),
+    c(M::Classic, P::Core, "Версия файла 2.0", "Записывать модель как PMX 2.0", "", when::model, |a, _| a.set_version(2.0)).switch(|a| !a.settings.habits.fits_version && a.document().is_some_and(|d| d.pmx().header.version < 2.05)),
+    c(M::Classic, P::Core, "Версия файла 2.1", "Записывать модель как PMX 2.1: мягкие тела и QDEF; MMD такие файлы не открывает", "", when::model, |a, _| a.set_version(2.1)).switch(|a| !a.settings.habits.fits_version && a.document().is_some_and(|d| d.pmx().header.version > 2.05)),
     c(M::Classic, P::Core, "Архив…", "Копии модели, отложенные за этот запуск программы", "", when::model, |a, _| a.show_archive()),
     c(M::Classic, P::Core, "Отложить в архив", "Запомнить модель такой, какая она сейчас", "", when::model, |a, _| { a.archive_push(); a.say(t!("Копия модели отложена в архив")); }),
-    c(M::Classic, P::Core, "Стереть историю изменений…", "Освободить память: отменить уже сделанное будет нельзя", "", when::model, |a, _| a.classic.clearing = true),
+    c(M::Classic, P::Core, "Стереть историю изменений…", "Освободить память: отменить уже сделанное будет нельзя", "", when::model, |a, x| if a.legacy() { a.ask_edit(super::asks::Ask::ClearUndo, x) } else { a.classic.clearing = true }),
     c(M::Classic, P::Core, "Обновить списки", "Перечитать картинки текстур и показать выбранную строку", "", when::model, |a, _| { a.reload_textures(); a.filter.clear(); a.reveal = true; }),
     c(M::Classic, P::Core, "Вернуться после перехода", "Назад к объекту, от которого ушли двойным щелчком по имени", "", App::can_jump_back, |a, _| a.jump_back()),
     c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
@@ -451,7 +450,7 @@ impl App {
 
     /// Работает ли часть программы, к которой относится команда.
     pub(super) fn offers(&self, command: &Command) -> bool {
-        command.module == Module::Core || self.settings.has(command.module)
+        self.legacy() || command.module == Module::Core || self.settings.has(command.module)
     }
 
     /// Выполнить команду по названию — то же, что пункт меню. Возвращает `false`, если её нет или она недоступна.
@@ -584,8 +583,6 @@ impl App {
         if self.vertex_tools.brush {
             self.brush_bone();
             self.go_to(Tab::Vertices);
-            // В низком окне прежнего вида настройки кисти стоят отдельным окошком.
-            self.settings.details |= self.is_view_apart() && self.legacy();
         }
     }
 
@@ -654,6 +651,10 @@ impl App {
     pub(super) fn switch_layout(&mut self, ctx: &egui::Context) {
         use crate::settings::Layout;
         let layout = if self.legacy() { Layout::New } else { Layout::Legacy };
+        // Старый редактор без модели не бывает: он открывается с пустой.
+        if layout == Layout::Legacy && self.model.is_none() && self.loading.is_none() {
+            self.new_model();
+        }
         self.change_settings(Settings { layout, ..self.settings.clone() }, ctx);
     }
 
@@ -663,8 +664,8 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
     }
 
-    fn open_copy(&mut self) {
-        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    pub(super) fn open_copy(&mut self, model: Option<PathBuf>) {
+        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(model).spawn());
         if let Err(e) = started {
             self.error = Some(t!("второе окно не открылось: {}", e));
         }

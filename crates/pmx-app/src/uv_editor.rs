@@ -222,12 +222,11 @@ pub fn window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut UvTools) {
         return;
     }
     let mut open = true;
-    egui::Window::new(t!("Развёртка UV"))
+    crate::pane::Window::new(t!("Развёртка UV"))
         .open(&mut open)
         .collapsible(false)
         .default_pos(egui::pos2(380.0, 60.0))
         .default_size([640.0, 620.0])
-        .min_size([420.0, 360.0])
         .show(ctx, |ui| contents(ui, model, tools));
     if !open {
         tools.open = false;

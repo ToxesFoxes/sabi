@@ -1,3 +1,4 @@
+mod asks;
 mod bridge;
 mod classic;
 mod commands;
@@ -10,6 +11,7 @@ mod form;
 mod guests;
 mod legacy;
 mod menus;
+mod message;
 mod mmd;
 mod modern;
 mod playback;
@@ -278,6 +280,12 @@ pub(crate) struct OpenModel {
 }
 
 impl OpenModel {
+    /// В видеопамяти та же сетка, что в документе, разве что сдвинутая.
+    fn same_mesh(&self) -> bool {
+        let p = self.doc.pmx();
+        self.gpu.vertex_count() == p.vertices.len() && self.gpu.material_count() == p.materials.len()
+    }
+
     pub fn notes(&self) -> impl Iterator<Item = &String> {
         self.read_notes.iter().chain(&self.texture_notes)
     }
@@ -501,6 +509,15 @@ pub struct App {
     /// Короткое сообщение в строке состояния и время его появления.
     notice: Option<(String, Instant)>,
     pending: Option<Pending>,
+    /// Окошки прежнего вида, ждущие ответа, и текст, набранный в последнем.
+    messages: std::collections::VecDeque<message::Message>,
+    entered_text: String,
+    /// Импорт и экспорт прежнего вида.
+    port: form::port::Port,
+    /// 3D-окно прежнего вида открыто, где было главное и что сохраняли в этом запуске.
+    view_shown: bool,
+    parent_at: Option<egui::Pos2>,
+    saved_once: bool,
     close_allowed: bool,
     /// Заголовок окна, выставленный в последний раз.
     title: String,
@@ -641,6 +658,12 @@ impl App {
             error: None,
             notice: None,
             pending: None,
+            messages: Default::default(),
+            entered_text: String::new(),
+            port: Default::default(),
+            view_shown: true,
+            parent_at: None,
+            saved_once: false,
             close_allowed: false,
             title: APP_NAME.to_owned(),
             tab: launch.tab.as_deref().and_then(Tab::from_arg).unwrap_or(Tab::Info),
@@ -736,6 +759,8 @@ impl App {
         }
         if let Some(path) = launch.model {
             app.open(path, &cc.egui_ctx);
+        } else if app.legacy() {
+            app.new_model();
         }
         Ok(app)
     }
@@ -790,6 +815,16 @@ impl App {
         }
     }
 
+    /// Показать 3D-вид прежнего вида в главном окне. Для проверок: сам старый редактор так не умеет.
+    pub fn join_windows(&mut self, on: bool) {
+        self.settings.one_window = on;
+    }
+
+    /// Текст окошка, которое ждёт ответа.
+    pub fn asked(&self) -> Option<&str> {
+        self.messages.front().map(|m| m.text())
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -802,7 +837,12 @@ impl App {
             return;
         }
         self.track_pose(ctx);
-        self.sync_model(ctx);
+        // Без «Синхронизировать» 3D-окно узнаёт о правках формы, когда в него переходят.
+        let waits =
+            self.legacy() && !self.settings.habits.sync_view && !self.view_focus && self.model.as_ref().is_some_and(OpenModel::same_mesh);
+        if !waits {
+            self.sync_model(ctx);
+        }
         // Поза накладывается после синхронизации: та возвращает буферы в исходную позу.
         self.update_playback(ctx);
         self.update_preview();
@@ -820,6 +860,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.follow_windows(&ctx);
         self.poll_loading();
         self.poll_bridge(&ctx);
 
@@ -844,8 +885,10 @@ impl eframe::App for App {
         self.settle(&ctx);
         if self.docked() {
             // 3D-вид уже показан своей панелью.
-        } else if self.settings.view_window && self.legacy() {
-            self.view_window(&ctx);
+        } else if !self.settings.one_window && self.legacy() {
+            if self.view_shown && self.settings.welcomed {
+                self.view_window(&ctx);
+            }
         } else {
             egui::CentralPanel::no_frame().show(ui, |ui| self.viewport_ui(ui));
         }
@@ -886,7 +929,10 @@ impl eframe::App for App {
         self.report_ui(&ctx);
         self.layout_window(&ctx);
         self.keep_layouts(&ctx);
+        self.port_ui(&ctx);
         self.unsaved_dialog(&ctx);
+        self.messages_ui(&ctx);
+        self.hold_window(&ctx);
         self.screenshot_step(&ctx);
         self.autosave();
         self.track_timeline(&ctx);

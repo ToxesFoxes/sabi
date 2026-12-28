@@ -30,37 +30,47 @@ impl App {
     /// Записать модель в другом формате: OBJ, X или PMD — по расширению файла.
     pub fn export(&mut self, path: PathBuf) -> bool {
         let Some(model) = &self.model else { return false };
-        let pmx = model.doc.pmx();
+        let pmx = model.doc.pmx().clone();
+        self.write_as(&pmx, &path, true)
+    }
+
+    /// Записать модель в файл; без `glow` окружение не становится свечением (это различают только файлы X).
+    pub(super) fn write_as(&mut self, pmx: &Pmx, path: &Path, glow: bool) -> bool {
         let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let mut notes = Vec::new();
         let written = match extension.as_str() {
             "obj" => {
                 let library = path.with_extension("mtl");
                 let (obj, mtl) = mmd_format::obj::write(pmx, &file_name(&library));
-                std::fs::write(&path, obj).and_then(|()| std::fs::write(library, mtl)).map_err(|e| e.to_string())
+                std::fs::write(path, obj).and_then(|()| std::fs::write(library, mtl)).map_err(|e| e.to_string())
             }
             "x" => {
-                let bytes = mmd_format::xfile::write(pmx, 1.0 / mmd_format::xfile::ACCESSORY_SCALE);
-                std::fs::write(&path, bytes).map_err(|e| e.to_string())
+                let mut dark = pmx.clone();
+                if !glow {
+                    dark.materials.iter_mut().for_each(|m| m.ambient = [0.0; 3]);
+                }
+                let bytes = mmd_format::xfile::write(&dark, if self.legacy() { 1.0 } else { 1.0 / mmd_format::xfile::ACCESSORY_SCALE });
+                std::fs::write(path, bytes).map_err(|e| e.to_string())
             }
             "pmd" => mmd_format::pmd::from_pmx(pmx).and_then(|(pmd, lost)| {
                 notes = lost;
-                std::fs::write(&path, pmd.to_bytes()).map_err(|e| e.to_string())
+                std::fs::write(path, pmd.to_bytes()).map_err(|e| e.to_string())
             }),
+            "pmx" => pmx.save(path).map_err(|e| e.to_string()),
             other => Err(t!("неизвестный формат «{}»", other)),
         };
         match written {
             Ok(()) => {
                 self.error = None;
-                self.say(t!("Записано: {}", file_name(&path)));
+                self.say(t!("Записано: {}", file_name(path)));
                 if !notes.is_empty() {
                     notes.insert(0, t!("В этот формат поместилось не всё:").to_owned());
-                    self.clean_report = Some((file_name(&path), notes, false));
+                    self.clean_report = Some((file_name(path), notes, false));
                 }
                 true
             }
             Err(e) => {
-                self.error = Some(format!("{}: {e}", file_name(&path)));
+                self.error = Some(format!("{}: {e}", file_name(path)));
                 false
             }
         }
@@ -164,7 +174,8 @@ impl App {
 
     /// Вопрос о запасной копии и выбор модели из архива.
     pub(super) fn opening_ui(&mut self, ctx: &egui::Context) {
-        let window = |title| egui::Window::new(title).collapsible(false).resizable(false).default_pos([460.0, 90.0]).default_width(420.0);
+        let window =
+            |title| crate::pane::Window::new(title).collapsible(false).resizable(false).default_pos([460.0, 90.0]).default_width(420.0);
         if self.recovery.is_some() {
             let (mut open, mut restore, mut remove) = (true, false, false);
             window(t!("Есть запасная копия")).open(&mut open).show(ctx, |ui| {
@@ -275,6 +286,8 @@ impl App {
     /// Сохранить в прежний файл; если его нет — спросить, куда.
     pub(super) fn save(&mut self) -> bool {
         match self.document().map(|d| d.path().is_some()) {
+            // Старый редактор первый раз за запуск всегда спрашивает, куда писать.
+            Some(true) if self.legacy() && !self.saved_once && !self.settings.one_window => self.save_as_dialog(),
             Some(true) => self.finish_save(|doc| doc.save()),
             Some(false) => self.save_as_dialog(),
             None => false,
@@ -313,6 +326,7 @@ impl App {
             Ok(()) => {
                 self.error = None;
                 self.recovery = None;
+                self.saved_once = true;
                 let name = model.doc.path().map(file_name).unwrap_or_default();
                 self.notice = Some((t!("Сохранено: {}", name), Instant::now()));
                 self.drop_spare_copy();
@@ -485,6 +499,10 @@ impl App {
         // Сообщение о прежней модели к новой не относится.
         self.notice = None;
         self.motion = None;
+        self.saved_once = false;
+        if self.legacy() {
+            self.tab = Tab::Info;
+        }
         self.recovery = None;
         self.spare_copy = None;
         // Движение относится к прежней модели.
@@ -504,7 +522,14 @@ impl App {
 
     /// Создать пустую модель вместо открытой. На диске её нет, пока её не сохранят.
     pub fn new_model(&mut self) {
-        self.install_new(merge::blank(), PathBuf::from(t!("Новая модель.pmx")));
+        let mut blank = merge::blank();
+        if self.legacy() {
+            // У старого редактора новая модель без единой кости.
+            blank.bones.clear();
+            blank.info = Default::default();
+            blank.display_frames.iter_mut().for_each(|f| f.items.clear());
+        }
+        self.install_new(blank, PathBuf::from(t!("Новая модель.pmx")));
     }
 
     /// Показать модель, которой ещё нет на диске. Её текстуры ищутся рядом с `path`.
@@ -541,6 +566,23 @@ impl App {
     /// Вопрос о несохранённых изменениях перед открытием другой модели или выходом.
     pub(super) fn unsaved_dialog(&mut self, ctx: &egui::Context) {
         if self.pending.is_none() {
+            return;
+        }
+        if self.legacy() {
+            let Some(action) = self.pending.take() else { return };
+            // Крестик, нажатый ещё раз, второго вопроса не задаёт.
+            if self.messages.is_empty() {
+                self.agree(
+                    t!("Все несохранённые изменения будут потеряны. Продолжить?"),
+                    move |a, ctx| {
+                        a.keep_point(pmx_doc::points::Kind::Discarded, None);
+                        if a.spare_copy.as_ref().is_some_and(|(_, job)| job.is_some()) {
+                            a.drop_spare_copy();
+                        }
+                        a.perform(action, ctx);
+                    },
+                );
+            }
             return;
         }
         let name = self.model.as_ref().map(OpenModel::display_name).unwrap_or_default();

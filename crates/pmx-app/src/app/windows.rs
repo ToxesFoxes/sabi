@@ -91,8 +91,8 @@ pub(super) struct PluginTools {
     source: String,
 }
 
-fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
-    egui::Window::new(title).open(open).collapsible(false).resizable(true).default_pos(egui::pos2(460.0, 90.0)).default_width(420.0)
+fn window<'a>(title: &'a str, open: &'a mut bool) -> crate::pane::Window<'a> {
+    crate::pane::Window::new(title).open(open).collapsible(false).resizable(true).default_pos(egui::pos2(460.0, 90.0)).default_width(420.0)
 }
 
 impl App {
@@ -108,6 +108,7 @@ impl App {
         self.plugins_ui(ctx);
         self.settings_ui(ctx);
         self.help_ui(ctx);
+        self.check_ui(ctx);
         self.dialogs_ui(ctx);
         self.customize_ui(ctx);
         self.welcome_ui(ctx);
@@ -573,6 +574,14 @@ impl App {
     }
 
     /// Пункты меню «Плагины» — найденные плагины.
+    /// Есть ли хоть один плагин: без них меню старого редактора серое.
+    pub(super) fn has_plugins(&mut self) -> bool {
+        if !self.plugins.loaded {
+            self.reload_plugins();
+        }
+        !self.plugins.found.is_empty() || self.settings.old_editor.is_some()
+    }
+
     pub(super) fn plugin_menu(&mut self, ui: &mut egui::Ui) {
         if !self.plugins.loaded {
             self.reload_plugins();
@@ -914,6 +923,7 @@ impl App {
         if self.windows.about {
             let mut open = true;
             let mut copied = false;
+            let mut asked = None;
             window(t!("О программе"), &mut open).resizable(false).show(ctx, |ui| {
                 ui.heading(APP_NAME);
                 ui.label(t!("Версия {}", env!("CARGO_PKG_VERSION")));
@@ -933,8 +943,29 @@ impl App {
                     ui.hyperlink_to(t!("Исходный код"), env!("CARGO_PKG_REPOSITORY"));
                 });
                 ui.weak(t!("Файл, который не правили, сохраняется байт в байт таким же, каким был прочитан."));
+                // В меню прежнего вида только то, что было в PMX Editor: всё своё программа держит здесь.
+                if self.legacy() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        for (title, command) in [
+                            (t!("Новый вид программы"), "Вид как в PMX Editor"),
+                            (t!("Настройки…"), "Настройки…"),
+                            (t!("Настройка интерфейса…"), "Настройка интерфейса…"),
+                            (t!("Сочетания клавиш"), "Сочетания клавиш"),
+                            (t!("Проверить обновления…"), "Проверить обновления…"),
+                            (t!("Собрать архив для отладки…"), "Собрать архив для отладки…"),
+                        ] {
+                            if ui.button(title).clicked() {
+                                asked = Some(command);
+                            }
+                        }
+                    });
+                }
             });
             self.windows.about = open;
+            if let Some(command) = asked {
+                self.run_command(command, ctx);
+            }
             if copied {
                 self.say(t!("Версия скопирована"));
             }

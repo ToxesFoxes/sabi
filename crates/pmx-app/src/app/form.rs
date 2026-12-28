@@ -3,12 +3,14 @@
 //! Размеры — точки его окна: страница вкладки 636×312. Если места больше, список
 //! растягивается, а поля держатся правого края, как и там.
 
+mod check;
 mod little;
 mod look;
 mod model;
 pub(super) mod morph;
 mod paint;
 mod physics;
+pub(super) mod port;
 mod shape;
 mod skeleton;
 mod tool;
@@ -18,21 +20,19 @@ use sabi_ui::classic::{Classic, Rows, fit};
 
 use super::menus::RowAct;
 use super::*;
+use crate::LEGACY_WINDOW;
 use crate::panels::ListAction;
 use crate::selection::Picked;
 use crate::vertices::SelectMode;
 
 /// Размер страницы вкладки в старом редакторе.
 const PAGE: egui::Vec2 = vec2(636.0, 312.0);
-/// Главное окно, когда 3D-вид стоит в своём.
-const SMALL: egui::Vec2 = egui::Vec2::new(660.0, 410.0);
+/// Поле главного окна старого редактора.
+const SMALL: egui::Vec2 = egui::Vec2::new(LEGACY_WINDOW[0], LEGACY_WINDOW[1]);
 /// Ширина колонки с формой: как окно старого редактора.
 pub(super) const WIDTH: f32 = 652.0;
 pub(super) const MIN_WIDTH: f32 = PAGE.x + 8.0;
 const TABS: f32 = 22.0;
-/// Полоса «подробно» под полями и наименьшая высота того, что под ней.
-const BAR: f32 = 20.0;
-const EXTRA: f32 = 110.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Focus {
@@ -45,8 +45,10 @@ pub(super) enum Focus {
 /// Что в форме помнится между кадрами. В модель и в историю не входит.
 #[derive(Default)]
 pub(super) struct FormState {
-    /// Показаны английские имена.
+    /// Показаны английские имена: на открытой вкладке и на каждой из них.
     english: bool,
+    names: std::collections::HashMap<Tab, bool>,
+    pub check: check::Check,
     /// Чьи поля нарисованы и правят ли одно из них.
     shown: Option<(Tab, Option<usize>)>,
     editing: bool,
@@ -85,9 +87,7 @@ pub(super) struct FormState {
     anchor_vertex: usize,
     anchor_near: bool,
     help: bool,
-    /// Подробные свойства раскрыты под полями.
-    details: bool,
-    /// 3D-вид стоит в своём окне, и главное ужато до формы; `full` — каким оно было.
+    /// Главное окно ужато до формы; `full` — каким оно было.
     apart: bool,
     full: Option<egui::Vec2>,
     /// Окна маскировки и отображения.
@@ -98,6 +98,13 @@ pub(super) struct FormState {
     paint: paint::Paint,
     shaping: morph::Shaping,
     little: little::Little,
+}
+
+impl FormState {
+    /// Показать на всех вкладках имена одного языка.
+    pub fn name_all(&mut self, english: bool) {
+        self.names = super::legacy::TABS.iter().map(|(tab, _)| (*tab, english)).collect();
+    }
 }
 
 /// О чём форма просит программу.
@@ -123,8 +130,6 @@ pub(super) enum Wish {
     PutMaterial,
     Mask(super::menus::Mask),
     Say(String),
-    /// Раскрыть или спрятать подробные свойства.
-    Details(bool),
     /// Открыть редактор выбранного морфа.
     EditMorph,
     /// Собрать новый морф вершин или UV правкой модели.
@@ -420,8 +425,8 @@ fn morph_sign(morph: &pmx::Morph) -> &'static str {
 }
 
 /// Строка главного списка.
-fn row_text(p: &Pmx, tab: Tab, i: usize, english: bool) -> String {
-    let named = |jp: &str, en: &str| format!("{i} : {}", if english { en } else { jp });
+fn row_text(p: &Pmx, tab: Tab, i: usize) -> String {
+    let named = |name: &str| format!("{i} : {name}");
     let bone = |b: i32| item(&p.bones, b).map_or("", |b| b.name.as_str());
     let body = |b: i32| item(&p.rigid_bodies, b).map_or("", |b| b.name.as_str());
     let short = |v: f32| format!("{}", (v * 100.0).round() / 100.0 + 0.0);
@@ -431,26 +436,26 @@ fn row_text(p: &Pmx, tab: Tab, i: usize, english: bool) -> String {
             format!("{i} : ({x}, {y}, {z})")
         }
         Tab::Faces => format!("{i} : ({}, {}, {})", p.faces[i * 3], p.faces[i * 3 + 1], p.faces[i * 3 + 2]),
-        Tab::Materials => named(&p.materials[i].name, &p.materials[i].name_en),
-        Tab::Bones => named(&p.bones[i].name, &p.bones[i].name_en),
+        Tab::Materials => named(&p.materials[i].name),
+        Tab::Bones => named(&p.bones[i].name),
         Tab::Morphs => {
             let m = &p.morphs[i];
-            format!("{i} : {} | {}", morph_sign(m), if english { &m.name_en } else { &m.name })
+            format!("{i} : {} | {}", morph_sign(m), m.name)
         }
         Tab::Frames => {
             let f = &p.display_frames[i];
-            let name = if english { &f.name_en } else { &f.name };
+            let name = &f.name;
             if f.special { format!("{i} : [{name}]") } else { format!("{i} : {name}") }
         }
         Tab::Bodies => {
             let b = &p.rigid_bodies[i];
-            format!("{i} : G{} | {}  - [ {} ]", b.group + 1, if english { &b.name_en } else { &b.name }, bone(b.bone))
+            format!("{i} : G{} | {}  - [ {} ]", b.group + 1, b.name, bone(b.bone))
         }
         Tab::Joints => {
             let j = &p.joints[i];
-            format!("{i} : {} | {} -> {}", if english { &j.name_en } else { &j.name }, body(j.body_a), body(j.body_b))
+            format!("{i} : {} | {} -> {}", j.name, body(j.body_a), body(j.body_b))
         }
-        Tab::SoftBodies => named(&p.soft_bodies[i].name, &p.soft_bodies[i].name_en),
+        Tab::SoftBodies => named(&p.soft_bodies[i].name),
         _ => String::new(),
     }
 }
@@ -483,20 +488,13 @@ impl App {
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(page));
         inside.set_clip_rect(page.intersect(ui.clip_rect()));
         ui.advance_cursor_after_rect(area);
-        // Этих вкладок в старом редакторе не было: у них обычный вид.
-        if self.model.is_none() || (matches!(self.tab, Tab::Textures | Tab::Check) && !self.form.editing) {
-            let ui = &mut inside.new_child(egui::UiBuilder::new().max_rect(page.shrink(8.0)));
-            if self.tab == Tab::Textures && self.model.is_some() {
-                let half = (page.width() * 0.45).round();
-                egui::Panel::left("список текстур").exact_size(half).resizable(false).show(ui, |ui| self.side_panel(ui));
-                ui.add_space(4.0);
-                self.properties_body(ui);
-            } else {
-                self.side_panel(ui);
-            }
-            return;
+        if matches!(self.tab, Tab::Textures | Tab::Check) {
+            self.tab = Tab::Info;
         }
-        self.form_page(&mut inside, page);
+        // Пока модель читается, формы нет, как и у старого редактора.
+        if self.model.is_some() {
+            self.form_page(&mut inside, page);
+        }
     }
 
     /// Поле формы сейчас правят.
@@ -517,53 +515,38 @@ impl App {
         self.form.after = Some(title);
     }
 
-    /// Ярлычки вкладок. Не поместившиеся собраны под «»».
+    /// Ярлычки вкладок: всегда все десять. Перевод длиннее исходного — они сжимаются.
     fn form_tabs(&mut self, ui: &mut Ui, strip: Rect) -> Option<Tab> {
         let line = Stroke::new(1.0, Color32::from_gray(218));
         ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, line);
         let shown: Vec<_> = super::legacy::TABS
             .iter()
-            .filter(|(tab, _)| *tab != Tab::SoftBodies || self.settings.has(crate::settings::Module::Physics))
-            .map(|(tab, title)| (*tab, crate::i18n::tr(title)))
+            .map(|(tab, title)| {
+                let title = crate::i18n::tr(title);
+                (*tab, title, ui.painter().layout_no_wrap(title.to_owned(), font(11.5), Color32::BLACK))
+            })
             .collect();
-        let (mut x, mut chosen, mut hidden) = (strip.left() + 2.0, None, Vec::new());
-        for (tab, title) in &shown {
-            let text = ui.painter().layout_no_wrap((*title).to_owned(), font(11.5), Color32::BLACK);
-            let width = (text.size().x + 13.0).round();
-            if !hidden.is_empty() || x + width > strip.right() - 18.0 && *tab != self.tab {
-                hidden.push((*tab, *title));
-                continue;
-            }
-            let on = self.tab == *tab;
+        let full: f32 = shown.iter().map(|(.., text)| text.size().x + 13.0).sum();
+        let squeeze = ((strip.width() - 4.0) / full).min(1.0);
+        let (mut x, mut chosen) = (strip.left() + 2.0, None);
+        for (tab, title, text) in shown {
+            let width = ((text.size().x + 13.0) * squeeze).floor();
+            let on = self.tab == tab;
             let top = strip.top() + if on { 1.0 } else { 3.0 };
             let rect = Rect::from_min_max(pos2(x, top), pos2(x + width, strip.bottom() - if on { 0.0 } else { 1.0 }));
             let response = ui.interact(rect, ui.scope_id().with(("вкладка", title)), egui::Sense::click());
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
                 (_, true) => Color32::from_rgb(224, 238, 249),
                 _ => Color32::from_gray(240),
             };
             ui.painter().rect(rect, 0.0, fill, line, StrokeKind::Inside);
-            ui.painter().galley(rect.center() - text.size() * 0.5, text, Color32::BLACK);
+            ui.painter().with_clip_rect(rect.shrink(1.0)).galley(rect.center() - text.size() * 0.5, text, Color32::BLACK);
             if response.clicked() && !on {
-                chosen = Some(*tab);
+                chosen = Some(tab);
             }
             x += width;
-        }
-        if !hidden.is_empty() {
-            let rect = Rect::from_min_max(pos2(strip.right() - 18.0, strip.top() + 3.0), strip.max);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-            child.spacing_mut().button_padding = vec2(3.0, 0.0);
-            let more = child.menu_button("»", |ui| {
-                for (tab, title) in hidden {
-                    if ui.selectable_label(self.tab == tab, title).clicked() {
-                        chosen = Some(tab);
-                        ui.close();
-                    }
-                }
-            });
-            more.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Остальные вкладки")));
         }
         chosen
     }
@@ -605,17 +588,15 @@ impl App {
                 self.form.focus = Focus::None;
             }
         }
-        let extra = page.height() - PAGE.y - 6.0;
-        let room = extra >= EXTRA;
         let (dx, dy) = ((page.width() - PAGE.x).max(0.0), (page.height() - PAGE.y).max(0.0));
         let mut wishes = Vec::new();
         let reveal = std::mem::take(&mut self.reveal);
         let all = std::mem::take(&mut self.select_all);
         let mut classic = Classic::new(ui, page.min, Color32::BLACK, label_font, ());
         classic.boxed = true;
-        let mut form = Form { c: classic, dx, dy, low: if room { 0.0 } else { dy }, on: index.is_some(), jump: None };
+        let mut form = Form { c: classic, dx, dy, low: dy, on: index.is_some(), jump: None };
         let state = &mut self.form;
-        state.details = room && self.settings.details;
+        state.english = state.names.get(&tab).copied().unwrap_or(false);
         let Some(model) = &mut self.model else { return };
         let list = tab.list();
         let others = list.map(|l| model.selection.get(l).others()).unwrap_or_default();
@@ -643,6 +624,7 @@ impl App {
         {
             model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
         }
+        self.form.names.insert(tab, self.form.english);
         (self.form.editing, self.form.typed) = (form.c.editing, form.c.typed);
         self.form.asked = None;
         wishes.extend(form.jump.take().map(|(tab, index)| Wish::Jump(tab, index)));
@@ -650,7 +632,6 @@ impl App {
         if !late {
             self.form_list(&mut form, tab, index, reveal, all, &mut wishes);
         }
-        self.form_extra(ui, page, room, tab, &mut wishes);
         let ctx = ui.ctx().clone();
         if let Some(title) = self.form.after.take() {
             self.run_command(title, &ctx);
@@ -676,8 +657,7 @@ impl App {
             Tab::Faces => p.faces[i * 3..i * 3 + 3].iter().all(|v| model.vertex_selection.get(*v as usize).copied().unwrap_or(false)),
             _ => list.is_some_and(|l| model.selection.get(l).contains(i)),
         };
-        let english = self.form.english;
-        let text = |i: usize| row_text(p, tab, i, english);
+        let text = |i: usize| row_text(p, tab, i);
         let places = match tab {
             Tab::Frames => {
                 let (jump, count, list) = form.main_places(true);
@@ -743,80 +723,10 @@ impl App {
         }
     }
 
-    /// Под полями: то, чего в форме старого редактора нет, — если есть место.
-    fn form_extra(&mut self, ui: &mut Ui, page: Rect, room: bool, tab: Tab, wishes: &mut Vec<Wish>) {
-        let posing = self.is_posing() && tab == Tab::Bones;
-        if !room {
-            // Окно низкое, как у старого редактора: подробности — отдельным окошком.
-            let ctx = ui.ctx().clone();
-            let mut open = true;
-            if posing {
-                egui::Window::new(t!("Поза")).default_size([340.0, 380.0]).show(&ctx, |ui| self.pose_form(ui));
-            } else if self.settings.details && !matches!(tab, Tab::Info | Tab::Textures | Tab::Check) {
-                let title = if tab.list().is_some() { t!("Подробные свойства") } else { t!("Инструменты") };
-                let window = egui::Window::new(title).default_size([360.0, 420.0]).open(&mut open);
-                window.show(&ctx, |ui| self.extra_body(ui, tab, false));
-            }
-            if !open {
-                wishes.push(Wish::Details(false));
-            }
-            return;
-        }
-        let dx = (page.width() - PAGE.x).max(0.0);
-        let left = match tab {
-            Tab::Info => 20.0,
-            // Второй список рамок тянется донизу, пока подробности не раскрыты.
-            Tab::Frames if !self.settings.details => 380.0 + dx,
-            _ => 180.0 + dx,
-        };
-        let rect = Rect::from_min_max(page.min + vec2(left, PAGE.y + 4.0), page.max - vec2(8.0, 6.0));
-        let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR));
-        // У вершин и граней здесь инструменты, повторять в них нечего; остальное раскрывают по желанию.
-        let tools = matches!(tab, Tab::Info | Tab::Vertices | Tab::Faces) || posing;
-        let open = tools || self.settings.details;
-        let title = match tab {
-            _ if posing => t!("Поза"),
-            Tab::Info => t!("Состав модели"),
-            Tab::Vertices | Tab::Faces => t!("Инструменты"),
-            _ => t!("Подробные свойства"),
-        };
-        let response = ui.interact(bar, ui.scope_id().with("подробно"), if tools { egui::Sense::hover() } else { egui::Sense::click() });
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, !tools, open, title));
-        let fill = if response.hovered() && !tools { Color32::from_rgb(224, 238, 249) } else { Color32::from_gray(232) };
-        ui.painter().rect_filled(bar, 0.0, fill);
-        let sign = if tools { String::new() } else { format!("{}  ", if open { "▾" } else { "▸" }) };
-        ui.painter().text(bar.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{sign}{title}"), font(11.5), Color32::BLACK);
-        if response.clicked() {
-            wishes.push(Wish::Details(!open));
-        }
-        if !open {
-            return;
-        }
-        let body = Rect::from_min_max(pos2(rect.left(), bar.bottom() + 6.0), rect.max);
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("подробно внутри").max_rect(body));
-        child.set_clip_rect(body.expand(2.0).intersect(ui.clip_rect()));
-        self.extra_body(&mut child, tab, posing);
-    }
-
-    fn extra_body(&mut self, ui: &mut Ui, tab: Tab, posing: bool) {
-        let mut message = None;
-        match (tab, &mut self.model) {
-            _ if posing => self.pose_form(ui),
-            (Tab::Info, Some(model)) => {
-                egui::ScrollArea::vertical().show(ui, |ui| panels::summary(ui, model));
-            }
-            (Tab::Vertices, Some(model)) => message = vertices::panel(ui, model, &mut self.vertex_tools),
-            (Tab::Faces, Some(model)) => message = faces::panel(ui, model),
-            _ => self.properties_body(ui),
-        }
-        if let Some(message) = message {
-            self.say(message);
-        }
-    }
-
     /// Главное окно рядом с отдельным 3D-видом — размером со старый редактор, а без него — прежнее.
     pub(super) fn fit_window(&mut self, ctx: &egui::Context) {
-        let apart = self.legacy() && self.settings.view_window;
+        // Окно первого запуска в маленькое главное не поместится: оно ужимается после него.
+        let apart = self.legacy() && !self.settings.one_window && self.settings.welcomed;
         if std::mem::replace(&mut self.form.apart, apart) == apart {
             return;
         }
@@ -824,7 +734,7 @@ impl App {
         if apart {
             self.form.full = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
             send(egui::ViewportCommand::Maximized(false));
-            send(egui::ViewportCommand::MinInnerSize(vec2(SMALL.x, SMALL.y - 20.0)));
+            send(egui::ViewportCommand::MinInnerSize(SMALL));
             send(egui::ViewportCommand::InnerSize(SMALL));
         } else {
             send(egui::ViewportCommand::InnerSize(self.form.full.take().unwrap_or(vec2(1360.0, 860.0))));

@@ -112,11 +112,11 @@ impl Dialogs {
     }
 }
 
-pub(super) fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
+pub(super) fn window<'a>(title: &'a str, open: &'a mut bool) -> crate::pane::Window<'a> {
     // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
     let place = egui::pos2(430.0 + shift * 55.0, 120.0 + shift * 32.0);
-    egui::Window::new(title).open(open).resizable(true).default_pos(place).default_width(340.0)
+    crate::pane::Window::new(title).open(open).resizable(true).default_pos(place).default_width(340.0)
 }
 
 /// Шрифт, который наверняка есть в системе и содержит японские знаки, если они там есть.

@@ -1,7 +1,8 @@
 //! Вид «как в старом PMX Editor»: те же меню с теми же названиями, вкладки
 //! сверху, кнопки 3D-окна и прежние клавиши. Действия — общие с новым видом.
 
-use super::commands::{COMMANDS, Menu};
+use super::asks::Ask;
+use super::commands::COMMANDS;
 use super::customize::Scope;
 use super::select::KINDS;
 use super::*;
@@ -10,184 +11,195 @@ use crate::settings::Habits;
 
 pub(super) enum Entry {
     Line,
-    /// Название из старого редактора и команда, которую оно вызывает.
+    /// Название из старого редактора и команда, которую оно вызывает. После `|` — клавиша доступа.
     Do(&'static str, &'static str),
+    /// Правка, о которой сначала спрашивают.
+    Ask(&'static str, Ask),
     Sub(&'static str, &'static [Entry]),
-    Batch(&'static str, Batch),
+    /// Пункт, который в старом редакторе всегда серый.
+    Off(&'static str),
     /// Переключатель привычки старого редактора.
     Habit(&'static str, fn(&mut Habits) -> &mut bool),
-    Recent,
-    Languages,
-    Plugins,
+    /// То же, но включение сначала подтверждают: с ним программа может работать медленнее.
+    Slow(&'static str, fn(&mut Habits) -> &mut bool),
+    /// Показать на всех вкладках японские (`false`) или английские имена.
+    Names(&'static str, bool),
+    Plugins(&'static str),
 }
 
 use Entry::{Do, Line, Sub};
 
 const FORM: &[(&str, &[Entry])] = &[
     (
-        "Файл",
+        "Файл|F",
         &[
-            Do("Создать", "Создать"),
-            Do("Открыть…", "Открыть…"),
-            Entry::Recent,
+            Do("Создать|P", "Создать"),
+            Do("Открыть…|O", "Открыть…"),
             Line,
-            Do("Сохранить как…", "Сохранить как…"),
-            Do("Сохранить", "Сохранить"),
+            Do("Сохранить как…|S", "Сохранить как…"),
+            Do("Сохранить|U", "Сохранить"),
             Line,
             Sub(
-                "Формат сохранения",
+                "Формат сохранения|M",
                 &[
                     Sub(
-                        "Версия PMX",
+                        "Версия PMX|V",
                         &[
-                            Entry::Habit("Автовыбор", |h| &mut h.auto_version),
+                            Entry::Habit("Автовыбор|A", |h| &mut h.fits_version),
                             Line,
-                            Do("2.0", "Версия файла 2.0"),
-                            Do("2.1", "Версия файла 2.1"),
+                            Do("2.0|L", "Версия файла 2.0"),
+                            Do("2.1|N", "Версия файла 2.1"),
                         ],
                     ),
-                    Entry::Habit("Автовыбор доп. UV", |h| &mut h.auto_uv),
+                    Entry::Habit("Автовыбор доп. UV|U", |h| &mut h.fits_uv),
                 ],
             ),
             Line,
-            Do("Импорт…", "Добавить модель…"),
-            Sub("Экспорт", &[Do("OBJ…", "Экспорт в OBJ…"), Do("X…", "Экспорт в X…"), Do("PMD…", "Экспорт в PMD…")]),
+            Do("Импорт…|I", "Импорт…"),
+            Do("Экспорт…|X", "Экспорт…"),
             Line,
-            Do("Открыть копию программы…", "Ещё одно окно программы"),
+            Entry::Habit("Автозагрузка и сохранение анкера|A", |h| &mut h.keep_anchors),
+            Line,
+            Entry::Ask("Открыть копию программы…|D", Ask::Copy),
             Line,
             Sub(
-                "Формат CSV",
+                "Формат CSV|T",
                 &[
-                    Do("Сохранить…", "Экспорт в CSV…"),
-                    Do("Открыть…", "Импорт из CSV…"),
+                    Do("Сохранить…|S", "Экспорт в CSV…"),
+                    Do("Открыть…|O", "Импорт из CSV…"),
                     Line,
-                    Do("Копировать", "Копировать строки"),
-                    Do("Вставить", "Вставить строки"),
+                    Do("Копировать|C", "Копировать строки"),
+                    Do("Вставить|V", "Вставить строки"),
                 ],
             ),
             Line,
-            Do("Проверка PMX…", "Проверка модели"),
-            Line,
-            Do("Выход", "Выход"),
+            Do("Проверка PMX…|F", "Проверка модели"),
         ],
     ),
     (
-        "Правка",
+        "Правка|E",
         &[
             Sub(
-                "Списки",
+                "Списки|L",
                 &[
-                    Do("Обновить", "Обновить списки"),
+                    Do("Обновить|U", "Обновить списки"),
                     Line,
-                    Do("Отобразить выделение", "Показать в списке"),
-                    Do("Выбрать всё", "Выбрать всё"),
+                    Sub(
+                        "Отображать выделение|M",
+                        &[
+                            Entry::Slow("Вершин|V", |h| &mut h.lists_follow[0]),
+                            Entry::Slow("Полигонов|F", |h| &mut h.lists_follow[1]),
+                            Line,
+                            Entry::Habit("Костей|B", |h| &mut h.lists_follow[2]),
+                            Entry::Habit("Каркасов|P", |h| &mut h.lists_follow[3]),
+                            Entry::Habit("Привязок|J", |h| &mut h.lists_follow[4]),
+                        ],
+                    ),
+                    Do("Отобразить выделение|L", "Показать в списке"),
                     Line,
-                    Entry::Habit("Подавлять переход по именам", |h| &mut h.no_jumps),
-                    Do("Отмена перехода", "Вернуться после перехода"),
+                    Entry::Habit("Подавлять переход по меткам|R", |h| &mut h.no_jumps),
+                    Do("Отмена перехода|M", "Вернуться после перехода"),
                 ],
             ),
             Line,
-            Do("Отменить", "Отменить"),
-            Do("Вернуть", "Повторить"),
-            Do("История изменений…", "История изменений…"),
+            Do("Отмена|U", "Отменить"),
+            Do("Вернуть|R", "Повторить"),
             Line,
-            Do("Очистить буфер действий…", "Стереть историю изменений…"),
+            Entry::Ask("Очистить буфер действий|C", Ask::ClearUndo),
             Line,
             Sub(
-                "Архив",
+                "Архив|A",
                 &[
-                    Do("Открыть…", "Архив…"),
-                    Do("Добавить", "Отложить в архив"),
+                    Do("Открыть…|S", "Архив…"),
+                    Do("Добавить|P", "Отложить в архив"),
                     Line,
-                    Entry::Habit("Очищать при открытии", |h| &mut h.archive_fresh),
-                    Entry::Habit("Автодобавление", |h| &mut h.archive_auto),
+                    Entry::Habit("Инициализация при открытии|I", |h| &mut h.archive_fresh),
+                    Entry::Habit("Автодобавление|A", |h| &mut h.archive_auto),
                     Line,
-                    Entry::Habit("Восстанавливать путь к файлу", |h| &mut h.archive_path),
+                    Entry::Habit("Восстанавливать путь к файлу|R", |h| &mut h.archive_path),
                 ],
             ),
             Line,
-            Do("Редактор тегов…", "Теги модели…"),
-            Do("Коррекция имён…", "Имена…"),
+            Do("Редактор тегов…|T", "Теги модели…"),
+            Do("Коррекция имён…|N", "Имена…"),
             Line,
             Sub(
-                "Вершины",
+                "Вершины|V",
                 &[
-                    Entry::Batch("Исправить кости", Batch::FixVertexBones),
-                    Entry::Batch("Исправить нормали", Batch::FixNormals),
-                    Do("Выбрать одиночные вершины", "Вершины без граней"),
+                    Entry::Ask("Исправить кости|B", Ask::RepairBones),
+                    Entry::Ask("Исправить нормали|R", Ask::RepairNormals),
+                    Entry::Ask("Выбрать одиночные вершины|F", Ask::Lonely),
                     Line,
-                    Entry::Batch("Нормализовать вес", Batch::NormalizeWeights),
+                    Entry::Ask("Нормализовать|N", Ask::Normalize),
+                    Entry::Habit("Нормализировать вес|W", |h| &mut h.sum_weights),
                     Line,
-                    Do("Нормализовать значения SDEF-C", "Исправить точки SDEF"),
-                    Do("Неверные значения SDEF в BDEF2", "Неверные SDEF в BDEF2"),
+                    Entry::Ask("Нормализовать значения SDEF-C|C", Ask::SdefCentres),
+                    Entry::Ask("Неверные значения SDEF в BDEF2|D", Ask::BadSdef),
                 ],
             ),
-            Sub("Полигоны", &[Do("Удалить дефектные", "Удалить вырожденные грани"), Do("Удалить похожие", "Удалить повторные грани")]),
+            Entry::Off("Полигоны|F"),
             Sub(
-                "Материалы",
+                "Материалы|M",
                 &[
-                    Do("Объединить", "Объединить все материалы"),
+                    Entry::Ask("Объединить|M", Ask::JoinAll),
                     Line,
-                    Entry::Batch("Объединить схожие", Batch::MergeMaterials),
+                    Entry::Ask("Объединить схожие|K", Ask::JoinSame),
+                    Entry::Ask("Объединить с похожим цветом|L", Ask::JoinSameColor),
                     Line,
-                    Do("Значения цвета от 0 до 1", "Ограничить цвета материалов"),
+                    Entry::Habit("Значения цвета от 0 до 1|Z", |h| &mut h.limit_colors),
                     Line,
-                    Do("Выбрать по маске", "Выбрать видимые материалы"),
+                    Do("Выбрать по маске|P", "Выбрать видимые материалы"),
                     Line,
-                    Do("Просмотр текстуры…", "Просмотр текстуры…"),
-                    Do("Просмотр сферы…", "Просмотр сферы…"),
-                    Do("Просмотр тун-шейдера…", "Просмотр toon…"),
+                    Do("Просмотр текстуры…|X", "Просмотр текстуры…"),
+                    Do("Просмотр сферы…|S", "Просмотр сферы…"),
+                    Do("Просмотр тун-шейдера…|T", "Просмотр toon…"),
                     Line,
-                    Do("Следить за файлом текстуры", "Следить за текстурами"),
+                    Do("Следить за файлом текстуры|W", "Следить за текстурами"),
                 ],
             ),
             Sub(
-                "Кости",
+                "Кости|B",
                 &[
-                    Entry::Batch("Объединить с похожим именем", Batch::MergeBones),
-                    Do("Скрыть концевые", "Скрыть концевые кости"),
+                    Entry::Ask("Объединить с похожим именем|M", Ask::MergeBones),
+                    Entry::Ask("Скрыть|U", Ask::HideTips),
                     Line,
-                    Entry::Batch("Концевые кости в смещения", Batch::TipsToOffsets),
-                    Do("Смещения в концевые кости", "Смещения в концевые кости"),
+                    Entry::Ask("Убрать с привязок со смещением|O", Ask::ToOffsets),
+                    Entry::Ask("Добавить к привязкам со смещением|R", Ask::FromOffsets),
                     Line,
-                    Entry::Habit("Проверять последовательность (красный)", |h| &mut h.mark_order),
+                    Entry::Habit("Проверять последовательность (красный)|I", |h| &mut h.mark_order),
                     Line,
-                    Entry::Batch("Сортировать", Batch::SortBones),
+                    Entry::Ask("Сортировать|L", Ask::SortBones),
                     Line,
-                    Entry::Batch("Добавить главную", Batch::MasterBone),
+                    Entry::Ask("Добавить главную|J", Ask::AddMaster),
                 ],
             ),
-            Sub("Морфы", &[Entry::Batch("Объединить со схожим именем", Batch::MergeMorphs)]),
+            Sub(
+                "Морфы|M",
+                &[Entry::Ask("Объединить со схожим именем|M", Ask::MergeMorphs), Line, Entry::Ask("Нормализовать|N", Ask::MorphFrame)],
+            ),
             Line,
-            Entry::Plugins,
+            Do("Открыть плагин…|G", "Плагины старого редактора…"),
+            Entry::Plugins("Плагины|P"),
         ],
     ),
     (
-        "Вид",
+        "Вид|V",
         &[
-            Do("3D-вид отдельным окном", "3D-вид отдельным окном"),
+            Do("3D Редактор PMX…|S", "3D-окно"),
             Line,
-            Do("Новый вид программы", "Вид как в PMX Editor"),
-            Do("Настройка интерфейса…", "Настройка интерфейса…"),
-            Do("Настройки…", "Настройки…"),
+            Entry::Habit("Синхронизировать|V", |h| &mut h.sync_view),
             Line,
-            Entry::Languages,
+            Sub(
+                "Параметры дочернего окна|U",
+                &[Entry::Habit("Следовать|S", |h| &mut h.follow), Entry::Habit("Ограничить расположение|L", |h| &mut h.inside)],
+            ),
             Line,
-            Do("Поверх окон", "Поверх всех окон"),
+            Sub("Переключение языка|C", &[Entry::Names("Японский|J", false), Entry::Names("Английский|E", true)]),
             Line,
-            Do("Подробные свойства", "Подробные свойства"),
+            Do("Поверх окон|M", "Поверх всех окон"),
         ],
     ),
-    (
-        "Справка",
-        &[
-            Do("Найти команду…", "Найти команду…"),
-            Do("Сочетания клавиш", "Сочетания клавиш"),
-            Do("Проверить обновления…", "Проверить обновления…"),
-            Do("Собрать архив для отладки…", "Собрать архив для отладки…"),
-            Do("О программе", "О программе"),
-        ],
-    ),
+    ("Справка|I", &[Do("О программе…|V", "О программе")]),
 ];
 
 const VIEW: &[(&str, &[Entry])] = &[
@@ -463,7 +475,8 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Общая нормаль", "Ctrl+B", Scope::Any),
     ("Привязать к ближайшей кости по оси", "Ctrl+M", Scope::Any),
     ("Создать фигуру…", "Ctrl+P", Scope::View),
-    ("Найти команду…", "Ctrl+P", Scope::Lists),
+    ("Найти команду…", "", Scope::Any),
+    ("3D-окно", "Ctrl+W", Scope::Lists),
     ("Параметры отображения…", "F1", Scope::Any),
     ("Параметры выбора…", "F2", Scope::Any),
     ("Маскировка…", "F3", Scope::Any),
@@ -569,8 +582,6 @@ pub(super) const TABS: &[(Tab, &str)] = &[
     (Tab::Bodies, "Каркасы"),
     (Tab::Joints, "Привязки"),
     (Tab::SoftBodies, "Мягкие тела"),
-    (Tab::Textures, "Текстуры"),
-    (Tab::Check, "Проверка"),
 ];
 
 /// Обойти все пункты меню, вызывающие команды.
@@ -578,7 +589,7 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
     fn walk(entries: &'static [Entry], visit: &mut dyn FnMut(&'static str, &'static str)) {
         for entry in entries {
             match entry {
-                Do(label, title) => visit(label, title),
+                Do(label, title) => visit(label.split('|').next().unwrap_or(label), title),
                 Sub(_, inner) => walk(inner, visit),
                 _ => {}
             }
@@ -592,63 +603,77 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
 }
 
 impl App {
-    /// Меню главного окна старого редактора; всё новое собрано под «Ещё».
+    /// Меню главного окна старого редактора.
     pub(super) fn legacy_menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in FORM {
-                ui.menu_button(crate::i18n::tr(title), |ui| self.entries(ui, entries));
+                self.top_menu(ui, title, entries, None);
             }
-            ui.menu_button(t!("Ещё"), |ui| {
-                for (menu, title) in Menu::ALL {
-                    if menu != Menu::Help {
-                        ui.menu_button(crate::i18n::tr(title), |ui| self.menu_body(ui, menu));
-                    }
-                }
-            });
         });
     }
 
-    fn entries(&mut self, ui: &mut egui::Ui, entries: &[Entry]) {
-        ui.set_min_width(200.0);
+    /// Меню полосы: открывается щелчком или Alt с клавишей доступа. `told` — имя для средств чтения с экрана.
+    fn top_menu(&mut self, ui: &mut egui::Ui, title: &'static str, entries: &'static [Entry], told: Option<String>) {
+        let (name, key) = split(title);
+        let shown = ui.menu_button(titled(name, key, egui::Color32::BLACK), |ui| self.entries(ui, entries));
+        let told = told.unwrap_or_else(|| name.to_owned());
+        shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, told.as_str()));
+        if key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
+        }
+    }
+
+    fn entries(&mut self, ui: &mut egui::Ui, entries: &'static [Entry]) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         let ctx = ui.ctx().clone();
+        let ready = self.model.is_some();
         for entry in entries {
             match entry {
                 Line => drop(ui.separator()),
                 Do(label, title) => {
-                    if let Some(command) = COMMANDS.iter().find(|c| c.title == *title && self.offers(c)) {
-                        self.menu_item(ui, &ctx, command, label);
-                    }
-                }
-                Sub(label, inner) => drop(ui.menu_button(crate::i18n::tr(label), |ui| self.entries(ui, inner))),
-                Entry::Batch(label, what) => {
-                    if ui.add_enabled(self.model.is_some(), egui::Button::new(crate::i18n::tr(label))).clicked() {
+                    let Some(command) = COMMANDS.iter().find(|c| c.title == *title) else { continue };
+                    let on = command.on.map(|on| on(self));
+                    if menu_row(ui, label, self.keys.of(title), on, (command.ready)(self)).clicked() {
                         ui.close();
-                        self.run_batch(*what);
+                        (command.run)(self, &ctx);
                     }
                 }
-                Entry::Habit(label, of) => {
-                    let label = crate::i18n::tr(label);
+                Entry::Ask(label, what) => {
+                    if menu_row(ui, label, "", None, ready).clicked() {
+                        ui.close();
+                        self.ask_edit(*what, &ctx);
+                    }
+                }
+                Entry::Off(label) => drop(menu_row(ui, label, SUBMENU, None, false)),
+                Sub(label, inner) => {
+                    let response = menu_row(ui, label, SUBMENU, None, true);
+                    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.entries(ui, inner));
+                }
+                Entry::Habit(label, of) | Entry::Slow(label, of) => {
                     let on = *of(&mut self.settings.habits);
-                    let response = ui.add(egui::Button::new(label).selected(on));
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
-                    if response.clicked() {
-                        self.habit(*of);
+                    if menu_row(ui, label, "", Some(on), true).clicked() {
                         ui.close();
+                        let of = *of;
+                        if matches!(entry, Entry::Slow(..)) && !on {
+                            let question = t!("Включение этой возможности может замедлить работу. Продолжить?");
+                            self.confirm(question, &ctx, move |a, _| a.habit(of));
+                        } else {
+                            self.habit(of);
+                        }
                     }
                 }
-                Entry::Recent => self.recent_menu(ui, &ctx),
-                Entry::Plugins => {
-                    ui.menu_button(t!("Плагины"), |ui| self.menu_body(ui, Menu::Plugins));
+                Entry::Names(label, english) => {
+                    if menu_row(ui, label, "", None, true).clicked() {
+                        ui.close();
+                        self.form.name_all(*english);
+                    }
                 }
-                Entry::Languages => {
-                    ui.menu_button(t!("Переключение языка"), |ui| {
-                        for (code, name) in crate::i18n::languages() {
-                            if ui.selectable_label(self.settings.language == code, name).clicked() {
-                                ui.close();
-                                self.change_settings(Settings { language: code, ..self.settings.clone() }, &ctx);
-                            }
-                        }
-                    });
+                Entry::Plugins(label) => {
+                    let any = self.has_plugins();
+                    let response = menu_row(ui, label, SUBMENU, None, any);
+                    if any {
+                        egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.plugin_menu(ui));
+                    }
                 }
             }
         }
@@ -659,9 +684,7 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in VIEW {
                 // Меню главного окна называются так же: в дереве доступности их различает приписка.
-                let name = crate::i18n::tr(title);
-                let shown = ui.menu_button(name, |ui| self.entries(ui, entries));
-                shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("3D: {}", name)));
+                self.top_menu(ui, title, entries, Some(t!("3D: {}", split(title).0)));
             }
         });
         if !self.settings.show_view_tools {
@@ -709,7 +732,7 @@ impl App {
                     let mode = ui.menu_button(crate::i18n::tr(label), |ui| {
                         let ctx = ui.ctx().clone();
                         for title in SHADES {
-                            if let Some(command) = COMMANDS.iter().find(|c| c.title == *title && self.offers(c)) {
+                            if let Some(command) = COMMANDS.iter().find(|c| c.title == *title) {
                                 self.menu_item(ui, &ctx, command, title);
                             }
                         }
@@ -856,4 +879,67 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
             sabi_ui::classic::shade_on(painter, rect, (color(230, 30, 30), color(40, 40, 220)));
         }
     }
+}
+
+/// Правый край пункта, за которым открывается вложенное меню.
+const SUBMENU: &str = "▸";
+
+/// Название пункта и клавиша доступа к нему.
+fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {
+    let (name, key) = label.split_once('|').unwrap_or((label, ""));
+    (crate::i18n::tr(name), egui::Key::from_name(key))
+}
+
+/// Подпись как в меню Windows: «Файл (F)» с подчёркнутой буквой.
+fn titled(name: &str, key: Option<egui::Key>, color: egui::Color32) -> egui::text::LayoutJob {
+    let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
+    let plain = egui::TextFormat { font_id: font, color, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(name, 0.0, plain.clone());
+    if let Some(key) = key {
+        job.append(" (", 0.0, plain.clone());
+        job.append(key.name(), 0.0, egui::TextFormat { underline: egui::Stroke::new(1.0, color), ..plain.clone() });
+        job.append(")", 0.0, plain);
+    }
+    job
+}
+
+/// Строка меню Windows: место для галочки, название и клавиши у правого края.
+/// Нажатая клавиша доступа — то же, что щелчок.
+pub(super) fn menu_row(ui: &mut egui::Ui, label: &'static str, keys: &str, on: Option<bool>, enabled: bool) -> egui::Response {
+    const GUTTER: f32 = 26.0;
+    let (name, key) = split(label);
+    let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
+    let text = ui.painter().layout_job(titled(name, key, ink));
+    let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
+    let shortcut = ui.painter().layout_no_wrap(if keys == SUBMENU { String::new() } else { keys.to_owned() }, font, ink);
+    let size = egui::vec2(GUTTER + text.size().x + 24.0 + shortcut.size().x + 18.0, 22.0);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, mut response) = ui.allocate_at_least(size, sense);
+    response.widget_info(|| match on {
+        Some(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, name),
+        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, name),
+    });
+    let painter = ui.painter();
+    if enabled && (response.hovered() || response.has_focus()) {
+        let (fill, line) = (egui::Color32::from_rgb(181, 215, 243), egui::Color32::from_rgb(0, 120, 215));
+        painter.rect(rect.shrink2(egui::vec2(2.0, 0.0)), 0.0, fill, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    }
+    if on == Some(true) {
+        let at = egui::pos2(rect.left() + 13.0, rect.center().y);
+        let mark = vec![at + egui::vec2(-4.0, 0.0), at + egui::vec2(-1.0, 3.5), at + egui::vec2(4.5, -4.0)];
+        painter.line(mark, egui::Stroke::new(1.6, ink));
+    }
+    let middle = |galley: &egui::Galley| rect.center().y - galley.size().y * 0.5;
+    painter.galley(egui::pos2(rect.left() + GUTTER, middle(&text)), text.clone(), ink);
+    painter.galley(egui::pos2(rect.right() - 18.0 - shortcut.size().x, middle(&shortcut)), shortcut.clone(), ink);
+    if keys == SUBMENU {
+        let at = egui::pos2(rect.right() - 9.0, rect.center().y);
+        let arrow = vec![at + egui::vec2(-2.0, -4.0), at + egui::vec2(2.0, 0.0), at + egui::vec2(-2.0, 4.0)];
+        painter.add(egui::Shape::convex_polygon(arrow, ink, egui::Stroke::NONE));
+    }
+    if enabled && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k))) {
+        response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    response
 }

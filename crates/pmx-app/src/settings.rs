@@ -164,8 +164,8 @@ const RECENT: usize = 12;
 #[serde(default)]
 pub struct Habits {
     /// При записи ставить наименьшую подходящую версию и убирать пустые дополнительные UV.
-    pub auto_version: bool,
-    pub auto_uv: bool,
+    pub fits_version: bool,
+    pub fits_uv: bool,
     /// Архив: очищать при открытии модели, класть в него открытую, возвращать вместе с файлом.
     pub archive_fresh: bool,
     pub archive_auto: bool,
@@ -179,14 +179,27 @@ pub struct Habits {
     pub shown_bones_only: bool,
     pub chosen_bones_only: bool,
     pub weights_by_face: bool,
+    /// Анкеры читаются и пишутся вместе с моделью: файл .psk рядом с ней.
+    pub keep_anchors: bool,
+    /// Правки формы сразу видны в 3D-окне.
+    pub sync_view: bool,
+    /// 3D-окно едет за главным и не уходит за край экрана.
+    pub follow: bool,
+    pub inside: bool,
+    /// Цвета материалов при вводе держатся в пределах от 0 до 1.
+    pub limit_colors: bool,
+    /// «Нормализовать» доводит до единицы и сумму весов.
+    pub sum_weights: bool,
+    /// Списки, которые повторяют выбор нескольких объектов в 3D-окне:
+    /// вершины, полигоны, кости, каркасы, привязки.
+    pub lists_follow: [bool; 5],
 }
 
 impl Default for Habits {
     fn default() -> Self {
         Self {
-            // Файл без спроса не меняется, поэтому эти два выключены, хотя в PMX Editor включены.
-            auto_version: false,
-            auto_uv: false,
+            fits_version: true,
+            fits_uv: true,
             archive_fresh: true,
             archive_auto: true,
             archive_path: true,
@@ -196,6 +209,13 @@ impl Default for Habits {
             shown_bones_only: true,
             chosen_bones_only: true,
             weights_by_face: false,
+            keep_anchors: true,
+            sync_view: true,
+            follow: true,
+            inside: true,
+            limit_colors: true,
+            sum_weights: true,
+            lists_follow: [false, false, true, true, true],
         }
     }
 }
@@ -248,8 +268,9 @@ pub struct Settings {
     /// Где стоят панели нового вида.
     #[serde(deserialize_with = "crate::layouts::Layouts::read")]
     pub layouts: crate::layouts::Layouts,
-    /// В прежнем виде 3D-вид стоит в своём окне, как в старом редакторе.
-    pub view_window: bool,
+    /// В прежнем виде 3D-вид стоит в главном окне. Нужно только проверкам: у PMX Editor окон всегда два.
+    #[serde(skip)]
+    pub one_window: bool,
     /// Окно первого запуска уже показано.
     pub welcomed: bool,
     /// Свои сочетания клавиш: название команды и клавиши; пустая строка — без клавиш.
@@ -258,10 +279,6 @@ pub struct Settings {
     pub toolbar: Option<Vec<String>>,
     pub show_toolbar: bool,
     pub show_lists: bool,
-    /// Подробные свойства под полями прежнего вида.
-    pub details: bool,
-    /// Панель кнопок в прежнем виде: у старого редактора её не было.
-    pub legacy_toolbar: bool,
     /// Полоса инструментов над 3D-видом.
     pub show_view_tools: bool,
     /// Списки справа от 3D-вида, а не слева.
@@ -302,14 +319,12 @@ impl Default for Settings {
             bone_tree: true,
             morph_groups: true,
             layouts: Default::default(),
-            view_window: false,
+            one_window: false,
             welcomed: false,
             keys: BTreeMap::new(),
             toolbar: None,
             show_toolbar: true,
             show_lists: true,
-            details: false,
-            legacy_toolbar: false,
             show_view_tools: true,
             lists_right: false,
             mouse: Mouse::default(),

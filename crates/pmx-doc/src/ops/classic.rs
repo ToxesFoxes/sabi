@@ -49,6 +49,43 @@ pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
     pmx.bones.len() - before
 }
 
+/// Переставить кости в том порядке, в каком MMD их считает, и свести все уровни
+/// вычисления к одному. Возвращает, сколько костей сменило место.
+pub fn flatten_layers(pmx: &mut Pmx) -> usize {
+    let len = pmx.bones.len();
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by_key(|i| (pmx.bones[*i].flags.contains(BoneFlags::AFTER_PHYSICS), pmx.bones[*i].layer));
+    let moved = order.iter().enumerate().filter(|(new, old)| new != *old).count();
+    if moved > 0 {
+        let map = Remap::reorder(len, &order);
+        retarget(pmx, List::Bones, &map);
+        apply(pmx, List::Bones, &map);
+    }
+    pmx.bones.iter_mut().for_each(|b| b.layer = 0);
+    moved
+}
+
+/// Вставить общую родительскую кость первой, даже если такая уже есть. Рамки не меняются.
+pub fn insert_master(pmx: &mut Pmx) {
+    retarget(pmx, List::Bones, &Remap::insertion(pmx.bones.len(), 0));
+    pmx.bones.iter_mut().filter(|b| b.parent == NONE).for_each(|b| b.parent = 0);
+    let flags = BoneFlags::ROTATABLE | BoneFlags::MOVABLE | BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::TAIL_IS_BONE;
+    let tail_bone = if pmx.bones.is_empty() { NONE } else { 1 };
+    pmx.bones.insert(0, Bone { name: super::batch::MASTER_BONE.to_owned(), flags, tail_bone, ..Bone::default() });
+}
+
+/// Рамка «表情»: каждый морф ровно один раз. Возвращает, сколько записей убрано и добавлено.
+pub fn tidy_morph_frame(pmx: &mut Pmx) -> (usize, usize) {
+    let count = pmx.morphs.len() as i32;
+    let Some(frame) = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::EXP_NAME) else { return (0, 0) };
+    let before = frame.items.len();
+    let mut seen = HashSet::new();
+    frame.items.retain(|item| !matches!(item, FrameItem::Morph(m) if !seen.insert(*m)));
+    let kept = frame.items.len();
+    frame.items.extend((0..count).filter(|m| !seen.contains(m)).map(FrameItem::Morph));
+    (before - kept, frame.items.len() - kept)
+}
+
 /// Кости, стоящие в списке раньше своего родителя на том же уровне
 /// вычисления: MMD считает их с запаздыванием на кадр.
 pub fn bones_before_parent(pmx: &Pmx) -> Vec<usize> {

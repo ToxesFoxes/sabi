@@ -207,7 +207,7 @@ impl App {
                 let own = (first.op, flat(first));
                 self.form.shaping.tint = Some(Tint { morph: i, rows: chosen, first: own, now: own });
             }
-            _ => self.settings.details = true,
+            _ => {}
         }
     }
 

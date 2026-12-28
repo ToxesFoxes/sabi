@@ -214,78 +214,81 @@ impl App {
         let emd = self.emd_path();
         let ready = emd.as_ref().is_some_and(|p| p.is_file());
         let mut act: Option<Act> = None;
-        egui::Window::new(t!("Эффекты")).open(&mut open).default_pos(egui::pos2(420.0, 110.0)).default_width(430.0).show(ctx, |ui| {
-            if cfg!(not(windows)) {
-                ui.label(t!("Эффекты .fx работают только в Windows: им нужен Direct3D 9."));
-                return;
-            }
-            ui.checkbox(&mut self.effects.on, t!("Рисовать с эффектами"));
-            ui.separator();
-            let count = self.effects.list.len();
-            for (i, item) in self.effects.list.iter_mut().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut item.on, file_name(&item.path)).on_hover_text(item.path.display().to_string());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icons::small_button(ui, true, Icon::Delete, t!("Убрать")).clicked() {
-                                act = Some(Act::Remove(i));
+        crate::pane::Window::new(t!("Эффекты")).open(&mut open).default_pos(egui::pos2(420.0, 110.0)).default_width(430.0).show(
+            ctx,
+            |ui| {
+                if cfg!(not(windows)) {
+                    ui.label(t!("Эффекты .fx работают только в Windows: им нужен Direct3D 9."));
+                    return;
+                }
+                ui.checkbox(&mut self.effects.on, t!("Рисовать с эффектами"));
+                ui.separator();
+                let count = self.effects.list.len();
+                for (i, item) in self.effects.list.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut item.on, file_name(&item.path)).on_hover_text(item.path.display().to_string());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if icons::small_button(ui, true, Icon::Delete, t!("Убрать")).clicked() {
+                                    act = Some(Act::Remove(i));
+                                }
+                                if icons::small_button(ui, i + 1 < count, Icon::Down, t!("Ниже")).clicked() {
+                                    act = Some(Act::Swap(i, i + 1));
+                                }
+                                if icons::small_button(ui, i > 0, Icon::Up, t!("Выше")).clicked() {
+                                    act = Some(Act::Swap(i, i - 1));
+                                }
+                            });
+                        });
+                        if after_model(item) {
+                            ui.weak(t!("обрабатывает весь кадр"));
+                            return;
+                        }
+                        ui.horizontal(|ui| {
+                            let text = match &item.scope {
+                                Scope::Whole => t!("на всей модели").to_owned(),
+                                Scope::Materials(own) => {
+                                    let own: Vec<&str> = own.iter().filter_map(|n| names.get(*n)).map(String::as_str).collect();
+                                    t!("на материалах: {}", own.join(", "))
+                                }
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.small_button(t!("На всю модель")).clicked() {
+                                item.scope = Scope::Whole;
                             }
-                            if icons::small_button(ui, i + 1 < count, Icon::Down, t!("Ниже")).clicked() {
-                                act = Some(Act::Swap(i, i + 1));
-                            }
-                            if icons::small_button(ui, i > 0, Icon::Up, t!("Выше")).clicked() {
-                                act = Some(Act::Swap(i, i - 1));
+                            let button = egui::Button::new(t!("На выбранные материалы")).small();
+                            if ui.add_enabled(!chosen.is_empty(), button).clicked() {
+                                item.scope = Scope::Materials(chosen.clone());
                             }
                         });
                     });
-                    if after_model(item) {
-                        ui.weak(t!("обрабатывает весь кадр"));
-                        return;
+                }
+                if count == 0 {
+                    ui.weak(t!("Эффектов нет. Добавьте файл .fx — его увидят материалы или весь кадр."));
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t!("Добавить эффект…")).clicked() {
+                        act = Some(Act::Add);
                     }
-                    ui.horizontal(|ui| {
-                        let text = match &item.scope {
-                            Scope::Whole => t!("на всей модели").to_owned(),
-                            Scope::Materials(own) => {
-                                let own: Vec<&str> = own.iter().filter_map(|n| names.get(*n)).map(String::as_str).collect();
-                                t!("на материалах: {}", own.join(", "))
-                            }
-                        };
-                        ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.small_button(t!("На всю модель")).clicked() {
-                            item.scope = Scope::Whole;
-                        }
-                        let button = egui::Button::new(t!("На выбранные материалы")).small();
-                        if ui.add_enabled(!chosen.is_empty(), button).clicked() {
-                            item.scope = Scope::Materials(chosen.clone());
-                        }
-                    });
+                    if ui.add_enabled(count > 0, egui::Button::new(t!("Запомнить для всех моделей"))).clicked() {
+                        act = Some(Act::Remember);
+                    }
+                    let read = ui.add_enabled(ready, egui::Button::new(t!("Взять из .emd")));
+                    if read.on_hover_text(t!("Назначения MME, сохранённые рядом с моделью")).clicked() {
+                        act = Some(Act::Read);
+                    }
+                    if ui.add_enabled(count > 0 && emd.is_some(), egui::Button::new(t!("Сохранить в .emd"))).clicked() {
+                        act = Some(Act::Write);
+                    }
                 });
-            }
-            if count == 0 {
-                ui.weak(t!("Эффектов нет. Добавьте файл .fx — его увидят материалы или весь кадр."));
-            }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t!("Добавить эффект…")).clicked() {
-                    act = Some(Act::Add);
+                for problem in &problems {
+                    ui.colored_label(WARNING_COLOR, problem);
                 }
-                if ui.add_enabled(count > 0, egui::Button::new(t!("Запомнить для всех моделей"))).clicked() {
-                    act = Some(Act::Remember);
-                }
-                let read = ui.add_enabled(ready, egui::Button::new(t!("Взять из .emd")));
-                if read.on_hover_text(t!("Назначения MME, сохранённые рядом с моделью")).clicked() {
-                    act = Some(Act::Read);
-                }
-                if ui.add_enabled(count > 0 && emd.is_some(), egui::Button::new(t!("Сохранить в .emd"))).clicked() {
-                    act = Some(Act::Write);
-                }
-            });
-            for problem in &problems {
-                ui.colored_label(WARNING_COLOR, problem);
-            }
-        });
+            },
+        );
         self.effects.shown = open;
         match act {
             Some(Act::Remove(i)) => drop(self.effects.list.remove(i)),

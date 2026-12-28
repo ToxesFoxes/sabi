@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too, and the 3D window follows the main one (hold Shift to move it alone). The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
+- Commands of the Edit menu ask first and show their result in a box, as in PMX Editor. Import and Export have their original windows: import a file as a new model, add it, or take only vertex positions or UV; export with a scale. Several files can be dropped at once.
+- PMX check is a window with a text list and three filters.
 - The working windows of the PMX Editor look are laid out as in PMX Editor: masking (by vertex range, bones, morphs or materials), display settings, selection, object settings, extended editing and primitives. In the object window you drag a button to move, rotate, scale, turn normals or edit UV; there are five selection slots and mirrored editing.
 - Extended editing also places single vertices, faces on existing vertices, single bones, bodies with joints on the bones you click, and changes the type of the bone or body you click.
 - Weight and UV painting is a window of its own (F6): even and soft brushes, spraying, four bones at once, a gradient along a line, and the additional UVs with four ways of blending. Shift+click picks the bone, Ctrl+click picks the weight or the UV under the pointer.

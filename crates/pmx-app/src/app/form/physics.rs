@@ -284,7 +284,7 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     form.on = on;
     if state.help {
         let ctx = form.c.ui.ctx().clone();
-        egui::Window::new(t!("Виды привязок")).open(&mut state.help).default_width(380.0).show(&ctx, |ui| {
+        crate::pane::Window::new(t!("Виды привязок")).open(&mut state.help).default_width(380.0).show(&ctx, |ui| {
             for (title, text) in JOINTS.iter().zip([
                 t!("Обычная привязка MMD: пределы сдвига и поворота по каждой оси и пружины, возвращающие тело назад."),
                 t!("То же без пружин. Только PMX 2.1."),
@@ -439,9 +439,6 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         doc.edit("Заготовка мягкого тела", s, |p| {
             softbody::apply_preset(&mut p.soft_bodies[i], softbody::PRESETS[v].0)
         });
-    }
-    if form.press(558.0, 273.0, 75.0, 23.0, t!("Ещё ↓")) {
-        wishes.push(Wish::Details(true));
     }
     if select {
         model.select_vertices(b.pins.iter().map(|v| *v as usize), SelectMode::Replace);

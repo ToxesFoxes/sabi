@@ -597,7 +597,7 @@ impl App {
         let mut open = true;
         let mut next = self.settings.clone();
         let mut again = false;
-        egui::Window::new(t!("Плагины старого редактора")).open(&mut open).default_pos(egui::pos2(440.0, 130.0)).default_width(460.0).show(ctx, |ui| {
+        crate::pane::Window::new(t!("Плагины старого редактора")).open(&mut open).default_pos(egui::pos2(440.0, 130.0)).default_width(460.0).show(ctx, |ui| {
             ui.label(t!("Плагины .dll работают через библиотеки старого PMX Editor. Укажите папку, где он лежит: сам он не запускается и не меняется."));
             ui.horizontal(|ui| {
                 ui.label(next.old_editor.as_ref().map_or_else(|| t!("папка не указана").to_owned(), |p| p.display().to_string()));

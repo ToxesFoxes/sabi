@@ -341,7 +341,7 @@ impl App {
     pub(super) fn motion_window(&mut self, ctx: &egui::Context) {
         let Some(view) = &self.motion else { return };
         let mut open = true;
-        egui::Window::new(t!("Движение: {}", view.file))
+        crate::pane::Window::new(t!("Движение: {}", view.file))
             .open(&mut open)
             // Окно появляется над 3D-видом, а не поверх вкладок и списков.
             .default_pos(egui::pos2(380.0, 70.0))

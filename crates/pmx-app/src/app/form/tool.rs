@@ -16,7 +16,7 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
     let fill = ctx.style_of(ctx.theme()).visuals.panel_fill;
     let frame = egui::Frame::window(&ctx.style_of(ctx.theme())).inner_margin(0.0).fill(fill);
-    egui::Window::new(title)
+    crate::pane::Window::new(title)
         .open(open)
         .fixed_size(size)
         .collapsible(false)

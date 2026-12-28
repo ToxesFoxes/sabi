@@ -114,7 +114,7 @@ impl App {
     // ───────────────────────────── файл ─────────────────────────────
 
     pub(super) fn set_version(&mut self, version: f32) {
-        self.settings.habits.auto_version = false;
+        self.settings.habits.fits_version = false;
         self.store_settings();
         let Some(needed) = self.edit("Версия файла", Sections::HEADER, |p| {
             p.header.version = version;
@@ -129,11 +129,14 @@ impl App {
 
     /// Перед записью подобрать версию и число дополнительных UV, если это просили.
     pub(super) fn fit_format(&mut self) {
-        let Habits { auto_version, auto_uv, .. } = self.settings.habits;
+        // Сам версию выбирает только прежний вид: в новом её меняют явно.
+        let legacy = self.legacy();
+        let Habits { fits_version, fits_uv, .. } = self.settings.habits;
+        let (fits_version, fits_uv) = (fits_version && legacy, fits_uv && legacy);
         let Some(model) = &mut self.model else { return };
         let p = model.doc.pmx();
-        let version = if auto_version { p.required_version() } else { p.header.version };
-        let count = if auto_uv { classic::used_uv(p) } else { p.header.additional_uv_count };
+        let version = if fits_version { p.required_version() } else { p.header.version };
+        let count = if fits_uv { classic::used_uv(p) } else { p.header.additional_uv_count };
         if (version, count) != (p.header.version, p.header.additional_uv_count) {
             model
                 .doc
@@ -282,7 +285,8 @@ impl App {
     }
 
     pub(super) fn jump_back(&mut self) {
-        let Some((tab, index)) = self.classic.came_from.take() else { return };
+        // Вернуться можно и ещё раз: место помнится до следующего перехода.
+        let Some((tab, index)) = self.classic.came_from else { return };
         match index {
             Some(index) => self.show_row(tab, index),
             None => self.go_to(tab),

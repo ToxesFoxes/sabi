@@ -47,7 +47,7 @@ pub fn window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut AppendTool
     let staged = tools.staged.as_ref()?;
     let mut notice = None;
     let (mut open, mut done) = (true, false);
-    egui::Window::new(t!("Добавление модели"))
+    crate::pane::Window::new(t!("Добавление модели"))
         .open(&mut open)
         .collapsible(false)
         .default_pos(egui::pos2(380.0, 70.0))

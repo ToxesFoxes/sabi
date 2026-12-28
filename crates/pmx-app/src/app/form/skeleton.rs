@@ -673,11 +673,8 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         marked: None,
         checks: None,
     };
-    let places = (
-        form.at(206.0, 68.0, 54.0, 20.0),
-        form.at(269.0 + half, 75.0, 100.0, 12.0),
-        form.at(206.0, 90.0, 163.0 + half, 198.0 + if state.details { 0.0 } else { form.dy }),
-    );
+    let places =
+        (form.at(206.0, 68.0, 54.0, 20.0), form.at(269.0 + half, 75.0, 100.0, 12.0), form.at(206.0, 90.0, 163.0 + half, 198.0 + form.dy));
     let on = form.on;
     let mut asked = state.asked.take();
     let copied = copied(state, &[List::Bones, List::Morphs]);

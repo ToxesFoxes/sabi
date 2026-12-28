@@ -2930,6 +2930,7 @@ fn run(harness: &mut Harness<'_, App>, command: &str) {
 
 /// Включить расположение старого редактора.
 fn legacy(harness: &mut Harness<'_, App>) {
+    harness.state_mut().join_windows(true);
     run(harness, "Вид как в PMX Editor");
 }
 
@@ -3166,7 +3167,7 @@ fn old_menu_actions_change_the_model() {
     assert!((pmx(&harness).header.version - 2.1).abs() < 0.01);
     run(&mut harness, "Стереть историю изменений…");
     harness.run();
-    click(&mut harness, "Стереть");
+    press(&mut harness, Role::Button, "Да");
     assert!(harness.state().document().unwrap().undo_label().is_none());
 }
 
@@ -3184,7 +3185,6 @@ fn the_old_form_edits_fields_when_they_are_left() {
     let fixture = Fixture::new("old-form");
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
-    assert!(!harness.state().settings().details && !harness.state().settings().legacy_toolbar);
     harness.get_by_label("1 : голова").click();
     harness.run();
     let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");
@@ -3236,7 +3236,8 @@ fn the_old_form_edits_fields_when_they_are_left() {
     harness.key_press(Key::Enter);
     harness.run();
     assert_eq!((pmx(&harness).bones[0].name.as_str(), pmx(&harness).bones[0].name_en.as_str()), ("центр", "center"));
-    assert!(harness.query_by_label("0 : center").is_some());
+    // Строки списка у старого редактора всегда на японском.
+    assert!(harness.query_by_label("0 : центр").is_some());
     shot(&mut harness, "legacy_form");
 }
 
@@ -3598,21 +3599,24 @@ fn the_view_moves_to_its_own_window_and_back() {
     harness.run_steps(4);
     assert!(!harness.state().settings().layouts.now().is_floating("view") && panel(&harness, "3D-вид").is_some());
     let ctx = harness.ctx.clone();
-    let legacy = pmx_app::settings::Settings { layout: pmx_app::settings::Layout::Legacy, ..harness.state().settings().clone() };
+    let legacy =
+        pmx_app::settings::Settings { layout: pmx_app::settings::Layout::Legacy, welcomed: true, ..harness.state().settings().clone() };
     harness.state_mut().change_settings(legacy, &ctx);
-    run_command(&mut harness, "3D-вид отдельным окном");
     harness.run_steps(4);
     // Форма остаётся в главном окне, а оно ужимается до размеров старого редактора.
-    assert!(harness.state().settings().view_window);
+    assert!(!harness.state().settings().one_window);
     assert!(harness.query_by_label("Привязки").is_some() && harness.query_all_by_label("Операция:").next().is_some());
     let small = harness.ctx.content_rect().size();
     assert!(small.x < 700.0 && small.y < 450.0, "главное окно {small:?}");
     shot(&mut harness, "view_window");
     run_command(&mut harness, "3D-вид отдельным окном");
     harness.run_steps(4);
-    assert!(!harness.state().settings().view_window);
-    let back = harness.ctx.content_rect().size();
-    assert!(back.x > 1000.0 && back.y > 700.0, "главное окно {back:?}");
+    // Закрытое 3D-окно только прячется: главное остаётся маленьким.
+    assert!(harness.query_all_by_label("Операция:").next().is_none());
+    assert!(harness.ctx.content_rect().size().x < 700.0);
+    run_command(&mut harness, "3D-окно");
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("Операция:").next().is_some());
 }
 
 /// Для MMD поза, морфы и камера собираются в кадр движения.
@@ -5017,6 +5021,8 @@ fn legacy_morph_editor_builds_a_morph_from_what_was_changed() {
     press(&mut harness, Role::Button, "Сосчитать");
     shot(&mut harness, "операция-морфа");
     assert!(!harness.state_mut().save_as(fixture.path.with_file_name("рано.pmx")), "посреди правки модель не сохраняется");
+    harness.run();
+    press(&mut harness, Role::Button, "OK");
     press(&mut harness, Role::Button, "Добавить");
     let p = pmx(&harness);
     assert_eq!(p.vertices[1].position, before.vertices[1].position, "модель вернулась");

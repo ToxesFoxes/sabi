@@ -447,12 +447,7 @@ impl App {
                 Wish::List(list, action) => self.list_action(list, action),
                 Wish::Command(title) => drop(self.run_command(title, ctx)),
                 Wish::Say(text) => self.say(text),
-                Wish::Details(on) => {
-                    self.settings.details = on;
-                    self.store_settings();
-                }
-                Wish::EditMorph if self.legacy() => self.edit_morph(),
-                Wish::EditMorph => self.settings.details = true,
+                Wish::EditMorph => self.edit_morph(),
                 Wish::DraftMorph => self.draft_morph(None),
                 Wish::Numbers(list) => {
                     let all = self.selected_all(list);

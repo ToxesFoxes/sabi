@@ -149,25 +149,28 @@ impl App {
             return;
         }
         let (posing, mut go) = (self.playback.is_some(), false);
-        egui::Window::new(t!("Отправить в MMD")).open(&mut open).resizable(false).default_pos(egui::pos2(480.0, 160.0)).show(ctx, |ui| {
-            let tools = &mut self.send;
-            ui.weak(t!("Выбранное попадёт в открытую сцену MMD, как если бы файл бросили в его окно."));
-            ui.add_space(4.0);
-            ui.checkbox(&mut tools.model, t!("Сама модель"));
-            ui.add_enabled(posing, egui::Checkbox::new(&mut tools.pose, t!("Поза (VPD)")));
-            ui.add_enabled(posing, egui::Checkbox::new(&mut tools.bones, t!("Кости кадром движения (VMD)")));
-            ui.indent("ik в mmd", |ui| {
-                ui.add_enabled(posing && tools.bones, egui::Checkbox::new(&mut tools.solved, t!("вместе с поворотами от IK")));
-            });
-            ui.checkbox(&mut tools.morphs, t!("Морфы кадром движения (VMD)"));
-            ui.checkbox(&mut tools.camera, t!("Камера"));
-            if !posing {
-                ui.weak(t!("Позы сейчас нет: включите режим позы или откройте движение."));
-            }
-            ui.add_space(4.0);
-            let any = tools.model || tools.morphs || tools.camera || (posing && (tools.pose || tools.bones));
-            go = ui.add_enabled(any, egui::Button::new(t!("Отправить"))).clicked();
-        });
+        crate::pane::Window::new(t!("Отправить в MMD")).open(&mut open).resizable(false).default_pos(egui::pos2(480.0, 160.0)).show(
+            ctx,
+            |ui| {
+                let tools = &mut self.send;
+                ui.weak(t!("Выбранное попадёт в открытую сцену MMD, как если бы файл бросили в его окно."));
+                ui.add_space(4.0);
+                ui.checkbox(&mut tools.model, t!("Сама модель"));
+                ui.add_enabled(posing, egui::Checkbox::new(&mut tools.pose, t!("Поза (VPD)")));
+                ui.add_enabled(posing, egui::Checkbox::new(&mut tools.bones, t!("Кости кадром движения (VMD)")));
+                ui.indent("ik в mmd", |ui| {
+                    ui.add_enabled(posing && tools.bones, egui::Checkbox::new(&mut tools.solved, t!("вместе с поворотами от IK")));
+                });
+                ui.checkbox(&mut tools.morphs, t!("Морфы кадром движения (VMD)"));
+                ui.checkbox(&mut tools.camera, t!("Камера"));
+                if !posing {
+                    ui.weak(t!("Позы сейчас нет: включите режим позы или откройте движение."));
+                }
+                ui.add_space(4.0);
+                let any = tools.model || tools.morphs || tools.camera || (posing && (tools.pose || tools.bones));
+                go = ui.add_enabled(any, egui::Button::new(t!("Отправить"))).clicked();
+            },
+        );
         self.send.shown = open;
         if go {
             match self.send_to_mmd() {

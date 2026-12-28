@@ -333,6 +333,14 @@ impl Surface {
 }
 
 impl ModelGpu {
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
+    pub fn material_count(&self) -> usize {
+        self.materials.len()
+    }
+
     /// Грани, которые сейчас рисуются: все или без скрытых.
     fn faces(&self) -> &wgpu::Buffer {
         self.mask.as_ref().map_or(&self.index_buffer, |mask| &mask.buffer)

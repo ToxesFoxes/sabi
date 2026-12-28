@@ -140,7 +140,7 @@ impl App {
         }
         let (mut open, mut load, mut skip, mut later, mut retry, mut install) = (true, false, false, false, false, false);
         let release = self.updates.release.as_ref();
-        let window = egui::Window::new(t!("Обновление программы")).open(&mut open).collapsible(false).resizable(false);
+        let window = crate::pane::Window::new(t!("Обновление программы")).open(&mut open).collapsible(false).resizable(false);
         window.default_pos([460.0, 120.0]).default_width(440.0).show(ctx, |ui| {
             ui.set_width(440.0);
             if let (Some(release), false) = (release, matches!(self.updates.stage, Stage::Checking)) {

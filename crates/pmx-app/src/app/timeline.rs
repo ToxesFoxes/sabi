@@ -343,7 +343,7 @@ impl App {
             return;
         }
         let mut open = true;
-        let window = egui::Window::new(t!("История изменений")).open(&mut open).collapsible(true).resizable(true);
+        let window = crate::pane::Window::new(t!("История изменений")).open(&mut open).collapsible(true).resizable(true);
         window.default_pos([330.0, 110.0]).default_size([430.0, 520.0]).show(ctx, |ui| self.timeline_body(ui));
         self.timeline.shown &= open;
     }

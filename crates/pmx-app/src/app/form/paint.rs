@@ -328,7 +328,7 @@ impl App {
             f.tabs(rect, &[t!("Верш"), t!("Полиг"), t!("Кости"), t!("Кркс"), t!("Прив")], &mut state.page);
             let p = model.doc.pmx();
             let (tab, own) = (KINDS[state.page], &state.taken[state.page]);
-            let text = |n: usize| row_text(p, tab, own[n], false);
+            let text = |n: usize| row_text(p, tab, own[n]);
             let picked = |v: u32| model.vertex_selection.get(v as usize).copied().unwrap_or(false);
             let chosen = |n: usize| match tab {
                 Tab::Vertices => picked(own[n] as u32),

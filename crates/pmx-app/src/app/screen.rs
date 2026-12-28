@@ -205,9 +205,7 @@ impl App {
             let titles = self.toolbar_titles();
             self.command_buttons(ui, titles.iter().map(String::as_str));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.legacy() && ui.button(t!("Найти команду")).clicked() {
-                    self.palette.open();
-                }
+                let _ = ui;
             });
         });
     }
@@ -217,7 +215,7 @@ impl App {
         // От места последнего щелчка зависят клавиши, которые в старом редакторе были у каждого окна свои.
         let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
         if let Some(at) = pressed {
-            self.view_focus = !self.settings.view_window && self.view_area.contains(at);
+            self.view_focus = self.settings.one_window && self.view_area.contains(at);
         }
         let legacy = self.legacy();
         self.fit_window(ui.ctx());
@@ -228,20 +226,22 @@ impl App {
             } else {
                 self.menu(ui);
             }
-            if if legacy { show.legacy_toolbar } else { show.show_toolbar } {
+            if !legacy && show.show_toolbar {
                 self.toolbar(ui);
             }
         });
-        egui::Panel::bottom("состояние").show(ui, |ui| self.status(ui));
-        if self.playback.is_some() {
+        if !legacy {
+            egui::Panel::bottom("состояние").show(ui, |ui| self.status(ui));
+        }
+        if self.playback.is_some() && (!legacy || show.one_window) {
             egui::Panel::bottom("воспроизведение").show(ui, |ui| self.playback_bar(ui));
         }
         // В новом виде остальное — перетаскиваемые панели.
-        if !legacy || (self.bare && !show.view_window) {
+        if !legacy || (self.bare && show.one_window) {
             return;
         }
         // 3D-вид в своём окне: главное — целиком форма, как у старого редактора.
-        if show.view_window {
+        if !show.one_window {
             egui::CentralPanel::no_frame().show(ui, |ui| self.legacy_form(ui));
             return;
         }
@@ -255,6 +255,9 @@ impl App {
 
     /// Меню и полосы 3D-окна старого редактора.
     fn legacy_view_panels(&mut self, ui: &mut egui::Ui) {
+        if self.playback.is_some() && !self.settings.one_window {
+            egui::Panel::bottom("воспроизведение").show(ui, |ui| self.playback_bar(ui));
+        }
         let frame = egui::Frame::new().fill(ui.visuals().panel_fill);
         egui::Panel::top("3D сверху").frame(frame).show(ui, |ui| self.legacy_view_top(ui));
         if self.settings.show_view_tools {
@@ -264,7 +267,16 @@ impl App {
 
     /// Клавиши и брошенные файлы — у каждого окна свои.
     pub(super) fn take_input(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if self.waits_answer() {
+            return;
+        }
+        let dropped = if self.legacy() {
+            let all: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+            self.import_files(all, false);
+            None
+        } else {
+            ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        };
         if let Some(path) = dropped {
             // Движение, брошенное в окно, проигрывается на открытой модели; всё остальное открывается как модель.
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vmd")) {
@@ -286,10 +298,19 @@ impl App {
 
     /// 3D-вид отдельным окном системы, как в старом редакторе. Закрытое окно возвращает вид в главное.
     pub(super) fn view_window(&mut self, ctx: &egui::Context) {
-        let title = self.model.as_ref().map_or_else(|| "3D".to_owned(), |m| format!("3D — {}", m.display_name()));
-        let builder =
-            egui::ViewportBuilder::default().with_title(title).with_inner_size([960.0, 720.0]).with_min_inner_size([480.0, 360.0]);
-        let closed = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("3D-вид"), builder, |ui, class| {
+        let legacy = self.legacy();
+        let star = if legacy && self.is_dirty() { " *" } else { "" };
+        let title = if legacy { format!("{}{star}", t!("3D Редактор PMX")) } else { "3D".to_owned() };
+        let size = if legacy { [800.0, 600.0] } else { [960.0, 720.0] };
+        let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([480.0, 360.0]);
+        // Первый раз окно встаёт справа от главного.
+        if let Some(main) = ctx.input(|i| i.viewport().outer_rect).filter(|_| legacy) {
+            let place = ctx.data_mut(|d| {
+                *d.get_temp_mut_or_insert_with(egui::Id::unique("место 3D-окна"), || main.right_top() + egui::vec2(4.0, 0.0))
+            });
+            builder = builder.with_position(place);
+        }
+        let closed = ctx.show_viewport_immediate(view_window_id(), builder, |ui, class| {
             let ctx = ui.ctx().clone();
             if class != egui::ViewportClass::EmbeddedWindow {
                 let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
@@ -307,25 +328,68 @@ impl App {
                 self.legacy_view_panels(ui);
             }
             egui::CentralPanel::no_frame().show(ui, |ui| self.viewport_ui(ui));
+            self.hold_window(&ctx);
             ctx.input(|i| i.viewport().close_requested()) && class != egui::ViewportClass::EmbeddedWindow
         });
-        if closed {
+        if closed && legacy {
+            // Как и в старом редакторе, закрытое 3D-окно только прячется.
+            (self.view_shown, self.view_focus) = (false, false);
+        } else if closed {
             self.toggle_view_window();
         }
     }
 
     pub(super) fn toggle_view_window(&mut self) {
         if self.legacy() {
-            self.settings.view_window ^= true;
-            self.store_settings();
+            self.view_shown ^= true;
         } else {
             self.view_apart(!self.is_view_apart());
         }
     }
 
+    /// Показать 3D-окно прежнего вида и перейти в него.
+    pub(super) fn show_view_window(&mut self, ctx: &egui::Context) {
+        self.view_shown = true;
+        if self.legacy() && !self.settings.one_window {
+            ctx.send_viewport_cmd_to(view_window_id(), egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Пока программа ждёт ответа, остальные окна не слышат мышь.
+    pub(super) fn hold_window(&self, ctx: &egui::Context) {
+        if self.waits_answer() && crate::pane::is_apart(ctx) {
+            let whole = ctx.content_rect();
+            let area = egui::Area::new(egui::Id::unique("ждёт ответа")).order(egui::Order::Foreground).fixed_pos(whole.min);
+            area.show(ctx, |ui| ui.allocate_rect(whole, egui::Sense::click_and_drag()));
+        }
+    }
+
+    /// Отдельные окна прежнего вида едут за главным, пока не держат Shift.
+    pub(super) fn follow_windows(&mut self, ctx: &egui::Context) {
+        let apart = self.legacy() && !self.settings.one_window;
+        let mut windows = crate::pane::begin(ctx, apart);
+        if !crate::pane::is_apart(ctx) {
+            self.parent_at = None;
+            return;
+        }
+        if self.view_shown {
+            windows.push(view_window_id());
+        }
+        let (now, shift) = ctx.input(|i| (i.viewport().outer_rect.map(|r| r.min), i.modifiers.shift));
+        let Some(now) = now else { return };
+        if let Some(before) = self.parent_at.replace(now)
+            && before != now
+            && self.settings.habits.follow
+            && !shift
+        {
+            let screen = ctx.input(|i| i.viewport().monitor_size).filter(|_| self.settings.habits.inside);
+            windows.into_iter().for_each(|window| crate::pane::shift(ctx, window, now - before, screen));
+        }
+    }
+
     /// 3D-вид сейчас в своём окне.
     pub(super) fn is_view_apart(&self) -> bool {
-        if self.legacy() { self.settings.view_window } else { self.settings.layouts.now().is_floating("view") }
+        if self.legacy() { self.view_shown && !self.settings.one_window } else { self.settings.layouts.now().is_floating("view") }
     }
 
     pub(super) fn status(&mut self, ui: &mut egui::Ui) {
@@ -563,6 +627,11 @@ impl App {
 
     pub(super) fn update_title(&mut self, ctx: &egui::Context) {
         let title = match &self.model {
+            // У прежнего вида и заголовок прежний: «программа - файл *».
+            Some(model) if self.legacy() => {
+                let file = model.doc.path().map(|p| format!(" - {}", file_name(p))).unwrap_or_default();
+                format!("{APP_NAME}{file}{}", if model.doc.is_dirty() { " *" } else { "" })
+            }
             Some(model) => {
                 let name = model.display_name();
                 format!("{}{name} — {APP_NAME}", if model.doc.is_dirty() { "● " } else { "" })
@@ -688,9 +757,12 @@ impl App {
         let Some((title, lines, cleaning)) = &self.clean_report else { return };
         let cleaning = *cleaning;
         let (mut open, mut close, mut revert) = (true, false, false);
-        egui::Window::new(title.as_str()).open(&mut open).collapsible(false).resizable(false).default_pos(egui::pos2(380.0, 70.0)).show(
-            ctx,
-            |ui| {
+        crate::pane::Window::new(title.as_str())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(egui::pos2(380.0, 70.0))
+            .show(ctx, |ui| {
                 if lines.is_empty() {
                     ui.label(t!("Чистить нечего: такого мусора в модели нет."));
                 } else {
@@ -712,8 +784,7 @@ impl App {
                         revert = true;
                     }
                 });
-            },
-        );
+            });
         if revert {
             self.undo_model();
         }
@@ -839,4 +910,8 @@ impl App {
 /// На какой панели MMD стоит каждый морф.
 fn morph_groups(pmx: &Pmx) -> Vec<usize> {
     pmx.morphs.iter().map(|m| props::panel_group(m.panel)).collect()
+}
+
+fn view_window_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("3D-вид")
 }

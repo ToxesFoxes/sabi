@@ -210,7 +210,7 @@ pub fn names_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Name
     }
     let mut notice = None;
     let mut open = true;
-    egui::Window::new(t!("Имена")).open(&mut open).default_pos(egui::pos2(380.0, 70.0)).default_width(440.0).show(ctx, |ui| {
+    crate::pane::Window::new(t!("Имена")).open(&mut open).default_pos(egui::pos2(380.0, 70.0)).default_width(440.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
             let label = ui.label(t!("Чьи имена"));
             let current = LISTS.iter().find(|(list, _)| *list == tools.list).map_or("", |(_, title)| crate::i18n::tr(title));
