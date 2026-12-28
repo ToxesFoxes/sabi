@@ -244,7 +244,7 @@ impl App {
         if !Self::shown(self.dialogs.mask, &self.model) {
             return;
         }
-        let (mut open, mut wish) = (true, None);
+        let (mut open, mut wish, mut asked) = (true, None, Vec::new());
         window(t!("Маскировка"), &mut open).show(ctx, |ui| {
             ui.weak(t!("Скрытое не рисуется и не выбирается; в модели ничего не меняется."));
             ui.horizontal_wrapped(|ui| {
@@ -261,11 +261,16 @@ impl App {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (i, material) in model.doc.pmx().materials.iter().enumerate() {
                     let Some(hidden) = model.hidden.get_mut(i) else { break };
+                    let picked = &mut model.selection.material;
                     ui.horizontal(|ui| {
                         let mut shown = !*hidden;
-                        if ui.checkbox(&mut shown, format!("{i}: {}", material.name)).changed() {
+                        let title = egui::RichText::new(format!("{i}: {}", material.name));
+                        let title = if picked.contains(i) { title.strong().underline() } else { title };
+                        let check = ui.checkbox(&mut shown, title);
+                        if check.changed() {
                             *hidden = !shown;
                         }
+                        crate::panels::row_menu(&check, picked, i, &mut |ui| menus::of_mask(ui, &mut asked));
                         if ui.small_button(t!("только он")).clicked() {
                             solo = Some(i);
                         }
@@ -277,6 +282,7 @@ impl App {
             }
         });
         self.dialogs.mask = open;
+        self.grant(asked, ctx);
         if let Some(title) = wish {
             self.run_command(title, ctx);
         }

@@ -8,6 +8,7 @@ mod files;
 mod form;
 mod guests;
 mod legacy;
+mod menus;
 mod mmd;
 mod modern;
 mod playback;
@@ -237,6 +238,8 @@ pub(crate) struct OpenModel {
     texture_notes: Vec<String>,
     /// Скрытые в 3D-виде материалы.
     pub hidden: Vec<bool>,
+    /// Скопированные свойства материала.
+    pub material_clip: Option<menus::MaterialClip>,
     /// Вершины, скрытые маской, и счётчик её изменений.
     pub masked: Vec<bool>,
     pub mask_version: u64,

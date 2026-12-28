@@ -4445,3 +4445,116 @@ fn the_border_between_panels_moves() {
     h.run_steps(2);
     assert_eq!(panel_at(&h, "Свойства"), place, "Escape отменил перенос");
 }
+
+fn click_with(harness: &mut Harness<'_, App>, spot: eframe::egui::Pos2, times: usize, modifiers: Modifiers) {
+    use eframe::egui::{Event, PointerButton};
+    harness.hover_at(spot);
+    harness.run();
+    // Кадр теста длится четверть секунды, а в очереди каждое событие получает свой кадр. Чтобы
+    // щелчки слились в двойной, они приходят в одном кадре.
+    let input = harness.input_mut();
+    input.events.push(Event::ModifiersChanged(modifiers));
+    for _ in 0..times {
+        for pressed in [true, false] {
+            input.events.push(Event::PointerButton { pos: spot, button: PointerButton::Secondary, pressed, modifiers });
+        }
+    }
+    harness.step();
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+/// Двойной щелчок правой кнопкой по 3D-виду, как в PMX Editor: модель снова спереди, а с Ctrl
+/// центр вращения встаёт на поверхность под указателем.
+#[test]
+fn a_right_double_click_brings_the_front_view_back() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("front");
+    let mut harness = open(&fixture.path, "info");
+    let ctx = harness.ctx.clone();
+    let ask = |harness: &mut Harness<'_, App>, what: &str| -> Vec<f32> {
+        let answer = harness.state_mut().answer_plugin(&["camera", what], &ctx).unwrap();
+        answer[0].split(',').map(|n| n.parse().unwrap()).collect()
+    };
+    let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    let start = ask(&mut harness, "position");
+    let on_face = at(&harness, [-3.0, 7.0, 0.0]);
+    drag(&mut harness, on_face, on_face + vec2(90.0, 40.0));
+    let turned = ask(&mut harness, "position");
+    assert!(!same(&start, &turned));
+    // Один щелчок ничего не меняет, двойной возвращает исходный вид.
+    click_with(&mut harness, on_face, 1, Modifiers::NONE);
+    assert!(same(&turned, &ask(&mut harness, "position")));
+    click_with(&mut harness, on_face, 2, Modifiers::NONE);
+    assert!(same(&start, &ask(&mut harness, "position")), "{start:?} {:?}", ask(&mut harness, "position"));
+
+    let on_face = at(&harness, [-3.0, 7.0, 0.0]);
+    click_with(&mut harness, on_face, 2, Modifiers::COMMAND);
+    let eye = ask(&mut harness, "position");
+    assert!(near([eye[0], eye[1], 0.0], [-3.0, 7.0, 0.0], 0.1), "камера смотрит в точку под указателем: {eye:?}");
+}
+
+/// Правая кнопка по строке списка: строка выбирается, и меню делает то же, что в PMX Editor.
+#[test]
+fn lists_have_a_right_click_menu() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    for old in [false, true] {
+        let fixture = Fixture::new(if old { "menu-old" } else { "menu-new" });
+        let mut harness = open(&fixture.path, "materials");
+        if old {
+            legacy(&mut harness);
+        }
+        let row = |harness: &Harness<'_, App>, name: &str| harness.get_all_by_label_contains(name).last().unwrap().rect().center();
+        let menu = |harness: &mut Harness<'_, App>, name: &str, item: &str| {
+            let spot = row(harness, name);
+            click_with(harness, spot, 1, Modifiers::NONE);
+            harness.get_all_by_label(item).last().unwrap_or_else(|| panic!("нет пункта «{item}»")).click();
+            harness.run();
+        };
+        let spot = row(&harness, "кожа");
+        click_with(&mut harness, spot, 1, Modifiers::NONE);
+        assert_eq!(harness.state().selected_all(List::Materials), [1], "щелчок правой кнопкой выбирает строку");
+        shot(&mut harness, if old { "menu_old" } else { "menu_new" });
+        harness.key_press(Key::Escape);
+        harness.run();
+
+        menu(&mut harness, "ткань", "Копировать свойства без имени");
+        menu(&mut harness, "кожа", "Вставить свойства");
+        let p = pmx(&harness);
+        assert_eq!((p.materials[1].name.as_str(), p.materials[1].ambient), ("кожа", [1.0, 0.0, 0.0]));
+
+        harness.state_mut().select_many(List::Materials, &[0, 1]);
+        harness.run();
+        menu(&mut harness, "кожа", "Объединить");
+        let p = pmx(&harness);
+        assert_eq!((p.materials.len(), p.materials[0].name.as_str(), p.materials[0].index_count), (1, "ткань", 6));
+        assert_eq!(harness.state().last_error(), None);
+    }
+}
+
+/// То же в окне «Маскировка», где материалы отмечают флажками.
+#[test]
+fn the_masking_window_has_a_right_click_menu() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("menu-mask");
+    let mut harness = open(&fixture.path, "info");
+    run(&mut harness, "Маскировка…");
+    let menu = |harness: &mut Harness<'_, App>, name: &str, item: &str| {
+        let spot = harness.get_by_label(name).rect().center();
+        click_with(harness, spot, 1, Modifiers::NONE);
+        shot(harness, "menu_mask");
+        harness.get_all_by_label(item).last().unwrap_or_else(|| panic!("нет пункта «{item}»")).click();
+        harness.run();
+    };
+    menu(&mut harness, "1: кожа", "Выбрать грани");
+    assert_eq!(harness.state().selected_all(List::Materials), [1]);
+    assert_eq!(harness.state().selected_vertices(), [0, 2, 3]);
+    menu(&mut harness, "1: кожа", "Показать только выбранные");
+    menu(&mut harness, "1: кожа", "Удалить скрытые материалы");
+    assert_eq!(pmx(&harness).materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["кожа"]);
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).materials.len(), 2);
+}

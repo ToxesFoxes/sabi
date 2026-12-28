@@ -742,8 +742,22 @@ impl App {
                 self.camera.distance /= pinch;
             }
         }
-        if response.double_clicked() && !selecting {
+        if response.double_clicked_by(primary) && !selecting {
             self.frame_model = true;
+        }
+        // Как в PMX Editor: двойной щелчок правой кнопкой возвращает исходный вид — модель спереди
+        // целиком, а с Ctrl переносит центр вращения на поверхность под указателем.
+        if response.double_clicked_by(egui::PointerButton::Secondary) && !shift {
+            let under = response.interact_pointer_pos().filter(|_| ctrl).and_then(|at| self.surface_at(at - rect.min, &view));
+            match under {
+                Some(point) => self.camera.target = point,
+                None => {
+                    if !ctrl && pane == 0 {
+                        self.camera.look_from(0.0, 0.0);
+                    }
+                    self.frame_model = true;
+                }
+            }
         }
         // Нажатие и отпускание на одном месте — щелчок, даже если кнопку держали
         // так долго, что это уже считается перетаскиванием.

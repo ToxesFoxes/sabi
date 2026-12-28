@@ -172,7 +172,7 @@ fn stat(ui: &mut egui::Ui, name: &str, value: usize) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {value}")));
 }
 
-pub fn materials_tab(ui: &mut egui::Ui, model: &mut OpenModel, filter: &mut String, select_all: bool) {
+pub fn materials_tab(ui: &mut egui::Ui, model: &mut OpenModel, filter: &mut String, select_all: bool, menu: &mut dyn FnMut(&mut egui::Ui)) {
     let select_all = filter_box(ui, filter, &model.selection.material, None) || select_all;
     ui.horizontal(|ui| {
         if ui.small_button(t!("Показать все")).clicked() {
@@ -215,9 +215,11 @@ pub fn materials_tab(ui: &mut egui::Ui, model: &mut OpenModel, filter: &mut Stri
                 let picked = &mut model.selection.material;
                 let faces = grouped((m.index_count / 3).max(0) as usize);
                 let row = Row::of(picked, i, &m.name, &faces);
-                if row.show(ui).on_hover_text(material_hint(pmx, i)).clicked() {
+                let response = row.show(ui).on_hover_text(material_hint(pmx, i));
+                if response.clicked() {
                     row_click(picked, i, &shown, modifiers);
                 }
+                row_menu(&response, picked, i, menu);
             });
         }
     });
@@ -239,6 +241,14 @@ fn row_click(picked: &mut Picked, index: usize, shown: &[usize], modifiers: egui
     } else {
         picked.click(index);
     }
+}
+
+/// Меню правой кнопки. Щелчок по невыбранной строке сначала выбирает её одну, как в старом редакторе.
+pub fn row_menu(response: &egui::Response, picked: &mut Picked, index: usize, menu: &mut dyn FnMut(&mut egui::Ui)) {
+    if response.secondary_clicked() && !picked.contains(index) {
+        picked.click(index);
+    }
+    response.context_menu(menu);
 }
 
 /// Строка списка во всю ширину: номер, имя, пояснение справа.
@@ -388,6 +398,7 @@ fn head(ui: &mut egui::Ui, name: &str, count: usize, open: bool) -> egui::Respon
 /// видимые строки, поэтому тысячи элементов не тормозят окно.
 /// `reveal` — прокрутить список так, чтобы главное из выбранного было видно;
 /// `select_all` — выбрать все строки, оставленные поиском.
+#[allow(clippy::too_many_arguments)]
 pub fn name_list(
     ui: &mut egui::Ui,
     filter: &mut String,
@@ -396,6 +407,7 @@ pub fn name_list(
     reveal: bool,
     select_all: bool,
     mut order: Option<Order>,
+    menu: &mut dyn FnMut(&mut egui::Ui),
 ) {
     let select_all = filter_box(ui, filter, picked, order.as_mut()) || select_all;
     let needle = filter.to_lowercase();
@@ -449,9 +461,11 @@ pub fn name_list(
                 (Line::Item { index, depth }, _) => {
                     let (name, detail) = &items[index];
                     let row = Row { depth, ..Row::of(picked, index, name, detail) };
-                    if row.show(ui).clicked() {
+                    let response = row.show(ui);
+                    if response.clicked() {
                         row_click(picked, index, &shown, modifiers);
                     }
+                    row_menu(&response, picked, index, menu);
                 }
                 (Line::Head { group, count, open }, Some(Order::Groups { of, names, .. })) => {
                     let hint = t!("Щелчок сворачивает группу, Ctrl+щелчок выбирает её целиком");

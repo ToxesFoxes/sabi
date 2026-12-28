@@ -345,7 +345,12 @@ impl App {
             Tab::Faces => {
                 ui.add_space(6.0);
                 ui.label(theme::caption(t!("Материалы на виду")));
-                panels::materials_tab(ui, model, &mut self.filter, false);
+                let (clip, mut asked) = (model.material_clip.is_some(), Vec::new());
+                panels::materials_tab(ui, model, &mut self.filter, false, &mut |ui| {
+                    super::menus::of_list(ui, List::Materials, clip, &mut asked)
+                });
+                let ctx = ui.ctx().clone();
+                self.grant(asked, &ctx);
             }
             _ => self.side_panel(ui),
         }

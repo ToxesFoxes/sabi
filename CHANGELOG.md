@@ -11,6 +11,10 @@ Your version is shown in Help → About.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is.
 - Fully transparent materials no longer cast shadows.
 - Physics is tuned to the version of the engine inside MikuMikuDance: the chest of some models no longer moves far enough for the skin to show through the clothes.
+- Right double click in the 3D view brings back the front view with the whole model, as in PMX Editor. With Ctrl it moves the centre of rotation to the point under the pointer.
+- Every list has a right-click menu, in both looks: add, duplicate, remove, move, copy the indices, CSV. The click selects the row first.
+- Materials can be merged, duplicated (faces only, with vertices, or with morphs too), and their properties copied to other materials, all together or one by one.
+- The masking window has a right-click menu too: select the faces of a material, show only the selected ones, invert, remove the hidden ones.
 
 ## 0.6.0 — 2026-12-28
 

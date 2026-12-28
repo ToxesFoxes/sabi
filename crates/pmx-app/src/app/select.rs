@@ -419,19 +419,26 @@ impl App {
 
     // ───────────────────────────── построение ─────────────────────────────
 
+    /// Точка модели под указателем; `at` — от угла вида.
+    pub(super) fn surface_at(&self, at: egui::Vec2, view: &PickView) -> Option<Vec3> {
+        let at = Vec2::new(at.x, at.y);
+        let (positions, _) = self.shown_vertices();
+        let (origin, direction) = view.ray(at);
+        let n = self.face_under(view, at, &positions)?;
+        let f = &self.document()?.pmx().faces;
+        let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[f[n * 3 + k] as usize]));
+        let normal = (b - a).cross(c - a);
+        let along = (a - origin).dot(normal) / direction.dot(normal);
+        along.is_finite().then(|| origin + direction * along)
+    }
+
     pub(super) fn build_in_view(&mut self, ui: &egui::Ui, rect: egui::Rect, view: &PickView) {
         let (Some(at), Some(build)) = (ui.input(|i| i.pointer.interact_pos()), self.view.build) else { return };
         let at = Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
         let (positions, _) = self.shown_vertices();
         let (origin, direction) = view.ray(at);
         // Точка — на поверхности под указателем, а мимо модели — в плоскости экрана через центр вращения.
-        let on_face = self.face_under(view, at, &positions).and_then(|n| {
-            let f = &self.document()?.pmx().faces;
-            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[f[n * 3 + k] as usize]));
-            let normal = (b - a).cross(c - a);
-            let along = (a - origin).dot(normal) / direction.dot(normal);
-            along.is_finite().then(|| origin + direction * along)
-        });
+        let on_face = self.surface_at(egui::vec2(at.x, at.y), view);
         let forward = view.forward();
         let place = on_face.unwrap_or_else(|| {
             let depth = (self.camera.target - origin).dot(forward) / direction.dot(forward);

@@ -401,9 +401,16 @@ impl App {
             Tab::SoftBodies => pmx.soft_bodies.iter().map(|b| (b.name.as_str(), material(b.material).to_owned())).collect(),
             _ => Vec::new(),
         };
+        let (clip, mut asked) = (model.material_clip.is_some(), Vec::new());
+        let list = self.tab.list();
+        let mut menu = |ui: &mut egui::Ui| {
+            if let Some(list) = list {
+                menus::of_list(ui, list, clip, &mut asked);
+            }
+        };
         match self.tab {
             Tab::Info => panels::info_tab(ui, model),
-            Tab::Materials => panels::materials_tab(ui, model, &mut self.filter, select_all),
+            Tab::Materials => panels::materials_tab(ui, model, &mut self.filter, select_all, &mut menu),
             Tab::Check => wish = panels::check_tab(ui, model),
             Tab::Vertices => message = vertices::panel(ui, model, &mut self.vertex_tools),
             Tab::Faces => message = faces::panel(ui, model),
@@ -415,7 +422,7 @@ impl App {
                         Tab::Morphs if !legacy => Some(panels::Order::Groups { of: &groups, names: &panel_names, on: &mut grouped }),
                         _ => None,
                     };
-                    panels::name_list(ui, &mut self.filter, &names, model.selection.of(list), reveal, select_all, order);
+                    panels::name_list(ui, &mut self.filter, &names, model.selection.of(list), reveal, select_all, order, &mut menu);
                 }
             }
         }
@@ -429,6 +436,8 @@ impl App {
         if let Some((list, action)) = action {
             self.list_action(list, action);
         }
+        let ctx = ui.ctx().clone();
+        self.grant(asked, &ctx);
         match wish {
             Some(panels::CheckWish::Fix(code)) => {
                 self.edit("Исправить замечание", Sections::ALL, |p| assist::fix(p, code));

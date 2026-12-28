@@ -72,9 +72,18 @@ pub(super) struct FormState {
 }
 
 /// О чём форма просит программу.
+#[derive(Clone)]
 pub(super) enum Wish {
     List(List, ListAction),
     Command(&'static str),
+    /// Номера выбранных строк — в буфер обмена.
+    Numbers(List),
+    MergeMaterials,
+    DuplicateMaterials(pmx_doc::ops::material::Copy),
+    /// Запомнить свойства главного из выбранных материалов и нанести их на все выбранные.
+    TakeMaterial(Vec<pmx_doc::ops::material::Part>),
+    PutMaterial,
+    Mask(super::menus::Mask),
     Say(String),
     /// Раскрыть или спрятать подробные свойства.
     Details(bool),
@@ -541,17 +550,7 @@ impl App {
         if let Some(title) = self.form.after.take() {
             self.run_command(title, &ctx);
         }
-        for wish in wishes {
-            match wish {
-                Wish::List(list, action) => self.list_action(list, action),
-                Wish::Command(title) => drop(self.run_command(title, &ctx)),
-                Wish::Say(text) => self.say(text),
-                Wish::Details(on) => {
-                    self.settings.details = on;
-                    self.store_settings();
-                }
-            }
-        }
+        self.grant(wishes, &ctx);
     }
 
     /// Главный список вкладки.
@@ -582,23 +581,18 @@ impl App {
             }
             _ => form.main_places(list.is_some()),
         };
-        let mut command = None;
+        let clip = model.material_clip.is_some();
+        let mut asked = Vec::new();
         let mut menu = |ui: &mut Ui| {
-            let of_mesh: &[(&str, &str)] =
+            if let Some(list) = list {
+                super::menus::of_list(ui, list, clip, &mut asked);
+                return;
+            }
+            let of_mesh: &[(&str, &'static str)] =
                 &[("Удалить", "Удалить выбранное"), ("Выбрать всё", "Выбрать всё"), ("Показать в 3D", "Показать выбранное")];
-            let of_list: &[(&str, &str)] = &[
-                ("Копировать", "Копировать строки"),
-                ("Вставить", "Вставить строки"),
-                ("", ""),
-                ("Удалить", "Удалить выбранное"),
-                ("Выбрать всё", "Выбрать всё"),
-                ("Показать в 3D", "Показать выбранное"),
-            ];
-            for (title, wanted) in if list.is_some() { of_list } else { of_mesh } {
-                if title.is_empty() {
-                    ui.separator();
-                } else if ui.button(crate::i18n::tr(title)).clicked() {
-                    command = Some(*wanted);
+            for (title, wanted) in of_mesh {
+                if ui.button(crate::i18n::tr(title)).clicked() {
+                    asked.push(Wish::Command(wanted));
                     ui.close();
                 }
             }
@@ -609,9 +603,7 @@ impl App {
         if let (Some(list), Some(action)) = (list, action) {
             wishes.push(Wish::List(list, action));
         }
-        if let Some(command) = command {
-            wishes.push(Wish::Command(command));
-        }
+        wishes.append(&mut asked);
         match (picked, list) {
             (Some((i, modifiers)), Some(list)) => {
                 self.view_focus = false;

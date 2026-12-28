@@ -7,9 +7,11 @@
 #
 # Прежняя версия: dist.ps1 -Old 0.3.0 — соберётся из своей метки.
 #
+# Пробная сборка для друзей: dist.ps1 -Test (или -Dance -Test) — своя папка и архив с датой, выпуски не трогает.
+#
 # Sabi Dance: dist.ps1 -Dance. Версия у неё своя, в crates/mmd-app/Cargo.toml, метка — dance-v<версия>.
 # Выпуск на GitHub надо создавать с --latest=false: Sabi 0.5.0 и старше ищет обновление в «последнем».
-param([string]$Old, [switch]$Dance)
+param([string]$Old, [switch]$Dance, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -21,9 +23,9 @@ function Write-Licenses([string]$Package, [string]$Path, [string]$Name = 'Sabi')
     $packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p $Package --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
     if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
     foreach ($line in $packages) {
-        if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?\|(.*)$') { continue }
-        $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[4]
-        $folder = Get-Item "$sources\*\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($line -notmatch '^(\S+) v(\S+)( \(proc-macro\))?( \(\S.*[\\/]vendor[\\/].*\))?\|(.*)$') { continue }
+        $name = "$($Matches[1])-$($Matches[2])"; $license = $Matches[5]; $own = $Matches[4]
+        $folder = Get-Item $(if ($own) { $own.Trim(' ()'.ToCharArray()) } else { "$sources\*\$name" }) -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $folder) { throw "Не найден исходник библиотеки $name" }
         [void]$list.Append("$name — $license`n")
         Get-ChildItem $folder.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|NOTICE|OFL|UFL|COPYRIGHT)' -and $_.Extension -notin '.rs', '.html' } | ForEach-Object {
@@ -75,7 +77,8 @@ try {
         Remove-Item Env:PMX_BUILD
     }
 
-    $target = Join-Path $PSScriptRoot "dist\$product $version"
+    $title = if ($Test) { "$product $version (проба $(Get-Date -Format 'MM-dd HH-mm'))" } else { "$product $version" }
+    $target = Join-Path $PSScriptRoot "dist\$title"
     if (Get-Process sabi, sabi-dance, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Force $target | Out-Null
@@ -90,7 +93,7 @@ try {
             [IO.File]::WriteAllText("$target\lang\$language.txt", $text)
         }
         Write-Licenses $crate "$target\Лицензии библиотек.txt" $product
-        $archive = Join-Path $PSScriptRoot "dist\$product $version.zip"
+        $archive = Join-Path $PSScriptRoot "dist\$title.zip"
         Compress-Archive -Path $target -DestinationPath $archive -Force
         Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length
         "$archive ($([math]::Round((Get-Item $archive).Length / 1MB, 1)) МБ), сборка $version ($commit)"
@@ -106,6 +109,13 @@ try {
     }
 
     Write-Licenses 'pmx-app' "$target\Лицензии библиотек.txt"
+
+    if ($Test) {
+        $archive = Join-Path $PSScriptRoot "dist\$title.zip"
+        Compress-Archive -LiteralPath $target -DestinationPath $archive -Force
+        "$archive, $commit"
+        return
+    }
 
     # До 0.4.0 включительно консольная утилита лежала рядом и звалась pmx.exe.
     $tool = if ([IO.File]::ReadAllText("$source\crates\pmx-cli\Cargo.toml") -match 'name = "sabi-cli"') { 'sabi-cli' } else { 'pmx' }
@@ -126,7 +136,7 @@ try {
     & "$env:SystemRoot\System32\tar.exe" -czf "$cli.tar.gz" -C "$PSScriptRoot\dist" "sabi-cli-$version"
     if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
-    $archive = Join-Path $PSScriptRoot "dist\Sabi $version.zip"
+    $archive = Join-Path $PSScriptRoot "dist\$title.zip"
     Compress-Archive -Path $target -DestinationPath $archive -Force
 
     Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length

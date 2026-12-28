@@ -132,9 +132,16 @@ pub fn merge_similar_materials(pmx: &mut Pmx, tolerance: f32) -> usize {
             leader[later] = first;
         }
     }
+    fold_materials(pmx, &leader).map_or(0, |_| len - pmx.materials.len())
+}
+
+/// Слить материалы: грани каждого переходят в `leader[i]`, который стоит не позже него.
+/// `None`, если все остаются на своих местах.
+pub(super) fn fold_materials(pmx: &mut Pmx, leader: &[usize]) -> Option<Remap> {
+    let len = pmx.materials.len();
     let merged: Vec<usize> = (0..len).filter(|&i| leader[i] != i).collect();
     if merged.is_empty() {
-        return 0;
+        return None;
     }
 
     let ranges = material_ranges(pmx);
@@ -167,7 +174,7 @@ pub fn merge_similar_materials(pmx: &mut Pmx, tolerance: f32) -> usize {
     let map = Remap::removal(len, &merged);
     retarget_materials(pmx, &map);
     map.apply(&mut pmx.materials);
-    merged.len()
+    Some(map)
 }
 
 // ───────────────────────────── кости ─────────────────────────────
