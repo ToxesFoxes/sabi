@@ -465,7 +465,7 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
             let text = t!("кадр {} ({})", at, time);
             for (shift, color) in [(2.0, Color32::BLACK), (0.0, Color32::WHITE)] {
                 let place = rect.left_top() + vec2(17.0 + shift, 17.0 + shift);
-                painter.text(place, Align2::LEFT_CENTER, &text, theme::gothic(21.0), color);
+                painter.text(place, Align2::LEFT_CENTER, &text, theme::title(&text, 21.0), color);
             }
         }
         return;

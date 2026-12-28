@@ -251,7 +251,7 @@ record! {
 /// К чему привязана кость модели: номер модели и кости; −1 — ни к чему.
 pub type Parent = [i32; 2];
 
-/// Ключ строки «показ, IK, привязка».
+/// Ключ строки «показ, IK, OP».
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShowKey {
     pub visible: u8,

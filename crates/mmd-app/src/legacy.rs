@@ -320,7 +320,8 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     press(app, c, c.at(x + 5.0, y + 3.0, 55.0, 27.0), if stage { t!("к модели") } else { t!("к сцене") }, command);
     let colors = [Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 130, 0), Color32::from_rgb(0, 0, 200)];
     let word = |c: &Classic, at: f32, width: f32, text: &str| {
-        let size = crate::widgets::fit(c.ui, text, theme::names(14.0), width - text.chars().count() as f32).size;
+        let size = crate::widgets::fit(c.ui, text, theme::bold_font(text, 14.0), width - text.chars().count() as f32).size;
+        let size = size.max(11.0);
         theme::bold(c.ui.painter(), bar.left_top() + vec2(at, 16.0), Align2::RIGHT_CENTER, text, size, Color32::BLACK);
     };
     let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));

@@ -332,7 +332,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             let names = if app.studio.target == Target::Stage {
                 [t!("все ключи"), "", ""]
             } else {
-                [t!("кости"), t!("лицо"), t!("показ, IK, привязка")]
+                [t!("кости"), t!("лицо"), t!("показ, IK, OP")]
             };
             for (on, name) in s.kinds.iter_mut().zip(names).filter(|(_, n)| !n.is_empty()) {
                 ui.checkbox(on, name);

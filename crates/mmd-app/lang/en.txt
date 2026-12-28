@@ -188,7 +188,7 @@
 во сколько раз = times
 все ключи = All frame
 кости = bones
-показ, IK, привязка = Disp/IK/OP
+показ, IK, OP = Disp/IK/OP
 ширина = width
 высота = height
 вставить в кадр = paste to frame

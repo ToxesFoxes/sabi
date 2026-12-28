@@ -117,7 +117,7 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
     if let Some(root) = root.or((!pmx.bones.is_empty()).then_some(0)) {
         rows.push(plain(bone_name(root), vec![Channel::Bone(root)], m.selected[root]));
     }
-    rows.push(plain(t!("показ, IK, привязка").into(), vec![Channel::Show], false));
+    rows.push(plain(t!("показ, IK, OP").into(), vec![Channel::Show], false));
     for (index, group) in m.asset.groups.iter().enumerate() {
         let open = m.open.get(index).copied().unwrap_or(false);
         let label = if group.facial { t!("морфы").to_owned() } else { shown(&group.name, &group.name_en).to_owned() };
@@ -161,7 +161,7 @@ pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
             (t!("все кости"), RangeKind::AllBones),
             (t!("выбранное лицо"), RangeKind::SelectedMorphs),
             (t!("всё лицо"), RangeKind::AllMorphs),
-            (t!("показ, IK, привязка"), RangeKind::Show),
+            (t!("показ, IK, OP"), RangeKind::Show),
         ],
     };
     let own = |a: &mmd_scene::Accessory| (a.name.clone(), RangeKind::One(Channel::Accessory(a.id)));

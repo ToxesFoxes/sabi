@@ -33,6 +33,10 @@ pub fn serif(size: f32) -> FontId {
 /// Жирная надпись японским шрифтом. Жирного начертания у него нет: Windows печатает
 /// каждую букву дважды со сдвигом в точку, и строка становится шире.
 pub fn bold(painter: &egui::Painter, at: egui::Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) {
+    if russian(text) {
+        painter.text(at, align, text, bold_font(text, size), color);
+        return;
+    }
     let format = egui::TextFormat { font_id: names(size), color, extra_letter_spacing: 1.0, ..Default::default() };
     let galley = painter.layout_job(egui::text::LayoutJob::single_section(text.to_owned(), format));
     let place = align.anchor_size(at, galley.size()).min;
@@ -40,9 +44,19 @@ pub fn bold(painter: &egui::Painter, at: egui::Pos2, align: egui::Align2, text: 
     painter.galley(place + egui::vec2(0.8, 0.0), galley, color);
 }
 
-/// Шрифт заголовка для этого текста: в японском шрифте русские буквы слишком широкие.
+/// В японских шрифтах русские буквы шириной с иероглиф, и слова разъезжаются.
+fn russian(text: &str) -> bool {
+    text.chars().any(|c| ('\u{400}'..'\u{500}').contains(&c))
+}
+
+/// Шрифт жирной надписи для этого текста.
+pub fn bold_font(text: &str, size: f32) -> FontId {
+    if russian(text) { classic_bold(size - 1.0) } else { names(size) }
+}
+
+/// Шрифт заголовка для этого текста.
 pub fn title(text: &str, size: f32) -> FontId {
-    if text.chars().any(|c| ('\u{400}'..'\u{500}').contains(&c)) { classic(size) } else { gothic(size) }
+    if russian(text) { classic(size) } else { gothic(size) }
 }
 
 /// Взять шрифты MMD из самой Windows. Чего нет — заменяют обычные.

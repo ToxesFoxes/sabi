@@ -210,7 +210,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             }
             if app.studio.target != Target::Stage {
                 for (i, (x, w, text)) in
-                    [(8.0, 35.0, t!("кости")), (48.0, 35.0, t!("лицо")), (84.0, 62.0, t!("показ, IK, привязка"))].into_iter().enumerate()
+                    [(8.0, 35.0, t!("кости")), (48.0, 35.0, t!("лицо")), (84.0, 62.0, t!("показ, IK, OP"))].into_iter().enumerate()
                 {
                     if s.check(x, 43.0, w, text, o.kinds[i]) {
                         o.kinds[i] = !o.kinds[i];
