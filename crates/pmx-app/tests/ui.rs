@@ -3056,6 +3056,49 @@ fn old_lists_have_their_own_menus_and_keys() {
 }
 
 #[test]
+fn a_row_of_numbers_and_the_gizmo_have_menus() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("меню-полей");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let place = |h: &Harness<App>, bone: usize| pmx(h).bones[bone].position;
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Позиция Y").click_secondary();
+    harness.run();
+    click(&mut harness, "Копировать вектор");
+    harness.get_by_label("0 : центр").click();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, "Позиция X").click_secondary();
+    harness.run();
+    click(&mut harness, "Вставить вектор");
+    assert_eq!(place(&harness, 0), place(&harness, 1));
+    undo(&mut harness);
+
+    // Три числа из чужого текста: через запятую и в скобках. Запятая в одном числе — дробь.
+    for (text, wanted) in [("(1, 2.5, 3)", [1.0, 2.5, 3.0]), ("4 5 6", [4.0, 5.0, 6.0]), ("7,5", [7.5, 5.0, 6.0])] {
+        fill(&mut harness, "Позиция X", text);
+        harness.key_press(Key::Enter);
+        harness.run();
+        assert_eq!(place(&harness, 0), wanted, "{text}");
+    }
+
+    // Правый щелчок по рукоятке у выбранной кости.
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    harness.key_press(Key::B);
+    harness.run();
+    let handle = at(&harness, place(&harness, 1));
+    click_with(&mut harness, handle, 1, Modifiers::NONE);
+    shot(&mut harness, "legacy_gizmo_menu");
+    click(&mut harness, "Скрыть");
+    let ctx = harness.ctx.clone();
+    click_with(&mut harness, handle, 1, Modifiers::NONE);
+    assert!(harness.query_by_label("Скрыть").is_none(), "без рукоятки нет и меню");
+    assert!(harness.state_mut().run_command("Показывать манипулятор", &ctx));
+}
+
+#[test]
 fn copied_numbers_fill_a_group_morph() {
     use mmd_format::pmx::{GroupOffset, Morph, MorphOffsets, MorphPanel};
     let Some(_gpu) = gpu_slot() else { return };
@@ -3087,8 +3130,7 @@ fn copied_numbers_fill_a_group_morph() {
         _ => panic!("не группа"),
     };
     // Ctrl+V во втором списке ставит скопированный морф, Ctrl+D повторяет выбранную строку.
-    harness.event(eframe::egui::Event::Paste("1".into()));
-    harness.run();
+    command_key(&mut harness, Key::V);
     harness.run();
     assert_eq!(targets(&harness), [(0, 0.5), (1, 1.0)]);
     command_key(&mut harness, Key::D);

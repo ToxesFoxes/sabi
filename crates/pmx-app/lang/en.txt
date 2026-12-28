@@ -2835,3 +2835,5 @@ V до = V to
 Прочитать файлы эффектов заново = Read the effect files again
 Убрать все вспомогательные окна = Close all the auxiliary windows
 Порядок привязок = Order of anchors
+Копировать вектор = Copy the vector
+Вставить вектор = Paste the vector

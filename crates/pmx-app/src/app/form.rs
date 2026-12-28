@@ -236,19 +236,49 @@ impl Form<'_> {
     /// Несколько чисел в ряд. `scale` — во сколько раз на экране больше. Набор «1; 2; 3» заполняет весь ряд.
     fn row(&mut self, name: &str, xs: &[f32], y: f32, w: f32, values: &[f32], scale: f32) -> Option<Typed> {
         let mut typed = Typed::default();
+        let mut asked = None;
         for (n, (x, value)) in xs.iter().zip(values).enumerate() {
             let (rect, text) = (self.at(*x, y, w, 20.0), number(value * scale));
             let name = format!("{name} {}", ["X", "Y", "Z", "W"][n]);
-            let Some(text) = self.c.field_aligned(&name, rect, &text, self.on, Align2::RIGHT_CENTER) else { continue };
-            let parse = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v / scale);
-            if text.contains(';') {
-                let all: Option<Vec<f32>> = text.split(';').map(parse).collect();
-                all.into_iter().flatten().zip(&mut typed.0).take(values.len()).for_each(|(v, place)| *place = Some(v));
-            } else {
-                typed.0[n] = parse(&text);
+            let entered = self.c.field_aligned(&name, rect, &text, self.on, Align2::RIGHT_CENTER);
+            let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("popup"));
+            asked = asked.or(self.c.last.take().filter(|r| self.on && open(r)).map(|r| (r, text)));
+            let Some(text) = entered else { continue };
+            match typed_numbers(&text)[..] {
+                [] => {}
+                [one] => typed.0[n] = Some(one / scale),
+                ref all => all.iter().zip(&mut typed.0).take(values.len()).for_each(|(v, place)| *place = Some(v / scale)),
             }
         }
+        if let Some((field, text)) = asked {
+            self.vector_menu(&field, &text, values, scale, &mut typed);
+        }
         typed.0.iter().any(Option::is_some).then_some(typed)
+    }
+
+    /// Меню правой кнопки у ряда чисел: скопировать и вставить их все сразу.
+    fn vector_menu(&self, field: &egui::Response, text: &str, values: &[f32], scale: f32, typed: &mut Typed) {
+        let kept = egui::Id::unique("скопированный ряд чисел");
+        let ctx = field.ctx.clone();
+        egui::Popup::context_menu(field).show(|ui| {
+            if ui.button(t!("Копировать вектор")).clicked() {
+                let shown: Vec<f32> = values.iter().map(|v| v * scale).collect();
+                ctx.copy_text(shown.iter().map(|v| number(*v)).collect::<Vec<_>>().join("; "));
+                ctx.data_mut(|d| d.insert_temp(kept, shown));
+                ui.close();
+            }
+            let copied: Option<Vec<f32>> = ctx.data(|d| d.get_temp(kept));
+            if ui.add_enabled(copied.is_some(), egui::Button::new(t!("Вставить вектор"))).clicked() {
+                copied.iter().flatten().zip(&mut typed.0).take(values.len()).for_each(|(v, place)| *place = Some(v / scale));
+                ui.close();
+            }
+            // Текст из буфера попадает в поле и становится значением, когда из поля выйдут.
+            if ui.button(t!("Вставить из буфера")).clicked() {
+                self.c.enter_field(field, text);
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.close();
+            }
+        });
     }
 
     fn check(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
@@ -405,6 +435,19 @@ fn row_text(p: &Pmx, tab: Tab, i: usize, english: bool) -> String {
         Tab::SoftBodies => named(&p.soft_bodies[i].name, &p.soft_bodies[i].name_en),
         _ => String::new(),
     }
+}
+
+/// Числа, набранные в одно поле: одно, в том числе с запятой вместо точки, или весь ряд.
+fn typed_numbers(text: &str) -> Vec<f32> {
+    let parse = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
+    if let Some(one) = parse(text) {
+        return vec![one];
+    }
+    let split =
+        |by: &dyn Fn(char) -> bool| -> Option<Vec<f32>> { text.split(by).map(str::trim).filter(|t| !t.is_empty()).map(parse).collect() };
+    let bracket = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}');
+    let found = if text.contains(';') { split(&|c| c == ';') } else { split(&|c| c == ',' || bracket(c)) };
+    found.unwrap_or_default()
 }
 
 impl App {

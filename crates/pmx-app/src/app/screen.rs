@@ -10,7 +10,8 @@ fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> b
     ctx.input_mut(|i| {
         let ready = |e: &egui::Event| match e {
             egui::Event::Cut => key == egui::Key::X,
-            egui::Event::Paste(_) => key == egui::Key::V,
+            // Без Ctrl это ответ на просьбу о вставке из меню: она предназначена не клавише.
+            egui::Event::Paste(_) => key == egui::Key::V && i.modifiers.command,
             _ => false,
         };
         let given = modifiers == egui::Modifiers::COMMAND && i.events.iter().any(ready);

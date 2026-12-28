@@ -712,6 +712,9 @@ impl App {
                 Some(model) if with_gizmo && !posed && !brushing => busy = self.gizmo.interact(ui, &response, rect, &view, tab, model),
                 _ => self.gizmo.release(),
             }
+            if with_gizmo && !posed && !brushing && self.gizmo.menu(&response, tab) {
+                self.view.gizmo = false;
+            }
         }
 
         // Рамка с Ctrl выбирает кости, тела и соединения; без Ctrl левая кнопка вращает камеру.

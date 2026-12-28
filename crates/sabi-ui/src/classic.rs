@@ -40,6 +40,8 @@ pub struct Classic<'a, C = ()> {
     pub editing: bool,
     /// В нём уже набрано не то, что было.
     pub typed: bool,
+    /// Поле, нарисованное последним.
+    pub last: Option<Response>,
     /// Всё серое: идёт проигрывание.
     pub locked: bool,
 }
@@ -83,7 +85,20 @@ pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
 
 impl<'a, C> Classic<'a, C> {
     pub fn new(ui: &'a mut Ui, origin: Pos2, ink: Color32, label: fn(&str, f32) -> FontId, colors: C) -> Self {
-        Self { ui, origin, colors, label, middle: false, ink, framed: false, boxed: false, editing: false, typed: false, locked: false }
+        Self {
+            ui,
+            origin,
+            colors,
+            label,
+            middle: false,
+            ink,
+            framed: false,
+            boxed: false,
+            editing: false,
+            typed: false,
+            last: None,
+            locked: false,
+        }
     }
 
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -224,6 +239,7 @@ impl<'a, C> Classic<'a, C> {
             info.label = Some(name.to_owned());
             info
         });
+        self.last = Some(response.response.clone());
         if response.gained_focus() {
             // Как в Windows: щелчок выделяет всё число, и новое можно набирать сразу.
             let mut state = output.state;
@@ -242,6 +258,16 @@ impl<'a, C> Classic<'a, C> {
             self.ui.data_mut(|d| d.insert_temp(id, text));
         }
         None
+    }
+
+    /// Поставить курсор в поле и выделить в нём всё: следующая вставка заменит прежнее.
+    pub fn enter_field(&self, field: &Response, text: &str) {
+        let ctx = self.ui.ctx();
+        let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+        let end = egui::text::CCursor::new(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+        state.store(ctx, field.id);
+        field.request_focus();
     }
 
     /// Раскрывающийся список. Возвращает выбранную строку.

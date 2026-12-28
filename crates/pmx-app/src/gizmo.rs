@@ -241,6 +241,36 @@ impl GizmoTools {
     }
 
     /// Кнопки манипулятора в левом верхнем углу 3D-вида.
+    /// Меню правой кнопки у рукоятки. `true` — манипулятор просят убрать.
+    pub fn menu(&mut self, response: &egui::Response, tab: Tab) -> bool {
+        let open = egui::Popup::is_id_open(&response.ctx, response.id.with("popup"));
+        if !open && !(response.secondary_clicked() && self.hovered.is_some()) {
+            return false;
+        }
+        let mut hide = false;
+        egui::Popup::context_menu(response).show(|ui| {
+            for (mode, title) in [(Mode::Move, t!("Двигать")), (Mode::Rotate, t!("Вращать")), (Mode::Scale, t!("Растягивать"))]
+            {
+                if ui.add_enabled(tab != Tab::Joints || mode != Mode::Scale, egui::Button::selectable(self.mode == mode, title)).clicked() {
+                    self.mode = mode;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if !matches!(tab, Tab::Vertices | Tab::Faces | Tab::Morphs) {
+                ui.checkbox(&mut self.local, t!("Оси объекта"));
+            }
+            if tab == Tab::Bones {
+                ui.checkbox(&mut self.with_children, t!("С потомками"));
+            }
+            if ui.button(t!("Скрыть")).clicked() {
+                hide = true;
+                ui.close();
+            }
+        });
+        hide
+    }
+
     pub fn toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, tab: Tab, blocked: bool, posing: bool, keys: [&str; 3]) {
         if (tab == Tab::Joints || posing) && self.mode == Mode::Scale {
             self.mode = Mode::Move;
