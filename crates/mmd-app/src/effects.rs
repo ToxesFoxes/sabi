@@ -1,0 +1,268 @@
+//! Эффекты MikuMikuEffect: что кому назначено и файлы назначений. Рисует кадр `pmx-effect`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mmd_scene::{Asset, Id, Project};
+use pmx_effect::{Emm, EmmAside, Table};
+
+/// Кадр, для которого назначаются эффекты: основной или сторонний кадр чьего-то эффекта.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tab {
+    Main,
+    Aside(Id, String),
+}
+
+/// Чем рисуется объект или его материал.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    pub effect: Option<PathBuf>,
+    pub hidden: bool,
+    /// Эффект всего кадра: он пришёл вместе с файлом, и сменить его нельзя.
+    pub scene: bool,
+}
+
+pub struct Effects {
+    pub on: bool,
+    pub main: Table<Id>,
+    /// То, что человек назначил в сторонних кадрах; остальное решает сам эффект.
+    pub asides: BTreeMap<(Id, String), Table<Id>>,
+    #[cfg(windows)]
+    pub(crate) live: crate::effect_frame::Live,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            on: true,
+            main: Table::default(),
+            asides: BTreeMap::new(),
+            #[cfg(windows)]
+            live: crate::effect_frame::Live::default(),
+        }
+    }
+}
+
+/// Все объекты в порядке рисования.
+pub fn objects(project: &Project) -> Vec<(Id, &Arc<Asset>)> {
+    let split = project.settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+    let accessory = |a: &'_ mmd_scene::Accessory| a.id;
+    let (before, after) = project.accessories.split_at(split);
+    let mut all: Vec<_> = before.iter().map(|a| (accessory(a), &a.asset)).collect();
+    all.extend(project.models.iter().map(|m| (m.id, &m.asset)));
+    all.extend(after.iter().map(|a| (accessory(a), &a.asset)));
+    all
+}
+
+/// Имя файла объекта: по нему объект узнают эффекты.
+pub fn file_name(asset: &Asset) -> String {
+    asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+impl Effects {
+    pub fn clear(&mut self) {
+        (self.main, self.asides) = (Table::default(), BTreeMap::new());
+        self.forget();
+    }
+
+    /// Собрать все эффекты заново и перечитать их картинки.
+    pub fn forget(&mut self) {
+        #[cfg(windows)]
+        {
+            self.live = crate::effect_frame::Live::default();
+        }
+    }
+
+    /// Назначен ли хоть один эффект: без них сцену рисует обычный вид.
+    pub fn any(&self) -> bool {
+        self.on && (self.main.default.is_some() || self.main.rows.values().any(|e| matches!(e.effect, Some(Some(_)))))
+    }
+
+    pub fn table(&self, tab: &Tab) -> Option<&Table<Id>> {
+        match tab {
+            Tab::Main => Some(&self.main),
+            Tab::Aside(owner, target) => self.asides.get(&(*owner, target.clone())),
+        }
+    }
+
+    pub fn table_mut(&mut self, tab: &Tab) -> &mut Table<Id> {
+        match tab {
+            Tab::Main => &mut self.main,
+            Tab::Aside(owner, target) => self.asides.entry((*owner, target.clone())).or_default(),
+        }
+    }
+
+    /// Эффекты нового объекта, как в MME: из `.emd` рядом с ним, иначе из одноимённого `.fx`.
+    pub fn adopt(&mut self, id: Id, asset: &Asset) {
+        let near = |extension: &str| Some(asset.path.with_extension(extension)).filter(|p| p.is_file());
+        if let Some(path) = near("emd")
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            let emd = pmx_effect::read_emd(&bytes);
+            let place = |p: PathBuf| asset.folder().join(p);
+            self.main.row_mut(&id, None).effect = Some(emd.whole.map(place));
+            for (part, file) in emd.parts {
+                self.main.row_mut(&id, Some(part)).effect = Some(file.map(place));
+            }
+        } else if let Some(path) = near("fx") {
+            self.main.row_mut(&id, None).effect = Some(Some(path));
+        }
+    }
+
+    /// Что назначено человеком. `None` — для этого кадра ничего не сказано, и решает эффект.
+    pub fn chosen(&self, tab: &Tab, id: Id, part: Option<usize>) -> Option<Answer> {
+        let table = self.table(tab)?;
+        let (whole, own) = (table.row(&id, None), part.and_then(|p| table.row(&id, Some(p))));
+        let hidden = [whole, own].into_iter().flatten().any(|e| e.shown == Some(false));
+        let effect = own.and_then(|e| e.effect.clone()).or_else(|| whole.and_then(|e| e.effect.clone()));
+        let effect = effect.or_else(|| table.default.clone().map(Some));
+        (hidden || effect.is_some()).then(|| Answer { effect: effect.flatten(), hidden, scene: false })
+    }
+
+    /// Чем объект рисуется на самом деле.
+    pub fn answer(&self, tab: &Tab, id: Id, asset: &Asset, part: Option<usize>) -> Answer {
+        let mut answer = self.chosen(tab, id, part);
+        #[cfg(windows)]
+        if let Tab::Aside(owner, target) = tab
+            && answer.as_ref().is_none_or(|a| a.hidden && a.effect.is_none())
+            && let Some(rule) = self.live.rule(*owner, target, &file_name(asset), *owner == id)
+        {
+            answer.get_or_insert(rule);
+        }
+        let _ = asset;
+        let mut answer = answer.unwrap_or_default();
+        answer.scene = self.is_scene(id);
+        answer
+    }
+
+    /// Обрабатывает ли эффект объекта весь кадр.
+    pub fn is_scene(&self, id: Id) -> bool {
+        #[cfg(windows)]
+        if let Some(path) = self.chosen(&Tab::Main, id, None).and_then(|a| a.effect) {
+            return self.live.is_scene(&path);
+        }
+        let _ = id;
+        false
+    }
+
+    /// Сторонние кадры всех эффектов сцены: чей, имя цели и описание автора.
+    pub fn tabs(&self, project: &Project) -> Vec<(Tab, String)> {
+        #[allow(unused_mut)]
+        let mut tabs = vec![(Tab::Main, "Main Render Target".to_owned())];
+        #[cfg(windows)]
+        for (id, _) in objects(project) {
+            let parts = self.main.rows.range((id, None)..).take_while(|((i, _), _)| *i == id).map(|((_, part), _)| *part);
+            for part in std::iter::once(None).chain(parts) {
+                let Some(path) = self.chosen(&Tab::Main, id, part).and_then(|a| a.effect) else { continue };
+                for (target, about) in self.live.asides(&path) {
+                    let tab = Tab::Aside(id, target);
+                    // Эффект, назначенный многим объектам, просит кадр один раз.
+                    let seen = |(t, _): &(Tab, String)| match (t, &tab) {
+                        (Tab::Aside(a, x), Tab::Aside(b, y)) => x == y && (a == b || !self.is_scene(*a) && !self.is_scene(*b)),
+                        _ => false,
+                    };
+                    if !tabs.iter().any(seen) {
+                        tabs.push((tab, about));
+                    }
+                }
+            }
+        }
+        let _ = project;
+        tabs
+    }
+
+    // ─────────────── файл .emm ───────────────
+
+    /// Взять назначения сцены из файла.
+    pub fn read(&mut self, path: &Path, project: &Project) -> Result<(), String> {
+        let emm = pmx_effect::read_emm(&std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?);
+        // Объекты узнаются по пути; одинаковые идут в том же порядке, что и в файле.
+        let mut free = objects(project);
+        let mut names: BTreeMap<String, Id> = BTreeMap::new();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for exact in [true, false] {
+            for (name, file) in emm.objects.iter().filter(|(_, f)| f.file_name().is_some()) {
+                if names.contains_key(name) {
+                    continue;
+                }
+                let same = |(_, asset): &(Id, &Arc<Asset>)| {
+                    asset.is_accessory() == name.starts_with("Acs")
+                        && if exact { root(&asset.path, file).is_some() } else { asset.path.file_name() == file.file_name() }
+                };
+                if let Some(i) = free.iter().position(same) {
+                    let (id, asset) = free.remove(i);
+                    names.insert(name.clone(), id);
+                    roots.extend(root(&asset.path, file).filter(|r| !roots.contains(r)));
+                }
+            }
+        }
+        roots.extend(path.ancestors().skip(1).map(Path::to_owned));
+        let place = |file: &PathBuf| roots.iter().map(|r| r.join(file)).find(|p| p.is_file()).unwrap_or_else(|| roots[0].join(file));
+        let convert = |table: &Table<String>| {
+            let mut table = table.rename(|name| names.get(name).copied());
+            table.default = table.default.as_ref().map(place);
+            for entry in table.rows.values_mut() {
+                entry.effect = entry.effect.as_ref().map(|e| e.as_ref().map(place));
+            }
+            table
+        };
+        // Об эффектах всего кадра файл молчит: их объекты приносят сами.
+        let mut main = convert(&emm.main);
+        for (key, entry) in std::mem::take(&mut self.main.rows) {
+            main.rows.entry(key).or_insert(entry);
+        }
+        self.main = main;
+        self.asides = emm.asides.iter().filter_map(|a| Some(((*names.get(&a.owner)?, a.target.clone()), convert(&a.table)))).collect();
+        Ok(())
+    }
+
+    /// Записать назначения сцены в файл рядом с проектом.
+    pub fn write(&self, path: &Path, project: &Project) -> Result<(), String> {
+        let all = objects(project);
+        let base = path.ancestors().skip(1).find(|p| p.join("UserFile").is_dir());
+        let base = base.or_else(|| all.iter().flat_map(|(_, a)| a.path.ancestors().skip(1)).find(|p| p.join("UserFile").is_dir()));
+        let base = base.or(path.parent()).unwrap_or(Path::new(""));
+        let short = |p: &Path| p.strip_prefix(base).unwrap_or(p).to_owned();
+        let name = |id: &Id| {
+            let i = all.iter().position(|(other, _)| other == id)?;
+            Some(format!("{}{}", if all[i].1.is_accessory() { "Acs" } else { "Pmd" }, i + 1))
+        };
+        let table = |tab: &Tab| {
+            let own = self.table(tab).cloned().unwrap_or_default();
+            let mut table = Table { default: own.default.as_deref().map(short), rows: BTreeMap::new() };
+            for (id, asset) in all.iter().filter(|(id, _)| !self.is_scene(*id)) {
+                let parts = own.rows.range((*id, None)..).take_while(|((i, _), _)| i == id).map(|((_, part), _)| *part);
+                for part in std::iter::once(None).chain(parts.filter(Option::is_some)) {
+                    let answer = self.answer(tab, *id, asset, part);
+                    let row = table.row_mut(&name(id).unwrap_or_default(), part);
+                    let said = own.row(id, part);
+                    if part.is_none() || said.is_some_and(|e| e.effect.is_some()) {
+                        row.effect = Some(answer.effect.as_deref().map(short));
+                    }
+                    row.shown = if part.is_none() { answer.hidden.then_some(false) } else { said.and_then(|e| e.shown) };
+                }
+            }
+            table
+        };
+        let asides = self.tabs(project).into_iter().filter_map(|(tab, _)| {
+            let Tab::Aside(owner, target) = &tab else { return None };
+            Some(EmmAside { target: target.clone(), owner: name(owner)?, table: table(&tab) })
+        });
+        let emm = Emm {
+            objects: all.iter().filter_map(|(id, asset)| Some((name(id)?, short(&asset.path)))).collect(),
+            main: table(&Tab::Main),
+            asides: asides.collect(),
+        };
+        mmd_format::write_file(path, &pmx_effect::write_emm(&emm)).map_err(|e| t!("не удалось сохранить: {}", e))
+    }
+}
+
+/// Папка, от которой путь к файлу записан как `end`.
+fn root(path: &Path, end: &Path) -> Option<PathBuf> {
+    let count = end.components().count();
+    let tail: PathBuf = path.components().skip(path.components().count().checked_sub(count)?).collect();
+    let same = tail.to_string_lossy().to_lowercase() == end.to_string_lossy().to_lowercase().replace('/', "\\")
+        || tail.to_string_lossy().to_lowercase() == end.to_string_lossy().to_lowercase();
+    same.then(|| path.ancestors().nth(count).map(Path::to_owned)).flatten()
+}

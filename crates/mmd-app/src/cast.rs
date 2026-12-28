@@ -8,8 +8,8 @@ use mmd_scene::{Accessory, Asset, Id, Model, Project, Stage};
 use pmx_anim::{Pose, deform, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
-    Actor, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, PrepareOptions, PreparedModel, RenderTarget, Renderer,
-    StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
+    Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, Picture, PrepareOptions, PreparedModel, RenderTarget,
+    Renderer, StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
 };
 
 /// Файл, прочитанный и подготовленный к показу: это можно делать мимо окна.
@@ -42,6 +42,10 @@ struct Figure {
     written: Option<Look>,
     bounds: (Vec3, Vec3),
     rest: Vec<MeshVertex>,
+    /// Вершины нынешней позы и номер их последней записи.
+    posed: Vec<MeshVertex>,
+    vertices: u64,
+    paint: u64,
     wired: bool,
     /// Материалы с текстурой `screen.bmp`: на ней может быть виден сам кадр.
     screens: Vec<usize>,
@@ -59,6 +63,28 @@ struct Look {
     edge_color: [f32; 3],
     opacity: f32,
     self_shadow: bool,
+}
+
+/// Фигура, какой её видят эффекты.
+pub(crate) struct Seen<'a> {
+    pub asset: &'a Arc<Asset>,
+    pub rest: &'a [MeshVertex],
+    pub posed: &'a [MeshVertex],
+    /// Номера последних записей вершин и цветов: по ним видно, что изменилось.
+    pub vertices: u64,
+    pub paint: u64,
+    pub materials: &'a [MaterialDesc],
+    pub screens: &'a [usize],
+}
+
+/// Свет, фон и тени кадра.
+pub(crate) struct Light {
+    pub background: [f32; 3],
+    pub color: [f32; 3],
+    /// Цвет тени на полу.
+    pub ground: Option<[f32; 4]>,
+    /// Что охватывает карта теней: середина и радиус.
+    pub reach: Option<(Vec3, f32)>,
 }
 
 /// Чем кадр в окне отличается от готовой картинки.
@@ -104,6 +130,9 @@ impl Cast {
             written: None,
             bounds: ready.prepared.bounds,
             rest: geometry(&ready.asset.pmx).0,
+            posed: Vec::new(),
+            vertices: 0,
+            paint: 0,
             wired: false,
         };
         self.figures.insert(id, figure);
@@ -170,6 +199,34 @@ impl Cast {
         self.figures.get(&id).map(|f| f.bounds)
     }
 
+    pub(crate) fn figure(&self, id: Id) -> Option<Seen<'_>> {
+        self.figures.get(&id).map(|f| Seen {
+            asset: &f.asset,
+            rest: &f.rest,
+            posed: if f.posed.is_empty() { &f.rest } else { &f.posed },
+            vertices: f.vertices,
+            paint: f.paint,
+            materials: &f.painted,
+            screens: &f.screens,
+        })
+    }
+
+    pub(crate) fn light(&self, project: &Project, shown: Shown) -> Light {
+        let settings = &project.settings;
+        let light = &project.light_now;
+        let ground = if settings.ground_shadow_clear { 0.65 } else { 1.0 };
+        let tint = (light.color * settings.ground_shadow_brightness).clamp(Vec3::ZERO, Vec3::ONE);
+        let shadow = project.shadow_now;
+        let bounds = (settings.self_shadow && shadow.mode > 0 && shown.finish).then(|| self.bounds(project)).flatten();
+        Light {
+            background: if settings.black_background { [0.0; 3] } else { [1.0; 3] },
+            color: (light.color * (256.0 / 255.0)).into(),
+            ground: (settings.ground_shadow && shown.finish).then_some([tint.x, tint.y, tint.z, ground]),
+            reach: bounds.map(|(min, max)| ((min + max) * 0.5, (min.distance(max) * 0.52).clamp(0.5, 20.0 + shadow.distance * 8000.0))),
+        }
+    }
+
+    /// Нарисовать кадр. `whole` — кадр, который уже нарисовал движок эффектов.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -182,6 +239,7 @@ impl Cast {
         lens: Lens,
         shown: Shown,
         backs: &Backs,
+        whole: Option<&Picture>,
     ) {
         let settings = &project.settings;
         let seen = match settings.capture {
@@ -209,28 +267,20 @@ impl Cast {
             project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow, true)).collect();
         actors.extend(project.accessories[split..].iter().filter(on).filter_map(place));
 
-        let light = &project.light_now;
-        let color = light.color * (256.0 / 255.0);
-        let brightness = settings.ground_shadow_brightness;
-        let ground = if settings.ground_shadow_clear { 0.65 } else { 1.0 };
-        let tint = (light.color * brightness).clamp(Vec3::ZERO, Vec3::ONE);
-        let ground = [tint.x, tint.y, tint.z, ground];
-        let shadow = project.shadow_now;
-        let reach = (settings.self_shadow && shadow.mode > 0 && shown.finish)
-            .then(|| self.bounds(project))
-            .flatten()
-            .map(|(min, max)| ((min + max) * 0.5, (min.distance(max) * 0.52).clamp(0.5, 20.0 + shadow.distance * 8000.0)));
+        let light = self.light(project, shown);
+        let full = whole.map(|picture| [Backcloth { picture, at: [0.0; 2], size: [target.width as f32, target.height as f32] }]);
+        let ready = full.is_some();
         let frame = StageFrame {
             lens,
-            background: if settings.black_background { [0.0; 3] } else { [1.0; 3] },
-            backcloths,
-            lines: &grid,
-            before: &before,
-            actors: &actors,
-            light_direction: light.direction,
-            light_color: color.into(),
-            ground_shadow: (settings.ground_shadow && shown.finish).then_some(ground),
-            shadow_reach: reach,
+            background: light.background,
+            backcloths: full.as_ref().map_or(backcloths, |f| f),
+            lines: if ready { &[] } else { &grid },
+            before: if ready { &[] } else { &before },
+            actors: if ready { &[] } else { &actors },
+            light_direction: project.light_now.direction,
+            light_color: light.color,
+            ground_shadow: light.ground.filter(|_| !ready),
+            shadow_reach: light.reach.filter(|_| !ready),
             edges: shown.finish,
             wireframe: shown.wireframe,
         };
@@ -285,6 +335,8 @@ impl Figure {
             .map(|(d, r)| MeshVertex { position: d.position, normal: d.normal, uv: d.uv, uv1: d.uv1, edge_scale: r.edge_scale })
             .collect();
         self.place(queue, renderer, &vertices);
+        self.posed = vertices;
+        self.vertices += 1;
     }
 
     fn stand(&mut self, queue: &wgpu::Queue, renderer: &Renderer, place: Mat4) {
@@ -338,6 +390,7 @@ impl Figure {
         renderer.write_material_colors(queue, &self.gpu, &materials);
         self.written = Some(look);
         self.painted = materials;
+        self.paint += 1;
     }
 
     /// Показать на текстурах `screen.bmp` эту картинку, а без неё — сам файл.
@@ -381,7 +434,7 @@ pub fn lens(stage: &Stage, project: &Project, aspect: f32) -> Lens {
 }
 
 /// Сетка MMD: серые линии через 5 единиц, ось X красная, Y зелёная, Z синяя.
-fn grid() -> Vec<LineVertex> {
+pub(crate) fn grid() -> Vec<LineVertex> {
     let mut lines = Vec::new();
     let mut line = |a: [f32; 3], b: [f32; 3], [r, g, b_]: [f32; 3]| {
         for position in [a, b] {

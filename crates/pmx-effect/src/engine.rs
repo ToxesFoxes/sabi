@@ -104,6 +104,8 @@ pub struct Object<'a> {
     pub shown: bool,
     /// Место в сцене; вершины моделей уже стоят на своих местах.
     pub world: Mat4,
+    /// В самом кадре объекта нет, а в сторонних кадрах эффектов он остаётся.
+    pub away: bool,
     /// Скрытые материалы.
     pub hidden: &'a [bool],
     pub additive: bool,
@@ -536,7 +538,8 @@ impl Engine {
             self.prepare_targets(effect, main.size)?;
             self.set_frame(effect, frame, scene)?;
         }
-        let paints: Vec<Option<Paint>> = frame.objects.iter().map(|o| (o.shown && o.scene.is_none()).then(|| o.paint.clone())).collect();
+        let paints: Vec<Option<Paint>> =
+            frame.objects.iter().map(|o| (o.shown && o.scene.is_none() && !o.away).then(|| o.paint.clone())).collect();
         if frame.shadow.is_some() {
             self.draw_shadow_map(frame, &paints, scene)?;
         }
@@ -1103,7 +1106,7 @@ impl Engine {
         let (raw, now) = (&effect.raw, &frame.objects[object]);
         let light = Vec3::from(frame.light_color);
         // У аксессуаров MMD половина света идёт со всех сторон, а остальное — прямо.
-        let (ambient, diffuse) = if now.accessory { (light * 0.5, light * 0.5 + 0.698) } else { (light, Vec3::ZERO) };
+        let (ambient, diffuse) = if now.accessory { (light - 77.0 / 256.0, Vec3::ONE) } else { (light, Vec3::ZERO) };
         let solid = |v: Vec3| [v.x.min(1.0), v.y.min(1.0), v.z.min(1.0), 1.0];
         for (parameter, role) in &effect.roles {
             match role {

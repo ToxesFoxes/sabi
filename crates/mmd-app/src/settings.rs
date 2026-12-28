@@ -42,6 +42,9 @@ pub struct Settings {
     pub accent: [u8; 3],
     pub dark: bool,
     pub scale: f32,
+    /// «Auto Reload» и «Auto Save Mapping File» из меню MMEffect.
+    pub effects_reload: bool,
+    pub effects_save: bool,
     pub window: Option<[f32; 2]>,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
@@ -70,6 +73,8 @@ impl Default for Settings {
             accent: [61, 123, 255],
             dark: true,
             scale: 1.0,
+            effects_reload: true,
+            effects_save: true,
             window: None,
             welcomed: false,
         }

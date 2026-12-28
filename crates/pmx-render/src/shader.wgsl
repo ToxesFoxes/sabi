@@ -92,6 +92,9 @@ struct MeshOut {
     @location(2) sphere_uv: vec2<f32>,
     @location(3) world: vec3<f32>,
     @location(4) uv1: vec4<f32>,
+    // Цвета аксессуара на свету и в тени: MMD считает их по вершинам, а не по точкам.
+    @location(5) bright: vec3<f32>,
+    @location(6) gloss: vec3<f32>,
 };
 
 fn mesh_vertex(in: MeshIn) -> MeshOut {
@@ -103,6 +106,19 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
     out.sphere_uv = n_view.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
     out.world = in.position;
     out.uv1 = in.uv1;
+    out.bright = vec3<f32>(0.0);
+    out.gloss = vec3<f32>(0.0);
+    if m.more.y > 0.5 {
+        // Со всех сторон — цвет света за вычетом 77/256, остальное — белым по углу к свету. Числа сняты с оригинала.
+        let n = normalize(in.normal);
+        let straight = max(dot(n, -g.light_dir.xyz), 0.0);
+        let shine = g.light_color.rgb - 77.0 / 256.0 + straight;
+        out.bright = clamp(m.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0));
+        let half_vec = normalize(normalize(g.camera_pos.xyz - in.position) - g.light_dir.xyz);
+        if m.specular.a > 0.0 && straight > 0.0 {
+            out.gloss = m.specular.rgb * g.light_color.rgb * 0.1 * pow(max(dot(half_vec, n), 0.0), m.specular.a);
+        }
+    }
     return out;
 }
 
@@ -154,11 +170,12 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     }
 
     let open = lit(in.world);
-    // Аксессуар в MMD: половина света со всех сторон, остальное — по углу к свету. Числа сняты с оригинала.
-    let straight = max(dot(n, -g.light_dir.xyz), 0.0) * open;
-    let around = light * 0.5 + (light * 0.5 + vec3<f32>(0.698)) * straight;
-    let shine = select(light, around, m.more.y > 0.5);
+    let accessory = m.more.y > 0.5;
+    let shine = select(light, light - 77.0 / 256.0, accessory);
     var color = vec4<f32>(clamp(m.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
+    if accessory {
+        color = vec4<f32>(mix(color.rgb, in.bright, open), color.a);
+    }
 
     let picture = textureSample(t_color, s_repeat, in.uv);
     let tex = vec4<f32>(tinted(picture.rgb, m.texture_mul, m.texture_add, 1.0), picture.a);
@@ -184,12 +201,13 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let toon = tinted(ramp, m.toon_mul, m.toon_add, 1.0);
     color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, m.params.w), color.a);
 
-    if m.specular.a > 0.0 {
+    if accessory {
+        color = vec4<f32>(color.rgb + in.gloss * open, color.a);
+    } else if m.specular.a > 0.0 {
         let to_eye = normalize(g.camera_pos.xyz - in.world);
         let half_vec = normalize(to_eye - g.light_dir.xyz);
         let s = pow(max(dot(half_vec, n), 0.0), m.specular.a);
-        let gloss = select(light * open, vec3<f32>(0.06 * f32(straight > 0.0) * open), m.more.y > 0.5);
-        color = vec4<f32>(color.rgb + m.specular.rgb * gloss * s, color.a);
+        color = vec4<f32>(color.rgb + m.specular.rgb * light * open * s, color.a);
     }
 
     if color.a <= 0.0 {

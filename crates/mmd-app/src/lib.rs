@@ -11,6 +11,9 @@ mod colors;
 pub mod command;
 mod curve;
 mod dialogs;
+#[cfg(windows)]
+mod effect_frame;
+mod effects;
 mod enhance;
 mod export;
 mod files;

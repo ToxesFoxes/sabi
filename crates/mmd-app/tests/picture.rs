@@ -27,7 +27,7 @@ fn a_frame_of_a_real_project() {
     let target = RenderTarget::new(&gpu.device, w, h);
     let lens = lens(&stage, &project, w as f32 / h as f32);
     let pixels = read_back(&gpu.device, &gpu.queue, &target, |encoder| {
-        cast.render(&gpu.device, &gpu.queue, &gpu.renderer, encoder, &target, &project, lens, shown, &Default::default());
+        cast.render(&gpu.device, &gpu.queue, &gpu.renderer, encoder, &target, &project, lens, shown, &Default::default(), None);
     })
     .unwrap();
     image::save_buffer(out, &pixels, w, h, image::ColorType::Rgba8).unwrap();

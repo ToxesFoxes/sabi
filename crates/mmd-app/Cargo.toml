@@ -18,6 +18,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 mmd-format = { path = "../mmd-format" }
 mmd-scene = { path = "../mmd-scene" }
 pmx-anim = { path = "../pmx-anim" }
+pmx-effect = { path = "../pmx-effect" }
 pmx-render = { path = "../pmx-render" }
 rfd = "0.17.2"
 sabi-ui = { path = "../sabi-ui" }

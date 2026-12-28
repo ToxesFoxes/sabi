@@ -33,7 +33,7 @@ impl Lens {
                 Vec4::new(0.0, 0.0, -near / (far - near), 1.0),
             )
         } else {
-            let (near, far) = (0.5, 30_000.0);
+            let (near, far) = (1.0, 30_000.0);
             let range = far / (far - near);
             Mat4::from_cols(
                 Vec4::new(1.0 / (half * aspect), 0.0, 0.0, 0.0),

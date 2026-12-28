@@ -1,0 +1,472 @@
+//! Кадр сцены с эффектами: модели и аксессуары уходят в движок MME, а готовая картинка — в обычный вид.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui;
+use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
+use pmx_effect::{Cloth, Control, Effect, Engine, Failure, Frame, Object, Order, Paint, Pointer};
+use pmx_render::glam::{Mat4, Vec3};
+use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
+
+use crate::backdrop::Backs;
+use crate::cast::{Cast, Shown};
+use crate::effects::{Answer, Effects, Tab, file_name, objects};
+
+/// Аксессуар в MMD вдесятеро больше своего файла, и эффекты видят этот размер в его матрице.
+const ACCESSORY: f32 = 10.0;
+
+/// Что о фигуре уже знает движок.
+struct Sent {
+    asset: Arc<Asset>,
+    vertices: u64,
+    paint: u64,
+}
+
+struct Loaded {
+    stamp: Option<SystemTime>,
+    effect: Result<Rc<Effect>, String>,
+}
+
+type Image = (Id, Arc<Asset>, TextureKey, Option<TextureImage>);
+
+pub struct Live {
+    engine: Option<Engine>,
+    /// Почему движка нет.
+    failed: Option<String>,
+    problem: Option<String>,
+    /// Эффекты по файлам. Эффект всего кадра у каждого объекта свой: у него свои картинки.
+    loaded: HashMap<(PathBuf, Option<Id>), Loaded>,
+    checked: Option<Instant>,
+    /// Какие эффекты назначены каждому объекту.
+    owners: HashMap<Id, Vec<PathBuf>>,
+    sent: HashMap<Id, Sent>,
+    images: (Sender<Image>, Receiver<Image>),
+    /// Сколько картинок ещё читается.
+    pending: usize,
+    cloths: HashMap<usize, u64>,
+    /// Прошлый кадр для текстур `screen.bmp`.
+    screen: Option<TextureImage>,
+    started: Instant,
+    last: f32,
+    motion: f32,
+    pub pointer: Pointer,
+    /// Сообщения, которые ещё не показаны.
+    pub news: Vec<String>,
+    /// Картинка меняется сама, даже когда сцена стоит.
+    pub moves: bool,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            engine: None,
+            failed: None,
+            problem: None,
+            loaded: HashMap::new(),
+            checked: None,
+            owners: HashMap::new(),
+            sent: HashMap::new(),
+            images: channel(),
+            pending: 0,
+            cloths: HashMap::new(),
+            screen: None,
+            started: Instant::now(),
+            last: 0.0,
+            motion: 0.0,
+            pointer: Pointer::default(),
+            news: Vec::new(),
+            moves: false,
+        }
+    }
+}
+
+/// Сцена, какой её сейчас видно.
+pub struct Scene<'a> {
+    pub cast: &'a Cast,
+    pub project: &'a Project,
+    pub stage: &'a Stage,
+    pub backs: &'a Backs,
+    pub lens: Lens,
+    pub shown: Shown,
+    pub size: [u32; 2],
+    /// Кадр движения и идёт ли проигрывание или запись: тогда часы эффектов идут вместе с движением.
+    pub frame: f32,
+    pub running: bool,
+    /// Дождаться всех картинок: для записи и снимков.
+    pub wait: bool,
+    /// Собирать изменившиеся эффекты заново.
+    pub reload: bool,
+    pub options: PrepareOptions,
+}
+
+impl Live {
+    fn effect(&self, path: &Path, id: Option<Id>) -> Option<&Rc<Effect>> {
+        let own = id.and_then(|id| self.loaded.get(&(path.to_owned(), Some(id))));
+        own.or_else(|| self.loaded.get(&(path.to_owned(), None)))?.effect.as_ref().ok()
+    }
+
+    pub fn is_scene(&self, path: &Path) -> bool {
+        self.effect(path, None).is_some_and(|e| e.order != Order::Object)
+    }
+
+    pub fn asides(&self, path: &Path) -> Vec<(String, String)> {
+        let of = |e: &Rc<Effect>| e.asides().map(|(name, plan)| (name.to_owned(), plan.about.clone())).collect();
+        self.effect(path, None).map(of).unwrap_or_default()
+    }
+
+    /// Что эффект с таким сторонним кадром сам велит делать с объектом.
+    pub fn rule(&self, owner: Id, target: &str, name: &str, own: bool) -> Option<Answer> {
+        let path = self.owners.get(&owner)?;
+        let effect = path.iter().filter_map(|p| self.effect(p, None)).find(|e| e.asides().any(|(t, _)| t == target))?;
+        let paint = effect.asides().find(|(t, _)| *t == target)?.1.pick(name, own);
+        Some(Answer { hidden: paint.is_none(), effect: paint.and_then(|p| p.effects().first().map(|e| e.path.clone())), scene: false })
+    }
+
+    /// Всё, что не удалось: сам движок и каждый эффект.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.failed.iter().chain(&self.problem).cloned().collect();
+        let mut files: Vec<_> = self.loaded.iter().filter(|((_, id), _)| id.is_none()).collect();
+        files.sort_by_key(|((path, _), _)| path);
+        for ((path, _), loaded) in files {
+            let name = crate::files::name(path);
+            match &loaded.effect {
+                Ok(effect) => out.extend(effect.problems.iter().map(|p| format!("{name}: {p}"))),
+                Err(e) => out.push(format!("{name}: {e}")),
+            }
+        }
+        out.iter().map(|p| crate::i18n::dynamic(p)).collect()
+    }
+
+    /// Загрузить эффект, если его ещё нет или файл изменился.
+    fn load(&mut self, path: &Path, id: Option<Id>, check: bool) {
+        let Some(engine) = &self.engine else { return };
+        let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let key = (path.to_owned(), id);
+        let stamp = match self.loaded.get(&key) {
+            Some(old) if !check || old.stamp == modified() => return,
+            _ => modified(),
+        };
+        let effect = engine.load(path);
+        if let Err(e) = &effect {
+            self.news.push(format!("{}\n{}", path.display(), crate::i18n::dynamic(e)));
+        }
+        self.loaded.insert(key, Loaded { stamp, effect });
+    }
+
+    /// Отдать движку вершины, материалы и картинки фигуры, если они изменились.
+    fn send(&mut self, id: Id, scene: &Scene, ctx: &egui::Context) -> Result<(), Failure> {
+        let (Some(engine), Some(figure)) = (&mut self.engine, scene.cast.figure(id)) else { return Ok(()) };
+        let accessory = figure.asset.is_accessory();
+        let same = self.sent.get(&id).filter(|s| Arc::ptr_eq(&s.asset, figure.asset));
+        if same.is_none() {
+            let small = |v: &MeshVertex| MeshVertex { position: v.position.map(|c| c / ACCESSORY), ..*v };
+            let still: Vec<MeshVertex>;
+            let vertices = if accessory {
+                still = figure.rest.iter().map(small).collect();
+                &still[..]
+            } else {
+                figure.posed
+            };
+            let more: Vec<[[f32; 4]; 3]> =
+                figure.asset.pmx.vertices.iter().map(|v| std::array::from_fn(|i| v.additional_uv[i + 1])).collect();
+            engine.set_geometry(id, vertices, &more, &pmx_render::geometry(&figure.asset.pmx).1)?;
+            let keys: HashSet<TextureKey> = figure.materials.iter().flat_map(pmx_render::MaterialDesc::texture_keys).collect();
+            self.pending += keys.len();
+            let (asset, send, ctx) = (figure.asset.clone(), self.images.0.clone(), ctx.clone());
+            let options = scene.options.clone();
+            std::thread::spawn(move || {
+                for key in keys {
+                    let image = pmx_render::load_texture(&asset.pmx, asset.folder(), &options, key).ok();
+                    if send.send((id, asset.clone(), key, image)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        } else if !accessory && same.is_some_and(|s| s.vertices != figure.vertices) {
+            engine.pose(id, figure.posed)?;
+        }
+        let paint = figure.paint * 2 + u64::from(self.screen.is_some() && !figure.screens.is_empty());
+        if self.sent.get(&id).is_none_or(|s| s.paint != paint || !Arc::ptr_eq(&s.asset, figure.asset)) {
+            let mut materials = figure.materials.to_vec();
+            if self.screen.is_some() {
+                figure.screens.iter().for_each(|i| materials[*i].texture = Some(TextureKey::Given(0)));
+            }
+            engine.set_materials(id, &materials);
+        }
+        if let Some(image) = self.screen.as_ref().filter(|_| !figure.screens.is_empty()) {
+            engine.set_texture(id, TextureKey::Given(0), image)?;
+        }
+        self.sent.insert(id, Sent { asset: figure.asset.clone(), vertices: figure.vertices, paint });
+        Ok(())
+    }
+
+    fn take_images(&mut self, wait: bool) -> Result<(), Failure> {
+        while self.pending > 0 {
+            let next = if wait { self.images.1.recv().ok() } else { self.images.1.try_recv().ok() };
+            let Some((id, asset, key, image)) = next else { break };
+            self.pending -= 1;
+            if let (Some(engine), Some(image)) = (&mut self.engine, image)
+                && self.sent.get(&id).is_some_and(|s| Arc::ptr_eq(&s.asset, &asset))
+            {
+                engine.set_texture(id, key, &image)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Effects {
+    /// Нарисовать сцену с эффектами: точки BGRA. `None` — рисовать обычным видом.
+    pub fn render(&mut self, scene: &Scene, ctx: &egui::Context) -> Option<Vec<u8>> {
+        self.live.moves = false;
+        if !self.any() || scene.shown.wireframe || self.live.failed.is_some() {
+            return None;
+        }
+        if self.live.engine.is_none() {
+            match Engine::new() {
+                Ok(engine) => self.live.engine = Some(engine),
+                Err(e) => {
+                    self.live.news.push(crate::i18n::dynamic(&e));
+                    self.live.failed = Some(e);
+                    return None;
+                }
+            }
+        }
+        match self.draw(scene, ctx) {
+            Ok(pixels) => {
+                self.live.problem = None;
+                Some(pixels)
+            }
+            Err(Failure::Lost) => {
+                // Экран заблокирован или видеокарта сменилась: всё, что жило в ней, надо создать заново.
+                self.forget();
+                ctx.request_repaint_after(Duration::from_secs(1));
+                None
+            }
+            Err(Failure::Problem(e)) => {
+                self.live.problem = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Загрузить всё, что назначено.
+    fn gather(&mut self, scene: &Scene) {
+        let check = scene.reload && self.live.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        if check {
+            self.live.checked = Some(Instant::now());
+        }
+        let mut first: HashMap<PathBuf, Id> = HashMap::new();
+        self.live.owners.clear();
+        for (id, _) in objects(scene.project) {
+            let parts = self.main.rows.range((id, None)..).take_while(|((i, _), _)| *i == id).map(|((_, part), _)| *part);
+            let parts: Vec<Option<usize>> = std::iter::once(None).chain(parts.filter(Option::is_some)).collect();
+            let mut paths: Vec<PathBuf> = parts.iter().filter_map(|p| self.chosen(&Tab::Main, id, *p)?.effect).collect();
+            paths.dedup();
+            for path in &paths {
+                self.live.load(path, None, check);
+                if self.live.is_scene(path) && *first.entry(path.clone()).or_insert(id) != id {
+                    self.live.load(path, Some(id), check);
+                }
+            }
+            self.live.owners.insert(id, paths);
+        }
+        let aside = self.asides.values().flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
+        for path in aside.collect::<HashSet<_>>() {
+            self.live.load(&path, None, check);
+        }
+    }
+
+    /// Чем рисовать объект в этом кадре; `None` — человек ничего не назначал.
+    fn paint(&self, tab: &Tab, id: Id, asset: &Asset) -> Option<(Paint, Vec<bool>)> {
+        let table = self.table(tab)?;
+        let load = |a: &Answer| a.effect.as_deref().and_then(|p| self.live.effect(p, Some(id))).cloned();
+        let whole = self.chosen(tab, id, None);
+        let own = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id).count() > 0;
+        if !own {
+            let whole = whole?;
+            let hidden = if whole.hidden { vec![true; asset.pmx.materials.len()] } else { Vec::new() };
+            return Some((load(&whole).map_or(Paint::Plain, Paint::One), hidden));
+        }
+        let parts: Vec<Answer> = (0..asset.pmx.materials.len()).map(|i| self.chosen(tab, id, Some(i)).unwrap_or_default()).collect();
+        Some((Paint::Each(parts.iter().map(load).collect()), parts.iter().map(|a| a.hidden).collect()))
+    }
+
+    fn draw(&mut self, scene: &Scene, ctx: &egui::Context) -> Result<Vec<u8>, Failure> {
+        self.gather(scene);
+        let project = scene.project;
+        let all = objects(project);
+        let live = &mut self.live;
+        live.sent.retain(|id, _| all.iter().any(|(other, _)| other == id));
+        if let Some(engine) = &mut live.engine {
+            engine.keep(|id| all.iter().any(|(other, _)| *other == id));
+        }
+        for (id, _) in &all {
+            live.send(*id, scene, ctx)?;
+        }
+        live.take_images(scene.wait)?;
+        let cloths = scene.backs.sheets(&project.settings, scene.size[0] as f32);
+        for (slot, sheet) in cloths.iter().enumerate() {
+            if live.cloths.get(&slot) != Some(&sheet.serial)
+                && let Some(engine) = &mut live.engine
+            {
+                engine.set_cloth(slot, sheet.pixels.dimensions(), sheet.pixels)?;
+                live.cloths.insert(slot, sheet.serial);
+            }
+        }
+        let cloths: Vec<Cloth> = cloths.iter().enumerate().map(|(slot, s)| Cloth { slot, at: s.at, size: s.size }).collect();
+
+        let motion = scene.frame / crate::sound::FPS;
+        let time = if scene.running { motion } else { live.started.elapsed().as_secs_f32() };
+        let elapsed = (time - std::mem::replace(&mut live.last, time)).clamp(0.0, 1.0);
+        let motion_elapsed = (motion - std::mem::replace(&mut live.motion, motion)).clamp(0.0, 1.0);
+        let pointer = live.pointer;
+
+        let controls: Vec<Box<dyn Fn(&str) -> Option<Control> + '_>> = all
+            .iter()
+            .map(|(id, asset)| -> Box<dyn Fn(&str) -> Option<Control> + '_> {
+                if let Some(a) = project.accessories.iter().find(|a| a.id == *id) {
+                    return Box::new(|item| accessory(&a.now, item));
+                }
+                let (pose, asset) = (scene.stage.pose(*id), *asset);
+                Box::new(move |item| {
+                    let pose = pose?;
+                    if let Some(bone) = asset.pmx.bones.iter().position(|b| b.name == item) {
+                        return Some(Control::Bone(*pose.global.get(bone)?));
+                    }
+                    let morph = asset.pmx.morphs.iter().position(|m| m.name == item)?;
+                    Some(Control::Number(*pose.morph_weights.get(morph)?))
+                })
+            })
+            .collect();
+        let names: Vec<String> = all.iter().map(|(_, asset)| file_name(asset)).collect();
+        let paints: Vec<(Paint, Vec<bool>)> =
+            all.iter().map(|(id, asset)| self.paint(&Tab::Main, *id, asset).unwrap_or_default()).collect();
+        let list: Vec<Object> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| {
+                let (paint, hidden) = &paints[i];
+                let whole = self.chosen(&Tab::Main, *id, None).and_then(|a| a.effect);
+                let own = whole.and_then(|p| self.live.effect(&p, Some(*id)).cloned()).filter(|e| e.order != Order::Object);
+                let paint = if own.is_some() { Paint::Plain } else { paint.clone() };
+                let base = Object {
+                    mesh: *id,
+                    name: &names[i],
+                    accessory: false,
+                    shown: false,
+                    world: Mat4::IDENTITY,
+                    away: !hidden.is_empty() && hidden.iter().all(|h| *h),
+                    hidden: if hidden.iter().all(|h| *h) { &[] } else { hidden },
+                    additive: false,
+                    ground_shadow: project.settings.ground_shadow,
+                    cast_shadow: true,
+                    paint,
+                    scene: own,
+                    control: &*controls[i],
+                };
+                if let Some(a) = project.accessories.iter().find(|a| a.id == *id) {
+                    return Object {
+                        accessory: true,
+                        shown: a.now.visible,
+                        world: scene.stage.accessory(&a.now) * Mat4::from_scale(Vec3::splat(ACCESSORY)),
+                        additive: a.additive,
+                        ground_shadow: a.now.shadow,
+                        cast_shadow: a.now.shadow,
+                        ..base
+                    };
+                }
+                let model = project.models.iter().find(|m| m.id == *id);
+                let shown = model.is_some_and(|m| m.now.show.visible) && !scene.shown.hidden && scene.stage.pose(*id).is_some();
+                Object { shown, additive: model.is_some_and(|m| m.additive), ..base }
+            })
+            .collect();
+
+        // Что человек назначил в сторонних кадрах.
+        let mut told: HashMap<(usize, &str, usize), Option<Paint>> = HashMap::new();
+        for (owner, target) in self.asides.keys() {
+            let Some(from) = all.iter().position(|(id, _)| id == owner) else { continue };
+            let tab = Tab::Aside(*owner, target.clone());
+            for (i, (id, asset)) in all.iter().enumerate() {
+                if let Some((paint, hidden)) = self.paint(&tab, *id, asset) {
+                    let gone = !hidden.is_empty() && hidden.iter().all(|h| *h);
+                    told.insert((from, target.as_str(), i), (!gone).then_some(paint));
+                }
+            }
+        }
+        let light = scene.cast.light(project, scene.shown);
+        let lines = crate::cast::grid();
+        let split = project.settings.accessories_after.saturating_sub(1).min(project.accessories.len());
+        let frame = Frame {
+            width: scene.size[0],
+            height: scene.size[1],
+            lens: scene.lens,
+            background: light.background,
+            cloths: &cloths,
+            lines: if scene.shown.axes { &lines } else { &[] },
+            light_direction: project.light_now.direction,
+            light_color: light.color,
+            shadow: light.reach,
+            ground_shadow: light.ground,
+            edges: scene.shown.finish,
+            edge_scale: 1.0,
+            time,
+            elapsed,
+            motion_time: motion,
+            motion_elapsed,
+            pointer,
+            objects: &list,
+            before_ground: split,
+            aside: &|owner, target, object| told.get(&(owner, target, object)).cloned(),
+        };
+        let Some(engine) = &mut self.live.engine else { return Err(Failure::Lost) };
+        let mut pixels = engine.render(&frame)?;
+        // Прозрачность кадра нужна только самим эффектам.
+        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        let moves = list.iter().filter(|o| o.shown).any(|o| o.scene.iter().chain(o.paint.effects()).any(|e| e.moves()));
+        self.live.moves = moves;
+        self.keep_screen(scene, &pixels);
+        Ok(pixels)
+    }
+
+    /// Запомнить кадр для текстур `screen.bmp`.
+    fn keep_screen(&mut self, scene: &Scene, pixels: &[u8]) {
+        let turned = |p: &[u8]| p.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]).collect::<Vec<u8>>();
+        self.live.screen = match scene.project.settings.capture {
+            _ if !scene.cast.has_screens() => None,
+            way @ (1 | 2) => {
+                let [w, h] = scene.size;
+                let narrow = if way == 2 { (h * 4 / 3).clamp(1, w) } else { w };
+                let from = ((w - narrow) / 2 * 4) as usize;
+                let rows = pixels.chunks_exact(w as usize * 4).flat_map(|row| turned(&row[from..from + narrow as usize * 4]));
+                Some(TextureImage { width: narrow, height: h, mips: vec![rows.collect()] })
+            }
+            3 => scene.backs.film_pixels().map(|i| TextureImage { width: i.width(), height: i.height(), mips: vec![i.as_raw().clone()] }),
+            _ => None,
+        };
+    }
+}
+
+/// Числа аксессуара для `CONTROLOBJECT`.
+fn accessory(now: &PlaceValue, item: &str) -> Option<Control> {
+    let (at, turn) = (now.position, now.rotation);
+    Some(match item {
+        "X" => Control::Number(at.x),
+        "Y" => Control::Number(at.y),
+        "Z" => Control::Number(at.z),
+        "XYZ" => Control::Numbers(at.into()),
+        "Rx" => Control::Number(turn.x),
+        "Ry" => Control::Number(turn.y),
+        "Rz" => Control::Number(turn.z),
+        "Rxyz" => Control::Numbers(turn.into()),
+        "Si" => Control::Number(now.scale * ACCESSORY),
+        "Tr" => Control::Number(now.opacity),
+        _ => return None,
+    })
+}

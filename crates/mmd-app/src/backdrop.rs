@@ -7,14 +7,31 @@ use eframe::{egui, egui_wgpu, egui_wgpu::wgpu};
 use mmd_scene::{Backdrop, Settings};
 use pmx_render::{Backcloth, Picture, Renderer};
 
+/// Номер каждой новой картинки: по нему движок эффектов видит, что фон сменился.
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Still {
+    serial: u64,
     pixels: image::RgbaImage,
     /// Картинка в видеопамяти; пропадает вместе с прежним отрисовщиком.
     picture: Option<Picture>,
     view: Option<wgpu::TextureView>,
 }
 
+/// Фон, каким его видят эффекты: точки, место и величина в точках кадра.
+pub struct Sheet<'a> {
+    pub serial: u64,
+    pub pixels: &'a image::RgbaImage,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+}
+
 impl Still {
+    fn new(pixels: image::RgbaImage) -> Self {
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { serial, pixels, picture: None, view: None }
+    }
+
     fn upload(&mut self, gpu: &egui_wgpu::RenderState, renderer: &Renderer) {
         let (width, height) = self.pixels.dimensions();
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -94,7 +111,7 @@ impl Backs {
         let Some(pixels) = std::fs::read(path).ok().and_then(|d| image::load_from_memory(&d).ok()) else { return false };
         let limit = gpu.device.limits().max_texture_dimension_2d;
         let pixels = if pixels.width() > limit || pixels.height() > limit { pixels.thumbnail(limit, limit) } else { pixels };
-        let mut still = Still { pixels: pixels.to_rgba8(), picture: None, view: None };
+        let mut still = Still::new(pixels.to_rgba8());
         still.upload(gpu, renderer);
         self.picture = Some(still);
         true
@@ -121,7 +138,7 @@ impl Backs {
         }
         let first = if wait { film.images.recv().ok().flatten() } else { None };
         if let Some(pixels) = film.images.try_iter().flatten().last().or(first) {
-            let mut still = Still { pixels, picture: None, view: None };
+            let mut still = Still::new(pixels);
             still.upload(gpu, renderer);
             film.still = Some(still);
         }
@@ -141,6 +158,23 @@ impl Backs {
         for still in self.picture.iter_mut().chain(self.film.as_mut().and_then(|f| f.still.as_mut())) {
             still.upload(gpu, renderer);
         }
+    }
+
+    pub fn film_pixels(&self) -> Option<&image::RgbaImage> {
+        Some(&self.film.as_ref()?.still.as_ref()?.pixels)
+    }
+
+    /// То же, что `cloths`, но точками.
+    pub fn sheets(&self, settings: &Settings, wide: f32) -> Vec<Sheet<'_>> {
+        let film = self.film.as_ref().and_then(|f| f.still.as_ref());
+        let mut out = Vec::new();
+        for (still, back) in [(film, &settings.video), (self.picture.as_ref(), &settings.picture)] {
+            if let Some(still) = still.filter(|_| back.shown && back.path.is_some()) {
+                let (at, size) = spot(still.pixels.dimensions(), back, wide);
+                out.push(Sheet { serial: still.serial, pixels: &still.pixels, at, size });
+            }
+        }
+        out
     }
 
     /// Что и где стоит на кадре этого размера.
@@ -169,8 +203,33 @@ pub fn fitted(path: &Path, [w, h]: [u32; 2], frame: [u32; 2]) -> Backdrop {
 }
 
 fn place<'a>(picture: Option<(&'a Picture, (u32, u32))>, back: &Backdrop, wide: f32) -> Option<Backcloth<'a>> {
-    let (picture, (w, h)) = picture.filter(|_| back.shown && back.path.is_some())?;
+    let (picture, size) = picture.filter(|_| back.shown && back.path.is_some())?;
+    let (at, size) = spot(size, back, wide);
+    Some(Backcloth { picture, at, size })
+}
+
+/// Место и величина картинки на кадре такой ширины.
+fn spot((w, h): (u32, u32), back: &Backdrop, wide: f32) -> ([f32; 2], [f32; 2]) {
     let scale = wide / WIDE;
     let fit = back.scale * scale;
-    Some(Backcloth { picture, at: [back.x as f32 * scale, back.y as f32 * scale], size: [w as f32 * fit, h as f32 * fit] })
+    ([back.x as f32 * scale, back.y as f32 * scale], [w as f32 * fit, h as f32 * fit])
+}
+
+/// Готовый кадр движка эффектов, точки BGRA, — картинкой для обычного вида.
+#[cfg(windows)]
+pub fn upload(pixels: &[u8], [width, height]: [u32; 2], gpu: &egui_wgpu::RenderState, renderer: &Renderer) -> Picture {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("кадр с эффектами"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+    gpu.queue.write_texture(texture.as_image_copy(), pixels, layout, size);
+    renderer.picture(&gpu.device, &texture.create_view(&wgpu::TextureViewDescriptor::default()))
 }

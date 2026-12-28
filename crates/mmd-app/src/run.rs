@@ -276,6 +276,7 @@ impl App {
 
     fn reload_textures(&mut self) {
         self.cast.clear();
+        self.effects.forget();
         self.jump = true;
     }
 }

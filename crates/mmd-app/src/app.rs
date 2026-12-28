@@ -80,6 +80,9 @@ pub struct App {
     pub(crate) play: Option<Play>,
     pub(crate) player: Option<Player>,
     pub(crate) backs: crate::backdrop::Backs,
+    pub(crate) effects: crate::effects::Effects,
+    /// Идёт запись картинки или видео: кадр нужен целиком готовым.
+    pub(crate) writing: bool,
     pub(crate) dialogs: Vec<Dialog>,
     pub(crate) job: Option<Job>,
     /// Что загрузить, когда освободится чтение.
@@ -135,6 +138,8 @@ impl App {
             play: None,
             player: None,
             backs: crate::backdrop::Backs::default(),
+            effects: crate::effects::Effects::default(),
+            writing: false,
             dialogs: Vec::new(),
             job: None,
             waiting: VecDeque::new(),
@@ -196,6 +201,8 @@ impl App {
             "vmd" => self.load_motion(path),
             "vpd" => self.load_pose(path),
             "wav" => self.load_sound(path),
+            "fx" | "fxsub" => self.give_effect(path),
+            "emm" => self.read_effects(path),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
             "png" | "jpg" | "jpeg" | "bmp" | "tga" => self.load_back_picture(path),
             _ => self.fail(t!("{}: такие файлы программа не открывает", files::name(path))),
@@ -251,6 +258,7 @@ impl App {
             Ok(Done::Model(ready)) => {
                 let id = self.studio.add_model(ready.asset.clone());
                 self.put(id, &ready);
+                self.effects.adopt(id, &ready.asset);
                 self.jump = true;
                 self.timeline.home();
                 if !ready.prepared.problems.is_empty() {
@@ -276,6 +284,7 @@ impl App {
                 }
                 self.studio.accessory = Some(id).or(before);
                 self.put(id, &ready);
+                self.effects.adopt(id, &ready.asset);
             }
             Ok(Done::Figures(all)) => all.iter().for_each(|(id, ready)| self.put(*id, ready)),
             Ok(Done::Project(done)) => {
@@ -283,6 +292,13 @@ impl App {
                 self.set_project(opened, ctx);
                 ready.iter().for_each(|(id, ready)| self.put(*id, ready));
                 self.settings.remember(&path);
+                for (id, asset) in crate::effects::objects(&self.studio.project) {
+                    self.effects.adopt(id, asset);
+                }
+                let emm = path.with_extension("emm");
+                if emm.is_file() {
+                    self.read_effects(&emm);
+                }
                 self.path = Some(path);
             }
         }
@@ -322,6 +338,7 @@ impl App {
         self.studio.tracking = self.settings.tracking;
         (self.path, self.player, self.now, self.jump) = (None, None, None, true);
         self.backs.clear();
+        self.effects.clear();
         self.timeline.home();
         self.timeline.follow(frame as f32);
     }
@@ -333,6 +350,7 @@ impl App {
                 self.studio.mark_saved();
                 self.settings.remember(path);
                 self.path = Some(path.to_owned());
+                self.keep_effects(path);
                 self.say(t!("проект сохранён: {}", files::name(path)));
                 true
             }
@@ -403,6 +421,72 @@ impl App {
                 settings.video = backdrop::fitted(path, size, settings.size);
             }
             Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+        }
+    }
+
+    // ─────────────── эффекты ───────────────
+
+    pub(crate) fn read_effects(&mut self, path: &Path) {
+        if let Err(e) = self.effects.read(path, &self.studio.project) {
+            self.fail(e);
+        }
+    }
+
+    /// Записать назначения рядом с проектом, если так велено и есть что писать.
+    fn keep_effects(&mut self, project: &Path) {
+        let path = project.with_extension("emm");
+        let any = !self.effects.main.rows.is_empty() || self.effects.main.default.is_some() || path.is_file();
+        if self.settings.effects_save
+            && any
+            && let Err(e) = self.effects.write(&path, &self.studio.project)
+        {
+            self.fail(e);
+        }
+    }
+
+    /// Эффект, брошенный в окно, достаётся выбранной модели, а без неё — выбранному аксессуару.
+    fn give_effect(&mut self, path: &Path) {
+        let target = if let Target::Model(id) = self.studio.target { Some(id) } else { self.studio.accessory };
+        let Some(id) = target else { return self.fail(t!("сначала выберите модель или аксессуар")) };
+        self.effects.main.row_mut(&id, None).effect = Some(Some(path.to_owned()));
+    }
+
+    /// Кадр сцены с эффектами или `None`, если их нет.
+    pub(crate) fn effect_frame(
+        &mut self,
+        lens: pmx_render::Lens,
+        size: [u32; 2],
+        shown: Shown,
+        ctx: &egui::Context,
+    ) -> Option<pmx_render::Picture> {
+        #[cfg(windows)]
+        {
+            let scene = crate::effect_frame::Scene {
+                cast: &self.cast,
+                project: &self.studio.project,
+                stage: &self.stage,
+                backs: &self.backs,
+                lens,
+                shown,
+                size,
+                frame: self.studio.frame(),
+                running: self.play.is_some() || self.writing,
+                wait: self.headless || self.writing,
+                reload: self.settings.effects_reload,
+                options: self.options(),
+            };
+            let pixels = self.effects.render(&scene, ctx);
+            let news = std::mem::take(&mut self.effects.live.news);
+            news.into_iter().for_each(|text| self.fail(text));
+            if self.effects.live.moves {
+                ctx.request_repaint();
+            }
+            pixels.map(|p| backdrop::upload(&p, size, &self.gpu, &self.renderer))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (lens, size, shown, ctx);
+            None
         }
     }
 

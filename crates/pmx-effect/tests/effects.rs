@@ -76,6 +76,7 @@ fn object(mesh: u32, name: &str) -> Object<'_> {
         accessory: name.ends_with(".x"),
         shown: true,
         world: Mat4::IDENTITY,
+        away: false,
         hidden: &[],
         additive: false,
         ground_shadow: false,
