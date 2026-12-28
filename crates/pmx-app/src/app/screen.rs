@@ -36,8 +36,13 @@ impl App {
             }
             Focus::Main => {
                 let Some(list) = self.tab.list().filter(|_| self.model.is_some()) else { return false };
-                let Some((_, wish)) = menus::keys(menus::classic(list)).into_iter().find(|(keys, _)| hit(keys)) else { return false };
-                self.grant(vec![wish], ctx);
+                let Some((_, wish)) = self.in_list(|a| {
+                    let facts = a.model.as_ref().map(|m| menus::Facts::of(m, Some(list))).unwrap_or_default();
+                    menus::keys(menus::classic(list, facts)).into_iter().find(|(keys, _)| hit(keys))
+                }) else {
+                    return false;
+                };
+                self.in_list(|a| a.grant(vec![wish], ctx));
                 true
             }
         }

@@ -512,6 +512,8 @@ pub struct App {
     /// Окошки прежнего вида, ждущие ответа, и текст, набранный в последнем.
     messages: std::collections::VecDeque<message::Message>,
     entered_text: String,
+    /// Вместе с материалами в CSV пишутся и их грани.
+    faces_in_csv: bool,
     /// Импорт и экспорт прежнего вида.
     port: form::port::Port,
     /// 3D-окно прежнего вида открыто, где было главное и что сохраняли в этом запуске.
@@ -660,6 +662,7 @@ impl App {
             pending: None,
             messages: Default::default(),
             entered_text: String::new(),
+            faces_in_csv: false,
             port: Default::default(),
             view_shown: true,
             parent_at: None,

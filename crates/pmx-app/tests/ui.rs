@@ -3065,12 +3065,13 @@ fn a_row_of_numbers_and_the_gizmo_have_menus() {
     let place = |h: &Harness<App>, bone: usize| pmx(h).bones[bone].position;
     harness.get_by_label("1 : голова").click();
     harness.run();
-    harness.get_by_role_and_label(Role::TextInput, "Позиция Y").click_secondary();
+    // Меню — у подписи ряда, а не у самих полей.
+    harness.get_by_label("Поз.:").click_secondary();
     harness.run();
-    click(&mut harness, "Копировать вектор");
+    click(&mut harness, "Копировать");
     harness.get_by_label("0 : центр").click();
     harness.run();
-    harness.get_by_role_and_label(Role::TextInput, "Позиция X").click_secondary();
+    harness.get_by_label("Поз.:").click_secondary();
     harness.run();
     click(&mut harness, "Вставить вектор");
     assert_eq!(place(&harness, 0), place(&harness, 1));
@@ -3078,8 +3079,9 @@ fn a_row_of_numbers_and_the_gizmo_have_menus() {
 
     // Три числа из чужого текста: через запятую и в скобках. Запятая в одном числе — дробь.
     for (text, wanted) in [("(1, 2.5, 3)", [1.0, 2.5, 3.0]), ("4 5 6", [4.0, 5.0, 6.0]), ("7,5", [7.5, 5.0, 6.0])] {
-        fill(&mut harness, "Позиция X", text);
-        harness.key_press(Key::Enter);
+        harness.get_by_role_and_label(Role::TextInput, "Позиция X").focus();
+        harness.run();
+        harness.event(eframe::egui::Event::Paste(text.to_owned()));
         harness.run();
         assert_eq!(place(&harness, 0), wanted, "{text}");
     }
@@ -3180,7 +3182,7 @@ fn fill(harness: &mut Harness<'_, App>, name: &str, text: &str) {
 }
 
 #[test]
-fn the_old_form_edits_fields_when_they_are_left() {
+fn the_old_form_edits_fields_at_every_letter() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::new("old-form");
     let mut harness = open(&fixture.path, "bones");
@@ -3190,36 +3192,32 @@ fn the_old_form_edits_fields_when_they_are_left() {
     let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");
     assert_eq!(field.value().as_deref(), Some("8"));
 
-    // Пока поле не покинули, модель прежняя.
-    fill(&mut harness, "Позиция Y", "9,5");
-    assert_eq!(pmx(&harness).bones[1].position, [0.0, 8.0, 0.0]);
-    harness.key_press(Key::Enter);
-    harness.run();
+    // Модель меняется сразу, как в PMX Editor, а отменяется всё набранное разом.
+    fill(&mut harness, "Позиция Y", "9");
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.0, 0.0]);
+    for letter in [",", "5"] {
+        harness.get_by_role_and_label(Role::TextInput, "Позиция Y").type_text(letter);
+        harness.run();
+    }
     assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.5, 0.0]);
     assert_eq!(harness.state().document().unwrap().undo_label(), Some("Позиция кости"));
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 8.0, 0.0]);
+    let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");
+    assert_eq!(field.value().as_deref(), Some("8"));
 
-    // Escape отменяет набранное, а три числа через «;» заполняют весь ряд.
-    fill(&mut harness, "Позиция X", "7");
-    harness.key_press(Key::Escape);
-    harness.run();
-    assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.5, 0.0]);
-    fill(&mut harness, "Позиция X", "1; 2; 3");
+    // Не число значения не меняет.
+    fill(&mut harness, "Позиция X", "кость");
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(pmx(&harness).bones[1].position, [1.0, 2.0, 3.0]);
-
-    // Ctrl+Z при недописанном поле отменяет именно его, а команда видит уже новое значение.
-    fill(&mut harness, "Позиция X", "4");
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-    harness.run();
-    assert_eq!(pmx(&harness).bones[1].position, [1.0, 2.0, 3.0]);
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 8.0, 0.0]);
     fill(&mut harness, "Позиция X", "4");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
     harness.run();
-    assert_eq!(pmx(&harness).bones[1].position, [4.0, 2.0, 3.0]);
+    assert_eq!(pmx(&harness).bones[1].position, [4.0, 8.0, 0.0]);
     assert!(!is_dirty(&harness), "сохранилось вместе с набранным");
 
-    // Щелчок по другой строке при недописанном поле: имя достаётся прежней кости.
+    // Щелчок по другой строке, пока курсор в поле: имя остаётся у прежней кости.
     fill(&mut harness, "Имя", "макушка");
     harness.get_by_label("0 : центр").click();
     harness.run();
@@ -3269,6 +3267,14 @@ fn the_buttons_below_the_old_lists_keep_references() {
     harness.get_by_label("Контроллеры").click();
     harness.run();
     harness.get_by_label("0 : [Root]").click();
+    harness.run();
+    // Пока кость не выбрана, добавлять нечего.
+    harness.get_all_by_label("Добав.").last().unwrap().click();
+    harness.run();
+    assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0)]);
+    harness.get_by_role_and_label(Role::ComboBox, "Кость в рамку").click();
+    harness.run();
+    harness.get_all_by_label_contains("1 : голова").last().unwrap().click();
     harness.run();
     harness.get_all_by_label("Добав.").last().unwrap().click();
     harness.run();
@@ -4744,8 +4750,8 @@ fn lists_have_a_right_click_menu() {
         harness.key_press(Key::Escape);
         harness.run();
 
-        menu(&mut harness, "ткань", "Копировать свойства без имени");
-        menu(&mut harness, "кожа", "Вставить свойства");
+        menu(&mut harness, "ткань", if old { "Копировать (без имени)" } else { "Копировать свойства без имени" });
+        menu(&mut harness, "кожа", if old { "Вставить" } else { "Вставить свойства" });
         let p = pmx(&harness);
         assert_eq!((p.materials[1].name.as_str(), p.materials[1].ambient), ("кожа", [1.0, 0.0, 0.0]));
 
@@ -5106,4 +5112,99 @@ fn legacy_pose_slider_walks_between_two_poses() {
     clicks(&mut harness, slider.center(), 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
     let (shift, _) = harness.state().pose_of(1).unwrap();
     assert!((shift[0] - 1.0).abs() < 0.1, "{shift:?}");
+}
+
+/// Списки прежнего вида живут своей жизнью: 3D-вид меняет в них строку, только когда выбран один объект.
+#[test]
+fn old_lists_follow_the_view_only_as_asked() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("свой-выбор");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let number = |h: &Harness<App>, name: &str| h.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default();
+    harness.state_mut().select_many(List::Bones, &[1]);
+    harness.run();
+    assert_eq!(number(&harness, "Кости: номер"), "1");
+    // Кости повторяют и выбор нескольких, а вершины — нет: так стоят переключатели «Отображать выделение».
+    harness.state_mut().select_many(List::Bones, &[0, 1]);
+    harness.run();
+    assert_eq!(number(&harness, "Кости: номер"), "-");
+
+    press(&mut harness, Role::Tab, "Вершины");
+    harness.get_by_label("1 : (-5, 10, 0)").click();
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [1]);
+    run(&mut harness, "Выбрать всё");
+    harness.run();
+    let before = number(&harness, "Вершины: номер");
+
+    // Число принимается только по Enter; слишком большое ведёт к последней строке.
+    fill(&mut harness, "Вершины: номер", "2");
+    assert_eq!(harness.state().selected_vertices().len(), pmx(&harness).vertices.len(), "{before}");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [2]);
+    fill(&mut harness, "Вершины: номер", "999");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [pmx(&harness).vertices.len() - 1]);
+}
+
+/// «Тип…» у костей: окно с видами PMD, кость под которым становится скрученной.
+#[test]
+fn the_bone_type_window_turns_a_bone_into_a_twist() {
+    use mmd_format::pmx::BoneFlags;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("типы-костей");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let spot = harness.get_by_label("0 : центр").rect().center();
+    click_with(&mut harness, spot, 1, Modifiers::NONE);
+    harness.get_by_label("Тип…").click();
+    harness.run();
+    press(&mut harness, Role::ComboBox, "Тип кости");
+    shot(&mut harness, "типы-костей");
+    harness.get_all_by_label_contains("Вращение в 1ой плоскости").last().unwrap().click();
+    harness.run();
+    press(&mut harness, Role::Button, "OK");
+    let flags = pmx(&harness).bones[0].flags;
+    assert!(flags.contains(BoneFlags::FIXED_AXIS) && !flags.contains(BoneFlags::MOVABLE));
+}
+
+/// Все вкладки прежнего вида: снимки для сравнения с PMX Editor и настройки мягкого тела.
+#[test]
+fn every_old_tab_is_drawn_and_the_soft_body_panel_opens() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("вкладки", |p| {
+        p.header.version = 2.1;
+        p.materials.push(Material { name: "сталь".into(), ..p.materials[0].clone() });
+        pmx_doc::softbody::create(p, 0, pmx_doc::softbody::Preset::Cloth);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let tabs = ["Инфо", "Вершины", "Полигоны", "Материалы", "Кости", "Морф", "Контроллеры", "Каркасы", "Привязки", "Мягкие тела"];
+    for (n, tab) in tabs.into_iter().enumerate() {
+        press(&mut harness, Role::Tab, tab);
+        if n > 0 && harness.query_by_role_and_label(Role::TextInput, &format!("{tab}: номер")).is_some() {
+            shot(&mut harness, &format!("вкладка-{n}-пусто"));
+            fill(&mut harness, &format!("{tab}: номер"), "0");
+            harness.key_press(Key::Enter);
+            harness.run();
+        }
+        shot(&mut harness, &format!("вкладка-{n}"));
+    }
+    press(&mut harness, Role::Button, "Ещё ↓");
+    shot(&mut harness, "вкладка-мягкое-ещё");
+    press(&mut harness, Role::ComboBox, "Шаблон мягкого тела");
+    harness.get_all_by_label("Ткань : Падение").last().unwrap().click();
+    harness.run();
+    let body = &pmx(&harness).soft_bodies[0];
+    assert!((body.dg - 0.0003).abs() < 1e-6 && (body.lf - 0.004).abs() < 1e-6);
+    assert_eq!(body.material, 0);
+
+    press(&mut harness, Role::Tab, "Привязки");
+    press(&mut harness, Role::Button, "Помощь ↓");
+    shot(&mut harness, "вкладка-помощь");
+    assert_eq!(harness.state().last_error(), None);
 }

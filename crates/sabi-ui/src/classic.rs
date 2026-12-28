@@ -44,6 +44,14 @@ pub struct Classic<'a, C = ()> {
     pub last: Option<Response>,
     /// Всё серое: идёт проигрывание.
     pub locked: bool,
+    /// Набранное отдаётся сразу, с каждой буквой, а не когда из поля вышли.
+    pub live: bool,
+    /// Набранное отдаётся только по Enter, даже если это то же число.
+    pub by_enter: bool,
+    /// Строка списка, по которой только что щёлкнули дважды.
+    pub doubled: Option<usize>,
+    /// Цветные квадратики у строк следующего выпадающего списка.
+    pub tints: Vec<Color32>,
 }
 
 /// Строки списка Windows.
@@ -59,6 +67,29 @@ pub struct Rows<'r> {
     pub marked: Option<&'r dyn Fn(usize) -> bool>,
     /// У каждой строки галочка.
     pub checks: Option<&'r dyn Fn(usize) -> bool>,
+    /// Один-два цветных квадратика перед строкой.
+    pub colors: Option<&'r dyn Fn(usize) -> Tints>,
+    /// Выбрано несколько: правая кнопка добавляет строку к ним.
+    pub many: bool,
+}
+
+pub type Tints = [Option<Color32>; 2];
+
+/// Нарисовать квадратики у левого края строки. Возвращает, где начинается текст.
+fn boxes(painter: &egui::Painter, row: Rect, tints: Tints) -> f32 {
+    let side = row.height() - 1.0;
+    let width = if tints[1].is_some() { side * 2.0 / 3.0 } else { side };
+    let mut left = 0.0;
+    for color in tints.into_iter().flatten() {
+        painter.rect_filled(Rect::from_min_size(row.min + vec2(left, 0.0), vec2(width, side)), 0.0, color);
+        left += width + 1.0;
+    }
+    left + 1.0
+}
+
+/// Что сейчас под клавишами: список, выпадающий список или поле.
+fn under_keys() -> Id {
+    Id::unique("перечень под стрелками")
 }
 
 /// Высота строки списка.
@@ -100,6 +131,10 @@ impl<'a, C> Classic<'a, C> {
             typed: false,
             last: None,
             locked: false,
+            live: false,
+            by_enter: false,
+            doubled: None,
+            tints: Vec::new(),
         }
     }
 
@@ -251,13 +286,26 @@ impl<'a, C> Classic<'a, C> {
         }
         if response.lost_focus() {
             self.ui.data_mut(|d| d.remove::<String>(id));
+            if self.by_enter {
+                return self.ui.input(|i| i.key_pressed(egui::Key::Enter)).then_some(text);
+            }
+            if self.live {
+                return (response.changed() && text != value).then_some(text);
+            }
             let cancelled = self.ui.input(|i| i.key_pressed(egui::Key::Escape));
             return kept.filter(|t| !cancelled && t != value);
         }
         if response.has_focus() {
             self.editing = true;
-            self.typed |= text != value;
-            self.ui.data_mut(|d| d.insert_temp(id, text));
+            let live = self.live && !self.by_enter;
+            self.typed |= !live && text != value;
+            self.ui.data_mut(|d| {
+                d.insert_temp(under_keys(), id);
+                d.insert_temp(id, text.clone());
+            });
+            if live && response.changed() && text != value {
+                return Some(text);
+            }
         }
         None
     }
@@ -286,7 +334,14 @@ impl<'a, C> Classic<'a, C> {
         let painter = self.ui.painter();
         let line = if response.hovered() && enabled { BLUE } else { Color32::from_gray(190) };
         painter.rect(rect, 0.0, Color32::from_gray(253), Stroke::new(1.0, line), StrokeKind::Inside);
-        let inner = Rect::from_min_max(rect.min + vec2(4.0, 0.0), rect.max - vec2(18.0, 0.0));
+        let tints = std::mem::take(&mut self.tints);
+        let tint = |i: usize| tints.get(i).copied();
+        let left = if tints.is_empty() { 4.0 } else { rect.height() + 1.0 };
+        if let Some(color) = chosen.and_then(tint) {
+            let side = rect.height() - 6.0;
+            painter.rect_filled(Rect::from_min_size(rect.min + vec2(3.0, 3.0), vec2(side, side)), 0.0, color);
+        }
+        let inner = Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(18.0, 0.0));
         let clip = painter.with_clip_rect(inner.intersect(self.ui.clip_rect()));
         clip.text(inner.left_center(), Align2::LEFT_CENTER, shown, plain(11.5), if enabled { Color32::BLACK } else { GREY });
         let c = pos2(rect.right() - 11.0, rect.center().y);
@@ -299,7 +354,19 @@ impl<'a, C> Classic<'a, C> {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (i, item) in items.iter().enumerate() {
-                    let row = ui.selectable_label(chosen == Some(i), item);
+                    let row = match tint(i) {
+                        Some(color) => {
+                            let row = ui.selectable_label(chosen == Some(i), format!("      {item}"));
+                            let side = row.rect.height() - 2.0;
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(row.rect.min + vec2(1.0, 1.0), vec2(side.min(14.0), side)),
+                                0.0,
+                                color,
+                            );
+                            row
+                        }
+                        None => ui.selectable_label(chosen == Some(i), item),
+                    };
                     if chosen == Some(i) && response.clicked() {
                         row.scroll_to_me(Some(egui::Align::Center));
                     }
@@ -309,14 +376,28 @@ impl<'a, C> Classic<'a, C> {
                 }
             });
         });
-        // Колесо над списком меняет строку, как в MMD.
-        if enabled && picked.is_none() && response.hovered() && !egui::Popup::is_any_open(self.ui.ctx()) {
-            let step = self
-                .ui
-                .input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum::<f32>());
-            let now = chosen.unwrap_or(0) as i64;
-            let next = (now - step.signum() as i64 * i64::from(step != 0.0)).clamp(0, items.len().max(1) as i64 - 1);
-            picked = (next != now && !items.is_empty()).then_some(next as usize);
+        self.last = Some(response.clone());
+        if response.clicked() {
+            self.ui.data_mut(|d| d.insert_temp(under_keys(), id));
+        }
+        // Колесо и стрелки меняют строку, только если в список щёлкнули, как в Windows.
+        let active = self.ui.data(|d| d.get_temp::<Id>(under_keys())) == Some(id);
+        if enabled && active && picked.is_none() && !egui::Popup::is_any_open(self.ui.ctx()) {
+            let mut step = 0.0;
+            if response.hovered() {
+                step = self.ui.input(|i| {
+                    i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum::<f32>()
+                });
+            }
+            if self.ui.memory(|m| m.focused().is_none()) {
+                step += self.ui.input_mut(|i| {
+                    let hit = |i: &mut egui::InputState, key| i.count_and_consume_key(egui::Modifiers::NONE, key) as f32;
+                    hit(i, egui::Key::ArrowUp) - hit(i, egui::Key::ArrowDown)
+                });
+            }
+            let now = chosen.map_or(-1, |c| c as i64);
+            let next = (now - step.signum() as i64 * i64::from(step != 0.0)).clamp(now.min(0), items.len().max(1) as i64 - 1);
+            picked = (next != now && next >= 0 && !items.is_empty()).then_some(next as usize);
         }
         picked.filter(|i| Some(*i) != chosen)
     }
@@ -330,6 +411,7 @@ impl<'a, C> Classic<'a, C> {
         let mark = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0));
         self.tick(mark, on, enabled, response.hovered(), false);
         self.text_in(x + 16.0, y, width - 16.0, text);
+        self.last = Some(response.clone());
         response.clicked()
     }
 
@@ -341,6 +423,7 @@ impl<'a, C> Classic<'a, C> {
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, text));
         self.tick(Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0)), on, enabled, response.hovered(), true);
         self.text_in(x + 16.0, y, width - 16.0, text);
+        self.last = Some(response.clone());
         response.clicked()
     }
 
@@ -364,7 +447,7 @@ impl<'a, C> Classic<'a, C> {
         menu: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> Option<(usize, egui::Modifiers)> {
         let id = Id::unique(("перечень", name));
-        let active = Id::unique("перечень под стрелками");
+        let active = under_keys();
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         let mut picked = None;
@@ -372,13 +455,18 @@ impl<'a, C> Classic<'a, C> {
         let free = self.ui.memory(|m| m.focused().is_none());
         if free && rows.count > 0 && self.ui.data(|d| d.get_temp::<Id>(active)) == Some(id) {
             let page = (inner.height() / ROW).floor().max(2.0) as i64 - 1;
+            // С Shift стрелки тянут выбор за собой.
+            let held = self.ui.input(|i| i.modifiers);
+            let modifiers = if held.shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+            let whole = rows.count as i64;
             let step = self.ui.input_mut(|i| {
+                let ends = [(egui::Key::Home, -whole), (egui::Key::End, whole)];
                 let keys = [(egui::Key::ArrowUp, -1), (egui::Key::ArrowDown, 1), (egui::Key::PageUp, -page), (egui::Key::PageDown, page)];
-                keys.into_iter().map(|(key, by)| i.count_and_consume_key(egui::Modifiers::NONE, key) as i64 * by).sum::<i64>()
+                keys.into_iter().chain(ends).map(|(key, by)| i.count_and_consume_key(egui::Modifiers::NONE, key) as i64 * by).sum::<i64>()
             });
             if step != 0 {
                 let from = rows.main.map_or(if step > 0 { -1 } else { rows.count as i64 }, |m| m as i64);
-                picked = Some(((from + step).clamp(0, rows.count as i64 - 1) as usize, egui::Modifiers::NONE));
+                picked = Some(((from + step).clamp(0, rows.count as i64 - 1) as usize, modifiers));
             }
         }
         let place = id.with("прокрутка");
@@ -400,6 +488,7 @@ impl<'a, C> Classic<'a, C> {
             (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
         }
         let mut asked = None;
+        let mut doubled = None;
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {
             for i in range {
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -425,19 +514,30 @@ impl<'a, C> Classic<'a, C> {
                         false,
                     );
                     17.0
+                } else if let Some(colors) = rows.colors {
+                    boxes(ui.painter(), row, colors(i))
                 } else {
                     2.0
                 };
                 ui.painter().text(row.left_center() + vec2(left, 0.0), Align2::LEFT_CENTER, text, plain(11.5), color);
                 if response.clicked() || response.secondary_clicked() && !on {
-                    picked = Some((i, if response.clicked() { ui.input(|i| i.modifiers) } else { egui::Modifiers::NONE }));
+                    let modifiers = match (response.clicked(), rows.many) {
+                        (true, _) => ui.input(|i| i.modifiers),
+                        (_, true) => egui::Modifiers::COMMAND,
+                        _ => egui::Modifiers::NONE,
+                    };
+                    picked = Some((i, modifiers));
                     ui.data_mut(|d| d.insert_temp(active, id));
+                }
+                if response.double_clicked() {
+                    doubled = Some(i);
                 }
                 if response.secondary_clicked() || egui::Popup::is_id_open(ui.ctx(), response.id.with("popup")) {
                     asked = Some(response);
                 }
             }
         });
+        self.doubled = doubled;
         self.ui.data_mut(|d| d.insert_temp(place, shown.state.clamped_offset().y));
         if let (Some(menu), Some(response)) = (menu, asked) {
             egui::Popup::context_menu(&response).show(menu);

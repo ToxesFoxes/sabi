@@ -359,6 +359,7 @@ impl App {
         let model = self.model.as_ref()?;
         let pmx = model.doc.pmx();
         let text = match self.tab.list() {
+            Some(List::Materials) if self.legacy() && self.faces_in_csv => csv::materials_with_faces(pmx, &model.selection.material.all()),
             Some(list) => csv::rows(pmx, list, &model.selection.get(list).all()),
             None => csv::vertices(pmx, &model.selected_vertices()),
         };

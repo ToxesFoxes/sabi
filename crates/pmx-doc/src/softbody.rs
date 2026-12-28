@@ -39,6 +39,34 @@ pub fn apply_preset(body: &mut SoftBody, preset: Preset) {
     };
 }
 
+/// Шаблоны старого вида: строки того же CSV, каким копируются мягкие тела. Имя тела — название шаблона.
+pub const TEMPLATES: &str = r#"SoftBody,"Объект : Твёрдый","",0,"",0,,1,2,0,0,1,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,5,0,4,1,1,1
+SoftBody,"Объект : Раздавить","",0,"",0,,1,2,0,0,1,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,1,0,4,0.1,1,1
+SoftBody,"Ткань : Мягкий","",0,"",0,,0,2,0,0,0,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,1,0,4,0.2,1,1
+SoftBody,"Ткань : Твёрдый","",0,"",0,,1,2,0,0,1,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,3,0,4,1,1,1
+SoftBody,"Ткань : Падение","",0,"",0,,1,2,0,0,0,1,0.05,1,1,0,0.0003,0.004,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,1,0,4,1,1,1
+SoftBody,"Верёвка : Мягкий","",0,"",0,,0,2,0,0,0,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,1,0,4,0.3,1,1
+SoftBody,"Верёвка : Твёрдый","",0,"",0,,0,2,0,0,0,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,5,0,4,1,1,1
+"#;
+
+/// Перенести настройки, не трогая имени, вида, материала, массы, групп и креплений.
+pub fn copy_config(from: &SoftBody, to: &mut SoftBody) {
+    *to = SoftBody {
+        name: std::mem::take(&mut to.name),
+        name_en: std::mem::take(&mut to.name_en),
+        shape: to.shape,
+        material: to.material,
+        group: to.group,
+        collision_mask: to.collision_mask,
+        total_mass: to.total_mass,
+        margin: to.margin,
+        aero_model: to.aero_model,
+        anchors: std::mem::take(&mut to.anchors),
+        pins: std::mem::take(&mut to.pins),
+        ..from.clone()
+    };
+}
+
 /// Новое мягкое тело на материале.
 pub fn create(pmx: &mut Pmx, material: usize, preset: Preset) -> Option<usize> {
     let name = pmx.materials.get(material)?.name.clone();

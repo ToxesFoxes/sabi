@@ -21,6 +21,11 @@ impl Picked {
         self.primary
     }
 
+    /// Первый по номеру.
+    pub fn first(&self) -> Option<usize> {
+        self.all.first().copied()
+    }
+
     pub fn len(&self) -> usize {
         self.all.len()
     }

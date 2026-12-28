@@ -264,7 +264,7 @@ impl App {
         }
         let from = match self.tab.list() {
             Some(list) => self.model.as_ref().and_then(|m| m.selection.get(list).primary()),
-            None => self.form.vertex,
+            None => self.form.vertices.primary(),
         };
         self.classic.came_from = Some((self.tab, from));
         self.show_row(tab, index);
@@ -274,7 +274,7 @@ impl App {
         if let Some(list) = tab.list() {
             self.select(list, Some(index));
         } else if tab == Tab::Vertices {
-            self.form.vertex = Some(index);
+            self.form.vertices.set(Some(index));
             self.choose_vertices(|_| vec![index]);
         }
         self.go_to(tab);

@@ -4,6 +4,7 @@
 //! растягивается, а поля держатся правого края, как и там.
 
 mod check;
+mod kinds;
 mod little;
 mod look;
 mod model;
@@ -13,12 +14,13 @@ mod physics;
 pub(super) mod port;
 mod shape;
 mod skeleton;
+mod soft;
 mod tool;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
 
-use super::menus::RowAct;
+use super::menus::{Facts, RowAct};
 use super::*;
 use crate::LEGACY_WINDOW;
 use crate::panels::ListAction;
@@ -55,8 +57,22 @@ pub(super) struct FormState {
     typed: bool,
     /// Команда, которая ждёт, пока набранное попадёт в модель.
     after: Option<&'static str>,
-    pub vertex: Option<usize>,
-    face: Option<usize>,
+    /// Строки списков вершин и граней. Они свои: 3D-вид меняет их, только если его об этом просили.
+    pub vertices: Picked,
+    faces: Picked,
+    /// Каким был выбор в 3D-виде, когда список сверялся с ним в прошлый раз.
+    mesh_seen: Vec<bool>,
+    /// Строки списков костей, тел и привязок и то, с чем они сверены.
+    own: [Picked; 3],
+    seen: [Picked; 3],
+    /// Окно «Типы костей»: выбранная строка.
+    pub bone_type: Option<usize>,
+    /// Модель, какой её оставила форма: изменилась иначе — набранное в поле уже не то.
+    revision: u64,
+    /// Поле, в котором стоял курсор.
+    field: Option<egui::Id>,
+    /// Главное окно выше обычного: открыта справка о привязках или настройки мягкого тела.
+    pub soft: soft::Soft,
     /// Строка второго списка: звено IK, смещение морфа, запись рамки, привязка мягкого тела.
     row: Picked,
     /// В какой список щёлкнули последним: ему и достаются клавиши.
@@ -74,8 +90,8 @@ pub(super) struct FormState {
     /// Окружение меняется вместе с основным цветом.
     sync_ambient: bool,
     /// Что добавляют в рамку и по каким признакам отбирают.
-    add_morph: usize,
-    add_bone: usize,
+    add_morph: Option<usize>,
+    add_bone: Option<usize>,
     by_kind: Option<usize>,
     by_panel: Option<usize>,
     with_hidden: bool,
@@ -115,7 +131,9 @@ pub(super) enum Wish {
     /// Номера выбранных строк — в буфер обмена.
     Numbers(List),
     NewBone(super::classic::NewBone),
-    BoneType(super::classic::BoneType),
+    AskBoneType,
+    /// Писать ли грани вместе с материалами.
+    FacesInCsv,
     NewMorph(u8),
     /// Добавить на место выбранного (`false`) или в конец списка.
     AddAt(List, bool),
@@ -134,6 +152,15 @@ pub(super) enum Wish {
     EditMorph,
     /// Собрать новый морф вершин или UV правкой модели.
     DraftMorph,
+    /// Сделать со всеми выбранными костями то, что делают маленькие кнопки у полей.
+    BonesEach(kinds::Each),
+    /// Добавить в рамку всё, что подходит.
+    FillFrame(Vec<mmd_format::pmx::FrameItem>),
+    /// Показать на экране мягкое тело, анкер или только один материал.
+    Soft(soft::Ask),
+    /// Сделать главное окно выше на столько точек.
+    Grow(f32),
+    ShowVersion,
 }
 
 fn font(size: f32) -> FontId {
@@ -144,10 +171,36 @@ fn label_font(_: &str, size: f32) -> FontId {
     font(size)
 }
 
-/// Число так, как его пишет старый редактор: без лишних нулей.
+/// Число так, как его пишет старый редактор: семь значащих цифр без лишних нулей.
 fn number(value: f32) -> String {
-    let short = format!("{}", (f64::from(value) * 1e5).round() / 1e5 + 0.0);
-    if value == 0.0 || short != "0" { short } else { value.to_string() }
+    if value == 0.0 || !value.is_finite() {
+        return String::from("0");
+    }
+    let full = format!("{value:.6e}");
+    let Some((digits, power)) = full.split_once('e') else { return full };
+    let power: i32 = power.parse().unwrap_or(0);
+    if (-4..7).contains(&power) {
+        return trimmed(format!("{value:.*}", (6 - power).max(0) as usize), 0);
+    }
+    format!("{}E{}{:02}", trimmed(digits.to_owned(), 0), if power < 0 { '-' } else { '+' }, power.abs())
+}
+
+/// Углы и пределы старый редактор округлял: от `least` до `most` знаков после точки.
+fn rounded(value: f32, least: usize, most: usize) -> String {
+    let text = trimmed(format!("{:.most$}", value + 0.0), least);
+    if text.trim_start_matches('-').chars().all(|c| matches!(c, '0' | '.')) { text.trim_start_matches('-').to_owned() } else { text }
+}
+
+/// Убрать нули в конце дробной части, оставив не меньше `least` знаков.
+fn trimmed(mut text: String, least: usize) -> String {
+    let Some(point) = text.find('.') else { return text };
+    while text.ends_with('0') && text.len() > point + 1 + least {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
 }
 
 /// «Номер : имя» для строк и выпадающих списков.
@@ -196,6 +249,30 @@ pub(super) struct Form<'a> {
     on: bool,
     /// Имя, по которому щёлкнули дважды.
     jump: Option<(Tab, usize)>,
+    /// Ничего не выбрано: поля выглядят как обычно, но ничего не меняют.
+    idle: bool,
+    /// Поля пустые: у выбранного таких данных нет.
+    blank: bool,
+    /// Подпись, у которой меню следующего ряда чисел.
+    tag: Option<egui::Response>,
+}
+
+/// Поле с числом в ряду: название, место, значение и можно ли его править.
+struct Cell {
+    name: String,
+    at: (f32, f32, f32),
+    value: f32,
+    on: bool,
+}
+
+fn copied_vector() -> egui::Id {
+    egui::Id::unique("скопированный ряд чисел")
+}
+
+/// Запомнить ряд чисел для «Вставить вектор» и положить его в буфер обмена.
+fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
+    ctx.copy_text(values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","));
+    ctx.data_mut(|d| d.insert_temp(copied_vector(), values));
 }
 
 impl Form<'_> {
@@ -211,20 +288,84 @@ impl Form<'_> {
 
     fn write(&self, rect: Rect, text: &str, align: Align2, size: f32) {
         let font = fit(self.c.ui, text, font(size), rect.width());
-        let color = if self.on { Color32::BLACK } else { Color32::from_gray(130) };
+        let color = if self.live() { Color32::BLACK } else { Color32::from_gray(130) };
         self.c.ui.painter().text(align.pos_in_rect(&rect), align, text, font, color);
+    }
+
+    /// Жирная буква над столбцом чисел.
+    fn bold(&self, x: f32, y: f32, letter: &str) {
+        self.label(x, y, 15.0, letter);
+        self.label(x + 0.6, y, 15.0, letter);
     }
 
     /// Имя из модели рядом с её номером: длинное обрезается.
     fn name(&self, x: f32, y: f32, w: f32, text: &str) {
+        self.name_in(x, y, w, text, Color32::BLACK);
+    }
+
+    fn name_in(&self, x: f32, y: f32, w: f32, text: &str, ink: Color32) {
         let rect = self.at(x, y, w, 13.0);
         let painter = self.c.ui.painter().with_clip_rect(rect.intersect(self.c.ui.clip_rect()));
-        painter.text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), Color32::BLACK);
+        painter.text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), ink);
+    }
+
+    /// Подпись ряда чисел: правая кнопка на ней копирует и вставляет весь ряд.
+    fn vector(&mut self, x: f32, y: f32, w: f32, text: &str) {
+        self.label(x, y, w, text);
+        let rect = self.at(x, y, w, 13.0);
+        let id = self.c.ui.scope_id().with(("подпись", x as i32, y as i32));
+        let response = self.c.ui.interact(rect, id, egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        self.tag = Some(response);
+    }
+
+    /// Подпись, двойной щелчок по которой ведёт к объекту.
+    fn guide(&mut self, (x, y, w): (f32, f32, f32), text: &str, tab: Tab, index: i32) {
+        self.label(x, y, w, text);
+        let Ok(index) = usize::try_from(index) else { return };
+        let rect = self.at(x, y, w, 13.0);
+        let response = self.c.ui.interact(rect, self.c.ui.scope_id().with(("подпись", x as i32, y as i32)), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t!("Перейти: {}", text)));
+        if response.double_clicked() {
+            self.jump = Some((tab, index));
+        }
+    }
+
+    /// Поля внутри отдают набранное, только когда из них вышли.
+    fn slow<R>(&mut self, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let before = std::mem::replace(&mut self.c.live, false);
+        let result = draw(self);
+        self.c.live = before;
+        result
+    }
+
+    /// Нарисовать часть формы, которая доступна, только если `on`.
+    fn part<R>(&mut self, on: bool, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let before = (self.on, self.idle);
+        self.on &= on;
+        self.idle &= on;
+        let result = draw(self);
+        (self.on, self.idle) = before;
+        result
+    }
+
+    /// Можно ли трогать поле. То, что введено, пока ничего не выбрано, пропадает.
+    fn live(&self) -> bool {
+        self.on || self.idle
+    }
+
+    fn shown(&self, text: String) -> String {
+        if self.blank { String::new() } else { text }
     }
 
     /// Имя связанного объекта: двойной щелчок ведёт к нему.
-    fn link(&mut self, (x, y, w): (f32, f32, f32), text: &str, tab: Tab, index: i32) {
-        self.name(x, y, w, text);
+    fn link(&mut self, at: (f32, f32, f32), text: &str, tab: Tab, index: i32) {
+        self.link_in(at, text, tab, index, false);
+    }
+
+    /// То же; `wrong` — ссылка нарушает порядок, и имя красное.
+    fn link_in(&mut self, (x, y, w): (f32, f32, f32), text: &str, tab: Tab, index: i32, wrong: bool) {
+        self.name_in(x, y, w, text, if wrong { Color32::RED } else { Color32::BLACK });
         let Ok(index) = usize::try_from(index) else { return };
         let rect = self.at(x, y, w, 13.0);
         let id = self.c.ui.scope_id().with(("переход", x as i32, y as i32));
@@ -241,62 +382,109 @@ impl Form<'_> {
     }
 
     fn num(&mut self, name: &str, x: f32, y: f32, w: f32, value: f32) -> Option<f32> {
-        let (rect, text) = (self.at(x, y, w, 20.0), number(value));
-        let typed = self.c.field_aligned(name, rect, &text, self.on, Align2::RIGHT_CENTER)?;
-        typed.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
+        self.num_as(name, x, y, w, number(value))
+    }
+
+    /// Поле с числом, которое уже записано как надо.
+    fn num_as(&mut self, name: &str, x: f32, y: f32, w: f32, text: String) -> Option<f32> {
+        let (rect, text) = (self.at(x, y, w, 20.0), self.shown(text));
+        let typed = self.c.field_aligned(name, rect, &text, self.live(), Align2::RIGHT_CENTER)?;
+        typed.trim().replace(',', ".").parse().ok().filter(|v: &f32| self.on && v.is_finite())
     }
 
     fn int(&mut self, name: &str, x: f32, y: f32, w: f32, value: i32) -> Option<i32> {
         let rect = self.at(x, y, w, 20.0);
-        self.c.field_aligned(name, rect, &value.to_string(), self.on, Align2::RIGHT_CENTER)?.trim().parse().ok()
+        let text = self.shown(value.to_string());
+        self.c.field_aligned(name, rect, &text, self.live(), Align2::RIGHT_CENTER)?.trim().parse().ok().filter(|_| self.on)
     }
 
     fn line(&mut self, name: &str, x: f32, y: f32, w: f32, value: &str) -> Option<String> {
         let rect = self.at(x, y, w, 20.0);
-        self.c.field_aligned(name, rect, value, self.on, Align2::LEFT_CENTER)
+        self.c.field_aligned(name, rect, value, self.live(), Align2::LEFT_CENTER).filter(|_| self.on)
     }
 
     /// Несколько чисел в ряд. `scale` — во сколько раз на экране больше. Набор «1; 2; 3» заполняет весь ряд.
     fn row(&mut self, name: &str, xs: &[f32], y: f32, w: f32, values: &[f32], scale: f32) -> Option<Typed> {
+        self.row_as(name, xs, y, w, values, scale, &number)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row_as(
+        &mut self,
+        name: &str,
+        xs: &[f32],
+        y: f32,
+        w: f32,
+        values: &[f32],
+        scale: f32,
+        written: &dyn Fn(f32) -> String,
+    ) -> Option<Typed> {
+        let cell = |(n, (x, value)): (usize, (&f32, &f32))| Cell {
+            name: format!("{name} {}", ["X", "Y", "Z", "W"][n]),
+            at: (*x, y, w),
+            value: *value,
+            on: true,
+        };
+        let cells: Vec<Cell> = xs.iter().zip(values).enumerate().map(cell).collect();
+        self.cells(&cells, scale, written)
+    }
+
+    /// Ряд чисел, поля которого стоят где угодно.
+    fn cells(&mut self, cells: &[Cell], scale: f32, written: &dyn Fn(f32) -> String) -> Option<Typed> {
         let mut typed = Typed::default();
-        let mut asked = None;
-        for (n, (x, value)) in xs.iter().zip(values).enumerate() {
-            let (rect, text) = (self.at(*x, y, w, 20.0), number(value * scale));
-            let name = format!("{name} {}", ["X", "Y", "Z", "W"][n]);
-            let entered = self.c.field_aligned(&name, rect, &text, self.on, Align2::RIGHT_CENTER);
-            let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("popup"));
-            asked = asked.or(self.c.last.take().filter(|r| self.on && open(r)).map(|r| (r, text)));
-            let Some(text) = entered else { continue };
+        let mut first = None;
+        let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
+            let (rect, text) = (self.at(*x, *y, *w, 20.0), self.shown(written(value * scale)));
+            let entered = self.c.field_aligned(name, rect, &text, self.live() && *on, Align2::RIGHT_CENTER);
+            first = first.or(self.c.last.take().map(|r| (r, text)));
+            let Some(text) = entered.filter(|_| self.on) else { continue };
             match typed_numbers(&text)[..] {
                 [] => {}
                 [one] => typed.0[n] = Some(one / scale),
-                ref all => all.iter().zip(&mut typed.0).take(values.len()).for_each(|(v, place)| *place = Some(v / scale)),
+                // Вставленный ряд расходится по всем полям.
+                ref all if pasted => {
+                    all.iter().zip(&mut typed.0).take(cells.len()).for_each(|(v, place)| *place = Some(v / scale));
+                    self.c.ui.memory_mut(|m| m.stop_text_input());
+                }
+                _ => {}
             }
         }
-        if let Some((field, text)) = asked {
-            self.vector_menu(&field, &text, values, scale, &mut typed);
+        let values: Vec<f32> = cells.iter().map(|c| c.value).collect();
+        let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
+        if let (Some(tag), Some((field, text))) = (self.tag.take().filter(|t| self.on && open(t)), first) {
+            self.vector_menu(&tag, &field, &text, &values, scale, &mut typed);
         }
         typed.0.iter().any(Option::is_some).then_some(typed)
     }
 
-    /// Меню правой кнопки у ряда чисел: скопировать и вставить их все сразу.
-    fn vector_menu(&self, field: &egui::Response, text: &str, values: &[f32], scale: f32, typed: &mut Typed) {
-        let kept = egui::Id::unique("скопированный ряд чисел");
+    /// Меню правой кнопки у подписи ряда чисел: скопировать и вставить их все сразу.
+    fn vector_menu(&self, tag: &egui::Response, field: &egui::Response, text: &str, values: &[f32], scale: f32, typed: &mut Typed) {
+        use super::legacy::menu_row;
         let ctx = field.ctx.clone();
-        egui::Popup::context_menu(field).show(|ui| {
-            if ui.button(t!("Копировать вектор")).clicked() {
+        // Своё имя: у выпадающего списка и образца цвета по левой кнопке открывается другое.
+        egui::Popup::context_menu(tag).id(tag.id.with("меню ряда")).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_row(ui, "Копировать|C", "", None, true).clicked() {
                 let shown: Vec<f32> = values.iter().map(|v| v * scale).collect();
-                ctx.copy_text(shown.iter().map(|v| number(*v)).collect::<Vec<_>>().join("; "));
-                ctx.data_mut(|d| d.insert_temp(kept, shown));
+                copy_vector(&ctx, shown);
                 ui.close();
             }
-            let copied: Option<Vec<f32>> = ctx.data(|d| d.get_temp(kept));
-            if ui.add_enabled(copied.is_some(), egui::Button::new(t!("Вставить вектор"))).clicked() {
-                copied.iter().flatten().zip(&mut typed.0).take(values.len()).for_each(|(v, place)| *place = Some(v / scale));
-                ui.close();
+            ui.separator();
+            let copied: Vec<f32> = ctx.data(|d| d.get_temp(copied_vector())).unwrap_or_default();
+            // «Только вход» не трогает поля, для которых чисел не хватило, а обычная вставка их обнуляет.
+            for (title, reset) in [("Вставить вектор (только вход)|P", false), ("Вставить вектор|V", true)]
+            {
+                if menu_row(ui, title, "", None, true).clicked() {
+                    for (n, place) in typed.0.iter_mut().enumerate().take(values.len()) {
+                        *place = copied.get(n).copied().or(reset.then_some(0.0)).map(|v| v / scale);
+                    }
+                    ui.close();
+                }
             }
-            // Текст из буфера попадает в поле и становится значением, когда из поля выйдут.
-            if ui.button(t!("Вставить из буфера")).clicked() {
+            ui.separator();
+            // Текст из буфера попадает в первое поле, а оттуда расходится по всему ряду.
+            if menu_row(ui, "Вставить из буфера|L", "", None, true).clicked() {
                 self.c.enter_field(field, text);
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
@@ -305,11 +493,13 @@ impl Form<'_> {
     }
 
     fn check(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
-        self.c.check(x + self.dx, y + 1.0, w, text, on, self.on)
+        let live = self.live();
+        self.c.check(x + self.dx, y + 1.0, w, text, on, live) && self.on
     }
 
     fn radio(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
-        self.c.radio(x + self.dx, y + 1.0, w, text, on, self.on)
+        let live = self.live();
+        self.c.radio(x + self.dx, y + 1.0, w, text, on, live) && self.on
     }
 
     fn press(&mut self, x: f32, y: f32, w: f32, h: f32, text: &str) -> bool {
@@ -319,12 +509,17 @@ impl Form<'_> {
     /// Кнопка, которая остаётся нажатой.
     fn toggle(&mut self, x: f32, y: f32, w: f32, h: f32, text: &str, on: bool) -> bool {
         let rect = self.at(x, y, w, h);
-        self.c.button(rect, text, on, self.on).clicked()
+        let live = self.live();
+        let response = self.c.button(rect, text, on, live);
+        let clicked = response.clicked();
+        self.c.last = Some(response);
+        clicked && self.on
     }
 
     fn combo(&mut self, name: &str, x: f32, y: f32, w: f32, items: &[String], chosen: Option<usize>) -> Option<usize> {
         let rect = self.at(x, y, w, 21.0);
-        self.c.combo(name, rect, items, chosen, self.on)
+        let live = self.live();
+        self.c.combo(name, rect, items, chosen, live).filter(|_| self.on)
     }
 
     /// Переключатель «японское имя — английское».
@@ -350,7 +545,7 @@ impl Form<'_> {
         let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.c.ui.clip_rect()));
         let mut text = value.to_owned();
-        let on = self.on;
+        let on = self.live();
         let response = egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
             let edit = egui::TextEdit::multiline(&mut text)
                 .font(font(11.5))
@@ -364,7 +559,7 @@ impl Form<'_> {
             info.label = Some(name.to_owned());
             info
         });
-        response.changed().then_some(text)
+        (response.changed() && self.on).then_some(text)
     }
 
     /// Поле «номер», счётчик строк, список и кнопки под ним. `left` — у левого края страницы.
@@ -374,13 +569,17 @@ impl Form<'_> {
         name: &str,
         (jump, count, rect): (Rect, Rect, Rect),
         rows: &Rows<'_>,
-        buttons: bool,
+        (buttons, add): (bool, bool),
         menu: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> (Option<(usize, egui::Modifiers)>, Option<ListAction>) {
         let on = std::mem::replace(&mut self.on, true);
-        let number = rows.main.map_or(String::from("0"), |m| m.to_string());
+        // Номер одной выбранной строки; у нескольких — прочерк. Набранный номер действует по Enter.
+        let number = if rows.many { String::from("-") } else { rows.main.map_or(String::from("0"), |m| m.to_string()) };
+        self.c.by_enter = true;
         let typed = self.c.field_aligned(&t!("{}: номер", name), jump, &number, true, Align2::RIGHT_CENTER);
-        let typed = typed.and_then(|t| t.trim().parse::<usize>().ok()).filter(|i| *i < rows.count);
+        self.c.by_enter = false;
+        let last = rows.count.checked_sub(1);
+        let typed = typed.and_then(|t| t.trim().parse::<usize>().ok()).and_then(|i| Some(i.min(last?)));
         self.write(count, &rows.count.to_string(), Align2::RIGHT_CENTER, 11.5);
         // Набранный номер прокручивает список к строке.
         let shown = Rows { reveal: rows.reveal || typed.is_some(), main: typed.or(rows.main), ..*rows };
@@ -399,7 +598,7 @@ impl Form<'_> {
             .enumerate()
             {
                 let place = Rect::from_min_size(pos2(rect.left() + 2.0 + 26.0 * n as f32, rect.bottom()), vec2(25.0, 20.0));
-                let enabled = what == ListAction::Add || rows.main.is_some();
+                let enabled = what != ListAction::Add || add;
                 let response = self.c.button(place, sign, false, enabled);
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name}: {hint}")));
                 if response.on_hover_text(hint).clicked() {
@@ -455,7 +654,10 @@ fn row_text(p: &Pmx, tab: Tab, i: usize) -> String {
             let j = &p.joints[i];
             format!("{i} : {} | {} -> {}", j.name, body(j.body_a), body(j.body_b))
         }
-        Tab::SoftBodies => named(&p.soft_bodies[i].name),
+        Tab::SoftBodies => {
+            let b = &p.soft_bodies[i];
+            format!("{i} : {} | {}", b.name, item(&p.materials, b.material).map_or("", |m| m.name.as_str()))
+        }
         _ => String::new(),
     }
 }
@@ -471,6 +673,32 @@ fn typed_numbers(text: &str) -> Vec<f32> {
     let bracket = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}');
     let found = if text.contains(';') { split(&|c| c == ';') } else { split(&|c| c == ',' || bracket(c)) };
     found.unwrap_or_default()
+}
+
+/// Списки, у которых есть пара в 3D-виде.
+const OWN: [List; 3] = [List::Bones, List::Bodies, List::Joints];
+
+impl Facts {
+    pub(super) fn of(model: &OpenModel, list: Option<List>) -> Self {
+        let Some(list) = list else { return Self::default() };
+        let (p, all) = (model.doc.pmx(), model.selection.get(list).all());
+        let mut facts = Self { chosen: all.len(), clip: model.material_clip.is_some(), ..Self::default() };
+        match list {
+            List::Morphs => {
+                let kind = |i: &usize| p.morphs.get(*i).map(|m| m.offsets.kind_byte());
+                facts.editable = all.len() == 1 && all.iter().all(|i| matches!(kind(i), Some(1 | 3..=7)));
+                facts.alike = all.len() > 1 && all.iter().all(|i| kind(i) == kind(&all[0]));
+                facts.plain = !all.is_empty() && all.iter().all(|i| !matches!(kind(i), Some(0 | 9) | None));
+            }
+            List::Frames => {
+                let special = |i: usize| p.display_frames.get(i).is_some_and(|f| f.special);
+                facts.system = all.iter().any(|i| special(*i));
+                facts.after_system = all.first().and_then(|i| i.checked_sub(1)).is_some_and(special);
+            }
+            _ => {}
+        }
+        facts
+    }
 }
 
 impl App {
@@ -554,24 +782,73 @@ impl App {
     /// Выбранный объект вкладки.
     fn form_target(&mut self) -> Option<usize> {
         let model = self.model.as_ref()?;
-        let p = model.doc.pmx();
-        let chosen = |v: usize| model.vertex_selection.get(v).copied().unwrap_or(false);
         match self.tab {
-            Tab::Vertices => {
-                self.form.vertex = self.form.vertex.filter(|v| chosen(*v)).or_else(|| model.vertex_selection.iter().position(|v| *v));
-                self.form.vertex
-            }
-            Tab::Faces => {
-                let whole = |f: usize| p.faces.get(f * 3..f * 3 + 3).is_some_and(|f| f.iter().all(|v| chosen(*v as usize)));
-                self.form.face = self.form.face.filter(|f| whole(*f)).or_else(|| (0..p.faces.len() / 3).find(|f| whole(*f)));
-                self.form.face
-            }
+            Tab::Vertices => self.form.vertices.first(),
+            Tab::Faces => self.form.faces.first(),
             Tab::Info => Some(0),
-            tab => tab.list().and_then(|list| model.selection.get(list).primary()),
+            tab => tab.list().and_then(|list| model.selection.get(list).first()),
         }
     }
 
+    /// Список открытой вкладки повторяет выбор в 3D-виде: один объект — всегда, несколько — если так попросили.
+    fn follow_view(&mut self) {
+        let follow = self.settings.habits.lists_follow;
+        let (tab, form) = (self.tab, &mut self.form);
+        let Some(model) = &self.model else { return };
+        let p = model.doc.pmx();
+        let takes = |count: usize, many: bool| count == 1 || count > 1 && many;
+        form.vertices.truncate(p.vertices.len());
+        form.faces.truncate(p.faces.len() / 3);
+        if form.mesh_seen != model.vertex_selection {
+            form.mesh_seen.clone_from(&model.vertex_selection);
+            let (list, all, many) = match tab {
+                Tab::Vertices => (&mut form.vertices, model.selected_vertices(), follow[0]),
+                Tab::Faces => (&mut form.faces, mesh::selected_triangles(p, &model.vertex_selection), follow[1]),
+                _ => (&mut form.vertices, Vec::new(), false),
+            };
+            if takes(all.len(), many) {
+                let primary = list.primary();
+                list.set_many(all, primary);
+                self.reveal = true;
+            }
+        }
+        for (n, list) in OWN.into_iter().enumerate() {
+            let shared = model.selection.get(list);
+            form.own[n].truncate(list.len(p));
+            if form.seen[n] != *shared {
+                form.seen[n].clone_from(shared);
+                if tab.list() == Some(list) && takes(shared.len(), follow[n + 2]) {
+                    form.own[n].clone_from(shared);
+                }
+            }
+        }
+    }
+
+    /// Выполнить `act`, считая выбранным то, что выбрано в списке открытой вкладки.
+    pub(super) fn in_list<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
+        let Some((n, list)) = OWN.into_iter().enumerate().find(|(_, list)| self.tab.list() == Some(*list)) else { return act(self) };
+        let own = self.form.own[n].clone();
+        let Some(model) = &mut self.model else { return act(self) };
+        let shared = std::mem::replace(model.selection.of(list), own.clone());
+        let result = act(self);
+        let Some(model) = &mut self.model else { return result };
+        let picked = model.selection.of(list);
+        if *picked == own {
+            *picked = shared;
+        } else {
+            self.form.own[n].clone_from(picked);
+            self.form.seen[n].clone_from(picked);
+        }
+        result
+    }
+
     fn form_page(&mut self, ui: &mut Ui, page: Rect) {
+        self.follow_view();
+        self.in_list(|a| a.form_body(ui, page));
+        self.bone_type_ui(ui.ctx());
+    }
+
+    fn form_body(&mut self, ui: &mut Ui, page: Rect) {
         let target = (self.tab, self.form_target());
         // Поле ещё правят, а выбрано уже другое: набранное достаётся прежнему объекту.
         let late = self.form.editing && self.form.shown.is_some_and(|s| s != target);
@@ -588,18 +865,40 @@ impl App {
                 self.form.focus = Focus::None;
             }
         }
+        // Отмена и правка мимо формы показывают в поле новое значение.
+        let moved = self.model.as_ref().is_some_and(|m| m.doc.revision() != self.form.revision);
+        if moved
+            && !self.form.typed
+            && self.form.editing
+            && let Some(id) = ui.memory(|m| m.focused())
+        {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
         let (dx, dy) = ((page.width() - PAGE.x).max(0.0), (page.height() - PAGE.y).max(0.0));
         let mut wishes = Vec::new();
         let reveal = std::mem::take(&mut self.reveal);
         let all = std::mem::take(&mut self.select_all);
         let mut classic = Classic::new(ui, page.min, Color32::BLACK, label_font, ());
         classic.boxed = true;
-        let mut form = Form { c: classic, dx, dy, low: dy, on: index.is_some(), jump: None };
+        classic.live = true;
+        let idle = index.is_none();
+        // У тел, привязок и мягких тел без выбранного поля пустые.
+        let blank = idle && matches!(tab, Tab::Bodies | Tab::Joints | Tab::SoftBodies);
+        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None };
+        let focused = form.c.ui.memory(|m| m.focused());
         let state = &mut self.form;
         state.english = state.names.get(&tab).copied().unwrap_or(false);
         let Some(model) = &mut self.model else { return };
         let list = tab.list();
-        let others = list.map(|l| model.selection.get(l).others()).unwrap_or_default();
+        // Набранное в одном поле — один шаг истории.
+        if std::mem::replace(&mut state.field, focused) != focused {
+            model.doc.seal();
+        }
+        model.doc.set_typing(focused.map(|id| id.value() ^ index.unwrap_or(0) as u64));
+        let mut others = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+        others.retain(|i| Some(*i) != index);
+        let marks = self.settings.habits.mark_order;
+        let limited = self.settings.habits.limit_colors;
         let before = match (list, index) {
             (Some(list), Some(index)) if !others.is_empty() => spread::before(model.doc.pmx(), list, index),
             _ => None,
@@ -607,15 +906,15 @@ impl App {
         let revision = model.doc.revision();
         // Поля рисуются раньше списка: щелчок по строке не отнимает у них набранное.
         match tab {
-            Tab::Info => model::info(&mut form, model, state),
+            Tab::Info => model::info(&mut form, model, state, &mut wishes),
             Tab::Vertices => model::vertices(&mut form, model, state, index),
             Tab::Faces => model::faces(&mut form, model, state, index, &mut wishes),
-            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index),
-            Tab::Bones => skeleton::bone(&mut form, model, state, index, &mut wishes),
+            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited),
+            Tab::Bones => skeleton::bone(&mut form, model, state, index, marks, &mut wishes),
             Tab::Morphs => skeleton::morph(&mut form, model, state, index, &mut wishes),
-            Tab::Frames => skeleton::frame(&mut form, model, state, index),
+            Tab::Frames => skeleton::frame(&mut form, model, state, index, &mut wishes),
             Tab::Bodies => physics::body(&mut form, model, state, index),
-            Tab::Joints => physics::joint(&mut form, model, state, index),
+            Tab::Joints => physics::joint(&mut form, model, state, index, &mut wishes),
             Tab::SoftBodies => physics::soft_body(&mut form, model, state, index, &mut wishes),
             Tab::Textures | Tab::Check => {}
         }
@@ -624,6 +923,8 @@ impl App {
         {
             model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
         }
+        model.doc.set_typing(None);
+        self.form.revision = model.doc.revision();
         self.form.names.insert(tab, self.form.english);
         (self.form.editing, self.form.typed) = (form.c.editing, form.c.typed);
         self.form.asked = None;
@@ -653,8 +954,8 @@ impl App {
             _ => list.map_or(0, |l| l.len(p)),
         };
         let chosen = |i: usize| match tab {
-            Tab::Vertices => model.vertex_selection.get(i).copied().unwrap_or(false),
-            Tab::Faces => p.faces[i * 3..i * 3 + 3].iter().all(|v| model.vertex_selection.get(*v as usize).copied().unwrap_or(false)),
+            Tab::Vertices => self.form.vertices.contains(i),
+            Tab::Faces => self.form.faces.contains(i),
             _ => list.is_some_and(|l| model.selection.get(l).contains(i)),
         };
         let text = |i: usize| row_text(p, tab, i);
@@ -666,21 +967,40 @@ impl App {
             }
             _ => form.main_places(list.is_some()),
         };
-        let clip = model.material_clip.is_some();
+        let facts = Facts { with_faces: self.faces_in_csv, ..Facts::of(model, list) };
         let mut asked = Vec::new();
         let mut menu = |ui: &mut Ui| {
-            let items = list.map_or_else(|| super::menus::classic_mesh(tab == Tab::Vertices), super::menus::classic);
-            super::menus::draw(ui, &items, clip, &mut asked);
+            let items = list.map_or_else(super::menus::of_vertices, |list| super::menus::classic(list, facts));
+            super::menus::draw(ui, &items, &mut asked);
         };
-        // Кость, стоящая раньше своего родителя, в списке красная.
-        let mut late = vec![false; if tab == Tab::Bones { count } else { 0 }];
-        if tab == Tab::Bones && self.settings.habits.mark_order {
-            pmx_doc::ops::classic::bones_before_parent(p).into_iter().for_each(|b| late[b] = true);
-        }
-        let marked = |i: usize| late.get(i).copied().unwrap_or(false);
-        let rows = Rows { count, text: &text, chosen: &chosen, main: index, reveal, marked: Some(&marked), checks: None };
+        let bones = if tab == Tab::Bones { pmx_doc::ops::bone_kind::kinds(p) } else { Vec::new() };
+        let colors = |i: usize| kinds::of_row(p, tab, &bones, i);
+        let colored = matches!(tab, Tab::Materials | Tab::Bones | Tab::Morphs | Tab::Bodies | Tab::Joints);
+        let (chosen_count, main) = match (tab, list) {
+            (Tab::Vertices, _) => (self.form.vertices.len(), self.form.vertices.primary()),
+            (Tab::Faces, _) => (self.form.faces.len(), self.form.faces.primary()),
+            (_, Some(list)) => (model.selection.get(list).len(), model.selection.get(list).primary()),
+            _ => (0, index),
+        };
+        let rows = Rows {
+            count,
+            text: &text,
+            chosen: &chosen,
+            main,
+            reveal,
+            marked: None,
+            checks: None,
+            colors: colored.then_some(&colors),
+            many: chosen_count > 1,
+        };
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
-        let (picked, action) = form.list(title, places, &rows, list.is_some(), Some(&mut menu));
+        let (picked, action) = form.list(
+            title,
+            places,
+            &rows,
+            (list.is_some(), !matches!(tab, Tab::Materials | Tab::Morphs)),
+            (tab != Tab::Faces).then_some(&mut menu),
+        );
         if let (Some(list), Some(action)) = (list, action) {
             wishes.push(Wish::List(list, action));
         }
@@ -695,31 +1015,34 @@ impl App {
             }
             (Some((i, modifiers)), None) => {
                 self.view_focus = false;
-                let last = if tab == Tab::Vertices { &mut self.form.vertex } else { &mut self.form.face };
-                let range = match *last {
-                    Some(from) if modifiers.shift => from.min(i)..=from.max(i),
-                    _ => i..=i,
-                };
-                let mode = match (modifiers.command, chosen(i)) {
-                    (true, true) => SelectMode::Remove,
-                    (true, false) => SelectMode::Add,
-                    _ => SelectMode::Replace,
-                };
+                let picked = if tab == Tab::Vertices { &mut self.form.vertices } else { &mut self.form.faces };
+                pick(picked, i, count, modifiers);
                 let vertices: Vec<usize> = match tab {
-                    Tab::Vertices => range.collect(),
-                    _ => p.faces[range.start() * 3..range.end() * 3 + 3].iter().map(|v| *v as usize).collect(),
+                    Tab::Vertices => picked.all(),
+                    _ => picked.all().into_iter().flat_map(|f| [0, 1, 2].map(|n| p.faces[f * 3 + n] as usize)).collect(),
                 };
-                if !modifiers.shift {
-                    *last = Some(i);
-                }
                 model.remember_selection();
-                model.select_vertices(vertices, mode);
+                model.select_vertices(vertices, SelectMode::Replace);
+                self.form.mesh_seen.clone_from(&model.vertex_selection);
             }
             (None, Some(list)) if all => {
                 let primary = model.selection.get(list).primary();
                 model.selection.of(list).set_many(0..count, primary);
             }
+            (None, None) if all => {
+                let picked = if tab == Tab::Vertices { &mut self.form.vertices } else { &mut self.form.faces };
+                picked.set_many(0..count, picked.primary());
+                self.form.mesh_seen.clone_from(&model.vertex_selection);
+            }
             _ => {}
+        }
+    }
+
+    /// Главное окно растёт вниз под раскрытую часть вкладки и потом возвращается.
+    pub(super) fn grow_window(&self, ctx: &egui::Context, by: f32) {
+        let size = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
+        if let Some(size) = size.filter(|_| self.form.apart) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size + vec2(0.0, by)));
         }
     }
 

@@ -26,7 +26,7 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let mut classic = Classic::new(ui, rect.min, Color32::BLACK, label_font, ());
             classic.boxed = true;
-            draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None });
+            draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None });
         });
 }
 
@@ -138,7 +138,17 @@ impl Form<'_> {
         menu: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> Option<usize> {
         let text = |i: usize| names[i].clone();
-        let rows = Rows { count: names.len(), text: &text, chosen, main: None, reveal: false, marked: None, checks: Some(checked) };
+        let rows = Rows {
+            count: names.len(),
+            text: &text,
+            chosen,
+            main: None,
+            reveal: false,
+            marked: None,
+            checks: Some(checked),
+            colors: None,
+            many: false,
+        };
         let picked = self.c.list(name, rect, &rows, menu).map(|(i, _)| i);
         picked.filter(|_| self.on)
     }

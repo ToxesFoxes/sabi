@@ -13,6 +13,7 @@ use mmd_format::pmx::*;
 use crate::Sections;
 
 pub mod batch;
+pub mod bone_kind;
 pub mod classic;
 pub mod material;
 pub mod mesh;

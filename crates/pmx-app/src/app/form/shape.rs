@@ -624,7 +624,17 @@ impl App {
                     let text = |i: usize| names[i].clone();
                     let main = model.selection.material.primary();
                     let chosen = |i: usize| main == Some(i);
-                    let rows = Rows { count: names.len(), text: &text, chosen: &chosen, main, reveal: false, marked: None, checks: None };
+                    let rows = Rows {
+                        count: names.len(),
+                        text: &text,
+                        chosen: &chosen,
+                        main,
+                        reveal: false,
+                        marked: None,
+                        checks: None,
+                        colors: None,
+                        many: false,
+                    };
                     let rect = f.at(22.0, 260.0, 220.0, 76.0);
                     if let Some((i, _)) = f.c.list(t!("Материал новых граней"), rect, &rows, None) {
                         model.selection.material.set(Some(i));
@@ -648,8 +658,17 @@ impl App {
                         .filter_map(|b| model.doc.pmx().bones.get(*b).map(|bone| format!("{b} : {}", bone.name)))
                         .collect();
                     let text = |i: usize| names[i].clone();
-                    let rows =
-                        Rows { count: names.len(), text: &text, chosen: &|_| false, main: None, reveal: false, marked: None, checks: None };
+                    let rows = Rows {
+                        count: names.len(),
+                        text: &text,
+                        chosen: &|_| false,
+                        main: None,
+                        reveal: false,
+                        marked: None,
+                        checks: None,
+                        colors: None,
+                        many: false,
+                    };
                     let rect = f.at(22.0, 278.0, 171.0, 58.0);
                     f.c.list(t!("Построенные кости"), rect, &rows, None);
                 }
@@ -824,7 +843,17 @@ impl App {
             let text = |i: usize| names[i].clone();
             let main = model.selection.material.primary();
             let chosen = |i: usize| main == Some(i);
-            let rows = Rows { count: names.len(), text: &text, chosen: &chosen, main, reveal: false, marked: None, checks: None };
+            let rows = Rows {
+                count: names.len(),
+                text: &text,
+                chosen: &chosen,
+                main,
+                reveal: false,
+                marked: None,
+                checks: None,
+                colors: None,
+                many: false,
+            };
             let rect = f.at(12.0, 73.0, 150.0, 160.0);
             if let Some((i, _)) = f.c.list(t!("Материал фигуры"), rect, &rows, None) {
                 model.selection.material.set(Some(i));

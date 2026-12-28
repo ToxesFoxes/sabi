@@ -335,7 +335,17 @@ impl App {
                 Tab::Faces => p.faces[own[n] * 3..own[n] * 3 + 3].iter().all(|v| picked(*v)),
                 _ => tab.list().is_some_and(|l| model.selection.get(l).contains(own[n])),
             };
-            let rows = Rows { count: own.len(), text: &text, chosen: &chosen, main: None, reveal: false, marked: None, checks: None };
+            let rows = Rows {
+                count: own.len(),
+                text: &text,
+                chosen: &chosen,
+                main: None,
+                reveal: false,
+                marked: None,
+                checks: None,
+                colors: None,
+                many: false,
+            };
             let rect = f.at(5.0, 160.0, 217.0, 249.0);
             if let Some((n, _)) = f.c.list(t!("Собранное помощником"), rect, &rows, None) {
                 let kinds = only(state.page, &[own[n]]);

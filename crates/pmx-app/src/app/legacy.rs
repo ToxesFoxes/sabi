@@ -882,7 +882,7 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
 }
 
 /// Правый край пункта, за которым открывается вложенное меню.
-const SUBMENU: &str = "▸";
+pub(super) const SUBMENU: &str = "▸";
 
 /// Название пункта и клавиша доступа к нему.
 fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {

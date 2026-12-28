@@ -5,6 +5,9 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too, and the 3D window follows the main one (hold Shift to move it alone). The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
+- The ten tabs work like the original ones: fields change the model at every letter (one undo step per field), rows have the colour boxes of materials, bones, morphs, bodies and joints, and the menus have the original rows, access keys and greyed-out items. The menu for copying three numbers is on the caption of the row.
+- Lists keep their own selection. A single object picked in the 3D view is always shown in the list, several only for the kinds chosen in Edit → Lists.
+- New in that look: the "Bone types" window, joint captions and limits for each kind of joint, joint help below the tab, and all soft-body settings with templates that can be edited in a file.
 - Commands of the Edit menu ask first and show their result in a box, as in PMX Editor. Import and Export have their original windows: import a file as a new model, add it, or take only vertex positions or UV; export with a scale. Several files can be dropped at once.
 - PMX check is a window with a text list and three filters.
 - The working windows of the PMX Editor look are laid out as in PMX Editor: masking (by vertex range, bones, morphs or materials), display settings, selection, object settings, extended editing and primitives. In the object window you drag a button to move, rotate, scale, turn normals or edit UV; there are five selection slots and mirrored editing.

@@ -552,6 +552,13 @@ pub fn rows(pmx: &Pmx, list: List, indices: &[usize]) -> String {
     w.finish()
 }
 
+/// Материалы с номерами `indices` вместе с их гранями.
+pub fn materials_with_faces(pmx: &Pmx, indices: &[usize]) -> String {
+    let mut w = Writer { lines: Vec::new() };
+    list_rows(&mut w, pmx, List::Materials, indices, true);
+    w.finish()
+}
+
 /// Вершины с номерами `indices`.
 pub fn vertices(pmx: &Pmx, indices: &[usize]) -> String {
     let mut w = Writer { lines: Vec::new() };
