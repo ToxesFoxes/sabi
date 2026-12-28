@@ -272,7 +272,7 @@ fn ready(ui: &mut Ui, draft: &Draft, story: &mut String, picks: &mut Picks, pict
     ui.weak(t!("Журнал, настройки и список файлов кладутся всегда. Имя пользователя Windows из путей убирается."));
     for (title, rows) in [
         (t!("Список файлов"), files.items.iter().filter(|i| picks.takes(i.kind)).map(|i| i.path.display().to_string()).collect::<Vec<_>>()),
-        (t!("Не нашлось"), files.missing.iter().map(|(p, _)| p.display().to_string()).collect()),
+        (t!("Не нашлось"), files.lost(false).map(|(p, _)| p.display().to_string()).collect()),
     ] {
         if !rows.is_empty() {
             egui::CollapsingHeader::new(format!("{title} ({})", rows.len())).id_salt(title).show(ui, |ui| {

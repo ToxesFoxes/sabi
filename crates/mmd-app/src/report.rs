@@ -46,11 +46,15 @@ fn now(app: &App) -> Draft {
     }
     // Файлы проектов кладутся такими, какими их прочли с диска: сравнив их с открытой сценой, видно, что прочлось не так.
     let mut projects = Vec::new();
+    let mut problems = Vec::new();
     for path in app.path.iter().chain(app.desk.opened_files().iter().filter(|p| Some(*p) != app.path.as_ref())) {
         if kind(path) == "pmm" {
             match Saved::read(path, &mut files) {
                 Ok(saved) => projects.push(saved),
-                Err(_) => drop(files.file(path, Kind::Other, "")),
+                Err(e) => {
+                    problems.push(e);
+                    files.file(path, Kind::Other, "");
+                }
             }
         } else {
             opened(path, &mut files);
@@ -67,8 +71,6 @@ fn now(app: &App) -> Draft {
     for saved in projects {
         scene.extend(saved.placed(&places, "original/"));
     }
-    #[allow(unused_mut)]
-    let mut problems: Vec<String> = Vec::new();
     #[cfg(windows)]
     problems.extend(app.effects.live.problems());
     Draft { name, files, scene, problems }

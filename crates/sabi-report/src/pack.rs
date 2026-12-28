@@ -87,10 +87,11 @@ fn report(draft: &Draft, extra: &Extra, picks: Picks, places: &Places) -> String
             text += &format!("\n{title} ({}):\n{}\n", rows.len(), rows.join("\n"));
         }
     };
-    part("Не нашлось", {
+    let lost = |by_effects| {
         let who = |by: &str| if by.is_empty() { String::new() } else { format!("   ← {by}") };
-        draft.files.missing.iter().map(|(path, by)| format!("{}{}", path.display(), who(by))).collect()
-    });
+        draft.files.lost(by_effects).map(|(path, by)| format!("{}{}", path.display(), who(by))).collect::<Vec<_>>()
+    };
+    part("Не нашлось", lost(false));
     part("Замечания программы", draft.problems.clone());
     let row = |taken: bool| {
         let items = draft.files.items.iter().filter(move |i| picks.takes(i.kind) == taken);
@@ -98,6 +99,7 @@ fn report(draft: &Draft, extra: &Extra, picks: Picks, places: &Places) -> String
     };
     part("В архиве", row(true));
     part("Не вложено по просьбе человека", row(false));
+    part("Упомянуто в эффектах, но на диске нет (бывает и в исправных)", lost(true));
     places.veil(&text)
 }
 
@@ -178,6 +180,8 @@ mod tests {
         draft.files.file(&folder.join("a.pmx"), Kind::Model, "");
         draft.files.file(&folder.join("tex/a.png"), Kind::Model, "a.pmx");
         draft.files.file(&folder.join("tex/нет.png"), Kind::Model, "a.pmx");
+        draft.files.file(&folder.join("запас.png"), Kind::Effect, "свет.fxsub");
+        assert_eq!([false, true].map(|e| draft.files.lost(e).count()), [1, 1]);
         draft.files.file(&folder.join("s.wav"), Kind::Media, "");
         // Файл, пропавший перед самой записью, архива не срывает.
         std::fs::write(folder.join("gone.vmd"), "x").unwrap();

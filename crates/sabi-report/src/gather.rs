@@ -170,6 +170,15 @@ impl Gather {
         self.items.iter().filter(|i| i.kind == kind).count()
     }
 
+    /// Чего не нашлось. Эффекты называют и файлы, которые нужны не всегда, поэтому `by_effects` — отдельно.
+    pub fn lost(&self, by_effects: bool) -> impl Iterator<Item = &(PathBuf, String)> {
+        let effect = |by: &str| {
+            let kind = Path::new(by).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            !by.is_empty() && !["pmx", "pmd", "x", "pmm", ""].contains(&kind.as_str())
+        };
+        self.missing.iter().filter(move |(_, by)| effect(by) == by_effects)
+    }
+
     pub fn places(&self) -> Places {
         let mut roots: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for item in &self.items {

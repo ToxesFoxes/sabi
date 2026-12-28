@@ -478,8 +478,9 @@ fn a_debug_archive_opens_elsewhere_with_everything() {
     let effect = folder.file("папка/fx/свет.fx");
     std::fs::write(&effect, "#include \"lib/общее.fxsub\"\ntechnique t { pass p { } }").unwrap();
     std::fs::write(folder.file("папка/fx/lib/общее.fxsub"), "// пусто\n").unwrap();
-    let motion = folder.file("битое.vmd");
+    let [motion, old] = [folder.file("битое.vmd"), folder.file("старый.pmm")];
     std::fs::write(&motion, "не движение").unwrap();
+    std::fs::write(&old, b"Polygon Movie maker 0001").unwrap();
 
     let mut h = window(&folder, vec![model.clone()], &Settings::default());
     h.state_mut().close_dialogs();
@@ -488,6 +489,8 @@ fn a_debug_archive_opens_elsewhere_with_everything() {
     let project = folder.file("сцена.pmm");
     assert!(h.state_mut().save_project(&project));
     h.state_mut().open_file(&motion, &ctx);
+    h.state_mut().open_file(&old, &ctx);
+    wait(&mut h);
     h.state_mut().close_dialogs();
     run(&mut h, Command::DebugArchive);
     until(&mut h, "Сохранить архив");
@@ -507,6 +510,7 @@ fn a_debug_archive_opens_elsewhere_with_everything() {
     }
     let report = std::fs::read_to_string(out.join("report.txt")).unwrap();
     assert!(report.contains("потеряна.png") && report.contains("← образец.pmx"), "{report}");
+    assert!(report.contains("старый.pmm: "), "почему проект не открылся: {report}");
     for name in ["scene/сцена.pmm", "scene/original/сцена.pmm"] {
         let path = out.join(name);
         let opened = mmd_scene::Project::open(&std::fs::read(&path).unwrap(), Some(&path), &mut |missing| panic!("не нашлось {missing:?}"));
