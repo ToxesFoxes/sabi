@@ -19,6 +19,8 @@ impl Sections {
     pub const JOINTS: Self = Self(1 << 10);
     pub const SOFT_BODIES: Self = Self(1 << 11);
     pub const ALL: Self = Self((1 << 12) - 1);
+    /// Анкеры: в файл модели они не входят, поэтому и в `ALL` их нет.
+    pub const ANCHORS: Self = Self(1 << 12);
 
     /// Объединение наборов (годится для констант).
     pub const fn union(self, other: Self) -> Self {
@@ -55,7 +57,7 @@ impl BitOrAssign for Sections {
 
 impl std::fmt::Debug for Sections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 13] = [
             "HEADER",
             "INFO",
             "VERTICES",
@@ -68,6 +70,7 @@ impl std::fmt::Debug for Sections {
             "BODIES",
             "JOINTS",
             "SOFT_BODIES",
+            "ANCHORS",
         ];
         let names: Vec<&str> = NAMES.iter().enumerate().filter(|(i, _)| self.0 >> i & 1 == 1).map(|(_, n)| *n).collect();
         write!(f, "Sections({})", names.join(" | "))

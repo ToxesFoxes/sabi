@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use mmd_format::pmx::*;
 
 use crate::Sections;
+use crate::anchors::Anchor;
 
 /// Шаг истории: прежнее содержимое разделов, изменённых правкой.
 pub(crate) struct Entry {
@@ -13,6 +14,22 @@ pub(crate) struct Entry {
     pub merge_key: Option<u64>,
     pub at: SystemTime,
     pub touched: Touched,
+    /// Прежние анкеры, если шаг их изменил.
+    pub anchors: Option<Vec<Anchor>>,
+}
+
+impl Entry {
+    pub fn sections(&self) -> Sections {
+        self.saved.sections() | if self.anchors.is_some() { Sections::ANCHORS } else { Sections::NONE }
+    }
+
+    /// Поменять сохранённое местами с нынешним.
+    pub fn swap(&mut self, pmx: &mut Pmx, anchors: &mut Vec<Anchor>) {
+        self.saved.swap(pmx);
+        if let Some(old) = &mut self.anchors {
+            std::mem::swap(old, anchors);
+        }
+    }
 }
 
 /// Что именно изменил шаг: первое имя и число изменённых объектов главного раздела.

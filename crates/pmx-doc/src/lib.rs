@@ -5,6 +5,7 @@
 //! ровно то состояние, что было, — без отдельного «обратного действия» для
 //! каждой операции, в котором можно ошибиться.
 
+pub mod anchors;
 pub mod assist;
 pub mod auto_weights;
 pub mod build;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use mmd_format::pmx::{Pmx, SaveError, WriteOptions};
 
+use anchors::Anchor;
 pub use history::Touched;
 use history::{Entry, Saved};
 pub use sections::Sections;
@@ -68,6 +70,7 @@ impl std::error::Error for DocumentSaveError {}
 
 pub struct Document {
     pmx: Pmx,
+    anchors: Vec<Anchor>,
     path: Option<PathBuf>,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
@@ -114,6 +117,7 @@ impl Document {
     pub fn new(pmx: Pmx, path: Option<PathBuf>) -> Self {
         Self {
             pmx,
+            anchors: Vec::new(),
             path,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -132,6 +136,72 @@ impl Document {
 
     pub fn pmx(&self) -> &Pmx {
         &self.pmx
+    }
+
+    pub fn anchors(&self) -> &[Anchor] {
+        &self.anchors
+    }
+
+    /// Изменить анкеры, а с ними и разделы `sections` модели. Отменяется вместе с правками модели;
+    /// правки с одним `key` сливаются в один шаг, пока их не прервёт другая или `seal`.
+    pub fn edit_anchors(
+        &mut self,
+        label: &str,
+        sections: Sections,
+        key: Option<u64>,
+        apply: impl FnOnce(&mut Vec<Anchor>, &mut Pmx),
+    ) -> bool {
+        let continues = key.is_some() && self.merge.map(|(k, _)| k) == key && self.redo.is_empty();
+        let entry = self.undo.last_mut().filter(|e| continues && e.merge_key == key && e.anchors.is_some());
+        if entry.is_some_and(|e| e.saved.sections().contains(sections)) {
+            apply(&mut self.anchors, &mut self.pmx);
+            self.revision = self.fresh_revision();
+            if let Some(entry) = self.undo.last_mut() {
+                entry.revision_after = self.revision;
+            }
+            self.changes |= sections | Sections::ANCHORS;
+            return true;
+        }
+        let old = self.anchors.clone();
+        let mut new = old.clone();
+        self.merge = None;
+        let steps = (self.undo.len() + self.forgotten, self.revision);
+        self.edit_inner(label, sections, key, |pmx| apply(&mut new, pmx));
+        let edited = (self.undo.len() + self.forgotten, self.revision) != steps;
+        // Правка модели сама поправила номера в прежнем списке, а новый составлен уже по ней.
+        self.anchors = new;
+        let changed = self.anchors != old;
+        if edited {
+            if let Some(entry) = self.undo.last_mut() {
+                entry.anchors = Some(old);
+            }
+        } else if changed {
+            let before = self.revision;
+            self.revision = self.fresh_revision();
+            self.undo.push(Entry {
+                label: label.to_owned(),
+                saved: Saved::default(),
+                revision_before: before,
+                revision_after: self.revision,
+                merge_key: key,
+                at: SystemTime::now(),
+                touched: Touched { name: String::new(), count: 1 },
+                anchors: Some(old),
+            });
+            self.redo.clear();
+            self.trim_history();
+        }
+        if edited || changed {
+            self.changes |= Sections::ANCHORS;
+            self.merge = key.map(|k| (k, Instant::now()));
+        }
+        edited || changed
+    }
+
+    /// Взять анкеры, не делая шага истории: их прочли вместе с моделью.
+    pub fn set_anchors(&mut self, anchors: Vec<Anchor>) {
+        self.anchors = anchors;
+        self.changes |= Sections::ANCHORS;
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -258,10 +328,18 @@ impl Document {
 
     fn edit_inner<R>(&mut self, label: &str, sections: Sections, merge_key: Option<u64>, apply: impl FnOnce(&mut Pmx) -> R) -> R {
         let mut saved = Saved::capture(&self.pmx, sections);
+        let linked = Sections::BONES.union(Sections::MATERIALS).union(Sections::VERTICES);
+        let before = (!self.anchors.is_empty() && sections.intersects(linked)).then(|| anchors::Before::of(&self.pmx, &self.anchors));
         let result = apply(&mut self.pmx);
         let changed = saved.differing(&self.pmx);
         if changed.is_empty() {
             return result;
+        }
+        let mut old_anchors = None;
+        if let Some(before) = before {
+            let old = self.anchors.clone();
+            before.renumber(&self.pmx, &mut self.anchors);
+            old_anchors = (old != self.anchors).then_some(old);
         }
         saved.retain(changed);
         if self.keep_branches > 0 && self.redo.len() >= self.keep_branches {
@@ -282,6 +360,7 @@ impl Document {
             merge_key,
             at: SystemTime::now(),
             touched,
+            anchors: old_anchors,
         });
         self.redo.clear();
         self.changes |= changed;
@@ -321,9 +400,9 @@ impl Document {
     pub fn undo(&mut self) -> bool {
         self.merge = None;
         let Some(mut entry) = self.undo.pop() else { return false };
-        entry.saved.swap(&mut self.pmx);
+        entry.swap(&mut self.pmx, &mut self.anchors);
         self.revision = entry.revision_before;
-        self.changes |= entry.saved.sections();
+        self.changes |= entry.sections();
         self.redo.push(entry);
         true
     }
@@ -331,9 +410,9 @@ impl Document {
     pub fn redo(&mut self) -> bool {
         self.merge = None;
         let Some(mut entry) = self.redo.pop() else { return false };
-        entry.saved.swap(&mut self.pmx);
+        entry.swap(&mut self.pmx, &mut self.anchors);
         self.revision = entry.revision_after;
-        self.changes |= entry.saved.sections();
+        self.changes |= entry.sections();
         self.undo.push(entry);
         true
     }
@@ -343,7 +422,7 @@ impl Document {
         self.undo.iter().chain(self.redo.iter().rev()).map(|e| Step {
             label: &e.label,
             at: e.at,
-            sections: e.saved.sections(),
+            sections: e.sections(),
             touched: &e.touched,
             saved: e.revision_after == self.saved_revision,
         })
