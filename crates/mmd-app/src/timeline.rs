@@ -100,7 +100,7 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
             plain(t!("тени").into(), vec![Channel::Shadow], stage_row == 2),
             plain(t!("тяжесть").into(), vec![Channel::Gravity], stage_row == 3),
         ];
-        rows.extend(studio.project.listed().into_iter().map(|a| {
+        rows.extend(studio.project.accessories.iter().map(|a| {
             let chosen = stage_row == 4 && studio.accessory == Some(a.id);
             plain(a.name.clone(), vec![Channel::Accessory(a.id)], chosen)
         }));
@@ -166,7 +166,7 @@ pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
     };
     let own = |a: &mmd_scene::Accessory| (a.name.clone(), RangeKind::One(Channel::Accessory(a.id)));
     let accessories: Vec<_> =
-        if studio.target == Target::Stage { studio.project.listed().into_iter().map(own).collect() } else { Vec::new() };
+        if studio.target == Target::Stage { studio.project.accessories.iter().map(own).collect() } else { Vec::new() };
     let all = (t!("все ключи").to_owned(), RangeKind::All);
     list.into_iter().map(|(name, kind)| (name.to_owned(), kind)).chain(accessories).chain([all]).collect()
 }

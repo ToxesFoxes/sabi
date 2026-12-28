@@ -490,8 +490,9 @@ impl Project {
         self.models.iter_mut().find(|m| m.id == id)
     }
 
-    /// Аксессуары в том порядке, в каком их добавляли: так их перечисляет окно. Сам список — порядок рисования.
-    pub fn listed(&self) -> Vec<&Accessory> {
+    /// Аксессуары в том порядке, в каком их добавляли: так их нумерует файл проекта. Окно, как и MMD,
+    /// перечисляет их в порядке рисования — это сам список `accessories`.
+    pub(crate) fn listed(&self) -> Vec<&Accessory> {
         let mut list: Vec<&Accessory> = self.accessories.iter().collect();
         list.sort_by_key(|a| a.id);
         list

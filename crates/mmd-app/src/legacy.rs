@@ -704,12 +704,13 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     if fold(app, c, 882.0, h, 5) {
         return;
     }
-    let list = app.studio.project.listed();
+    let list = &app.studio.project.accessories;
     let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
     let index = app.studio.accessory.and_then(|id| list.iter().position(|a| a.id == id));
     let ids: Vec<_> = list.iter().map(|a| a.id).collect();
     if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, !names.is_empty()) {
         app.studio.accessory = Some(ids[i]);
+        app.timeline.stage_row = 4;
     }
     press(app, c, c.at(886.0, h - 116.0, 60.0, 18.0), t!("загрузить"), C::LoadAccessory);
     press(app, c, c.at(952.0, h - 116.0, 60.0, 18.0), t!("удалить"), C::DeleteAccessory);
