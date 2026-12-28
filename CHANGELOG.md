@@ -17,6 +17,9 @@ Your version is shown in Help → About.
 - Legacy look: the 3D picture was compared with real frames of PMX Editor. Colours, toon shading, highlights, the shadow on the floor and the shadow of the model on itself, the grid and textures now match it. The "Shadow Settings" window has the map size, blur, strengths and range. Mip textures are off until you turn them on.
 - Legacy look: anchors (Edit → Weight of the 3D window, F10) – cubes, spheres, cylinders and capsules at the bones that give vertices their weights. The window, its menus and keys are as in PMX Editor; anchors have mirrors, children, material and vertex masks, are dragged with the handle, are made from existing weights, and are kept in `.psk` files next to the model.
 - Legacy look: the morph editor is a window with two views, as in PMX Editor: sculpt a copy of the model on the left, test the morph with the slider on the right. Mirroring, resetting, the archive, a second view, and creating morphs from model files dropped into the window all work.
+- Legacy look: weight mirroring opens a window with the number of nearest vertices and a progress bar, and works like in PMX Editor.
+- Legacy look: the UV overlay window follows the original (materials of the selection, margins in pixels, dropped files), and "Join textures" puts up to sixteen images into one.
+- Legacy look: the effect settings window with one effect for the whole model, edge drawing, watching the file, and `fx.xml` files.
 - Legacy look: masking hides only vertex points and keeps them from being selected; the model itself stays visible, as in PMX Editor.
 - Legacy look: the icons of the 3D view strips look like the original ones.
 - Legacy look: the archive window shows the chosen copy of the model in its own 3D view; copies can be reordered, removed, swapped with the open model or added to it, and `.pmx` files can be dropped into the list.

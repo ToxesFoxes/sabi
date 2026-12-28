@@ -27,6 +27,22 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
         });
 }
 
+/// Окно, которое тянется: `draw` получает ещё и нынешний размер, не меньше `size`.
+pub(super) fn stretch(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>, egui::Vec2)) {
+    let frame = plain_frame(ctx);
+    crate::pane::Window::new(title).frame(frame).open(open).collapsible(false).resizable(true).default_size(size).show(ctx, |ui| {
+        let now = ui.available_rect_before_wrap().size().max(size);
+        let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
+        fields(ui, rect.min, |f| draw(f, now));
+    });
+}
+
+/// Окошко «Состояние» с одной строкой, пока идёт долгая работа.
+pub(super) fn status(ctx: &egui::Context, text: &str, width: f32) {
+    let mut open = true;
+    tool(ctx, t!("Состояние"), vec2(width, 56.0), &mut open, |f| f.label(59.0, 28.0, width - 60.0, text));
+}
+
 /// Рамка окна без отступов: поля стоят от самого края.
 pub(super) fn plain_frame(ctx: &egui::Context) -> egui::Frame {
     let style = ctx.style_of(ctx.theme());
@@ -102,6 +118,16 @@ impl Form<'_> {
     pub(super) fn track(&mut self, name: &str, (x, y, w, h): (f32, f32, f32, f32), value: f32, range: (f32, f32)) -> Option<f32> {
         let rect = self.at(x, y, w, h);
         self.c.slider(name, rect, value, range, 0, self.on).1
+    }
+
+    /// Полоса хода работы, доля от нуля до единицы.
+    pub(super) fn progress(&mut self, x: f32, y: f32, w: f32, h: f32, share: f32) {
+        let rect = self.at(x, y, w, h);
+        let painter = self.c.ui.painter();
+        painter.rect(rect, 0.0, Color32::from_gray(230), Stroke::new(1.0, Color32::from_gray(188)), StrokeKind::Inside);
+        let full = rect.shrink(1.0);
+        let done = Rect::from_min_size(full.min, vec2(full.width() * share.clamp(0.0, 1.0), full.height()));
+        painter.rect_filled(done, 0.0, Color32::from_rgb(6, 176, 37));
     }
 
     /// Прямоугольник цвета; щелчок открывает выбор.

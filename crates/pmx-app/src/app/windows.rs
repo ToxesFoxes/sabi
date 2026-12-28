@@ -119,7 +119,13 @@ impl App {
         self.send_ui(ctx);
         self.bridge_ui(ctx);
         crate::pane::owned(ctx, Some(screen::view_window_id()));
-        self.effects_ui(ctx);
+        if self.legacy() {
+            self.old_effects(ctx);
+            self.mirror_ui(ctx);
+            self.picture_ui(ctx);
+        } else {
+            self.effects_ui(ctx);
+        }
         self.anchors_ui(ctx);
         self.second_window(ctx);
         self.transform_window(ctx);

@@ -74,6 +74,7 @@ use crate::{Launch, morphs, panels, props};
 use commands::{Knife, Question};
 use customize::{Customize, KeyMap};
 use dialogs::Dialogs;
+pub use effects::FxInfo;
 use select::ViewTools;
 pub use select::{Build, SelectTool};
 pub(crate) use view::heat_color;

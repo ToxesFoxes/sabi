@@ -348,6 +348,11 @@ fn locate(base_dir: &Path, relative: &Path) -> PathBuf {
     at
 }
 
+/// Прочитать картинку любого из форматов, которые бывают у моделей, без уменьшения.
+pub fn read_picture(path: &Path) -> Result<TextureImage, String> {
+    decode_file(path, u32::MAX)
+}
+
 fn decode_file(path: &Path, max_size: u32) -> Result<TextureImage, String> {
     let bytes = std::fs::read(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "файл не найден".to_owned(),

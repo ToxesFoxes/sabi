@@ -31,7 +31,7 @@ mod vertices;
 
 use std::path::PathBuf;
 
-pub use app::{APP_NAME, App, version_line};
+pub use app::{APP_NAME, App, FxInfo, version_line};
 pub use batch::Batch;
 pub use vertices::BrushMode;
 

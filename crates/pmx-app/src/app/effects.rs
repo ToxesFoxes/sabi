@@ -59,10 +59,91 @@ type Key = (u64, u64, u64, u64, u8);
 #[cfg(windows)]
 type Loaded = (TextureKey, Option<TextureImage>);
 
+/// «Параметры эффекта» прежнего вида: то, что хранит файл `fx.xml`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FxInfo {
+    pub enable: bool,
+    pub watch: bool,
+    pub edge: bool,
+    /// Файл эффекта; без него модель рисуется как в MMD.
+    pub path: Option<PathBuf>,
+}
+
+impl FxInfo {
+    pub fn to_xml(&self) -> String {
+        let path = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let path = path.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        format!(
+            "<?xml version=\"1.0\"?>\r\n<FxInfo xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\r\n  <Enable>{}</Enable>\r\n  <IsDefault>{}</IsDefault>\r\n  <WatchFx>{}</WatchFx>\r\n  <EdgeDraw>{}</EdgeDraw>\r\n  <FxPath>{path}</FxPath>\r\n</FxInfo>",
+            self.enable,
+            self.path.is_none(),
+            self.watch,
+            self.edge,
+        )
+    }
+
+    pub fn from_xml(text: &str) -> Option<Self> {
+        text.contains("<FxInfo").then_some(())?;
+        let value = |name: &str| {
+            let (_, rest) = text.split_once(&format!("<{name}>"))?;
+            Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+        };
+        let on = |name| value(name).is_some_and(|v| v == "true" || v == "1");
+        let path = value("FxPath").unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        Some(Self {
+            enable: on("Enable"),
+            watch: on("WatchFx"),
+            edge: on("EdgeDraw"),
+            path: (!on("IsDefault") && !path.is_empty()).then(|| path.into()),
+        })
+    }
+}
+
+/// Окно «Параметры эффекта».
+pub(super) struct Fx {
+    /// Что стояло, когда окно открыли; пока оно закрыто — ничего.
+    pub before: Option<FxInfo>,
+    pub known: Vec<PathBuf>,
+    pub path: Option<PathBuf>,
+    pub watch: bool,
+    pub edge: bool,
+    /// Стандартные настройки уже применены.
+    started: bool,
+}
+
+impl Default for Fx {
+    fn default() -> Self {
+        Self { before: None, known: Vec::new(), path: None, watch: true, edge: true, started: false }
+    }
+}
+
+impl Fx {
+    /// Взять файл эффекта, если он есть.
+    pub fn choose(&mut self, path: PathBuf) {
+        if path.is_file() {
+            if !self.known.contains(&path) {
+                self.known.push(path.clone());
+            }
+            self.path = Some(path);
+        }
+    }
+
+    pub fn take(&mut self, info: &FxInfo) {
+        (self.watch, self.edge) = (info.watch, info.edge);
+        match &info.path {
+            Some(path) => self.choose(path.clone()),
+            None => self.path = None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     shown: bool,
     pub on: bool,
+    pub fx: Fx,
+    /// Эффект сейчас собирается.
+    building: bool,
     list: Vec<Item>,
     problem: Option<String>,
     checked: Option<Instant>,
@@ -86,6 +167,19 @@ struct Live {
 }
 
 impl Effects {
+    pub fn building(&self) -> bool {
+        self.building
+    }
+
+    /// Почему не собрался эффект или не работает движок.
+    pub fn failure(&self) -> Option<String> {
+        #[cfg(windows)]
+        let broken = self.list.iter().find_map(|i| i.loaded.as_ref()?.as_ref().err());
+        #[cfg(not(windows))]
+        let broken = None;
+        self.problem.as_ref().or(broken).cloned()
+    }
+
     /// Сетка и картинки у движка от прежней модели.
     pub fn forget_textures(&mut self) {
         #[cfg(windows)]
@@ -102,12 +196,49 @@ impl Effects {
 
 impl App {
     pub(super) fn show_effects(&mut self) {
-        self.effects.shown = true;
+        if self.legacy() {
+            let effects = &mut self.effects;
+            if let Some(path) = effects.list.first().map(|i| i.path.clone()) {
+                effects.fx.choose(path);
+            }
+            self.effects.fx.before = Some(self.fx_info());
+        } else {
+            self.effects.shown = true;
+        }
+    }
+
+    pub(super) fn fx_info(&self) -> FxInfo {
+        let fx = &self.effects.fx;
+        FxInfo { enable: self.effects.on, watch: fx.watch, edge: fx.edge, path: fx.path.clone() }
+    }
+
+    /// Начать рисовать с эффектом из «Параметров эффекта».
+    pub(super) fn apply_fx(&mut self) {
+        let path = self.effects.fx.path.clone();
+        self.effects.problem = None;
+        if path.as_ref().is_some_and(|p| !p.is_file()) {
+            self.error = Some(t!("Файл эффекта не найден.").to_owned());
+            self.effects.on = false;
+            return;
+        }
+        self.effects.list = path.into_iter().map(|p| Item::new(p, Scope::Whole)).collect();
+        self.effects.on = true;
     }
 
     /// Эффекты только что открытой модели, как в MME: назначения из `.emd`, иначе
     /// одноимённый `.fx` рядом с ней, иначе запомненные для всех моделей.
     pub(super) fn pick_effects(&mut self, model: Option<&PathBuf>) {
+        if self.legacy() {
+            // Старый редактор не ищет эффектов рядом с моделью: один раз берёт стандартные настройки, а дальше — что выбрали.
+            if !std::mem::replace(&mut self.effects.fx.started, true)
+                && let Some(info) = self.settings.old_effect.clone()
+            {
+                self.effects.fx.take(&info);
+                self.apply_fx();
+                self.effects.on &= info.enable;
+            }
+            return;
+        }
         let near = |extension: &str| model.map(|m| m.with_extension(extension)).filter(|p| p.is_file());
         if let Some(emd) = near("emd") {
             self.read_effects(&emd);
@@ -120,6 +251,10 @@ impl App {
 
     /// Подключить эффект и включить показ с эффектами.
     pub fn add_effect(&mut self, path: PathBuf, materials: Option<Vec<usize>>) {
+        if self.legacy() && materials.is_none() {
+            self.effects.fx.choose(path);
+            return self.apply_fx();
+        }
         self.effects.list.push(Item::new(path, materials.map_or(Scope::Whole, Scope::Materials)));
         self.effects.on = true;
     }
@@ -130,6 +265,9 @@ impl App {
 
     pub(super) fn toggle_effects(&mut self) {
         self.effects.on ^= true;
+        if self.legacy() && self.effects.on {
+            self.apply_fx();
+        }
     }
 
     /// Прочитать файлы эффектов заново.
@@ -351,6 +489,7 @@ impl App {
     pub(super) fn effect_picture(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Option<Picture> {
         use crate::settings::OldMode;
         use pmx_effect::Failure;
+        self.effects.building = false;
         let wanted = self.effects.on && self.effects.list.iter().any(|i| i.on);
         if !wanted
             || self.model.is_none()
@@ -380,9 +519,10 @@ impl App {
     }
 
     fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
-        use pmx_effect::{Compiler, Control, Engine, Failure, Frame, Object, Order, Paint};
+        use pmx_effect::{Compiler, Control, EdgeSource, Engine, Failure, Frame, Object, Order, Paint};
         let background = crate::theme::view_background(&self.settings, ui.visuals().dark_mode);
         let options = self.prepare_options();
+        let legacy = self.legacy();
         let Some(model) = &self.model else { return Ok(None) };
         let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
         if live.engine.is_none() {
@@ -400,13 +540,15 @@ impl App {
         let wake: pmx_effect::Wake = std::sync::Arc::new(move || ctx.request_repaint());
         for item in self.effects.list.iter_mut().filter(|i| i.on) {
             // Большие эффекты собираются в стороне: до готовности рисует прежний.
-            if check && item.loaded.is_some() && !item.old {
+            let watch = !legacy || self.effects.fx.watch;
+            if check && watch && item.loaded.is_some() && !item.old {
                 item.old = compiler.refresh(&item.path);
             }
             if (item.loaded.is_none() || item.old) && compiler.ready(&item.path, &wake) {
                 item.old = false;
                 item.loaded = Some(engine.load(&item.path));
             }
+            self.effects.building |= item.loaded.is_none();
         }
 
         // Поза: движение, предпросмотр морфов или исходная.
@@ -418,7 +560,7 @@ impl App {
             let mut materials = shown.map_or_else(|| describe_materials(pmx), |(pose, _)| posed_materials(pmx, pose));
             let posed = shown.map(|(_, posed)| posed_vertices(pmx, posed));
             let same_mesh = live.key.is_some_and(|k| (k.0, k.3) == (key.0, key.3));
-            let hidden = model.masked_faces();
+            let hidden = model.hidden_faces(legacy);
             let (indices, ranges) = pmx_render::visible_faces(pmx, &hidden);
             for (m, range) in materials.iter_mut().zip(ranges) {
                 (m.index_start, m.index_count) = (range.start, range.end - range.start);
@@ -554,6 +696,11 @@ impl App {
             smooth: true,
             late: false,
             edges: self.show_edges,
+            edge_source: match (legacy, self.effects.fx.edge) {
+                (false, _) => EdgeSource::Mme,
+                (true, true) => EdgeSource::Usual,
+                (true, false) => EdgeSource::Effect,
+            },
             edge_scale: show.edge_scale,
             time,
             elapsed,

@@ -475,6 +475,7 @@ impl Effects {
             smooth: scene.smooth,
             late,
             edges: scene.shown.finish,
+            edge_source: Default::default(),
             edge_scale: 1.0,
             time,
             elapsed,

@@ -1,11 +1,9 @@
-//! Небольшие окна прежнего вида: имена, теги, кадры на одной картинке,
-//! копирование UV и область декали.
+//! Небольшие окна прежнего вида: имена, теги, копирование UV и область декали.
 
 use pmx_doc::names::{self, Language};
 use pmx_doc::ops::classic;
 use pmx_doc::tags;
 
-use super::morph::{PANELS, add_morph};
 use super::tool::tool;
 use super::*;
 
@@ -31,17 +29,6 @@ pub(in crate::app) struct Little {
     value: String,
     place: usize,
     breaks: [bool; 2],
-    // Кадры.
-    sixteen: bool,
-    frame: usize,
-    texture: Option<usize>,
-    frame_names: String,
-    map_uv: bool,
-    skip_empty: bool,
-    margin: [f32; 2],
-    shift: [f32; 2],
-    panel: usize,
-    join: bool,
     // Копирование UV и декаль.
     from: usize,
     to: usize,
@@ -62,16 +49,6 @@ impl Default for Little {
             value: String::new(),
             place: 1,
             breaks: [true, false],
-            sixteen: false,
-            frame: 0,
-            texture: None,
-            frame_names: String::new(),
-            map_uv: true,
-            skip_empty: true,
-            margin: [0.0; 2],
-            shift: [0.0; 2],
-            panel: 0,
-            join: true,
             from: 0,
             to: 1,
             corner: None,
@@ -124,7 +101,7 @@ impl App {
         }
         self.old_names(ctx);
         self.old_tags(ctx);
-        self.old_frames(ctx);
+        self.frames_ui(ctx);
         self.old_copy_uv(ctx);
         self.old_decal(ctx);
     }
@@ -315,159 +292,6 @@ impl App {
         if !open {
             self.tag_rows = None;
         }
-    }
-
-    /// Анимация кадрами: на картинке несколько клеток, морфы сдвигают развёртку в свою.
-    fn old_frames(&mut self, ctx: &egui::Context) {
-        if !self.dialogs.frames {
-            return;
-        }
-        let chosen = self.selected_vertices();
-        let Some(model) = &self.model else { return };
-        let p = model.doc.pmx();
-        let material = model.selection.material.primary().filter(|m| *m < p.materials.len());
-        let (s, pictures) = (&mut self.form.little, &mut self.dialogs.pictures);
-        let (mut open, mut create, mut load) = (true, false, false);
-        tool(ctx, t!("UV наложение"), vec2(375.0, 441.0), &mut open, |f| {
-            f.label(15.0, 15.0, 131.0, t!("Вершин и материал:"));
-            let of = material.map_or("—", |m| p.materials[m].name.as_str());
-            f.name(150.0, 15.0, 219.0, &format!("{} / {of}", chosen.len()));
-            load = f.press(9.0, 35.0, 89.0, 23.0, t!("Текстура…"));
-            let own = material.and_then(|m| usize::try_from(p.materials[m].texture).ok());
-            s.texture = s.texture.filter(|t| *t < p.textures.len()).or(own);
-            f.name(104.0, 40.0, 179.0, s.texture.map_or("—", |t| p.textures[t].as_str()));
-            f.when(own.is_some(), |f| {
-                if f.press(291.0, 35.0, 78.0, 23.0, t!("←Матер")) {
-                    s.texture = own;
-                }
-            });
-            f.group(12.0, 93.0, 112.0, 48.0, t!("Число кадров"));
-            for (x, title, on) in [(29.0, "4", false), (73.0, "16", true)] {
-                if f.radio(x, 113.0, 36.0, title, s.sixteen == on) {
-                    s.sixteen = on;
-                }
-            }
-            let side = if s.sixteen { 4 } else { 2 };
-            s.frame = s.frame.min(side * side - 1);
-            f.label(174.0, 94.0, 73.0, t!("Просмотр"));
-            if let Some(v) = f.int(t!("Кадр"), 248.0, 91.0, 48.0, s.frame as i32) {
-                s.frame = v.clamp(0, (side * side - 1) as i32) as usize;
-            }
-            if f.press(300.0, 88.0, 30.0, 23.0, "<<") {
-                s.frame = (s.frame + side * side - 1) % (side * side);
-            }
-            if f.press(332.0, 88.0, 30.0, 23.0, ">>") {
-                s.frame = (s.frame + 1) % (side * side);
-            }
-            let rect = f.at(198.0, 113.0, 152.0, 134.0);
-            let cell = 1.0 / side as f32;
-            if let Some((picture, _)) = s.texture.and_then(|t| pictures.picture(ctx, model, t)) {
-                let at = pos2((s.frame % side) as f32 * cell, (s.frame / side) as f32 * cell);
-                f.c.ui.painter().image(picture.id(), rect, Rect::from_min_size(at, vec2(cell, cell)), Color32::WHITE);
-            }
-            f.c.ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
-            f.label(10.0, 152.0, 160.0, t!("Имена, без нулевого кадра"));
-            let rect = f.at(12.0, 167.0, 152.0, 202.0);
-            if let Some(v) = f.area(t!("Имена кадров"), rect, &s.frame_names) {
-                s.frame_names = v;
-            }
-            f.group(177.0, 253.0, 186.0, 116.0, t!("Настройки"));
-            if f.check(186.0, 271.0, 172.0, t!("Развернуть в первый кадр"), s.map_uv) {
-                s.map_uv ^= true;
-            }
-            if f.check(186.0, 293.0, 172.0, t!("Пропускать без имени"), s.skip_empty) {
-                s.skip_empty ^= true;
-            }
-            for (y, title, values) in [(316.0, t!("Отступ, %"), &mut s.margin), (343.0, t!("Сдвиг UV"), &mut s.shift)] {
-                f.label(186.0, y + 3.0, 56.0, title);
-                if let Some(typed) = f.row(title, &[243.0, 308.0], y, 46.0, values, 1.0) {
-                    typed.put(values);
-                }
-            }
-            if f.press(9.0, 407.0, 57.0, 23.0, t!("Сброс")) {
-                let kept = std::mem::take(s);
-                *s = Little { list: kept.list, text: kept.text, tag: kept.tag, value: kept.value, place: kept.place, ..Little::default() };
-            }
-            f.label(74.0, 412.0, 54.0, t!("Группа:"));
-            let panels = [t!("Брови"), t!("Глаза"), t!("Губы"), t!("Другое")].map(str::to_owned);
-            if let Some(n) = f.combo(t!("Группа морфов"), 130.0, 409.0, 92.0, &panels, Some(s.panel)) {
-                s.panel = n;
-            }
-            f.when(!chosen.is_empty(), |f| create = f.press(228.0, 407.0, 75.0, 23.0, t!("Создать")));
-            if f.check(312.0, 411.0, 60.0, t!("Флип"), s.join) {
-                s.join ^= true;
-            }
-        });
-        self.dialogs.frames = open;
-        if load
-            && let Some(path) = rfd::FileDialog::new().add_filter(t!("Картинки"), &["png", "bmp", "jpg", "jpeg", "tga", "dds"]).pick_file()
-        {
-            let Some(model) = &mut self.model else { return };
-            let name = path.strip_prefix(model.base_dir()).unwrap_or(&path).to_string_lossy().replace('/', "\\");
-            let known = model.doc.pmx().textures.iter().position(|t| *t == name);
-            self.form.little.texture = known.or_else(|| {
-                model.doc.edit("Добавить текстуру", List::Textures.sections(), |p| {
-                    p.textures.push(name);
-                    Some(p.textures.len() - 1)
-                })
-            });
-        }
-        if create {
-            self.create_frames(&chosen, material);
-        }
-    }
-
-    fn create_frames(&mut self, chosen: &[usize], material: Option<usize>) {
-        let s = &self.form.little;
-        let side = if s.sixteen { 4 } else { 2 };
-        let cell = 1.0 / side as f32;
-        let (margin, shift, join) = (s.margin.map(|m| m / 100.0 * cell), s.shift, s.join);
-        let lines: Vec<&str> = s.frame_names.lines().map(str::trim).collect();
-        let named: Vec<(usize, String)> = (1..side * side)
-            .filter_map(|n| match lines.get(n - 1).filter(|l| !l.is_empty()) {
-                Some(name) => Some((n, (*name).to_owned())),
-                None => (!s.skip_empty).then(|| (n, format!("UVSkin{n}"))),
-            })
-            .collect();
-        if named.is_empty() {
-            self.say(t!("Впишите имена кадров или снимите «Пропускать без имени»"));
-            return;
-        }
-        let panel = PANELS[s.panel.min(3)];
-        let (map, texture) = (s.map_uv, s.texture);
-        if map {
-            let kept = std::mem::replace(&mut self.classic.decal, [margin[0], cell - margin[0], margin[1], cell - margin[1]]);
-            self.decal();
-            self.classic.decal = kept;
-        }
-        let flip = join && self.document().is_some_and(|d| d.pmx().header.version > 2.05);
-        let sections = Sections::MATERIALS | List::Morphs.sections();
-        let made = self.edit("Морфы кадров", sections, |p| {
-            if let (Some(m), Some(t)) = (material, texture) {
-                p.materials[m].texture = t as i32;
-            }
-            let mut made = Vec::new();
-            for (n, name) in named {
-                let offset = [(n % side) as f32 * cell + shift[0], (n / side) as f32 * cell + shift[1], 0.0, 0.0];
-                let offsets = chosen.iter().map(|&v| pmx::UvOffset { vertex: v as u32, offset }).collect();
-                let offsets = MorphOffsets::Uv { channel: 0, offsets };
-                made.push(add_morph(p, pmx::Morph { name, name_en: String::new(), panel, offsets }));
-            }
-            if flip {
-                let rows = made.iter().map(|m| pmx::GroupOffset { morph: *m as i32, ratio: 1.0 }).collect();
-                add_morph(
-                    p,
-                    pmx::Morph { name: "UVSkinFlip".to_owned(), name_en: String::new(), panel, offsets: MorphOffsets::Flip(rows) },
-                );
-            }
-            made
-        });
-        let made = made.unwrap_or_default();
-        if let Some(model) = &mut self.model {
-            model.reconcile();
-            model.selection.morph.set(made.first().copied());
-        }
-        self.say(t!("Создано морфов: {}", made.len()));
     }
 
     fn old_copy_uv(&mut self, ctx: &egui::Context) {

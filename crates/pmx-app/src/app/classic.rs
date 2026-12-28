@@ -415,19 +415,23 @@ impl App {
     /// Видимая камерой область выбранных вершин ложится на заданную область текстуры.
     pub(super) fn decal(&mut self) {
         let [u0, u1, v0, v1] = self.classic.decal;
-        let view = PickView::new(&self.camera, self.view_rect.width(), self.view_rect.height());
-        let chosen = self.selected_vertices();
-        let Some(p) = self.document().map(Document::pmx) else { return };
-        let seen: Vec<(usize, Vec2)> = chosen.iter().filter_map(|v| Some((*v, view.project(p.vertices[*v].position)?))).collect();
-        let (low, high) = seen.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(l, h), (_, at)| (l.min(*at), h.max(*at)));
-        let size = (high - low).max(Vec2::splat(1e-6));
+        let seen = self.seen_box(&self.selected_vertices());
         self.edit("UV-декаль", Sections::VERTICES, |p| {
-            for (v, at) in &seen {
-                let share = (*at - low) / size;
+            for (v, share) in &seen {
                 p.vertices[*v].uv = [u0 + (u1 - u0) * share.x, v0 + (v1 - v0) * share.y];
             }
         });
         self.say(t!("Развёрнуто вершин: {}", seen.len()));
+    }
+
+    /// Где на экране стоят вершины: доли прямоугольника, который они занимают.
+    pub(super) fn seen_box(&self, vertices: &[usize]) -> Vec<(usize, Vec2)> {
+        let view = PickView::new(&self.camera, self.view_rect.width(), self.view_rect.height());
+        let Some(p) = self.document().map(Document::pmx) else { return Vec::new() };
+        let seen: Vec<(usize, Vec2)> = vertices.iter().filter_map(|v| Some((*v, view.project(p.vertices[*v].position)?))).collect();
+        let (low, high) = seen.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(l, h), (_, at)| (l.min(*at), h.max(*at)));
+        let size = (high - low).max(Vec2::splat(1e-6));
+        seen.into_iter().map(|(v, at)| (v, (at - low) / size)).collect()
     }
 
     pub(super) fn ask_decal(&mut self) {

@@ -15,6 +15,7 @@ pub mod frames;
 mod history;
 pub mod lost;
 pub mod merge;
+pub mod mirror_weights;
 pub mod morphs;
 pub mod names;
 pub mod ops;

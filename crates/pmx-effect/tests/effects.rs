@@ -102,6 +102,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         smooth: true,
         late: false,
         edges: false,
+        edge_source: Default::default(),
         edge_scale: 1.0,
         time: 0.0,
         elapsed: 0.0,

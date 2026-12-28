@@ -75,6 +75,10 @@ mod when {
     pub fn model(a: &App) -> bool {
         a.model.is_some()
     }
+    /// Окно прежнего вида открывается и без выбранных вершин.
+    pub fn frames(a: &App) -> bool {
+        if a.legacy() { model(a) } else { vertices(a) }
+    }
     pub fn vertices(a: &App) -> bool {
         a.model.as_ref().is_some_and(|m| m.vertex_selection.contains(&true))
     }
@@ -248,7 +252,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Перенести веса с модели…", "Выбранные вершины получают веса ближайшей поверхности другой модели; кости сопоставляются по именам", "", when::vertices, |a, _| a.transfer_dialog()).below(),
     c(M::Mesh, P::Mesh, "Веса по близости костей…", "Привязать выбранные вершины к ближайшим костям: к выбранным, а без выбора — к любым", "", when::vertices, |a, _| a.ask("Веса по близости костей", &[("Мягкость, 0…1", 0.5, 0.01), ("Костей на вершину, 1…4", 2.0, 0.05)], |a, v| a.weights_by_distance(v[0], v[1]))),
     c(M::Mesh, P::Mesh, "Сгладить веса", "Веса выбранных вершин — среднее с соседями по граням", "", when::vertices, |a, _| a.count_edit("Сгладить веса", Sections::VERTICES, |p, v, _| pmx_doc::weights::smooth(p, &v.iter().map(|i| (*i, 1.0)).collect::<Vec<_>>()))),
-    c(M::Mesh, P::Mesh, "Отразить веса", "Выбранные вершины получают веса вершин с другой стороны модели", "", when::vertices, |a, _| a.count_edit("Отразить веса", Sections::VERTICES, |p, v, t| pmx_doc::weights::mirror(p, v, t.mirror_tolerance).copied)),
+    c(M::Mesh, P::Mesh, "Отразить веса", "Выбранные вершины получают веса вершин с другой стороны модели", "", when::vertices, |a, _| if a.legacy() { a.ask_mirror() } else { a.count_edit("Отразить веса", Sections::VERTICES, |p, v, t| pmx_doc::weights::mirror(p, v, t.mirror_tolerance).copied) }),
     c(M::Mesh, P::Mesh, "Кисть весов", "Левая кнопка в 3D-виде красит вес кости, выбранной на вкладке «Вершины»", "Alt+4", when::model, |a, _| a.toggle_brush()).switch(|a| a.vertex_tools.brush),
     c(M::Mesh, P::Mesh, "Взять из другой модели…", "Развёртка, нормали, веса или положения вершин копии той же модели", "", when::model, |a, _| a.take_dialog()),
 
@@ -281,7 +285,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Morphs, P::Morphs, "Собрать в переключатель", "Флип-морф из выбранных, только PMX 2.1", "", when::morphs, |a, _| a.group_morphs(true)),
     c(M::Morphs, P::Morphs, "Морф из позы", "Костный морф из нынешней ручной позы", "", when::posing, |a, _| a.morph_from_pose()).below(),
     c(M::Morphs, P::Morphs, "Морф из другой модели…", "Вершинный морф из разницы с моделью, у которой те же вершины сдвинуты", "", when::model, |a, _| a.difference_dialog()),
-    c(M::Morphs, P::Morphs, "Морфы кадров…", "Анимация листом кадров: по UV-морфу на каждый кадр для выбранных вершин", "", when::vertices, |a, _| if a.legacy() { a.dialogs.frames ^= true } else { a.ask("Морфы кадров", &[("Столбцов", 4.0, 0.05), ("Строк", 4.0, 0.05), ("Кадров", 16.0, 0.05)], |a, v| a.sprite_morphs(v[0], v[1], v[2])) }),
+    c(M::Morphs, P::Morphs, "Морфы кадров…", "Анимация листом кадров: по UV-морфу на каждый кадр для выбранных вершин", "", when::frames, |a, _| if a.legacy() { a.dialogs.frames ^= true } else { a.ask("Морфы кадров", &[("Столбцов", 4.0, 0.05), ("Строк", 4.0, 0.05), ("Кадров", 16.0, 0.05)], |a, v| a.sprite_morphs(v[0], v[1], v[2])) }),
 
     // ── Физика ──
     c(M::Physics, P::Physics, "Шар вокруг вершин", "Тело-шар, охватывающее выбранные вершины", "", when::vertices, |a, _| a.body_from_vertices(pmx::BodyShape::Sphere)),
@@ -422,6 +426,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Morphs, "Регулятор морфа…", "Ползунки всех морфов по панелям", "", when::model, |a, _| a.dialogs.morphs ^= true).switch(|a| a.dialogs.morphs),
     c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
     c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),
+    c(M::Classic, P::Uv, "Картинка из кадров…", "Сложить до шестнадцати картинок в одну сеткой 2×2 или 4×4", "", when::always, |a, _| a.ask_joined_picture()),
     c(M::Classic, P::Uv, "Скопировать UV между наборами…", "Перенести развёртку выбранных вершин в дополнительный набор или обратно", "", when::vertices, |a, _| a.ask_copy_uv()),
     c(M::Classic, P::Mesh, "Усечь в новый материал", "Выбранные грани собираются в один новый материал", "", when::vertices, |a, _| a.truncate_faces(false)),
     c(M::Classic, P::Mesh, "Усечь, оторвав вершины", "То же, но у вынесенных граней свои вершины", "", when::vertices, |a, _| a.truncate_faces(true)),

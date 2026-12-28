@@ -5194,15 +5194,101 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     shot(&mut harness, "область-декали");
     press(&mut harness, Role::Button, "OK");
 
+    // Выбраны грани двух материалов: окно ждёт, пока останется один.
     run(&mut harness, "Морфы кадров…");
-    fill(&mut harness, "Имена кадров", "кадр");
+    assert!(harness.get_by_role_and_label(Role::Button, "Создать").accesskit_node().is_disabled());
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let sheet = fixture.dir.join("кадры.png");
+    let mut picture = image::RgbImage::from_pixel(64, 64, image::Rgb([200, 40, 40]));
+    (0..32 * 32).for_each(|n| picture.put_pixel(32 + n % 32, n / 32, image::Rgb([40, 160, 40])));
+    picture.save(&sheet).unwrap();
+    harness.state_mut().frame_sheet(&ctx, sheet.clone());
+    fill(&mut harness, "Имена кадров", "кадр\n\nтретий");
+    fill(&mut harness, "Обрез сбоку", "8");
+    harness.key_press(Key::Enter);
+    harness.run();
+    press(&mut harness, Role::Button, ">>");
     shot(&mut harness, "кадры");
     let morphs = pmx(&harness).morphs.len();
     press(&mut harness, Role::Button, "Создать");
-    assert_eq!(pmx(&harness).morphs.len(), morphs + 1);
+    press(&mut harness, Role::Button, "OK");
+    let p = pmx(&harness);
+    let added = &p.morphs[morphs..];
+    assert_eq!(added.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["кадр", "третий", "UVSkinFlip"]);
+    let mmd_format::pmx::MorphOffsets::Uv { offsets, .. } = &added[1].offsets else { panic!("морф развёртки") };
+    assert_eq!((offsets.len(), offsets[0].offset), (3, [0.5, 0.5, 0.0, 0.0]));
+    assert_eq!(p.textures[p.materials[0].texture as usize], "кадры.png");
+    let across = |v: usize| p.vertices[v].uv[0];
+    assert!([across(0), across(1), across(2)].iter().all(|u| (0.1249..0.3751).contains(u)), "поле в 8 точек из 64");
+    run(&mut harness, "Закрыть дополнительные окна");
+
+    run(&mut harness, "Картинка из кадров…");
+    harness.state_mut().add_pictures(&ctx, vec![sheet.clone(), sheet.clone(), sheet]);
+    harness.run();
+    shot(&mut harness, "картинка-из-кадров");
+    harness.state_mut().run_command("Закрыть дополнительные окна", &ctx);
+    harness.run();
     run(&mut harness, "Закрыть дополнительные окна");
     run(&mut harness, "Просмотр текстуры…");
     shot(&mut harness, "просмотр-текстур");
+}
+
+#[test]
+fn legacy_weight_mirror_works_through_its_window() {
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отразить-вес", |p| p.vertices[1].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    // Вершина напротив первой: чужая половина, без своих весов.
+    let at = pmx(&harness).vertices[1].position;
+    let other = pmx(&harness).vertices.iter().position(|v| v.position[0] == -at[0] && v.position[1] == at[1]).unwrap();
+    harness.state_mut().pick_vertices([other]);
+    run(&mut harness, "Отразить веса");
+    shot(&mut harness, "отразить-веса");
+    press_now(&mut harness, "Пуск");
+    for _ in 0..200 {
+        harness.step();
+        if harness.query_by_label("Пуск").is_none() && pmx(&harness).vertices[other].skinning != (Skinning::Bdef1 { bone: 0 }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    harness.run();
+    assert_eq!(pmx(&harness).vertices[other].skinning, Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    assert!(harness.query_by_label("Пуск").is_none(), "после расчёта окно закрывается само");
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).vertices[other].skinning, Skinning::Bdef1 { bone: 0 });
+}
+
+#[test]
+fn legacy_effect_window_keeps_one_effect_and_its_file() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-эффект");
+    let effect = fixture.dir.join("a & b.fx");
+    std::fs::write(&effect, "это не эффект").unwrap();
+    let info = pmx_app::FxInfo { enable: true, watch: false, edge: true, path: Some(effect.clone()) };
+    let xml = info.to_xml();
+    assert!(xml.contains("a &amp; b.fx") && xml.contains("<IsDefault>false</IsDefault>"));
+    assert_eq!(pmx_app::FxInfo::from_xml(&xml), Some(info));
+    let file = fixture.dir.join("fx.xml");
+    std::fs::write(&file, xml).unwrap();
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let shown = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "Файл эффекта").value().unwrap_or_default();
+    run(&mut harness, "Эффекты (.fx)…");
+    assert_eq!(shown(&harness), "[デフォルトエフェクト]");
+    harness.state_mut().load_fx(&file);
+    harness.run();
+    assert!(shown(&harness).ends_with("a & b.fx"));
+    shot(&mut harness, "параметры-эффекта");
+    press(&mut harness, Role::Button, "Отмена");
+    run(&mut harness, "Эффекты (.fx)…");
+    assert_eq!(shown(&harness), "[デフォルトエフェクト]", "отмена возвращает прежнее");
+    press(&mut harness, Role::Button, "OK");
+    assert!(harness.query_by_label("Файл эффекта").is_none());
 }
 
 #[test]

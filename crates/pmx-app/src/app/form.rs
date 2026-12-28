@@ -6,9 +6,12 @@
 mod anchors;
 mod archive;
 mod check;
+mod effect;
+mod frames;
 pub(super) mod kinds;
 mod little;
 mod look;
+mod mirror;
 mod model;
 pub(super) mod morph;
 mod paint;
@@ -119,6 +122,8 @@ pub(super) struct FormState {
     paint: paint::Paint,
     shaping: morph::Shaping,
     little: little::Little,
+    pub frames: frames::Frames,
+    pub mirror: mirror::Mirror,
 }
 
 impl FormState {

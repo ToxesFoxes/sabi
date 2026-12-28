@@ -425,6 +425,8 @@ pub struct Settings {
     pub plugin_folder: Option<PathBuf>,
     /// Эффекты, с которыми открывается каждая модель.
     pub default_effects: Vec<PathBuf>,
+    /// «Параметры эффекта» прежнего вида, сохранённые как стандартные.
+    pub old_effect: Option<crate::app::FxInfo>,
     /// Папка старого PMX Editor: через его библиотеки работают плагины `.dll`.
     pub old_editor: Option<PathBuf>,
     /// Человек согласился загружать плагины, которые Windows пометила как скачанные.
@@ -486,6 +488,7 @@ impl Default for Settings {
             floor: true,
             plugin_folder: None,
             default_effects: Vec::new(),
+            old_effect: None,
             old_editor: None,
             trust_downloaded: false,
             toon_folder: None,

@@ -41,6 +41,9 @@ impl App {
                     || !self.messages.is_empty()
                     || self.error.is_some()
                     || self.pending.is_some()
+                    || self.form.mirror.open
+                    || self.form.frames.picture.open
+                    || self.effects.fx.before.is_some()
                     || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
                     || self.player_app.as_ref().is_some_and(|child| child.waits_answer())
                     || self.second.as_ref().is_some_and(|child| child.waits_answer())

@@ -133,6 +133,18 @@ pub struct Cloth {
 /// `None` — как велит сам эффект, `Some(None)` — не рисовать.
 pub type Aside<'a> = dyn Fn(usize, &str, usize) -> Option<Option<Paint>> + 'a;
 
+/// Чем рисуется контур материалов с эффектом.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeSource {
+    /// Как в MME: техникой эффекта, а без неё — обычным контуром.
+    #[default]
+    Mme,
+    /// Всегда обычным контуром, если эффект не отключил его пустой техникой.
+    Usual,
+    /// Только техникой эффекта.
+    Effect,
+}
+
 pub struct Frame<'a> {
     pub width: u32,
     pub height: u32,
@@ -152,6 +164,7 @@ pub struct Frame<'a> {
     /// Кадры идут подряд: можно отдать предыдущий, не дожидаясь этого.
     pub late: bool,
     pub edges: bool,
+    pub edge_source: EdgeSource,
     pub edge_scale: f32,
     /// Часы и время движения, секунды, и сколько прошло с прошлого кадра.
     pub time: f32,
@@ -870,6 +883,15 @@ impl Engine {
         self.state(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA.0 as u32)?;
         self.cull(D3DCULL_CW)?;
         for m in shown.iter().filter(|m| frame.edges && mesh.materials[**m].edge) {
+            let own = paint.of(*m).and_then(|e| e.techniques.iter().find(|t| t.stage == Stage::Edge && t.covers(*m)));
+            let paint = match (frame.edge_source, own) {
+                (EdgeSource::Mme, _) => paint,
+                (EdgeSource::Effect, None) => continue,
+                (EdgeSource::Effect, Some(_)) => paint,
+                // Пустая техника контура значит «контура нет».
+                (EdgeSource::Usual, Some(own)) if own.passes.is_empty() => continue,
+                (EdgeSource::Usual, _) => &Paint::Plain,
+            };
             self.draw_part(object, mesh, paint, *m, Stage::Edge)?;
         }
         self.cull(D3DCULL_CCW)
