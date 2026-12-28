@@ -25,7 +25,11 @@ cargo run --release -p pmx-app
 cargo test --workspace
 ```
 
-Для команд и сценариев есть `sabi-cli` — отдельный архив в выпуске. Собрать: `carg run --release -p pmx-cli -- --help`.
+Для команд и сценариев есть `sabi-cli` — отдельный архив в выпуске. Собрать: `cargo run --release -p pmx-cli -- --help`.
+
+## Sabi Dance
+
+В этом же репозитории живёт **Sabi Dance** — замена самого MikuMikuDance на том же движке: сцены, движения, камера, физика, запись видео. Окно бывает двух видов: точь-в-точь как MMD и новое. Проекты `.pmm` общие с MMD. Собрать: `./dist.ps1 -Dance`.
 
 ## Лицензия
 
