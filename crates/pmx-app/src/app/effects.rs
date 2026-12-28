@@ -349,12 +349,14 @@ impl App {
 impl App {
     /// Кадр с эффектами или `None`, если их нет либо выбран служебный вид.
     pub(super) fn effect_picture(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Option<Picture> {
+        use crate::settings::OldMode;
         use pmx_effect::Failure;
         let wanted = self.effects.on && self.effects.list.iter().any(|i| i.on);
         if !wanted
             || self.model.is_none()
             || self.shading != Shading::Mmd
-            || (self.settings.display.wire && self.settings.display.wire_only)
+            || (self.settings.show().wire && self.settings.show().wire_only)
+            || (self.legacy() && !matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::SolidWire))
         {
             return None;
         }
@@ -487,7 +489,7 @@ impl App {
                 state[2] = if i.pointer.button_down(button) { 1.0 } else { 0.0 };
             }
         });
-        let show = self.settings.display;
+        let show = *self.settings.show();
         let (pose, weights) = (shown.map(|s| s.0), shown.map(|s| &s.0.morph_weights));
         let part = |name: &str| {
             let Some(i) = pmx.bones.iter().position(|b| b.name == name) else {

@@ -21,6 +21,10 @@ pub(crate) fn heat_color(weight: f32) -> [f32; 3] {
 impl App {
     /// Закрашивать ли поверхность весом выбранной кости.
     fn heat_shown(&self) -> bool {
+        use crate::settings::OldMode as M;
+        if self.legacy() && matches!(self.settings.show().old.mode, M::Weight | M::WeightType | M::Uv | M::Uva) {
+            return self.model.is_some();
+        }
         self.view_tab() == Tab::Vertices && self.vertex_tools.heat && self.vertex_tools.bone >= 0
     }
 
@@ -358,7 +362,7 @@ impl App {
         let Some(model) = &mut self.model else { return false };
         let pmx = model.doc.pmx();
         let (list, found): (List, Vec<usize>) = match kind {
-            Tab::Bones => (List::Bones, bones::bones_under(view, &self.bones, point, reach, self.settings.display.bone_size)),
+            Tab::Bones => (List::Bones, bones::bones_under(view, &self.bones, point, reach, self.settings.show().bone_size)),
             Tab::Bodies => {
                 let (origin, direction) = view.ray(point);
                 // Пока показана поза, тела ищут там, где они нарисованы.
@@ -450,12 +454,14 @@ impl App {
             Vec::new()
         };
         // Выбор относится к вкладке костей: на других красная кость сбивала бы с толку.
-        let selected = if self.view_kinds().contains(&Tab::Bones) { model.selection.bone.all() } else { Vec::new() };
+        // В прежнем виде выбранная кость красная всегда.
+        let selected = if self.legacy() || self.view_kinds().contains(&Tab::Bones) { model.selection.bone.all() } else { Vec::new() };
         let view = BoneView {
             pose: pose.map(|p| p.global.as_slice()),
             selected: &selected,
             moved: &moved,
-            hidden: self.settings.display.hidden_bones,
+            hidden: self.settings.show().hidden_bones,
+            strict: self.legacy(),
         };
         self.bones = bones::bone_handles(pmx, &view);
         if let Some(model) = &mut self.model {
@@ -465,7 +471,7 @@ impl App {
 
     /// Имя кости под указателем и кольцо вокруг её значка.
     fn paint_bone_hint(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, at: egui::Pos2) {
-        let size = self.settings.display.bone_size;
+        let size = self.settings.show().bone_size;
         let point = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
         let found = bones::bones_under(view, &self.bones, point, self.settings.mouse.reach + 1.0, size);
         let Some(handle) = found.first().and_then(|bone| self.bones.iter().find(|h| h.bone == *bone)) else { return };
@@ -492,9 +498,10 @@ impl App {
 
     /// Перестроить точки вершин в 3D-виде, если изменилось то, от чего они зависят.
     pub(super) fn update_points(&mut self) {
-        if !self.picks_vertices() {
+        if !self.picks_vertices() && !self.legacy() {
             return;
         }
+        let legacy = self.legacy();
         let morph = self.morph_editing();
         let Some(model) = &self.model else { return };
         let key = PointsKey {
@@ -504,21 +511,24 @@ impl App {
             preview: self.preview_serial,
             morph,
             mask: model.mask_version,
-            display: self.settings.display,
+            display: *self.settings.show(),
             weight_bone: if self.kind_on(Tab::Vertices) { self.vertex_tools.bone } else { -1 },
             hidden: model.hidden.clone(),
             heat: self.heat_shown(),
+            bones: if legacy { model.selection.bone.all() } else { Vec::new() },
+            eye: (legacy && self.vertex_tools.facing_only).then(|| self.camera.eye()),
         };
         if self.points_key.as_ref() == Some(&key) {
             return;
         }
-        let (positions, _) = self.shown_vertices();
+        let (positions, normals) = self.shown_vertices();
         let pmx = model.doc.pmx();
-        let pickable = model.pickable();
-        let show = self.settings.display;
+        let pickable = self.old_visible_vertices();
+        let facing = |i: usize| key.eye.is_none_or(|eye| (eye - Vec3::from(positions[i])).dot(normals[i].into()) > 0.0);
+        let show = *self.settings.show();
         let (dot_size, mark_size) = (show.dot_size, show.mark_size);
         let ([r, g, b], [mr, mg, mb]) = (show.dot_color, show.mark_color);
-        let (plain, chosen) = ([r, g, b, 0.5], [mr, mg, mb, 1.0]);
+        let (plain, chosen) = ([r, g, b, if legacy { 1.0 } else { 0.5 }], [mr, mg, mb, 1.0]);
         let weight_bone = usize::try_from(key.weight_bone).ok().filter(|b| *b < pmx.bones.len());
         // При правке морфа цветом выделены вершины, которые он уже сдвигает.
         let mut in_morph = vec![false; positions.len()];
@@ -530,7 +540,9 @@ impl App {
             }
         }
         let mut heat = Vec::new();
-        if let Some(bone) = weight_bone.filter(|_| self.heat_shown()) {
+        if legacy && self.heat_shown() && !self.vertex_tools.brush {
+            heat = self.old_heat(&positions);
+        } else if let Some(bone) = weight_bone.filter(|_| self.heat_shown()) {
             let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
             let masked = model.masked_faces();
             let shown = |n: usize| !masked.get(n).copied().unwrap_or(false);
@@ -548,10 +560,14 @@ impl App {
         let mut dots = Vec::with_capacity(positions.len());
         let mut marks = Vec::new();
         for (i, position) in positions.iter().enumerate() {
-            if !pickable[i] {
+            if !pickable[i] || !facing(i) {
                 continue;
             }
-            let lit = if morph.is_some() {
+            let lit = if legacy && show.old.weight_colors && morph.is_none() {
+                let weight: f32 = key.bones.iter().map(|b| pmx_doc::weights::weight_of(&pmx.vertices[i].skinning, *b as i32)).sum();
+                let [r, g, b] = if weight > 0.0 { heat_color(weight.min(1.0)) } else { show.old.none_color };
+                Some([r, g, b, 1.0])
+            } else if morph.is_some() {
                 in_morph[i].then_some([0.35, 1.0, 0.5, 1.0])
             } else {
                 // Вес выбранной кости показан цветом: от синего через зелёный к красному.
@@ -559,12 +575,13 @@ impl App {
                 let [r, g, b] = heat_color(weight);
                 (weight > 0.0).then_some([r, g, b, 1.0])
             };
-            let (color, size) = lit.map_or((plain, dot_size), |color| (color, dot_size + 1.5));
+            let lit_size = if legacy { dot_size } else { dot_size + 1.5 };
+            let (color, size) = lit.map_or((plain, dot_size), |color| (color, lit_size));
             dots.push(PointInstance { position: *position, size, color });
             if show.marks && model.vertex_selection[i] {
                 marks.push(PointInstance { position: *position, size: mark_size, color: chosen });
                 // У выбранной вершины её цвет виден в середине метки, а не закрыт ею.
-                if lit.is_some() {
+                if lit.is_some() && !legacy {
                     marks.push(PointInstance { position: *position, size: mark_size * 0.45, color });
                 }
             }
@@ -579,7 +596,13 @@ impl App {
     /// буферы видеокарты, результаты проверки, выбор в списках.
     pub(super) fn sync_model(&mut self, ctx: &egui::Context) {
         let options = self.prepare_options();
-        let (kinds, wire) = (self.view_kinds(), self.settings.display.wire);
+        let old = self.legacy().then(|| *self.settings.show());
+        // У тел, соединений и граней прежнего вида выделение своё.
+        let mut kinds = self.view_kinds();
+        kinds.retain(|kind| old.is_none() || *kind == Tab::SoftBodies);
+        use crate::settings::OldMode as M;
+        let colored = old.is_some_and(|show| show.old.mode == M::Wire);
+        let wire = old.map_or(self.settings.show().wire, |show| show.old.mode.has_wire());
         let Some(model) = &mut self.model else { return };
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let base_dir = model.base_dir();
@@ -615,15 +638,20 @@ impl App {
             model.mask_shown = model.mask_version;
         }
         if wire {
-            let key = (model.faces_serial, model.mask_version, model.hidden.clone());
+            let key = (model.faces_serial, model.mask_version, colored, model.hidden.clone());
             let stale = model.wire.as_ref().is_none_or(|(have, _)| *have != key);
             if stale {
-                model.wire = Some((key, model.shown_edges()));
+                model.wire = Some((key, if colored { Vec::new() } else { model.shown_edges() }));
             }
             if (stale || geometry || !model.wire_shown)
                 && let Some((_, edges)) = &model.wire
             {
-                self.renderer.set_wire(device, &mut model.gpu, edges);
+                if colored {
+                    let edges = model.material_edges();
+                    self.renderer.set_material_wire(device, &mut model.gpu, &edges);
+                } else {
+                    self.renderer.set_wire(device, &mut model.gpu, edges);
+                }
             }
         }
         model.wire_shown = wire;
@@ -677,7 +705,7 @@ impl App {
                         const LIMIT: usize = 50_000;
                         const COLOR: [f32; 4] = [1.0, 0.6, 0.1, 1.0];
                         let all = mesh::triangles(pmx);
-                        for number in mesh::selected_triangles(pmx, &model.vertex_selection).into_iter().take(LIMIT) {
+                        for number in model.chosen_faces().into_iter().take(LIMIT) {
                             let start = all[number].start;
                             let corner = |k: usize| pmx.vertices[pmx.faces[start + k] as usize].position;
                             for (from, to) in [(0, 1), (1, 2), (2, 0)] {
@@ -692,6 +720,11 @@ impl App {
             self.renderer.set_highlight(device, &mut model.gpu, &lines);
             model.highlighted = highlighted;
         }
+
+        self.apply_smoothing();
+        self.update_old_graphics();
+        let Some(model) = &mut self.model else { return };
+        let pmx = model.doc.pmx();
 
         // Проверка пересчитывается, когда правка закончена, а не на каждом
         // шаге перетаскивания ползунка.
@@ -711,17 +744,24 @@ impl App {
         self.view_area = whole;
         self.place_guests(ui.ctx());
         if !self.quad {
+            self.hot_pane = 0;
             self.pane_ui(ui, whole, 0, true);
         } else {
             ui.painter().rect_filled(whole, 0.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
-            let middle = whole.center();
+            let legacy = self.legacy();
+            let middle = if legacy { whole.min + whole.size() * self.old.cross } else { whole.center() };
             let gap = 1.0;
-            let panes = [
+            let mut panes = [
                 egui::Rect::from_min_max(egui::pos2(middle.x + gap, middle.y + gap), whole.max),
                 egui::Rect::from_min_max(whole.min, middle - egui::vec2(gap, gap)),
                 egui::Rect::from_min_max(egui::pos2(middle.x + gap, whole.min.y), egui::pos2(whole.max.x, middle.y - gap)),
                 egui::Rect::from_min_max(egui::pos2(whole.min.x, middle.y + gap), egui::pos2(middle.x - gap, whole.max.y)),
             ];
+            if legacy {
+                // Главный вид слева сверху, правее — сверху, под ним — сбоку и спереди.
+                panes = [panes[1], panes[0], panes[3], panes[2]];
+                self.old_cross(ui, whole);
+            }
             let (pointer, held) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_down() || i.pointer.any_released()));
             if !held && let Some(pane) = pointer.and_then(|at| panes.iter().position(|p| p.contains(at))) {
                 self.hot_pane = pane;
@@ -730,13 +770,16 @@ impl App {
                 if pane > 0 {
                     std::mem::swap(&mut self.camera, &mut self.side_cameras[pane - 1]);
                 }
-                self.pane_ui(ui, rect, pane, pane == self.hot_pane);
+                self.pane_ui(ui, rect, pane, pane == self.hot_pane && !self.is_crossing());
                 if pane > 0 {
                     std::mem::swap(&mut self.camera, &mut self.side_cameras[pane - 1]);
+                    if legacy {
+                        continue;
+                    }
                     let title = ["", t!("Спереди"), t!("Сбоку"), t!("Сверху")][pane];
                     let color = ui.visuals().weak_text_color();
                     ui.painter().text(
-                        rect.right_bottom() - egui::vec2(8.0, if pane == 3 && !self.legacy() { 56.0 } else { 6.0 }),
+                        rect.right_bottom() - egui::vec2(8.0, if pane == 3 { 56.0 } else { 6.0 }),
                         egui::Align2::RIGHT_BOTTOM,
                         title,
                         egui::FontId::proportional(13.0),
@@ -745,6 +788,7 @@ impl App {
                 }
             }
         }
+        self.sync_sides();
         self.frame_model = false;
         self.frame_sides = false;
         if self.model.is_none() && self.loading.is_none() {
@@ -796,8 +840,14 @@ impl App {
 
         if pane == 0 {
             self.view_rect = rect;
-            self.camera.set_fov(self.settings.display.fov.to_radians());
+            if !self.legacy() {
+                self.camera.set_fov(self.settings.show().fov.to_radians());
+            } else if !self.camera.is_flat() {
+                self.camera.fov_y = self.settings.show().fov.to_radians();
+            }
         }
+        let legacy = self.legacy();
+        self.camera.depth = legacy.then(|| self.settings.show().old.depth);
         let view = PickView::new(&self.camera, rect.width(), rect.height());
         let primary = egui::PointerButton::Primary;
         // Модель плагина, за которую взялись мышью, забирает мышь себе.
@@ -806,7 +856,10 @@ impl App {
         let live = live && !taken;
 
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
-        let with_gizmo = (gizmo::has_gizmo(self.view_tab()) || self.morph_editing().is_some()) && self.model.is_some() && self.view.gizmo;
+        // В прежнем виде он остался только у морфов и позы: остальное двигает своя ручка.
+        let with_gizmo = ((gizmo::has_gizmo(self.view_tab()) && (!legacy || self.is_posing())) || self.morph_editing().is_some())
+            && self.model.is_some()
+            && self.view.gizmo;
         let posed = self.playback.is_some();
         // С кистью весов левая кнопка красит: манипулятор ей мешал бы.
         let cutting = self.knife.on && self.model.is_some();
@@ -835,7 +888,14 @@ impl App {
         }
 
         // Рамка с Ctrl выбирает кости, тела и соединения; без Ctrl левая кнопка вращает камеру.
-        let selecting = self.left_selects() || cutting || building || (self.picks_vertices() && brushing);
+        let free = legacy && live && !busy && !cutting && !building && !brushing && self.morph_editing().is_none();
+        if live && legacy {
+            if free {
+                self.handle_menu(&response);
+            }
+            self.old_mouse(ui, &response, rect, pane, &view, free);
+        }
+        let selecting = legacy || self.left_selects() || cutting || building || (self.picks_vertices() && brushing);
         let boxing = !busy && !selecting && self.box_objects(ui, &response, rect, &view);
 
         // Управление камерой.
@@ -847,13 +907,15 @@ impl App {
         } else {
             (egui::PointerButton::Secondary, egui::PointerButton::Middle)
         };
-        let rotating = (!selecting && !busy && !boxing && response.dragged_by(primary)) || response.dragged_by(turn);
-        if response.dragged_by(slide) || (rotating && shift) {
+        let rotating = (!selecting && !busy && !boxing && response.dragged_by(primary)) || (!legacy && response.dragged_by(turn));
+        if legacy {
+            // Камерой прежнего вида занят old_mouse.
+        } else if response.dragged_by(slide) || (rotating && shift) {
             self.camera.pan(delta.x * mouse.pan_speed, delta.y * mouse.pan_speed, height as f32);
         } else if rotating {
             self.camera.orbit(delta.x * mouse.rotate_speed, delta.y * mouse.rotate_speed);
         }
-        if response.hovered() {
+        if response.hovered() && !legacy {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
             if scroll != 0.0 {
                 self.camera.zoom(scroll / 40.0 * mouse.zoom_speed * if mouse.invert_zoom { -1.0 } else { 1.0 });
@@ -867,7 +929,7 @@ impl App {
         }
         // Как в PMX Editor: двойной щелчок правой кнопкой возвращает исходный вид — модель спереди
         // целиком, а с Ctrl переносит центр вращения на поверхность под указателем.
-        if response.double_clicked_by(egui::PointerButton::Secondary) && !shift {
+        if response.double_clicked_by(egui::PointerButton::Secondary) && !shift && !legacy {
             let under = response.interact_pointer_pos().filter(|_| ctrl).and_then(|at| self.surface_at(at - rect.min, &view));
             match under {
                 Some(point) => self.camera.target = point,
@@ -895,7 +957,7 @@ impl App {
             }
         } else if selecting && !busy && brushing {
             self.brush_in_view(ui, &response, rect);
-        } else if selecting && !busy {
+        } else if selecting && !busy && !free {
             self.select_in_view(ui, &response, rect);
         } else if live && !boxing {
             self.selection_rect = None;
@@ -923,7 +985,7 @@ impl App {
         let device = &self.gpu.device;
         let fits = self.viewports[pane].as_ref().is_some_and(|v| v.asked == (width, height));
         if !fits {
-            let target = match RenderTarget::fitting(device, width, height, pmx_render::Quality::default()) {
+            let target = match RenderTarget::fitting(device, width, height, self.quality) {
                 Ok(target) => target,
                 Err(e) => {
                     sabi_ui::crash::trouble(format!("3D-вид {width}×{height}: {e}"));
@@ -940,34 +1002,41 @@ impl App {
             };
             self.viewports[pane] = Some(Viewport { asked: (width, height), target, texture });
         }
+        if live && legacy {
+            self.refresh_old_handle();
+        }
         let picture = if pane == 0 { self.effect_picture(ui, rect, (width, height)) } else { None };
         let Some(viewport) = &self.viewports[pane] else { return };
 
         let hidden: &[bool] = self.model.as_ref().map_or(&[], |m| &m.hidden);
         let kinds = self.view_kinds();
-        let show = self.settings.display;
+        let show = *self.settings.show();
         let [r, g, b] = show.wire_color;
         let guests = self.guests.views(&self.camera.view());
+        use crate::settings::OldMode as M;
+        let mode = show.old.mode;
         let settings = FrameSettings {
+            normal_color: if legacy { show.old.normal_color } else { FrameSettings::default().normal_color },
+            classic: legacy.then(|| self.old_graphics(pane)),
             guests: &guests,
             show_grid: self.show_grid,
             // На вкладке костей, тел или соединений они видны и без галочки в меню.
-            show_bones: self.show_bones || kinds.contains(&Tab::Bones),
+            show_bones: self.show_bones || (!legacy && kinds.contains(&Tab::Bones)),
             bone_size: show.bone_size * ui.pixels_per_point(),
-            show_points: self.picks_vertices() && show.points,
-            show_bodies: self.show_bodies || kinds.contains(&Tab::Bodies),
-            show_joints: self.show_joints || kinds.contains(&Tab::Joints),
-            show_edges: self.show_edges,
+            show_points: (legacy || self.picks_vertices()) && show.points,
+            show_bodies: self.show_bodies || (!legacy && kinds.contains(&Tab::Bodies)),
+            show_joints: self.show_joints || (!legacy && kinds.contains(&Tab::Joints)),
+            show_edges: self.show_edges && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire | M::Wire)),
             hidden_materials: hidden,
             shading: self.shading,
             show_heat: self.heat_shown(),
             background: crate::theme::view_background(&self.settings, ui.visuals().dark_mode),
             edge_scale: show.edge_scale,
-            show_wire: show.wire,
-            hide_surface: show.wire && show.wire_only,
-            wire_color: [r, g, b, 0.7],
+            show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
+            hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) } else { show.wire && show.wire_only },
+            wire_color: [r, g, b, if legacy { 1.0 } else { 0.7 }],
             normal_length: if show.normals { show.normal_length } else { 0.0 },
-            ground_shadow: show.ground_shadow,
+            ground_shadow: show.ground_shadow && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire)),
             self_shadow: show.self_shadow,
             light_direction: show.light.into(),
             light_color: show.light_color,
@@ -989,7 +1058,12 @@ impl App {
         if live && let (Some(from), Some(to)) = (self.knife.from, ui.input(|i| i.pointer.latest_pos())) {
             ui.painter().with_clip_rect(rect).line_segment([from, to], egui::Stroke::new(1.5, Color32::from_rgb(255, 90, 70)));
         }
-        if live && !cutting && (building || !brushing) {
+        if legacy {
+            let painter = ui.painter().with_clip_rect(rect);
+            self.old_paint_view(&painter, rect, &view, live && free);
+            self.camera_strip(ui, rect, pane);
+        }
+        if live && !cutting && (building || !brushing) && !free {
             self.paint_tool(&ui.painter().with_clip_rect(rect), rect, &view, ui.input(|i| i.pointer.latest_pos()));
         }
         // Круг кисти весов под указателем.
@@ -1009,6 +1083,7 @@ impl App {
 
         // Имя кости под указателем, пока мышь ничего не тащит.
         if live
+            && !legacy
             && kinds.contains(&Tab::Bones)
             && !brushing
             && !cutting

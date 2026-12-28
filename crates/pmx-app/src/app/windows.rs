@@ -876,6 +876,9 @@ impl App {
         if looks(&before) != looks(&self.settings) {
             crate::theme::apply(ctx, &self.settings);
         }
+        if before.layout != self.settings.layout {
+            self.enter_look();
+        }
         self.store_settings();
     }
 

@@ -6,6 +6,7 @@
 
 pub mod bones;
 mod camera;
+pub mod classic;
 pub mod gizmo;
 mod gpu;
 mod headless;

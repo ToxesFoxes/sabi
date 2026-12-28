@@ -390,7 +390,7 @@ impl App {
             ]),
             "selected" => Ok(vec![match word(1) {
                 "vertices" => joined(model.selected_vertices()),
-                "faces" => joined(mesh::selected_triangles(pmx, &model.vertex_selection)),
+                "faces" => joined(model.chosen_faces()),
                 "unmasked" => joined(model.masked.iter().enumerate().filter(|(_, masked)| !**masked).map(|(i, _)| i)),
                 "shown" => joined(model.hidden.iter().enumerate().filter(|(_, hidden)| !**hidden).map(|(i, _)| i)),
                 name => list(name).map(|l| joined(model.selection.get(l).all())).unwrap_or_default(),
@@ -495,7 +495,7 @@ impl App {
         }
         ctx.request_repaint();
         let shown = crate::theme::view_background(&self.settings, ctx.global_style().visuals.dark_mode);
-        let show = &mut self.settings.display;
+        let show = self.settings.show_mut();
         let values = match name {
             "background" => {
                 let mut now = shown;

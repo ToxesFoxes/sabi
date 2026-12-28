@@ -65,6 +65,8 @@ pub(super) struct ViewTools {
     /// Радиус круга выбора в точках экрана.
     pub radius: f32,
     path: Vec<egui::Pos2>,
+    /// Была ли нажата кнопка граней, пока не взяли инструмент граней.
+    pub faces_before: bool,
     pub build: Option<Build>,
     /// Что строить, когда нажмут «Пуск» в окне прежнего вида.
     pub wanted: Build,
@@ -86,6 +88,7 @@ impl Default for ViewTools {
             gizmo: true,
             radius: 40.0,
             path: Vec::new(),
+            faces_before: false,
             build: None,
             wanted: Build::Faces,
             corners: Vec::new(),
@@ -166,7 +169,7 @@ impl App {
         if let Some(at) = KINDS.iter().position(|k| *k == kind)
             && self.legacy()
         {
-            self.view.kinds[at] = true;
+            self.set_old_kind(at, true);
             self.view.main = kind;
         }
     }
@@ -176,10 +179,14 @@ impl App {
         if !self.legacy() {
             self.go_to(kind);
         } else if self.view.kinds[at] {
-            self.view.kinds[at] = false;
+            self.set_old_kind(at, false);
         } else {
             self.show_kind(kind);
         }
+    }
+
+    pub(super) fn set_tool(&mut self, tool: SelectTool) {
+        if self.legacy() { self.set_old_tool(tool) } else { self.view.tool = tool }
     }
 
     pub(super) fn kind_on(&self, kind: Tab) -> bool {
@@ -301,7 +308,7 @@ impl App {
     }
 
     /// Номер видимой грани под точкой 3D-вида.
-    fn face_under(&self, view: &PickView, at: Vec2, positions: &[[f32; 3]]) -> Option<usize> {
+    pub(super) fn face_under(&self, view: &PickView, at: Vec2, positions: &[[f32; 3]]) -> Option<usize> {
         let model = self.model.as_ref()?;
         let pmx = model.doc.pmx();
         let (hidden, masked) = (|m: usize| model.hidden.get(m).copied().unwrap_or(false), model.masked_faces());

@@ -43,7 +43,7 @@ pub fn caption(text: &str) -> RichText {
 
 /// Фон 3D-вида: свой, а если он не задан — под вид и тему программы.
 pub fn view_background(settings: &Settings, dark: bool) -> [f32; 3] {
-    settings.display.background.unwrap_or(match (settings.layout, dark) {
+    settings.show().background.unwrap_or(match (settings.layout, dark) {
         (Layout::Legacy, _) => [1.0; 3],
         (Layout::New, true) => [0.105, 0.118, 0.142],
         (Layout::New, false) => [0.76, 0.78, 0.81],

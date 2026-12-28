@@ -10,7 +10,7 @@ use mmd_format::pmx::{Bone, BoneFlags, Pmx};
 
 use crate::pick::{self, PickView};
 
-const NORMAL: [f32; 4] = [0.43, 0.47, 1.0, 1.0];
+const NORMAL: [f32; 4] = [0.39, 0.39, 0.9, 1.0];
 const IK: [f32; 4] = [0.97, 0.58, 0.11, 1.0];
 const SELECTED: [f32; 4] = [1.0, 0.2, 0.2, 1.0];
 const MOVED: [f32; 4] = [0.39, 1.0, 0.39, 1.0];
@@ -53,6 +53,8 @@ pub struct BoneView<'a> {
     pub moved: &'a [usize],
     /// Показывать и скрытые кости.
     pub hidden: bool,
+    /// Скрытая кость не видна и выбранная, как в PMX Editor.
+    pub strict: bool,
 }
 
 /// Вид каждой кости модели.
@@ -104,7 +106,7 @@ pub fn bone_handles(pmx: &Pmx, view: &BoneView) -> Vec<BoneHandle> {
     for (i, (bone, kind)) in pmx.bones.iter().zip(bone_kinds(pmx)).enumerate() {
         let selected = chosen[i];
         let head = place(i);
-        if (kind == BoneKind::Hidden && !view.hidden && !selected) || !head.is_finite() {
+        if (kind == BoneKind::Hidden && !view.hidden && (view.strict || !selected)) || !head.is_finite() {
             continue;
         }
         let tail = if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
@@ -117,7 +119,9 @@ pub fn bone_handles(pmx: &Pmx, view: &BoneView) -> Vec<BoneHandle> {
         let tail = tail.filter(|t| t.is_finite() && t.distance_squared(head) > 1e-10);
         handles.push(BoneHandle { bone: i, kind, head, tail, selected, moved: moved[i] });
     }
-    handles.sort_by_key(|h| (h.selected, h.kind == BoneKind::Ik));
+    if !view.strict {
+        handles.sort_by_key(|h| (h.selected, h.kind == BoneKind::Ik));
+    }
     handles
 }
 

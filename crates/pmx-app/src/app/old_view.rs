@@ -1,0 +1,1298 @@
+//! 3D-окно прежнего вида: камера, мышь и выбор — по правилам PMX Editor.
+
+use pmx_doc::taken::Taken;
+use pmx_render::classic::{Classic, Plane, Shapes, Style};
+use pmx_render::glam::Vec2;
+
+use super::handle::{HandleMode, OldHandle};
+use super::select::SelectTool;
+use super::*;
+use crate::settings::OldMode;
+
+/// Нажата ли клавиша цифры на цифровом блоке: egui её от верхнего ряда не отличает.
+#[cfg(windows)]
+fn on_numpad(digit: u8) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_NUMPAD0};
+    // SAFETY: функция только читает состояние клавиши.
+    let state = unsafe { GetAsyncKeyState((VK_NUMPAD0 + u16::from(digit)).into()) };
+    state as u16 & 0x8001 != 0
+}
+
+#[cfg(not(windows))]
+fn on_numpad(_: u8) -> bool {
+    false
+}
+
+/// Что делает протяжка мышью по значку или по виду.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CameraDeed {
+    Turn,
+    Slide,
+    Zoom,
+    Roll,
+}
+
+/// Левая кнопка нажата и что-то делает.
+enum Press {
+    /// Выбирают: где нажали и сдвинулась ли мышь.
+    Select { from: egui::Pos2, path: Vec<egui::Pos2> },
+    /// Инструмент «Φ» тащит выбранное в плоскости экрана.
+    Slide { taken: Taken, moved: Vec2, unit: f32, key: u64, changed: bool },
+    /// Тянут ручку.
+    Handle,
+}
+
+pub(super) struct OldView {
+    /// Вокруг чего вращается камера.
+    pub turn_about: Vec3,
+    /// Своё исходное положение камеры и сохранённое состояние.
+    pub home: Option<Camera>,
+    pub kept: Option<Camera>,
+    pub locked: bool,
+    pub no_turn: bool,
+    pub no_home: bool,
+    /// Инструмент граней сам включает выбор и показ граней.
+    pub auto_face: bool,
+    /// Боковые виды смотрят с обратной стороны: спереди, сбоку, сверху.
+    pub reversed: [bool; 3],
+    pub handle: OldHandle,
+    /// Что было показано, пока кнопка вида не включила показ сама.
+    before: [bool; 5],
+    /// Где сходятся четыре вида, доля от размера.
+    pub cross: egui::Vec2,
+    crossing: bool,
+    camera_drag: Option<CameraDeed>,
+    press: Option<Press>,
+    /// Мышь: где была в прошлом кадре и куда её переставили.
+    last: Option<egui::Pos2>,
+    warp: Option<egui::Pos2>,
+    /// Что было выбрано, когда ставили ручку.
+    placed: Option<HandleKey>,
+    /// Боковой вид, за которым должны подтянуться остальные.
+    pub leader: Option<usize>,
+    serial: u64,
+}
+
+impl Default for OldView {
+    fn default() -> Self {
+        Self {
+            turn_about: Vec3::ZERO,
+            home: None,
+            kept: None,
+            locked: false,
+            no_turn: false,
+            no_home: false,
+            auto_face: true,
+            reversed: [false; 3],
+            handle: OldHandle::default(),
+            before: [true, false, true, false, false],
+            cross: egui::vec2(0.5, 0.5),
+            crossing: false,
+            camera_drag: None,
+            press: None,
+            last: None,
+            warp: None,
+            placed: None,
+            leader: None,
+            serial: 0,
+        }
+    }
+}
+
+/// Редакция модели, выбор вершин, костей, тел и соединений, включённые виды.
+type HandleKey = (u64, u64, [Vec<usize>; 3], [bool; 5]);
+
+const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
+const MIDDLE: egui::PointerButton = egui::PointerButton::Middle;
+
+/// Камера бокового вида прежнего редактора: 1 — спереди, 2 — сбоку, 3 — сверху.
+pub(super) fn side_camera(pane: usize, reversed: bool, fov: f32) -> Camera {
+    let target = Vec3::Y * 10.0;
+    let side = if reversed { -1.0 } else { 1.0 };
+    let (away, up) = match pane {
+        1 => (Vec3::NEG_Z, Vec3::Y),
+        2 => (Vec3::NEG_X, Vec3::Y),
+        _ => (Vec3::Y, Vec3::Z * side),
+    };
+    let mut camera = Camera::classic();
+    camera.place(target + away * side * 52.0, target, up);
+    camera.set_flat_classic(true, fov);
+    camera
+}
+
+/// Плоскость сетки вида с этим номером.
+pub(super) fn plane(pane: usize) -> Plane {
+    [Plane::Floor, Plane::Front, Plane::Side, Plane::Floor][pane.min(3)]
+}
+
+impl App {
+    /// Перейти к камере и показу, с которых начинал выбранный вид программы.
+    pub(super) fn enter_look(&mut self) {
+        let legacy = self.legacy();
+        self.camera = if legacy { Camera::classic() } else { Camera::default() };
+        self.side_cameras = view::side_cameras();
+        if legacy {
+            self.place_sides();
+        }
+        (self.show_bones, self.show_bodies, self.show_joints) = (legacy, false, false);
+        self.frame_model = !legacy && self.model.is_some();
+        self.frame_sides = !legacy;
+        self.view.tool = SelectTool::default();
+        self.view.kinds = [true, false, false, false, false];
+        self.view.main = Tab::Vertices;
+        self.view.radius = if legacy { 20.0 } else { 40.0 };
+        self.view.gizmo = true;
+        self.shading = Shading::Mmd;
+        self.vertex_tools.facing_only = !legacy;
+        self.vertex_tools.heat = false;
+        self.points_key = None;
+        self.old = OldView::default();
+        if let Some(model) = &mut self.model {
+            model.highlighted = None;
+            model.old_drawn = None;
+            model.wire = None;
+        }
+    }
+
+    fn place_sides(&mut self) {
+        let fov = self.settings.show().fov;
+        self.side_cameras = [1, 2, 3].map(|pane| side_camera(pane, self.old.reversed[pane - 1], fov));
+    }
+
+    /// Развернуть боковой вид на обратную сторону.
+    pub(super) fn reverse_side(&mut self, pane: usize) {
+        let at = pane - 1;
+        self.old.reversed[at] ^= true;
+        let (have, fov) = (self.side_cameras[at], self.settings.show().fov);
+        let turned = side_camera(pane, self.old.reversed[at], fov);
+        self.side_cameras[at] = Camera { target: have.target, distance: have.distance, ..turned };
+    }
+
+    /// Показывается ли вид объектов: флажок окна «Параметры отображения».
+    pub(super) fn kind_shown(&mut self, at: usize) -> &mut bool {
+        let show = self.settings.show_mut();
+        match at {
+            0 => &mut show.marks,
+            1 => &mut show.old.faces,
+            2 => &mut self.show_bones,
+            3 => &mut show.old.solids,
+            _ => &mut self.show_joints,
+        }
+    }
+
+    /// Кнопка вида объектов: включая выбор, она включает и показ, а выключая — возвращает его как был.
+    pub(super) fn set_old_kind(&mut self, at: usize, on: bool) {
+        if self.view.kinds[at] == on {
+            return;
+        }
+        self.view.kinds[at] = on;
+        if on {
+            self.old.before[at] = *self.kind_shown(at);
+            *self.kind_shown(at) = true;
+        } else {
+            *self.kind_shown(at) = self.old.before[at];
+        }
+        if self.old.handle.at.is_some() {
+            self.show_old_handle();
+        }
+    }
+
+    /// Инструмент выбора: у граней он включает их кнопку, а уходя — возвращает как было.
+    pub(super) fn set_old_tool(&mut self, tool: SelectTool) {
+        let faces = |t| t == SelectTool::Face;
+        if self.old.auto_face && faces(tool) != faces(self.view.tool) {
+            if faces(tool) {
+                self.view.faces_before = self.view.kinds[1];
+                self.set_old_kind(1, true);
+            } else if !self.view.faces_before {
+                self.set_old_kind(1, false);
+            }
+        }
+        self.view.tool = tool;
+    }
+
+    // ───────────────────────────── ручка ─────────────────────────────
+
+    /// Всё выбранное, чьи кнопки включены.
+    fn old_taken(&self) -> Taken {
+        let Some(model) = &self.model else { return Taken::default() };
+        let on = self.view.kinds;
+        let own = |on: bool, list: &dyn Fn() -> Vec<usize>| if on { list() } else { Vec::new() };
+        let vertices = own(on[0], &|| model.selected_vertices());
+        let bones = own(on[2], &|| model.selection.bone.all());
+        let bodies = own(on[3], &|| model.selection.body.all());
+        let joints = own(on[4], &|| model.selection.joint.all());
+        Taken::new(model.doc.pmx(), [&vertices, &bones, &bodies, &joints])
+    }
+
+    /// Поставить ручку посередине выбранного; без выбора она прячется.
+    pub(super) fn show_old_handle(&mut self) {
+        self.old.handle.at = if self.view.gizmo && self.playback.is_none() { self.old_taken().middle() } else { None };
+        self.old.handle.hovered = None;
+    }
+
+    fn handle_key(&self) -> Option<HandleKey> {
+        let model = self.model.as_ref()?;
+        let s = &model.selection;
+        Some((model.doc.revision(), model.selection_version, [s.bone.all(), s.body.all(), s.joint.all()], self.view.kinds))
+    }
+
+    /// Ручка следует за выбранным, если его сменили не мышью в 3D-виде.
+    pub(super) fn refresh_old_handle(&mut self) {
+        let key = self.handle_key();
+        if key == self.old.placed {
+            return;
+        }
+        self.old.placed = key;
+        if self.old.press.is_none() && self.old.handle.at.is_some() {
+            self.show_old_handle();
+        }
+    }
+
+    /// Без перспективы или с ней.
+    pub(super) fn toggle_flat(&mut self) {
+        let flat = !self.camera.is_flat();
+        if self.legacy() { self.camera.set_flat_classic(flat, self.settings.show().fov) } else { self.camera.set_flat(flat) }
+    }
+
+    /// Показать модель целиком; прежний вид возвращает исходную камеру.
+    pub(super) fn whole_view(&mut self) {
+        if self.legacy() { self.old_home(0) } else { self.frame_model = true }
+    }
+
+    /// Нормали; в прежнем виде вместе с нормалями выбранных вершин.
+    pub(super) fn toggle_normals(&mut self) {
+        let show = self.settings.show_mut();
+        show.normals ^= true;
+        show.old.chosen_normals = show.normals;
+    }
+
+    /// Рёбра поверх поверхности.
+    pub(super) fn toggle_wire(&mut self) {
+        let legacy = self.legacy();
+        let show = self.settings.show_mut();
+        if legacy {
+            show.old.mode = if show.old.mode == OldMode::SolidWire { OldMode::Solid } else { OldMode::SolidWire };
+        } else {
+            show.wire ^= true;
+        }
+    }
+
+    pub(super) fn toggle_handle(&mut self) {
+        self.view.gizmo ^= true;
+        if self.legacy() {
+            self.show_old_handle();
+        }
+    }
+
+    // ───────────────────────────── камера ─────────────────────────────
+
+    /// Вернуть камеру в исходное положение: своё, если его задали.
+    pub(super) fn old_home(&mut self, pane: usize) {
+        if self.old.locked || self.old.no_home || (pane == 0 && self.old.no_turn) {
+            return;
+        }
+        let fov = self.settings.show().fov;
+        if pane > 0 {
+            self.camera = side_camera(pane, self.old.reversed[pane - 1], fov);
+            self.old.leader = Some(pane);
+            return;
+        }
+        let flat = self.camera.is_flat();
+        self.camera = self.old.home.unwrap_or_else(Camera::classic);
+        self.camera.set_flat_classic(flat, fov);
+    }
+
+    /// Клавиши цифрового блока: виды спереди, сбоку, сверху и снизу.
+    pub(super) fn old_look_from(&mut self, digit: u8) {
+        let fov = self.settings.show().fov;
+        let flat = self.camera.is_flat();
+        let home = self.old.home.unwrap_or_else(Camera::classic);
+        let (eye, target, distance) = (home.eye(), home.target, home.distance);
+        // Без перспективы взгляд строго горизонтален.
+        let level = |v: Vec3| if flat { Vec3::new(v.x, target.y, v.z) } else { v };
+        let turned = |degrees: f32| {
+            let turn = Quat::from_rotation_y(degrees.to_radians());
+            level(target + turn * (eye - target))
+        };
+        let mut camera = home;
+        match digit {
+            2 => camera.place(level(eye), target, Vec3::Y),
+            8 => camera.place(turned(180.0), target, Vec3::Y),
+            4 => camera.place(turned(90.0), target, Vec3::Y),
+            6 => camera.place(turned(-90.0), target, Vec3::Y),
+            5 => camera.place(target + Vec3::Y * distance, target, Vec3::Z),
+            0 => camera.place(target - Vec3::Y * distance, target, Vec3::NEG_Z),
+            _ => return,
+        }
+        camera.set_flat_classic(flat, fov);
+        self.camera = camera;
+    }
+
+    /// Виды с цифрового блока. Клавиша изымается, чтобы та же цифра не сменила инструмент.
+    pub(super) fn numpad_keys(&mut self, ctx: &egui::Context) {
+        const DIGITS: [(u8, egui::Key); 7] = [
+            (2, egui::Key::Num2),
+            (8, egui::Key::Num8),
+            (4, egui::Key::Num4),
+            (6, egui::Key::Num6),
+            (5, egui::Key::Num5),
+            (0, egui::Key::Num0),
+            (1, egui::Key::Num1),
+        ];
+        for (digit, key) in DIGITS {
+            let hit = ctx.input(|i| i.modifiers.is_none() && i.key_pressed(key));
+            if hit && on_numpad(digit) {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+                self.old_look_from(digit);
+            }
+        }
+    }
+
+    /// Точка вращения камеры: начало координат или середина выбранного.
+    pub(super) fn old_turn_about(&mut self, kind: Option<Tab>) {
+        let Some(model) = &self.model else { return };
+        let p = model.doc.pmx();
+        let points: Vec<Vec3> = match kind {
+            None => vec![Vec3::ZERO],
+            Some(Tab::Bones) => model.selection.bone.all().into_iter().map(|i| p.bones[i].position.into()).collect(),
+            Some(Tab::Faces) => mesh::triangle_vertices(p, &model.chosen_faces()).iter().map(|v| p.vertices[*v].position.into()).collect(),
+            Some(_) => model.selected_vertices().iter().map(|v| p.vertices[*v].position.into()).collect(),
+        };
+        if points.is_empty() {
+            return;
+        }
+        let centre = points.iter().sum::<Vec3>() / points.len() as f32;
+        self.old.turn_about = centre;
+        if kind == Some(Tab::Faces) {
+            // Камера встаёт напротив граней.
+            let normals = mesh::triangle_vertices(p, &model.chosen_faces()).into_iter().map(|v| Vec3::from(p.vertices[v].normal));
+            let away = normals.sum::<Vec3>().normalize_or(Vec3::NEG_Z);
+            let flat = self.camera.is_flat();
+            let mut camera = Camera::classic();
+            camera.place(centre + away * 10.0, centre, if away.y.abs() > 0.999 { Vec3::Z } else { Vec3::Y });
+            camera.set_flat_classic(flat, self.settings.show().fov);
+            self.camera = camera;
+        }
+    }
+
+    /// Сдвинуть камеру нынешнего вида: `by` — движение мыши в точках экрана с множителем клавиш.
+    pub(super) fn old_camera(&mut self, deed: CameraDeed, by: Vec2, pane: usize) {
+        if self.old.locked && pane == 0 {
+            return;
+        }
+        let fov = self.settings.show().fov;
+        let turns = pane == 0 && !self.old.no_turn;
+        match deed {
+            CameraDeed::Turn if turns => self.camera.turn_about(self.old.turn_about, -by.x.to_radians(), by.y.to_radians()),
+            CameraDeed::Roll if turns => {
+                self.camera.roll += by.x.to_radians();
+            }
+            CameraDeed::Slide => self.camera.slide(by.x * 0.1, by.y * 0.1),
+            CameraDeed::Zoom => self.camera.step(by.y, Camera::flat_scale(fov)),
+            _ => return,
+        }
+        if pane > 0 {
+            self.old.leader = Some(pane);
+        }
+    }
+
+    /// Остальные боковые виды следуют за тем, который сдвинули.
+    pub(super) fn sync_sides(&mut self) {
+        let Some(pane) = self.old.leader.take().filter(|_| self.settings.habits.linked_sides) else { return };
+        let lead = self.side_cameras[pane - 1];
+        for (at, camera) in self.side_cameras.iter_mut().enumerate().filter(|(at, _)| at + 1 != pane) {
+            camera.distance = lead.distance;
+            match (pane, at + 1) {
+                // Обе камеры смотрят в одни и те же координаты, поэтому и повёрнутый вид остаётся рядом.
+                (1, 3) | (3, 1) => camera.target.x = lead.target.x,
+                (1, 2) | (2, 1) => camera.target.y = lead.target.y,
+                _ => {}
+            }
+        }
+    }
+
+    // ───────────────────────────── мышь ─────────────────────────────
+
+    /// Переставить указатель; его прыжок не считается движением.
+    fn warp(&mut self, ui: &egui::Ui, to: egui::Pos2) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorPosition(to));
+        self.old.warp = Some(to);
+    }
+
+    /// На сколько мышь ушла с прошлого кадра, не считая перестановок.
+    fn travel(&mut self, now: egui::Pos2) -> Vec2 {
+        let last = self.old.last.replace(now).unwrap_or(now);
+        if let Some(to) = self.old.warp.filter(|to| to.distance(now) < 24.0 && last.distance(now) > 24.0) {
+            self.old.warp = None;
+            let rest = now - to;
+            return Vec2::new(rest.x, rest.y);
+        }
+        let by = now - last;
+        Vec2::new(by.x, by.y)
+    }
+
+    /// Мышь в 3D-виде. `free` — левая кнопка выбирает и тянет ручку, а не занята ножом, кистью или позой.
+    pub(super) fn old_mouse(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        rect: egui::Rect,
+        pane: usize,
+        view: &PickView,
+        free: bool,
+    ) {
+        let scale = ui.pixels_per_point();
+        let height = (rect.height() * scale).max(1.0);
+        let (now, keys) = ui.input(|i| (i.pointer.latest_pos(), i.modifiers));
+        let Some(now) = now else { return };
+        let travel = self.travel(now);
+        let over = response.contains_pointer() && !self.over_strip(rect, pane, now);
+        let local = Vec2::new(now.x - rect.min.x, now.y - rect.min.y);
+        let rate = if keys.shift {
+            10.0
+        } else if keys.command {
+            0.1
+        } else {
+            1.0
+        };
+        let (pressed, down, wheel) = ui.input(|i| {
+            let wheel: f32 = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => Some(delta.y / 40.0),
+                    egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                    _ => None,
+                })
+                .sum();
+            let ask = |f: &dyn Fn(egui::PointerButton) -> bool| [LEFT, RIGHT, MIDDLE].map(f);
+            (ask(&|b| i.pointer.button_pressed(b)), ask(&|b| i.pointer.button_down(b)), wheel)
+        });
+        let round = matches!(self.view.tool, SelectTool::Circle | SelectTool::Ring);
+
+        // Ручка подсвечивает часть под мышью, пока ничего не тянут.
+        let fov = self.settings.show().fov;
+        if self.old.press.is_none() && self.old.camera_drag.is_none() {
+            let point = (over && free).then_some(local);
+            self.old.handle.hover(view, &self.camera, height, fov, point);
+        }
+
+        // Камера: правая кнопка вращает, средняя двигает, колесо приближает.
+        if over && self.old.camera_drag.is_none() {
+            let on_handle = self.old.handle.hovered.is_some() && free;
+            self.old.camera_drag = match pressed {
+                [_, true, _] if !on_handle => Some(if keys.alt { CameraDeed::Roll } else { CameraDeed::Turn }),
+                [_, _, true] => Some(CameraDeed::Slide),
+                _ => None,
+            };
+        }
+        match self.old.camera_drag {
+            Some(CameraDeed::Slide) if !down[2] => self.old.camera_drag = None,
+            Some(CameraDeed::Turn | CameraDeed::Roll) if !down[1] => self.old.camera_drag = None,
+            Some(deed) => {
+                self.old_camera(deed, travel * scale * rate, pane);
+                if travel != Vec2::ZERO {
+                    ui.ctx().request_repaint();
+                }
+            }
+            None => {}
+        }
+        if over && wheel != 0.0 {
+            if keys.alt && round {
+                self.view.radius = (self.view.radius + wheel * 5.0).max(1.0);
+            } else {
+                self.old_camera(CameraDeed::Zoom, Vec2::new(0.0, wheel * rate), pane);
+            }
+        }
+        if response.double_clicked_by(MIDDLE) && keys.alt && round {
+            self.view.radius = 20.0;
+        }
+        if response.double_clicked_by(RIGHT) && over {
+            if keys.command {
+                self.old.turn_about = self.surface_at(now - rect.min, view).unwrap_or(Vec3::ZERO);
+            } else if !keys.shift {
+                self.old_home(pane);
+            }
+        }
+        if !free || self.model.is_none() {
+            return;
+        }
+        self.old_left(ui, now, rect, view, (over && pressed[0], down[0]), (travel, travel * scale * rate));
+        if response.double_clicked_by(LEFT) && over && !(keys.shift || keys.command || keys.alt) {
+            let any = self.old_taken() != Taken::default();
+            if self.view.kinds[2] && self.selected(List::Bones).is_some() {
+                self.run_command("Кости с потомками", ui.ctx());
+                self.show_old_handle();
+            } else if !any {
+                self.dialogs.display ^= true;
+            }
+        }
+    }
+
+    fn old_left(
+        &mut self,
+        ui: &egui::Ui,
+        now: egui::Pos2,
+        rect: egui::Rect,
+        view: &PickView,
+        (pressed, down): (bool, bool),
+        (travel, turned): (Vec2, Vec2),
+    ) {
+        let local = |p: egui::Pos2| Vec2::new(p.x - rect.min.x, p.y - rect.min.y);
+        let mode = ui.input(|i| match (i.modifiers.shift, i.modifiers.command) {
+            (true, _) => SelectMode::Add,
+            (_, true) => SelectMode::Remove,
+            _ => SelectMode::Replace,
+        });
+        let tool = self.view.tool;
+        let screen = |p: Vec2| egui::pos2(rect.min.x + p.x, rect.min.y + p.y);
+        if pressed && self.old.press.is_none() {
+            let shown = self.old.handle.at.is_some();
+            if self.old.handle.hovered.is_some() {
+                self.grab_handle(view);
+                return;
+            }
+            self.old.handle.at = None;
+            if tool == SelectTool::Off {
+                return;
+            }
+            if let Some(model) = &mut self.model {
+                model.remember_selection();
+            }
+            let at = local(now);
+            match tool {
+                SelectTool::Face => self.point_face(view, at, mode),
+                SelectTool::Circle => self.arc_select(view, at, mode, false),
+                SelectTool::Ring if shown => self.arc_select(view, at, mode, true),
+                SelectTool::Ring => {
+                    let taken = self.old_taken();
+                    if let Some(middle) = taken.middle() {
+                        self.old.serial += 1;
+                        let key = 0x6F6C_6470_0000_0000 | self.old.serial;
+                        let unit = view.units_per_pixel(middle);
+                        self.old.press = Some(Press::Slide { taken, moved: Vec2::ZERO, unit, key, changed: false });
+                        return;
+                    }
+                }
+                SelectTool::Lasso => {}
+                _ => self.point_select(view, at, mode),
+            }
+            if tool == SelectTool::Point {
+                // Указатель прыгает на ручку и сразу берётся за её середину.
+                self.show_old_handle();
+                if let Some(middle) = self.old.handle.at.and_then(|at| view.project(at.into())) {
+                    let fov = self.settings.show().fov;
+                    let height = rect.height() * ui.pixels_per_point();
+                    self.old.handle.hover(view, &self.camera, height, fov, Some(middle));
+                    self.warp(ui, screen(middle));
+                    self.grab_handle(view);
+                    return;
+                }
+            }
+            self.old.press = Some(Press::Select { from: now, path: vec![now] });
+            ui.ctx().request_repaint();
+            return;
+        }
+        // Инструмент «Φ» выбирает ближайшее прямо под движущейся мышью.
+        if self.old.press.is_none() {
+            let moving = travel != Vec2::ZERO && rect.contains(now) && self.old.camera_drag.is_none();
+            if tool == SelectTool::Ring && moving && self.old.handle.at.is_none() {
+                self.arc_select(view, local(now), mode, true);
+            }
+            return;
+        }
+        let forward = self.camera.axes();
+        let mut press = self.old.press.take();
+        match &mut press {
+            Some(Press::Handle) => {
+                if let Some(model) = &mut self.model
+                    && travel != Vec2::ZERO
+                {
+                    self.old.handle.drag(travel, turned, model);
+                }
+                let hides = self.old.handle.held.as_ref().is_some_and(|h| h.hides(self.old.handle.mode));
+                if hides && down {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                    // У края экрана мыши некуда идти: она возвращается к середине вида.
+                    let home = rect.center();
+                    if self.old.warp.is_none() && now.distance(home) > rect.size().min_elem() * 0.4 {
+                        self.warp(ui, home);
+                    }
+                }
+                if !down {
+                    self.old.handle.held = None;
+                    self.old.placed = self.handle_key();
+                    if let Some(model) = &mut self.model {
+                        model.doc.seal();
+                    }
+                }
+            }
+            Some(Press::Slide { taken, moved, unit, key, changed }) => {
+                *moved += travel;
+                if travel != Vec2::ZERO
+                    && let Some(model) = &mut self.model
+                {
+                    *changed = true;
+                    let delta = (forward.0 * moved.x - forward.1 * moved.y) * *unit;
+                    let pull = pmx_doc::taken::Pull::Move(delta);
+                    model.doc.edit_held("Переместить выбранное", taken.sections(), *key, |p| taken.apply(p, &pull));
+                }
+                if !down {
+                    if *changed {
+                        if let Some(model) = &mut self.model {
+                            model.doc.seal();
+                        }
+                    } else {
+                        self.show_old_handle();
+                        if let Some(middle) = self.old.handle.at.and_then(|at| view.project(at.into())) {
+                            self.warp(ui, screen(middle));
+                        }
+                    }
+                }
+            }
+            Some(Press::Select { from, path }) => {
+                if path.last() != Some(&now) {
+                    path.push(now);
+                }
+                let moved = path.len() > 1;
+                let (a, b) = (local(*from), local(now));
+                let (low, high) = (a.min(b), a.max(b));
+                let inside = |p: Vec2| p.cmpge(low).all() && p.cmple(high).all();
+                match tool {
+                    SelectTool::Rect if moved => {
+                        self.select_where(view, mode, !down, &inside);
+                    }
+                    SelectTool::Circle if moved && down => self.arc_select(view, b, mode, false),
+                    SelectTool::Ring if moved && down => self.arc_select(view, b, mode, true),
+                    SelectTool::Face if moved && down => self.point_face(view, b, mode),
+                    SelectTool::Lasso if !down => {
+                        let points: Vec<Vec2> = path.iter().map(|p| local(*p)).collect();
+                        self.select_where(view, mode, true, &|p| wound(&points, p));
+                    }
+                    _ => {}
+                }
+                if !down {
+                    self.show_old_handle();
+                }
+            }
+            None => {}
+        }
+        if down {
+            self.old.press = press;
+        }
+        // Дальше кадры идут по движению мыши.
+        if !down || travel != Vec2::ZERO {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn grab_handle(&mut self, view: &PickView) {
+        let taken = self.old_taken();
+        if self.old.handle.grab(view, &self.camera, taken) {
+            self.old.press = Some(Press::Handle);
+        }
+    }
+
+    // ───────────────────────────── выбор ─────────────────────────────
+
+    /// Применить найденное к выбору списка: пустая находка без клавиш снимает выбор.
+    fn old_pick(&mut self, list: List, found: Vec<usize>, mode: SelectMode) {
+        let Some(model) = &mut self.model else { return };
+        let picked = model.selection.of(list);
+        match mode {
+            SelectMode::Replace => picked.set_many(found, None),
+            SelectMode::Add => picked.add(found),
+            SelectMode::Remove => {
+                let kept: Vec<usize> = picked.all().into_iter().filter(|i| !found.contains(i)).collect();
+                picked.set_many(kept, None);
+            }
+        }
+        self.reveal = true;
+    }
+
+    /// Вершины, которые видны и доступны выбору.
+    fn old_vertices(&self, view: &PickView) -> Vec<(usize, Vec2)> {
+        let Some(model) = &self.model else { return Vec::new() };
+        let (positions, normals) = self.shown_vertices();
+        let pickable = self.old_visible_vertices();
+        let front = self.vertex_tools.facing_only;
+        debug_assert_eq!(positions.len(), model.doc.pmx().vertices.len());
+        (0..positions.len())
+            .filter(|&i| pickable[i] && (!front || view.faces_camera(positions[i], normals[i])))
+            .filter_map(|i| Some((i, view.project(positions[i])?)))
+            .collect()
+    }
+
+    /// Видимые вершины с учётом кнопки «Вес».
+    pub(super) fn old_visible_vertices(&self) -> Vec<bool> {
+        let Some(model) = &self.model else { return Vec::new() };
+        let mut shown = model.pickable();
+        if self.legacy() && self.settings.show().old.weighted_only {
+            let bones = model.selection.bone.all();
+            for (shown, vertex) in shown.iter_mut().zip(&model.doc.pmx().vertices) {
+                *shown &= bones.iter().any(|b| pmx_doc::weights::weight_of(&vertex.skinning, *b as i32) > 0.0);
+            }
+        }
+        shown
+    }
+
+    /// Середины костей, тел или соединений на экране.
+    fn old_centres(&self, at: usize, view: &PickView) -> Vec<(usize, Vec2)> {
+        let Some(model) = &self.model else { return Vec::new() };
+        let place = |(i, p): (usize, [f32; 3])| Some((i, view.project(p)?));
+        let (bodies, joints) = shown_physics(model.doc.pmx(), self.playback.as_ref());
+        match at {
+            2 => self.bones.iter().map(|h| (h.bone, h.head.into())).filter_map(place).collect(),
+            3 => bodies.iter().map(|b| b.position).enumerate().filter_map(place).collect(),
+            _ => joints.iter().map(|j| j.position).enumerate().filter_map(place).collect(),
+        }
+    }
+
+    /// Щелчок: каждый включённый вид объектов выбирается сам по себе.
+    fn point_select(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
+        let near = |list: &[(usize, Vec2)]| list.iter().min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at))).copied();
+        if self.view.kinds[0] {
+            let reach = (self.settings.show().dot_size * 0.5 + 1.0).max(3.0);
+            let found = near(&self.old_vertices(view)).filter(|(_, p)| p.distance(at) <= reach);
+            if let Some(model) = &mut self.model {
+                model.select_vertices(found.map(|f| f.0), mode);
+            }
+        }
+        if self.view.kinds[2] {
+            let mut under: Vec<(usize, Vec2)> = self.old_centres(2, view);
+            under.retain(|(_, p)| (*p - at).abs().max_element() <= 5.0);
+            under.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+            // Повторный щелчок перебирает кости, стоящие в одном месте.
+            let now = self.selected(List::Bones).and_then(|now| under.iter().position(|(i, _)| *i == now));
+            let next = now.map_or(0, |at| (at + 1) % under.len().max(1));
+            self.old_pick(List::Bones, under.get(next).map(|f| f.0).into_iter().collect(), mode);
+        }
+        let (origin, direction) = view.ray(at);
+        for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
+            if !self.view.kinds[kind] {
+                continue;
+            }
+            let half = self.settings.show().old.joint_size * 0.5;
+            let Some(model) = &self.model else { return };
+            let (bodies, joints) = shown_physics(model.doc.pmx(), self.playback.as_ref());
+            let hit = near(&self.old_centres(kind, view)).map(|f| f.0).filter(|i| {
+                if kind == 3 {
+                    return shapes::body_hit(&bodies[*i], origin, direction).is_some();
+                }
+                let j = &joints[*i];
+                let size = [half; 3];
+                let cube =
+                    pmx::RigidBody { shape: pmx::BodyShape::Box, size, position: j.position, rotation: j.rotation, ..Default::default() };
+                shapes::body_hit(&cube, origin, direction).is_some()
+            });
+            self.old_pick(list, hit.into_iter().collect(), mode);
+        }
+    }
+
+    /// Выбор областью. Вершины выбираются, только когда кнопку отпустили.
+    fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, inside: &dyn Fn(Vec2) -> bool) {
+        let held = |list: Vec<(usize, Vec2)>| -> Vec<usize> { list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect() };
+        if self.view.kinds[0] && done {
+            let found = held(self.old_vertices(view));
+            if let Some(model) = &mut self.model {
+                model.select_vertices(found, mode);
+            }
+        }
+        for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
+            if self.view.kinds[kind] {
+                let found = held(self.old_centres(kind, view));
+                self.old_pick(list, found, mode);
+            }
+        }
+    }
+
+    /// Всё в круге под мышью, а с `nearest` — одно самое близкое к его середине.
+    fn arc_select(&mut self, view: &PickView, at: Vec2, mode: SelectMode, nearest: bool) {
+        let radius = self.view.radius;
+        let held = |mut list: Vec<(usize, Vec2)>| -> Vec<usize> {
+            list.retain(|(_, p)| p.distance(at) <= radius);
+            if nearest {
+                list.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+                list.truncate(1);
+            }
+            list.into_iter().map(|(i, _)| i).collect()
+        };
+        if self.view.kinds[0] {
+            let found = held(self.old_vertices(view));
+            if let Some(model) = &mut self.model {
+                model.select_vertices(found, mode);
+            }
+        }
+        for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
+            if self.view.kinds[kind] {
+                let found = held(self.old_centres(kind, view));
+                self.old_pick(list, found, mode);
+            }
+        }
+    }
+
+    /// Грань под мышью; её вершины выбираются вместе с ней, а кости и физика — нет.
+    fn point_face(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
+        let (positions, _) = self.shown_vertices();
+        let found = self.face_under(view, at, &positions);
+        let with_vertices = self.view.kinds[0];
+        let Some(model) = &mut self.model else { return };
+        let mut faces = model.chosen_faces();
+        match (found, mode) {
+            (Some(face), SelectMode::Replace) => faces = vec![face],
+            (Some(face), SelectMode::Add) if !faces.contains(&face) => faces.push(face),
+            (Some(face), SelectMode::Remove) => faces.retain(|f| *f != face),
+            (None, SelectMode::Replace) => faces.clear(),
+            _ => {}
+        }
+        if with_vertices {
+            let vertices = mesh::triangle_vertices(model.doc.pmx(), &faces);
+            model.select_vertices(vertices, SelectMode::Replace);
+        }
+        model.choose_faces(faces);
+        [&mut model.selection.bone, &mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
+    }
+
+    // ───────────────────────────── отрисовка ─────────────────────────────
+
+    /// Рамка, круг, обводка и ручка поверх вида.
+    pub(super) fn old_paint_view(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, live: bool) {
+        let scale = painter.ctx().pixels_per_point();
+        let fov = self.settings.show().fov;
+        self.old.handle.paint(painter, rect, view, &self.camera, rect.height() * scale, fov);
+        let pointer = painter.ctx().input(|i| i.pointer.latest_pos()).filter(|at| live && rect.contains(*at));
+        let red = egui::Stroke::new(1.0, Color32::RED);
+        let gray = egui::Stroke::new(1.0, Color32::from_gray(127));
+        match (self.view.tool, &self.old.press, pointer) {
+            (SelectTool::Circle | SelectTool::Ring, _, Some(at)) if self.view.build.is_none() => {
+                painter.circle_stroke(at, self.view.radius, red);
+                painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], red);
+                painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], red);
+            }
+            (SelectTool::Rect, Some(Press::Select { from, path }), Some(at)) if path.len() > 1 => {
+                painter.rect_stroke(egui::Rect::from_two_pos(*from, at), 0.0, gray, egui::StrokeKind::Inside);
+            }
+            (SelectTool::Lasso, Some(Press::Select { path, .. }), _) if path.len() > 1 => {
+                painter.line(path.clone(), red);
+                painter.line_segment([path[path.len() - 1], path[0]], gray);
+            }
+            _ => {}
+        }
+    }
+
+    /// Поверхность режимов «Вес», «Тип веса» и «UV»: по три вершины на треугольник.
+    pub(super) fn old_heat(&self, positions: &[[f32; 3]]) -> Vec<LineVertex> {
+        use pmx_doc::weights::weight_of;
+        let Some(model) = &self.model else { return Vec::new() };
+        let (pmx, show) = (model.doc.pmx(), self.settings.show().old);
+        let bones: Vec<i32> = model.selection.bone.all().into_iter().take(3).map(|b| b as i32).collect();
+        let color = |v: &pmx::Vertex| match show.mode {
+            OldMode::WeightType => match v.skinning {
+                pmx::Skinning::Bdef1 { .. } => [0.2, 0.2, 1.0],
+                pmx::Skinning::Bdef2 { .. } => [0.2, 0.8, 0.2],
+                pmx::Skinning::Bdef4 { .. } => [1.0, 0.9, 0.2],
+                pmx::Skinning::Sdef { .. } => [1.0, 0.2, 0.2],
+                pmx::Skinning::Qdef { .. } => [0.8, 0.2, 1.0],
+            },
+            OldMode::Uv => [v.uv[0].rem_euclid(1.0), v.uv[1].rem_euclid(1.0), 0.0],
+            OldMode::Uva => {
+                let [x, y, z, w] = v.additional_uv.get(show.uva).copied().unwrap_or_default();
+                let w = if show.fixed_w { 1.0 } else { w.clamp(0.0, 1.0) };
+                [x, y, z].map(|c| c.clamp(0.0, 1.0) * w)
+            }
+            _ => {
+                let weight: f32 = bones.iter().map(|b| weight_of(&v.skinning, *b)).sum();
+                if weight > 0.0 { view::heat_color(weight.min(1.0)) } else { show.none_color }
+            }
+        };
+        let colors: Vec<[f32; 3]> = pmx.vertices.iter().map(color).collect();
+        let masked = model.masked_faces();
+        let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
+        let mut out = Vec::with_capacity(pmx.faces.len());
+        for (_, t) in
+            mesh::triangles(pmx).iter().enumerate().filter(|(n, t)| !hidden(t.material) && !masked.get(*n).copied().unwrap_or(false))
+        {
+            let corners = [0, 1, 2].map(|k| pmx.faces[t.start + k] as usize);
+            if corners.iter().all(|v| *v < positions.len()) {
+                out.extend(corners.map(|v| {
+                    let [r, g, b] = colors[v];
+                    LineVertex { position: positions[v], color: [r, g, b, 1.0] }
+                }));
+            }
+        }
+        out
+    }
+
+    /// Перестроить тела, соединения, выбранные грани и нормали прежнего вида, если они изменились.
+    pub(super) fn update_old_graphics(&mut self) {
+        if !self.legacy() {
+            return;
+        }
+        let show = *self.settings.show();
+        if show.old.grid_step != self.grid_step {
+            self.grid_step = show.old.grid_step;
+            self.renderer.set_grid_step(&self.gpu.device, self.grid_step);
+        }
+        let Some(model) = &self.model else { return };
+        let chosen = [model.selection.body.all(), model.selection.joint.all()];
+        let pose = self.pose_serial.wrapping_add(self.preview_serial << 32);
+        let key = (model.doc.revision(), pose, (model.selection_version, model.mask_version), chosen, show);
+        if model.old_drawn.as_ref() == Some(&key) {
+            return;
+        }
+        let pmx = model.doc.pmx();
+        let (bodies, joints) = shown_physics(pmx, self.playback.as_ref());
+        let style = Style {
+            groups: &form::kinds::GROUPS,
+            kinds: &form::kinds::JOINTS,
+            bodies: show.old.body_colors,
+            body_axes: show.old.body_axes,
+            joint: show.old.joint_color,
+            joint_size: show.old.joint_size,
+        };
+        let shapes = Shapes::new(bodies, joints, (&key.3[0], &key.3[1]), &style);
+        let (positions, normals) = self.shown_vertices();
+        let mut faces = Vec::new();
+        if show.old.faces {
+            let all = mesh::triangles(pmx);
+            let [r, g, b] = show.old.face_color;
+            for t in model.chosen_faces().into_iter().filter_map(|n| all.get(n)) {
+                let corners = [0, 1, 2].map(|k| pmx.faces[t.start + k] as usize);
+                if corners.iter().all(|v| *v < positions.len()) {
+                    faces.extend(corners.map(|v| LineVertex { position: positions[v], color: [r, g, b, show.old.face_alpha] }));
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        if show.old.chosen_normals {
+            let [r, g, b] = show.old.chosen_normal_color;
+            for v in model.selected_vertices() {
+                let (at, along) = (Vec3::from(positions[v]), Vec3::from(normals[v]) * show.normal_length);
+                lines.extend([at, at + along].map(|p| LineVertex { position: p.into(), color: [r, g, b, 1.0] }));
+            }
+        }
+        let Some(model) = &mut self.model else { return };
+        self.renderer.set_classic(&self.gpu.device, &mut model.gpu, &shapes, &faces);
+        self.renderer.set_chosen_normals(&self.gpu.device, &mut model.gpu, &lines);
+        model.old_drawn = Some(key);
+    }
+
+    /// Что из служебной графики показать в виде с этим номером.
+    pub(super) fn old_graphics(&self, pane: usize) -> Classic {
+        let show = self.settings.show();
+        Classic {
+            plane: plane(pane),
+            body_lines: self.show_bodies,
+            body_solids: show.old.solids,
+            joints: self.show_joints,
+            faces: show.old.faces,
+            marks: show.marks,
+            chosen_normals: show.old.chosen_normals,
+            colored_wire: show.old.mode == OldMode::Wire,
+            no_toon: !show.old.shaded || show.old.toon == 0,
+            no_sphere: !show.old.sphere,
+            grid_behind: show.old.grid_behind,
+            ambient: show.old.ambient,
+        }
+    }
+
+    /// Потянуть за перекрестье четырёх видов.
+    pub(super) fn old_cross(&mut self, ui: &egui::Ui, whole: egui::Rect) {
+        if self.settings.habits.fixed_split {
+            return;
+        }
+        let at = whole.min + whole.size() * self.old.cross;
+        let (now, pressed, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.button_pressed(LEFT), i.pointer.button_down(LEFT)));
+        let Some(now) = now else { return };
+        let on = egui::Rect::from_center_size(at, egui::vec2(20.0, 20.0)).contains(now);
+        if on || self.old.crossing {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        }
+        self.old.crossing = down && (self.old.crossing || (pressed && on));
+        if self.old.crossing {
+            let place = (now - whole.min) / whole.size();
+            self.old.cross = place.clamp(egui::vec2(0.1, 0.1), egui::vec2(0.9, 0.9));
+        }
+    }
+
+    /// Меню ручки: правая кнопка на её части.
+    pub(super) fn handle_menu(&mut self, response: &egui::Response) {
+        use super::legacy::menu_row;
+        let open = egui::Popup::is_id_open(&response.ctx, response.id.with("popup"));
+        if !open && !(response.secondary_clicked() && self.old.handle.hovered.is_some()) {
+            return;
+        }
+        egui::Popup::context_menu(response).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_row(ui, "Скрыть|Z", "", None, true).clicked() {
+                ui.close();
+                self.old.handle.at = None;
+            }
+            for (n, (mode, label)) in HandleMode::ALL.into_iter().enumerate() {
+                if matches!(n, 0 | 3 | 8) {
+                    ui.separator();
+                }
+                if menu_row(ui, label, "", Some(self.old.handle.mode == mode), true).clicked() {
+                    ui.close();
+                    self.old.handle.mode = mode;
+                }
+            }
+        });
+    }
+
+    /// Уменьшенные копии текстур и анизотропия.
+    pub(super) fn toggle_mipmaps(&mut self) {
+        self.quality.mipmaps ^= true;
+        self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, self.quality);
+        self.grid_step = 5.0;
+        self.say(if self.quality.mipmaps {
+            t!("Mip-текстуры включены")
+        } else {
+            t!("Mip-текстуры выключены")
+        });
+    }
+
+    /// Сглаживание краёв: от него зависит весь отрисовщик.
+    pub(super) fn apply_smoothing(&mut self) {
+        let smooth = !self.legacy() || self.settings.show().old.smooth;
+        if smooth == self.quality.smooth {
+            return;
+        }
+        self.quality.smooth = smooth;
+        self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, self.quality);
+        self.grid_step = 5.0;
+        self.viewports.iter_mut().flatten().for_each(|v| v.asked = (0, 0));
+    }
+
+    /// Место значков камеры в углу вида.
+    fn strip_rect(rect: egui::Rect, pane: usize) -> egui::Rect {
+        let size = egui::vec2(if pane == 0 { 96.0 } else { 70.0 }, 24.0);
+        egui::Rect::from_min_size(egui::pos2(rect.right() - size.x, rect.top()), size)
+    }
+
+    fn over_strip(&self, rect: egui::Rect, pane: usize, at: egui::Pos2) -> bool {
+        Self::strip_rect(rect, pane).contains(at)
+    }
+
+    /// Значки камеры: вращение, сдвиг, приближение, наклон; у боковых видов вместо вращения — сторона.
+    pub(super) fn camera_strip(&mut self, ui: &mut egui::Ui, rect: egui::Rect, pane: usize) {
+        let place = Self::strip_rect(rect, pane);
+        let names: &[(&str, CameraDeed)] = if pane == 0 {
+            &[
+                (t!("Камера: вращение"), CameraDeed::Turn),
+                (t!("Камера: сдвиг"), CameraDeed::Slide),
+                (t!("Камера: приближение"), CameraDeed::Zoom),
+                (t!("Камера: наклон"), CameraDeed::Roll),
+            ]
+        } else {
+            &[
+                (t!("Камера: сторона"), CameraDeed::Turn),
+                (t!("Камера: сдвиг"), CameraDeed::Slide),
+                (t!("Камера: приближение"), CameraDeed::Zoom),
+            ]
+        };
+        let line = egui::Stroke::new(1.0, Color32::from_gray(120));
+        for (n, (name, deed)) in names.iter().enumerate() {
+            let own = egui::Rect::from_min_size(place.min + egui::vec2(24.0 * n as f32, 0.0), egui::vec2(24.0, 24.0)).intersect(place);
+            let response = ui.interact(own, ui.scope_id().with(("камера", pane, n)), egui::Sense::click_and_drag());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {pane}")));
+            let side = pane > 0 && n == 0;
+            let held = if side { self.old.reversed[pane - 1] } else { response.is_pointer_button_down_on() };
+            let locked = pane == 0 && (self.old.locked || (self.old.no_turn && matches!(deed, CameraDeed::Turn | CameraDeed::Roll)));
+            let fill = match (locked, held) {
+                (true, _) => Color32::from_gray(169),
+                (_, true) => Color32::from_rgb(224, 255, 255),
+                _ => Color32::from_rgb(215, 228, 242),
+            };
+            ui.painter().rect(own, 0.0, fill, line, egui::StrokeKind::Inside);
+            if side {
+                let sign = [["前", "後"], ["左", "右"], ["上", "下"]][pane - 1][usize::from(self.old.reversed[pane - 1])];
+                ui.painter().text(own.center(), egui::Align2::CENTER_CENTER, sign, egui::FontId::proportional(13.0), Color32::BLACK);
+            } else {
+                camera_sign(ui.painter(), own.center(), *deed);
+            }
+            if side && response.clicked() {
+                self.reverse_side(pane);
+            }
+            if !side && response.dragged_by(LEFT) {
+                let by = response.drag_delta() * ui.pixels_per_point();
+                let rate = ui.input(|i| {
+                    if i.modifiers.shift {
+                        10.0
+                    } else if i.modifiers.command {
+                        0.1
+                    } else {
+                        1.0
+                    }
+                });
+                let by = Vec2::new(by.x, by.y) * rate;
+                let by = if *deed == CameraDeed::Zoom { Vec2::new(0.0, -by.y * 0.25) } else { by };
+                self.old_camera(*deed, by, pane);
+            }
+            response.context_menu(|ui| self.camera_menu(ui, pane));
+        }
+    }
+
+    fn camera_menu(&mut self, ui: &mut egui::Ui, pane: usize) {
+        use super::legacy::{SUBMENU, menu_row};
+        let ctx = ui.ctx().clone();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let home = !self.old.no_home;
+        if menu_row(ui, "Сброс|R", "", None, home).clicked() {
+            ui.close();
+            self.old_home(pane);
+        }
+        if pane > 0 {
+            return;
+        }
+        let row = menu_row(ui, "Управление камерой|V", SUBMENU, None, true);
+        egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_row(ui, "Закрепить|L", "", Some(self.old.locked), true).clicked() {
+                ui.close();
+                (self.old.locked, self.old.no_turn) = (!self.old.locked, false);
+            }
+            if menu_row(ui, "Запретить вращение|T", "", Some(self.old.no_turn), true).clicked() {
+                ui.close();
+                (self.old.no_turn, self.old.locked) = (!self.old.no_turn, false);
+            }
+            ui.separator();
+            if menu_row(ui, "Сохранить состояние|S", "", None, true).clicked() {
+                ui.close();
+                self.old.kept = Some(self.camera);
+            }
+            if menu_row(ui, "Восстановить|R", "", None, self.old.kept.is_some()).clicked() {
+                ui.close();
+                match self.old.kept {
+                    Some(kept) if kept.is_flat() == self.camera.is_flat() => self.camera = kept,
+                    _ => self.error = Some(t!("Не удаётся восстановить режимы проекции.").to_owned()),
+                }
+            }
+        });
+        let row = menu_row(ui, "Сброс|I", SUBMENU, None, true);
+        egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if menu_row(ui, "Сброс крепления|L", "", Some(self.old.no_home), true).clicked() {
+                ui.close();
+                self.old.no_home ^= true;
+            }
+            ui.separator();
+            if menu_row(ui, "Текущее состояниие как основное|S", "", None, true).clicked() {
+                ui.close();
+                self.confirm(t!("Сделать текущее состояние камеры исходным?"), &ctx, |a, _| {
+                    a.old.home = Some(a.camera)
+                });
+            }
+            if menu_row(ui, "Вернуться к начальному состоянию|R", "", None, true).clicked() {
+                ui.close();
+                self.confirm(t!("Вернуть исходное состояние камеры?"), &ctx, |a, _| {
+                    a.old.home = None;
+                    a.old_home(0);
+                });
+            }
+        });
+        ui.separator();
+        let row = menu_row(ui, "Центр вращения камеры", SUBMENU, None, true);
+        egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (label, title, kind) in [
+                ("Сброс|R", "Вращать вокруг модели", None),
+                ("Вершина|V", "Вращать вокруг вершин", Some(Tab::Vertices)),
+                ("Кость|B", "Вращать вокруг кости", Some(Tab::Bones)),
+                ("Полигон|F", "Вращать вокруг граней", Some(Tab::Faces)),
+            ] {
+                if menu_row(ui, label, self.keys.of(title), None, true).clicked() {
+                    ui.close();
+                    self.old_turn_about(kind);
+                }
+                if kind.is_none() {
+                    ui.separator();
+                }
+            }
+        });
+    }
+
+    pub(super) fn is_crossing(&self) -> bool {
+        self.old.crossing
+    }
+}
+
+/// Рисунок на значке камеры.
+fn camera_sign(painter: &egui::Painter, at: egui::Pos2, deed: CameraDeed) {
+    use egui::{Stroke, vec2};
+    let ink = Stroke::new(1.5, Color32::from_rgb(40, 60, 110));
+    let arrow = |from: egui::Vec2, to: egui::Vec2| {
+        painter.line_segment([at + from, at + to], ink);
+        let back = (from - to).normalized() * 3.5;
+        for side in [back.rot90(), -back.rot90()] {
+            painter.line_segment([at + to, at + to + back + side * 0.8], ink);
+        }
+    };
+    let arc = |radius: f32, from: f32, to: f32| {
+        let point = |k: usize| {
+            let a = from + (to - from) * k as f32 / 16.0;
+            at + vec2(a.cos(), a.sin()) * radius
+        };
+        painter.line((0..=16).map(point).collect(), ink);
+        point(16)
+    };
+    match deed {
+        CameraDeed::Turn => {
+            painter.circle_filled(at, 2.0, ink.color);
+            painter.add(egui::Shape::ellipse_stroke(at, vec2(8.0, 3.5), ink));
+            painter.add(egui::Shape::ellipse_stroke(at, vec2(3.5, 8.0), ink));
+        }
+        CameraDeed::Slide => {
+            for to in [vec2(8.0, 0.0), vec2(-8.0, 0.0), vec2(0.0, 8.0), vec2(0.0, -8.0)] {
+                arrow(egui::Vec2::ZERO, to);
+            }
+        }
+        CameraDeed::Zoom => {
+            painter.circle_stroke(at - vec2(1.5, 1.5), 5.5, ink);
+            painter.line_segment([at + vec2(2.5, 2.5), at + vec2(8.0, 8.0)], Stroke::new(2.5, ink.color));
+        }
+        CameraDeed::Roll => {
+            let end = arc(7.0, -2.6, 2.2);
+            painter.circle_filled(end, 2.5, ink.color);
+        }
+    }
+}
+
+/// Внутри ли точка обводки: считаются обороты, поэтому самопересечения дыр не оставляют.
+fn wound(path: &[Vec2], p: Vec2) -> bool {
+    let mut turns = 0;
+    for (a, b) in path.iter().zip(path.iter().cycle().skip(1)) {
+        let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        if a.y <= p.y && b.y > p.y && side > 0.0 {
+            turns += 1;
+        } else if a.y > p.y && b.y <= p.y && side < 0.0 {
+            turns -= 1;
+        }
+    }
+    turns != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lasso_keeps_what_it_crosses_twice() {
+        let square = |k: f32| [Vec2::new(-k, -k), Vec2::new(k, -k), Vec2::new(k, k), Vec2::new(-k, k)];
+        let twice: Vec<Vec2> = square(2.0).into_iter().chain(square(1.0)).collect();
+        assert!(wound(&twice, Vec2::ZERO) && wound(&twice, Vec2::new(1.5, 0.0)) && !wound(&twice, Vec2::new(3.0, 0.0)));
+    }
+
+    #[test]
+    fn side_views_look_as_in_the_old_editor() {
+        let front = side_camera(1, false, 25.0);
+        assert!(front.axes().0.distance(Vec3::X) < 1e-3 && front.axes().2.distance(Vec3::Z) < 1e-3);
+        let side = side_camera(2, false, 25.0);
+        assert!(side.axes().2.distance(Vec3::X) < 1e-3, "слева направо: {:?}", side.axes());
+        let top = side_camera(3, false, 25.0);
+        assert!(top.axes().2.distance(Vec3::NEG_Y) < 1e-3 && top.axes().0.distance(Vec3::X) < 1e-3);
+        assert!(side_camera(1, true, 25.0).axes().2.distance(Vec3::NEG_Z) < 1e-3);
+    }
+}

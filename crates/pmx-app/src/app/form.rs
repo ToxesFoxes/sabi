@@ -4,7 +4,7 @@
 //! растягивается, а поля держатся правого края, как и там.
 
 mod check;
-mod kinds;
+pub(super) mod kinds;
 mod little;
 mod look;
 mod model;
@@ -803,7 +803,7 @@ impl App {
             form.mesh_seen.clone_from(&model.vertex_selection);
             let (list, all, many) = match tab {
                 Tab::Vertices => (&mut form.vertices, model.selected_vertices(), follow[0]),
-                Tab::Faces => (&mut form.faces, mesh::selected_triangles(p, &model.vertex_selection), follow[1]),
+                Tab::Faces => (&mut form.faces, model.chosen_faces(), follow[1]),
                 _ => (&mut form.vertices, Vec::new(), false),
             };
             if takes(all.len(), many) {

@@ -516,7 +516,7 @@ fn handles(app: &App, only_selected: bool) -> Vec<pmx_render::bones::BoneHandle>
     let selected: Vec<usize> = m.selected_bones().collect();
     let moved: Vec<usize> = m.now.changed.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
     let pose = app.stage.pose(id).map(|p| p.global.as_slice());
-    let mut all = bone_handles(&m.asset.pmx, &BoneView { pose, selected: &selected, moved: &moved, hidden: false });
+    let mut all = bone_handles(&m.asset.pmx, &BoneView { pose, selected: &selected, moved: &moved, hidden: false, strict: false });
     // Кости, которые ведёт физика, руками не поставить: MMD их не показывает.
     let driven = |b: usize| app.physics() != PhysicsMode::Never && m.asset.physical[b] && !m.now.bones[b].physics_off;
     all.retain(|h| (h.selected || !only_selected) && (h.selected || !driven(h.bone)));

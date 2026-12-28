@@ -194,7 +194,7 @@ impl App {
         }
         let mut open = true;
         let mut next = self.settings.clone();
-        let d = &mut next.display;
+        let d = next.show_mut();
         let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
         window(t!("Параметры отображения"), &mut open).show(ctx, |ui| {
             let color = |ui: &mut egui::Ui, label: &str, value: &mut [f32; 3]| {
@@ -806,7 +806,7 @@ impl App {
         }
         let Some(model) = &mut self.model else { return };
         let message = if tab == Tab::Faces {
-            let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
+            let faces = model.chosen_faces();
             t!("Удалено граней: {}", model.doc.edit("Удалить грани", mesh::SECTIONS, |p| mesh::remove_triangles(p, &faces)))
         } else if KINDS.contains(&tab) {
             let chosen = model.selected_vertices();
@@ -836,7 +836,7 @@ impl App {
 
     /// То же для выбранных граней.
     pub(super) fn count_faces(&mut self, label: &'static str, apply: impl FnOnce(&mut Pmx, &[usize]) -> usize) {
-        let faces = self.model.as_ref().map(|m| mesh::selected_triangles(m.doc.pmx(), &m.vertex_selection)).unwrap_or_default();
+        let faces = self.model.as_ref().map(|m| m.chosen_faces()).unwrap_or_default();
         self.count_edit(label, mesh::SECTIONS, |p, _, _| apply(p, &faces));
     }
 }

@@ -70,6 +70,9 @@ impl App {
         if !busy && !self.view_focus && self.legacy() && self.list_keys(ctx) {
             return;
         }
+        if !busy && self.view_focus && self.legacy() {
+            self.numpad_keys(ctx);
+        }
         for (command, modifiers, key) in self.keys.active(self.view_focus) {
             // Клавиши без Ctrl — буквы и цифры — в тексте остаются текстом, как и правка самого текста.
             let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());

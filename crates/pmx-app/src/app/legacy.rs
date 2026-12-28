@@ -8,6 +8,7 @@ use super::select::KINDS;
 use super::*;
 use crate::icons::Icon;
 use crate::settings::Habits;
+use crate::settings::OldMode;
 
 pub(super) enum Entry {
     Line,
@@ -210,7 +211,6 @@ const VIEW: &[(&str, &[Entry])] = &[
             Line,
             Do("Отменить", "Отменить"),
             Do("Вернуть", "Повторить"),
-            Do("История изменений…", "История изменений…"),
             Line,
             Do("Выбрать всё", "Выбрать всё"),
             Do("Вернуть выбор", "Вернуть прежний выбор"),
@@ -260,7 +260,7 @@ const VIEW: &[(&str, &[Entry])] = &[
                 &[
                     Do("Выбрать", "Показать только выбранное"),
                     Do("Скрыть", "Скрыть выбранное"),
-                    Do("Показать полигон", "Работать с гранями"),
+                    Do("Показать полигон", "Выбрать грани вершин"),
                     Line,
                     Sub(
                         "Добавить объект",
@@ -270,7 +270,6 @@ const VIEW: &[(&str, &[Entry])] = &[
                             Line,
                             Do("Каркас — сфера", "Шар вокруг вершин"),
                             Do("Каркас — куб", "Коробка вокруг вершин"),
-                            Do("Каркас — капсула", "Капсула вокруг вершин"),
                         ],
                     ),
                     Line,
@@ -281,14 +280,12 @@ const VIEW: &[(&str, &[Entry])] = &[
                     Line,
                     Do("Создать UV-декаль", "UV-декаль"),
                     Do("Диапазон декали…", "Область декали…"),
-                    Do("Анимация кадрами…", "Морфы кадров…"),
                     Line,
                     Do("Объединить вершины", "Собрать в одну вершину"),
                     Do("Объединить ближние…", "Слить близкие вершины…"),
                     Entry::Habit("Усреднять нормали", |h| &mut h.average_normals),
                     Line,
                     Do("Копировать UV…", "Скопировать UV между наборами…"),
-                    Do("Скопировать с другой модели…", "Взять из другой модели…"),
                     Line,
                     Do("Удалить", "Удалить вершины"),
                 ],
@@ -382,11 +379,9 @@ const VIEW: &[(&str, &[Entry])] = &[
                             Entry::Habit("Положение полигона", |h| &mut h.weights_by_face),
                         ],
                     ),
-                    Do("С плавными переходами…", "Веса по близости костей…"),
                     Line,
                     Sub("Выбрать половину модели", &[Do("Правую", "Правая половина"), Do("Левую", "Левая половина")]),
                     Do("Отразить вершину", "Отразить веса"),
-                    Do("Перенести с модели…", "Перенести веса с модели…"),
                     Line,
                     Do("SDEF", "Привязка SDEF"),
                     Do("QDEF", "Привязка QDEF"),
@@ -416,7 +411,16 @@ const VIEW: &[(&str, &[Entry])] = &[
             ),
             Line,
             Do("4-х оконный режим", "Четыре вида"),
-            Do("Сброс вида", "Показать модель целиком"),
+            Sub(
+                "Вид",
+                &[
+                    Do("Сброс", "Границы видов на место"),
+                    Line,
+                    Entry::Habit("Фиксировать границы", |h| &mut h.fixed_split),
+                    Line,
+                    Entry::Habit("Синхронизировать", |h| &mut h.linked_sides),
+                ],
+            ),
             Line,
             Do("Параметры выделения…", "Параметры выбора…"),
             Line,
@@ -445,7 +449,6 @@ const VIEW: &[(&str, &[Entry])] = &[
             Do("Добавить второе движение…", "Добавить движение поверх…"),
             Do("Обновить эффект", "Обновить эффекты"),
             Line,
-            Do("Измерения", "Измерения"),
             Do("Сила тяжести…", "Сила тяжести…"),
         ],
     ),
@@ -466,6 +469,8 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Показать только выбранное", "Ctrl+K", Scope::Any),
     ("Скрыть выбранное", "Ctrl+H", Scope::Any),
     ("Работать с гранями", "F", Scope::Any),
+    ("Выбрать грани вершин", "Ctrl+F", Scope::View),
+    ("Рисовать эффекты", "E", Scope::View),
     ("Кость для вершин", "Ctrl+W", Scope::View),
     ("Собрать в одну вершину", "Ctrl+J", Scope::Any),
     ("Удалить вершины", "Shift+Delete", Scope::Any),
@@ -542,34 +547,94 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
 pub(super) const TOOLS: &[&str] =
     &["Выбор щелчком", "Выбор рамкой", "Выбор обводкой", "Выбор кистью", "Выбор по граням", "Выбор кругом", "Мышь не выбирает"];
 
-/// Значки нижней полосы 3D-окна.
-const SIGNS: &[&str] = &[
-    "Показывать кости",
-    "Показывать вершины",
-    "Показывать скрытые кости",
-    "Показывать нормали",
-    "Показывать рёбра",
-    "Показывать тела",
-    "Показывать соединения",
-    "Показывать веса цветом",
+/// Переключатель нижней полосы 3D-окна.
+enum Shown {
+    Edge,
+    /// Подпись, подсказка, значок (без него видна подпись) и сам переключатель.
+    Flag(&'static str, &'static str, Option<usize>, fn(&mut App) -> &mut bool),
+    Mode,
+    Flat,
+}
+
+use Shown::{Edge, Flag};
+
+const SHOWN: &[Shown] = &[
+    Flag("Кости", "Кости", Some(0), |a| &mut a.show_bones),
+    Flag("Вершины", "Вершины", Some(1), |a| &mut a.settings.show_mut().points),
+    Flag("Выделенные вершины", "Выделенные вершины", Some(2), |a| &mut a.settings.show_mut().marks),
+    Flag("Скрытые кости", "Скрытые кости", Some(3), |a| &mut a.settings.show_mut().hidden_bones),
+    Flag("Выделенные полигоны", "Выделенные полигоны", Some(4), |a| {
+        &mut a.settings.show_mut().old.faces
+    }),
+    Flag("Нормали", "Нормали", Some(5), |a| &mut a.settings.show_mut().normals),
+    Flag("Выделенные нормали", "Выделенные нормали", Some(6), |a| {
+        &mut a.settings.show_mut().old.chosen_normals
+    }),
+    Flag("Каркас (линии)", "Каркас (линии)", Some(7), |a| &mut a.show_bodies),
+    Flag("Каркас (форма)", "Каркас (форма)", Some(8), |a| &mut a.settings.show_mut().old.solids),
+    Flag("Привязки", "Привязки", Some(9), |a| &mut a.show_joints),
+    Edge,
+    Flag("Спереди", "Показывать только передние вершины", None, |a| &mut a.vertex_tools.facing_only),
+    Flag("Цвет вершин зависит от веса", "Цвет вершин зависит от веса", Some(10), |a| {
+        &mut a.settings.show_mut().old.weight_colors
+    }),
+    Flag("Вес", "Показывать вершины только с весом кости", None, |a| {
+        &mut a.settings.show_mut().old.weighted_only
+    }),
+    Edge,
+    Flag("Ось", "Оси и сетка", None, |a| &mut a.show_grid),
+    Flag("Тун-шейдер", "Тун-шейдер", Some(11), |a| &mut a.settings.show_mut().old.shaded),
+    Flag("Контур", "Контур", None, |a| &mut a.show_edges),
+    Edge,
+    Shown::Mode,
+    Edge,
+    Flag("Тень", "Падающая тень", None, |a| &mut a.settings.show_mut().ground_shadow),
+    Flag("Своя тень", "Своя тень", None, |a| &mut a.settings.show_mut().self_shadow),
+    Edge,
+    Shown::Flat,
+    Edge,
 ];
 
-/// Её подписанные переключатели; пустая подпись — черта, «Режим» — меню.
-const SHOWN: &[(&str, &str)] = &[
-    ("Спереди", "Только лицевая сторона"),
-    ("", ""),
-    ("Ось", "Показывать пол"),
-    ("Контур", "Показывать контур"),
-    ("", ""),
-    ("Режим", ""),
-    ("", ""),
-    ("Тень", "Показывать тень на полу"),
-    ("Своя тень", "Показывать свою тень"),
-    ("", ""),
-    ("Без перспективы", "Без перспективы"),
+/// Меню «Режим»: пустая подпись — черта.
+const MODES: &[(&str, OldMode)] = &[
+    ("Обычный|N", OldMode::Solid),
+    ("Плоский|F", OldMode::Flat),
+    ("", OldMode::Solid),
+    ("Сетка цветная|W", OldMode::Wire),
+    ("Сетка с заливкой|P", OldMode::SolidWire),
+    ("Сетка|E", OldMode::EdgeWire),
+    ("", OldMode::Solid),
+    ("Вес|D", OldMode::Weight),
+    ("Тип веса|T", OldMode::WeightType),
+    ("UV|U", OldMode::Uv),
 ];
 
-const SHADES: &[&str] = &["Как в MMD", "Без света", "Нормали цветом", "Клетка по развёртке", "Однотонная поверхность"];
+/// Подсказки верхней полосы — слово в слово как в PMX Editor.
+const TIPS: &[(&str, &str)] = &[
+    ("Работать с вершинами", "Вершины (V)"),
+    ("Работать с гранями", "Полигоны (F)"),
+    ("Работать с костями", "Кости (B)"),
+    ("Работать с телами", "Каркас (D)"),
+    ("Работать с соединениями", "Привязки (J)"),
+    ("Выбор щелчком", "Точка (1)"),
+    ("Выбор рамкой", "Квадрат (2)"),
+    ("Выбор обводкой", "Свободное выделение (3)"),
+    ("Выбор кистью", "Круг (4)"),
+    ("Выбор по граням", "Полигон (5)"),
+    ("Выбор кругом", "Выделение в центре круга и перетаскивание (6)"),
+    ("Мышь не выбирает", "Отключить выделение (0)"),
+    ("Параметры отображения…", "Параметры отображения (F1)"),
+    ("Параметры выбора…", "Параметры выделения (F2)"),
+    ("Маскировка…", "Маскировка (F3)"),
+    ("Параметры объекта…", "Параметры объекта (F4)"),
+    ("Построение щелчками…", "Расширенное редактирование (F5)"),
+    ("Кисть весов", "Рисование веса (F6)"),
+    ("Наборы выбора…", "Помощник выделения (F7)"),
+    ("Режим позы", "Просмотр трансформации (F9)"),
+    ("Показывать манипулятор", "Манипулятор (H)"),
+    ("Четыре вида", "4-х оконный режим (F12)"),
+    ("Рисовать эффекты", "Рисование эффектов (E)"),
+];
 
 pub(super) const TABS: &[(Tab, &str)] = &[
     (Tab::Info, "Инфо"),
@@ -597,8 +662,6 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
     }
     FORM.iter().chain(VIEW).for_each(|(_, entries)| walk(entries, visit));
     OPERATIONS.iter().for_each(|(.., title)| visit(title, title));
-    SHOWN.iter().filter(|(_, title)| !title.is_empty()).for_each(|(label, title)| visit(label, title));
-    SIGNS.iter().chain(SHADES).for_each(|title| visit(title, title));
     TOOLS.iter().for_each(|title| visit(title, title));
 }
 
@@ -715,34 +778,80 @@ impl App {
             edge(ui);
             self.strip_switch(ui, Face::Icon(Icon::Gizmo), "Показывать манипулятор", Told::Button);
             self.strip_switch(ui, Face::Icon(Icon::Quad), "Четыре вида", Told::Button);
-            self.strip_switch(ui, Face::Text("Fx"), "Эффекты (.fx)…", Told::Button);
+            self.strip_switch(ui, Face::Text("Fx"), "Рисовать эффекты", Told::Button);
         });
     }
 
     pub(super) fn legacy_view_bottom(&mut self, ui: &mut egui::Ui) {
+        if !self.settings.show_view_tools {
+            return;
+        }
         strip(ui, |ui| {
-            for (at, title) in SIGNS.iter().enumerate() {
-                self.strip_switch(ui, Face::Sign(at), title, Told::Shown(title));
-            }
-            edge(ui);
-            for (label, title) in SHOWN {
-                if label.is_empty() {
-                    edge(ui);
-                } else if *label == "Режим" {
-                    let mode = ui.menu_button(crate::i18n::tr(label), |ui| {
-                        let ctx = ui.ctx().clone();
-                        for title in SHADES {
-                            if let Some(command) = COMMANDS.iter().find(|c| c.title == *title) {
-                                self.menu_item(ui, &ctx, command, title);
-                            }
+            for shown in SHOWN {
+                match shown {
+                    Edge => edge(ui),
+                    Flag(label, tip, sign, of) => {
+                        let (on, label, tip) = (*of(self), crate::i18n::tr(label), crate::i18n::tr(tip));
+                        let face = sign.map_or(Face::Text(label), Face::Sign);
+                        if flat_button(ui, face, &t!("3D: {}", label), tip, on, true).clicked() {
+                            *of(self) ^= true;
+                            self.store_settings();
                         }
-                    });
-                    mode.response.on_hover_text(t!("Как рисовать поверхность"));
-                } else {
-                    self.strip_switch(ui, Face::Text(crate::i18n::tr(label)), title, Told::Shown(label));
+                    }
+                    Shown::Flat => {
+                        let (label, flat) = (t!("Перспектива"), self.camera.is_flat());
+                        if flat_button(ui, Face::Text(label), &t!("3D: {}", label), label, flat, true).clicked() {
+                            self.toggle_flat();
+                        }
+                    }
+                    Shown::Mode => {
+                        let menu = ui.menu_button(t!("Режим"), |ui| self.mode_menu(ui));
+                        menu.response.on_hover_text(t!("Режим отображения"));
+                    }
                 }
             }
         });
+    }
+
+    fn mode_menu(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let now = self.settings.show().old;
+        let mut next = now;
+        for (label, mode) in MODES {
+            if label.is_empty() {
+                ui.separator();
+                continue;
+            }
+            let row = menu_row(ui, label, "", Some(now.mode == *mode), true);
+            let row = if *mode == OldMode::WeightType {
+                row.on_hover_text(t!("Метод деформации вершин под влиянием кости"))
+            } else {
+                row
+            };
+            if row.clicked() {
+                ui.close();
+                next.mode = *mode;
+            }
+        }
+        let row = menu_row(ui, "Добавленные UV|A", SUBMENU, Some(now.mode == OldMode::Uva), true);
+        egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (n, label) in ["UV1|1", "UV2|2", "UV3|3", "UV4|4"].into_iter().enumerate() {
+                if menu_row(ui, label, "", Some(now.mode == OldMode::Uva && now.uva == n), true).clicked() {
+                    ui.close();
+                    (next.mode, next.uva) = (OldMode::Uva, n);
+                }
+            }
+            ui.separator();
+            if menu_row(ui, "W=1.0 фикс|F", "", Some(now.fixed_w), true).clicked() {
+                ui.close();
+                next.fixed_w ^= true;
+            }
+        });
+        if next != now {
+            self.settings.show_mut().old = next;
+            self.store_settings();
+        }
     }
 
     /// Кнопка полосы, нажатая, пока действует её команда.
@@ -753,44 +862,46 @@ impl App {
 
     fn strip_button(&mut self, ui: &mut egui::Ui, face: Face, title: &'static str, on: bool, told: Told) {
         let Some(command) = COMMANDS.iter().find(|c| c.title == title && self.offers(c)) else { return };
-        let (name, keys) = (crate::i18n::tr(title), self.keys.of(title));
-        let hint = format!("{name}   {keys}\n{}", crate::i18n::tr(command.hint));
-        let enabled = (command.ready)(self);
-        let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
-        let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
-        let text = if let Face::Text(text) = face { Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)) } else { None };
-        let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0).max(23.0));
-        let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), sense);
-        response.widget_info(|| {
-            let label = match told {
-                Told::Button => t!("Кнопка: {}", name),
-                Told::Shown(label) => t!("3D: {}", crate::i18n::tr(label)),
-            };
-            egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label)
-        });
-        // Кнопки полос Windows плоские: рамка видна только у нажатой и под указателем.
-        if let Some((fill, line)) = match (on, response.hovered() && enabled) {
-            (true, _) => Some(([204, 232, 255], [153, 209, 255])),
-            (_, true) => Some(([229, 243, 255], [204, 232, 255])),
-            _ => None,
-        } {
-            let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
-            ui.painter().rect(rect, 0.0, color(fill), egui::Stroke::new(1.0, color(line)), egui::StrokeKind::Inside);
-        }
-        match face {
-            Face::Icon(icon) => crate::icons::paint(ui.painter(), rect.shrink2(egui::vec2(3.5, 3.0)), icon, ink),
-            Face::Sign(at) => sign(ui.painter(), rect.center(), at, if enabled { 1.0 } else { 0.4 }),
-            Face::Text(_) => {}
-        }
-        if let Some(text) = text {
-            ui.painter().galley(rect.center() - text.size() * 0.5, text, ink);
-        }
-        let response = response.on_hover_text(hint.as_str()).on_disabled_hover_text(hint.as_str());
-        if response.clicked() {
+        let name = crate::i18n::tr(title);
+        let tip = TIPS.iter().find(|(own, _)| *own == title).map_or(name, |(_, tip)| crate::i18n::tr(tip));
+        let Told::Button = told;
+        // Пока красят веса, режут или строят, выбирать нечем.
+        let painting = self.vertex_tools.brush;
+        let taken = (painting || self.knife.on || self.view.build.is_some())
+            && (TOOLS.contains(&title) || title == "Показывать манипулятор" || (painting && title.starts_with("Работать с")));
+        let enabled = (command.ready)(self) && !taken;
+        if flat_button(ui, face, &t!("Кнопка: {}", name), tip, on, enabled).clicked() {
             (command.run)(self, &ui.ctx().clone());
         }
     }
+}
+
+/// Плоская кнопка полосы Windows: рамка видна только у нажатой и под указателем.
+fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
+    let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
+    let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
+    let text = if let Face::Text(text) = face { Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)) } else { None };
+    let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0).max(23.0));
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, told));
+    if let Some((fill, line)) = match (on, response.hovered() && enabled) {
+        (true, _) => Some(([204, 232, 255], [153, 209, 255])),
+        (_, true) => Some(([229, 243, 255], [204, 232, 255])),
+        _ => None,
+    } {
+        let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+        ui.painter().rect(rect, 0.0, color(fill), egui::Stroke::new(1.0, color(line)), egui::StrokeKind::Inside);
+    }
+    match face {
+        Face::Icon(icon) => crate::icons::paint(ui.painter(), rect.shrink2(egui::vec2(3.5, 3.0)), icon, ink),
+        Face::Sign(at) => sign(ui.painter(), rect.center(), at, if enabled { 1.0 } else { 0.4 }),
+        Face::Text(_) => {}
+    }
+    if let Some(text) = text {
+        ui.painter().galley(rect.center() - text.size() * 0.5, text, ink);
+    }
+    response.on_hover_text(tip).on_disabled_hover_text(tip)
 }
 
 /// Что нарисовано на кнопке полосы.
@@ -798,7 +909,7 @@ impl App {
 enum Face {
     Text(&'static str),
     Icon(Icon),
-    /// Цветной значок нижней полосы: номер в [`SIGNS`].
+    /// Цветной значок нижней полосы.
     Sign(usize),
 }
 
@@ -806,7 +917,6 @@ enum Face {
 #[derive(Clone, Copy)]
 enum Told {
     Button,
-    Shown(&'static str),
 }
 
 /// Полоса кнопок Windows: в одну строку, а если тесно — в несколько.
@@ -862,16 +972,25 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
     match which {
         0 => ring(color(64, 72, 204)),
         1 => dots(color(96, 200, 40)),
-        2 => ring(color(140, 140, 140)),
-        3 => hatch(color(120, 120, 120)),
+        2 => dots(color(255, 150, 0)),
+        3 => ring(color(140, 140, 140)),
         4 => {
             let points = [vec2(-5.0, -4.0), vec2(5.0, -4.0), vec2(0.0, 5.0)].map(|v| at + v);
-            painter.add(egui::Shape::closed_line(points.to_vec(), Stroke::new(1.3, color(230, 40, 40))));
+            painter.add(egui::Shape::convex_polygon(points.to_vec(), color(255, 90, 90), Stroke::new(1.0, color(200, 30, 30))));
         }
-        5 => capsule(color(150, 230, 60), color(90, 170, 20)),
-        6 => {
+        5 => hatch(color(120, 120, 120)),
+        6 => hatch(color(220, 190, 30)),
+        7 => capsule(Color32::TRANSPARENT, color(90, 170, 20)),
+        8 => capsule(color(150, 230, 60), color(90, 170, 20)),
+        9 => {
             let rect = egui::Rect::from_center_size(at, vec2(8.0, 8.0));
             painter.rect(rect, 1.0, color(240, 214, 40), Stroke::new(1.0, color(120, 100, 0)), egui::StrokeKind::Inside);
+        }
+        11 => {
+            // Шар с резкой границей света и тени.
+            painter.circle(at, 5.5, color(255, 214, 190), Stroke::new(1.0, color(120, 80, 60)));
+            let shade: Vec<_> = (0..=12).map(|k| at + 5.0 * egui::Vec2::angled(-0.6 + std::f32::consts::PI * k as f32 / 12.0)).collect();
+            painter.add(egui::Shape::convex_polygon(shade, color(214, 140, 110), Stroke::NONE));
         }
         _ => {
             // Вес цветом: от синего к красному.

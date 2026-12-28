@@ -1,11 +1,11 @@
 //! «Маскировка», «Параметры отображения» и «Управление выделением» прежнего вида.
 
-use pmx_render::gizmo::Mode;
-
 use super::tool::tool;
 use super::*;
+use crate::app::handle::HandleMode;
+use crate::app::legacy::menu_row;
 use crate::app::select::{KINDS, SelectTool};
-use crate::settings::Display;
+use crate::settings::{Display, OldMode};
 
 /// По чему решают, что скрыто.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -226,159 +226,233 @@ impl App {
 
     pub(in crate::app) fn old_display(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        let mut next = self.settings.clone();
-        let d = &mut next.display;
-        let mut background = crate::theme::view_background(&self.settings, false);
+        let mut next = *self.settings.show();
         let mut page = self.form.look.page;
+        let mut wish = None;
         tool(ctx, t!("Параметры отображения"), vec2(239.0, 371.0), &mut open, |f| {
             f.menus(239.0, |ui| {
                 ui.menu_button(t!("Файл"), |ui| {
-                    if ui.button(t!("Сбросить всё")).clicked() {
-                        *d = Display::default();
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (n, label) in ["Открыть|O", "Сохранить как…|A", "Сохранить|S", "", "Сбросить всё|I", "", "Изменить Mip-текстуру|M"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if label.is_empty() {
+                            ui.separator();
+                        } else if menu_row(ui, label, "", None, true).clicked() {
+                            ui.close();
+                            wish = Some(n);
+                        }
                     }
                 });
             });
             let rect = f.at(1.0, 23.0, 237.0, 347.0);
             f.tabs(rect, &["  1  ", "  2  ", "  3  ", "  4  "], &mut page);
             match page {
-                0 => self.display_first(f, d, &mut background),
-                1 => self.display_second(f, d),
-                2 => self.display_third(f, d),
-                _ => display_fourth(f, d),
+                0 => self.display_first(f, &mut next),
+                1 => self.display_second(f, &mut next),
+                2 => self.display_third(f, &mut next),
+                _ => display_fourth(f, &mut next),
             }
         });
         self.form.look.page = page;
         self.dialogs.display = open;
-        if next != self.settings {
-            self.change_settings(next, ctx);
+        if next != *self.settings.show() {
+            *self.settings.show_mut() = next;
+            self.store_settings();
+        }
+        if let Some(wish) = wish {
+            self.display_menu(wish, ctx);
         }
     }
 
-    fn display_first(&mut self, f: &mut Form<'_>, d: &mut Display, background: &mut [f32; 3]) {
-        f.label(19.0, 63.0, 50.0, t!("Фон:"));
-        if f.paint(t!("Цвет фона"), 70.0, 56.0, 41.0, 25.0, background) {
-            d.background = Some(*background);
+    fn display_menu(&mut self, wish: usize, ctx: &egui::Context) {
+        let dialog = || rfd::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
+        match wish {
+            0 => {
+                let Some(path) = dialog().pick_file() else { return };
+                match std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Display>(&bytes).ok()) {
+                    Some(show) => {
+                        *self.settings.show_mut() = show;
+                        self.store_settings();
+                    }
+                    None => self.error = Some(t!("Не удалось прочитать.").to_owned()),
+                }
+            }
+            1 => {
+                let Some(path) = dialog().set_file_name("view.json").save_file() else { return };
+                let written = serde_json::to_vec_pretty(self.settings.show()).map_err(std::io::Error::other);
+                if let Err(e) = written.and_then(|bytes| std::fs::write(path, bytes)) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| a.store_settings()),
+            4 => {
+                *self.settings.show_mut() = Display::classic();
+                (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);
+                (self.show_grid, self.show_edges) = (true, true);
+                self.vertex_tools.facing_only = false;
+                self.camera.set_flat_classic(false, self.settings.show().fov);
+                self.store_settings();
+            }
+            _ => self.toggle_mipmaps(),
         }
-        f.label(19.0, 101.0, 50.0, t!("Свет:"));
+    }
+
+    fn display_first(&mut self, f: &mut Form<'_>, d: &mut Display) {
+        let mut background = d.background.unwrap_or([1.0; 3]);
+        f.label(19.0, 63.0, 50.0, t!("Фон:"));
+        if f.paint(t!("Цвет фона"), 70.0, 56.0, 41.0, 25.0, &mut background) {
+            d.background = Some(background);
+        }
+        f.label(122.0, 63.0, 47.0, t!("Окруж:"));
+        f.paint(t!("Окружающий свет"), 170.0, 56.0, 41.0, 25.0, &mut d.old.ambient);
+        f.label(19.0, 102.0, 50.0, t!("Свет:"));
         f.paint(t!("Цвет света"), 70.0, 94.0, 41.0, 25.0, &mut d.light_color);
         if f.press(141.0, 102.0, 79.0, 23.0, t!("Сброс")) {
-            let usual = Display::default();
+            let usual = Display::classic();
             (d.light, d.light_color) = (usual.light, usual.light_color);
         }
         f.group(12.0, 127.0, 208.0, 95.0, t!("Направление освещения"));
-        for (n, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
-            let y = 146.0 + 24.0 * n as f32;
+        for (n, (axis, y)) in [("X", 146.0), ("Y", 169.0), ("Z", 194.0)].into_iter().enumerate() {
             f.label(26.0, y + 3.0, 18.0, &format!("{axis} :"));
             let name = t!("Направление света {}", axis);
-            if let Some(v) = f.track(&name, (48.0, y, 104.0, 20.0), d.light[n], (-1.0, 1.0)) {
-                d.light[n] = v;
+            if let Some(v) = f.track(&name, (50.0, y + 3.0, 101.0, 18.0), d.light[n], (-1.0, 1.0)) {
+                d.light[n] = (v * 100.0).round() / 100.0;
             }
             if let Some(v) = f.num(&name, 157.0, y, 47.0, d.light[n]) {
                 d.light[n] = v;
             }
         }
         f.group(12.0, 232.0, 211.0, 121.0, t!("Отображение"));
-        let bones = self.show_bones || self.kind_on(Tab::Bones);
-        let bodies = self.show_bodies || self.kind_on(Tab::Bodies);
-        let joints = self.show_joints || self.kind_on(Tab::Joints);
-        for (x, w, title, kind, on) in [
-            (30.0, 56.0, t!("Кости"), Tab::Bones, bones),
-            (30.0, 110.0, t!("Каркас"), Tab::Bodies, bodies),
-            (144.0, 76.0, t!("Прив"), Tab::Joints, joints),
-        ] {
-            let y = if kind == Tab::Bones { 251.0 } else { 326.0 };
-            if f.check(x, y, w, title, on) {
-                let flag = match kind {
-                    Tab::Bones => &mut self.show_bones,
-                    Tab::Bodies => &mut self.show_bodies,
-                    _ => &mut self.show_joints,
-                };
-                *flag = !on;
-                // Кнопкой вида они включены тоже: снятая галочка прячет их совсем.
-                if on && self.kind_on(kind) {
-                    self.toggle_kind(kind);
-                }
-            }
-        }
         for (x, y, w, title, flag) in [
-            (87.0, 251.0, 56.0, t!("Верш"), &mut d.points),
-            (144.0, 251.0, 78.0, t!("Выдел вер"), &mut d.marks),
-            (30.0, 276.0, 112.0, t!("Скрытые кости"), &mut d.hidden_bones),
-            (30.0, 301.0, 56.0, t!("Норм"), &mut d.normals),
+            (30.0, 252.0, 56.0, t!("Кости"), &mut self.show_bones),
+            (87.0, 252.0, 56.0, t!("Верш"), &mut d.points),
+            (144.0, 252.0, 78.0, t!("Выдел вер"), &mut d.marks),
+            (30.0, 277.0, 112.0, t!("Скрытые кости"), &mut d.hidden_bones),
+            (144.0, 277.0, 78.0, t!("Полигоны"), &mut d.old.faces),
+            (30.0, 302.0, 56.0, t!("Норм"), &mut d.normals),
+            (90.0, 302.0, 130.0, t!("Выдел. нормали"), &mut d.old.chosen_normals),
+            (30.0, 327.0, 65.0, t!("Каркас1"), &mut self.show_bodies),
+            (96.0, 327.0, 69.0, t!("Каркас2"), &mut d.old.solids),
+            (167.0, 327.0, 54.0, t!("Прив"), &mut self.show_joints),
         ] {
-            if f.check(x, y, w, title, *flag) {
+            if f.check(x, y - 1.0, w, title, *flag) {
                 *flag ^= true;
             }
         }
     }
 
     fn display_second(&mut self, f: &mut Form<'_>, d: &mut Display) {
-        f.group(11.0, 56.0, 210.0, 78.0, t!("Перспектива"));
+        f.group(11.0, 56.0, 210.0, 104.0, t!("Перспектива"));
         let flat = self.camera.is_flat();
-        if f.toggle(24.0, 74.0, 60.0, 22.0, t!("Выкл"), flat) {
-            self.camera.set_flat(!flat);
+        if f.toggle(24.0, 74.0, 44.0, 22.0, t!("Выкл"), flat) {
+            self.toggle_flat();
         }
-        if f.press(153.0, 73.0, 65.0, 23.0, t!("Сброс")) {
-            d.fov = Display::default().fov;
-            self.camera.set_flat(false);
+        if f.check(70.0, 77.0, 95.0, t!("Диапазон Z"), d.old.auto_depth) {
+            d.old.auto_depth ^= true;
         }
-        f.label(17.0, 108.0, 58.0, t!("Угол обз:"));
+        if f.press(166.0, 71.0, 52.0, 23.0, t!("Сброс")) {
+            let usual = Display::classic();
+            (d.fov, d.old.depth) = (usual.fov, usual.old.depth);
+        }
+        f.label(23.0, 108.0, 53.0, t!("Угол обз:"));
         let name = t!("Угол обзора");
-        if let Some(v) = f.track(name, (76.0, 104.0, 99.0, 20.0), d.fov, (5.0, 120.0)) {
+        if let Some(v) = f.track(name, (76.0, 106.0, 99.0, 19.0), d.fov, (1.0, 180.0)) {
             d.fov = v.round();
         }
         if let Some(v) = f.num(name, 175.0, 105.0, 40.0, d.fov) {
-            d.fov = v.clamp(5.0, 120.0);
+            d.fov = v.clamp(1.0, 180.0);
+        }
+        f.label(28.0, 136.0, 50.0, t!("Диап. Z:"));
+        if let Some(v) = f.num(t!("Ближняя граница"), 78.0, 133.0, 55.0, d.old.depth[0]) {
+            d.old.depth[0] = v.clamp(0.001, d.old.depth[1] * 0.99);
+        }
+        f.label(139.0, 136.0, 11.0, "-");
+        if let Some(v) = f.num(t!("Дальняя граница"), 152.0, 133.0, 63.0, d.old.depth[1]) {
+            d.old.depth[1] = v.max(d.old.depth[0] * 1.01);
         }
         f.group(11.0, 168.0, 210.0, 128.0, t!("Режим отображения"));
-        use pmx_render::Shading as S;
-        let heat = self.vertex_tools.heat;
-        let plain = !heat && !d.wire;
-        for (x, y, w, title, on, set) in [
-            (24.0, 188.0, 54.0, t!("Норм"), plain && self.shading == S::Mmd, (S::Mmd, false, false, false)),
-            (78.0, 188.0, 70.0, t!("Плоский"), plain && self.shading == S::Clay, (S::Clay, false, false, false)),
-            (150.0, 188.0, 70.0, t!("Без света"), plain && self.shading == S::Unlit, (S::Unlit, false, false, false)),
-            (24.0, 212.0, 54.0, t!("Сетка"), !heat && d.wire && d.wire_only, (self.shading, true, true, false)),
-            (78.0, 212.0, 62.0, t!("Сетка+"), !heat && d.wire && !d.wire_only, (self.shading, true, false, false)),
-            (24.0, 237.0, 60.0, t!("Вес"), heat, (self.shading, false, false, true)),
-            (87.0, 237.0, 132.0, t!("Нормали цветом"), plain && self.shading == S::Normals, (S::Normals, false, false, false)),
-            (24.0, 264.0, 60.0, "UV", plain && self.shading == S::Checker, (S::Checker, false, false, false)),
+        for (x, y, w, title, mode) in [
+            (24.0, 189.0, 54.0, t!("Норм"), OldMode::Solid),
+            (78.0, 189.0, 80.0, t!("Плоский"), OldMode::Flat),
+            (24.0, 213.0, 54.0, t!("Сетка"), OldMode::Wire),
+            (78.0, 213.0, 62.0, t!("Сетка+"), OldMode::SolidWire),
+            (141.0, 213.0, 78.0, t!("Сетка2"), OldMode::EdgeWire),
+            (24.0, 238.0, 60.0, t!("Вес"), OldMode::Weight),
+            (87.0, 238.0, 132.0, t!("Тип веса"), OldMode::WeightType),
+            (24.0, 265.0, 44.0, "UV", OldMode::Uv),
+            (69.0, 265.0, 42.0, "UV+", OldMode::Uva),
         ] {
-            if f.radio(x, y, w, title, on) {
-                (self.shading, d.wire, d.wire_only, self.vertex_tools.heat) = set;
+            if f.radio(x, y - 1.0, w, title, d.old.mode == mode) {
+                d.old.mode = mode;
             }
+        }
+        let names = ["UVA1", "UVA2", "UVA3", "UVA4"].map(str::to_owned);
+        if let Some(n) = f.combo(t!("Дополнительные UV"), 111.0, 263.0, 64.0, &names, Some(d.old.uva)) {
+            d.old.uva = n;
+        }
+        if f.check(177.0, 265.0, 42.0, "W1", d.old.fixed_w) {
+            d.old.fixed_w ^= true;
         }
         f.group(11.0, 303.0, 210.0, 50.0, t!("Размер контура"));
         if f.check(24.0, 326.0, 48.0, t!("Вкл"), self.show_edges) {
             self.show_edges ^= true;
         }
         let name = t!("Толщина контура");
-        if let Some(v) = f.track(name, (71.0, 324.0, 104.0, 20.0), d.edge_scale, (0.1, 10.0)) {
+        if let Some(v) = f.track(name, (71.0, 325.0, 99.0, 19.0), d.edge_scale, (0.0, 10.0)) {
             d.edge_scale = (v * 10.0).round() / 10.0;
         }
         if let Some(v) = f.num(name, 176.0, 325.0, 37.0, d.edge_scale) {
-            d.edge_scale = v.clamp(0.1, 10.0);
+            d.edge_scale = v.max(0.0);
         }
     }
 
     fn display_third(&mut self, f: &mut Form<'_>, d: &mut Display) {
-        f.group(12.0, 59.0, 210.0, 45.0, t!("Оси и сетка"));
-        if f.check(27.0, 78.0, 90.0, t!("Вкл"), self.show_grid) {
+        f.group(12.0, 59.0, 113.0, 40.0, t!("Тип цвета"));
+        if f.check(31.0, 75.0, 90.0, t!("Тун-шейдер"), d.old.shaded) {
+            d.old.shaded ^= true;
+        }
+        f.group(131.0, 59.0, 91.0, 40.0, t!("Сглаживание"));
+        let levels = ["None", "4x"].map(str::to_owned);
+        if let Some(n) = f.combo(t!("Сглаживание"), 146.0, 74.0, 63.0, &levels, Some(usize::from(d.old.smooth))) {
+            d.old.smooth = n == 1;
+        }
+        f.group(12.0, 107.0, 210.0, 45.0, t!("Оси и сетка"));
+        if f.check(27.0, 126.0, 52.0, t!("Вкл"), self.show_grid) {
             self.show_grid ^= true;
         }
-        f.group(12.0, 112.0, 210.0, 51.0, t!("Тень"));
-        for (x, w, title, flag) in [(25.0, 90.0, t!("Падающая"), &mut d.ground_shadow), (118.0, 100.0, t!("Своя"), &mut d.self_shadow)]
+        if f.check(81.0, 126.0, 42.0, t!("За"), d.old.grid_behind) {
+            d.old.grid_behind ^= true;
+        }
+        f.label(123.0, 128.0, 65.0, t!("Лин(0.5～)"));
+        if let Some(v) = f.num(t!("Шаг сетки"), 188.0, 125.0, 28.0, d.old.grid_step) {
+            d.old.grid_step = v.clamp(0.5, 50.0);
+        }
+        f.group(12.0, 158.0, 210.0, 70.0, t!("Тун-шейдер"));
+        for (n, (x, title)) in [(25.0, t!("Выкл")), (103.0, t!("Тип 1")), (163.0, t!("Тип 2"))].into_iter().enumerate() {
+            if f.radio(x, 177.0, 57.0, title, usize::from(d.old.toon) == n) {
+                d.old.toon = n as u8;
+            }
+        }
+        if f.check(26.0, 201.0, 100.0, t!("Сфера"), d.old.sphere) {
+            d.old.sphere ^= true;
+        }
+        f.group(12.0, 234.0, 210.0, 51.0, t!("Тень"));
+        for (x, w, title, flag) in [(25.0, 72.0, t!("Падающ"), &mut d.ground_shadow), (98.0, 68.0, t!("Своя"), &mut d.self_shadow)]
         {
-            if f.check(x, 134.0, w, title, *flag) {
+            if f.check(x, 255.0, w, title, *flag) {
                 *flag ^= true;
             }
         }
-        f.group(12.0, 171.0, 210.0, 69.0, t!("Отображение вершин"));
-        for (y, title, flag) in [
-            (192.0, t!("Поверхность цветом веса"), &mut self.vertex_tools.heat),
-            (217.0, t!("Только лицевая сторона"), &mut self.vertex_tools.facing_only),
+        f.group(12.0, 291.0, 211.0, 69.0, t!("Отображение вершин"));
+        for (x, y, w, title, flag) in [
+            (25.0, 311.0, 91.0, t!("Цвет верш"), &mut d.old.weight_colors),
+            (117.0, 311.0, 102.0, t!("Вес кости"), &mut d.old.weighted_only),
+            (25.0, 336.0, 95.0, t!("Спереди"), &mut self.vertex_tools.facing_only),
+            (121.0, 336.0, 98.0, t!("Полигон"), &mut d.old.front_by_face),
         ] {
-            if f.check(25.0, y, 192.0, title, *flag) {
+            if f.check(x, y, w, title, *flag) {
                 *flag ^= true;
             }
         }
@@ -388,87 +462,112 @@ impl App {
         let mut open = true;
         tool(ctx, t!("Управление выделением"), vec2(189.0, 403.0), &mut open, |f| {
             f.group(10.0, 12.0, 167.0, 80.0, t!("Цель"));
-            for (kind, (x, y, title)) in KINDS.into_iter().zip([
-                (18.0, 32.0, t!("Верш")),
-                (70.0, 32.0, t!("Полиг")),
-                (122.0, 32.0, t!("Кости")),
-                (18.0, 60.0, t!("Кркс")),
-                (70.0, 60.0, t!("Прив")),
+            for (kind, (x, y, w, title)) in KINDS.into_iter().zip([
+                (25.0, 32.0, 43.0, t!("Верш")),
+                (70.0, 32.0, 48.0, t!("Полиг")),
+                (120.0, 32.0, 48.0, t!("Кости")),
+                (25.0, 60.0, 43.0, t!("Кркс")),
+                (70.0, 60.0, 68.0, t!("Привязки")),
             ]) {
-                if f.toggle(x, y, 49.0, 22.0, title, self.kind_on(kind)) {
+                if f.toggle(x, y, w, 22.0, title, self.kind_on(kind)) {
                     self.toggle_kind(kind);
                 }
             }
             f.group(10.0, 98.0, 167.0, 163.0, t!("Область"));
-            for (x, y, w, title, by) in [
-                (21.0, 118.0, 74.0, t!("Точка"), SelectTool::Point),
-                (96.0, 118.0, 78.0, t!("Полигон"), SelectTool::Face),
-                (21.0, 141.0, 74.0, t!("Квадр"), SelectTool::Rect),
-                (21.0, 165.0, 74.0, t!("Своб"), SelectTool::Lasso),
-                (21.0, 188.0, 74.0, t!("Круг"), SelectTool::Circle),
-                (96.0, 188.0, 78.0, t!("Центр"), SelectTool::Ring),
-                (21.0, 236.0, 74.0, t!("Откл"), SelectTool::Off),
+            for (x, y, w, sign, title, by) in [
+                (21.0, 119.0, 74.0, "・", t!("Точка"), SelectTool::Point),
+                (96.0, 119.0, 78.0, "△", t!("Полиг"), SelectTool::Face),
+                (21.0, 142.0, 74.0, "□", t!("Квадр"), SelectTool::Rect),
+                (21.0, 166.0, 74.0, "δ", t!("Своб"), SelectTool::Lasso),
+                (21.0, 189.0, 74.0, "○", t!("Круг"), SelectTool::Circle),
+                (96.0, 189.0, 78.0, "Φ", t!("Центр"), SelectTool::Ring),
+                (21.0, 237.0, 74.0, "×", t!("Откл"), SelectTool::Off),
             ] {
-                if f.radio(x, y, w, title, self.view.tool == by) {
-                    self.view.tool = by;
+                if f.radio(x, y - 1.0, w, &format!("{sign} {title}"), self.view.tool == by) {
+                    self.set_tool(by);
                 }
             }
-            if f.check(96.0, 141.0, 78.0, t!("Перед"), self.vertex_tools.facing_only) {
+            if f.check(106.0, 137.0, 68.0, t!("Перед"), self.vertex_tools.facing_only) {
                 self.vertex_tools.facing_only ^= true;
             }
+            if f.check(106.0, 156.0, 68.0, t!("Вкл"), self.old.auto_face) {
+                self.old.auto_face ^= true;
+            }
             f.label(15.0, 214.0, 53.0, t!("Размер:"));
-            if let Some(v) = f.num(t!("Радиус круга"), 70.0, 211.0, 84.0, self.view.radius) {
-                self.view.radius = v.clamp(2.0, 500.0);
+            if let Some(v) = f.num(t!("Радиус круга"), 70.0, 211.0, 66.0, self.view.radius) {
+                self.view.radius = v.round().max(1.0);
+            }
+            const SIZES: [f32; 7] = [5.0, 10.0, 15.0, 20.0, 50.0, 100.0, 200.0];
+            let sizes = SIZES.map(|s| s.to_string());
+            let now = SIZES.iter().position(|s| *s == self.view.radius);
+            if let Some(n) = f.combo(t!("Готовые радиусы"), 136.0, 211.0, 18.0, &sizes, now) {
+                self.view.radius = SIZES[n];
             }
             f.group(10.0, 267.0, 167.0, 123.0, t!("Операция обработки"));
             if f.check(23.0, 290.0, 140.0, t!("Включить"), self.view.gizmo) {
-                self.view.gizmo ^= true;
+                self.toggle_handle();
             }
-            let modes = [Mode::Move, Mode::Rotate, Mode::Scale];
-            let names = [t!("Движение"), t!("Вращение"), t!("Размер")].map(str::to_owned);
-            let now = modes.iter().position(|m| *m == self.gizmo.mode);
+            let names = HandleMode::ALL.map(|(_, label)| crate::i18n::tr(label.split('|').next().unwrap_or(label)).to_owned());
+            let now = HandleMode::ALL.iter().position(|(mode, _)| *mode == self.old.handle.mode);
             if let Some(n) = f.combo(t!("Действие манипулятора"), 22.0, 316.0, 144.0, &names, now) {
-                self.gizmo.mode = modes[n];
+                self.old.handle.mode = HandleMode::ALL[n].0;
             }
-            if f.check(23.0, 343.0, 146.0, t!("Скрыть при работе"), self.gizmo.shy) {
-                self.gizmo.shy ^= true;
+            if f.check(50.0, 343.0, 124.0, t!("Скрыть при работе"), self.old.handle.shy) {
+                self.old.handle.shy ^= true;
             }
             f.label(14.0, 366.0, 36.0, t!("Разм"));
-            if let Some(v) = f.track(t!("Размер манипулятора"), (51.0, 363.0, 95.0, 20.0), self.gizmo.scale, (0.3, 2.0)) {
-                self.gizmo.scale = (v * 100.0).round() / 100.0;
+            if let Some(v) = f.track(t!("Размер манипулятора"), (51.0, 366.0, 99.0, 18.0), self.old.handle.size, (0.0, 2.0))
+            {
+                self.old.handle.size = (v * 100.0).round() / 100.0;
             }
-            f.label(149.0, 366.0, 26.0, &format!("{:.2}", self.gizmo.scale));
+            f.label(149.0, 366.0, 26.0, &format!("{:.2}", self.old.handle.size));
         });
         self.dialogs.select = open;
-        if !open {
-            self.store_settings();
-        }
     }
 }
 
 fn display_fourth(f: &mut Form<'_>, d: &mut Display) {
-    f.group(12.0, 53.0, 211.0, 106.0, t!("Вершины и нормали"));
+    f.group(12.0, 53.0, 211.0, 106.0, t!("Вершины и Нормали"));
     f.label(17.0, 75.0, 58.0, t!("Размер:"));
     if let Some(v) = f.num(t!("Размер точек"), 78.0, 72.0, 37.0, d.dot_size) {
-        d.dot_size = v.clamp(1.0, 20.0);
+        d.dot_size = v.clamp(0.1, 100.0);
+        d.mark_size = d.dot_size;
     }
     f.label(122.0, 75.0, 52.0, t!("Длина:"));
     if let Some(v) = f.num(t!("Длина нормалей"), 176.0, 72.0, 37.0, d.normal_length) {
-        d.normal_length = v.clamp(0.01, 10.0);
+        d.normal_length = v;
     }
-    f.label(17.0, 103.0, 53.0, t!("Верш:"));
-    f.paint(t!("Цвет вершин"), 72.0, 97.0, 41.0, 25.0, &mut d.dot_color);
-    f.label(17.0, 134.0, 53.0, t!("Выдел:"));
-    f.paint(t!("Цвет выбранных вершин"), 72.0, 128.0, 41.0, 25.0, &mut d.mark_color);
-    f.label(122.0, 134.0, 52.0, t!("Размер:"));
-    if let Some(v) = f.num(t!("Размер выбранных точек"), 176.0, 131.0, 37.0, d.mark_size) {
-        d.mark_size = v.clamp(1.0, 40.0);
+    f.group(12.0, 165.0, 211.0, 110.0, t!("Каркас и Привязки"));
+    f.label(117.0, 188.0, 55.0, t!("Ось:"));
+    if let Some(v) = f.num(t!("Длина осей каркаса"), 178.0, 185.0, 37.0, d.old.body_axes) {
+        d.old.body_axes = v.max(0.0);
     }
-    f.group(12.0, 165.0, 211.0, 80.0, t!("Другое"));
-    f.label(17.0, 190.0, 100.0, t!("Размер костей:"));
-    if let Some(v) = f.num(t!("Размер костей"), 176.0, 187.0, 37.0, d.bone_size) {
-        d.bone_size = v.clamp(6.0, 40.0);
+    f.label(116.0, 217.0, 62.0, t!("Привязки:"));
+    if let Some(v) = f.num(t!("Размер привязок"), 178.0, 214.0, 37.0, d.old.joint_size) {
+        d.old.joint_size = v.max(0.0);
     }
-    f.label(17.0, 218.0, 100.0, t!("Сетка:"));
-    f.paint(t!("Цвет рёбер"), 172.0, 212.0, 41.0, 25.0, &mut d.wire_color);
+    f.group(12.0, 281.0, 211.0, 80.0, t!("Другое"));
+    f.label(25.0, 333.0, 45.0, t!("Прозр:"));
+    if let Some(v) = f.num(t!("Непрозрачность выбранных полигонов"), 72.0, 330.0, 37.0, (d.old.face_alpha * 100.0).round() / 100.0)
+    {
+        d.old.face_alpha = v.clamp(0.0, 1.0);
+    }
+    let old = &mut d.old;
+    let [body, moving, _, chosen_body] = &mut old.body_colors;
+    for (x, y, title, name, color) in [
+        (17.0, 97.0, t!("Верш:"), t!("Цвет вершин"), &mut d.dot_color),
+        (122.0, 97.0, t!("Норм:"), t!("Цвет нормалей"), &mut old.normal_color),
+        (17.0, 128.0, t!("Выдел:"), t!("Цвет выбранных вершин"), &mut d.mark_color),
+        (122.0, 128.0, t!("Выдел:"), t!("Цвет выбранных нормалей"), &mut old.chosen_normal_color),
+        (17.0, 180.0, t!("Полигоны:"), t!("Цвет каркаса"), body),
+        (17.0, 211.0, t!("Каркас:"), t!("Цвет физического каркаса"), moving),
+        (17.0, 242.0, t!("Полигоны:"), t!("Цвет выбранного каркаса"), chosen_body),
+        (117.0, 242.0, t!("Выдел:"), t!("Цвет выбранной привязки"), &mut old.joint_color),
+        (25.0, 299.0, t!("Полиг:"), t!("Цвет выбранных полигонов"), &mut old.face_color),
+        (122.0, 299.0, t!("Сетка:"), t!("Цвет рёбер"), &mut d.wire_color),
+        (117.0, 330.0, t!("Без веса"), t!("Цвет вершин без веса"), &mut old.none_color),
+    ] {
+        f.label(x, y + 6.0, 55.0, title);
+        f.paint(name, if x < 100.0 { 72.0 } else { 172.0 }, y, 41.0, 25.0, color);
+    }
 }

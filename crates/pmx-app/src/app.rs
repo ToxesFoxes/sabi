@@ -9,11 +9,13 @@ mod effects;
 mod files;
 mod form;
 mod guests;
+mod handle;
 mod legacy;
 mod menus;
 mod message;
 mod mmd;
 mod modern;
+mod old_view;
 mod playback;
 mod pose;
 mod pose_history;
@@ -264,6 +266,10 @@ pub(crate) struct OpenModel {
     /// Какие вершины выбраны, и счётчик изменений выбора.
     pub vertex_selection: Vec<bool>,
     pub selection_version: u64,
+    /// Грани, выбранные инструментом граней, и для какого выбора вершин и какой сетки они названы.
+    pub face_pick: Option<((u64, u64), Vec<usize>)>,
+    /// Для чего построена служебная графика прежнего вида.
+    old_drawn: Option<OldDrawn>,
     /// Выбор вершин до последнего изменения.
     pub past_selection: Vec<bool>,
     /// Именованные наборы выбранного.
@@ -319,6 +325,41 @@ impl OpenModel {
     }
 
     /// Рёбра видимых граней, каждое один раз.
+    /// Выбранные грани: названные инструментом граней, а без него — те, у которых выбраны все вершины.
+    pub fn chosen_faces(&self) -> Vec<usize> {
+        match &self.face_pick {
+            Some((key, faces)) if *key == (self.selection_version, self.faces_serial) => faces.clone(),
+            _ => mesh::selected_triangles(self.doc.pmx(), &self.vertex_selection),
+        }
+    }
+
+    /// Выбрать ровно эти грани, не трогая выбора вершин.
+    pub(crate) fn choose_faces(&mut self, mut faces: Vec<usize>) {
+        faces.sort_unstable();
+        self.selection_version += 1;
+        self.face_pick = Some(((self.selection_version, self.faces_serial), faces));
+    }
+
+    /// Рёбра видимых граней каждого материала отдельно.
+    fn material_edges(&self) -> Vec<Vec<[u32; 2]>> {
+        let (pmx, masked) = (self.doc.pmx(), self.masked_faces());
+        let mut edges = vec![Vec::new(); pmx.materials.len()];
+        for (n, t) in mesh::triangles(pmx).iter().enumerate() {
+            let Some(m) = t.material.filter(|m| !self.hidden.get(*m).copied().unwrap_or(false)) else { continue };
+            if !masked.get(n).copied().unwrap_or(false) {
+                edges[m].extend([(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
+                    let (a, b) = (pmx.faces[t.start + a], pmx.faces[t.start + b]);
+                    [a.min(b), a.max(b)]
+                }));
+            }
+        }
+        for own in &mut edges {
+            own.sort_unstable();
+            own.dedup();
+        }
+        edges
+    }
+
     fn shown_edges(&self) -> Vec<[u32; 2]> {
         let (pmx, masked) = (self.doc.pmx(), self.masked_faces());
         let hidden = |m: Option<usize>| m.is_some_and(|m| self.hidden.get(m).copied().unwrap_or(false));
@@ -372,6 +413,9 @@ struct PointsKey {
     hidden: Vec<bool>,
     mask: u64,
     display: crate::settings::Display,
+    /// Прежний вид: выбранные кости и откуда смотрит камера, если видны только лицевые вершины.
+    bones: Vec<usize>,
+    eye: Option<Vec3>,
 }
 
 /// Морфы, показанные в 3D-виде ползунками предпросмотра.
@@ -480,7 +524,9 @@ enum Pending {
 }
 
 /// Для чего посчитаны рёбра: редакция модели, версия маски и скрытые материалы.
-type WireKey = (u64, u64, Vec<bool>);
+type WireKey = (u64, u64, bool, Vec<bool>);
+/// Редакция модели, поза, выбор вершин, выбранные тела и соединения, настройки показа.
+type OldDrawn = (u64, u64, (u64, u64), [Vec<usize>; 2], crate::settings::Display);
 /// Подсвеченные в 3D-виде объекты по видам и редакция модели.
 type Highlighted = (Vec<(Tab, Vec<usize>)>, u64);
 
@@ -488,6 +534,9 @@ type Highlighted = (Vec<(Tab, Vec<usize>)>, u64);
 pub struct App {
     gpu: egui_wgpu::RenderState,
     renderer: Renderer,
+    quality: pmx_render::Quality,
+    /// Шаг сетки прежнего вида, с которым она построена.
+    grid_step: f32,
     /// Картинки 3D-видов: главного и трёх боковых.
     viewports: [Option<Viewport>; 4],
     camera: Camera,
@@ -552,6 +601,7 @@ pub struct App {
     select_all: bool,
     gizmo: GizmoTools,
     view: ViewTools,
+    old: old_view::OldView,
     keys: KeyMap,
     /// Последний щелчок был в 3D-виде, и сам этот вид целиком.
     view_focus: bool,
@@ -646,6 +696,8 @@ impl App {
         let mut app = Self {
             gpu,
             renderer,
+            quality: pmx_render::Quality::default(),
+            grid_step: 5.0,
             viewports: [const { None }; 4],
             camera: Camera::default(),
             side_cameras: view::side_cameras(),
@@ -691,6 +743,7 @@ impl App {
             select_all: false,
             gizmo: GizmoTools::default(),
             view: ViewTools::default(),
+            old: Default::default(),
             keys: KeyMap::new(&settings),
             view_focus: false,
             view_area: egui::Rect::NOTHING,
@@ -745,6 +798,10 @@ impl App {
             view_rect: egui::Rect::NOTHING,
             reveal: false,
         };
+        if app.legacy() {
+            app.enter_look();
+            app.show_bones |= launch.show_bones;
+        }
         // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
         app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
         if app.settings.check_updates && app.screenshot.is_none() {

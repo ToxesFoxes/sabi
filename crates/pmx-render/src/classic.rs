@@ -1,0 +1,292 @@
+//! Служебная графика 3D-окна в том виде, к которому привыкли в PMX Editor:
+//! сетка с осями, каркасы и формы тел, кубики соединений.
+
+use glam::{Mat3, Vec3};
+use mmd_format::pmx::{BodyMode, BodyShape, Joint, JointKind, RigidBody};
+
+use crate::prepare::LineVertex;
+use crate::shapes::rotation;
+
+type Color = [f32; 4];
+
+const RED: Color = [1.0, 0.0, 0.0, 1.0];
+const GREEN: Color = [0.0, 128.0 / 255.0, 0.0, 1.0];
+const BLUE: Color = [0.0, 0.0, 1.0, 1.0];
+
+/// Плоскость сетки: в боковых видах она стоит лицом к камере.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Plane {
+    #[default]
+    Floor = 0,
+    /// Вид сбоку.
+    Side = 1,
+    Front = 2,
+}
+
+/// Что показать, если 3D-вид выглядит как у PMX Editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Classic {
+    pub plane: Plane,
+    pub body_lines: bool,
+    pub body_solids: bool,
+    pub joints: bool,
+    /// Выбранные грани, выбранные вершины и их нормали.
+    pub faces: bool,
+    pub marks: bool,
+    pub chosen_normals: bool,
+    /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`).
+    pub colored_wire: bool,
+    pub no_toon: bool,
+    pub no_sphere: bool,
+    /// Сетка и оси всегда позади модели.
+    pub grid_behind: bool,
+    /// Окружающий свет: на него умножается цвет «ambient» материалов.
+    pub ambient: [f32; 3],
+}
+
+/// Сетка ±50 с шагом `step` и оси по 100 единиц от начала; ось Z — к зрителю.
+pub(crate) fn grid(plane: Plane, step: f32) -> Vec<LineVertex> {
+    let gray = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
+    let ((u, first), (v, second)) = match plane {
+        Plane::Floor => ((Vec3::X, RED), (Vec3::Z, BLUE)),
+        Plane::Side => ((Vec3::Y, GREEN), (Vec3::Z, BLUE)),
+        Plane::Front => ((Vec3::X, RED), (Vec3::Y, GREEN)),
+    };
+    let mut lines = Vec::new();
+    let mut line = |a: Vec3, b: Vec3, color| lines.extend([a, b].map(|p| LineVertex { position: p.into(), color }));
+    for (axis, end, color) in [(Vec3::X, 100.0, RED), (Vec3::Y, 100.0, GREEN), (Vec3::Z, -100.0, BLUE)] {
+        line(Vec3::ZERO, axis * end, color);
+    }
+    line(-u * 50.0, u * 50.0, first);
+    line(-v * 50.0, v * 50.0, second);
+    let step = step.clamp(0.5, 50.0);
+    let count = (50.0 / step) as i32;
+    for i in (-count..=count).filter(|i| *i != 0) {
+        let at = i as f32 * step;
+        line(u * at - v * 50.0, u * at + v * 50.0, gray);
+        line(v * at - u * 50.0, v * at + u * 50.0, gray);
+    }
+    lines
+}
+
+/// Цвета и размеры тел и соединений.
+#[derive(Clone, Copy, Debug)]
+pub struct Style<'a> {
+    pub groups: &'a [[u8; 3]],
+    pub kinds: &'a [[u8; 3]],
+    /// Каркасы: за костью, физика, физика с костью, выбранные.
+    pub bodies: [[f32; 3]; 4],
+    pub body_axes: f32,
+    pub joint: [f32; 3],
+    pub joint_size: f32,
+}
+
+/// Тела и соединения, готовые к отрисовке.
+#[derive(Default)]
+pub struct Shapes {
+    pub(crate) wires: Vec<LineVertex>,
+    /// Выбранные тела: каркасы и оси.
+    pub(crate) chosen: Vec<LineVertex>,
+    pub(crate) axes: Vec<LineVertex>,
+    pub(crate) solids: Vec<LineVertex>,
+    pub(crate) boxes: Vec<LineVertex>,
+    pub(crate) edges: Vec<LineVertex>,
+}
+
+struct Pen<'a> {
+    out: &'a mut Vec<LineVertex>,
+    origin: Vec3,
+    basis: Mat3,
+    color: Color,
+}
+
+impl Pen<'_> {
+    fn put(&mut self, points: &[Vec3]) {
+        let (origin, basis, color) = (self.origin, self.basis, self.color);
+        self.out.extend(points.iter().map(|p| LineVertex { position: (origin + basis * *p).into(), color }));
+    }
+
+    /// Четырёхугольник лицом наружу: углы обходятся по часовой стрелке.
+    fn quad(&mut self, [a, b, c, d]: [Vec3; 4]) {
+        self.put(&[a, b, c, a, c, d]);
+    }
+}
+
+/// Точка на шаре или капсуле: `ring` от 0 (верх) до `rings`, `turn` — доля оборота.
+fn ball(radius: f32, half: f32, ring: f32, turn: f32) -> Vec3 {
+    let (sr, cr) = (ring * std::f32::consts::PI).sin_cos();
+    let (st, ct) = (turn * std::f32::consts::TAU).sin_cos();
+    let lift = if ring <= 0.5 { half } else { -half };
+    Vec3::new(sr * ct * radius, cr * radius + lift, sr * st * radius)
+}
+
+/// Радиус и половина прямой части; у шара её нет.
+fn round(body: &RigidBody) -> Option<(f32, f32)> {
+    match body.shape {
+        BodyShape::Box => None,
+        BodyShape::Capsule => Some((body.size[0].abs(), body.size[1].abs() * 0.5)),
+        _ => Some((body.size[0].abs(), 0.0)),
+    }
+}
+
+/// Кольца поперёк оси Y; у капсулы середина удвоена — по кольцу на каждый конец прямой части.
+fn rings(half: f32, steps: usize) -> Vec<(f32, f32)> {
+    let mut rings: Vec<(f32, f32)> = (0..=steps).map(|i| (i as f32 / steps as f32, if i * 2 <= steps { half } else { -half })).collect();
+    if half > 0.0 {
+        rings.insert(steps / 2 + 1, (0.5, -half));
+    }
+    rings
+}
+
+fn corners(half: Vec3) -> [Vec3; 8] {
+    std::array::from_fn(|i| {
+        let side = |bit: usize, size: f32| if i & bit == 0 { -size } else { size };
+        Vec3::new(side(1, half.x), side(2, half.y), side(4, half.z))
+    })
+}
+
+fn box_edges(pen: &mut Pen, half: Vec3) {
+    let corner = corners(half);
+    for i in 0..8 {
+        for bit in [1, 2, 4].into_iter().filter(|bit| i & bit == 0) {
+            pen.put(&[corner[i], corner[i | bit]]);
+        }
+    }
+}
+
+fn box_sides(pen: &mut Pen, half: Vec3) {
+    let c = corners(half);
+    for side in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3]] {
+        pen.quad(side.map(|i| c[i]));
+    }
+}
+
+fn body_wire(pen: &mut Pen, body: &RigidBody) {
+    const AROUND: usize = 32;
+    const LINES: usize = 8;
+    let Some((radius, half)) = round(body) else { return box_edges(pen, Vec3::from(body.size).abs()) };
+    let place = |(ring, lift): (f32, f32), turn: f32| ball(radius, 0.0, ring, turn) + Vec3::Y * lift;
+    // Кольца поперёк оси и дуги вдоль неё.
+    for ring in rings(half, LINES) {
+        for i in 0..AROUND {
+            pen.put(&[i, i + 1].map(|i| place(ring, i as f32 / AROUND as f32)));
+        }
+    }
+    for turn in 0..LINES {
+        let turn = turn as f32 / LINES as f32;
+        for pair in rings(half, AROUND).windows(2) {
+            pen.put(&[place(pair[0], turn), place(pair[1], turn)]);
+        }
+    }
+}
+
+fn body_solid(pen: &mut Pen, body: &RigidBody) {
+    const AROUND: usize = 16;
+    let Some((radius, half)) = round(body) else { return box_sides(pen, Vec3::from(body.size).abs()) };
+    let place = |(ring, lift): (f32, f32), turn: usize| ball(radius, 0.0, ring, turn as f32 / AROUND as f32) + Vec3::Y * lift;
+    for pair in rings(half, 12).windows(2) {
+        for i in 0..AROUND {
+            pen.quad([place(pair[0], i), place(pair[0], i + 1), place(pair[1], i + 1), place(pair[1], i)]);
+        }
+    }
+}
+
+impl Shapes {
+    pub fn new(bodies: &[RigidBody], joints: &[Joint], (chosen_bodies, chosen_joints): (&[usize], &[usize]), style: &Style<'_>) -> Self {
+        let mut out = Self::default();
+        let (groups, kinds, box_size) = (style.groups, style.kinds, style.joint_size);
+        let wire = |at: usize| Vec3::from(style.bodies[at]).extend(1.0).to_array();
+        let finite = |values: [f32; 3]| values.iter().all(|v| v.is_finite());
+        let paint = |list: &[[u8; 3]], at: usize, alpha: f32| {
+            let [r, g, b] = list.get(at).copied().unwrap_or([255; 3]).map(|c| f32::from(c) / 255.0);
+            [r, g, b, alpha]
+        };
+        let axes = |out: &mut Vec<LineVertex>, origin: Vec3, basis: Mat3, ends: [[f32; 2]; 3]| {
+            for ((axis, [from, to]), color) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(ends).zip([RED, GREEN, BLUE]) {
+                Pen { out, origin, basis, color }.put(&[axis * from, axis * to]);
+            }
+        };
+        for (i, body) in bodies.iter().enumerate().filter(|(_, b)| finite(b.position) && finite(b.rotation) && finite(b.size)) {
+            let chosen = chosen_bodies.contains(&i);
+            let (origin, basis) = (body.position.into(), rotation(body.rotation));
+            let color = match body.mode {
+                _ if chosen => wire(3),
+                BodyMode::Static => wire(0),
+                BodyMode::Dynamic => wire(1),
+                BodyMode::DynamicWithBone => wire(2),
+                BodyMode::Unknown(_) => [1.0; 4],
+            };
+            body_wire(&mut Pen { out: if chosen { &mut out.chosen } else { &mut out.wires }, origin, basis, color }, body);
+            let color = paint(groups, usize::from(body.group), if chosen { 0.9 } else { 0.6 });
+            body_solid(&mut Pen { out: &mut out.solids, origin, basis, color }, body);
+            if chosen {
+                axes(&mut out.axes, origin, basis, [[0.0, style.body_axes]; 3]);
+            }
+        }
+        for (i, joint) in joints.iter().enumerate().filter(|(_, j)| finite(j.position) && finite(j.rotation)) {
+            let chosen = chosen_joints.contains(&i);
+            let (origin, basis) = (joint.position.into(), rotation(joint.rotation));
+            let color =
+                if chosen { Vec3::from(style.joint).extend(1.0).to_array() } else { paint(kinds, usize::from(joint.kind.to_byte()), 1.0) };
+            let half = Vec3::splat(box_size * 0.5);
+            box_sides(&mut Pen { out: &mut out.boxes, origin, basis, color }, half);
+            box_edges(&mut Pen { out: &mut out.edges, origin, basis, color: [0.0, 0.0, 0.0, 1.0] }, half * 1.01);
+            if chosen {
+                let size = box_size * 2.0;
+                let ends = match joint.kind {
+                    JointKind::Slider => [[-size, size * 2.0], [0.0, size * 0.75], [0.0, size * 0.75]],
+                    JointKind::Hinge => [[0.0, size * 0.5], [0.0, size * 0.5], [-size, size * 2.0]],
+                    _ => [[0.0, size]; 3],
+                };
+                axes(&mut out.edges, origin, basis, ends);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STYLE: Style<'static> = Style {
+        groups: &[[255; 3]],
+        kinds: &[],
+        bodies: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        body_axes: 2.0,
+        joint: [0.5, 0.0, 1.0],
+        joint_size: 0.3,
+    };
+
+    #[test]
+    fn solid_shapes_look_outwards() {
+        for shape in [BodyShape::Sphere, BodyShape::Box, BodyShape::Capsule] {
+            let body = RigidBody { shape, size: [1.0, 3.0, 2.0], ..RigidBody::default() };
+            let shapes = Shapes::new(&[body], &[], (&[], &[]), &STYLE);
+            assert!(shapes.chosen.is_empty() && !shapes.wires.is_empty());
+            for t in shapes.solids.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(t[k].position));
+                let normal = (b - a).cross(c - a);
+                assert!(normal.dot(a + b + c) >= -1e-4, "{shape:?}: {a} {b} {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_chosen_body_and_joint_get_their_own_colour_and_axes() {
+        let bodies = vec![RigidBody { size: [1.0; 3], ..RigidBody::default() }; 2];
+        let shapes = Shapes::new(&bodies, &[Joint::default(), Joint::default()], (&[1], &[0]), &STYLE);
+        assert!(shapes.chosen.iter().all(|v| v.color == RED));
+        assert_eq!((shapes.axes.len(), shapes.boxes.len()), (6, 72));
+        assert_eq!(shapes.boxes[0].color, [0.5, 0.0, 1.0, 1.0]);
+        assert_ne!(shapes.boxes[36].color, [0.5, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn axes_start_at_the_origin() {
+        let lines = grid(Plane::Floor, 5.0);
+        assert_eq!((lines[2].position, lines[3].position), ([0.0; 3], [0.0, 100.0, 0.0]));
+        assert_eq!(lines[5].position, [0.0, 0.0, -100.0]);
+        assert_eq!(lines.len(), (3 + 2 + 40) * 2);
+    }
+}

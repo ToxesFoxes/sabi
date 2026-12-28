@@ -12,12 +12,16 @@ struct Globals {
     viewport: vec4<f32>,
     // Вид из света для карты теней.
     shadow_view: mat4x4<f32>,
-    // x — своя тень включена, y — длина нормалей.
+    // x — своя тень включена, y — длина нормалей, z — размер значка кости, w — значки как в PMX Editor.
     extra: vec4<f32>,
     ground_color: vec4<f32>,
     wire_color: vec4<f32>,
     // Место картинки позади сцены: угол и размер в долях экрана.
     backdrop: vec4<f32>,
+    // Цвет нормалей; четвёртое число: 1 — без toon, 2 — без сфер, 3 — без обоих.
+    normal_color: vec4<f32>,
+    // Окружающий свет.
+    ambient: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -172,7 +176,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let open = lit(in.world);
     let accessory = m.more.y > 0.5;
     let shine = select(light, light - 77.0 / 256.0, accessory);
-    var color = vec4<f32>(clamp(m.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
+    var color = vec4<f32>(clamp(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
     if accessory {
         color = vec4<f32>(mix(color.rgb, in.bright, open), color.a);
     }
@@ -183,7 +187,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
 
     color = color * paint;
 
-    let mode = m.params.y;
+    let mode = select(m.params.y, 0.0, g.normal_color.w > 1.5);
     let empty = select(1.0, 0.0, mode > 1.5 && mode < 2.5);
     let sph = tinted(textureSample(t_sphere, s_clamp, in.sphere_uv).rgb, m.sphere_mul, m.sphere_add, empty);
     let sub = tinted(textureSample(t_sphere, s_repeat, in.uv1.xy).rgb, m.sphere_mul, m.sphere_add, 1.0);
@@ -202,7 +206,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let reached = select(open, min(clamp(facing * 3.0, 0.0, 1.0), open), shadowed);
     let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, select(0.5 - facing * 0.5, 1.0, shadowed))).rgb;
     let toon = mix(tinted(ramp, m.toon_mul, m.toon_add, 1.0), vec3<f32>(1.0), select(0.0, reached, shadowed));
-    color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, m.params.w), color.a);
+    color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, select(m.params.w, 0.0, fract(g.normal_color.w * 0.5) > 0.25)), color.a);
 
     if accessory {
         color = vec4<f32>(color.rgb + in.gloss * open, color.a);
@@ -300,7 +304,7 @@ fn vs_wire(in: MeshIn) -> LineOut {
 fn vs_normal(in: MeshIn, @builtin(vertex_index) end: u32) -> LineOut {
     var out: LineOut;
     out.clip = g.view_proj * vec4<f32>(in.position + in.normal * g.extra.y * f32(end), 1.0);
-    out.color = vec4<f32>(0.3, 0.9, 1.0, 0.9);
+    out.color = vec4<f32>(g.normal_color.rgb, 1.0);
     return out;
 }
 
@@ -353,6 +357,22 @@ fn vs_picture(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_picture(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(t_picture, s_picture, at.xy / g.viewport.xy).rgb, 1.0);
+}
+
+// Самая дальняя глубина на весь кадр, цвет не меняется.
+struct Far {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@vertex
+fn vs_far(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_far() -> Far {
+    return Far(vec4<f32>(0.0), 1.0);
 }
 
 struct Backdrop {
@@ -462,11 +482,12 @@ fn fs_bone_beam(in: BoneOut) -> @location(0) vec4<f32> {
     let edge = (half_width - slope * in.at.x - abs(in.at.y)) / sqrt(1.0 + slope * slope);
     let started = clamp(in.at.x + 0.5, 0.0, 1.0);
     let thick = max(g.extra.z * 0.1, 1.0);
+    let filled = in.shape.w * (1.0 - g.extra.w);
     let line = clamp(thick * 0.5 + 0.5 - abs(edge), 0.0, 1.0) * started;
     let inside = clamp(edge + 0.5, 0.0, 1.0) * started;
     // У звеньев IK луч оранжевый, пока кость не выбрана.
     let own = select(in.color, in.rim, in.shape.x > 2.5 && in.shape.x < 3.5 && in.shape.w < 0.3);
-    return vec4<f32>(own.rgb, max(line, inside * in.shape.w) * own.a);
+    return vec4<f32>(own.rgb, max(line, inside * filled) * own.a);
 }
 
 @vertex
@@ -498,6 +519,24 @@ fn fs_bone_icon(in: BoneOut) -> @location(0) vec4<f32> {
         core = clamp(thick * 0.5 + 0.5 - abs(p.x - p.y) * 0.7071, 0.0, 1.0) * body;
     } else if kind == 5u {
         core = core * (1.0 - clamp(r * 0.52 - thick + 0.5 - d, 0.0, 1.0));
+    }
+    if g.extra.w > 0.5 {
+        // Значки PMX Editor: рисунок 10×10 без подложки, вписан в свой размер целиком.
+        let line_width = max(g.extra.z * 0.1, 1.0);
+        let rim = body * (1.0 - clamp(r - line_width + 0.5 - d, 0.0, 1.0));
+        let inner = clamp(r * 0.5 + 0.5 - d, 0.0, 1.0);
+        if kind == 2u {
+            let fill = mix(in.rim.rgb, in.color.rgb, max(rim, inner));
+            return vec4<f32>(fill, body);
+        }
+        var shape = inner;
+        if kind == 4u {
+            shape = clamp(line_width * 0.5 + 0.5 - abs(p.x - p.y) * 0.7071, 0.0, 1.0) * body;
+        } else if kind == 5u {
+            shape = inner * (1.0 - clamp(r * 0.5 - line_width + 0.5 - d, 0.0, 1.0));
+        }
+        let mixed = mix(in.color.rgb, in.rim.rgb, step(shape, rim));
+        return vec4<f32>(mixed, max(rim, shape));
     }
     // Тёмная подложка отделяет значок от светлой и пёстрой модели.
     var ground = vec4<f32>(0.05, 0.06, 0.09, 0.6);

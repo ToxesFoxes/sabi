@@ -96,6 +96,133 @@ pub struct Display {
     pub edge_scale: f32,
     pub ground_shadow: bool,
     pub self_shadow: bool,
+    pub old: OldShow,
+}
+
+/// Как рисуется поверхность в 3D-окне прежнего вида.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OldMode {
+    #[default]
+    Solid,
+    Flat,
+    /// Рёбра цветом материала.
+    Wire,
+    SolidWire,
+    /// Рёбра одним цветом.
+    EdgeWire,
+    Weight,
+    WeightType,
+    Uv,
+    /// Дополнительный набор UV.
+    Uva,
+}
+
+impl OldMode {
+    /// Видны ли рёбра граней.
+    pub fn has_wire(self) -> bool {
+        !matches!(self, OldMode::Solid | OldMode::Flat | OldMode::Uva)
+    }
+}
+
+/// То, что показывало только 3D-окно PMX Editor.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OldShow {
+    pub mode: OldMode,
+    pub uva: usize,
+    /// Четвёртое число набора UV считать единицей.
+    pub fixed_w: bool,
+    /// Тела сплошными фигурами; каркасы тел включаются отдельно.
+    pub solids: bool,
+    pub faces: bool,
+    pub chosen_normals: bool,
+    /// Вершины окрашены весом выбранных костей.
+    pub weight_colors: bool,
+    /// Видны только вершины, на которые действуют выбранные кости.
+    pub weighted_only: bool,
+    /// Лицевые вершины определяются по граням, а не по нормалям.
+    pub front_by_face: bool,
+    pub shaded: bool,
+    /// 0 — без toon.
+    pub toon: u8,
+    pub sphere: bool,
+    /// Сетка и оси просвечивают сквозь модель.
+    pub grid_behind: bool,
+    pub grid_step: f32,
+    pub smooth: bool,
+    pub ambient: [f32; 3],
+    pub normal_color: [f32; 3],
+    pub chosen_normal_color: [f32; 3],
+    pub face_color: [f32; 3],
+    pub face_alpha: f32,
+    /// Каркасы тел: за костью, физика, физика с костью, выбранные.
+    pub body_colors: [[f32; 3]; 4],
+    pub body_axes: f32,
+    pub joint_color: [f32; 3],
+    pub joint_size: f32,
+    /// Вершины без веса.
+    pub none_color: [f32; 3],
+    /// Границы глубины; без `auto_depth` действуют как есть.
+    pub depth: [f32; 2],
+    pub auto_depth: bool,
+}
+
+const fn bytes(r: u8, g: u8, b: u8) -> [f32; 3] {
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
+impl Default for OldShow {
+    fn default() -> Self {
+        Self {
+            mode: OldMode::Solid,
+            uva: 0,
+            fixed_w: false,
+            solids: false,
+            faces: false,
+            chosen_normals: false,
+            weight_colors: false,
+            weighted_only: false,
+            front_by_face: true,
+            shaded: true,
+            toon: 1,
+            sphere: true,
+            grid_behind: false,
+            grid_step: 5.0,
+            smooth: true,
+            ambient: [1.0; 3],
+            normal_color: bytes(211, 211, 211),
+            chosen_normal_color: bytes(255, 255, 128),
+            face_color: bytes(255, 50, 50),
+            face_alpha: 235.0 / 255.0,
+            body_colors: [bytes(173, 255, 47), bytes(255, 140, 0), bytes(255, 255, 0), bytes(255, 0, 0)],
+            body_axes: 2.0,
+            joint_color: bytes(178, 0, 255),
+            joint_size: 0.3,
+            none_color: [0.0; 3],
+            depth: [1.0, 100_000.0],
+            auto_depth: true,
+        }
+    }
+}
+
+impl Display {
+    /// С чем открывалось 3D-окно PMX Editor.
+    pub fn classic() -> Self {
+        Self {
+            background: Some([1.0; 3]),
+            light_color: bytes(127, 127, 127),
+            fov: 25.0,
+            points: false,
+            dot_size: 3.0,
+            dot_color: bytes(173, 255, 47),
+            mark_size: 3.0,
+            mark_color: bytes(255, 150, 0),
+            bone_size: 10.0,
+            wire_color: bytes(25, 25, 38),
+            ground_shadow: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Display {
@@ -121,6 +248,7 @@ impl Default for Display {
             edge_scale: 1.0,
             ground_shadow: false,
             self_shadow: false,
+            old: OldShow::default(),
         }
     }
 }
@@ -186,6 +314,9 @@ pub struct Habits {
     /// 3D-окно едет за главным и не уходит за край экрана.
     pub follow: bool,
     pub inside: bool,
+    /// Четыре вида: границу между ними нельзя сдвинуть; боковые камеры двигаются вместе.
+    pub fixed_split: bool,
+    pub linked_sides: bool,
     /// Цвета материалов при вводе держатся в пределах от 0 до 1.
     pub limit_colors: bool,
     /// «Нормализовать» доводит до единицы и сумму весов.
@@ -213,6 +344,8 @@ impl Default for Habits {
             sync_view: true,
             follow: true,
             inside: true,
+            fixed_split: false,
+            linked_sides: true,
             limit_colors: true,
             sum_weights: true,
             lists_follow: [false, false, true, true, true],
@@ -286,6 +419,8 @@ pub struct Settings {
     pub mouse: Mouse,
     pub habits: Habits,
     pub display: Display,
+    /// То же для прежнего вида.
+    pub old_display: Display,
     /// Ускорение свободного падения в единицах MMD.
     pub gravity: [f32; 3],
 }
@@ -330,6 +465,7 @@ impl Default for Settings {
             mouse: Mouse::default(),
             habits: Habits::default(),
             display: Display::default(),
+            old_display: Display::classic(),
             gravity: [0.0, -98.0, 0.0],
         }
     }
@@ -353,9 +489,20 @@ impl Settings {
     /// Прочитать настройки. Испорченный или отсутствующий файл даёт обычные.
     pub fn load(path: &Path) -> Self {
         let mut found: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        found.display.fov = if found.display.fov.is_finite() { found.display.fov.clamp(5.0, 120.0) } else { 30.0 };
+        for (show, usual) in [(&mut found.display, 30.0), (&mut found.old_display, 25.0)] {
+            show.fov = if show.fov.is_finite() { show.fov.clamp(1.0, 180.0) } else { usual };
+        }
         found.scale = if found.scale.is_finite() { found.scale.clamp(0.6, 2.5) } else { 1.0 };
         found
+    }
+
+    /// Что и как показывает 3D-вид: у прежнего и нового вида настройки свои.
+    pub fn show(&self) -> &Display {
+        if self.layout == Layout::Legacy { &self.old_display } else { &self.display }
+    }
+
+    pub fn show_mut(&mut self) -> &mut Display {
+        if self.layout == Layout::Legacy { &mut self.old_display } else { &mut self.display }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {

@@ -10,13 +10,17 @@ pub struct Camera {
     pub yaw: f32,
     /// Наклон, радианы. Положительный — камера выше цели.
     pub pitch: f32,
+    /// Наклон кадра вокруг линии взгляда, радианы.
+    pub roll: f32,
     /// Вертикальный угол обзора, радианы.
     pub fov_y: f32,
+    /// Границы глубины вида с перспективой; `None` — подбираются по расстоянию.
+    pub depth: Option<[f32; 2]>,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { target: Vec3::new(0.0, 10.0, 0.0), distance: 45.0, yaw: 0.0, pitch: 0.0, fov_y: 30f32.to_radians() }
+        Self { target: Vec3::new(0.0, 10.0, 0.0), distance: 45.0, yaw: 0.0, pitch: 0.0, roll: 0.0, fov_y: 30f32.to_radians(), depth: None }
     }
 }
 
@@ -30,6 +34,15 @@ impl Camera {
         Vec3::new(sy * cp, sp, -cy * cp)
     }
 
+    /// Вправо, вверх и вперёд на экране. Работает при любом наклоне, даже вниз головой.
+    pub fn axes(&self) -> (Vec3, Vec3, Vec3) {
+        let forward = -self.back();
+        let flat = Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin());
+        let up = forward.cross(flat);
+        let (sin, cos) = self.roll.sin_cos();
+        (flat * cos + up * sin, up * cos - flat * sin, forward)
+    }
+
     pub fn eye(&self) -> Vec3 {
         self.target + self.back() * self.distance
     }
@@ -37,9 +50,7 @@ impl Camera {
     /// Матрица вида для левой системы координат (как `D3DXMatrixLookAtLH`).
     pub fn view(&self) -> Mat4 {
         let eye = self.eye();
-        let forward = (self.target - eye).normalize_or(Vec3::Z);
-        let right = Vec3::Y.cross(forward).normalize_or(Vec3::X);
-        let up = forward.cross(right);
+        let (right, up, forward) = self.axes();
         Mat4::from_cols(
             Vec4::new(right.x, up.x, forward.x, 0.0),
             Vec4::new(right.y, up.y, forward.y, 0.0),
@@ -54,6 +65,8 @@ impl Camera {
         // Почти параллельный вид смотрит издалека: запас глубины нужен только вокруг модели.
         let (near, far) = if self.is_flat() {
             (self.distance * 0.3, self.distance * 2.0)
+        } else if let Some([near, far]) = self.depth {
+            (near, far)
         } else {
             ((self.distance * 0.02).clamp(0.01, 10.0), self.distance * 20.0 + 2000.0)
         };
@@ -96,6 +109,7 @@ impl Camera {
 
     /// Повернуть камеру к стороне модели.
     pub fn look_from(&mut self, yaw_degrees: f32, pitch_degrees: f32) {
+        self.roll = 0.0;
         self.yaw = yaw_degrees.to_radians();
         self.pitch = pitch_degrees.to_radians().clamp(-Self::PITCH_LIMIT, Self::PITCH_LIMIT);
     }
@@ -108,11 +122,86 @@ impl Camera {
 
     /// Сдвиг мышью: точка под курсором следует за ним.
     pub fn pan(&mut self, dx: f32, dy: f32, viewport_height: f32) {
-        let forward = -self.back();
-        let right = Vec3::Y.cross(forward).normalize_or_zero();
-        let up = forward.cross(right);
+        let (right, up, _) = self.axes();
         let per_pixel = 2.0 * self.distance * (self.fov_y * 0.5).tan() / viewport_height.max(1.0);
         self.target += (-right * dx + up * dy) * per_pixel;
+    }
+
+    /// Исходный вид 3D-окна PMX Editor: глаз в точке (0, 18, −52), цель — (0, 10, 0).
+    pub fn classic() -> Self {
+        let mut camera = Self { fov_y: 25f32.to_radians(), ..Self::default() };
+        camera.place(Vec3::new(0.0, 18.0, -52.0), Vec3::new(0.0, 10.0, 0.0), Vec3::Y);
+        camera
+    }
+
+    /// Поставить камеру в `eye` лицом к `target`; `up` — где у кадра верх.
+    pub fn place(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
+        let away = eye - target;
+        self.target = target;
+        self.distance = away.length().max(1e-4);
+        self.aim(-away / self.distance, up);
+    }
+
+    /// Направить взгляд, сохранив цель.
+    fn aim(&mut self, forward: Vec3, up: Vec3) {
+        self.pitch = (-forward.y).clamp(-1.0, 1.0).asin();
+        // При взгляде строго вниз или вверх поворот вокруг вертикали задаёт верх кадра.
+        let level = if forward.x.hypot(forward.z) > 1e-4 { forward } else { up * -forward.y.signum() };
+        self.yaw = (-level.x).atan2(level.z);
+        self.roll = 0.0;
+        let (right, own, _) = self.axes();
+        self.roll = (-up.dot(right)).atan2(up.dot(own));
+    }
+
+    /// Поворот вокруг точки: сначала вокруг вертикали мира, затем вокруг горизонтали экрана. Углы в радианах.
+    pub fn turn_about(&mut self, centre: Vec3, around: f32, over: f32) {
+        use glam::Quat;
+        let (right, up, forward) = self.axes();
+        let turn = Quat::from_rotation_y(-around);
+        let turn = Quat::from_axis_angle(turn * right, over) * turn;
+        self.target = centre + turn * (self.target - centre);
+        if self.roll == 0.0 {
+            // Без наклона кадра углы складываются точно, и вид можно перевернуть через верх.
+            (self.yaw, self.pitch) = (self.yaw + around, self.pitch + over);
+        } else {
+            self.aim(turn * forward, turn * up);
+        }
+    }
+
+    /// Сдвиг в плоскости экрана в единицах модели: на столько уедет изображение.
+    pub fn slide(&mut self, dx: f32, dy: f32) {
+        let (right, up, _) = self.axes();
+        self.target += up * dy - right * dx;
+    }
+
+    /// Приблизить глаз на столько единиц. Дойдя до цели, вид с перспективой едет дальше вместе с ней.
+    /// `flat_scale` — во сколько раз расстояние вида без перспективы больше показанного.
+    pub fn step(&mut self, units: f32, flat_scale: f32) {
+        if self.is_flat() {
+            let next = self.distance - units * flat_scale;
+            if next > flat_scale * 1e-3 {
+                self.distance = next;
+            }
+        } else if self.distance - units > 1e-3 {
+            self.distance -= units;
+        } else {
+            self.target += self.axes().2 * units;
+        }
+    }
+
+    /// Во сколько раз расстояние без перспективы больше того, что показывал PMX Editor:
+    /// он рисовал единицу модели размером 56·высота/(расстояние·угол) точек.
+    pub fn flat_scale(fov_degrees: f32) -> f32 {
+        fov_degrees / (56.0 * 2.0 * (Self::FLAT * 0.5).tan())
+    }
+
+    /// Включить или выключить перспективу по правилам PMX Editor: расстояние остаётся прежним числом.
+    pub fn set_flat_classic(&mut self, flat: bool, fov_degrees: f32) {
+        if flat != self.is_flat() {
+            let scale = Self::flat_scale(fov_degrees);
+            self.distance *= if flat { scale } else { 1.0 / scale };
+            self.fov_y = if flat { Self::FLAT } else { fov_degrees.to_radians() };
+        }
     }
 
     /// Приближение колесом: положительное значение приближает.
@@ -172,6 +261,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn classic_camera_turns_over_the_top_about_its_centre() {
+        let mut camera = Camera::classic();
+        assert!(camera.eye().distance(Vec3::new(0.0, 18.0, -52.0)) < 1e-3);
+        let centre = Vec3::new(1.0, 2.0, 3.0);
+        let (from_eye, from_target) = (camera.eye().distance(centre), camera.target.distance(centre));
+        for _ in 0..50 {
+            camera.turn_about(centre, 0.3, 0.2);
+        }
+        assert!((camera.eye().distance(centre) - from_eye).abs() < 1e-2 && (camera.target.distance(centre) - from_target).abs() < 1e-2);
+        // С наклоном кадра поворот вокруг горизонтали экрана не меняет эту горизонталь.
+        let mut camera = Camera { roll: 0.5, yaw: 0.3, pitch: 0.4, ..Camera::default() };
+        let (right, up, _) = camera.axes();
+        camera.turn_about(Vec3::ZERO, 0.0, 0.7);
+        let (after, tipped, _) = camera.axes();
+        assert!(right.distance(after) < 1e-4, "{right} {after}");
+        assert!((up.dot(tipped) - 0.7f32.cos()).abs() < 1e-4);
+        // Взгляд сверху: верх кадра — куда попросили.
+        camera.place(Vec3::Y * 62.0, Vec3::Y * 10.0, Vec3::Z);
+        assert!(camera.axes().1.distance(Vec3::Z) < 1e-4 && camera.axes().0.distance(Vec3::X) < 1e-4);
+        camera.place(Vec3::Y * -42.0, Vec3::Y * 10.0, Vec3::NEG_Z);
+        assert!(camera.axes().1.distance(Vec3::NEG_Z) < 1e-4, "{:?}", camera.axes());
+    }
+
+    #[test]
+    fn classic_flat_view_has_the_old_scale() {
+        let mut camera = Camera::classic();
+        camera.place(Vec3::new(0.0, 10.0, -52.0), Vec3::new(0.0, 10.0, 0.0), Vec3::Y);
+        camera.set_flat_classic(true, 25.0);
+        // 56 · высота / (52 · 25) точек на единицу; половина высоты — единица на экране.
+        let shown = project(&camera, 1.0, Vec3::new(1.0, 10.0, 0.0)).x;
+        assert!((shown - 2.0 * 56.0 / (52.0 * 25.0)).abs() < 1e-3, "{shown}");
+        camera.step(2.0, Camera::flat_scale(25.0));
+        camera.set_flat_classic(false, 25.0);
+        assert!((camera.distance - 50.0).abs() < 1e-3);
+        camera.step(60.0, 1.0);
+        assert!(camera.target.z > 59.0, "дальше цели едут оба: {camera:?}");
     }
 
     #[test]

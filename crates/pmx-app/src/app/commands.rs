@@ -198,13 +198,13 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Select, P::Core, "Маскировка…", "Что скрыто в 3D-виде: вершины и материалы", "", when::model, |a, _| a.dialogs.mask ^= true).switch(|a| a.dialogs.mask),
     c(M::Select, P::Core, "Наборы выбора…", "Запомнить выбранное под именем и выбрать снова", "", when::model, |a, _| a.dialogs.sets ^= true).switch(|a| a.dialogs.sets),
     c(M::Select, P::Core, "Параметры выбора…", "Радиус круга, точность щелчка, только лицевая сторона", "", when::always, |a, _| a.dialogs.select ^= true).switch(|a| a.dialogs.select),
-    c(M::Select, P::Core, "Выбор щелчком", "Мышь выбирает только щелчком", "", when::always, |a, _| a.view.tool = SelectTool::Point).switch(|a| a.view.tool == SelectTool::Point).below(),
-    c(M::Select, P::Core, "Выбор рамкой", "Прямоугольник от угла до угла", "", when::always, |a, _| a.view.tool = SelectTool::Rect).switch(|a| a.view.tool == SelectTool::Rect),
-    c(M::Select, P::Core, "Выбор обводкой", "Обвести нужное от руки", "", when::always, |a, _| a.view.tool = SelectTool::Lasso).switch(|a| a.view.tool == SelectTool::Lasso),
-    c(M::Select, P::Core, "Выбор кистью", "Выбирается всё, по чему прошёл круг", "", when::always, |a, _| a.view.tool = SelectTool::Circle).switch(|a| a.view.tool == SelectTool::Circle),
-    c(M::Select, P::Core, "Выбор по граням", "Выбирается грань под указателем", "", when::always, |a, _| a.view.tool = SelectTool::Face).switch(|a| a.view.tool == SelectTool::Face),
-    c(M::Select, P::Core, "Выбор кругом", "Круг растягивают от середины", "", when::always, |a, _| a.view.tool = SelectTool::Ring).switch(|a| a.view.tool == SelectTool::Ring),
-    c(M::Select, P::Core, "Мышь не выбирает", "Левая кнопка только вращает камеру", "", when::always, |a, _| a.view.tool = SelectTool::Off).switch(|a| a.view.tool == SelectTool::Off),
+    c(M::Select, P::Core, "Выбор щелчком", "Мышь выбирает только щелчком", "", when::always, |a, _| a.set_tool(SelectTool::Point)).switch(|a| a.view.tool == SelectTool::Point).below(),
+    c(M::Select, P::Core, "Выбор рамкой", "Прямоугольник от угла до угла", "", when::always, |a, _| a.set_tool(SelectTool::Rect)).switch(|a| a.view.tool == SelectTool::Rect),
+    c(M::Select, P::Core, "Выбор обводкой", "Обвести нужное от руки", "", when::always, |a, _| a.set_tool(SelectTool::Lasso)).switch(|a| a.view.tool == SelectTool::Lasso),
+    c(M::Select, P::Core, "Выбор кистью", "Выбирается всё, по чему прошёл круг", "", when::always, |a, _| a.set_tool(SelectTool::Circle)).switch(|a| a.view.tool == SelectTool::Circle),
+    c(M::Select, P::Core, "Выбор по граням", "Выбирается грань под указателем", "", when::always, |a, _| a.set_tool(SelectTool::Face)).switch(|a| a.view.tool == SelectTool::Face),
+    c(M::Select, P::Core, "Выбор кругом", "Круг растягивают от середины", "", when::always, |a, _| a.set_tool(SelectTool::Ring)).switch(|a| a.view.tool == SelectTool::Ring),
+    c(M::Select, P::Core, "Мышь не выбирает", "Левая кнопка только вращает камеру", "", when::always, |a, _| a.set_tool(SelectTool::Off)).switch(|a| a.view.tool == SelectTool::Off),
     c(M::Select, P::Core, "Работать с вершинами", "Вершины видны и выбираются в 3D-виде", "Alt+1", when::always, |a, _| a.toggle_kind(Tab::Vertices)).switch(|a| a.kind_on(Tab::Vertices)).below(),
     c(M::Select, P::Core, "Работать с гранями", "Щелчок в 3D-виде выбирает грань", "Alt+2", when::always, |a, _| a.toggle_kind(Tab::Faces)).switch(|a| a.kind_on(Tab::Faces)),
     c(M::Select, P::Core, "Работать с костями", "Кости видны и выбираются в 3D-виде", "Alt+3", when::always, |a, _| a.toggle_kind(Tab::Bones)).switch(|a| a.kind_on(Tab::Bones)),
@@ -329,13 +329,13 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Следить за текстурами", "Перечитывать картинки, когда меняются их файлы", "", when::always, |a, _| { a.settings.watch_textures ^= true; a.store_settings(); }).switch(|a| a.settings.watch_textures),
     c(M::View, P::Core, "Измерения", "Размеры выбранного и расстояния между точками", "", when::model, |a, _| a.windows.measure ^= true).switch(|a| a.windows.measure),
     c(M::View, P::Core, "Четыре вида", "Спереди, сбоку, сверху и в перспективе сразу", "F4", when::always, |a, _| { a.quad ^= true; a.frame_sides = true; }).switch(|a| a.quad).below(),
-    c(M::View, P::Core, "Без перспективы", "Размеры не зависят от расстояния: удобно выравнивать", "5", when::always, |a, _| { let flat = a.camera.is_flat(); a.camera.set_flat(!flat); }).switch(|a| a.camera.is_flat()),
+    c(M::View, P::Core, "Без перспективы", "Размеры не зависят от расстояния: удобно выравнивать", "5", when::always, |a, _| { a.toggle_flat(); }).switch(|a| a.camera.is_flat()),
     c(M::View, P::Core, "Спереди", "Повернуть камеру", "1", when::always, |a, _| a.camera.look_from(0.0, 0.0)).below(),
     c(M::View, P::Core, "Сзади", "Повернуть камеру", "2", when::always, |a, _| a.camera.look_from(180.0, 0.0)),
     c(M::View, P::Core, "Справа", "Повернуть камеру", "3", when::always, |a, _| a.camera.look_from(-90.0, 0.0)),
     c(M::View, P::Core, "Слева", "Повернуть камеру", "4", when::always, |a, _| a.camera.look_from(90.0, 0.0)),
     c(M::View, P::Core, "Сверху", "Повернуть камеру", "7", when::always, |a, _| a.camera.look_from(0.0, 89.0)),
-    c(M::View, P::Core, "Показать модель целиком", "Камера отходит так, чтобы модель поместилась", "F", when::model, |a, _| a.frame_model = true),
+    c(M::View, P::Core, "Показать модель целиком", "Камера отходит так, чтобы модель поместилась", "F", when::model, |a, _| a.whole_view()),
     c(M::View, P::Core, "Показать выбранное", "Камера подходит к выбранным вершинам, костям или телам", "G", when::model, |a, _| a.frame_selection()),
     c(M::View, P::Core, "Запомнить вид", "Запомнить, откуда смотрит камера", "", when::always, |a, _| a.view.saved_camera = Some(a.camera)),
     c(M::View, P::Core, "Вернуть вид", "Поставить камеру туда, где её запомнили", "", |a| a.view.saved_camera.is_some(), |a, _| if let Some(camera) = a.view.saved_camera { a.camera = camera }),
@@ -350,22 +350,22 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Однотонная поверхность", "Видно форму без текстур", "", when::always, |a, _| a.shading = Shading::Clay).switch(|a| a.shading == Shading::Clay),
     c(M::View, P::Core, "Показывать пол", "Сетка пола и оси", "", when::always, |a, _| a.show_grid ^= true).switch(|a| a.show_grid).below(),
     c(M::View, P::Core, "Показывать кости", "Кости видны на любой вкладке", "", when::always, |a, _| a.show_bones ^= true).switch(|a| a.show_bones),
-    c(M::View, P::Core, "Показывать скрытые кости", "Служебные кости, которых не видно в MMD", "", when::always, |a, _| { a.settings.display.hidden_bones ^= true; a.store_settings(); }).switch(|a| a.settings.display.hidden_bones),
+    c(M::View, P::Core, "Показывать скрытые кости", "Служебные кости, которых не видно в MMD", "", when::always, |a, _| { a.settings.show_mut().hidden_bones ^= true; a.store_settings(); }).switch(|a| a.settings.show().hidden_bones),
     c(M::View, P::Core, "Показывать тела", "Тела видны на любой вкладке", "", when::always, |a, _| a.show_bodies ^= true).switch(|a| a.show_bodies),
     c(M::View, P::Core, "Показывать соединения", "Соединения видны на любой вкладке", "", when::always, |a, _| a.show_joints ^= true).switch(|a| a.show_joints),
     c(M::View, P::Core, "Показывать контур", "Контур материалов, как в MMD", "", when::always, |a, _| a.show_edges ^= true).switch(|a| a.show_edges),
-    c(M::View, P::Core, "Показывать вершины", "Точки вершин там, где их выбирают", "", when::always, |a, _| { a.settings.display.points ^= true; a.store_settings(); }).switch(|a| a.settings.display.points),
-    c(M::View, P::Core, "Показывать нормали", "Отрезок вдоль нормали каждой вершины", "", when::always, |a, _| { a.settings.display.normals ^= true; a.store_settings(); }).switch(|a| a.settings.display.normals),
-    c(M::View, P::Core, "Показывать рёбра", "Рёбра граней поверх поверхности", "", when::always, |a, _| { a.settings.display.wire ^= true; a.store_settings(); }).switch(|a| a.settings.display.wire),
-    c(M::View, P::Core, "Показывать тень на полу", "Плоская тень, как в MMD", "", when::always, |a, _| { a.settings.display.ground_shadow ^= true; a.store_settings(); }).switch(|a| a.settings.display.ground_shadow),
-    c(M::View, P::Core, "Показывать свою тень", "Модель отбрасывает тень на саму себя", "", when::always, |a, _| { a.settings.display.self_shadow ^= true; a.store_settings(); }).switch(|a| a.settings.display.self_shadow),
+    c(M::View, P::Core, "Показывать вершины", "Точки вершин там, где их выбирают", "", when::always, |a, _| { a.settings.show_mut().points ^= true; a.store_settings(); }).switch(|a| a.settings.show().points),
+    c(M::View, P::Core, "Показывать нормали", "Отрезок вдоль нормали каждой вершины", "", when::always, |a, _| { a.toggle_normals(); a.store_settings(); }).switch(|a| a.settings.show().normals),
+    c(M::View, P::Core, "Показывать рёбра", "Рёбра граней поверх поверхности", "", when::always, |a, _| { a.toggle_wire(); a.store_settings(); }).switch(|a| a.settings.show().wire || a.settings.show().old.mode == crate::settings::OldMode::SolidWire),
+    c(M::View, P::Core, "Показывать тень на полу", "Плоская тень, как в MMD", "", when::always, |a, _| { a.settings.show_mut().ground_shadow ^= true; a.store_settings(); }).switch(|a| a.settings.show().ground_shadow),
+    c(M::View, P::Core, "Показывать свою тень", "Модель отбрасывает тень на саму себя", "", when::always, |a, _| { a.settings.show_mut().self_shadow ^= true; a.store_settings(); }).switch(|a| a.settings.show().self_shadow),
     c(M::View, P::Mesh, "Показывать веса цветом", "Поверхность закрашена весом кости, выбранной на вкладке «Вершины»", "", when::model, |a, _| a.vertex_tools.heat ^= true).switch(|a| a.vertex_tools.heat),
     c(M::View, P::Core, "Только лицевая сторона", "Выбирать только вершины, обращённые к камере", "", when::always, |a, _| a.vertex_tools.facing_only ^= true).switch(|a| a.vertex_tools.facing_only),
     c(M::View, P::Core, "Параметры отображения…", "Фон, свет, размеры точек, тени, угол обзора", "", when::always, |a, _| a.dialogs.display ^= true).switch(|a| a.dialogs.display),
     c(M::View, P::Core, "Манипулятор: двигать", "Рукоятки двигают выбранное", "W", when::always, |a, _| a.gizmo.mode = Mode::Move).switch(|a| a.gizmo.mode == Mode::Move).below(),
     c(M::View, P::Core, "Манипулятор: вращать", "Рукоятки вращают выбранное", "E", when::always, |a, _| a.gizmo.mode = Mode::Rotate).switch(|a| a.gizmo.mode == Mode::Rotate),
     c(M::View, P::Core, "Манипулятор: растягивать", "Рукоятки растягивают выбранное", "R", when::always, |a, _| a.gizmo.mode = Mode::Scale).switch(|a| a.gizmo.mode == Mode::Scale),
-    c(M::View, P::Core, "Показывать манипулятор", "Рукоятки у выбранного в 3D-виде", "H", when::always, |a, _| a.view.gizmo ^= true).switch(|a| a.view.gizmo),
+    c(M::View, P::Core, "Показывать манипулятор", "Рукоятки у выбранного в 3D-виде", "H", when::always, |a, _| a.toggle_handle()).switch(|a| a.view.gizmo),
     c(M::View, P::Core, "Вид как в PMX Editor", "Меню, вкладки, кнопки и клавиши расположены как в старом редакторе", "", when::always, |a, x| a.switch_layout(x)).switch(App::legacy).below(),
     c(M::View, P::Core, "Эффекты (.fx)…", "Эффекты MikuMikuEffect: на материалы и на весь кадр", "", when::always, |a, _| a.show_effects()),
     c(M::View, P::Core, "3D-вид отдельным окном", "Вид модели уходит в своё окно — удобно для двух мониторов", "", when::always, |a, _| a.toggle_view_window()).switch(|a| a.is_view_apart()),
@@ -432,6 +432,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Сила сглаживания веса…", "Насколько вес приближается к среднему за один раз", "", when::always, |a, _| a.ask_leveling()),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости", "Каждая выбранная вершина целиком переходит на кость, начало которой ближе", "", when::vertices, |a, _| a.bind_nearest(false)),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости по оси", "То же, но расстояние считается до всей кости, а не до её начала", "", when::vertices, |a, _| a.bind_nearest(true)),
+    c(M::Classic, P::Core, "Границы видов на место", "Четыре вида снова одного размера", "", when::always, |a, _| a.old.cross = egui::vec2(0.5, 0.5)),
+    c(M::Classic, P::Mesh, "Выбрать грани вершин", "Грани, у которых выбраны все вершины", "", when::vertices, |a, _| a.faces_of_vertices()),
     c(M::Classic, P::Core, "Рисовать эффекты", "Показывать модель с назначенными эффектами", "", when::always, |a, _| a.toggle_effects()).switch(|a| a.effects_on()),
     c(M::Classic, P::Core, "Обновить эффекты", "Прочитать файлы эффектов заново", "", when::always, |a, _| a.reload_effects()),
     c(M::Classic, P::Core, "Закрыть дополнительные окна", "Убрать все вспомогательные окна", "", when::always, |a, _| a.close_windows()),
@@ -539,7 +541,7 @@ impl App {
     /// Правка выбранных граней (все три вершины выбраны). Выбор остаётся на тех же и на новых вершинах граней.
     pub(super) fn on_faces(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize])) {
         let Some(model) = &mut self.model else { return };
-        let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
+        let faces = model.chosen_faces();
         if faces.is_empty() {
             self.say(t!("Выберите грани: щелчком на вкладке «Грани» или рамкой по вершинам"));
             return;
@@ -629,15 +631,27 @@ impl App {
         self.say(t!("Изменено материалов: {}", count.unwrap_or(0)));
     }
 
+    /// Выбрать грани, у которых выбраны все вершины.
+    fn faces_of_vertices(&mut self) {
+        self.show_kind(Tab::Faces);
+        if let Some(model) = &mut self.model {
+            let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
+            model.choose_faces(faces);
+        }
+    }
+
     /// Середина вращения камеры: выбранное или вся модель.
     fn orbit_around(&mut self, kind: Option<Tab>) {
+        if self.legacy() {
+            return self.old_turn_about(kind);
+        }
         let Some(model) = &self.model else { return };
         let p = model.doc.pmx();
         let points: Vec<Vec3> = match kind {
             None => p.vertices.iter().map(|v| v.position.into()).collect(),
             Some(Tab::Bones) => model.selection.bone.all().into_iter().map(|i| p.bones[i].position.into()).collect(),
             Some(Tab::Faces) => {
-                let faces = mesh::selected_triangles(p, &model.vertex_selection);
+                let faces = model.chosen_faces();
                 mesh::triangle_vertices(p, &faces).into_iter().map(|v| p.vertices[v].position.into()).collect()
             }
             Some(_) => model.selected_vertices().into_iter().map(|v| p.vertices[v].position.into()).collect(),
@@ -679,7 +693,7 @@ impl App {
     pub(super) fn cut_where(&mut self, origin: Vec3, normal: Vec3, near: impl Fn([[f32; 3]; 3]) -> bool) {
         let Some(model) = &mut self.model else { return };
         let pmx = model.doc.pmx();
-        let mut faces = mesh::selected_triangles(pmx, &model.vertex_selection);
+        let mut faces = model.chosen_faces();
         if faces.is_empty() {
             let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
             let masked = model.masked_faces();
@@ -815,7 +829,7 @@ impl App {
 
     fn resize_model(&mut self, factor: f32) {
         self.edit("Размер модели", Sections::ALL, |p| merge::transform(p, factor, [0.0; 3]));
-        self.frame_model = true;
+        self.frame_model = !self.legacy();
     }
 
     pub(super) fn fix_everything(&mut self) {

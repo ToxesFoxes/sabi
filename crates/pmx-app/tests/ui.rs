@@ -3091,11 +3091,16 @@ fn a_row_of_numbers_and_the_gizmo_have_menus() {
     harness.run();
     harness.key_press(Key::B);
     harness.run();
+    let ctx = harness.ctx.clone();
+    // Выбор в списке ручку не показывает: она появляется по выбору в виде и по своей кнопке.
+    for _ in 0..2 {
+        assert!(harness.state_mut().run_command("Показывать манипулятор", &ctx));
+        harness.run();
+    }
     let handle = at(&harness, place(&harness, 1));
     click_with(&mut harness, handle, 1, Modifiers::NONE);
     shot(&mut harness, "legacy_gizmo_menu");
     click(&mut harness, "Скрыть");
-    let ctx = harness.ctx.clone();
     click_with(&mut harness, handle, 1, Modifiers::NONE);
     assert!(harness.query_by_label("Скрыть").is_none(), "без рукоятки нет и меню");
     assert!(harness.state_mut().run_command("Показывать манипулятор", &ctx));
@@ -4818,7 +4823,7 @@ fn legacy_windows_mask_show_and_select_like_pmx_editor() {
 
     run(&mut harness, "Параметры отображения…");
     press(&mut harness, Role::CheckBox, "Скрытые кости");
-    assert!(harness.state().settings().display.hidden_bones);
+    assert!(harness.state().settings().old_display.hidden_bones);
     shot(&mut harness, "отображение-1");
     for page in ["2", "3", "4"] {
         click(&mut harness, &format!("  {page}  "));
@@ -4827,15 +4832,58 @@ fn legacy_windows_mask_show_and_select_like_pmx_editor() {
     fill(&mut harness, "Размер точек", "4");
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(harness.state().settings().display.dot_size, 4.0);
+    assert_eq!(harness.state().settings().old_display.dot_size, 4.0);
     run(&mut harness, "Параметры отображения…");
 
     run(&mut harness, "Параметры выбора…");
-    press(&mut harness, Role::RadioButton, "Своб");
+    press(&mut harness, Role::RadioButton, "δ Своб");
     fill(&mut harness, "Радиус круга", "25");
     harness.key_press(Key::Enter);
     harness.run();
     shot(&mut harness, "выделение");
+}
+
+/// Ручка тянет выбранное, режимы показа и четыре вида — как в 3D-окне PMX Editor.
+#[test]
+fn the_old_view_has_the_handle_modes_and_four_panes() {
+    use pmx_app::settings::OldMode;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старая-ручка");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.key_press(Key::B);
+    harness.run();
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    drag(&mut harness, head - eframe::egui::vec2(12.0, 12.0), head + eframe::egui::vec2(12.0, 12.0));
+    let before = pmx(&harness).bones[1].position;
+    // За середину ручки кость ходит по плоскости экрана.
+    drag(&mut harness, head, head + eframe::egui::vec2(60.0, 0.0));
+    let after = pmx(&harness).bones[1].position;
+    assert!(after[0] > before[0] + 1.0 && near([before[0], after[1], after[2]], before, 0.01), "{before:?} → {after:?}");
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).bones[1].position, before, "одно движение — один шаг отмены");
+
+    for (n, (item, mode)) in [
+        ("Плоский", OldMode::Flat),
+        ("Сетка цветная", OldMode::Wire),
+        ("Сетка с заливкой", OldMode::SolidWire),
+        ("Сетка", OldMode::EdgeWire),
+        ("Вес", OldMode::Weight),
+        ("Тип веса", OldMode::WeightType),
+        ("UV", OldMode::Uv),
+        ("Обычный", OldMode::Solid),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        press(&mut harness, Role::Button, "Режим");
+        press(&mut harness, Role::CheckBox, item);
+        assert_eq!(harness.state().settings().old_display.old.mode, mode, "{item}");
+        shot(&mut harness, &format!("режим-{n}"));
+    }
+    harness.key_press(Key::F12);
+    harness.run();
+    shot(&mut harness, "четыре-вида");
 }
 
 /// Нажать элемент заданного рода: подписи окон прежнего вида повторяются в форме.

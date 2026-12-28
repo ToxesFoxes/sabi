@@ -16,7 +16,7 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel) -> Option<String> {
     let mut notice = None;
     let pmx = model.doc.pmx();
     let all = mesh::triangles(pmx);
-    let selected = mesh::selected_triangles(pmx, &model.vertex_selection);
+    let selected = model.chosen_faces();
     let has_selection = !selected.is_empty();
     // По материалам: имя, сколько граней всего и сколько из них выбрано.
     let mut per_material: Vec<(String, usize, usize)> = pmx.materials.iter().map(|m| (m.name.clone(), 0, 0)).collect();

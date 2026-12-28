@@ -541,9 +541,9 @@ impl App {
     /// Чёрный фон, сетка и вершины — и обратно.
     fn vertex_view(&mut self) {
         match self.form.shape.before.take() {
-            Some((display, shading, bones)) => (self.settings.display, self.shading, self.show_bones) = (display, shading, bones),
+            Some((display, shading, bones)) => (*self.settings.show_mut(), self.shading, self.show_bones) = (display, shading, bones),
             None => {
-                let d = &mut self.settings.display;
+                let d = self.settings.show_mut();
                 self.form.shape.before = Some((*d, self.shading, self.show_bones));
                 (d.background, d.wire, d.wire_only, d.wire_color) = (Some([0.0; 3]), true, true, [0.8; 3]);
                 (d.points, d.marks) = (true, true);

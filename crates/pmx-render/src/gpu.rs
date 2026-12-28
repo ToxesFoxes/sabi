@@ -16,6 +16,7 @@ use wgpu::util::DeviceExt;
 
 use crate::bones::{BoneHandle, BoneInstance};
 use crate::camera::Camera;
+use crate::classic::{self, Classic, Plane, Shapes};
 use crate::prepare::{
     LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, Strokes, TextureKey, bounds, describe_materials, geometry,
     load_texture,
@@ -58,12 +59,15 @@ struct Globals {
     viewport: [f32; 4],
     /// Куда смотрит свет: вид из него для карты теней.
     shadow_view: [[f32; 4]; 4],
-    /// Своя тень включена; длина нормалей; размер значка кости; остальное не занято.
+    /// Своя тень включена; длина нормалей; размер значка кости; вид значков как в PMX Editor.
     extra: [f32; 4],
     ground_color: [f32; 4],
     wire_color: [f32; 4],
     /// Место картинки позади сцены: левый верхний угол и размер в долях экрана. У самой сцены — глубина пола.
     backdrop: [f32; 4],
+    normal_color: [f32; 4],
+    /// Окружающий свет.
+    ambient: [f32; 4],
 }
 
 fn bytemuck_bytes(globals: &Globals) -> &[u8] {
@@ -126,6 +130,9 @@ pub struct FrameSettings<'a> {
     pub wire_color: [f32; 4],
     /// Нормали вершин отрезками такой длины; 0 — не показывать.
     pub normal_length: f32,
+    pub normal_color: [f32; 3],
+    /// Служебная графика как в 3D-окне PMX Editor; данные к ней даёт `Renderer::set_classic`.
+    pub classic: Option<Classic>,
     /// Тень модели на полу.
     pub ground_shadow: bool,
     /// Тень модели на самой себе.
@@ -160,6 +167,8 @@ impl Default for FrameSettings<'_> {
             hide_surface: false,
             wire_color: [0.0, 0.0, 0.0, 0.6],
             normal_length: 0.0,
+            normal_color: [0.3, 0.9, 1.0],
+            classic: None,
             ground_shadow: false,
             self_shadow: false,
             light_direction: Vec3::new(-0.5, -1.0, 0.5),
@@ -354,6 +363,8 @@ pub struct ModelGpu {
     mask: Option<Mask>,
     /// Рёбра граней: пары номеров вершин.
     wire: Option<(wgpu::Buffer, u32)>,
+    /// Какие из рёбер принадлежат каждому материалу.
+    wire_parts: Vec<std::ops::Range<u32>>,
     /// Сколько вершин в буфере: позу можно записать, только если их столько же.
     vertex_count: usize,
     materials: Vec<MaterialGpu>,
@@ -365,10 +376,24 @@ pub struct ModelGpu {
     /// Выделенный объект; рисуется поверх всего.
     highlight: Lines,
     heat: Lines,
+    old: Old,
     /// Точки всех вершин (скрываются за поверхностью) и выбранных (видны всегда).
     dots: Points,
     marks: Points,
     pub bounds: (Vec3, Vec3),
+}
+
+/// Части графики в стиле PMX Editor.
+#[derive(Default)]
+struct Old {
+    wires: Lines,
+    chosen: Lines,
+    axes: Lines,
+    solids: Lines,
+    boxes: Lines,
+    edges: Lines,
+    faces: Lines,
+    normals: Lines,
 }
 
 pub struct Renderer {
@@ -406,8 +431,12 @@ pub struct Renderer {
     sampler_repeat: wgpu::Sampler,
     sampler_clamp: wgpu::Sampler,
     white: wgpu::TextureView,
-    grid_buffer: wgpu::Buffer,
-    grid_vertex_count: u32,
+    grid: Lines,
+    old_grids: [Lines; 3],
+    /// Стирает глубину: дальше рисуется поверх всего, но со своей глубиной.
+    wipe: wgpu::RenderPipeline,
+    solid: wgpu::RenderPipeline,
+    solid_overlay: wgpu::RenderPipeline,
 }
 
 impl Renderer {
@@ -717,6 +746,33 @@ impl Renderer {
             once: false,
         });
 
+        let solid = |label, depth_test| {
+            pipeline(Spec {
+                label,
+                layout: &line_layout,
+                vertex: "vs_line",
+                fragment: "fs_line",
+                buffers: &line_buffers,
+                topology: triangles,
+                cull: Some(wgpu::Face::Back),
+                depth_test,
+                additive: false,
+                once: false,
+            })
+        };
+        let (solid, solid_overlay) = (solid("сплошные фигуры", true), solid("сплошные фигуры поверх", false));
+        let wipe = pipeline(Spec {
+            label: "стереть глубину",
+            layout: &line_layout,
+            vertex: "vs_far",
+            fragment: "fs_far",
+            buffers: &[],
+            topology: triangles,
+            cull: None,
+            depth_test: true,
+            additive: false,
+            once: false,
+        });
         let wire = pipeline(Spec {
             label: "рёбра граней",
             layout: &line_layout,
@@ -871,12 +927,8 @@ impl Renderer {
         let sampler_clamp = sampler("край", wgpu::AddressMode::ClampToEdge);
 
         let white = upload_texture(device, queue, 1, 1, &[vec![255u8; 4]]);
-        let grid = grid_lines();
-        let grid_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("сетка"),
-            contents: bytemuck::cast_slice(&grid),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let grid = Lines::new(device, &grid_lines());
+        let old_grids = [Plane::Floor, Plane::Side, Plane::Front].map(|plane| Lines::new(device, &classic::grid(plane, 5.0)));
 
         Self {
             globals_buffer,
@@ -911,8 +963,11 @@ impl Renderer {
             sampler_repeat,
             sampler_clamp,
             white,
-            grid_buffer,
-            grid_vertex_count: grid.len() as u32,
+            grid,
+            old_grids,
+            wipe,
+            solid,
+            solid_overlay,
         }
     }
 
@@ -951,6 +1006,7 @@ impl Renderer {
             index_buffer,
             mask: None,
             wire: None,
+            wire_parts: Vec::new(),
             materials,
             textures,
             bones: Bones::new(device, model.bones.clone()),
@@ -958,6 +1014,7 @@ impl Renderer {
             joints: Lines::new(device, &model.joint_lines),
             highlight: Lines::default(),
             heat: Lines::default(),
+            old: Old::default(),
             dots: Points::default(),
             marks: Points::default(),
             bounds: model.bounds,
@@ -1071,6 +1128,7 @@ impl Renderer {
         // Скрытые грани и рёбра относились к прежней сетке.
         model.mask = None;
         model.wire = None;
+        model.wire_parts.clear();
     }
 
     /// Не рисовать грани, отмеченные в `hidden` (по номеру грани). Без
@@ -1091,6 +1149,21 @@ impl Renderer {
         let known: Vec<[u32; 2]> = edges.iter().copied().filter(|e| e.iter().all(|v| (*v as usize) < model.vertex_count)).collect();
         let buffer = || mesh_buffer(device, "рёбра граней", bytemuck::cast_slice(&known), wgpu::BufferUsages::INDEX);
         model.wire = (!known.is_empty()).then(|| (buffer(), known.len() as u32 * 2));
+    }
+
+    /// То же для `Classic::colored_wire`: рёбра каждого материала отдельно.
+    pub fn set_material_wire(&self, device: &wgpu::Device, model: &mut ModelGpu, edges: &[Vec<[u32; 2]>]) {
+        let known = |e: &&[u32; 2]| e.iter().all(|v| (*v as usize) < model.vertex_count);
+        let mut at = 0;
+        let (mut all, mut parts) = (Vec::new(), Vec::new());
+        for own in edges {
+            all.extend(own.iter().filter(known).copied());
+            let end = all.len() as u32 * 2;
+            parts.push(at..end);
+            at = end;
+        }
+        self.set_wire(device, model, &all);
+        model.wire_parts = parts;
     }
 
     /// Привести материалы в видеопамяти в соответствие с моделью после правки.
@@ -1168,10 +1241,35 @@ impl Renderer {
         model.marks = Points::new(device, marks);
     }
 
+    /// Шаг сетки прежнего вида.
+    pub fn set_grid_step(&mut self, device: &wgpu::Device, step: f32) {
+        self.old_grids = [Plane::Floor, Plane::Side, Plane::Front].map(|plane| Lines::new(device, &classic::grid(plane, step)));
+    }
+
     /// Перестроить показ тел и соединений после их правки.
     pub fn sync_physics(&self, device: &wgpu::Device, model: &mut ModelGpu, pmx: &Pmx) {
         model.bodies = Lines::new(device, &shapes::all_bodies(pmx));
         model.joints = Lines::new(device, &shapes::all_joints(pmx));
+    }
+
+    /// Задать графику в стиле PMX Editor: тела и соединения, выбранные грани, нормали выбранных вершин.
+    pub fn set_classic(&self, device: &wgpu::Device, model: &mut ModelGpu, shapes: &Shapes, faces: &[LineVertex]) {
+        let lines = |list| Lines::new(device, list);
+        model.old = Old {
+            wires: lines(&shapes.wires),
+            chosen: lines(&shapes.chosen),
+            axes: lines(&shapes.axes),
+            solids: lines(&shapes.solids),
+            boxes: lines(&shapes.boxes),
+            edges: lines(&shapes.edges),
+            faces: lines(faces),
+            normals: std::mem::take(&mut model.old.normals),
+        };
+    }
+
+    /// Нормали выбранных вершин: по две точки на отрезок.
+    pub fn set_chosen_normals(&self, device: &wgpu::Device, model: &mut ModelGpu, lines: &[LineVertex]) {
+        model.old.normals = Lines::new(device, lines);
     }
 
     /// Задать закраску поверхности: по три вершины на треугольник.
@@ -1360,9 +1458,9 @@ impl Renderer {
         }
 
         if settings.show_grid {
-            pass.set_pipeline(&self.lines);
-            pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
-            pass.draw(0..self.grid_vertex_count, 0..1);
+            let behind = settings.classic.is_some_and(|c| c.grid_behind);
+            pass.set_pipeline(if behind { &self.lines_overlay } else { &self.lines });
+            settings.classic.map_or(&self.grid, |c| &self.old_grids[c.plane as usize]).draw(&mut pass);
         }
 
         let Some(model) = model else { return };
@@ -1373,6 +1471,20 @@ impl Renderer {
         pass.set_bind_group(2, &self.shadow_bind_group, &[]);
         for (_, m, range) in parts.iter().filter(|_| own_surface && !settings.hide_surface) {
             self.surface.draw(&mut pass, model, m, range.clone(), false);
+        }
+
+        if settings.classic.is_some_and(|c| c.colored_wire)
+            && let Some((buffer, _)) = &model.wire
+        {
+            pass.set_pipeline(&self.surface.lines);
+            pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for (i, m, _) in &parts {
+                if let Some(own) = model.wire_parts.get(*i).filter(|own| !own.is_empty()) {
+                    pass.set_bind_group(1, &m.bind_group, &[]);
+                    pass.draw_indexed(own.clone(), 0, 0..1);
+                }
+            }
+            pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
         }
 
         if settings.show_heat
@@ -1413,6 +1525,10 @@ impl Renderer {
             pass.draw(0..6, 0..model.dots.count);
         }
 
+        if let Some(classic) = settings.classic {
+            return self.render_classic(&mut pass, model, settings, classic);
+        }
+
         // Служебные линии рисуются поверх модели, без проверки глубины.
         let overlays = [(settings.show_bodies, &model.bodies), (settings.show_joints, &model.joints), (true, &model.highlight)];
         if settings.show_bones
@@ -1434,6 +1550,66 @@ impl Renderer {
 
         // Выбранные вершины видны и сквозь модель.
         if settings.show_points
+            && let Some(buffer) = &model.marks.buffer
+        {
+            pass.set_pipeline(&self.points_overlay);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..model.marks.count);
+        }
+    }
+}
+
+impl Renderer {
+    /// Кости, грани, тела, соединения и точки в порядке PMX Editor.
+    fn render_classic(&self, pass: &mut wgpu::RenderPass<'_>, model: &ModelGpu, settings: &FrameSettings, classic: Classic) {
+        if classic.chosen_normals {
+            pass.set_pipeline(&self.lines);
+            model.old.normals.draw(pass);
+        }
+        if settings.show_bones
+            && let Some(buffer) = &model.bones.buffer
+        {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            for part in [&self.bone_beams, &self.bone_icons] {
+                pass.set_pipeline(part);
+                pass.draw(0..6, 0..model.bones.list.len() as u32);
+            }
+        }
+        let wipe = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_pipeline(&self.wipe);
+            pass.draw(0..3, 0..1);
+        };
+        if classic.faces && model.old.faces.count > 0 {
+            wipe(pass);
+            pass.set_pipeline(&self.heat);
+            model.old.faces.draw(pass);
+        }
+        if classic.body_solids {
+            pass.set_pipeline(&self.solid_overlay);
+            model.old.solids.draw(pass);
+        }
+        if classic.body_lines {
+            pass.set_pipeline(&self.lines);
+            model.old.wires.draw(pass);
+        }
+        pass.set_pipeline(&self.lines_overlay);
+        if classic.body_lines {
+            model.old.chosen.draw(pass);
+        }
+        if classic.body_lines || classic.body_solids {
+            model.old.axes.draw(pass);
+        }
+        if classic.joints && model.old.boxes.count > 0 {
+            wipe(pass);
+            pass.set_pipeline(&self.solid);
+            model.old.boxes.draw(pass);
+            pass.set_pipeline(&self.lines);
+            model.old.edges.draw(pass);
+        }
+        // Прочее выделение: мягкие тела.
+        pass.set_pipeline(&self.lines_overlay);
+        model.highlight.draw(pass);
+        if classic.marks
             && let Some(buffer) = &model.marks.buffer
         {
             pass.set_pipeline(&self.points_overlay);
@@ -1500,6 +1676,13 @@ impl Lines {
         });
         Self { buffer, count: lines.len() as u32 }
     }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(buffer) = &self.buffer {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..self.count, 0..1);
+        }
+    }
 }
 
 /// Кости в видеопамяти и то, из чего они собраны.
@@ -1550,11 +1733,23 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
     let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
-        extra: [f32::from(u8::from(shadowed)), settings.normal_length, settings.bone_size.max(4.0), 0.0],
+        extra: [
+            f32::from(u8::from(shadowed)),
+            settings.normal_length,
+            settings.bone_size.max(4.0),
+            f32::from(u8::from(settings.classic.is_some())),
+        ],
         // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
         ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
         wire_color: settings.wire_color,
         backdrop: [0.0; 4],
+        normal_color: [
+            settings.normal_color[0],
+            settings.normal_color[1],
+            settings.normal_color[2],
+            settings.classic.map_or(0.0, |c| f32::from(u8::from(c.no_toon) + 2 * u8::from(c.no_sphere))),
+        ],
+        ambient: Vec3::from(settings.classic.map_or([1.0; 3], |c| c.ambient)).extend(1.0).into(),
         view_proj: view_proj.to_cols_array_2d(),
         view: view.to_cols_array_2d(),
         light_dir: light.extend(0.0).into(),

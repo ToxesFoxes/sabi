@@ -145,6 +145,8 @@ impl Renderer {
             ground_color: frame.ground_shadow.unwrap_or([0.0; 4]),
             wire_color: [0.0, 0.0, 0.0, 1.0],
             backdrop,
+            normal_color: [0.0; 4],
+            ambient: [1.0; 4],
         };
         // Глубина пола в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
         let floor = frame.lens.view_projection().inverse().transpose() * Vec4::Y;

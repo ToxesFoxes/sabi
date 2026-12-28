@@ -484,6 +484,8 @@ impl App {
             morph_edit: false,
             draft: None,
             highlighted: None,
+            face_pick: None,
+            old_drawn: None,
             past_selection: Vec::new(),
             sets: Vec::new(),
             masked: vec![false; vertex_count],
@@ -494,7 +496,9 @@ impl App {
             wire_shown: false,
             load_time: elapsed,
         });
-        self.frame_model = true;
+        // Старый редактор камеру не двигал: модель видна оттуда, откуда смотрели.
+        self.frame_model = !self.legacy();
+        self.old.handle.at = None;
         self.frames_with_model = 0;
         self.filter.clear();
         // Сообщение о прежней модели к новой не относится.

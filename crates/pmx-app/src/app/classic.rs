@@ -194,7 +194,7 @@ impl App {
         } else {
             model.reconcile();
         }
-        self.frame_model = true;
+        self.frame_model = !self.legacy();
     }
 
     pub(super) fn classic_ui(&mut self, ctx: &egui::Context) {
