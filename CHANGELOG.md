@@ -11,7 +11,8 @@ Your version is shown in Help → About.
 - With View → 3D view in a separate window, the main window shrinks to the size of PMX Editor, as the old program had it, and grows back afterwards.
 - What PMX Editor did not have is still there under Details, below the fields.
 - Any list can be opened as its own panel next to the others. The UV map and the edit history can be panels too.
-- FBX files whose last block is empty and lacks its end mark now open. Sites that export models with "Trident FBX Writer" produce such files, and Blender's new importer refuses them too.
+- FBX files whose last block is empty and lacks its end mark now open. Sites that export models with "Trident FBX Writer" produce such files, and Blender's new importer refuses them too. Their upside-down UV is turned the right way up.
+- Textures of FBX models taken from Unity games are attached automatically when the material descriptions (`Materials/*.json`) and pictures (`Textures`) lie next to the model.
 - Imported models no longer get a separate vertex for every triangle corner: corners with the same position, normal and UV become one vertex.
 - Models drawn through post effects have smooth edges, as in MikuMikuEffect.
 

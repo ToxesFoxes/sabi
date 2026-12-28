@@ -61,6 +61,8 @@ pub(crate) fn read(data: &[u8], name: &str) -> Result<Imported, String> {
     let scene = ufbx::load_memory(&without_bare_blocks(data), options).map_err(|e| format!("файл FBX не разобран: {}", &*e.description))?;
     let mut mesh = MeshFile { name: name.to_owned(), ..MeshFile::default() };
     let (mut files, mut notes) = (Vec::new(), Vec::new());
+    // В FBX развёртка идёт снизу вверх, а «Trident FBX Writer» пишет её как в игре, сверху вниз.
+    let from_top = scene.metadata.creator.starts_with("Trident FBX Writer");
 
     // Кости: всё, на чём держится кожа, и всё, что само названо костью. Узлы идут от корня.
     let mut bones: HashMap<u32, usize> = HashMap::new();
@@ -113,7 +115,7 @@ pub(crate) fn read(data: &[u8], name: &str) -> Result<Imported, String> {
                 mesh.normals.len() - 1
             }))
         };
-        mesh.uvs.extend(source.vertex_uv.values.iter().map(|v| [v.x as f32, 1.0 - v.y as f32]));
+        mesh.uvs.extend(source.vertex_uv.values.iter().map(|v| [v.x as f32, if from_top { v.y as f32 } else { 1.0 - v.y as f32 }]));
         mesh.weights.resize(mesh.positions.len(), Vec::new());
         // Деталь без кожи держится на кости, к которой подвешена.
         let mut hanger = Some(node);
@@ -201,6 +203,9 @@ pub(crate) fn read(data: &[u8], name: &str) -> Result<Imported, String> {
     }
     if !scene.anim_stacks.is_empty() && !carriers.is_empty() {
         notes.push("движения из файла FBX не переносятся: только сама модель".to_owned());
+    }
+    if from_top && !mesh.uvs.is_empty() {
+        notes.push("развёртка перевёрнута по вертикали: программа Trident записывает её вверх ногами".to_owned());
     }
     Ok(Imported { pmx: mesh.into_pmx(), notes, files })
 }

@@ -12,6 +12,7 @@ pub mod pmd;
 pub mod pmm;
 pub mod pmx;
 pub mod text;
+mod unity;
 pub mod vmd;
 pub mod vpd;
 pub mod xfile;
@@ -111,6 +112,9 @@ fn import(path: &Path, format: ModelFormat, read: Result<mesh::Imported, String>
             pmx.textures.iter_mut().filter(|t| *t == name).for_each(|t| *t = format!("{folder}\\{name}"));
         }
         notes.push(format!("картинки из файла {} в папку {folder}", if failed { "не удалось записать" } else { "записаны" }));
+    }
+    if format == ModelFormat::Fbx {
+        unity::dress(&mut pmx, path.parent().unwrap_or(Path::new(".")), &mut notes);
     }
     Ok(OpenedModel { pmx, format, notes })
 }

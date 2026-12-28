@@ -2562,3 +2562,7 @@ Pin Вершины = Pin vertices
 Кости - выбор по маске = Bone filter
 Скрытая = Hidden
 Отключена = Disabled
+картинки подключены по описаниям материалов рядом с моделью: {} = textures attached from the material descriptions next to the model: {}
+рядом с моделью нет картинок: {} = pictures missing next to the model: {}
+повтор и сдвиг картинки не перенесены у материалов: {} = texture tiling and offset not transferred for materials: {}
+развёртка перевёрнута по вертикали: программа Trident записывает её вверх ногами = UV flipped vertically: Trident writes it upside down

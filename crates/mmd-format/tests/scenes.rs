@@ -389,6 +389,71 @@ fn an_empty_block_without_its_end_mark_does_not_stop_an_fbx() {
 }
 
 #[test]
+fn an_fbx_by_trident_has_its_uv_the_other_way_up() {
+    let folder = folder("trident");
+    let path = folder.join("a.fbx");
+    let read = |creator: &str| {
+        let head = format!("\tFBXVersion: 7400\n\tCreator: \"{creator}\"\n");
+        std::fs::write(&path, FBX.replace("\tFBXVersion: 7400\n", &head)).unwrap();
+        let opened = open_model(&path).unwrap();
+        (opened.pmx.vertices.iter().map(|v| v.uv).collect::<Vec<_>>(), opened.notes.len())
+    };
+    let ((plain, quiet), (trident, told)) = (read("Blender"), read("Trident FBX Writer"));
+    assert_eq!((quiet, told), (0, 1));
+    assert_eq!(trident, plain.iter().map(|[u, v]| [*u, 1.0 - v]).collect::<Vec<_>>());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn an_fbx_is_dressed_by_unity_materials_lying_next_to_it() {
+    let folder = folder("unity");
+    let path = folder.join("a.fbx");
+    let bare = FBX.replace("\tC: \"OP\",400,300, \"DiffuseColor\"\n", "");
+    let sheet = |picture: &str, blend: &str| {
+        format!(
+            "\u{feff}{{\"m_SavedProperties\": {{\"m_TexEnvs\": {{\"_MainTex\": {{\"m_Texture\": {{\"Name\": \"{picture}\"}}, \
+             \"m_Scale\": {{\"X\": 1.0, \"Y\": 1.0}}, \"m_Offset\": {{\"X\": 0.0, \"Y\": 0.0}}}}}}, \
+             \"m_Floats\": {{{blend}}}, \"m_Colors\": {{\"_Color\": {{\"r\": 2.0, \"g\": 0.5, \"b\": 0.0, \"a\": 0.25}}}}}}}}"
+        )
+    };
+    let put = |sheet: String| std::fs::write(folder.join("materials/Skin.json"), sheet).unwrap();
+    std::fs::create_dir_all(folder.join("materials")).unwrap();
+    std::fs::create_dir_all(folder.join("Textures")).unwrap();
+    std::fs::write(folder.join("Textures/Face_01.PNG"), PNG).unwrap();
+    std::fs::write(&path, &bare).unwrap();
+
+    // Описания нет: материал остаётся как в файле.
+    let opened = open_model(&path).unwrap();
+    assert!(opened.pmx.textures.is_empty() && opened.notes.is_empty(), "{:?}", opened.notes);
+
+    put(sheet("face_01", ""));
+    let opened = open_model(&path).unwrap();
+    let skin = &opened.pmx.materials[0];
+    assert_eq!((opened.pmx.textures.as_slice(), skin.texture), (["Textures\\Face_01.PNG".to_owned()].as_slice(), 0));
+    assert_eq!((skin.diffuse, skin.ambient), ([1.0, 0.5, 0.0, 1.0], [0.5, 0.25, 0.0]));
+    assert_eq!(opened.notes.len(), 1, "{:?}", opened.notes);
+    put(sheet("face_01", "\"_DstBlend\": 10.0"));
+    assert_eq!(open_model(&path).unwrap().pmx.materials[0].diffuse[3], 0.25);
+
+    // Картинки нет или имя уводит из папки: материал не тронут, об этом сказано. Мусор пропускается.
+    for name in ["нет такой", "../Textures/face_01"] {
+        put(sheet(name, ""));
+        let opened = open_model(&path).unwrap();
+        assert!(opened.pmx.textures.is_empty() && opened.notes.len() == 1 && opened.notes[0].contains(name), "{:?}", opened.notes);
+    }
+    for junk in ["", "{", "[]", "{\"m_SavedProperties\": 5}"] {
+        put(junk.to_owned());
+        assert!(open_model(&path).unwrap().pmx.textures.is_empty());
+    }
+
+    // Своя картинка файла важнее.
+    put(sheet("face_01", ""));
+    std::fs::write(&path, FBX).unwrap();
+    assert_eq!(open_model(&path).unwrap().pmx.textures, ["tex\\face.png"].map(String::from));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn spoiled_scenes_never_crash_the_reader() {
     let folder = folder("spoiled");
     for (name, bytes) in [("a.glb", glb("")), ("a.fbx", FBX.as_bytes().to_vec()), ("b.fbx", binary_fbx(7400, false))] {
