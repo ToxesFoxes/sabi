@@ -69,6 +69,13 @@ pub(crate) fn fan(corners: &[Corner]) -> impl Iterator<Item = [Corner; 3]> + '_ 
     (1..corners.len().saturating_sub(1)).map(|k| [corners[0], corners[k], corners[k + 1]])
 }
 
+/// Для каждого значения — номер первого такого же в списке.
+fn first_equal<const N: usize>(list: &[[f32; N]]) -> Vec<usize> {
+    let mut seen = std::collections::HashMap::new();
+    // Прибавление нуля превращает −0 в 0.
+    list.iter().enumerate().map(|(i, value)| *seen.entry(value.map(|v| (v + 0.0).to_bits())).or_insert(i)).collect()
+}
+
 impl MeshFile {
     pub(crate) fn into_pmx(mut self) -> Pmx {
         if self.materials.is_empty() {
@@ -107,11 +114,15 @@ impl MeshFile {
             let length = n.iter().map(|v| v * v).sum::<f32>().sqrt();
             if length > 1e-12 { n.map(|v| v / length) } else { [0.0, 1.0, 0.0] }
         };
+        // Многие программы пишут нормаль и развёртку каждому углу отдельно, хотя значения одинаковы:
+        // углы сравниваются по значениям, иначе вершин выходит по три на каждый треугольник.
+        let (same_uv, same_normal) = (first_equal(&self.uvs), first_equal(&self.normals));
         let mut made: std::collections::HashMap<Corner, u32> = std::collections::HashMap::new();
         let mut faces: Vec<Vec<u32>> = vec![Vec::new(); self.materials.len()];
         for (corners, material) in &self.triangles {
             for corner in corners {
-                let index = *made.entry(*corner).or_insert_with(|| {
+                let corner = (corner.0, corner.1.map(|t| same_uv[t]), corner.2.map(|n| same_normal[n]));
+                let index = *made.entry(corner).or_insert_with(|| {
                     let mut list = self.weights.get(corner.0).cloned().unwrap_or_default();
                     list.sort_by(|a, b| b.1.total_cmp(&a.1));
                     list.truncate(4);

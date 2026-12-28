@@ -288,10 +288,110 @@ fn an_fbx_brings_its_skin_bones_morphs_and_texture_paths() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Двоичный FBX: квадрат 0–1 из двух треугольников, нормаль и развёртка записаны каждому углу.
+/// Блок `Takes` пуст: с меткой конца вложенного списка (13 или 25 нулей) или без неё.
+fn binary_fbx(version: u32, takes_closed: bool) -> Vec<u8> {
+    fn text(s: &str) -> Vec<u8> {
+        [&b"S"[..], &(s.len() as u32).to_le_bytes(), s.replace("::", "\0\x01").as_bytes()].concat()
+    }
+    fn long(v: i64) -> Vec<u8> {
+        [&b"L"[..], &v.to_le_bytes()].concat()
+    }
+    fn array(kind: u8, count: usize, bytes: Vec<u8>) -> Vec<u8> {
+        let head: Vec<u8> = [count as u32, 0, bytes.len() as u32].iter().flat_map(|v| v.to_le_bytes()).collect();
+        [&[kind][..], &head, &bytes].concat()
+    }
+    let doubles = |v: &[f64]| array(b'd', v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect());
+    let ints = |v: &[i32]| array(b'i', v.len(), v.iter().flat_map(|v| v.to_le_bytes()).collect());
+    let wide = version >= 7500;
+    let zero = vec![0u8; if wide { 25 } else { 13 }];
+    struct Block(&'static str, Vec<Vec<u8>>, Option<Vec<Block>>);
+    fn write(out: &mut Vec<u8>, block: &Block, wide: bool, zero: &[u8]) {
+        let start = out.len();
+        let own = block.1.concat();
+        let numbers = |end: usize| -> Vec<u8> {
+            let list = [end, block.1.len(), own.len()];
+            list.iter().flat_map(|v| if wide { (*v as u64).to_le_bytes().to_vec() } else { (*v as u32).to_le_bytes().to_vec() }).collect()
+        };
+        out.extend(numbers(0));
+        out.push(block.0.len() as u8);
+        out.extend(block.0.as_bytes());
+        out.extend(&own);
+        if let Some(inner) = &block.2 {
+            inner.iter().for_each(|b| write(out, b, wide, zero));
+            out.extend(zero);
+        }
+        let head = numbers(out.len());
+        out[start..start + head.len()].copy_from_slice(&head);
+    }
+    let layer = |name: &'static str, values: &'static str, data: Vec<u8>| {
+        Block(
+            name,
+            vec![[&b"I"[..], &0i32.to_le_bytes()].concat()],
+            Some(vec![
+                Block("MappingInformationType", vec![text("ByPolygonVertex")], None),
+                Block("ReferenceInformationType", vec![text("Direct")], None),
+                Block(values, vec![data], None),
+            ]),
+        )
+    };
+    let geometry = Block(
+        "Geometry",
+        vec![long(100), text("plane::Geometry"), text("Mesh")],
+        Some(vec![
+            Block("Vertices", vec![doubles(&[0., 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.])], None),
+            Block("PolygonVertexIndex", vec![ints(&[0, 1, -3, 0, 2, -4])], None),
+            layer("LayerElementNormal", "Normals", doubles(&[0., 0., 1.].repeat(6))),
+            layer("LayerElementUV", "UV", doubles(&[0., 0., 1., 0., 1., 1., 0., 0., 1., 1., 0., 1.])),
+        ]),
+    );
+    let model = Block("Model", vec![long(200), text("body::Model"), text("Mesh")], Some(Vec::new()));
+    let link = |from, to| Block("C", vec![text("OO"), long(from), long(to)], None);
+    let blocks = [
+        // Не найдя раздела, ufbx сразу просматривает файл до конца и ошибки уже не встречает.
+        Block("FBXHeaderExtension", Vec::new(), Some(Vec::new())),
+        Block("GlobalSettings", Vec::new(), Some(Vec::new())),
+        Block("Documents", Vec::new(), Some(Vec::new())),
+        Block("Definitions", Vec::new(), Some(Vec::new())),
+        Block("Objects", Vec::new(), Some(vec![geometry, model])),
+        Block("Connections", Vec::new(), Some(vec![link(200, 0), link(100, 200)])),
+        Block("Takes", Vec::new(), takes_closed.then(Vec::new)),
+    ];
+    let mut out = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
+    out.extend(version.to_le_bytes());
+    blocks.iter().for_each(|b| write(&mut out, b, wide, &zero));
+    out.extend(&zero);
+    // Хвост файла: без него ошибка чтения пустого блока осталась бы незаметной.
+    out.extend([0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66, 0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e]);
+    out.extend([0; 7]);
+    out.extend(version.to_le_bytes());
+    out.extend([0; 120]);
+    out.extend([0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b]);
+    out
+}
+
+#[test]
+fn an_empty_block_without_its_end_mark_does_not_stop_an_fbx() {
+    let folder = folder("bare");
+    let path = folder.join("a.fbx");
+    for version in [7400, 7500] {
+        let read = |closed| {
+            std::fs::write(&path, binary_fbx(version, closed)).unwrap();
+            open_model(&path).unwrap_or_else(|e| panic!("версия {version}, метка {closed}: {e}")).pmx
+        };
+        let (closed, bare) = (read(true), read(false));
+        assert_eq!(closed, bare);
+        // Шесть углов, но углов с разными значениями четыре.
+        assert_eq!((bare.faces.len(), bare.vertices.len()), (6, 4));
+        assert!(faces_look_outwards(&bare));
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn spoiled_scenes_never_crash_the_reader() {
     let folder = folder("spoiled");
-    for (name, bytes) in [("a.glb", glb("")), ("a.fbx", FBX.as_bytes().to_vec())] {
+    for (name, bytes) in [("a.glb", glb("")), ("a.fbx", FBX.as_bytes().to_vec()), ("b.fbx", binary_fbx(7400, false))] {
         let path = folder.join(name);
         let mut seed = 0x2545_F491u64;
         for step in 0..900usize {

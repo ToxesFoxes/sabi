@@ -1,6 +1,7 @@
 //! Чтение FBX (двоичного и текстового): сетка, кожа, кости, морфы, материалы.
 //! Сам файл разбирает библиотека ufbx, она же переводит оси и единицы.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::mesh::{Corner, Imported, MeshFile, MeshMaterial, fan, keep_picture};
@@ -11,6 +12,39 @@ pub fn is_fbx(data: &[u8]) -> bool {
 
 fn vector(v: ufbx::Vec3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
+}
+
+/// Убрать с дороги пустые блоки верхнего уровня двоичного файла.
+///
+/// Блок без свойств и без вложенного списка (он кончается сразу после имени) ufbx читает неверно:
+/// ищет в нём вложенные блоки и уходит за его конец. Такой `Takes` пишет «Trident FBX Writer»,
+/// и файл не открывается вовсе. Сведений в пустом блоке нет, поэтому довольно сменить ему имя:
+/// длина и смещения остаются прежними, а незнакомый блок библиотека пропускает.
+fn without_bare_blocks(data: &[u8]) -> Cow<'_, [u8]> {
+    const START: usize = 27;
+    let mut data = Cow::Borrowed(data);
+    // Байт 22 — порядок байтов: обратный порядок встречается лишь у древних программ.
+    if !data.starts_with(b"Kaydara FBX Binary  \0\x1a\0") || data.len() < START {
+        return data;
+    }
+    let version = u32::from_le_bytes([data[23], data[24], data[25], data[26]]);
+    let width = if version >= 7500 { 8 } else { 4 };
+    let mut at = START;
+    while let Some(head) = data.get(at..at + 3 * width + 1) {
+        let number = |k: usize| head[k * width..(k + 1) * width].iter().rev().fold(0u64, |sum, b| (sum << 8) | u64::from(*b));
+        let (end, properties, name) = (number(0), number(1), at + head.len());
+        let name = name..name + usize::from(head[3 * width]);
+        let Ok(end) = usize::try_from(end) else { break };
+        // Нулевая запись закрывает файл, а конец раньше имени или за файлом бывает только у испорченного.
+        if end < name.end || end > data.len() {
+            break;
+        }
+        if end == name.end && properties == 0 {
+            data.to_mut()[name].fill(b'_');
+        }
+        at = end;
+    }
+    data
 }
 
 /// Разобрать FBX.
@@ -24,7 +58,7 @@ pub(crate) fn read(data: &[u8], name: &str) -> Result<Imported, String> {
         generate_missing_normals: true,
         ..ufbx::LoadOpts::default()
     };
-    let scene = ufbx::load_memory(data, options).map_err(|e| format!("файл FBX не разобран: {}", &*e.description))?;
+    let scene = ufbx::load_memory(&without_bare_blocks(data), options).map_err(|e| format!("файл FBX не разобран: {}", &*e.description))?;
     let mut mesh = MeshFile { name: name.to_owned(), ..MeshFile::default() };
     let (mut files, mut notes) = (Vec::new(), Vec::new());
 
