@@ -12,6 +12,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Physics by Bullet, the library MMD uses, including its "trace" mode.
 - Outside parents, accessories attached to bones, self shadow, ground shadow, edge lines, additive blending.
 - Lighting, normals and shadows of accessories, the plain light used while a model is being edited, and cameras that follow a bone match MikuMikuDance 9.31.
+- MikuMikuEffect effects (`.fx`, `.fxsub`): object, scene and post effects, offscreen render targets, per-material mapping, `.emm` and `.emd` files, automatic reload. They also appear in exported pictures and videos.
 - Background pictures and videos; the scene itself can be shown on `screen.bmp` textures.
 - Video export to MP4 (H.264) and AVI, with sound; picture export.
 - Rigid bodies and joints can be edited without leaving the program.

@@ -419,6 +419,22 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     assert_eq!(green(&mut h, &folder), 0, "эффекты выключены");
     run(&mut h, Command::EffectsOn);
 
+    // В видео эффект тоже попадает: первый кадр AVI — картинка JPEG.
+    let film = folder.file("видео.avi");
+    h.state_mut().record(&film, 0..=2, 30).unwrap();
+    for _ in 0..2000 {
+        h.step();
+        if !h.state().is_recording() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let bytes = std::fs::read(&film).unwrap();
+    let from = bytes.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF]).expect("кадр");
+    let first = image::load_from_memory_with_format(&bytes[from..], image::ImageFormat::Jpeg).unwrap().to_rgb8();
+    let lit = first.pixels().filter(|p| p.0[1] > 220 && p.0[0] < 60 && p.0[2] < 60).count();
+    assert!(lit > 1000, "в видео виден эффект: {lit}");
+
     let row = |h: &Harness<App>, end: &str| {
         let found = h
             .query_all_by_role(Role::Button)
