@@ -23,6 +23,7 @@ mod pose_history;
 mod report;
 mod screen;
 mod select;
+mod stage;
 mod timeline;
 mod updates;
 mod view;
@@ -284,9 +285,48 @@ pub(crate) struct OpenModel {
     /// Для какой вкладки, объектов и состояния документа построено выделение в 3D-виде.
     highlighted: Option<Highlighted>,
     load_time: Duration,
+    /// Свой у каждой открытой модели.
+    serial: u64,
 }
 
 impl OpenModel {
+    /// То же самое для второго 3D-вида: правки одного другого не касаются.
+    fn twin(&self, renderer: &Renderer, gpu: &eframe::egui_wgpu::RenderState) -> Self {
+        let pmx = self.doc.pmx().clone();
+        Self {
+            gpu: renderer.twin(&gpu.device, &self.gpu, &pmx),
+            issues: Vec::new(),
+            checked_revision: 0,
+            read_notes: Vec::new(),
+            texture_notes: Vec::new(),
+            hidden: self.hidden.clone(),
+            material_clip: None,
+            masked: self.masked.clone(),
+            mask_version: 1,
+            mask_shown: 0,
+            faces_serial: 0,
+            wire: None,
+            wire_shown: false,
+            source: self.source.clone(),
+            source_format: self.source_format,
+            fresh: self.fresh,
+            selection: Selection::default(),
+            vertex_selection: vec![false; pmx.vertices.len()],
+            selection_version: 0,
+            face_pick: None,
+            old_drawn: None,
+            past_selection: Vec::new(),
+            sets: Vec::new(),
+            morph_weights: vec![0.0; pmx.morphs.len()],
+            morph_edit: false,
+            draft: None,
+            highlighted: None,
+            load_time: Duration::ZERO,
+            serial: self.serial,
+            doc: Document::new(pmx, self.doc.path().map(Path::to_owned)),
+        }
+    }
+
     /// В видеопамяти та же сетка, что в документе, разве что сдвинутая.
     fn same_mesh(&self) -> bool {
         let p = self.doc.pmx();
@@ -453,6 +493,8 @@ struct Playback {
     /// Сама ручная поза и кости, которые поверх неё ведёт движение.
     hand: hand::Hand,
     driven: Vec<Option<BoneShift>>,
+    /// Движение ведёт и те кости, которых касалась рука.
+    led: bool,
     /// Показанная поза целиком: по ней поза записывается в модель.
     pose: Option<Pose>,
     /// Веса морфов, с которыми поза показана.
@@ -479,6 +521,7 @@ impl Playback {
             manual,
             hand: Default::default(),
             driven: Vec::new(),
+            led: false,
             pose: None,
             weights: Vec::new(),
             physics_view: None,
@@ -686,20 +729,54 @@ pub struct App {
     view_rect: egui::Rect,
     /// Выбор сменился щелчком в 3D-виде: список надо прокрутить к выбранному.
     reveal: bool,
+    /// Это окно «Трансформации»: второй 3D-вид со своей позой.
+    stage: Option<Box<stage::Stage>>,
+    /// Само это окно; у него внутри такое же приложение, но без списков.
+    transform: Option<Box<App>>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let gpu = cc.wgpu_render_state.clone().ok_or(t!("не удалось запустить отрисовку на видеокарте"))?;
-        let renderer = Renderer::new(&gpu.device, &gpu.queue);
-        // Стандартные toon-текстуры MMD можно положить в папку toon рядом с программой.
-        let shared_toon_dir = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("toon"))).filter(|dir| dir.is_dir());
-
         let settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
         crate::i18n::set_language(&settings.language);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
-        let mut app = Self {
+        let (model, show_bones) = (launch.model.clone(), launch.show_bones);
+        let mut app = Self::blank(gpu, launch, settings);
+        if app.legacy() {
+            app.enter_look();
+            app.show_bones |= show_bones;
+        }
+        // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
+        app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
+        if app.settings.check_updates && app.screenshot.is_none() {
+            app.check_updates(false, &cc.egui_ctx);
+        }
+        if app.settings_path.is_some() {
+            let info = app.gpu.adapter.get_info();
+            sabi_ui::crash::note(format!("видеокарта: {} ({}, {:?})", info.name, info.driver_info, info.backend));
+            // Обычно такая ошибка закрывает программу. Лучше неверный кадр, чем потерянная модель.
+            app.gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| sabi_ui::crash::trouble(e.to_string())));
+            app.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
+        }
+        if let Some(report) = sabi_ui::crash::last() {
+            app.desk.fallen(report);
+        }
+        if let Some(path) = model {
+            app.open(path, &cc.egui_ctx);
+        } else if app.legacy() {
+            app.new_model();
+        }
+        Ok(app)
+    }
+
+    /// Программа без модели. Файлы, сеть и окна не трогаются.
+    fn blank(gpu: eframe::egui_wgpu::RenderState, launch: Launch, settings: Settings) -> Self {
+        let renderer = Renderer::new(&gpu.device, &gpu.queue);
+        // Стандартные toon-текстуры MMD можно положить в папку toon рядом с программой.
+        let shared_toon_dir = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("toon"))).filter(|dir| dir.is_dir());
+        Self {
             gpu,
             renderer,
             quality: pmx_render::Quality::default(),
@@ -803,32 +880,9 @@ impl App {
             pressed_at: None,
             view_rect: egui::Rect::NOTHING,
             reveal: false,
-        };
-        if app.legacy() {
-            app.enter_look();
-            app.show_bones |= launch.show_bones;
+            stage: None,
+            transform: None,
         }
-        // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
-        app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
-        if app.settings.check_updates && app.screenshot.is_none() {
-            app.check_updates(false, &cc.egui_ctx);
-        }
-        if app.settings_path.is_some() {
-            let info = app.gpu.adapter.get_info();
-            sabi_ui::crash::note(format!("видеокарта: {} ({}, {:?})", info.name, info.driver_info, info.backend));
-            // Обычно такая ошибка закрывает программу. Лучше неверный кадр, чем потерянная модель.
-            app.gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| sabi_ui::crash::trouble(e.to_string())));
-            app.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
-        }
-        if let Some(report) = sabi_ui::crash::last() {
-            app.desk.fallen(report);
-        }
-        if let Some(path) = launch.model {
-            app.open(path, &cc.egui_ctx);
-        } else if app.legacy() {
-            app.new_model();
-        }
-        Ok(app)
     }
 
     /// Открытый документ, если он есть.

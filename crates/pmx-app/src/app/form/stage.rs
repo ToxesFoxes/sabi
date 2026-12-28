@@ -1,0 +1,879 @@
+//! Поля окна «Трансформации»: кости, морфы, физика и список движений.
+
+use std::collections::BTreeSet;
+
+use mmd_format::pmx::{BoneFlags, FrameItem};
+use pmx_anim::BoneShift;
+use pmx_render::glam::Vec3;
+
+use super::super::legacy::menu_row;
+use super::super::stage::Act;
+use super::tool::{fields, tool};
+use super::*;
+
+pub(in crate::app) const WIDTH: f32 = 289.0;
+/// Высота поля костей: морфы под ним.
+const BONES: f32 = 307.0;
+const AXES: [&str; 3] = ["X", "Y", "Z"];
+/// Строка дерева.
+const ROW: f32 = 14.0;
+
+/// Строка дерева.
+struct Node {
+    depth: usize,
+    text: String,
+    kind: Kind,
+    /// Есть вложенные строки.
+    full: bool,
+    /// Стоит раньше кости, от которой зависит.
+    wrong: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Root,
+    Frame,
+    Expression,
+    Rest,
+    Bone(usize),
+    Morph(usize),
+}
+
+impl Kind {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Root => Color32::WHITE,
+            Self::Frame => Color32::from_rgb(255, 255, 64),
+            Self::Expression => Color32::from_rgb(244, 164, 96),
+            Self::Rest => Color32::from_rgb(230, 230, 250),
+            Self::Bone(_) => Color32::from_rgb(135, 206, 235),
+            Self::Morph(_) => Color32::from_rgb(255, 192, 203),
+        }
+    }
+}
+
+pub(in crate::app) struct Fields {
+    /// Окно внутри главного, и щёлкнули последним в него: клавиши его.
+    pub keys: bool,
+    /// Деревья надо собрать заново.
+    pub stale: bool,
+    pub auto: bool,
+    /// Показывать то, чего нет ни в одной рамке.
+    pub rest: bool,
+    pub reveal: bool,
+    pub physics: bool,
+    pub motions: bool,
+    pub pasting: bool,
+    list: usize,
+    page: usize,
+    pub morph: Option<usize>,
+    turn: [f32; 3],
+    shift: [f32; 3],
+    scale: [f32; 3],
+    grow: bool,
+    trees: [Vec<Node>; 2],
+    closed: [BTreeSet<usize>; 2],
+    top: [f32; 2],
+    gravity: (f32, f32, [f32; 3]),
+    chosen: Option<usize>,
+    list_path: Option<PathBuf>,
+}
+
+impl Default for Fields {
+    fn default() -> Self {
+        Self {
+            keys: false,
+            stale: true,
+            auto: true,
+            rest: true,
+            reveal: false,
+            physics: false,
+            motions: false,
+            pasting: false,
+            list: 0,
+            page: 0,
+            morph: None,
+            turn: [0.0; 3],
+            shift: [0.0; 3],
+            scale: [1.0; 3],
+            grow: true,
+            trees: Default::default(),
+            closed: Default::default(),
+            top: [0.0; 2],
+            gravity: (9.81, 10.0, [0.0, -1.0, 0.0]),
+            chosen: None,
+            list_path: None,
+        }
+    }
+}
+
+impl Fields {
+    /// Развернуть дерево, которое сейчас открыто.
+    pub fn open_all(&mut self) {
+        if let Some(closed) = self.list.checked_sub(1).and_then(|at| self.closed.get_mut(at)) {
+            closed.clear();
+        }
+    }
+
+    fn rebuild(&mut self, p: &Pmx) {
+        self.stale = false;
+        self.trees = [frames(p, self.rest), order(p)];
+        for (closed, tree) in self.closed.iter_mut().zip(&self.trees) {
+            // Как в старом редакторе, поначалу раскрыт только корень.
+            *closed = (1..tree.len()).filter(|n| tree[*n].full).collect();
+        }
+        self.morph = self.morph.filter(|m| *m < p.morphs.len());
+    }
+}
+
+fn item(depth: usize, p: &Pmx, kind: Kind) -> Node {
+    let (index, name) = match kind {
+        Kind::Bone(b) => (b, p.bones.get(b).map(|b| b.name.as_str())),
+        Kind::Morph(m) => (m, p.morphs.get(m).map(|m| m.name.as_str())),
+        _ => (0, None),
+    };
+    Node { depth, text: format!("{index} : {}", name.unwrap_or("-")), kind, full: false, wrong: false }
+}
+
+fn head(depth: usize, text: &str, kind: Kind) -> Node {
+    Node { depth, text: text.to_owned(), kind, full: false, wrong: false }
+}
+
+fn finish(mut tree: Vec<Node>) -> Vec<Node> {
+    for n in 1..tree.len() {
+        tree[n - 1].full = tree[n].depth > tree[n - 1].depth;
+    }
+    tree
+}
+
+/// Дерево рамок отображения.
+fn frames(p: &Pmx, rest: bool) -> Vec<Node> {
+    let kind = |item: &FrameItem| match *item {
+        FrameItem::Bone(b) => usize::try_from(b).ok().filter(|b| *b < p.bones.len()).map(Kind::Bone),
+        FrameItem::Morph(m) => usize::try_from(m).ok().filter(|m| *m < p.morphs.len()).map(Kind::Morph),
+    };
+    let mut tree = vec![head(0, "Root", Kind::Root)];
+    let (mut bones, mut morphs) = (vec![false; p.bones.len()], vec![false; p.morphs.len()]);
+    for frame in &p.display_frames {
+        let root = frame.special && frame.name == "Root";
+        if !root {
+            let expression = frame.special && frame.name == "表情";
+            tree.push(head(1, &frame.name, if expression { Kind::Expression } else { Kind::Frame }));
+        }
+        for kind in frame.items.iter().filter_map(kind) {
+            match kind {
+                Kind::Bone(b) => bones[b] = true,
+                Kind::Morph(m) => morphs[m] = true,
+                _ => {}
+            }
+            tree.push(item(if root { 1 } else { 2 }, p, kind));
+        }
+    }
+    let missing = |seen: &[bool]| (0..seen.len()).filter(|n| !seen[*n]).collect::<Vec<_>>();
+    let lost: Vec<Kind> = missing(&morphs).into_iter().map(Kind::Morph).chain(missing(&bones).into_iter().map(Kind::Bone)).collect();
+    if rest && !lost.is_empty() {
+        tree.push(head(1, t!("[Незарегистрированные]"), Kind::Rest));
+        tree.extend(lost.into_iter().map(|kind| item(2, p, kind)));
+    }
+    finish(tree)
+}
+
+/// Дерево костей в том порядке, в котором они считаются.
+fn order(p: &Pmx) -> Vec<Node> {
+    let mut tree = vec![head(0, "Root", Kind::Root)];
+    for (late, title) in [(false, t!("До физики")), (true, t!("После физики"))] {
+        let mut bones: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::AFTER_PHYSICS) == late).collect();
+        bones.sort_by_key(|b| (p.bones[*b].layer, *b));
+        tree.push(head(1, title, Kind::Frame));
+        let mut part: Vec<Node> = Vec::new();
+        for bone in bones {
+            let mut node = item(2, p, Kind::Bone(bone));
+            let parent = usize::try_from(p.bones[bone].parent).ok();
+            let at = parent.and_then(|parent| part.iter().position(|n| n.kind == Kind::Bone(parent)));
+            match at {
+                Some(at) => {
+                    node.depth = part[at].depth + 1;
+                    let end = part[at + 1..].iter().position(|n| n.depth <= part[at].depth).map_or(part.len(), |n| at + 1 + n);
+                    part.insert(end, node);
+                }
+                None => {
+                    // Родитель считается позже: кость отстанет от него на кадр.
+                    let after = |b: usize| (p.bones[b].flags.contains(BoneFlags::AFTER_PHYSICS), p.bones[b].layer, b);
+                    node.wrong = parent.filter(|b| *b < p.bones.len()).is_some_and(|parent| after(parent) > after(bone));
+                    part.push(node);
+                }
+            }
+        }
+        tree.extend(part);
+    }
+    finish(tree)
+}
+
+/// Нарисовать дерево. Возвращает строку, по которой щёлкнули.
+fn tree(
+    f: &mut Form<'_>,
+    name: &str,
+    rect: Rect,
+    nodes: &[Node],
+    closed: &mut BTreeSet<usize>,
+    top: &mut f32,
+    chosen: &dyn Fn(Kind) -> bool,
+) -> Option<Kind> {
+    let mut shown = Vec::new();
+    let mut hidden = usize::MAX;
+    for (n, node) in nodes.iter().enumerate() {
+        if node.depth > hidden {
+            continue;
+        }
+        hidden = if closed.contains(&n) { node.depth } else { usize::MAX };
+        shown.push(n);
+    }
+    f.c.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
+    let inner = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max - vec2(14.0, 1.0));
+    let fit = (inner.height() / ROW).floor();
+    let bar = Rect::from_min_max(pos2(inner.right(), inner.top()), rect.max - vec2(1.0, 1.0));
+    if let Some(v) = f.c.scrollbar(name, bar, *top, fit, shown.len() as f32) {
+        *top = v;
+    }
+    if f.c.ui.rect_contains_pointer(rect) {
+        *top -= f.c.ui.input(|i| i.smooth_scroll_delta().y) / ROW;
+    }
+    *top = top.clamp(0.0, (shown.len() as f32 - fit).max(0.0));
+    let painter = f.c.ui.painter().with_clip_rect(inner.intersect(f.c.ui.clip_rect()));
+    let mut picked = None;
+    for (line, n) in shown.into_iter().skip(top.round() as usize).take(fit as usize).enumerate() {
+        let node = &nodes[n];
+        let left = inner.left() + 2.0 + 12.0 * node.depth as f32;
+        let row = Rect::from_min_size(pos2(inner.left(), inner.top() + ROW * line as f32), vec2(inner.width(), ROW));
+        let id = f.c.ui.scope_id().with((name, n));
+        let response = f.c.ui.interact(row, id, egui::Sense::click());
+        let on = chosen(node.kind);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &node.text));
+        let sign = Rect::from_center_size(pos2(left + 4.0, row.center().y), vec2(8.0, 8.0));
+        if node.full {
+            let line = Stroke::new(1.0, Color32::from_gray(110));
+            painter.rect_stroke(sign, 0.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
+            painter.hline(sign.shrink(2.0).x_range(), sign.center().y, line);
+            if closed.contains(&n) {
+                painter.vline(sign.center().x, sign.shrink(2.0).y_range(), line);
+            }
+        }
+        let mark = Rect::from_center_size(pos2(left + 16.0, row.center().y), vec2(9.0, 9.0));
+        painter.rect(mark, 0.0, node.kind.color(), Stroke::new(1.0, Color32::from_gray(120)), StrokeKind::Inside);
+        if node.wrong {
+            let line = Stroke::new(1.5, Color32::RED);
+            painter.line_segment([mark.left_top(), mark.right_bottom()], line);
+            painter.line_segment([mark.right_top(), mark.left_bottom()], line);
+        }
+        let ink = if on { Color32::WHITE } else { Color32::BLACK };
+        let text = painter.layout_no_wrap(node.text.clone(), font(11.5), ink);
+        let place = pos2(left + 24.0, row.center().y - text.size().y * 0.5);
+        if on {
+            painter.rect_filled(
+                Rect::from_min_size(pos2(place.x - 1.0, row.top()), vec2(text.size().x + 2.0, ROW)),
+                0.0,
+                Color32::from_rgb(0, 120, 215),
+            );
+        }
+        painter.galley(place, text, ink);
+        if response.clicked() {
+            let on_sign = response.interact_pointer_pos().is_some_and(|at| sign.expand(2.0).contains(at));
+            if !on_sign {
+                picked = Some(node.kind);
+            }
+            if node.full && (on_sign || response.double_clicked()) && !closed.remove(&n) {
+                closed.insert(n);
+            }
+        } else if response.double_clicked() && node.full && !closed.remove(&n) {
+            closed.insert(n);
+        }
+    }
+    picked
+}
+
+/// Подпись оси, которую тянут вверх и вниз. Возвращает путь мыши вверх.
+fn axis(f: &mut Form<'_>, name: &str, n: usize, x: f32, y: f32) -> f32 {
+    let rect = f.at(x, y, 36.0, 23.0);
+    let id = sabi_ui::classic::own(f.c.ui.ctx(), ("ось", name));
+    let on = f.on;
+    let response = f.c.ui.interact(rect, id, if on { egui::Sense::drag() } else { egui::Sense::hover() });
+    let response = if on { response.on_hover_cursor(egui::CursorIcon::ResizeVertical) } else { response };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
+    let own = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 128, 0), Color32::from_rgb(0, 0, 255)][n];
+    let held = response.dragged();
+    let (fill, ink) = match (on, held) {
+        (false, _) => (Color32::from_gray(240), Color32::from_gray(150)),
+        (_, true) => (own, Color32::WHITE),
+        _ => (Color32::from_gray(250), own),
+    };
+    let painter = f.c.ui.painter();
+    painter.rect(rect, 0.0, fill, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
+    for shift in [0.0, 0.6] {
+        painter.text(rect.center() + vec2(shift, 0.0), Align2::CENTER_CENTER, AXES[n], font(12.5), ink);
+    }
+    if !held {
+        return 0.0;
+    }
+    let by = f.c.ui.input(|i| {
+        if i.modifiers.shift {
+            10.0
+        } else if i.modifiers.command {
+            0.1
+        } else {
+            1.0
+        }
+    });
+    -response.drag_delta().y * by
+}
+
+/// Что попросили у кости.
+#[derive(Clone, Copy)]
+enum Deed {
+    Nudge { axis: usize, by: f32, turns: bool },
+    Turn,
+    Shift,
+    Scale,
+    Same,
+    Reset,
+    Unlock,
+}
+
+/// Правая кнопка на кнопке значений: меню ряда, с Shift — обнулить, с Ctrl — сменить знак.
+fn values(f: &mut Form<'_>, row: &mut [f32; 3], usual: f32) {
+    let Some(button) = f.c.last.take() else { return };
+    let held = f.c.ui.input(|i| i.modifiers);
+    if button.secondary_clicked() && held.shift {
+        *row = [usual; 3];
+    } else if button.secondary_clicked() && held.command {
+        *row = row.map(|v| -v);
+    } else {
+        f.tag = Some(button);
+    }
+}
+
+impl App {
+    pub(in crate::app) fn stage_fields(&mut self, ui: &mut Ui) {
+        let origin = ui.max_rect().min.max(ui.next_widget_position());
+        let room = (ui.max_rect().bottom() - origin.y).max(BONES + 160.0);
+        let low = room - 510.0;
+        let (Some(mut stage), Some(model)) = (self.stage.take(), &self.model) else { return };
+        let p = model.doc.pmx();
+        let form = &mut stage.form;
+        if form.stale {
+            form.rebuild(p);
+        }
+        let bone = model.selection.bone.primary().filter(|b| *b < p.bones.len());
+        let (mut deeds, mut pick, mut morph) = (Vec::new(), None, None);
+        let reveal = std::mem::take(&mut form.reveal);
+        let weights = &model.morph_weights;
+        let mut acts = Vec::new();
+        fields(ui, origin, |f| {
+            // ── кости ──
+            let half = low.max(0.0) * 0.5;
+            let rect = f.at(1.0, 7.0, 149.0, 296.0 + half);
+            f.tabs(rect, &[t!("Кости"), t!("Контр"), t!("Список")], &mut form.list);
+            let inner = Rect::from_min_max(rect.min + vec2(3.0, 23.0), rect.max - vec2(3.0, 3.0));
+            match form.list {
+                0 => {
+                    let text = |i: usize| format!("{i} : {}", p.bones[i].name);
+                    let chosen = |i: usize| bone == Some(i);
+                    let rows = Rows {
+                        count: p.bones.len(),
+                        text: &text,
+                        chosen: &chosen,
+                        main: bone,
+                        reveal,
+                        marked: None,
+                        checks: None,
+                        colors: None,
+                        many: false,
+                    };
+                    pick = f.c.list(t!("Кости позы"), inner, &rows, None).map(|(i, _)| Kind::Bone(i));
+                }
+                n => {
+                    let at = n - 1;
+                    let now = form.morph;
+                    let chosen = |kind: Kind| match kind {
+                        Kind::Bone(b) => bone == Some(b),
+                        Kind::Morph(m) => now == Some(m),
+                        _ => false,
+                    };
+                    let name = [t!("Дерево рамок"), t!("Дерево порядка")][at];
+                    pick = tree(f, name, inner, &form.trees[at], &mut form.closed[at], &mut form.top[at], &chosen);
+                }
+            }
+            let own = bone.map(|b| &p.bones[b]);
+            let can = |flag: BoneFlags| own.is_some_and(|b| stage.unlock || b.flags.contains(flag));
+            let (turns, moves) = (can(BoneFlags::ROTATABLE), can(BoneFlags::MOVABLE));
+            let rect = f.at(151.0, 7.0, 134.0, 136.0);
+            f.tabs(rect, &[t!("Операции"), t!("Значения"), t!("Размер")], &mut form.page);
+            // Страница внутри рамки: 4 точки слева и высота корешков сверху.
+            let (x, y) = (155.0, 29.0);
+            match form.page {
+                0 => {
+                    for (top, title, on, turn) in [(4.0, t!("Вращение"), turns, true), (56.0, t!("Перемещение"), moves, false)]
+                    {
+                        f.when(on, |f| {
+                            f.group(x + 1.0, y + top, 124.0, 50.0, title);
+                            for (n, letter) in AXES.into_iter().enumerate() {
+                                let by = axis(f, &format!("{title} {letter}"), n, x + 5.0 + 38.0 * n as f32, y + top + 18.0);
+                                if by != 0.0 {
+                                    // Поворот с Shift ускоряется вдвое, а не в десять раз.
+                                    let fast = f.c.ui.input(|i| i.modifiers.shift);
+                                    let by = by * if turn { if fast { 0.8 } else { 4.0 } } else { 0.2 };
+                                    deeds.push(Deed::Nudge { axis: n, by, turns: turn });
+                                }
+                            }
+                        });
+                    }
+                }
+                1 => {
+                    let xs = [x + 1.0, x + 42.0, x + 83.0];
+                    for (top, title, on, row, deed) in
+                        [(5.0, t!("Вращ"), turns, &mut form.turn, Deed::Turn), (56.0, t!("Движ"), moves, &mut form.shift, Deed::Shift)]
+                    {
+                        f.when(on, |f| {
+                            if f.press(x + 3.0, y + top, 47.0, 23.0, title) {
+                                deeds.push(deed);
+                            }
+                            values(f, row, 0.0);
+                            if let Some(typed) = f.row(title, &xs, y + top + 25.0, 40.0, &row[..], 1.0) {
+                                typed.put(row);
+                            }
+                        });
+                    }
+                }
+                _ => f.when(bone.is_some(), |f| {
+                    if f.press(x + 3.0, y + 4.0, 56.0, 23.0, t!("ОК")) {
+                        deeds.push(Deed::Scale);
+                    }
+                    values(f, &mut form.scale, 1.0);
+                    let xs = [x + 1.0, x + 42.0, x + 83.0];
+                    if let Some(typed) = f.row(t!("Размер"), &xs, y + 29.0, 40.0, &form.scale, 1.0) {
+                        typed.put(&mut form.scale);
+                    }
+                    if f.press(x + 3.0, y + 52.0, 55.0, 23.0, t!("Сброс")) {
+                        deeds.push(Deed::Same);
+                    }
+                    if f.check(x + 5.0, y + 80.0, 118.0, t!("Добавить к текущ."), form.grow) {
+                        form.grow ^= true;
+                    }
+                }),
+            }
+            if f.toggle(155.0, 149.0, 65.0, 23.0, t!("Огранич."), stage.unlock) {
+                deeds.push(Deed::Unlock);
+            }
+            f.when(bone.is_some(), |f| {
+                if f.press(231.0, 149.0, 49.0, 23.0, t!("Сброс")) {
+                    deeds.push(Deed::Reset);
+                }
+            });
+            f.label(152.0, 180.0, 40.0, t!("ИК"));
+            let chains: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::IK)).collect();
+            let names: Vec<String> = chains.iter().map(|b| format!("{b} : {}", p.bones[*b].name)).collect();
+            let off = &mut stage.ik_off;
+            let rect = f.at(151.0, 195.0, 134.0, 104.0 + half);
+            let mut all = None;
+            let mut menu = |ui: &mut Ui| {
+                for (label, on) in [("Включить всё", true), ("Выключить всё", false)] {
+                    if menu_row(ui, label, "", None, true).clicked() {
+                        all = Some(on);
+                        ui.close();
+                    }
+                }
+            };
+            let on = |i: usize| !off.get(chains[i]).copied().unwrap_or(false);
+            let hit = f.checks(t!("Включённые IK"), rect, &names, &on, &|_| false, Some(&mut menu));
+            let right = f.c.ui.input(|i| i.pointer.secondary_released());
+            if let Some(state) = hit.filter(|_| !right).and_then(|i| off.get_mut(chains[i])) {
+                *state ^= true;
+            }
+            if let Some(on) = all {
+                off.fill(!on);
+            }
+
+            // ── морфы ──
+            let y = BONES + half;
+            f.label(5.0, y + 7.0, 80.0, t!("Морф:"));
+            let rect = f.at(5.0, y + 23.0, 141.0, 172.0 + half);
+            let now = form.morph;
+            let text = |i: usize| format!("{i} : {}", p.morphs[i].name);
+            let chosen = |i: usize| now == Some(i);
+            let rows = Rows {
+                count: p.morphs.len(),
+                text: &text,
+                chosen: &chosen,
+                main: now,
+                reveal: false,
+                marked: None,
+                checks: None,
+                colors: None,
+                many: false,
+            };
+            if let Some((i, _)) = f.c.list(t!("Морфы позы"), rect, &rows, None) {
+                form.morph = Some(i);
+            }
+            let value = form.morph.and_then(|m| weights.get(m)).copied().unwrap_or(0.0);
+            // Список тянут вбок, как ползунок.
+            let along = f.c.ui.input(|i| {
+                let inside = i.pointer.press_origin().is_some_and(|at| rect.shrink2(vec2(14.0, 0.0)).contains(at));
+                if inside && i.pointer.primary_down() && i.pointer.is_decidedly_dragging() { i.pointer.delta().x } else { 0.0 }
+            });
+            if along != 0.0 && form.morph.is_some() {
+                morph = Some((value + along * 0.02).clamp(0.0, 1.0));
+            }
+            f.when(form.morph.is_some(), |f| {
+                f.group(150.0, y + 21.0, 134.0, 86.0, t!("Величина изменения"));
+                if let Some(v) = f.track(t!("Ползунок морфа"), (152.0, y + 47.0, 89.0, 20.0), value, (0.0, 1.0)) {
+                    morph = Some((v * 100.0).round() / 100.0);
+                }
+                if let Some(v) = f.num_as(t!("Величина морфа"), 241.0, y + 46.0, 40.0, format!("{value:.2}")) {
+                    morph = Some(v);
+                }
+                for (x, text, v) in [(157.0, "0", 0.0), (188.0, "0.5", 0.5), (222.0, "1", 1.0)] {
+                    if f.press(x, y + 74.0, 28.0, 23.0, text) {
+                        morph = Some(v);
+                    }
+                }
+            });
+            f.when(stage.motion && stage.clip.is_some(), |f| {
+                if f.press(158.0, y + 120.0, 115.0, 23.0, t!("← из движения")) {
+                    acts.push(Act::MorphsFromMotion);
+                }
+            });
+            if stage.motion && stage.exclude && value != 0.0 {
+                let rect = f.at(155.0, y + 146.0, 128.0, 14.0);
+                let text = t!("※Фиксир. деформ.");
+                f.c.ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), Color32::BLUE);
+            }
+        });
+        let form = &stage.form;
+        let (turn, shift, scale, grow, chosen) = (form.turn, form.shift, form.scale, form.grow, form.morph);
+        self.stage = Some(stage);
+        match pick {
+            Some(Kind::Bone(b)) => {
+                self.stage_pick(Some(b));
+                self.show_old_handle();
+            }
+            Some(Kind::Morph(m)) => self.stage_mut(|s| s.form.morph = Some(m)),
+            _ => {}
+        }
+        if let (Some(m), Some(value)) = (chosen, morph) {
+            self.set_morph_weight(m, value);
+        }
+        for deed in deeds {
+            let Some(bone) = bone else {
+                if matches!(deed, Deed::Unlock) {
+                    self.stage_mut(|s| s.unlock ^= true);
+                }
+                continue;
+            };
+            let mut now = self.shift_of(bone);
+            match deed {
+                Deed::Nudge { axis, by, turns } => {
+                    self.nudge_bone(axis, by, turns);
+                    continue;
+                }
+                Deed::Turn => {
+                    for n in [2, 0, 1] {
+                        self.nudge_bone(n, turn[n], true);
+                    }
+                    continue;
+                }
+                Deed::Shift => now.translation += Vec3::from(shift),
+                Deed::Scale => now.scale = if grow { now.scale * Vec3::from(scale) } else { scale.into() },
+                Deed::Same => {
+                    self.stage_mut(|s| s.form.scale = [scale[0]; 3]);
+                    continue;
+                }
+                Deed::Reset => now = BoneShift::default(),
+                Deed::Unlock => {
+                    self.stage_mut(|s| s.unlock ^= true);
+                    continue;
+                }
+            }
+            self.put_shift(bone, now);
+        }
+        let ctx = ui.ctx().clone();
+        acts.into_iter().for_each(|act| self.stage_do(act, &ctx));
+    }
+
+    fn stage_mut(&mut self, change: impl FnOnce(&mut super::super::stage::Stage)) {
+        if let Some(stage) = self.stage.as_deref_mut() {
+            change(stage);
+        }
+    }
+
+    pub(in crate::app) fn stage_dialogs(&mut self, ctx: &egui::Context) {
+        self.physics_window(ctx);
+        self.motions_window(ctx);
+    }
+
+    fn physics_window(&mut self, ctx: &egui::Context) {
+        let Some(mut stage) = self.stage.take() else { return };
+        let mut open = stage.form.physics;
+        let mut ask = false;
+        if open {
+            let before = stage.form.gravity;
+            let (acceleration, times, way) = &mut stage.form.gravity;
+            let (fit, pull, again) = (&mut stage.fit, &mut stage.pull, &mut stage.again);
+            tool(ctx, t!("Параметры физики"), vec2(226.0, 194.0), &mut open, |f| {
+                f.menus(226.0, |ui| {
+                    ui.menu_button(t!("Правка"), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if menu_row(ui, "Сбросить физику|I", "", None, true).clicked() {
+                            ask = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        for (label, on) in [("Выравнивание костей|B", fit), ("Блокировать внутр. расчёт привязок|L", pull)]
+                        {
+                            if menu_row(ui, label, "", Some(*on), true).clicked() {
+                                *on ^= true;
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if f.press(12.0, 29.0, 106.0, 23.0, t!("Обновить")) {
+                    *again = true;
+                }
+                if f.press(133.0, 38.0, 79.0, 23.0, t!("Сброс грав")) {
+                    (*acceleration, *times, *way) = (9.81, 10.0, [0.0, -1.0, 0.0]);
+                }
+                f.group(12.0, 58.0, 196.0, 125.0, t!("Сила тяжести"));
+                f.label(16.0, 81.0, 76.0, t!("Ускорение:"));
+                if let Some(v) = f.num_as(t!("Ускорение тяжести"), 95.0, 78.0, 40.0, format!("{acceleration:.2}")) {
+                    *acceleration = v;
+                }
+                f.label(141.0, 81.0, 11.0, "x");
+                if let Some(v) = f.num(t!("Множитель тяжести"), 158.0, 78.0, 37.0, *times) {
+                    *times = v;
+                }
+                for (n, y) in [105.0, 128.0, 153.0].into_iter().enumerate() {
+                    f.label(29.0, y + 3.0, 18.0, &format!("{} :", AXES[n]));
+                    let name = t!("Тяжесть {}", AXES[n]);
+                    if let Some(v) = f.track(&name, (53.0, y + 2.0, 89.0, 18.0), way[n], (-1.0, 1.0)) {
+                        way[n] = (v * 100.0).round() / 100.0;
+                    }
+                    if let Some(v) = f.num_as(&name, 148.0, y, 47.0, format!("{:.2}", way[n])) {
+                        way[n] = v.clamp(-1.0, 1.0);
+                    }
+                }
+            });
+            if stage.form.gravity != before {
+                let (acceleration, times, way) = stage.form.gravity;
+                self.settings.gravity = way.map(|v| (v * acceleration * times).clamp(-10_000.0, 10_000.0));
+            }
+        }
+        stage.form.physics = open;
+        self.stage = Some(stage);
+        if ask {
+            self.confirm(t!("Это вызовет сброс физики. Продолжить?"), ctx, |a, _| {
+                if let Some(playback) = &mut a.playback {
+                    playback.physics = None;
+                }
+                a.stage_mut(|s| s.again = true);
+            });
+        }
+    }
+
+    fn motions_window(&mut self, ctx: &egui::Context) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Ask {
+            Open,
+            Save,
+            SaveAs,
+            Reload,
+            Load,
+            Run,
+            Up,
+            Down,
+            First,
+            Drop,
+            DropAll,
+        }
+        const FILE: [(&str, &str, Ask); 5] = [
+            ("Открыть движения VMD...|V", "Ctrl+V", Ask::Open),
+            ("Сохранить список|S", "Ctrl+S", Ask::Save),
+            ("Сохранить список как...|W", "Ctrl+W", Ask::SaveAs),
+            ("Обновить|L", "Ctrl+L", Ask::Reload),
+            ("Загрузить список...|O", "Ctrl+O", Ask::Load),
+        ];
+        const ROW_MENU: [(&str, &str, Ask); 6] = [
+            ("Выбрать", "", Ask::Run),
+            ("Поднять", "Ctrl+ArrowUp", Ask::Up),
+            ("Опустить", "Ctrl+ArrowDown", Ask::Down),
+            ("В начало", "Ctrl+T", Ask::First),
+            ("Удалить", "Delete", Ask::Drop),
+            ("Удалить всё", "Ctrl+Delete", Ask::DropAll),
+        ];
+        let Some(mut stage) = self.stage.take() else { return };
+        let mut open = stage.form.motions;
+        let mut ask = None;
+        if open {
+            let names: Vec<String> = stage.clips.iter().map(|c| c.name.clone()).collect();
+            let form = &mut stage.form;
+            form.chosen = form.chosen.filter(|c| *c < names.len());
+            let running = stage.clip.filter(|_| stage.motion);
+            tool(ctx, t!("Список движений VMD"), vec2(445.0, 261.0), &mut open, |f| {
+                f.menus(445.0, |ui| {
+                    ui.menu_button(t!("Файл"), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (label, keys, what) in FILE {
+                            if menu_row(ui, label, keys, None, true).clicked() {
+                                ask = Some(what);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let rect = f.at(12.0, 36.0, 196.0, 208.0);
+                let (text, now) = (|i: usize| names[i].clone(), form.chosen);
+                let chosen = |i: usize| now == Some(i);
+                let mark = |i: usize| running == Some(i);
+                let rows = Rows {
+                    count: names.len(),
+                    text: &text,
+                    chosen: &chosen,
+                    main: now,
+                    reveal: false,
+                    marked: Some(&mark),
+                    checks: None,
+                    colors: None,
+                    many: false,
+                };
+                let mut menu = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (label, keys, what) in ROW_MENU {
+                        if menu_row(ui, label, keys, None, true).clicked() {
+                            ask = Some(what);
+                            ui.close();
+                        }
+                    }
+                };
+                if let Some((i, _)) = f.c.list(t!("Движения"), rect, &rows, Some(&mut menu)) {
+                    form.chosen = Some(i);
+                }
+                if f.c.doubled.take().is_some() {
+                    ask = Some(Ask::Run);
+                }
+                // Клавиши окна действуют, пока мышь над ним.
+                let over = f.c.ui.ui_contains_pointer() && !f.c.ui.ctx().text_edit_focused();
+                for (_, keys, what) in FILE.into_iter().chain(ROW_MENU) {
+                    let Some((modifiers, key)) = super::super::commands::parse_keys(keys).filter(|_| over) else { continue };
+                    if super::super::screen::pressed(ctx, modifiers, key) {
+                        ask = Some(what);
+                    }
+                }
+                f.group(223.0, 36.0, 210.0, 213.0, t!("Информация VMD"));
+                let clip = form.chosen.and_then(|c| stage.clips.get(c));
+                f.label(228.0, 61.0, 60.0, t!("Имя:"));
+                f.name(294.0, 61.0, 132.0, clip.map_or("-", |c| c.name.as_str()));
+                let lines = [
+                    (85.0, t!("Версия:"), 302.0),
+                    (112.0, t!("Кости:"), 342.0),
+                    (134.0, t!("Морфы:"), 342.0),
+                    (157.0, t!("Камеры:"), 342.0),
+                    (180.0, t!("Освещений:"), 342.0),
+                    (203.0, t!("ИК:"), 342.0),
+                    (228.0, t!("Последний кадр:"), 342.0),
+                ];
+                for (n, (y, title, x)) in lines.into_iter().enumerate() {
+                    f.label(228.0, y, x - 230.0, title);
+                    f.label(x, y, 80.0, clip.map_or(if n == 0 { "-" } else { "0" }, |c| c.about[n].as_str()));
+                }
+            });
+        }
+        stage.form.motions = open;
+        let chosen = stage.form.chosen;
+        self.stage = Some(stage);
+        let lists = || rfd::FileDialog::new().add_filter(t!("Список движений"), &["txt"]);
+        match ask {
+            None => {}
+            Some(Ask::Open) => {
+                let picked = self.dialog_here().add_filter(t!("Движения VMD"), &["vmd"]).pick_files();
+                picked.into_iter().flatten().for_each(|path| {
+                    self.add_clip(path);
+                });
+            }
+            Some(what @ (Ask::Save | Ask::SaveAs)) => {
+                let known = self.stage.as_ref().and_then(|s| s.form.list_path.clone()).filter(|_| what == Ask::Save);
+                if let Some(path) = known.or_else(|| lists().set_file_name("vmdlist.txt").save_file()) {
+                    self.save_clips(path);
+                }
+            }
+            Some(Ask::Reload) => {
+                if let Some(path) = self.stage.as_ref().and_then(|s| s.form.list_path.clone()) {
+                    self.load_clips(path);
+                }
+            }
+            Some(Ask::Load) => {
+                if let Some(path) = lists().pick_file() {
+                    self.load_clips(path);
+                }
+            }
+            Some(Ask::Run) => {
+                if let Some(at) = chosen {
+                    self.start_clip(at);
+                }
+            }
+            Some(Ask::DropAll) => self.stage_mut(|s| {
+                s.clips.clear();
+                (s.clip, s.motion, s.form.chosen) = (None, false, None);
+            }),
+            Some(what) => {
+                if let Some(at) = chosen {
+                    self.stage_mut(|s| {
+                        let last = s.clips.len() - 1;
+                        let to = match what {
+                            Ask::Up => at.saturating_sub(1),
+                            Ask::Down => (at + 1).min(last),
+                            _ => 0,
+                        };
+                        // Играющее движение остаётся тем же, где бы ни стояла его строка.
+                        let mut order: Vec<usize> = (0..=last).collect();
+                        order.remove(at);
+                        if what == Ask::Drop {
+                            s.clips.remove(at);
+                            s.form.chosen = (last > 0).then(|| at.min(last.saturating_sub(1)));
+                        } else {
+                            let clip = s.clips.remove(at);
+                            s.clips.insert(to, clip);
+                            order.insert(to, at);
+                            s.form.chosen = Some(to);
+                        }
+                        s.clip = s.clip.and_then(|now| order.iter().position(|n| *n == now));
+                        s.motion &= s.clip.is_some();
+                    });
+                }
+            }
+        }
+    }
+
+    /// Записать пути движений, по одному в строке.
+    pub fn save_clips(&mut self, path: PathBuf) {
+        let Some(stage) = &self.stage else { return };
+        let text: String = stage.clips.iter().map(|c| format!("{}\r\n", c.path.display())).collect();
+        match std::fs::write(&path, mmd_format::text::encode_sjis(&text, usize::MAX)) {
+            Ok(()) => self.stage_mut(|s| s.form.list_path = Some(path)),
+            Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
+        }
+    }
+
+    pub fn load_clips(&mut self, path: PathBuf) {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => return self.error = Some(format!("{}: {e}", file_name(&path))),
+        };
+        self.stage_mut(|s| {
+            s.clips.clear();
+            (s.clip, s.motion, s.form.chosen) = (None, false, None);
+        });
+        let text = mmd_format::text::decode_any(&bytes);
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
+            self.add_clip(PathBuf::from(line));
+        }
+        self.stage_mut(|s| s.form.list_path = Some(path));
+    }
+}

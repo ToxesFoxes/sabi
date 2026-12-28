@@ -26,7 +26,11 @@ impl Message {
 impl App {
     /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
     pub(super) fn waits_answer(&self) -> bool {
-        self.legacy() && (!self.messages.is_empty() || self.error.is_some() || self.pending.is_some())
+        self.legacy()
+            && (!self.messages.is_empty()
+                || self.error.is_some()
+                || self.pending.is_some()
+                || self.transform.as_ref().is_some_and(|child| child.waits_answer()))
     }
 
     fn post(&mut self, message: Message) {
@@ -148,13 +152,13 @@ fn show(
     };
     if crate::pane::is_apart(ctx) {
         let mut open = true;
-        let window = crate::pane::Window::new(title).id(egui::Id::unique(("сообщение", title))).open(&mut open).resizable(false);
+        let window = crate::pane::Window::new(title).id(sabi_ui::classic::own(ctx, ("сообщение", title))).open(&mut open).resizable(false);
         window.default_width(400.0).show(ctx, body);
         if !open {
             answer = answer.or(Some(no.is_none()));
         }
     } else {
-        egui::Modal::new(egui::Id::unique(("сообщение", title))).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
+        egui::Modal::new(sabi_ui::classic::own(ctx, ("сообщение", title))).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
             ui.strong(title);
             ui.separator();
             body(ui);

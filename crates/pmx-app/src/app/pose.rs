@@ -260,24 +260,9 @@ impl App {
         if playback.posed.len() != pmx.vertices.len() || pose.global.len() != pmx.bones.len() {
             return;
         }
-        let posed = &playback.posed;
+        let posed = playback.posed.as_slice();
         let sections = Sections::VERTICES | Sections::BONES | Sections::BODIES | Sections::JOINTS | Sections::MORPHS;
-        model.doc.edit(pose_history::BAKE, sections, |p| {
-            // Сначала то, что считается по прежним местам вершин и костей, затем сами вершины.
-            transform::rebase(p, &pose.global, &pose.skin);
-            let mut moved = Vec::new();
-            for (index, (vertex, shown)) in p.vertices.iter_mut().zip(posed).enumerate() {
-                // Вершины, которые поза не сдвинула, остаются прежними до последнего бита.
-                let apart = |a: [f32; 3], b: [f32; 3]| (Vec3::from(a) - Vec3::from(b)).length_squared() > 1e-8;
-                if apart(vertex.position, shown.position) || apart(vertex.normal, shown.normal) {
-                    (vertex.position, vertex.normal) = (shown.position, shown.normal);
-                    moved.push(index);
-                }
-            }
-            // Точки SDEF считаются по костям: у переехавших вершин — заново.
-            moved.retain(|v| matches!(p.vertices[*v].skinning, pmx::Skinning::Sdef { .. }));
-            ops::shape::to_sdef(p, &moved);
-        });
+        model.doc.edit(pose_history::BAKE, sections, |p| bake(p, pose, posed));
         // Поза стала самой моделью: поверх неё начинается новая, пустая.
         playback.hand.clear_all();
         model.morph_weights.fill(0.0);
@@ -290,7 +275,7 @@ impl App {
 
     /// Где стоит манипулятор позы: на главной из выбранных костей, там, где она показана.
     pub(super) fn pose_origin(&self) -> Option<Vec3> {
-        let playback = self.playback.as_ref().filter(|p| p.manual && self.tab == Tab::Bones)?;
+        let playback = self.playback.as_ref().filter(|p| p.manual && self.tab == Tab::Bones && self.stage.is_none())?;
         let bone = self.model.as_ref()?.selection.bone.primary()?;
         playback.bones.get(bone).map(|p| Vec3::from(*p))
     }
@@ -417,4 +402,22 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Поставить саму модель в позу: вершины, кости, тела и соединения переезжают туда, где показаны.
+pub(super) fn bake(p: &mut Pmx, pose: &Pose, posed: &[Deformed]) {
+    // Сначала то, что считается по прежним местам вершин и костей, затем сами вершины.
+    transform::rebase(p, &pose.global, &pose.skin);
+    let mut moved = Vec::new();
+    for (index, (vertex, shown)) in p.vertices.iter_mut().zip(posed).enumerate() {
+        // Вершины, которые поза не сдвинула, остаются прежними до последнего бита.
+        let apart = |a: [f32; 3], b: [f32; 3]| (Vec3::from(a) - Vec3::from(b)).length_squared() > 1e-8;
+        if apart(vertex.position, shown.position) || apart(vertex.normal, shown.normal) {
+            (vertex.position, vertex.normal) = (shown.position, shown.normal);
+            moved.push(index);
+        }
+    }
+    // Точки SDEF считаются по костям: у переехавших вершин — заново.
+    moved.retain(|v| matches!(p.vertices[*v].skinning, pmx::Skinning::Sdef { .. }));
+    ops::shape::to_sdef(p, &moved);
 }

@@ -227,6 +227,18 @@ impl App {
         } else {
             begin().finish()
         };
+        playback.shown = Some(key);
+        let extra = extra.to_vec();
+        self.show_posed(pose, passed, extra);
+        if live {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Показать готовую позу. `passed` — на сколько секунд ушла физика; `None` — она начата заново.
+    pub(super) fn show_posed(&mut self, pose: Pose, passed: Option<f32>, weights: Vec<f32>) {
+        let (Some(playback), Some(model)) = (&mut self.playback, &mut self.model) else { return };
+        let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
         playback.posed = pmx_anim::deform(pmx, &pose);
         if self.physics_enabled && !pmx.soft_bodies.is_empty() {
             if playback.soft.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
@@ -249,12 +261,8 @@ impl App {
         self.renderer.sync_physics(&self.gpu.device, &mut model.gpu, &view);
         playback.physics_view = Some(view);
         self.pose_serial += 1;
-        playback.weights = extra.to_vec();
+        playback.weights = weights;
         playback.pose = Some(pose);
-        playback.shown = Some(key);
-        if live {
-            ctx.request_repaint();
-        }
     }
 
     /// Полоса управления воспроизведением под 3D-видом.

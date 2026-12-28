@@ -447,12 +447,8 @@ impl App {
             (None, preview) => preview.as_ref().map(|p| &p.pose),
         };
         // В ручной позе сдвинутые кости зелёные, как в PMX Editor.
-        let still = |(shift, turn): &([f32; 3], [f32; 4])| shift.iter().all(|x| x.abs() < 1e-5) && turn[3].abs() > 1.0 - 1e-6;
-        let moved: Vec<usize> = if self.is_posing() {
-            (0..pmx.bones.len()).filter(|&i| self.pose_of(i).is_some_and(|at| !still(&at))).collect()
-        } else {
-            Vec::new()
-        };
+        let hand = self.playback.as_ref().filter(|p| p.manual).map(|p| &p.hand);
+        let moved: Vec<usize> = hand.map_or_else(Vec::new, |hand| (0..pmx.bones.len()).filter(|i| hand.moves(*i)).collect());
         // Выбор относится к вкладке костей: на других красная кость сбивала бы с толку.
         // В прежнем виде выбранная кость красная всегда.
         let selected = if self.legacy() || self.view_kinds().contains(&Tab::Bones) { model.selection.bone.all() } else { Vec::new() };
@@ -857,7 +853,8 @@ impl App {
 
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
         // В прежнем виде он остался только у морфов и позы: остальное двигает своя ручка.
-        let with_gizmo = ((gizmo::has_gizmo(self.view_tab()) && (!legacy || self.is_posing())) || self.morph_editing().is_some())
+        let with_gizmo = ((gizmo::has_gizmo(self.view_tab()) && (!legacy || (self.is_posing() && self.stage.is_none())))
+            || self.morph_editing().is_some())
             && self.model.is_some()
             && self.view.gizmo;
         let posed = self.playback.is_some();

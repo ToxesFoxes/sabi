@@ -115,6 +115,7 @@ impl App {
         self.send_ui(ctx);
         self.bridge_ui(ctx);
         self.effects_ui(ctx);
+        self.transform_window(ctx);
     }
 
     // ───────────────────────────── палитра команд ─────────────────────────────

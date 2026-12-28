@@ -54,6 +54,15 @@ impl Hand {
         self.shifts.fill(None);
     }
 
+    pub fn shifts(&self) -> &[Option<BoneShift>] {
+        &self.shifts
+    }
+
+    /// Кость стоит не там, где в модели.
+    pub fn moves(&self, bone: usize) -> bool {
+        self.get(bone).is_some_and(|s| !is_still(&s))
+    }
+
     pub fn is_still(&self) -> bool {
         self.shifts.iter().flatten().all(is_still)
     }
@@ -67,7 +76,8 @@ pub(super) fn is_still(s: &BoneShift) -> bool {
 impl Playback {
     /// Как кость сдвинута в ручной позе: рукой или движением, которое её ведёт.
     pub fn shift(&self, bone: usize) -> Option<BoneShift> {
-        self.hand.get(bone).or_else(|| self.driven.get(bone).copied().flatten())
+        let driven = self.driven.get(bone).copied().flatten();
+        if self.led { driven.or(self.hand.get(bone)) } else { self.hand.get(bone).or(driven) }
     }
 
     /// Сдвиг и поворот кости в показанном кадре или в ручной позе.

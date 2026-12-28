@@ -616,7 +616,7 @@ impl App {
 }
 
 /// Добавить морф и показать его в рамке «表情», как это делает прежний редактор.
-pub(super) fn add_morph(p: &mut Pmx, morph: pmx::Morph) -> usize {
+pub(in crate::app) fn add_morph(p: &mut Pmx, morph: pmx::Morph) -> usize {
     p.morphs.push(morph);
     let made = p.morphs.len() - 1;
     if let Some(frame) = p.display_frames.iter_mut().find(|f| f.special && f.name == "表情") {

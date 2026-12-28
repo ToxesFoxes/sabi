@@ -24,10 +24,15 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
         .frame(frame)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            let mut classic = Classic::new(ui, rect.min, Color32::BLACK, label_font, ());
-            classic.boxed = true;
-            draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None });
+            fields(ui, rect.min, draw);
         });
+}
+
+/// Поля по координатам с началом в точке `origin`.
+pub(super) fn fields(ui: &mut Ui, origin: egui::Pos2, draw: impl FnOnce(&mut Form<'_>)) {
+    let mut classic = Classic::new(ui, origin, Color32::BLACK, label_font, ());
+    classic.boxed = true;
+    draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None });
 }
 
 impl Form<'_> {
@@ -71,7 +76,7 @@ impl Form<'_> {
             let on = *chosen == n;
             let top = rect.top() + if on { 0.0 } else { 2.0 };
             let place = Rect::from_min_max(pos2(x, top), pos2(x + width, page.top() + if on { 1.0 } else { 0.0 }));
-            let id = self.c.ui.scope_id().with(("корешок", rect.min.y as i32, n));
+            let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
             let response = self.c.ui.interact(place, id, egui::Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
             let fill = match (on, response.hovered()) {
@@ -108,7 +113,7 @@ impl Form<'_> {
     /// Ручка, которую тянут мышью в любую сторону: модель меняется, пока её держат.
     pub(super) fn pull(&mut self, name: &str, x: f32, y: f32, text: &str) -> Option<Pull> {
         let rect = self.at(x, y, 50.0, 23.0);
-        let id = egui::Id::unique(("тяга", name));
+        let id = sabi_ui::classic::own(self.c.ui.ctx(), ("тяга", name));
         let on = self.on;
         let response = self.c.ui.interact(rect, id, if on { egui::Sense::drag() } else { egui::Sense::hover() });
         let response = if on { response.on_hover_cursor(egui::CursorIcon::Move) } else { response };

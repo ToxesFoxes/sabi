@@ -163,6 +163,12 @@ impl App {
         self.classic.archive.push(Archived { pmx, source: model.source.clone(), path, at: SystemTime::now() });
     }
 
+    /// Положить в архив готовую модель.
+    pub(super) fn archive_put(&mut self, pmx: Pmx, path: Option<PathBuf>) {
+        let Some(source) = self.model.as_ref().map(|m| m.source.clone()) else { return };
+        self.classic.archive.push(Archived { pmx, source, path, at: SystemTime::now() });
+    }
+
     pub(super) fn show_archive(&mut self) {
         self.classic.archive_open = true;
         self.classic.chosen = self.classic.archive.len().saturating_sub(1);

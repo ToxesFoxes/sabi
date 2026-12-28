@@ -108,6 +108,7 @@ pub(crate) struct Held {
     /// На сколько ушла мышь: сдвиг в точках окна и поворот с учётом Shift и Ctrl.
     moved: Vec2,
     turned: Vec2,
+    turn: Quat,
     taken: Taken,
     key: u64,
     pub changed: bool,
@@ -129,12 +130,34 @@ pub(crate) struct OldHandle {
     pub size: f32,
     /// Не показывать ручку, пока её тянут.
     pub shy: bool,
+    /// Ручка держит кость позы: стоит по её осям, а растягивать не умеет.
+    pub grip: Option<Grip>,
     serial: u64,
+}
+
+/// Какой должна быть ручка кости.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Grip {
+    pub turn: Quat,
+    /// Кость можно двигать: есть стрелки.
+    pub moves: bool,
+    pub centre: bool,
+}
+
+/// Что ручка просит сделать с костью.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BonePull {
+    /// Сдвинуть вдоль оси: весь путь с начала протяжки.
+    Slide(Vec3),
+    /// Привести в точку.
+    Carry(Vec3),
+    /// Повернуть вокруг своей оси ещё на столько градусов.
+    Turn(usize, f32),
 }
 
 impl Default for OldHandle {
     fn default() -> Self {
-        Self { mode: M::default(), at: None, hovered: None, held: None, size: 1.0, shy: false, serial: 0 }
+        Self { mode: M::default(), at: None, hovered: None, held: None, size: 1.0, shy: false, grip: None, serial: 0 }
     }
 }
 
@@ -264,18 +287,32 @@ impl OldHandle {
         }
     }
 
+    fn kinds(&self) -> [bool; 3] {
+        self.grip.map_or(self.mode.parts(), |grip| [grip.moves, true, false])
+    }
+
+    fn turn(&self) -> Quat {
+        self.grip.map_or(Quat::IDENTITY, |grip| grip.turn)
+    }
+
     fn parts(&self) -> impl Iterator<Item = Part> {
-        let [moves, turns, scales] = self.mode.parts();
+        let [moves, turns, scales] = self.kinds();
         // Середину и кубики проверяют первыми: стрелки и кольца их не заслоняют.
         let own = |on: bool, make: fn(usize) -> Part| (0..3).rev().filter(move |_| on).map(make);
-        std::iter::once(Part::Centre).chain(own(scales, Part::Scale)).chain(own(turns, Part::Rotate)).chain(own(moves, Part::Move))
+        let centre = self.grip.is_none_or(|grip| grip.centre);
+        std::iter::once(Part::Centre)
+            .filter(move |_| centre)
+            .chain(own(scales, Part::Scale))
+            .chain(own(turns, Part::Rotate))
+            .chain(own(moves, Part::Move))
     }
 
     /// Часть ручки под точкой вида и точка на ней.
     fn part_at(&self, view: &PickView, unit: f32, point: Vec2) -> Option<(Part, Vec3)> {
         let at = self.at?;
         let (origin, direction) = view.ray(point);
-        let local = (origin - at) / unit;
+        let (turn, world) = (self.turn().inverse(), direction);
+        let (local, direction) = (turn * (origin - at) / unit, turn * direction);
         let mut best: Option<(Part, f32)> = None;
         for part in self.parts() {
             let hit = shape(part, self.mode.centre()).into_iter().filter_map(|t| crossing(t, local, direction)).min_by(f32::total_cmp);
@@ -286,7 +323,7 @@ impl OldHandle {
                 }
             }
         }
-        best.map(|(part, hit)| (part, origin + direction * (hit * unit)))
+        best.map(|(part, hit)| (part, origin + world * (hit * unit)))
     }
 
     /// Обновить часть под мышью.
@@ -312,11 +349,28 @@ impl OldHandle {
             unit: view.units_per_pixel(cross),
             moved: Vec2::ZERO,
             turned: Vec2::ZERO,
+            turn: self.turn(),
             taken,
             key: 0x6F6C_6468_0000_0000 | self.serial,
             changed: false,
         });
         true
+    }
+
+    /// То же для кости: ручка едет за ней сама.
+    pub(crate) fn drag_bone(&mut self, points: Vec2, pixels: Vec2) -> Option<BonePull> {
+        let held = self.held.as_mut()?;
+        held.moved += points;
+        held.changed = true;
+        let shift = (held.right * held.moved.x - held.up * held.moved.y) * held.unit;
+        Some(match held.part {
+            Part::Rotate(axis) => BonePull::Turn(axis, -pixels.x * 4.0),
+            Part::Centre => BonePull::Carry(held.start + shift),
+            Part::Move(axis) | Part::Scale(axis) => {
+                let along = held.turn * AXES[axis];
+                BonePull::Slide(along * shift.dot(along))
+            }
+        })
     }
 
     /// Мышь сдвинулась. `points` — в точках окна, `pixels` — в точках экрана с множителем Shift и Ctrl.
@@ -383,9 +437,10 @@ impl OldHandle {
     pub(crate) fn paint(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, camera: &Camera, height: f32, fov: f32) {
         let Some(at) = self.at.filter(|_| !(self.shy && self.held.is_some())) else { return };
         let unit = self.unit(at, camera, height, fov);
-        let screen = |p: Vec3| view.project((at + p * unit).into()).map(|p| egui::pos2(rect.min.x + p.x, rect.min.y + p.y));
+        let turn = self.turn();
+        let screen = |p: Vec3| view.project((at + turn * p * unit).into()).map(|p| egui::pos2(rect.min.x + p.x, rect.min.y + p.y));
         let lit = self.held.as_ref().map(|h| h.part).or(self.hovered.map(|(part, _)| part));
-        let [moves, _, scales] = self.mode.parts();
+        let [moves, _, scales] = self.kinds();
         let length = match (moves, scales) {
             (true, _) => 15.0,
             (_, true) => 5.0,
@@ -396,7 +451,7 @@ impl OldHandle {
                 painter.line_segment([from, end], egui::Stroke::new(1.0, Color32::from_rgb(255, 128, 255)));
             }
         }
-        let eye = (view.eye() - at) / unit;
+        let eye = turn.inverse() * (view.eye() - at) / unit;
         let mut faces: Vec<(f32, [egui::Pos2; 3], Color32)> = Vec::new();
         for part in self.parts() {
             let [r, g, b, a] = match (part, self.mode.centre()) {

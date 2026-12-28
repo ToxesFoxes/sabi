@@ -435,9 +435,7 @@ const VIEW: &[(&str, &[Entry])] = &[
             Do("Рисование эффекта", "Рисовать эффекты"),
             Do("Параметры эффекта…", "Эффекты (.fx)…"),
             Line,
-            Do("Просмотр трансформаций", "Режим позы"),
-            Do("Регулятор поз…", "Регулятор поз…"),
-            Do("Регулятор морфа…", "Регулятор морфа…"),
+            Do("Просмотр трансформаций...|T", "Трансформации"),
         ],
     ),
     (
@@ -446,10 +444,7 @@ const VIEW: &[(&str, &[Entry])] = &[
             Do("Закрыть дополнительные окна", "Закрыть дополнительные окна"),
             Line,
             Do("Проигрыватель движений…", "Открыть движение VMD…"),
-            Do("Добавить второе движение…", "Добавить движение поверх…"),
             Do("Обновить эффект", "Обновить эффекты"),
-            Line,
-            Do("Сила тяжести…", "Сила тяжести…"),
         ],
     ),
 ];
@@ -489,7 +484,7 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Построение щелчками…", "F5", Scope::Any),
     ("Кисть весов", "F6", Scope::Any),
     ("Наборы выбора…", "F7", Scope::Any),
-    ("Режим позы", "F9", Scope::Any),
+    ("Трансформации", "F9", Scope::Any),
     ("Четыре вида", "F12", Scope::Any),
     ("Вращать вокруг модели", "Ctrl+1", Scope::Any),
     ("Вращать вокруг вершин", "Ctrl+2", Scope::Any),
@@ -541,7 +536,7 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
     ("В", "W", "Кисть весов"),
     ("П", "H", "Наборы выбора…"),
     ("Д", "D", "3D-вид отдельным окном"),
-    ("Т", "T", "Режим позы"),
+    ("Т", "T", "Трансформации"),
 ];
 
 pub(super) const TOOLS: &[&str] =
@@ -630,7 +625,7 @@ const TIPS: &[(&str, &str)] = &[
     ("Построение щелчками…", "Расширенное редактирование (F5)"),
     ("Кисть весов", "Рисование веса (F6)"),
     ("Наборы выбора…", "Помощник выделения (F7)"),
-    ("Режим позы", "Просмотр трансформации (F9)"),
+    ("Трансформации", "Просмотр трансформации (F9)"),
     ("Показывать манипулятор", "Манипулятор (H)"),
     ("Четыре вида", "4-х оконный режим (F12)"),
     ("Рисовать эффекты", "Рисование эффектов (E)"),
@@ -877,7 +872,7 @@ impl App {
 }
 
 /// Плоская кнопка полосы Windows: рамка видна только у нажатой и под указателем.
-fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
+pub(super) fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
     let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
     let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
     let text = if let Face::Text(text) = face { Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)) } else { None };
@@ -906,7 +901,7 @@ fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, on: bool, e
 
 /// Что нарисовано на кнопке полосы.
 #[derive(Clone, Copy)]
-enum Face {
+pub(super) enum Face {
     Text(&'static str),
     Icon(Icon),
     /// Цветной значок нижней полосы.
@@ -920,7 +915,7 @@ enum Told {
 }
 
 /// Полоса кнопок Windows: в одну строку, а если тесно — в несколько.
-fn strip(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn strip(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(1.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
@@ -936,12 +931,12 @@ fn strip(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(1.0);
 }
 
-fn word(ui: &mut egui::Ui, text: &str) {
+pub(super) fn word(ui: &mut egui::Ui, text: &str) {
     ui.label(text);
     ui.add_space(3.0);
 }
 
-fn edge(ui: &mut egui::Ui) {
+pub(super) fn edge(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 22.0), egui::Sense::hover());
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, egui::Color32::from_gray(160)));
 }
@@ -1004,13 +999,13 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
 pub(super) const SUBMENU: &str = "▸";
 
 /// Название пункта и клавиша доступа к нему.
-fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {
+pub(super) fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {
     let (name, key) = label.split_once('|').unwrap_or((label, ""));
     (crate::i18n::tr(name), egui::Key::from_name(key))
 }
 
 /// Подпись как в меню Windows: «Файл (F)» с подчёркнутой буквой.
-fn titled(name: &str, key: Option<egui::Key>, color: egui::Color32) -> egui::text::LayoutJob {
+pub(super) fn titled(name: &str, key: Option<egui::Key>, color: egui::Color32) -> egui::text::LayoutJob {
     let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
     let plain = egui::TextFormat { font_id: font, color, ..Default::default() };
     let mut job = egui::text::LayoutJob::default();

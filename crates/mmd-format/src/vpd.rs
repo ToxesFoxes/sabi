@@ -37,7 +37,10 @@ fn numbers<const N: usize>(line: &str) -> Option<[f32; N]> {
 
 impl Vpd {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let text = decode_sjis(bytes);
+        Self::from_text(&decode_sjis(bytes))
+    }
+
+    pub fn from_text(text: &str) -> Result<Self, String> {
         // Комментарии идут после «//» до конца строки; пустые строки ничего не значат.
         let mut lines = text.lines().map(|line| line.split("//").next().unwrap_or("").trim()).filter(|line| !line.is_empty());
         if lines.next() != Some(SIGNATURE) {
@@ -80,6 +83,10 @@ impl Vpd {
     /// Текст файла в Shift-JIS. Знаки, которых в этой кодировке нет, запишутся
     /// числовыми ссылками: MMD таких имён всё равно не поймёт.
     pub fn to_bytes(&self) -> Vec<u8> {
+        SHIFT_JIS.encode(&self.to_text()).0.into_owned()
+    }
+
+    pub fn to_text(&self) -> String {
         let mut text = format!("{SIGNATURE}\r\n\r\n");
         let model = if self.model.is_empty() { "model.osm" } else { self.model.as_str() };
         text += &format!("{model};\t\t// 親ファイル名\r\n{};\t\t\t\t// 総ポーズボーン数\r\n\r\n", self.bones.len());
@@ -92,7 +99,7 @@ impl Vpd {
         for (n, (name, weight)) in self.morphs.iter().enumerate() {
             text += &format!("Morph{n}{{{name}\r\n  {weight:.6};\t\t\t\t// weight\r\n}}\r\n\r\n");
         }
-        SHIFT_JIS.encode(&text).0.into_owned()
+        text
     }
 }
 

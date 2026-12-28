@@ -51,6 +51,8 @@ struct Group {
     /// Тела, ведущие кости, в порядке номеров костей: родитель ставится раньше потомка.
     drivers: Vec<usize>,
     joints: usize,
+    /// Соединения без хода: два тела и наибольшее расстояние между ними.
+    locked: Vec<(usize, usize, f32)>,
 }
 
 /// Мир физики: одна модель или несколько, тела которых сталкиваются между собой.
@@ -64,6 +66,10 @@ pub struct World {
     gravity: [f32; 3],
     /// Какие группы столкновений уже лежат полом; `None` — пола нет.
     floor: Option<u16>,
+    /// Тела «физика + кость» отдают кости только поворот, а место у неё своё.
+    pub fit: bool,
+    /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
+    pub pull: Option<f32>,
 }
 
 fn rotation(euler: [f32; 3]) -> Quat {
@@ -145,8 +151,15 @@ impl World {
 
     /// Мир без моделей.
     pub fn empty(floor: bool) -> Self {
-        let mut world =
-            Self { physics: BulletWorld::new().ok(), models: Vec::new(), pending: 0.0, gravity: [0.0; 3], floor: floor.then_some(0) };
+        let mut world = Self {
+            physics: BulletWorld::new().ok(),
+            models: Vec::new(),
+            pending: 0.0,
+            gravity: [0.0; 3],
+            floor: floor.then_some(0),
+            fit: true,
+            pull: None,
+        };
         world.set_gravity([0.0, -GRAVITY, 0.0]);
         world
     }
@@ -208,13 +221,17 @@ impl World {
             bodies.push(Some(Body { handle, bone, kind, offset, inverse_offset: offset.inverse(), last_target: start }));
         }
 
-        let mut joints = 0;
+        let (mut joints, mut locked) = (0, Vec::new());
         for joint in &pmx.joints {
             let pick = |index: i32| usize::try_from(index).ok().filter(|i| *i < bodies.len());
             let (Some(a), Some(b)) = (pick(joint.body_a), pick(joint.body_b)) else { continue };
             let (Some(body_a), Some(body_b)) = (&bodies[a], &bodies[b]) else { continue };
             if a == b || !finite(&joint.position) || !finite(&joint.rotation) {
                 continue;
+            }
+            if joint.linear_lower == [0.0; 3] && joint.linear_upper == [0.0; 3] {
+                let away = |body: usize| Vec3::from(pmx.rigid_bodies[body].position).distance(joint.position.into());
+                locked.push((a, b, away(a) + away(b)));
             }
             let sane = |v: [f32; 3], default: f32| v.map(|v| if v.is_finite() { v } else { default });
             // Пределы идут в Bullet как есть: нижний выше верхнего у него означает
@@ -240,7 +257,7 @@ impl World {
         let mut drivers: Vec<usize> =
             (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.bone.is_some())).collect();
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
-        self.models.push(Group { bodies, drivers, joints });
+        self.models.push(Group { bodies, drivers, joints, locked });
         self.place(self.models.len() - 1, bones);
         self.models.len() - 1
     }
@@ -338,6 +355,7 @@ impl World {
             }
         }
         if steps > 0 {
+            self.pull_far();
             for (group, bones) in self.models.iter_mut().zip(bones) {
                 for body in group.bodies.iter_mut().flatten().filter(|b| b.kind == Kind::Follow) {
                     body.last_target = bone_global(bones, body.bone) * body.offset;
@@ -345,6 +363,23 @@ impl World {
             }
         }
         steps
+    }
+
+    /// Вернуть к паре тела, которые вытянуло из запертого соединения.
+    fn pull_far(&mut self) {
+        let (Some(least), models) = (self.pull, self.models.len()) else { return };
+        for model in 0..models {
+            for (a, b, distance) in self.models[model].locked.clone() {
+                let (Some(from), Some(mut far)) = (self.body_of(model, a), self.body_of(model, b)) else { continue };
+                let way = (from.w_axis - far.w_axis).truncate();
+                let extra = way.length() - distance;
+                let Some(body) = self.models[model].bodies[b].as_ref().filter(|_| extra > least) else { continue };
+                far.w_axis += (way.normalize_or_zero() * extra).extend(0.0);
+                if let Some(world) = &mut self.physics {
+                    let _ = world.set_rigidbody_transform(body.handle, to_pose(far));
+                }
+            }
+        }
     }
 
     /// Положение тела в пространстве модели. `None` — тело в расчёт не взято.
@@ -370,7 +405,7 @@ impl World {
             let (Some(body), Some(pose)) = (group.bodies[index].as_ref(), self.body_of(model, index)) else { continue };
             let Some(bone) = body.bone.filter(|b| *b < staged.bone_count()) else { continue };
             let mut global = pose * body.inverse_offset;
-            if body.kind == Kind::FreeKeepPosition {
+            if body.kind == Kind::FreeKeepPosition && self.fit {
                 // Место кости задаёт поза, от тела берётся только поворот.
                 global.w_axis = staged.global(bone).w_axis;
             }

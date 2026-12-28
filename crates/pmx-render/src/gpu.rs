@@ -1021,6 +1021,32 @@ impl Renderer {
         }
     }
 
+    /// Второй показ той же модели: сетка своя, а картинки общие — с диска ничего не читается.
+    pub fn twin(&self, device: &wgpu::Device, source: &ModelGpu, pmx: &Pmx) -> ModelGpu {
+        let mut twin = ModelGpu {
+            vertex_buffer: source.vertex_buffer.clone(),
+            vertex_count: 0,
+            index_buffer: source.index_buffer.clone(),
+            mask: None,
+            wire: None,
+            wire_parts: Vec::new(),
+            materials: self.build_materials(device, &describe_materials(pmx), &source.textures),
+            textures: source.textures.clone(),
+            bones: Bones::new(device, Vec::new()),
+            bodies: Lines::default(),
+            joints: Lines::default(),
+            highlight: Lines::default(),
+            heat: Lines::default(),
+            old: Old::default(),
+            dots: Points::default(),
+            marks: Points::default(),
+            bounds: source.bounds,
+        };
+        self.sync_geometry(device, &mut twin, pmx);
+        self.sync_physics(device, &mut twin, pmx);
+        twin
+    }
+
     /// Перенести в видеопамять отдельную модель.
     pub fn guest(&self, device: &wgpu::Device, queue: &wgpu::Queue, model: &PreparedModel) -> Guest {
         let (globals, bind_group) = globals_buffer(device, &self.globals_layout);

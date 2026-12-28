@@ -5256,3 +5256,145 @@ fn every_old_tab_is_drawn_and_the_soft_body_panel_opens() {
     shot(&mut harness, "вкладка-помощь");
     assert_eq!(harness.state().last_error(), None);
 }
+
+#[test]
+fn legacy_transform_window_poses_a_copy_and_gives_the_result_back() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("трансформации");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let original = pmx(&harness).clone();
+    run(&mut harness, "Трансформации");
+    assert!(harness.state().is_transforming() && !harness.state().is_posing());
+    shot(&mut harness, "трансформации");
+
+    // Кость выбирают в списке окна, и главное окно выбирает её же.
+    let title = format!("1 : {}", original.bones[1].name);
+    press(&mut harness, Role::ListBoxOption, &title);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    let shift = |harness: &Harness<'_, App>| harness.state().transform().unwrap().pose_of(1).map_or([0.0; 3], |p| p.0);
+
+    // Этой кости двигаться нельзя, пока ограничения не сняты.
+    press(&mut harness, Role::Button, "Огранич.");
+    press(&mut harness, Role::Tab, "Значения");
+    fill(&mut harness, "Движ Y", "2");
+    press(&mut harness, Role::Button, "Движ");
+    shot(&mut harness, "трансформации-сдвиг");
+    assert!(near(shift(&harness), [0.0, 2.0, 0.0], 1e-5));
+    assert_eq!(*pmx(&harness), original, "сама модель не меняется");
+    press(&mut harness, Role::Button, "Трансформации: Отменить (Ctrl+Z)");
+    assert!(near(shift(&harness), [0.0; 3], 1e-5));
+    press(&mut harness, Role::Button, "Трансформации: Вернуть (Ctrl+Y)");
+    assert!(near(shift(&harness), [0.0, 2.0, 0.0], 1e-5));
+
+    // Поза переживает правку модели в главном окне.
+    harness.state_mut().select(List::Bones, Some(0));
+    harness.run();
+    assert!(near(shift(&harness), [0.0, 2.0, 0.0], 1e-5));
+
+    for (tab, name) in [("Контр", "трансформации-рамки"), ("Список", "трансформации-порядок"), ("Размер", "трансформации-размер")]
+    {
+        press(&mut harness, Role::Tab, tab);
+        shot(&mut harness, name);
+    }
+
+    let morphs = pmx(&harness).morphs.len();
+    press(&mut harness, Role::Button, "Трансформации: Правка");
+    press(&mut harness, Role::Button, "Добавить морф кости");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(pmx(&harness).morphs.len(), morphs + 1);
+
+    press(&mut harness, Role::Button, "Трансформации: Файл");
+    press(&mut harness, Role::Button, "Установить текущую позу...");
+    shot(&mut harness, "трансформации-порог");
+    press(&mut harness, Role::Button, "OK");
+    let moved = pmx(&harness).bones[1].position[1] - original.bones[1].position[1];
+    assert!((moved - 2.0).abs() < 1e-4, "{moved}");
+    assert!(near(shift(&harness), [0.0; 3], 1e-5), "записанная поза начинается заново");
+}
+
+#[test]
+fn legacy_transform_window_plays_motions_and_drags_bones() {
+    use eframe::egui::vec2;
+    use mmd_format::vmd::{BoneKey, MorphKey, Vmd};
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-движение", |p| {
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE;
+        assert!(!p.bones[1].flags.contains(mmd_format::pmx::BoneFlags::MOVABLE));
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let original = pmx(&harness).clone();
+    run(&mut harness, "Трансформации");
+    let shift = |harness: &Harness<'_, App>, bone: usize| harness.state().transform().unwrap().pose_of(bone);
+
+    // Ручка тянет кость: вверх по экрану — вверх в модели.
+    press(&mut harness, Role::ListBoxOption, &format!("0 : {}", original.bones[0].name));
+    let child = |harness: &Harness<'_, App>, p: [f32; 3]| harness.state().transform().unwrap().screen_point(p).unwrap();
+    let from = child(&harness, original.bones[0].position);
+    shot(&mut harness, "трансформации-ручка");
+    drag(&mut harness, from, from - vec2(0.0, 60.0));
+    let up = shift(&harness, 0).expect("кость сдвинута").0;
+    assert!(up[1] > 0.3 && up[0].abs() < 0.05, "{up:?}");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(shift(&harness, 0).is_none_or(|p| near(p.0, [0.0; 3], 1e-6)));
+
+    // Кость без права двигаться поворачивает родителя.
+    press(&mut harness, Role::ListBoxOption, &format!("1 : {}", original.bones[1].name));
+    let from = child(&harness, original.bones[1].position);
+    drag(&mut harness, from, from + vec2(60.0, 0.0));
+    let turned = shift(&harness, 0).expect("родитель повёрнут").1;
+    assert!(turned[2].abs() > 0.05, "{turned:?}");
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    let key = |frame, x| BoneKey {
+        name: original.bones[0].name.as_str().into(),
+        frame,
+        position: [x, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        interpolation: [20; 64],
+    };
+    let motion = Vmd {
+        bones: vec![key(0, 0.0), key(60, 6.0)],
+        morphs: vec![MorphKey { name: original.morphs[0].name.as_str().into(), frame: 0, weight: 0.75 }],
+        ..Vmd::default()
+    };
+    let path = fixture.dir.join("шаг.vmd");
+    fs::write(&path, motion.to_bytes()).unwrap();
+    assert!(harness.state_mut().transform_mut().unwrap().add_clip(path));
+    let list = fixture.dir.join("список.txt");
+    harness.state_mut().transform_mut().unwrap().save_clips(list.clone());
+    harness.state_mut().transform_mut().unwrap().load_clips(list);
+    press(&mut harness, Role::Button, "Трансформации: Режим");
+    press(&mut harness, Role::Button, "Загрузка движений VMD...");
+    press(&mut harness, Role::ListBoxOption, "шаг.vmd");
+    shot(&mut harness, "трансформации-движения");
+    press(&mut harness, Role::Button, "Трансформации: Режим");
+    press(&mut harness, Role::Button, "Параметры физики...");
+    shot(&mut harness, "трансформации-физика");
+
+    // «Включить движения» и «Следующий кадр»: по кадру движения за раз.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    harness.run();
+    for _ in 0..5 {
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+        harness.run();
+    }
+    let x = shift(&harness, 0).unwrap().0[0];
+    assert!((x - 0.4).abs() < 1e-3, "пятый показанный кадр — четвёртый от начала: {x}");
+    harness.key_press(Key::P);
+    for _ in 0..30 {
+        harness.step();
+    }
+    assert!(shift(&harness, 0).unwrap().0[0] > x);
+    shot(&mut harness, "трансформации-проигрывание");
+    harness.key_press(Key::P);
+    harness.step();
+    harness.run();
+    assert_eq!(*pmx(&harness), original);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+}

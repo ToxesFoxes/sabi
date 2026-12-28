@@ -6,7 +6,7 @@ use super::commands::{COMMANDS, Command, Menu};
 use super::*;
 
 /// Забрать нажатие. Ctrl+X и Ctrl+V система отдаёт готовыми событиями «вырезать» и «вставить».
-fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
     ctx.input_mut(|i| {
         let ready = |e: &egui::Event| match e {
             egui::Event::Cut => key == egui::Key::X,
@@ -23,6 +23,11 @@ fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> b
 }
 
 impl App {
+    /// Мышь над окном «Трансформации», нарисованным внутри главного: клавиши его.
+    fn keys_elsewhere(&self) -> bool {
+        self.stage.is_none() && self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
+    }
+
     /// Клавиши списка, в который щёлкнули последним: в старом редакторе у каждого они свои.
     fn list_keys(&mut self, ctx: &egui::Context) -> bool {
         use form::Focus;
@@ -299,7 +304,7 @@ impl App {
             }
         }
         // Пока тащат панель, Escape отменяет перенос, а не выбор.
-        if self.pending.is_none() && !self.dock.is_dragging() {
+        if self.pending.is_none() && !self.dock.is_dragging() && !(self.settings.one_window && self.keys_elsewhere()) {
             self.shortcuts(ctx);
         }
     }

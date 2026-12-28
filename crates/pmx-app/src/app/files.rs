@@ -495,7 +495,9 @@ impl App {
             wire: None,
             wire_shown: false,
             load_time: elapsed,
+            serial: self.next_serial(),
         });
+        self.transform = None;
         // Старый редактор камеру не двигал: модель видна оттуда, откуда смотрели.
         self.frame_model = !self.legacy();
         self.old.handle.at = None;

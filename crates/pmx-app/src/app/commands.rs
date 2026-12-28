@@ -407,6 +407,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Вершины без контура", "Толщина контура выбранных вершин — 0", "", when::vertices, |a, _| a.set_edges(0.0)),
     c(M::Classic, P::Mesh, "Обычный контур вершин", "Толщина контура выбранных вершин — 1", "", when::vertices, |a, _| a.set_edges(1.0)),
     c(M::Classic, P::Mesh, "Показать необычный контур", "На виду остаются вершины, у которых толщина контура не 1", "", when::model, |a, _| a.mask_plain_edges()),
+    c(M::Classic, P::Poses, "Трансформации", "Второе 3D-окно: поза, движения и физика на копии модели", "", when::model, |a, _| a.toggle_transform()).switch(App::is_transforming),
     c(M::Classic, P::Poses, "Регулятор поз…", "Две позы и ползунки между ними", "", when::model, |a, _| a.dialogs.poses ^= true).switch(|a| a.dialogs.poses),
     c(M::Classic, P::Morphs, "Открыть редактор морфа", "Окно правки выбранного морфа", "", when::morphs, |a, _| a.edit_morph()),
     c(M::Classic, P::Morphs, "Собрать морф правкой…", "Новый морф вершин или UV — разница между тем, что вышло, и тем, что было", "", when::model, |a, _| a.draft_morph(None)),

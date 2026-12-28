@@ -15,6 +15,7 @@ pub(super) mod port;
 mod shape;
 mod skeleton;
 mod soft;
+pub(super) mod stage;
 mod tool;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};

@@ -40,6 +40,8 @@ enum Press {
     Slide { taken: Taken, moved: Vec2, unit: f32, key: u64, changed: bool },
     /// Тянут ручку.
     Handle,
+    /// «Φ» тащит кость позы.
+    Bone { start: Vec3, moved: Vec2, unit: f32, changed: bool },
 }
 
 pub(super) struct OldView {
@@ -228,6 +230,9 @@ impl App {
 
     /// Поставить ручку посередине выбранного; без выбора она прячется.
     pub(super) fn show_old_handle(&mut self) {
+        if self.stage.is_some() {
+            return self.place_bone_handle();
+        }
         self.old.handle.at = if self.view.gizmo && self.playback.is_none() { self.old_taken().middle() } else { None };
         self.old.handle.hovered = None;
     }
@@ -240,6 +245,12 @@ impl App {
 
     /// Ручка следует за выбранным, если его сменили не мышью в 3D-виде.
     pub(super) fn refresh_old_handle(&mut self) {
+        if self.stage.is_some() {
+            if self.old.handle.at.is_some() {
+                self.place_bone_handle();
+            }
+            return;
+        }
         let key = self.handle_key();
         if key == self.old.placed {
             return;
@@ -520,7 +531,7 @@ impl App {
             return;
         }
         self.old_left(ui, now, rect, view, (over && pressed[0], down[0]), (travel, travel * scale * rate));
-        if response.double_clicked_by(LEFT) && over && !(keys.shift || keys.command || keys.alt) {
+        if response.double_clicked_by(LEFT) && over && self.stage.is_none() && !(keys.shift || keys.command || keys.alt) {
             let any = self.old_taken() != Taken::default();
             if self.view.kinds[2] && self.selected(List::Bones).is_some() {
                 self.run_command("Кости с потомками", ui.ctx());
@@ -566,6 +577,13 @@ impl App {
                 SelectTool::Face => self.point_face(view, at, mode),
                 SelectTool::Circle => self.arc_select(view, at, mode, false),
                 SelectTool::Ring if shown => self.arc_select(view, at, mode, true),
+                SelectTool::Ring if self.stage.is_some() => {
+                    if let Some(start) = self.stage_bone_at() {
+                        let unit = view.units_per_pixel(start);
+                        self.old.press = Some(Press::Bone { start, moved: Vec2::ZERO, unit, changed: false });
+                        return;
+                    }
+                }
                 SelectTool::Ring => {
                     let taken = self.old_taken();
                     if let Some(middle) = taken.middle() {
@@ -579,7 +597,7 @@ impl App {
                 SelectTool::Lasso => {}
                 _ => self.point_select(view, at, mode),
             }
-            if tool == SelectTool::Point {
+            if tool == SelectTool::Point && self.stage.is_none() {
                 // Указатель прыгает на ручку и сразу берётся за её середину.
                 self.show_old_handle();
                 if let Some(middle) = self.old.handle.at.and_then(|at| view.project(at.into())) {
@@ -606,8 +624,25 @@ impl App {
         let forward = self.camera.axes();
         let mut press = self.old.press.take();
         match &mut press {
+            Some(Press::Bone { start, moved, unit, changed }) => {
+                *moved += travel;
+                if travel != Vec2::ZERO {
+                    *changed = true;
+                    let to = *start + (forward.0 * moved.x - forward.1 * moved.y) * *unit;
+                    self.carry_bone(to, mode == SelectMode::Add);
+                }
+                if !down && !*changed {
+                    self.show_old_handle();
+                }
+            }
+            Some(Press::Handle) if self.stage.is_some() && travel != Vec2::ZERO && down => {
+                if let Some(pull) = self.old.handle.drag_bone(travel, turned) {
+                    self.pull_bone(pull, mode == SelectMode::Add);
+                }
+            }
             Some(Press::Handle) => {
-                if let Some(model) = &mut self.model
+                if self.stage.is_some() {
+                } else if let Some(model) = &mut self.model
                     && travel != Vec2::ZERO
                 {
                     self.old.handle.drag(travel, turned, model);
@@ -699,6 +734,9 @@ impl App {
 
     /// Применить найденное к выбору списка: пустая находка без клавиш снимает выбор.
     fn old_pick(&mut self, list: List, found: Vec<usize>, mode: SelectMode) {
+        if self.stage.is_some() && list == List::Bones {
+            return self.stage_pick(found.first().copied());
+        }
         let Some(model) = &mut self.model else { return };
         let picked = model.selection.of(list);
         match mode {

@@ -113,10 +113,9 @@ impl<'a> Window<'a> {
     }
 
     fn show_inside<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        let mut window = egui::Window::new(self.title).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
-        if let Some(id) = self.id {
-            window = window.id(id);
-        }
+        let id = self.id.unwrap_or_else(|| sabi_ui::classic::own(ctx, &self.title));
+        let mut window =
+            egui::Window::new(self.title).id(id).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
         if let Some(open) = self.open {
             window = window.open(open);
         }
@@ -136,7 +135,7 @@ impl<'a> Window<'a> {
     }
 
     fn show_apart<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        let id = self.id.unwrap_or_else(|| Id::unique(&self.title));
+        let id = self.id.unwrap_or_else(|| sabi_ui::classic::own(ctx, &self.title));
         let memory = id.with("отдельное окно");
         if self.open.as_ref().is_some_and(|open| !**open) {
             ctx.data_mut(|d| d.remove::<Memory>(memory));

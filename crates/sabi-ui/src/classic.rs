@@ -54,6 +54,24 @@ pub struct Classic<'a, C = ()> {
     pub tints: Vec<Color32>,
 }
 
+/// Метка окна, которое сейчас рисуется: у одинаковых окон двух 3D-видов она разная.
+fn mark() -> Id {
+    Id::unique("метка окна")
+}
+
+/// Дальше рисуются окна с этой меткой; ноль — главного окна.
+pub fn set_mark(ctx: &egui::Context, of: u8) {
+    ctx.data_mut(|d| d.insert_temp(mark(), of));
+}
+
+/// Имя, своё у каждой метки.
+pub fn own(ctx: &egui::Context, name: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    match ctx.data(|d| d.get_temp::<u8>(mark())).unwrap_or(0) {
+        0 => Id::unique(name),
+        of => Id::unique((of, name)),
+    }
+}
+
 /// Строки списка Windows.
 pub struct Rows<'r> {
     pub count: usize,
@@ -208,7 +226,7 @@ impl<'a, C> Classic<'a, C> {
     /// Подпись-ручка у поля: если потянуть её вбок, число меняется.
     pub fn grip(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> f32 {
         let enabled = enabled && !self.locked;
-        let id = Id::unique(("ручка", name));
+        let id = own(self.ui.ctx(), ("ручка", name));
         let response = self.ui.interact(rect, id, if enabled { Sense::drag() } else { Sense::hover() });
         let response = if enabled { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
         let painter = self.ui.painter();
@@ -235,7 +253,7 @@ impl<'a, C> Classic<'a, C> {
 
     pub fn field_aligned(&mut self, name: &str, rect: Rect, value: &str, enabled: bool, align: Align2) -> Option<String> {
         let enabled = enabled && !self.locked;
-        let id = Id::unique(("поле", name));
+        let id = own(self.ui.ctx(), ("поле", name));
         self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         if self.framed {
             let painter = self.ui.painter();
@@ -323,7 +341,7 @@ impl<'a, C> Classic<'a, C> {
     /// Раскрывающийся список. Возвращает выбранную строку.
     pub fn combo(&mut self, name: &str, rect: Rect, items: &[String], chosen: Option<usize>, enabled: bool) -> Option<usize> {
         let enabled = enabled && !self.locked;
-        let id = Id::unique(("список", name));
+        let id = own(self.ui.ctx(), ("список", name));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         let shown = chosen.and_then(|i| items.get(i)).map_or("", String::as_str);
         response.widget_info(|| {
@@ -446,7 +464,7 @@ impl<'a, C> Classic<'a, C> {
         rows: &Rows<'_>,
         menu: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> Option<(usize, egui::Modifiers)> {
-        let id = Id::unique(("перечень", name));
+        let id = own(self.ui.ctx(), ("перечень", name));
         let active = under_keys();
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
@@ -585,7 +603,7 @@ impl<C> Classic<'_, C> {
         enabled: bool,
     ) -> (Response, Option<f32>) {
         let enabled = enabled && !self.locked;
-        let id = Id::unique(("ползунок", name));
+        let id = own(self.ui.ctx(), ("ползунок", name));
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::slider(enabled, f64::from(value), name));
@@ -634,7 +652,7 @@ impl<C> Classic<'_, C> {
 
     /// Полоса прокрутки: `span` — видно, `total` — всего. Возвращает новое начало.
     pub fn scrollbar(&mut self, name: &str, rect: Rect, first: f32, span: f32, total: f32) -> Option<f32> {
-        let id = Id::unique(("прокрутка", name));
+        let id = own(self.ui.ctx(), ("прокрутка", name));
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, Sense::click_and_drag());
         self.ui.painter().rect_filled(rect, 0.0, Color32::from_gray(240));
