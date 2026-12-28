@@ -528,6 +528,7 @@ impl App {
             shadow: show.self_shadow.then(|| ((min + max) * 0.5, min.distance(max).max(0.1) * 0.65)),
             ground_shadow: (show.ground_shadow && self.camera.eye().y > 0.0).then_some([r, g, b, 1.0]),
             smooth: true,
+            late: false,
             edges: self.show_edges,
             edge_scale: show.edge_scale,
             time,

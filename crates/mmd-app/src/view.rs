@@ -141,7 +141,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
         app.view.targets[slot] = Some(Viewport { stale: false, target, texture });
     }
     let shown = app.shown();
-    let whole = app.effect_frame(lens, [w, h], shown, ctx);
+    let whole = app.effect_frame(slot, lens, [w, h], shown, ctx);
     let device = &app.gpu.device;
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D-вид") });
     let view = app.view.targets[slot].as_ref().expect("цель отрисовки только что создана");

@@ -22,7 +22,7 @@ pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<
     let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true, transparent };
     let ctx = app.view.ctx.clone().unwrap_or_default();
     app.writing = true;
-    let whole = app.effect_pixels(lens, [target.width, target.height], shown, &ctx);
+    let whole = app.effect_pixels(None, lens, [target.width, target.height], shown, &ctx);
     app.writing = false;
     let whole_image = |pixels| image::RgbaImage::from_raw(target.width, target.height, pixels).ok_or_else(|| "размер кадра".into());
     if let Some(mut pixels) = whole {

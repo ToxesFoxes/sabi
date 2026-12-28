@@ -500,17 +500,25 @@ impl App {
     /// Кадр сцены с эффектами, готовый к показу, или `None`, если их нет.
     pub(crate) fn effect_frame(
         &mut self,
+        slot: usize,
         lens: pmx_render::Lens,
         size: [u32; 2],
         shown: Shown,
         ctx: &egui::Context,
     ) -> Option<pmx_render::Picture> {
-        let pixels = self.effect_pixels(lens, size, shown, ctx)?;
+        let pixels = self.effect_pixels(Some(slot), lens, size, shown, ctx)?;
         Some(backdrop::upload(&pixels, size, &self.gpu, &self.renderer))
     }
 
-    /// То же точками BGRA.
-    pub(crate) fn effect_pixels(&mut self, lens: pmx_render::Lens, size: [u32; 2], shown: Shown, ctx: &egui::Context) -> Option<Vec<u8>> {
+    /// То же точками BGRA. `slot` — номер окна, а у картинок и видео его нет.
+    pub(crate) fn effect_pixels(
+        &mut self,
+        slot: Option<usize>,
+        lens: pmx_render::Lens,
+        size: [u32; 2],
+        shown: Shown,
+        ctx: &egui::Context,
+    ) -> Option<Vec<u8>> {
         #[cfg(windows)]
         {
             let scene = crate::effect_frame::Scene {
@@ -518,6 +526,7 @@ impl App {
                 project: &self.studio.project,
                 stage: &self.stage,
                 backs: &self.backs,
+                slot,
                 lens,
                 shown,
                 size,
@@ -528,6 +537,7 @@ impl App {
                 reload: self.settings.effects_reload,
                 options: self.options(),
             };
+
             let pixels = self.effects.render(&scene, ctx);
             let news = std::mem::take(&mut self.effects.live.news);
             news.into_iter().for_each(|text| self.fail(text));
@@ -538,7 +548,7 @@ impl App {
         }
         #[cfg(not(windows))]
         {
-            let _ = (lens, size, shown, ctx);
+            let _ = (slot, lens, size, shown, ctx);
             None
         }
     }

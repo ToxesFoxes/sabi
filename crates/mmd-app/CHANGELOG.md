@@ -15,6 +15,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Effects are compiled in the background on several cores, and compiled effects are kept on disk. Before, a scene with a heavy effect such as ray-mmd froze the window for up to half a minute, and Windows could close it as not responding; now the window keeps working, and the next time the effect opens at once.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is. The report has the last steps, the opened files and the name of the video card; nothing is sent anywhere.
 - A failed video card command shows a message instead of closing the program, and a file that cannot be read never leaves the window loading forever.
+- Scenes with effects are two to three times faster. The processor and the video card now work at the same time instead of waiting for each other, vertices are computed on all cores and are kept in video memory.
+- Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
 - Models in folders with simplified Chinese or Korean names are found again when a project is opened.
 - Pictures are saved with a transparent background, as in MikuMikuDance, with and without effects. Edges have no rim of the background color.
 - Mappings saved in `.emm` files are read by MikuMikuEffect.

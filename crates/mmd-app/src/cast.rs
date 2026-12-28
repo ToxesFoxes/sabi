@@ -3,14 +3,19 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use crate::backdrop::Backs;
 use mmd_scene::{Accessory, Asset, Id, Model, Project, Stage};
-use pmx_anim::{Pose, deform, morphed_materials};
+use pmx_anim::{Pose, deform_into, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
     Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, Picture, PrepareOptions, PreparedModel, RenderTarget,
     Renderer, StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
 };
+
+/// Меньшие куски работы дороже раздавать ядрам, чем считать.
+const PIECE: usize = 2048;
 
 /// Файл, прочитанный и подготовленный к показу: это можно делать мимо окна.
 pub struct Ready {
@@ -40,6 +45,8 @@ struct Figure {
     plain: Vec<MaterialDesc>,
     /// Что уже лежит в видеопамяти: цвета материалов записываются, только когда изменились.
     written: Option<Look>,
+    /// Вершины изменились, но в видеопамяти ещё прежние.
+    fresh: bool,
     bounds: (Vec3, Vec3),
     rest: Vec<MeshVertex>,
     /// Вершины нынешней позы и номер их последней записи.
@@ -130,6 +137,7 @@ impl Cast {
             screens,
             seen: None,
             written: None,
+            fresh: false,
             bounds: ready.prepared.bounds,
             rest: geometry(&ready.asset.pmx).0,
             posed: Vec::new(),
@@ -168,7 +176,7 @@ impl Cast {
             if !model.now.show.visible {
                 continue;
             }
-            figure.pose(queue, renderer, model, pose);
+            figure.pose(model, pose);
             let look = Look {
                 morphs: pose.morph_weights.clone(),
                 edge: model.edge_width,
@@ -181,7 +189,7 @@ impl Cast {
         }
         for accessory in &project.accessories {
             let Some(figure) = self.figures.get_mut(&accessory.id) else { continue };
-            figure.stand(queue, renderer, stage.accessory(&accessory.now));
+            figure.stand(stage.accessory(&accessory.now));
             let look =
                 Look { morphs: Vec::new(), edge: 0.0, edge_color, opacity: accessory.now.opacity, self_shadow: accessory.now.shadow };
             figure.paint(device, queue, renderer, look, None);
@@ -250,6 +258,10 @@ impl Cast {
             _ => None,
         };
         for figure in self.figures.values_mut() {
+            // Кадр с эффектами рисует не этот отрисовщик, и вершины ему не нужны.
+            if whole.is_none() && std::mem::take(&mut figure.fresh) {
+                renderer.write_vertices(queue, &figure.gpu, &figure.posed);
+            }
             figure.reflect(device, renderer, seen.as_ref());
         }
         let backcloths = &backs.cloths(settings, [target.width as f32, target.height as f32])[..];
@@ -330,19 +342,21 @@ fn is_screen(pmx: &mmd_format::pmx::Pmx, key: Option<TextureKey>) -> bool {
 }
 
 impl Figure {
-    fn pose(&mut self, queue: &wgpu::Queue, renderer: &Renderer, model: &Model, pose: &Pose) {
-        let posed = deform(&model.asset.pmx, pose);
-        let vertices: Vec<MeshVertex> = posed
-            .iter()
-            .zip(&self.rest)
-            .map(|(d, r)| MeshVertex { position: d.position, normal: d.normal, uv: d.uv, uv1: d.uv1, edge_scale: r.edge_scale })
-            .collect();
-        self.place(queue, renderer, &vertices);
-        self.posed = vertices;
+    fn pose(&mut self, model: &Model, pose: &Pose) {
+        let mut vertices = std::mem::take(&mut self.posed);
+        let rest = &self.rest;
+        deform_into(&model.asset.pmx, pose, &mut vertices, |i, d| MeshVertex {
+            position: d.position,
+            normal: d.normal,
+            uv: d.uv,
+            uv1: d.uv1,
+            edge_scale: rest.get(i).map_or(0.0, |r| r.edge_scale),
+        });
+        self.place(vertices);
         self.vertices += 1;
     }
 
-    fn stand(&mut self, queue: &wgpu::Queue, renderer: &Renderer, place: Mat4) {
+    fn stand(&mut self, place: Mat4) {
         let turn = place.inverse().transpose();
         let vertices: Vec<MeshVertex> = self
             .rest
@@ -353,14 +367,13 @@ impl Figure {
                 ..*v
             })
             .collect();
-        self.place(queue, renderer, &vertices);
+        self.place(vertices);
     }
 
-    fn place(&mut self, queue: &wgpu::Queue, renderer: &Renderer, vertices: &[MeshVertex]) {
-        renderer.write_vertices(queue, &self.gpu, vertices);
-        let points = vertices.iter().map(|v| Vec3::from(v.position)).filter(|p| p.is_finite());
-        self.bounds =
-            points.fold(None, |b: Option<(Vec3, Vec3)>, p| Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p))))).unwrap_or(self.bounds);
+    fn place(&mut self, vertices: Vec<MeshVertex>) {
+        let points = vertices.par_iter().with_min_len(PIECE).map(|v| Vec3::from(v.position)).filter(|p| p.is_finite());
+        self.bounds = points.map(|p| (p, p)).reduce_with(|(a, b), (c, d)| (a.min(c), b.max(d))).unwrap_or(self.bounds);
+        (self.posed, self.fresh) = (vertices, true);
     }
 
     fn paint(&mut self, _device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, look: Look, pose: Option<&Pose>) {

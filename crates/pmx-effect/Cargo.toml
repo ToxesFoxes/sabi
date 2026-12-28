@@ -9,6 +9,7 @@ license.workspace = true
 glam = "0.34.4"
 mmd-format = { path = "../mmd-format" }
 pmx-render = { path = "../pmx-render" }
+rayon = "1.12"
 
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "gif"] }

@@ -6,6 +6,7 @@ Your version is shown in Help → About.
 
 - The ten standard toon ramps have exactly the shades of MikuMikuDance; before, they were approximate.
 - With self shadow on, materials are shaded as in MikuMikuDance, including those that do not receive shadows.
+- Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
 - Effects are compiled in the background and kept on disk: the window no longer freezes, and an effect opens at once the next time.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is.
 - Fully transparent materials no longer cast shadows.

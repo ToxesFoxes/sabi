@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Mat4, Vec3, Vec4};
+use rayon::prelude::*;
+
 use pmx_render::{Lens, LineVertex, MaterialDesc, MeshVertex, TextureImage, TextureKey};
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
@@ -147,6 +149,8 @@ pub struct Frame<'a> {
     pub ground_shadow: Option<[f32; 4]>,
     /// Сглаживать края.
     pub smooth: bool,
+    /// Кадры идут подряд: можно отдать предыдущий, не дожидаясь этого.
+    pub late: bool,
     pub edges: bool,
     pub edge_scale: f32,
     /// Часы и время движения, секунды, и сколько прошло с прошлого кадра.
@@ -260,7 +264,9 @@ struct Main {
     smooth: bool,
     color: Target,
     depth: Target,
-    memory: IDirect3DSurface9,
+    /// Кадры, которые видеокарта переписывает в обычную память, и какой из них отправлен последним.
+    memory: [IDirect3DSurface9; 2],
+    sent: Cell<Option<usize>>,
 }
 
 fn element(stream: u16, offset: u16, kind: D3DDECLTYPE, usage: D3DDECLUSAGE, index: u8) -> D3DVERTEXELEMENT9 {
@@ -313,7 +319,12 @@ impl Engine {
                 ..Default::default()
             };
             let flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE | D3DCREATE_MULTITHREADED | D3DCREATE_NOWINDOWCHANGES;
-            let device = made(|out| d3d.CreateDevice(0, D3DDEVTYPE_HAL, window, flags as u32, &mut present, out))?;
+            let device = {
+                // Оверлей записи NVIDIA падает, если устройства создаются сразу в нескольких потоках.
+                static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+                let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+                made(|out| d3d.CreateDevice(0, D3DDEVTYPE_HAL, window, flags as u32, &mut present, out))?
+            };
 
             let uv = D3DDECLUSAGE_TEXCOORD;
             let mesh = [
@@ -402,12 +413,14 @@ impl Engine {
         let extra = (vertices.len() * size_of::<MoreVertex>()) as u32;
         let none = std::ptr::null_mut;
         unsafe {
-            let changing = (D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY) as u32;
-            let buffer = |size, usage| made(|out| self.device.CreateVertexBuffer(size, usage, 0, D3DPOOL_DEFAULT, out, none()));
+            let still = D3DUSAGE_WRITEONLY as u32;
+            // Каждую позу эффекты рисуют много раз. Буфер, который меняют с флагом DYNAMIC, лежит в обычной памяти,
+            // и видеокарта тянула бы вершины через шину в каждом проходе; управляемый переписывается к ней один раз.
+            let buffer = |size| made(|out| self.device.CreateVertexBuffer(size, still, 0, D3DPOOL_MANAGED, out, none()));
             let geometry = Geometry {
-                vertices: buffer(size, changing)?,
-                edges: buffer(size, changing)?,
-                more: buffer(extra, D3DUSAGE_WRITEONLY as u32)?,
+                vertices: buffer(size)?,
+                edges: buffer(size)?,
+                more: buffer(extra)?,
                 indices: made(|out| {
                     let usage = D3DUSAGE_WRITEONLY as u32;
                     self.device.CreateIndexBuffer(size_of_val(indices) as u32, usage, D3DFMT_INDEX32, D3DPOOL_DEFAULT, out, none())
@@ -433,7 +446,7 @@ impl Engine {
         mesh.posed.clear();
         mesh.posed.extend_from_slice(vertices);
         match &mesh.geometry {
-            Some(g) if g.vertex_count as usize == vertices.len() => Ok(fill(&g.vertices, vertices, D3DLOCK_DISCARD as u32)?),
+            Some(g) if g.vertex_count as usize == vertices.len() => Ok(fill(&g.vertices, vertices, 0)?),
             _ => Ok(()),
         }
     }
@@ -471,7 +484,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Нарисовать кадр: точки BGRA, строка за строкой.
+    /// Нарисовать кадр: точки BGRA, строка за строкой. При `frame.late` отдаётся предыдущий, уже готовый:
+    /// процессор не ждёт видеокарту, и они работают одновременно.
     pub fn render(&mut self, frame: &Frame) -> Result<Vec<u8>, Failure> {
         unsafe { self.device.TestCooperativeLevel()? };
         let size = (frame.width.clamp(1, 8192), frame.height.clamp(1, 8192));
@@ -506,8 +520,12 @@ impl Engine {
         result?;
 
         unsafe {
-            self.device.GetRenderTargetData(&main.color.surface, &main.memory)?;
-            read(&main.memory, size, 4)
+            let previous = main.sent.get();
+            let now = previous.map_or(0, |i| 1 - i);
+            self.device.GetRenderTargetData(&main.color.surface, &main.memory[now])?;
+            main.sent.set(Some(now));
+            let memory = &main.memory[previous.filter(|_| frame.late).unwrap_or(now)];
+            read(memory, size, 4)
         }
     }
 
@@ -525,7 +543,8 @@ impl Engine {
             smooth,
             color,
             depth: self.make_depth(size, D3DFMT_D24S8)?,
-            memory: memory_surface(&self.device, size, D3DFMT_A8R8G8B8)?,
+            memory: [memory_surface(&self.device, size, D3DFMT_A8R8G8B8)?, memory_surface(&self.device, size, D3DFMT_A8R8G8B8)?],
+            sent: Cell::new(None),
         })
     }
 
@@ -556,8 +575,9 @@ impl Engine {
         let per_pixel = 2.0 / (frame.lens.projection.y_axis.y * frame.height.max(1) as f32) * pixels;
         let grown: Vec<MeshVertex> = mesh
             .posed
-            .iter()
+            .par_iter()
             .zip(&thickness)
+            .with_min_len(2048)
             .map(|(v, t)| {
                 let at = Vec3::from(v.position);
                 let away = away.dot(at.extend(1.0)).max(0.0);
@@ -565,7 +585,7 @@ impl Engine {
             })
             .collect();
         if grown.len() == geometry.vertex_count as usize {
-            fill(&geometry.edges, &grown, D3DLOCK_DISCARD as u32)?;
+            fill(&geometry.edges, &grown, 0)?;
         }
         Ok(())
     }
@@ -879,14 +899,13 @@ impl Engine {
         self.set_material(effect, mesh, object, index)?;
         // Толщину, которую эффект считает сам, нельзя добавить дважды.
         let grown = stage == Stage::Edge && !effect.sizes_edges();
-        self.run(effect, technique, &|| Ok(()), &|_| unsafe {
-            // Карта теней MMD лежит в первой ячейке: многие эффекты берут её оттуда.
-            if stage == Stage::ObjectShadowed && self.basic_slot_free(effect) {
-                let map = self.shadow.texture.as_ref().map(base).transpose()?;
-                self.device.SetTexture(0, map.as_ref())?;
-            }
-            self.draw_mesh(mesh, index, grown)
-        })
+        // Карта теней MMD лежит в первой ячейке: многие эффекты берут её оттуда. Класть её надо до прохода:
+        // если первая ячейка нужна самому эффекту, в ней должна оказаться его картинка.
+        let map = self.shadow.texture.as_ref().filter(|_| stage == Stage::ObjectShadowed).map(base).transpose()?;
+        unsafe { self.device.SetTexture(0, map.as_ref())? };
+        self.run(effect, technique, &|| Ok(()), &|_| self.draw_mesh(mesh, index, grown))?;
+        unsafe { self.device.SetTexture(0, None)? };
+        Ok(())
     }
 
     /// Грани одного материала с теми состояниями, что уже поставлены.
@@ -950,11 +969,6 @@ impl Engine {
         })
     }
 
-    /// Просит ли эффект карту теней по номеру ячейки, а не параметром.
-    fn basic_slot_free(&self, effect: &Effect) -> bool {
-        !effect.roles.iter().any(|(_, r)| *r == Role::Texture(Slot::Shadow))
-    }
-
     /// Выполнить технику: по сценарию или просто все проходы подряд.
     fn run(
         &self,
@@ -966,6 +980,7 @@ impl Engine {
         let pass = |i: usize| {
             self.bind()?;
             let mut result = Ok(());
+
             effect.raw.with_pass(technique.handle, i, || {
                 result = if technique.passes[i].buffer { self.draw_quad() } else { geometry(i) };
             });

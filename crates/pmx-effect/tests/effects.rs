@@ -100,6 +100,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         shadow: None,
         ground_shadow: None,
         smooth: true,
+        late: false,
         edges: false,
         edge_scale: 1.0,
         time: 0.0,
@@ -451,4 +452,48 @@ fn effects_are_compiled_aside_and_kept() {
     let error = again.get(&side).code.clone().unwrap_err();
     assert!(error.contains("error X3") && error.contains("b.fxsub("), "{error}");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_shadow_map_does_not_replace_the_picture_of_an_effect() {
+    let Some(mut stand) = Stand::new("slot") else { return };
+    // Своя картинка в первой ячейке: MMD держит там карту теней, но эффект её перекрывает.
+    let own = stand.write(
+        "own.fx",
+        "float4x4 m : WORLDVIEWPROJECTION;
+        texture Paint : RENDERCOLORTARGET<int Width=4; int Height=4;>;
+        texture Depth : RENDERDEPTHSTENCILTARGET<int Width=4; int Height=4;>;
+        sampler S = sampler_state { texture = <Paint>; };
+        float4 Green = float4(0, 1, 0, 1);
+        float4 vs(float4 p : POSITION) : POSITION { return mul(p, m); }
+        float4 ps() : COLOR { return tex2D(S, float2(0.5, 0.5)); }
+        technique A<string MMDPass=\"object_ss\"; string Script=\"RenderColorTarget0=Paint;RenderDepthStencilTarget=Depth;\"
+            \"ClearSetColor=Green;Clear=Color;RenderColorTarget0=;RenderDepthStencilTarget=;Pass=P;\";> {
+            pass P { VertexShader = compile vs_3_0 vs(); PixelShader = compile ps_3_0 ps(); }
+        }",
+    );
+    // А безымянный сэмплер первой ячейки видит саму карту.
+    let theirs = stand.write(
+        "map.fx",
+        "float4x4 m : WORLDVIEWPROJECTION; sampler S : register(s0);
+        float4 vs(float4 p : POSITION) : POSITION { return mul(p, m); }
+        float4 ps() : COLOR { return float4(tex2D(S, float2(0.01, 0.01)).r > 0.9, 0, 0, 1); }
+        technique A<string MMDPass=\"object_ss\";> { pass P { VertexShader = compile vs_3_0 vs(); PixelShader = compile ps_3_0 ps(); } }",
+    );
+    for (path, wanted) in [(own, [0, 255, 0]), (theirs, [255, 0, 0])] {
+        let effect = stand.engine.load(&path).unwrap();
+        let picture = stand.draw(Paint::One(effect), None, |f| f.shadow = Some((Vec3::ZERO, 20.0)));
+        assert_eq!(at(&picture, SIZE / 2, SIZE / 2), wanted, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_late_frame_is_the_previous_one() {
+    let Some(mut stand) = Stand::new("late") else { return };
+    let mut corner =
+        |blue: f32, late: bool| at(&stand.draw(Paint::Plain, None, |f| (f.background, f.late) = ([0.0, 0.0, blue], late)), 2, 2)[2];
+    assert_eq!(corner(1.0, true), 255, "предыдущего ещё нет");
+    assert_eq!(corner(0.0, true), 255);
+    assert_eq!(corner(1.0, true), 0);
+    assert_eq!(corner(0.0, false), 0, "точный кадр не отстаёт");
 }

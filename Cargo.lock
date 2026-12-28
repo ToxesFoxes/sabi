@@ -1984,6 +1984,7 @@ dependencies = [
  "pmx-anim",
  "pmx-effect",
  "pmx-render",
+ "rayon",
  "rfd",
  "sabi-ui",
  "serde",
@@ -2726,6 +2727,7 @@ version = "0.6.0"
 dependencies = [
  "glam 0.34.4",
  "mmd-format",
+ "rayon",
 ]
 
 [[package]]
@@ -2785,6 +2787,7 @@ dependencies = [
  "mmd-format",
  "pmx-doc",
  "pmx-render",
+ "rayon",
  "windows",
 ]
 

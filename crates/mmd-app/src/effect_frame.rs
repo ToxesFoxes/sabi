@@ -20,6 +20,9 @@ use crate::effects::{Answer, Effects, Tab, file_name, objects};
 /// Аксессуар в MMD вдесятеро больше своего файла, и эффекты видят этот размер в его матрице.
 const ACCESSORY: f32 = 10.0;
 
+/// Кадры чаще этого считаются идущими подряд.
+const STREAM: Duration = Duration::from_millis(60);
+
 /// Что о фигуре уже знает движок.
 struct Sent {
     asset: Arc<Asset>,
@@ -65,6 +68,8 @@ pub struct Live {
     /// Прошлый кадр для текстур `screen.bmp`.
     screen: Option<TextureImage>,
     started: Instant,
+    /// Когда и для какого окна рисовался прошлый кадр.
+    drawn: Option<(Instant, Option<usize>)>,
     last: f32,
     motion: f32,
     pub pointer: Pointer,
@@ -91,6 +96,7 @@ impl Default for Live {
             cloths: HashMap::new(),
             screen: None,
             started: Instant::now(),
+            drawn: None,
             last: 0.0,
             motion: 0.0,
             pointer: Pointer::default(),
@@ -109,6 +115,8 @@ pub struct Scene<'a> {
     pub project: &'a Project,
     pub stage: &'a Stage,
     pub backs: &'a Backs,
+    /// Номер окна вида.
+    pub slot: Option<usize>,
     pub lens: Lens,
     pub shown: Shown,
     pub size: [u32; 2],
@@ -432,6 +440,12 @@ impl Effects {
                 }
             }
         }
+        // Пока кадры идут подряд, показывается предыдущий, а когда сцена остановится — ещё раз, уже точный.
+        let late = !scene.wait
+            && self.live.drawn.replace((Instant::now(), scene.slot)).is_some_and(|(t, s)| s == scene.slot && t.elapsed() < STREAM);
+        if late {
+            ctx.request_repaint_after(STREAM * 2);
+        }
         let light = scene.cast.light(project, scene.shown);
         let lines = crate::cast::grid();
         let split = project.settings.accessories_after.min(project.accessories.len());
@@ -447,6 +461,7 @@ impl Effects {
             shadow: light.reach,
             ground_shadow: light.ground,
             smooth: scene.smooth,
+            late,
             edges: scene.shown.finish,
             edge_scale: 1.0,
             time,

@@ -1,7 +1,11 @@
 //! Деформация модели по готовой позе: морфы вершин и UV, затем привязка
 //! вершин к костям.
 
+use std::collections::HashMap;
+
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use rayon::prelude::*;
+
 use mmd_format::pmx::{Material, MaterialOffset, MaterialOp, MorphOffsets, Pmx, Skinning};
 
 use crate::rig::Pose;
@@ -73,62 +77,60 @@ fn deform_vertex(skinning: &Skinning, skin: &[Mat4], position: Vec3, normal: Vec
     (blended.transform_point3(position), blended.transform_vector3(normal).normalize_or_zero())
 }
 
+/// Меньшие куски работы дороже раздавать ядрам, чем считать.
+const PIECE: usize = 2048;
+
 /// Рассчитать вершины модели в позе.
 pub fn deform(pmx: &Pmx, pose: &Pose) -> Vec<Deformed> {
-    let mut out: Vec<Deformed> =
-        pmx.vertices.iter().map(|v| Deformed { position: v.position, normal: v.normal, uv: v.uv, uv1: v.additional_uv[0] }).collect();
+    let mut out = Vec::new();
+    deform_into(pmx, pose, &mut out, |_, vertex| vertex);
+    out
+}
 
-    // Морфы меняют вершины ещё в исходной позе.
-    for (morph, &weight) in pmx.morphs.iter().zip(&pose.morph_weights) {
-        if weight == 0.0 {
-            continue;
+/// То же сразу в готовом для показа виде: `make` получает номер вершины и саму вершину.
+/// Список переиспользуется: у больших моделей новая память на каждый кадр дороже самого счёта.
+pub fn deform_into<T: Send>(pmx: &Pmx, pose: &Pose, out: &mut Vec<T>, make: impl Fn(usize, Deformed) -> T + Sync) {
+    let skinned = |i: usize, mut vertex: Deformed| {
+        let skinning = &pmx.vertices[i].skinning;
+        let (position, normal) = deform_vertex(skinning, &pose.skin, Vec3::from(vertex.position), Vec3::from(vertex.normal));
+        // Битая привязка не должна давать нечисловых координат: вершина остаётся на месте.
+        if position.is_finite() {
+            vertex.position = position.into();
+            vertex.normal = normal.into();
         }
+        make(i, vertex)
+    };
+    let rest = |i: usize| {
+        let v = &pmx.vertices[i];
+        Deformed { position: v.position, normal: v.normal, uv: v.uv, uv1: v.additional_uv[0] }
+    };
+    (0..pmx.vertices.len()).into_par_iter().with_min_len(PIECE).map(|i| skinned(i, rest(i))).collect_into_vec(out);
+
+    // Морфы меняют вершины ещё в исходной позе. Тронутых мало, и они считаются заново.
+    let mut touched: HashMap<usize, Deformed> = HashMap::new();
+    for (morph, &weight) in pmx.morphs.iter().zip(&pose.morph_weights).filter(|(_, w)| **w != 0.0) {
         match &morph.offsets {
             MorphOffsets::Vertex(offsets) => {
-                for offset in offsets {
-                    if let Some(vertex) = out.get_mut(offset.vertex as usize) {
-                        for axis in 0..3 {
-                            vertex.position[axis] += offset.offset[axis] * weight;
-                        }
+                for offset in offsets.iter().filter(|o| (o.vertex as usize) < pmx.vertices.len()) {
+                    let vertex = touched.entry(offset.vertex as usize).or_insert_with_key(|i| rest(*i));
+                    for axis in 0..3 {
+                        vertex.position[axis] += offset.offset[axis] * weight;
                     }
                 }
             }
             MorphOffsets::Uv { channel, offsets } if *channel <= 1 => {
-                for offset in offsets {
-                    let Some(vertex) = out.get_mut(offset.vertex as usize) else { continue };
-                    if *channel == 0 {
-                        vertex.uv[0] += offset.offset[0] * weight;
-                        vertex.uv[1] += offset.offset[1] * weight;
-                    } else {
-                        for axis in 0..4 {
-                            vertex.uv1[axis] += offset.offset[axis] * weight;
-                        }
-                    }
+                for offset in offsets.iter().filter(|o| (o.vertex as usize) < pmx.vertices.len()) {
+                    let vertex = touched.entry(offset.vertex as usize).or_insert_with_key(|i| rest(*i));
+                    let to = if *channel == 0 { &mut vertex.uv[..] } else { &mut vertex.uv1[..] };
+                    to.iter_mut().zip(offset.offset).for_each(|(value, by)| *value += by * weight);
                 }
             }
             _ => {}
         }
     }
-
-    // Привязка к костям — самая тяжёлая часть, поэтому она делится между ядрами процессора.
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
-    let chunk = out.len().div_ceil(threads).max(1024);
-    std::thread::scope(|scope| {
-        for (deformed, source) in out.chunks_mut(chunk).zip(pmx.vertices.chunks(chunk)) {
-            scope.spawn(move || {
-                for (vertex, original) in deformed.iter_mut().zip(source) {
-                    let (position, normal) =
-                        deform_vertex(&original.skinning, &pose.skin, Vec3::from(vertex.position), Vec3::from(vertex.normal));
-                    // Битая привязка не должна давать нечисловых координат: вершина остаётся на месте.
-                    if position.is_finite() {
-                        vertex.position = position.into();
-                        vertex.normal = normal.into();
-                    }
-                }
-            });
-        }
-    });
-    out
+    for (i, vertex) in touched {
+        out[i] = skinned(i, vertex);
+    }
 }
 
 /// Окраска картинок материала морфами: множитель и добавка для текстуры, сферы и toon.

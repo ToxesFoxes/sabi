@@ -62,6 +62,8 @@ fn shot() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         (0..3).for_each(|_| harness.step());
     }
+    // Кадр с эффектами показывается на шаг позже.
+    (0..3).for_each(|_| harness.step());
     // Перенос панели, пойманный на полпути: «откуда x, y, куда x, y».
     if let Some(way) = get("SABI_DRAG") {
         let n: Vec<f32> = way.split(',').map(|v| v.parse().unwrap()).collect();

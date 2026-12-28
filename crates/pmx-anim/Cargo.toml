@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 glam = "0.34"
 mmd-format = { path = "../mmd-format" }
+rayon = "1.12"
