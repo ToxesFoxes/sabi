@@ -5,15 +5,16 @@ use eframe::egui::{
     RichText, Sense, Slider, Stroke, Ui, vec2,
 };
 use mmd_scene::{BoneRef, Channel, Panel, Target};
-use sabi_ui::dock::{self, Act, Dock, Host, Spot, Whereabouts};
+use sabi_ui::dock::{self, Act, Host, Whereabouts};
 use sabi_ui::icons::{self, Icon};
+use sabi_ui::layouts as shared;
 
 use crate::app::App;
 use crate::command::Command as C;
 use crate::curve;
 use crate::dialogs::Dialog;
 use crate::i18n::shown;
-use crate::layouts;
+use crate::layouts::{self, Dance};
 use crate::theme::accent;
 use crate::timeline::{self, Look};
 
@@ -88,63 +89,11 @@ impl Host for Panels<'_> {
     }
 
     fn menu(&mut self, ui: &mut Ui, key: &str, place: &Whereabouts<'_>) -> Option<Act> {
-        let mut act = None;
-        ui.set_min_width(200.0);
-        let locked = &mut self.app.settings.layouts.locked;
-        if !place.floating {
-            let text = if place.expanded { t!("вернуть размер") } else { t!("развернуть") };
-            if ui.button(text).on_hover_text(t!("То же — двойной щелчок по вкладке.")).clicked() {
-                act = Some(Act::Expand(key.into()));
-            }
-        }
-        ui.add_enabled_ui(!*locked, |ui| {
-            if place.floating {
-                if ui.button(t!("вернуть в главное окно")).clicked() {
-                    act = Some(Act::Put(key.into(), Spot::Edge(dock::Side::Right)));
-                }
-            } else if ui.button(t!("в отдельное окно")).clicked() {
-                let size = if key == "view" { [960.0, 570.0] } else { [420.0, 480.0] };
-                act = Some(Act::Put(key.into(), Spot::Window { place: None, size }));
-            }
-            ui.menu_button(t!("к краю окна"), |ui| {
-                for (text, side) in [
-                    (t!("слева"), dock::Side::Left),
-                    (t!("справа"), dock::Side::Right),
-                    (t!("сверху"), dock::Side::Top),
-                    (t!("снизу"), dock::Side::Bottom),
-                ] {
-                    if ui.button(text).clicked() {
-                        act = Some(Act::Put(key.into(), Spot::Edge(side)));
-                    }
-                }
-            });
-            ui.menu_button(t!("добавить вкладку"), |ui| {
-                for (other, _) in layouts::PANELS.iter().filter(|p| p.0 != key) {
-                    if ui.button(layouts::title(other)).clicked() {
-                        act = Some(Act::Put((*other).into(), Spot::Tab { beside: key.into(), index: usize::MAX }));
-                    }
-                }
-            });
-            ui.separator();
-            if ui.button(t!("закрыть панель")).clicked() {
-                act = Some(Act::Close(key.into()));
-            }
-        });
-        ui.separator();
-        ui.checkbox(locked, t!("закрепить панели"));
-        if act.is_some() {
-            ui.close();
-        }
-        act
+        shared::panel_menu::<Dance>(ui, &mut self.app.settings.layouts.locked, key, place)
     }
 
     fn empty(&mut self, ui: &mut Ui) -> Option<Act> {
-        ui.weak(t!("Все панели закрыты."));
-        ui.add_space(6.0);
-        layouts::PANELS
-            .iter()
-            .find(|(key, _)| ui.button(layouts::title(key)).clicked())
-            .map(|(key, _)| Act::Put((*key).into(), Spot::Edge(dock::Side::Left)))
+        shared::empty::<Dance>(ui)
     }
 
     fn window(&mut self, ctx: &egui::Context) {
@@ -162,76 +111,11 @@ fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Куда встаёт панель, открытая из списка: вкладкой к похожей, а без неё — к своему краю.
-fn home(dock: &Dock, key: &str) -> Spot {
-    const SIDE: [&str; 8] = ["properties", "bone", "face", "model", "camera", "light", "shadow", "accessory"];
-    let (kin, side): (&[&str], _) = match key {
-        "scene" => (&[], dock::Side::Left),
-        "view" => (&[], dock::Side::Right),
-        "timeline" | "curve" | "playback" => (&[], dock::Side::Bottom),
-        _ => (&SIDE, dock::Side::Right),
-    };
-    match kin.iter().find(|k| dock.has(k) && !dock.is_floating(k)) {
-        Some(beside) => Spot::Tab { beside: (*beside).into(), index: usize::MAX },
-        None => Spot::Edge(side),
-    }
-}
-
 /// Список макетов и то, что с ними делают.
 fn layout_menu(app: &mut App, ui: &mut Ui) {
-    let own = &app.settings.layouts;
-    let name = format!("{}{}", own.title(&own.current), if own.is_moved() { " *" } else { "" });
-    let response = ui.menu_button(t!("макет: {}", name), |ui| {
-        ui.set_min_width(230.0);
-        let layouts = &mut app.settings.layouts;
-        let mine: Vec<String> = layouts.own.iter().map(|o| o.name.clone()).collect();
-        let mut pick = |ui: &mut Ui, key: &str| {
-            if ui.selectable_label(layouts.current == key, layouts.title(key)).clicked() {
-                layouts.current = key.into();
-                app.dock.calm();
-                ui.close();
-            }
-        };
-        layouts::READY.iter().for_each(|key| pick(ui, key));
-        if !mine.is_empty() {
-            ui.separator();
-            mine.iter().for_each(|key| pick(ui, key));
-        }
-        ui.separator();
-        let (is_own, moved, current) = (layouts.is_own(&layouts.current), layouts.is_moved(), layouts.current.clone());
-        if ui.button(t!("сохранить как…")).clicked() {
-            app.dialogs.push(Dialog::LayoutName(String::new(), None));
-        }
-        if is_own {
-            if ui.add_enabled(moved, Button::new(t!("сохранить изменения"))).clicked() {
-                layouts.save();
-            }
-            if ui.button(t!("переименовать…")).clicked() {
-                app.dialogs.push(Dialog::LayoutName(current.clone(), Some(current.clone())));
-            }
-            if ui.button(t!("удалить макет…")).clicked() {
-                app.dialogs.push(Dialog::DeleteLayout(current));
-            }
-        }
-        if ui.add_enabled(moved, Button::new(t!("вернуть как было"))).clicked() {
-            layouts.reset();
-        }
-        ui.separator();
-        ui.menu_button(t!("панели"), |ui| {
-            let mut dock = layouts.now();
-            let room = app.dock.area().unwrap_or(ui.ctx().content_rect());
-            for (key, _) in layouts::PANELS {
-                let mut on = dock.has(key);
-                if ui.checkbox(&mut on, layouts::title(key)).changed() {
-                    let act = if on { Act::Put(key.into(), home(&dock, key)) } else { Act::Close(key.into()) };
-                    dock.apply(&act, &mut app.dock, room, &layouts::MAIN);
-                    layouts.set(dock.clone());
-                }
-            }
-        });
-        ui.checkbox(&mut layouts.locked, t!("закрепить панели"));
-    });
-    response.response.on_hover_text(t!("Панели перетаскивают за вкладки: к краям других панелей, вкладкой к ним или мимо окна."));
+    if let Some(question) = shared::menu(ui, &mut app.settings.layouts, &mut app.dock) {
+        app.dialogs.push(Dialog::Layout(question));
+    }
 }
 
 // ─────────────── мелочи ───────────────

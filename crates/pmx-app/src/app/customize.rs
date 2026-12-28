@@ -273,16 +273,17 @@ impl App {
         });
         super::modern::name_views(ui, &mut next);
         section(ui, t!("Панели"));
-        for (on, title) in [
-            (&mut next.show_toolbar, t!("Панель кнопок")),
-            (&mut next.show_lists, t!("Списки")),
-            (&mut next.show_properties, t!("Свойства выбранного")),
-            (&mut next.show_view_tools, t!("Полоса инструментов 3D-вида")),
-            (&mut next.lists_right, t!("Списки справа от 3D-вида")),
-        ] {
-            ui.checkbox(on, title);
+        ui.checkbox(&mut next.show_toolbar, t!("Панель кнопок"));
+        ui.checkbox(&mut next.show_view_tools, t!("Полоса инструментов 3D-вида"));
+        if next.layout == Layout::Legacy {
+            ui.checkbox(&mut next.show_lists, t!("Списки"));
+            ui.checkbox(&mut next.show_properties, t!("Свойства выбранного"));
+            ui.checkbox(&mut next.lists_right, t!("Списки справа от 3D-вида"));
+            ui.weak(t!("Ширину панелей меняют, потянув за край."));
+        } else {
+            ui.checkbox(&mut next.layouts.locked, t!("Закрепить панели"));
+            ui.weak(t!("Панели перетаскивают за вкладки, а открывают и сохраняют в меню «Макет» справа вверху."));
         }
-        ui.weak(t!("Ширину панелей меняют, потянув за край."));
         if next != self.settings {
             self.change_settings(next, &ui.ctx().clone());
         }

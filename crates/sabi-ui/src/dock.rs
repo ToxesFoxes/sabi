@@ -545,6 +545,9 @@ pub fn show(ui: &mut Ui, dock: &mut Dock, state: &mut State, options: &Options<'
             acts.extend(host.empty(&mut child));
         }
     }
+    // Главная панель — последней: правки из остальных панелей видны в ней в том же кадре.
+    let late = |tabs: &[String], active: usize| options.main.first().is_some_and(|m| tabs.get(active).is_some_and(|t| t == m));
+    groups.sort_by_key(|g| late(&g.tabs, g.active));
     for group in &groups {
         show_group(ui, group, dock, state, options, host, false, &mut acts);
     }
@@ -811,7 +814,9 @@ fn tab_center(ctx: &egui::Context, key: &str) -> Option<f32> {
 fn windows(ui: &Ui, dock: &mut Dock, state: &mut State, options: &Options<'_>, host: &mut dyn Host, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     state.opened.retain(|o| dock.floats.iter().any(|f| f.tabs[0] == o.tabs[0]));
-    for i in 0..dock.floats.len() {
+    let mut order: Vec<usize> = (0..dock.floats.len()).collect();
+    order.sort_by_key(|i| options.main.first().is_some_and(|m| dock.floats[*i].tabs.iter().any(|t| t == m)));
+    for i in order {
         let float = dock.floats[i].clone();
         let opened = match state.opened.iter().find(|o| o.tabs[0] == float.tabs[0]) {
             Some(opened) => opened.clone(),

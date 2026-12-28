@@ -74,6 +74,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let keys = self.keys.of("Найти команду…").to_owned();
                 let button = egui::Button::new(egui::RichText::new(t!("Найти команду или объект…")).weak()).shortcut_text(keys);
+                self.layout_menu(ui);
                 if ui.available_width() > 260.0 && ui.add(button.min_size(egui::vec2(250.0, 0.0))).clicked() {
                     self.palette.open();
                 }
@@ -196,23 +197,11 @@ impl App {
         if self.playback.is_some() {
             egui::Panel::bottom("воспроизведение").show(ui, |ui| self.playback_bar(ui));
         }
-        if self.bare {
+        // В новом виде остальное — перетаскиваемые панели.
+        if self.bare || !legacy {
             return;
         }
         let side = |id: &'static str| if show.lists_right { egui::Panel::right(id) } else { egui::Panel::left(id) };
-        if !legacy {
-            if show.show_lists {
-                side("модель").resizable(true).default_size(300.0).min_size(240.0).show(ui, |ui| {
-                    self.sections(ui);
-                    ui.separator();
-                    self.section_list(ui);
-                });
-            }
-            if show.show_properties {
-                self.inspector(ui);
-            }
-            return;
-        }
         if show.show_lists {
             side("списки").resizable(true).default_size(340.0).min_size(240.0).show(ui, |ui| {
                 self.legacy_tabs(ui);
@@ -251,7 +240,8 @@ impl App {
                 self.request(Pending::Open(path), ctx);
             }
         }
-        if self.pending.is_none() {
+        // Пока тащат панель, Escape отменяет перенос, а не выбор.
+        if self.pending.is_none() && !self.dock.is_dragging() {
             self.shortcuts(ctx);
         }
     }
@@ -287,8 +277,17 @@ impl App {
     }
 
     pub(super) fn toggle_view_window(&mut self) {
-        self.settings.view_window ^= true;
-        self.store_settings();
+        if self.legacy() {
+            self.settings.view_window ^= true;
+            self.store_settings();
+        } else {
+            self.view_apart(!self.is_view_apart());
+        }
+    }
+
+    /// 3D-вид сейчас в своём окне.
+    pub(super) fn is_view_apart(&self) -> bool {
+        if self.legacy() { self.settings.view_window } else { self.settings.layouts.now().is_floating("view") }
     }
 
     pub(super) fn status(&mut self, ui: &mut egui::Ui) {

@@ -236,7 +236,8 @@ pub fn window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut UvTools) {
     }
 }
 
-fn contents(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut UvTools) {
+/// То же без окна.
+pub fn contents(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut UvTools) {
     let count = model.doc.pmx().materials.len();
     if count == 0 {
         ui.weak(t!("В модели нет материалов: развёртку показать не на чем."));

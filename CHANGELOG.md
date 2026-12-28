@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- New look: every part of the window is a panel you can move. Drag a tab to another edge, into another panel or out of the window; drag the border between panels to resize them; double-click a tab to expand it.
+- Layouts keep the arrangement of panels. Five are ready-made (Standard, Bones and physics, Mesh and UV, Morphs and materials, Viewing), and you can save your own. The menu is at the top right.
+- Any list can be opened as its own panel next to the others. The UV map and the edit history can be panels too.
 - Models drawn through post effects have smooth edges, as in MikuMikuEffect.
 
 ## 0.5.0 — 2026-12-27

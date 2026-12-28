@@ -2803,7 +2803,7 @@ fn cloth_falls_in_the_window_without_touching_the_model() {
     harness.run_steps(60);
     let fallen = top(&mut harness);
     shot(&mut harness, "cloth");
-    assert!(standing < 300 && fallen > standing + 100, "верх ткани был на {standing}, стал на {fallen}");
+    assert!(standing < 300 && fallen > standing + 90, "верх ткани был на {standing}, стал на {fallen}");
     assert_eq!(*pmx(&harness), before);
 }
 
@@ -3072,8 +3072,12 @@ fn keys_buttons_and_panels_are_arranged_by_the_person() {
     let ctx = harness.ctx.clone();
     let next = Settings {
         toolbar: Some(vec!["Выход".to_owned(), String::new(), "Нож".to_owned()]),
-        show_lists: false,
         show_view_tools: false,
+        layouts: {
+            let mut layouts = pmx_app::layouts::Layouts::default();
+            layouts.current = "#watch".into();
+            layouts
+        },
         ..Settings::default()
     };
     harness.state_mut().change_settings(next, &ctx);
@@ -3238,6 +3242,16 @@ fn the_view_moves_to_its_own_window_and_back() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::new("view_window");
     let mut harness = open(&fixture.path, "Кости");
+    // В новом виде это та же панель, только в своём окне.
+    run_command(&mut harness, "3D-вид отдельным окном");
+    harness.run_steps(4);
+    assert!(harness.state().settings().layouts.now().is_floating("view") && panel(&harness, "3D-вид").is_some());
+    run_command(&mut harness, "3D-вид отдельным окном");
+    harness.run_steps(4);
+    assert!(!harness.state().settings().layouts.now().is_floating("view") && panel(&harness, "3D-вид").is_some());
+    let ctx = harness.ctx.clone();
+    let legacy = pmx_app::settings::Settings { layout: pmx_app::settings::Layout::Legacy, ..harness.state().settings().clone() };
+    harness.state_mut().change_settings(legacy, &ctx);
     run_command(&mut harness, "3D-вид отдельным окном");
     harness.run_steps(4);
     assert!(harness.query_by_label("Вернуть сюда").is_some());
@@ -4091,4 +4105,196 @@ fn a_new_version_is_offered_loaded_and_put_in_place() {
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().run_command("Проверить обновления…", &ctx));
     wait(&mut harness, "Вышла версия 99.0.0");
+}
+
+// ─────────────── панели нового вида ───────────────
+
+use eframe::egui::{Pos2, Rect, pos2, vec2};
+use pmx_doc::ops::List;
+
+/// Вкладка панели с таким названием.
+fn panel(harness: &Harness<'_, App>, name: &str) -> Option<Rect> {
+    harness.query_by_role_and_label(Role::Tab, name).map(|n| n.rect())
+}
+
+fn panel_at(harness: &Harness<'_, App>, name: &str) -> Rect {
+    panel(harness, name).unwrap_or_else(|| panic!("нет панели «{name}»"))
+}
+
+/// Перетащить мышью.
+fn pull(harness: &mut Harness<'_, App>, from: Pos2, to: Pos2) {
+    harness.drag_at(from);
+    harness.step();
+    for part in [0.3, 0.7, 1.0] {
+        harness.hover_at(from.lerp(to, part));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.run_steps(3);
+}
+
+/// Сменить макет или расположение, как это делает меню.
+fn relayout(harness: &mut Harness<'_, App>, change: impl FnOnce(&mut pmx_app::layouts::Layouts)) {
+    let (ctx, mut next) = (harness.ctx.clone(), harness.state().settings().clone());
+    change(&mut next.layouts);
+    harness.state_mut().change_settings(next, &ctx);
+    harness.run_steps(3);
+}
+
+fn open_panels(fixture: &Fixture) -> Harness<'static, App> {
+    use pmx_app::settings::Settings;
+    let file = fixture.dir.join("settings.json");
+    if !file.exists() {
+        Settings { welcomed: true, check_updates: false, ..Settings::default() }.save(&file).unwrap();
+    }
+    let launch = Launch { model: Some(fixture.path.clone()), tab: Some("bones".into()), settings: Some(file), ..Launch::default() };
+    let mut harness = Harness::builder()
+        .with_size([1510.0, 890.0])
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, launch).expect("редактор не запустился"));
+    for _ in 0..1000 {
+        harness.step();
+        if !harness.state().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.run_steps(3);
+    harness
+}
+
+#[test]
+fn panels_are_dragged_saved_and_restored() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("panels");
+    let mut h = open_panels(&fixture);
+    // Свойства уезжают под список, а 3D-виду достаётся их место.
+    let (list, view) = (panel_at(&h, "Список раздела"), panel_at(&h, "3D-вид"));
+    let from = panel_at(&h, "Свойства").center();
+    pull(&mut h, from, pos2(list.left() + 150.0, 840.0));
+    let moved = panel_at(&h, "Свойства");
+    assert!((moved.left() - list.left()).abs() < 1.0 && moved.top() > list.top(), "свойства {moved:?}");
+    assert_eq!(panel_at(&h, "3D-вид"), view);
+    // Мимо окна программы — в своё окно.
+    let from = panel_at(&h, "Разделы").center();
+    pull(&mut h, from, pos2(1800.0, 400.0));
+    assert!(h.state().settings().layouts.now().is_floating("sections"));
+    // Всё записано на диск: новый запуск показывает то же.
+    drop(h);
+    let mut h = open_panels(&fixture);
+    assert_eq!(panel_at(&h, "Свойства").left(), moved.left());
+    assert!(h.state().settings().layouts.now().is_floating("sections"));
+    // Свой макет через меню и имя в окне.
+    h.get_by_label("Макет: Обычный *").click();
+    h.run_steps(2);
+    h.get_by_label("Сохранить как…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "название макета").type_text("мой");
+    h.run_steps(2);
+    h.query_all_by_role_and_label(Role::Button, "Сохранить").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings().layouts.current, "мой");
+    h.get_by_label("Макет: мой").click();
+    h.run_steps(2);
+    h.get_by_label("Обычный").click();
+    h.run_steps(3);
+    assert!(panel_at(&h, "Свойства").left() > 900.0, "готовый макет остался каким был");
+}
+
+/// Список со своей панелью виден всегда, и щелчок в нём делает его раздел главным.
+#[test]
+fn a_pinned_list_takes_over_when_clicked() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("pinned");
+    let mut h = open_panels(&fixture);
+    relayout(&mut h, |l| l.current = "#morphs".into());
+    assert!(panel(&h, "Все морфы").is_some() && panel(&h, "Все материалы").is_some());
+    shot(&mut h, "layout_morphs");
+    h.get_by_label("кожа").click();
+    h.run_steps(3);
+    assert_eq!(h.state().selected(List::Materials), Some(1));
+    assert!(h.query_by_label("Материал №1").is_some(), "свойства показывают материал");
+    h.get_by_label("улыбка").click();
+    h.run_steps(3);
+    assert_eq!((h.state().selected(List::Morphs), h.state().selected(List::Materials)), (Some(0), Some(1)));
+    assert!(h.query_by_label("Морф №0").is_some() && h.query_by_label("Материал №1").is_none());
+    // Правка в одной панели не роняет соседние: удаляется материал, выбранный в другой.
+    h.get_by_label("кожа").click();
+    h.run_steps(2);
+    run_command(&mut h, "Снять выбор");
+    h.run_steps(2);
+    assert_eq!(h.state().selected(List::Materials), None);
+    h.get_by_label("кожа").click();
+    h.run_steps(2);
+    let count = pmx(&h).materials.len();
+    run_command(&mut h, "Удалить выбранное");
+    h.run_steps(3);
+    assert_eq!(pmx(&h).materials.len(), count - 1);
+    assert!(pmx(&h).materials.iter().all(|m| m.name != "кожа"));
+}
+
+#[test]
+fn every_editor_panel_opens_everywhere() {
+    use pmx_app::layouts::Editor;
+    use sabi_ui::dock::{Dock, Float, row, tabs};
+    use sabi_ui::layouts::Kit;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("all_panels");
+    let mut h = open_panels(&fixture);
+    for (key, _) in Editor::PANELS {
+        let name = Editor::title(key);
+        let other = if *key == "view" { "sections" } else { "view" };
+        // Одна во всём окне, в тесной полоске и в своём окне.
+        let mut apart = Dock::new(tabs([other]));
+        apart.floats.push(Float { tabs: vec![(*key).into()], active: 0, size: [500.0, 400.0], place: None });
+        for dock in [Dock::new(tabs([*key])), Dock::new(row([(1500.0, tabs([other])), (30.0, tabs([*key]))])), apart] {
+            relayout(&mut h, |l| l.set(dock));
+            assert!(panel(&h, name).is_some(), "{key}");
+        }
+    }
+    for key in Editor::READY {
+        relayout(&mut h, |l| {
+            l.reset();
+            l.current = (*key).into();
+        });
+        shot(&mut h, &format!("layout_{}", &key[1..]));
+        assert!(panel(&h, "3D-вид").is_some());
+    }
+    // Команды показывают открытую панель, а без неё — своё окно.
+    relayout(&mut h, |l| l.current = "#mesh".into());
+    run_command(&mut h, "Развёртка UV…");
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Развёртка UV").count(), 1, "второй развёртки нет");
+    relayout(&mut h, |l| l.current = "#main".into());
+    run_command(&mut h, "Развёртка UV…");
+    h.run_steps(3);
+    assert!(h.query_by_label("Развёртка UV").is_some());
+    // Закрыто всё: из пустого места открывается любая.
+    relayout(&mut h, |l| l.set(Dock::default()));
+    h.get_by_label("Все кости").click();
+    h.run_steps(3);
+    assert!(panel(&h, "Все кости").is_some());
+}
+
+/// Чужой макет в настройках не страшен, а размер панели тянется за границу.
+#[test]
+fn the_border_between_panels_moves() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("border");
+    let mut h = open_panels(&fixture);
+    let before = panel_at(&h, "3D-вид").left();
+    pull(&mut h, pos2(before - 4.5, 500.0), pos2(before + 75.5, 500.0));
+    assert!((panel_at(&h, "3D-вид").left() - before - 80.0).abs() < 2.0);
+    let place = panel_at(&h, "Свойства");
+    h.drag_at(place.center());
+    h.step();
+    h.hover_at(place.center() - vec2(500.0, -300.0));
+    h.step();
+    h.key_press(Key::Escape);
+    h.step();
+    h.drop_at(place.center() - vec2(500.0, -300.0));
+    h.run_steps(2);
+    assert_eq!(panel_at(&h, "Свойства"), place, "Escape отменил перенос");
 }

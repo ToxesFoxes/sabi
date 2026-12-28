@@ -354,11 +354,10 @@ impl App {
     /// Инспектор: чем бы ни занимались, свойства всегда в одном месте.
     pub(super) fn inspector(&mut self, ui: &mut egui::Ui) {
         if self.model.is_none() {
+            ui.weak(t!("Модель не открыта"));
             return;
         }
-        let panel =
-            if self.settings.lists_right { egui::Panel::left("инспектор") } else { egui::Panel::right("инспектор") };
-        panel.resizable(true).default_size(340.0).min_size(300.0).show(ui, |ui| {
+        {
             self.check_card(ui);
             ui.add_space(6.0);
             if self.is_posing() && self.tab == Tab::Bones && self.selected(List::Bones).is_some() {
@@ -384,7 +383,7 @@ impl App {
             if let Some(message) = message {
                 self.say(message);
             }
-        });
+        }
     }
 
     /// Заголовок инспектора: вид и номер объекта, крупно имя, ниже — другое его имя.

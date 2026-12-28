@@ -6,11 +6,12 @@ use eframe::egui::{self, Align2, DragValue, Ui};
 use mmd_scene::{BoneRef, Id, Resolution, Target};
 use pmx_render::glam::Vec3;
 
+use sabi_ui::layouts;
+
 use crate::app::App;
 use crate::command::Command;
 use crate::files::{self, Question};
 use crate::i18n::shown;
-use crate::layouts::Layouts;
 use crate::settings::Look;
 
 /// Что сделать после вопроса о несохранённом проекте.
@@ -79,8 +80,8 @@ pub enum Dialog {
     Effects(crate::mapping::Mapping),
     EffectLog,
     /// Имя макета: новое или, если назван прежний макет, вместо прежнего.
-    LayoutName(String, Option<String>),
-    DeleteLayout(String),
+    /// Имя макета или его удаление.
+    Layout(layouts::Question),
 }
 
 impl Dialog {
@@ -94,8 +95,7 @@ impl Dialog {
                 | Dialog::Unsaved(_)
                 | Dialog::Delete(_)
                 | Dialog::Video(_)
-                | Dialog::LayoutName(..)
-                | Dialog::DeleteLayout(_)
+                | Dialog::Layout(_)
         )
     }
 
@@ -149,9 +149,7 @@ impl Dialog {
             Dialog::Settings => C::Settings.label().into(),
             Dialog::Effects(_) => C::EffectMapping.label().into(),
             Dialog::EffectLog => C::EffectsLog.label().into(),
-            Dialog::LayoutName(_, None) => t!("новый макет").into(),
-            Dialog::LayoutName(_, Some(_)) => t!("переименовать макет").into(),
-            Dialog::DeleteLayout(_) => t!("удалить макет").into(),
+            Dialog::Layout(question) => layouts::heading::<crate::layouts::Dance>(question),
         }
     }
 }
@@ -514,43 +512,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         Dialog::Rig(rig) => crate::rig::show(app, ui, rig),
         Dialog::Video(plan) => crate::export::dialog(app, ui, plan),
         Dialog::Settings => settings(app, ui),
-        Dialog::LayoutName(name, old) => {
-            ui.label(t!("название макета"));
-            let field = ui.add(egui::TextEdit::singleline(name).desired_width(260.0).char_limit(40));
-            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("название макета")));
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if !field.has_focus() && !entered {
-                field.request_focus();
-            }
-            let layouts = &mut app.settings.layouts;
-            let taken = Layouts::clean(name).is_some_and(|n| layouts.is_own(&n) && old.as_ref() != Some(&n));
-            if taken {
-                ui.weak(if old.is_some() {
-                    t!("Такой макет уже есть.")
-                } else {
-                    t!("Такой макет уже есть: он будет заменён.")
-                });
-            }
-            match buttons(ui, &[t!("сохранить"), t!("отмена")]) {
-                None if !entered => return true,
-                Some(1) => {}
-                _ => match old {
-                    _ if Layouts::clean(name).is_none() || taken && old.is_some() => return true,
-                    Some(old) => layouts.rename(old, name),
-                    None => layouts.save_as(name),
-                },
-            }
-            false
-        }
-        Dialog::DeleteLayout(name) => {
-            ui.label(t!("Удалить макет «{}»?", name));
-            match buttons(ui, &[t!("удалить"), t!("отмена")]) {
-                Some(0) => app.settings.layouts.delete(name),
-                Some(_) => {}
-                None => return true,
-            }
-            false
-        }
+        Dialog::Layout(question) => layouts::ask(ui, &mut app.settings.layouts, question),
     }
 }
 

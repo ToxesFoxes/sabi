@@ -13,6 +13,7 @@ mod clock;
 mod faces;
 mod gizmo;
 mod icons;
+pub mod layouts;
 mod loader;
 mod morphs;
 mod panels;

@@ -158,7 +158,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     // ── Правка ──
     c(M::Edit, P::Core, "Отменить", "Вернуть модель на шаг назад", "Ctrl+Z", |a| a.undo_name().is_some(), |a, _| a.undo()),
     c(M::Edit, P::Core, "Повторить", "Снова сделать отменённое", "Ctrl+Y", |a| a.redo_name().is_some(), |a, _| a.redo()),
-    c(M::Edit, P::Core, "История изменений…", "Все шаги по порядку и точки возврата на диске: можно вернуться к любому", "F8", when::model, |a, _| a.show_timeline()).switch(|a| a.timeline.shown),
+    c(M::Edit, P::Core, "История изменений…", "Все шаги по порядку и точки возврата на диске: можно вернуться к любому", "F8", when::model, |a, _| a.show_timeline()).switch(|a| a.timeline.shown || a.has_panel("history")),
     c(M::Edit, P::Core, "Удалить выбранное", "Строки списка, а в 3D-виде — выбранные вершины или грани", "Delete", when::model, |a, _| a.remove_selected()),
     c(M::Edit, P::Exchange, "Копировать строки", "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель", "", App::can_copy_rows, |a, x| a.copy_rows_to_clipboard(x)).below(),
     c(M::Edit, P::Exchange, "Вставить строки", "Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец", "", |a| a.model.is_some() && (a.tab.list().is_some() || a.tab == Tab::Vertices), |_, x| x.send_viewport_cmd(egui::ViewportCommand::RequestPaste)),
@@ -361,7 +361,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Показывать манипулятор", "Рукоятки у выбранного в 3D-виде", "H", when::always, |a, _| a.view.gizmo ^= true).switch(|a| a.view.gizmo),
     c(M::View, P::Core, "Вид как в PMX Editor", "Меню, вкладки, кнопки и клавиши расположены как в старом редакторе", "", when::always, |a, x| a.switch_layout(x)).switch(App::legacy).below(),
     c(M::View, P::Core, "Эффекты (.fx)…", "Эффекты MikuMikuEffect: на материалы и на весь кадр", "", when::always, |a, _| a.show_effects()),
-    c(M::View, P::Core, "3D-вид отдельным окном", "Вид модели уходит в своё окно — удобно для двух мониторов", "", when::always, |a, _| a.toggle_view_window()).switch(|a| a.settings.view_window),
+    c(M::View, P::Core, "3D-вид отдельным окном", "Вид модели уходит в своё окно — удобно для двух мониторов", "", when::always, |a, _| a.toggle_view_window()).switch(|a| a.is_view_apart()),
     c(M::View, P::Core, "Только 3D-вид", "Спрятать списки и свойства, чтобы модель была на всё окно", "Ctrl+Space", when::always, |a, _| a.bare ^= true).switch(|a| a.bare),
     c(M::View, P::Core, "Поверх всех окон", "Окно программы не уходит под другие", "", when::always, |a, x| a.toggle_on_top(x)).switch(|a| a.on_top),
 
@@ -756,7 +756,9 @@ impl App {
     }
 
     fn open_uv(&mut self) {
-        self.uv.open = true;
+        if !self.show_panel("uv") {
+            self.uv.open = true;
+        }
         // Развёртка открывается на материале, выбранном в списке.
         if let Some(material) = self.model.as_ref().and_then(|m| m.selection.material.primary()) {
             self.uv.material = material;

@@ -197,7 +197,10 @@ pub struct Settings {
     pub bone_tree: bool,
     /// Морфы в новом виде собраны по панелям MMD.
     pub morph_groups: bool,
-    /// 3D-вид стоит в своём окне, как в старом редакторе.
+    /// Где стоят панели нового вида.
+    #[serde(deserialize_with = "crate::layouts::Layouts::read")]
+    pub layouts: crate::layouts::Layouts,
+    /// В прежнем виде 3D-вид стоит в своём окне, как в старом редакторе.
     pub view_window: bool,
     /// Окно первого запуска уже показано.
     pub welcomed: bool,
@@ -246,6 +249,7 @@ impl Default for Settings {
             names: NameView::Both,
             bone_tree: true,
             morph_groups: true,
+            layouts: Default::default(),
             view_window: false,
             welcomed: false,
             keys: BTreeMap::new(),

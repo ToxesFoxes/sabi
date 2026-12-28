@@ -283,9 +283,10 @@ impl App {
     }
 
     pub(super) fn show_timeline(&mut self) {
-        self.timeline.shown ^= true;
+        let panel = self.show_panel("history");
+        self.timeline.shown = !panel && !self.timeline.shown;
         self.timeline.doomed = None;
-        if self.timeline.shown {
+        if self.timeline.shown || panel {
             // Выключенные точки могли включить уже после открытия модели.
             if self.timeline.store.is_none() {
                 self.timeline.store = self.find_store();
@@ -338,17 +339,27 @@ impl App {
     }
 
     pub(super) fn timeline_ui(&mut self, ctx: &egui::Context) {
-        let Some(model) = self.model.as_ref().filter(|_| self.timeline.shown) else { return };
+        if self.model.is_none() || !self.timeline.shown {
+            return;
+        }
+        let mut open = true;
+        let window = egui::Window::new(t!("История изменений")).open(&mut open).collapsible(true).resizable(true);
+        window.default_pos([330.0, 110.0]).default_size([430.0, 520.0]).show(ctx, |ui| self.timeline_body(ui));
+        self.timeline.shown &= open;
+    }
+
+    /// История без окна, в котором она стоит.
+    pub(super) fn timeline_body(&mut self, ui: &mut egui::Ui) {
+        let Some(model) = self.model.as_ref() else { return };
         let now = points::millis(SystemTime::now());
-        let (mut open, mut step_to, mut restore, mut remove, mut keep) = (true, None, None, None, false);
+        let (mut step_to, mut restore, mut remove, mut keep) = (None, None, None, false);
         let (steps, current) = (model.doc.steps().collect::<Vec<Step>>(), model.doc.undo_steps());
         let counts = points::counts(model.doc.pmx());
         let stored = self.restore_points();
         let problem = self.timeline.found.lock().unwrap_or_else(PoisonError::into_inner).problem.clone();
         let on_disk = self.timeline.store.is_some() && self.settings.points_megabytes > 0;
         let (name, doomed) = (&mut self.timeline.name, &mut self.timeline.doomed);
-        let window = egui::Window::new(t!("История изменений")).open(&mut open).collapsible(true).resizable(true);
-        window.default_pos([330.0, 110.0]).default_size([430.0, 520.0]).show(ctx, |ui| {
+        ui.scope(|ui| {
             if on_disk {
                 ui.horizontal(|ui| {
                     let button = egui::Button::new(t!("Поставить точку"));
@@ -437,7 +448,6 @@ impl App {
                 }
             });
         });
-        self.timeline.shown = open;
         if keep {
             let note = std::mem::take(&mut self.timeline.name).trim().to_owned();
             self.keep_point(Kind::Named, Some(note));

@@ -2,6 +2,7 @@ mod bridge;
 mod commands;
 mod customize;
 mod dialogs;
+mod dock;
 mod effects;
 mod files;
 mod guests;
@@ -105,7 +106,7 @@ pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Tab {
     Info,
     Materials,
@@ -528,6 +529,16 @@ pub struct App {
     on_top: bool,
     /// Панели спрятаны: виден только 3D-вид.
     bare: bool,
+    /// Панели нового вида: что тащат и что развёрнуто; макеты, как они записаны на диск; вопрос о макете.
+    dock: sabi_ui::dock::State,
+    written_layouts: crate::layouts::Layouts,
+    layout_question: Option<sabi_ui::layouts::Question>,
+    /// Поиск в списках, у которых своя панель.
+    pinned_filters: std::collections::HashMap<Tab, String>,
+    /// Список, в который перешли этим нажатием, и что в нём было выбрано.
+    entered: Option<(Tab, crate::selection::Picked)>,
+    /// Правки этого кадра уже переданы в 3D-вид.
+    settled: bool,
     send: mmd::SendTools,
     bridge: bridge::Bridge,
     guests: guests::Guests,
@@ -641,6 +652,12 @@ impl App {
             view_area: egui::Rect::NOTHING,
             on_top: false,
             bare: false,
+            dock: Default::default(),
+            written_layouts: settings.layouts.clone(),
+            layout_question: None,
+            pinned_filters: Default::default(),
+            entered: None,
+            settled: false,
             send: mmd::SendTools::default(),
             bridge: bridge::Bridge::default(),
             guests: guests::Guests::default(),
@@ -735,6 +752,24 @@ impl App {
     }
 }
 
+impl App {
+    /// Передать правки этого кадра в 3D-вид — один раз, перед тем как его рисовать.
+    fn settle(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.settled, true) {
+            return;
+        }
+        self.track_pose(ctx);
+        self.sync_model(ctx);
+        // Поза накладывается после синхронизации: та возвращает буферы в исходную позу.
+        self.update_playback(ctx);
+        self.update_preview();
+        self.update_points();
+        self.update_bones();
+        self.guest_news();
+        self.update_title(ctx);
+    }
+}
+
 impl eframe::App for App {
     fn on_exit(&mut self) {
         self.finish_points();
@@ -759,18 +794,14 @@ impl eframe::App for App {
         }
 
         self.frame_ui(ui);
-
-        self.track_pose(&ctx);
-        // Правки этого кадра попадают в 3D-вид в этом же кадре.
-        self.sync_model(&ctx);
-        // Поза накладывается после синхронизации: та возвращает буферы в исходную позу.
-        self.update_playback(&ctx);
-        self.update_preview();
-        self.update_points();
-        self.update_bones();
-        self.guest_news();
-        self.update_title(&ctx);
-        if self.settings.view_window {
+        self.settled = false;
+        if self.docked() {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.panels(ui));
+        }
+        self.settle(&ctx);
+        if self.docked() {
+            // 3D-вид уже показан своей панелью.
+        } else if self.settings.view_window && self.legacy() {
             self.view_window(&ctx);
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -806,6 +837,8 @@ impl eframe::App for App {
             self.notice = Some((message, Instant::now()));
         }
         self.windows_ui(&ctx);
+        self.layout_window(&ctx);
+        self.keep_layouts(&ctx);
         self.unsaved_dialog(&ctx);
         self.screenshot_step(&ctx);
         self.autosave();
