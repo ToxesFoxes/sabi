@@ -27,9 +27,30 @@ pub enum Pull {
         centre: Vec3,
         factors: Vec3,
     },
+    /// Сдвинуть вершины вдоль их нормалей; если дано `way`, туда едет всё взятое.
+    Along {
+        shift: f32,
+        way: Option<Vec3>,
+    },
+    /// Повернуть одни нормали вершин.
+    Normals(Quat),
 }
 
 impl Pull {
+    /// То же самое по другую сторону от плоскости X = 0.
+    pub fn reflected(&self) -> Self {
+        let flip = |v: Vec3| Vec3::new(-v.x, v.y, v.z);
+        let back = |q: Quat| Quat::from_xyzw(q.x, -q.y, -q.z, q.w);
+        match *self {
+            Self::Move(delta) => Self::Move(flip(delta)),
+            Self::Elastic { centre, power, delta } => Self::Elastic { centre: flip(centre), power, delta: flip(delta) },
+            Self::Rotate { centre, turn } => Self::Rotate { centre: flip(centre), turn: back(turn) },
+            Self::Scale { centre, factors } => Self::Scale { centre: flip(centre), factors },
+            Self::Along { shift, way } => Self::Along { shift, way: way.map(flip) },
+            Self::Normals(turn) => Self::Normals(back(turn)),
+        }
+    }
+
     /// Насколько далеко самая дальняя точка: нужно только упругости.
     fn reach(&self, points: impl Iterator<Item = [f32; 3]>) -> f32 {
         match self {
@@ -48,6 +69,8 @@ impl Pull {
             }
             Self::Rotate { centre, turn } => centre + turn * (p - centre),
             Self::Scale { centre, factors } => centre + (p - centre) * factors,
+            Self::Along { shift, way } => p + way.unwrap_or_default() * shift,
+            Self::Normals(_) => p,
         }
         .into()
     }
@@ -65,6 +88,8 @@ pub struct Taken {
     joints: Vec<Place>,
     /// Анкер, его точка и её положение.
     anchors: Vec<(usize, usize, [f32; 3])>,
+    /// Парное взятому с другой стороны: с ним делается то же зеркально.
+    other: Option<Box<Taken>>,
 }
 
 impl Taken {
@@ -76,7 +101,14 @@ impl Taken {
             bodies: bodies.iter().filter_map(|&i| pmx.rigid_bodies.get(i).map(|b| ((i, b.position, b.rotation), b.size))).collect(),
             joints: joints.iter().filter_map(|&i| pmx.joints.get(i).map(|j| (i, j.position, j.rotation))).collect(),
             anchors: Vec::new(),
+            other: None,
         }
+    }
+
+    /// Взять ещё и парное с другой стороны.
+    pub fn with_opposite(mut self, pmx: &Pmx, lists: &crate::pairs::Lists) -> Self {
+        self.other = Some(Box::new(Self::new(pmx, lists.each_ref().map(Vec::as_slice))));
+        self
     }
 
     /// Взять ещё и точки анкеров. Отражения едут за своими анкерами, а закреплённые стоят.
@@ -120,6 +152,12 @@ impl Taken {
         low.is_finite().then(|| (low + high) * 0.5)
     }
 
+    /// Среднее всех взятых точек.
+    pub fn mean(&self) -> Option<Vec3> {
+        let (sum, count) = self.points().fold((Vec3::ZERO, 0), |(sum, n), p| (sum + p, n + 1));
+        (count > 0).then(|| sum / count as f32)
+    }
+
     pub fn sections(&self) -> Sections {
         [
             (self.vertices.is_empty(), Sections::VERTICES),
@@ -133,6 +171,13 @@ impl Taken {
     }
 
     pub fn apply(&self, pmx: &mut Pmx, pull: &Pull) {
+        self.apply_own(pmx, pull);
+        if let Some(other) = &self.other {
+            other.apply_own(pmx, &pull.reflected());
+        }
+    }
+
+    fn apply_own(&self, pmx: &mut Pmx, pull: &Pull) {
         // Упругость считается у каждого вида объектов отдельно.
         let reach = |points: &mut dyn Iterator<Item = [f32; 3]>| pull.reach(points);
         let place = |p: [f32; 3], farthest: f32| pull.place(p, farthest);
@@ -143,8 +188,11 @@ impl Taken {
         let far = reach(&mut self.vertices.iter().map(|v| v.1));
         for (i, position, normal) in &self.vertices {
             let Some(vertex) = pmx.vertices.get_mut(*i) else { continue };
-            vertex.position = place(*position, far);
-            if let Pull::Rotate { turn, .. } = *pull {
+            vertex.position = match *pull {
+                Pull::Along { shift, way: None } => (Vec3::from(*position) + Vec3::from(*normal) * shift).into(),
+                _ => place(*position, far),
+            };
+            if let Pull::Rotate { turn, .. } | Pull::Normals(turn) = *pull {
                 vertex.normal = (turn * Vec3::from(*normal)).into();
             }
         }
@@ -204,6 +252,33 @@ mod tests {
         taken.apply(&mut p, &Pull::Scale { centre: Vec3::ZERO, factors: Vec3::splat(2.0) });
         assert_eq!(p.rigid_bodies[0].size, [2.0, 4.0, 6.0]);
         assert_eq!(Taken::new(&p, [&[]; 4]).middle(), None);
+    }
+
+    #[test]
+    fn the_other_side_does_the_same_in_a_mirror() {
+        let mut p = model();
+        p.vertices[1].position = [-2.0, 0.0, 0.0];
+        p.vertices[1].normal = [-1.0, 0.0, 0.0];
+        p.vertices[0].position = [2.0, 0.0, 0.0];
+        let start = p.clone();
+        let taken = Taken::new(&p, [&[0], &[], &[], &[]]).with_opposite(&p, &[vec![1], vec![], vec![], vec![]]);
+        let turn = Quat::from_euler(glam::EulerRot::XYZ, 0.3, 0.7, -0.4);
+        for pull in [
+            Pull::Move(Vec3::new(1.0, 2.0, 3.0)),
+            Pull::Rotate { centre: Vec3::new(1.0, 1.0, 0.0), turn },
+            Pull::Scale { centre: Vec3::X, factors: Vec3::new(2.0, 3.0, 4.0) },
+            Pull::Along { shift: 0.5, way: None },
+            Pull::Along { shift: 0.5, way: Some(Vec3::new(1.0, 1.0, 0.0)) },
+            Pull::Normals(turn),
+        ] {
+            let mut now = start.clone();
+            taken.apply(&mut now, &pull);
+            assert_ne!(now, start);
+            for of in [|v: &Vertex| v.position, |v: &Vertex| v.normal] {
+                let [a, b] = [0, 1].map(|i| Vec3::from(of(&now.vertices[i])));
+                assert!((a * Vec3::new(-1.0, 1.0, 1.0)).distance(b) < 1e-5, "{pull:?}: {a} {b}");
+            }
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod look;
 mod mirror;
 mod model;
 pub(super) mod morph;
+mod object;
 mod paint;
 mod physics;
 pub(super) mod player;
@@ -124,6 +125,7 @@ pub(super) struct FormState {
     little: little::Little,
     pub frames: frames::Frames,
     pub mirror: mirror::Mirror,
+    pub object: object::Object,
 }
 
 impl FormState {

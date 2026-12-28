@@ -4926,7 +4926,7 @@ fn legacy_object_window_drags_and_remembers() {
     let before = pmx(&harness).vertices[0].position;
     pull_grip(&mut harness, "Тянуть: Движ X", vec2(100.0, 0.0));
     let after = pmx(&harness).vertices[0].position;
-    assert!((after[0] - before[0] - 1.0).abs() < 0.05 && after[1] == before[1], "{before:?} → {after:?}");
+    assert!((after[0] - before[0] - 4.0).abs() < 0.05 && after[1] == before[1], "{before:?} → {after:?}");
     undo(&mut harness);
     assert_eq!(pmx(&harness).vertices[0].position, before, "вся протяжка — один шаг");
 
@@ -4950,7 +4950,7 @@ fn legacy_object_window_drags_and_remembers() {
     shot(&mut harness, "объект-3");
     pull_grip(&mut harness, "Тянуть: вдоль нормалей", vec2(0.0, -50.0));
     let moved = pmx(&harness).vertices[0].position;
-    assert!((moved[2] - before[2] + 0.5).abs() < 0.03, "{moved:?}");
+    assert!((moved[2] - before[2] + 2.0).abs() < 0.05, "{moved:?}");
     press(&mut harness, Role::Tab, "UV");
     shot(&mut harness, "объект-4");
     fill(&mut harness, "Значение U", "0.25");
@@ -4958,6 +4958,62 @@ fn legacy_object_window_drags_and_remembers() {
     harness.run();
     press(&mut harness, Role::Button, "Прим");
     assert!(pmx(&harness).vertices.iter().all(|v| v.uv == [0.25, 0.0]));
+
+    // Всё сошлось в одной точке: дальше листа оно не уходит, а появляется с другой стороны.
+    pull_grip(&mut harness, "Тянуть: UV Движ U", vec2(-900.0, 0.0));
+    let looped = pmx(&harness).vertices[0].uv[0];
+    assert!((looped - 0.15).abs() < 0.02, "{looped}");
+}
+
+#[test]
+fn legacy_object_window_edits_both_sides_and_keeps_its_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старое-отражение");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Параметры объекта…");
+    let start = pmx(&harness).clone();
+    let place = |h: &Harness<'_, App>, v: usize| pmx(h).vertices[v].position;
+    let pair = (1..4).find(|v| {
+        let ([ax, ay, az], [bx, by, bz]) = (start.vertices[0].position, start.vertices[*v].position);
+        (ax + bx).abs() < 1e-4 && ay == by && az == bz
+    });
+    let pair = pair.expect("в образце есть пара");
+    harness.state_mut().pick_vertices([0]);
+    harness.run();
+    press(&mut harness, Role::CheckBox, "Отражение");
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
+    let ([a, ..], [b, ..]) = (place(&harness, 0), place(&harness, pair));
+    assert!((a + b).abs() < 1e-4 && a != start.vertices[0].position[0], "{a} {b}");
+    // Пары находятся один раз: стороны разошлись, а связь осталась.
+    press(&mut harness, Role::Tab, "Цифр");
+    fill(&mut harness, "Сдвиг Y", "2");
+    harness.key_press(Key::Enter);
+    harness.run();
+    press(&mut harness, Role::Button, "Движ");
+    assert_eq!(place(&harness, pair)[1], start.vertices[pair].position[1] + 2.0);
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(pmx(&harness), &start, "обе стороны — один шаг");
+
+    // «Фиксировать» держит то, что напротив, и само включает отражение.
+    press(&mut harness, Role::CheckBox, "Отражение");
+    press(&mut harness, Role::Button, "Фиксировать");
+    assert!(harness.get_by_role_and_label(Role::CheckBox, "Отражение").accesskit_node().toggled().is_some());
+    press(&mut harness, Role::Button, "Движ");
+    assert_eq!(place(&harness, pair)[1], start.vertices[pair].position[1] + 2.0);
+    undo(&mut harness);
+
+    // Правая кнопка на «Движ» — меню чисел, с Ctrl — другой знак, с Shift — нули.
+    let button = harness.get_all_by_role_and_label(Role::Button, "Движ").last().unwrap().rect().center();
+    let value = |h: &Harness<'_, App>| h.get_by_label("Сдвиг Y").value().unwrap_or_default();
+    clicks(&mut harness, button, 1, Modifiers::COMMAND, eframe::egui::PointerButton::Secondary);
+    assert_eq!(value(&harness), "-2.00");
+    clicks(&mut harness, button, 1, Modifiers::SHIFT, eframe::egui::PointerButton::Secondary);
+    assert_eq!(value(&harness), "0.00");
+    press(&mut harness, Role::Button, "Правка (E)");
+    press(&mut harness, Role::Button, "Зеркальное отображение");
+    shot(&mut harness, "объект-меню");
 }
 
 #[test]

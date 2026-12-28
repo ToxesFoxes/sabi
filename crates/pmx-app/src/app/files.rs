@@ -455,6 +455,7 @@ impl App {
         let Loaded { path, pmx, prepared, read_warnings, source_format, fresh, issues, elapsed } = loaded;
         self.bridge.forget_model();
         self.desk.forget();
+        self.forget_object();
         if self.model.as_ref().is_none_or(|m| m.source != path) {
             self.pick_effects((!fresh).then_some(&path));
         }

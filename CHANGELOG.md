@@ -20,6 +20,7 @@ Your version is shown in Help → About.
 - Legacy look: weight mirroring opens a window with the number of nearest vertices and a progress bar, and works like in PMX Editor.
 - Legacy look: the UV overlay window follows the original (materials of the selection, margins in pixels, dropped files), and "Join textures" puts up to sixteen images into one.
 - Legacy look: the effect settings window with one effect for the whole model, edge drawing, watching the file, and `fx.xml` files.
+- Legacy look: the object settings window is a copy of the original – the same steps, axes and colours of the drag buttons, numbers with their copy menu, turning normals, a fixed axis, UV that loops at the edge or is clamped to it, and the Mirror menu. Mirrored editing now works for vertices, bones, bodies and joints, also with the handle and the Φ tool in the 3D view.
 - Legacy look: masking hides only vertex points and keeps them from being selected; the model itself stays visible, as in PMX Editor.
 - Legacy look: the icons of the 3D view strips look like the original ones.
 - Legacy look: the archive window shows the chosen copy of the model in its own 3D view; copies can be reordered, removed, swapped with the open model or added to it, and `.pmx` files can be dropped into the list.

@@ -225,17 +225,24 @@ impl App {
     // ───────────────────────────── ручка ─────────────────────────────
 
     /// Всё выбранное, чьи кнопки включены.
-    fn old_taken(&self) -> Taken {
+    pub(super) fn old_taken(&self) -> Taken {
         let Some(model) = &self.model else { return Taken::default() };
+        let own = self.old_chosen();
+        let taken = Taken::new(model.doc.pmx(), own.each_ref().map(Vec::as_slice));
+        let points = self.anchors.chosen.iter().copied().filter(|_| self.anchors.pick);
+        taken.with_anchors(model.doc.anchors(), points)
+    }
+
+    /// Номера выбранных вершин, костей, тел и соединений, чьи кнопки включены.
+    pub(super) fn old_chosen(&self) -> pmx_doc::pairs::Lists {
+        let Some(model) = &self.model else { return Default::default() };
         let on = self.view.kinds;
         let own = |on: bool, list: &dyn Fn() -> Vec<usize>| if on { list() } else { Vec::new() };
         let vertices = own(on[0], &|| model.selected_vertices());
         let bones = own(on[2], &|| model.selection.bone.all());
         let bodies = own(on[3], &|| model.selection.body.all());
         let joints = own(on[4], &|| model.selection.joint.all());
-        let taken = Taken::new(model.doc.pmx(), [&vertices, &bones, &bodies, &joints]);
-        let points = self.anchors.chosen.iter().copied().filter(|_| self.anchors.pick);
-        taken.with_anchors(model.doc.anchors(), points)
+        [vertices, bones, bodies, joints]
     }
 
     /// Поставить ручку посередине выбранного; без выбора она прячется.
@@ -601,7 +608,7 @@ impl App {
                     }
                 }
                 SelectTool::Ring => {
-                    let taken = self.old_taken();
+                    let taken = self.begin_taken();
                     if let Some(middle) = taken.middle() {
                         self.old.serial += 1;
                         let key = 0x6F6C_6470_0000_0000 | self.old.serial;
@@ -740,7 +747,7 @@ impl App {
     }
 
     fn grab_handle(&mut self, view: &PickView) {
-        let taken = self.old_taken();
+        let taken = self.begin_taken();
         if self.old.handle.grab(view, &self.camera, taken) {
             self.old.press = Some(Press::Handle);
         }

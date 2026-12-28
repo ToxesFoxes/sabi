@@ -90,6 +90,42 @@ impl UvGrab {
     }
 }
 
+/// Как PMX Editor держит развёртку в пределах.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvBounds {
+    /// Ушедшее за край целиком возвращается с другой стороны; иначе упирается в край.
+    pub looped: bool,
+    /// Нижняя граница — −1, а не 0.
+    pub wide: bool,
+}
+
+impl UvGrab {
+    /// То же, что [`UvGrab::apply`], но в пределах листа.
+    pub fn apply_within(&self, pmx: &mut Pmx, transform: &UvTransform, bounds: UvBounds) {
+        let low = if bounds.wide { -1.0 } else { 0.0 };
+        let mut points: Vec<Vec2> = self.taken.iter().map(|(_, uv)| transform.point(Vec2::from(*uv))).collect();
+        if !bounds.looped {
+            points.iter_mut().for_each(|p| *p = p.max(Vec2::splat(low)).min(Vec2::ONE));
+        } else if let UvTransform::Move(delta) = *transform {
+            let least = points.iter().copied().fold(Vec2::INFINITY, Vec2::min);
+            let most = points.iter().copied().fold(Vec2::NEG_INFINITY, Vec2::max);
+            for axis in 0..2 {
+                let back = match delta[axis] {
+                    d if d > 0.0 && most[axis] > 1.0 => -1.0,
+                    d if d < 0.0 && least[axis] < low => 1.0,
+                    _ => continue,
+                };
+                points.iter_mut().for_each(|p| p[axis] += back);
+            }
+        }
+        for ((index, _), point) in self.taken.iter().zip(points) {
+            if let Some(vertex) = pmx.vertices.get_mut(*index) {
+                set_coords(vertex, self.channel, point.into());
+            }
+        }
+    }
+}
+
 /// Отразить точки относительно середины занятого ими прямоугольника: по
 /// горизонтали (меняется U) или по вертикали (меняется V).
 pub fn flip(pmx: &mut Pmx, vertices: &[usize], channel: usize, horizontal: bool) {
@@ -202,6 +238,23 @@ mod tests {
 
     fn close(a: [f32; 2], b: [f32; 2]) -> bool {
         (Vec2::from(a) - Vec2::from(b)).length() < 1e-5
+    }
+
+    #[test]
+    fn moved_past_the_edge_comes_back_from_the_other_side() {
+        let vertex = |u| Vertex { uv: [u, 0.5], ..Vertex::default() };
+        let start = Pmx { vertices: vec![vertex(0.5), vertex(0.9)], ..Pmx::default() };
+        let grab = UvGrab::new(&start, &[0, 1]).unwrap();
+        let moved = |by: f32, looped, wide| {
+            let mut p = start.clone();
+            grab.apply_within(&mut p, &UvTransform::Move(Vec2::new(by, 0.0)), UvBounds { looped, wide });
+            [0, 1].map(|i| (p.vertices[i].uv[0] * 100.0).round() / 100.0)
+        };
+        assert_eq!(moved(0.2, true, false), [-0.3, 0.1]);
+        assert_eq!(moved(0.2, false, false), [0.7, 1.0]);
+        assert_eq!(moved(-0.6, true, false), [0.9, 1.3]);
+        assert_eq!(moved(-0.6, true, true), [-0.1, 0.3]);
+        assert_eq!(moved(-0.6, false, false), [0.0, 0.3]);
     }
 
     #[test]

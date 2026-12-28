@@ -19,6 +19,7 @@ pub mod mirror_weights;
 pub mod morphs;
 pub mod names;
 pub mod ops;
+pub mod pairs;
 pub mod points;
 pub mod primitive;
 mod sections;

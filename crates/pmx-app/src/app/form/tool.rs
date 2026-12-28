@@ -5,9 +5,26 @@ use super::*;
 
 /// Что сделали с ручкой, которую тянут.
 pub(super) enum Pull {
-    /// Насколько мышь ушла от места, где взяла ручку.
+    /// Весь путь мыши в точках экрана; с Shift он в десять раз длиннее, с Ctrl — короче.
     Held(egui::Vec2),
     Released,
+}
+
+/// Цвета ручки: буквы и фон, пока её держат.
+#[derive(Clone, Copy)]
+pub(super) struct Ink {
+    pub text: Color32,
+    pub held: Color32,
+    /// Жирная буква, белая на своём цвете.
+    pub bold: bool,
+}
+
+/// Путь мыши, которая держит ручку: указатель спрятан и возвращается на место.
+#[derive(Clone, Copy, Default)]
+struct Path {
+    last: egui::Pos2,
+    warp: Option<egui::Pos2>,
+    sum: egui::Vec2,
 }
 
 /// Окно с названием `title`; `draw` получает поле ввода с началом в углу окна.
@@ -142,25 +159,102 @@ impl Form<'_> {
     }
 
     /// Ручка, которую тянут мышью в любую сторону: модель меняется, пока её держат.
-    pub(super) fn pull(&mut self, name: &str, x: f32, y: f32, text: &str) -> Option<Pull> {
-        let rect = self.at(x, y, 50.0, 23.0);
+    pub(super) fn pull(&mut self, name: &str, (x, y): (f32, f32), text: &str, ink: Ink) -> Option<Pull> {
+        let rect = self.at(x, y, 50.0, 25.0);
         let id = sabi_ui::classic::own(self.c.ui.ctx(), ("тяга", name));
         let on = self.on;
         let response = self.c.ui.interact(rect, id, if on { egui::Sense::drag() } else { egui::Sense::hover() });
-        let response = if on { response.on_hover_cursor(egui::CursorIcon::Move) } else { response };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
-        let fill = match (response.dragged(), response.hovered() && on) {
-            (true, _) => Color32::from_rgb(204, 228, 247),
-            (_, true) => Color32::from_rgb(229, 241, 251),
-            _ => Color32::from_gray(253),
-        };
-        self.c.ui.painter().rect(rect, 0.0, fill, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Inside);
-        self.write(rect.shrink(2.0), text, Align2::CENTER_CENTER, 11.5);
+        let held = response.is_pointer_button_down_on() && on;
+        let painter = self.c.ui.painter();
+        let fill = if held { ink.held } else { Color32::from_gray(240) };
+        painter.rect(rect, 0.0, fill, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
+        let color = if held && ink.bold { Color32::WHITE } else { ink.text };
+        if ink.bold {
+            // Жирный шрифт — та же буква дважды.
+            for shift in [-0.4, 0.4] {
+                painter.text(rect.center() + vec2(shift, 0.0), Align2::CENTER_CENTER, text, font(13.0), color);
+            }
+        } else {
+            let font = fit(self.c.ui, text, font(11.5), rect.width() - 4.0);
+            painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
+        }
+        let ctx = self.c.ui.ctx().clone();
+        let place = id.with("путь");
         if response.drag_stopped() {
+            let path: Option<Path> = ctx.data_mut(|d| d.remove_temp(place));
+            let home = ctx.input(|i| i.pointer.press_origin()).or(path.map(|_| rect.center()));
+            if let Some(home) = home {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(home));
+            }
             return Some(Pull::Released);
         }
-        let (from, now) = self.c.ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
-        response.dragged().then(|| Pull::Held(now.zip(from).map_or(egui::Vec2::ZERO, |(now, from)| now - from)))
+        if !response.dragged() {
+            return None;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+        let (from, now, keys) = ctx.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos(), i.modifiers));
+        let (from, now) = (from?, now?);
+        let mut path = ctx.data(|d| d.get_temp(place)).unwrap_or(Path { last: from, ..Path::default() });
+        let by = match path.warp.filter(|to| to.distance(now) < 24.0 && path.last.distance(now) > 24.0) {
+            Some(to) => {
+                path.warp = None;
+                now - to
+            }
+            None => now - path.last,
+        };
+        let rate = if keys.shift {
+            10.0
+        } else if keys.command {
+            0.1
+        } else {
+            1.0
+        };
+        path.sum += by * ctx.pixels_per_point() * rate;
+        path.last = now;
+        // Указатель спрятан, но край экрана его остановил бы: он возвращается туда, где взяли ручку.
+        if path.warp.is_none() && now.distance(from) > 48.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(from));
+            path.warp = Some(from);
+        }
+        ctx.data_mut(|d| d.insert_temp(place, path));
+        Some(Pull::Held(path.sum))
+    }
+
+    /// Вкладки с корешками снизу.
+    pub(super) fn low_tabs(&mut self, rect: Rect, titles: &[&str], chosen: &mut usize) {
+        let line = Stroke::new(1.0, Color32::from_gray(218));
+        let page = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TABS));
+        self.c.ui.painter().rect_stroke(page, 0.0, line, StrokeKind::Inside);
+        let texts: Vec<_> =
+            titles.iter().map(|t| self.c.ui.painter().layout_no_wrap((*t).to_owned(), font(11.5), Color32::BLACK)).collect();
+        let full: f32 = texts.iter().map(|t| t.size().x + 13.0).sum();
+        let squeeze = ((rect.width() - 4.0) / full).min(1.0);
+        let mut x = rect.left() + 2.0;
+        for (n, (title, text)) in titles.iter().zip(texts).enumerate() {
+            let width = ((text.size().x + 13.0) * squeeze).floor();
+            let on = *chosen == n;
+            let (top, bottom) = if on { (page.bottom() - 1.0, rect.bottom()) } else { (page.bottom(), rect.bottom() - 2.0) };
+            let place = Rect::from_min_max(pos2(x, top), pos2(x + width, bottom));
+            let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
+            let response = self.c.ui.interact(place, id, egui::Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
+            let fill = match (on, response.hovered()) {
+                (true, _) => Color32::from_gray(252),
+                (_, true) => Color32::from_rgb(224, 238, 249),
+                _ => Color32::from_gray(240),
+            };
+            let painter = self.c.ui.painter();
+            painter.rect(place, 0.0, fill, line, StrokeKind::Inside);
+            if on {
+                painter.hline(place.x_range().shrink(1.0), place.top(), Stroke::new(2.0, fill));
+            }
+            painter.with_clip_rect(place.shrink(1.0)).galley(place.center() - text.size() * 0.5, text, Color32::BLACK);
+            if response.clicked() {
+                *chosen = n;
+            }
+            x += width;
+        }
     }
 
     /// Список с галочками у строк. Возвращает строку, по которой щёлкнули.
