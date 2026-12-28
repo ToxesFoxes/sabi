@@ -26,7 +26,7 @@ pub(super) struct Classic {
     /// Спросить, стереть ли историю.
     pub clearing: bool,
     /// Область текстуры, на которую ложится UV-декаль: u и v от и до.
-    decal: [f32; 4],
+    pub decal: [f32; 4],
     /// Насколько «Сгладить вес» приближает его к среднему.
     leveling: f32,
     /// Откуда ушли по имени объекта.
@@ -402,12 +402,20 @@ impl App {
     }
 
     pub(super) fn ask_decal(&mut self) {
+        if self.legacy() {
+            self.dialogs.decal ^= true;
+            return;
+        }
         let [u0, u1, v0, v1] = self.classic.decal;
         let fields = [("U от", u0, 0.01), ("U до", u1, 0.01), ("V от", v0, 0.01), ("V до", v1, 0.01)];
         self.ask("Область декали", &fields, |a, v| a.classic.decal = [v[0], v[1], v[2], v[3]]);
     }
 
     pub(super) fn ask_copy_uv(&mut self) {
+        if self.legacy() {
+            self.dialogs.copy_uv ^= true;
+            return;
+        }
         self.ask(
             "Скопировать UV",
             &[("Из набора (0 — основной)", 0.0, 0.05), ("В набор (0–4)", 1.0, 0.05)],
@@ -701,7 +709,15 @@ impl App {
         for open in [&mut d.display, &mut d.select, &mut d.mask, &mut d.object, &mut d.sets, &mut d.text, &mut d.texture] {
             *open = false;
         }
+        for open in [&mut d.morphs, &mut d.poses, &mut d.frames, &mut d.copy_uv, &mut d.decal, &mut self.names.open] {
+            *open = false;
+        }
+        if std::mem::take(&mut d.paint) {
+            self.vertex_tools.brush = false;
+        }
+        self.tag_rows = None;
         (d.build, self.view.build) = (false, None);
+        self.cancel_draft();
         self.windows = Default::default();
         (self.classic.archive_open, self.classic.clearing) = (false, false);
         self.question = None;

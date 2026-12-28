@@ -3,8 +3,10 @@
 //! Размеры — точки его окна: страница вкладки 636×312. Если места больше, список
 //! растягивается, а поля держатся правого края, как и там.
 
+mod little;
 mod look;
 mod model;
+pub(super) mod morph;
 mod paint;
 mod physics;
 mod shape;
@@ -94,6 +96,8 @@ pub(super) struct FormState {
     shape: shape::Shape,
     /// Окна веса, помощника и морфов.
     paint: paint::Paint,
+    shaping: morph::Shaping,
+    little: little::Little,
 }
 
 /// О чём форма просит программу.
@@ -121,6 +125,10 @@ pub(super) enum Wish {
     Say(String),
     /// Раскрыть или спрятать подробные свойства.
     Details(bool),
+    /// Открыть редактор выбранного морфа.
+    EditMorph,
+    /// Собрать новый морф вершин или UV правкой модели.
+    DraftMorph,
 }
 
 fn font(size: f32) -> FontId {

@@ -270,6 +270,8 @@ pub(crate) struct OpenModel {
     pub morph_weights: Vec<f32>,
     /// Вершинный морф правят в 3D-виде: сдвиг вершин записывается в морф.
     pub morph_edit: bool,
+    /// Морф, который собирают правкой самой модели.
+    draft: Option<form::morph::Draft>,
     /// Для какой вкладки, объектов и состояния документа построено выделение в 3D-виде.
     highlighted: Option<Highlighted>,
     load_time: Duration,
@@ -849,7 +851,8 @@ impl eframe::App for App {
         }
 
         self.motion_window(&ctx);
-        if let Some(model) = &mut self.model
+        if !self.legacy()
+            && let Some(model) = &mut self.model
             && let Some(message) = batch::names_window(&ctx, model, &mut self.names)
         {
             self.notice = Some((message, Instant::now()));

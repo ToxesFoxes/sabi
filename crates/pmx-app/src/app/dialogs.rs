@@ -34,6 +34,10 @@ pub(super) struct Dialogs {
     /// Окна только прежнего вида: рисование веса и ползунки морфов.
     pub paint: bool,
     pub morphs: bool,
+    pub poses: bool,
+    pub frames: bool,
+    pub copy_uv: bool,
+    pub decal: bool,
     pivot: Pivot,
     pub custom: [f32; 3],
     pub shift: [f32; 3],
@@ -49,9 +53,9 @@ pub(super) struct Dialogs {
     pub depth: f32,
     pub place: [f32; 3],
     take: Option<(PathBuf, Pmx, Take)>,
-    shown: usize,
-    zoom: f32,
-    pictures: Thumbs,
+    pub shown: usize,
+    pub zoom: f32,
+    pub pictures: Thumbs,
 }
 
 impl Default for Dialogs {
@@ -67,6 +71,10 @@ impl Default for Dialogs {
             texture: false,
             paint: false,
             morphs: false,
+            poses: false,
+            frames: false,
+            copy_uv: false,
+            decal: false,
             pivot: Pivot::default(),
             custom: [0.0; 3],
             shift: [0.0; 3],
@@ -167,6 +175,8 @@ impl App {
         self.texture_ui(ctx);
         self.old_paint(ctx);
         self.old_morphs(ctx);
+        self.old_shaping(ctx);
+        self.old_little(ctx);
         self.classic_ui(ctx);
     }
 
@@ -665,8 +675,13 @@ impl App {
             return;
         }
         let (mut open, mut edit) = (true, false);
+        let legacy = self.legacy();
         let (Some(model), d) = (&self.model, &mut self.dialogs) else { return };
         window(t!("Просмотр текстуры"), &mut open).default_size(egui::vec2(560.0, 560.0)).show(ctx, |ui| {
+            if legacy {
+                edit = d.old_texture(ui, model);
+                return;
+            }
             let names: Vec<&str> = model.doc.pmx().textures.iter().map(String::as_str).collect();
             if names.is_empty() {
                 ui.weak(t!("У модели нет текстур."));

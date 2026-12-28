@@ -281,7 +281,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Morphs, P::Morphs, "Собрать в переключатель", "Флип-морф из выбранных, только PMX 2.1", "", when::morphs, |a, _| a.group_morphs(true)),
     c(M::Morphs, P::Morphs, "Морф из позы", "Костный морф из нынешней ручной позы", "", when::posing, |a, _| a.morph_from_pose()).below(),
     c(M::Morphs, P::Morphs, "Морф из другой модели…", "Вершинный морф из разницы с моделью, у которой те же вершины сдвинуты", "", when::model, |a, _| a.difference_dialog()),
-    c(M::Morphs, P::Morphs, "Морфы кадров…", "Анимация листом кадров: по UV-морфу на каждый кадр для выбранных вершин", "", when::vertices, |a, _| a.ask("Морфы кадров", &[("Столбцов", 4.0, 0.05), ("Строк", 4.0, 0.05), ("Кадров", 16.0, 0.05)], |a, v| a.sprite_morphs(v[0], v[1], v[2]))),
+    c(M::Morphs, P::Morphs, "Морфы кадров…", "Анимация листом кадров: по UV-морфу на каждый кадр для выбранных вершин", "", when::vertices, |a, _| if a.legacy() { a.dialogs.frames ^= true } else { a.ask("Морфы кадров", &[("Столбцов", 4.0, 0.05), ("Строк", 4.0, 0.05), ("Кадров", 16.0, 0.05)], |a, v| a.sprite_morphs(v[0], v[1], v[2])) }),
 
     // ── Физика ──
     c(M::Physics, P::Physics, "Шар вокруг вершин", "Тело-шар, охватывающее выбранные вершины", "", when::vertices, |a, _| a.body_from_vertices(pmx::BodyShape::Sphere)),
@@ -408,6 +408,9 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Вершины без контура", "Толщина контура выбранных вершин — 0", "", when::vertices, |a, _| a.set_edges(0.0)),
     c(M::Classic, P::Mesh, "Обычный контур вершин", "Толщина контура выбранных вершин — 1", "", when::vertices, |a, _| a.set_edges(1.0)),
     c(M::Classic, P::Mesh, "Показать необычный контур", "На виду остаются вершины, у которых толщина контура не 1", "", when::model, |a, _| a.mask_plain_edges()),
+    c(M::Classic, P::Poses, "Регулятор поз…", "Две позы и ползунки между ними", "", when::model, |a, _| a.dialogs.poses ^= true).switch(|a| a.dialogs.poses),
+    c(M::Classic, P::Morphs, "Открыть редактор морфа", "Окно правки выбранного морфа", "", when::morphs, |a, _| a.edit_morph()),
+    c(M::Classic, P::Morphs, "Собрать морф правкой…", "Новый морф вершин или UV — разница между тем, что вышло, и тем, что было", "", when::model, |a, _| a.draft_morph(None)),
     c(M::Classic, P::Morphs, "Регулятор морфа…", "Ползунки всех морфов по панелям", "", when::model, |a, _| a.dialogs.morphs ^= true).switch(|a| a.dialogs.morphs),
     c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
     c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),

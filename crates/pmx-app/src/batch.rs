@@ -173,6 +173,10 @@ impl Default for NameTools {
 }
 
 impl NameTools {
+    pub fn dictionary(&self) -> &Dictionary {
+        &self.dictionary
+    }
+
     /// Дополнить словарь из файла «японское, английское» по строке на имя.
     pub fn load_dictionary(&mut self, path: &Path) -> Result<usize, String> {
         let bytes = std::fs::read(path).map_err(|e| t!("Не удалось прочитать {}: {}", file_name(path), e))?;

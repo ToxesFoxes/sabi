@@ -632,7 +632,7 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
     form.on = on && matches!(rows, MorphOffsets::Material(_));
     form.label(402.0, 274.0, 66.0, t!("Материал:"));
     if form.press(470.0, 269.0, 49.0, 23.0, t!("Изм.")) {
-        wishes.push(Wish::Details(true));
+        wishes.push(Wish::EditMorph);
     }
 }
 

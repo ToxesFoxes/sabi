@@ -113,7 +113,9 @@ impl App {
                 }
             }
             f.group(11.0, 185.0, 179.0, 39.0, t!("Цель"));
-            for (x, w, title, flag) in [(20.0, 76.0, t!("С весом"), &mut t.only_weighted), (98.0, 90.0, t!("Выбранные"), &mut t.only_chosen)] {
+            for (x, w, title, flag) in
+                [(20.0, 76.0, t!("С весом"), &mut t.only_weighted), (98.0, 90.0, t!("Выбранные"), &mut t.only_chosen)]
+            {
                 if f.check(x, 202.0, w, title, *flag) {
                     *flag ^= true;
                 }
@@ -136,7 +138,8 @@ impl App {
             if f.toggle(20.0, 329.0, 40.0, 22.0, t!("Вкл"), spray) {
                 t.brush_mode = if spray { BrushMode::Fill } else { BrushMode::Add };
             }
-            for (y, title, mode) in [(356.0, t!("Прибавлять"), BrushMode::Add), (378.0, t!("Убавлять"), BrushMode::Subtract)] {
+            for (y, title, mode) in [(356.0, t!("Прибавлять"), BrushMode::Add), (378.0, t!("Убавлять"), BrushMode::Subtract)]
+            {
                 if f.radio(20.0, y, 82.0, title, t.brush_mode == mode) {
                     t.brush_mode = mode;
                 }
@@ -223,13 +226,9 @@ impl App {
         let (mut open, mut save, mut load) = (true, false, false);
         tool(ctx, t!("Помощник выделения"), vec2(226.0, 413.0), &mut open, |f| {
             let p = model.doc.pmx();
-            for (taken, count) in state.taken.iter_mut().zip([
-                p.vertices.len(),
-                p.faces.len() / 3,
-                p.bones.len(),
-                p.rigid_bodies.len(),
-                p.joints.len(),
-            ]) {
+            for (taken, count) in
+                state.taken.iter_mut().zip([p.vertices.len(), p.faces.len() / 3, p.bones.len(), p.rigid_bodies.len(), p.joints.len()])
+            {
                 taken.retain(|i| *i < count);
             }
             let names: Vec<String> = model.sets.iter().map(|s| format!("{} ({})", s.name, s.count())).collect();

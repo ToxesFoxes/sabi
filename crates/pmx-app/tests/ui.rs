@@ -4950,12 +4950,7 @@ fn legacy_weight_window_paints_picks_and_draws_a_transition() {
     clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
     assert_ne!(harness.state().document().unwrap().revision(), before);
     assert_eq!(harness.state().document().unwrap().undo_label(), Some("Кисть весов"));
-    let near: Vec<f32> = pmx(&harness)
-        .vertices
-        .iter()
-        .filter(|v| v.position == spot)
-        .map(|v| weight_of(&v.skinning, 1))
-        .collect();
+    let near: Vec<f32> = pmx(&harness).vertices.iter().filter(|v| v.position == spot).map(|v| weight_of(&v.skinning, 1)).collect();
     assert!(near.iter().any(|w| (w - 0.5).abs() < 1e-3), "{near:?}");
     // Четыре кости и переход.
     press(&mut harness, Role::Button, "Четыре кости сразу");
@@ -5000,4 +4995,109 @@ fn legacy_selection_helper_and_morph_sliders_work() {
     harness.key_press(Key::Enter);
     harness.run();
     assert_eq!(harness.state().morph_weight(0), 0.5);
+}
+
+#[test]
+fn legacy_morph_editor_builds_a_morph_from_what_was_changed() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-морф");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    run(&mut harness, "Собрать морф правкой…");
+    fill(&mut harness, "Имя морфа", "сдвиг");
+    harness.key_press(Key::Enter);
+    harness.run();
+    harness.state_mut().pick_vertices([1, 2]);
+    run(&mut harness, "Параметры объекта…");
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(40.0, 0.0));
+    run(&mut harness, "Параметры объекта…");
+    let shaped = pmx(&harness).vertices[1].position;
+    assert_ne!(shaped, before.vertices[1].position);
+    press(&mut harness, Role::Button, "Сосчитать");
+    shot(&mut harness, "операция-морфа");
+    assert!(!harness.state_mut().save_as(fixture.path.with_file_name("рано.pmx")), "посреди правки модель не сохраняется");
+    press(&mut harness, Role::Button, "Добавить");
+    let p = pmx(&harness);
+    assert_eq!(p.vertices[1].position, before.vertices[1].position, "модель вернулась");
+    assert_eq!(p.morphs.len(), before.morphs.len() + 1);
+    let morph = p.morphs.last().unwrap();
+    let mmd_format::pmx::MorphOffsets::Vertex(rows) = &morph.offsets else { panic!("морф вершин") };
+    assert_eq!((morph.name.as_str(), rows.len(), rows[0].vertex), ("сдвиг", 2, 1));
+    assert!((rows[0].offset[0] - (shaped[0] - before.vertices[1].position[0])).abs() < 1e-5);
+
+    // Готовый морф открывается в том же окне; отказ возвращает модель.
+    run(&mut harness, "Открыть редактор морфа");
+    assert_eq!(pmx(&harness).vertices[1].position, shaped);
+    press(&mut harness, Role::Button, "Отмена");
+    assert_eq!(pmx(&harness).vertices[1].position, before.vertices[1].position);
+}
+
+#[test]
+fn legacy_little_windows_change_names_tags_and_uv() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старые-мелкие");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Имена…");
+    press(&mut harness, Role::Button, "Словарь");
+    shot(&mut harness, "коррекция-имён");
+    press(&mut harness, Role::RadioButton, "Послед.");
+    press(&mut harness, Role::Button, "Имена");
+    fill(&mut harness, "Имена по строкам", " новая");
+    press(&mut harness, Role::Button, "Пуск");
+    assert!(pmx(&harness).bones.last().unwrap().name.ends_with(" новая"), "{:?}", pmx(&harness).bones.last().unwrap().name);
+    run(&mut harness, "Закрыть дополнительные окна");
+    harness.run();
+
+    run(&mut harness, "Теги модели…");
+    fill(&mut harness, "Значение тега", "readme.txt");
+    harness.key_press(Key::Enter);
+    harness.run();
+    press(&mut harness, Role::Button, "Добавить теги");
+    shot(&mut harness, "теги");
+    assert!(pmx(&harness).info.comment_en.contains("<readme>readme.txt</readme>"));
+    run(&mut harness, "Закрыть дополнительные окна");
+    harness.run();
+
+    harness.state_mut().pick_vertices(0..4);
+    run(&mut harness, "Скопировать UV между наборами…");
+    shot(&mut harness, "копирование-uv");
+    press(&mut harness, Role::Button, "OK");
+    let p = pmx(&harness);
+    assert_eq!(p.header.additional_uv_count, 1);
+    assert_eq!(p.vertices[2].additional_uv[0][..2], p.vertices[2].uv);
+
+    run(&mut harness, "Область декали…");
+    shot(&mut harness, "область-декали");
+    press(&mut harness, Role::Button, "OK");
+
+    run(&mut harness, "Морфы кадров…");
+    fill(&mut harness, "Имена кадров", "кадр");
+    shot(&mut harness, "кадры");
+    let morphs = pmx(&harness).morphs.len();
+    press(&mut harness, Role::Button, "Создать");
+    assert_eq!(pmx(&harness).morphs.len(), morphs + 1);
+    run(&mut harness, "Закрыть дополнительные окна");
+    run(&mut harness, "Просмотр текстуры…");
+    shot(&mut harness, "просмотр-текстур");
+}
+
+#[test]
+fn legacy_pose_slider_walks_between_two_poses() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старые-позы");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.state_mut().set_physics(false);
+    run(&mut harness, "Регулятор поз…");
+    press(&mut harness, Role::Button, "Поза А");
+    harness.state_mut().set_pose(1, [2.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    press(&mut harness, Role::Button, "Поза Б");
+    shot(&mut harness, "регулятор-поз");
+    let slider = harness.get_by_role_and_label(Role::Slider, "От А до Б").rect();
+    clicks(&mut harness, slider.center(), 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    let (shift, _) = harness.state().pose_of(1).unwrap();
+    assert!((shift[0] - 1.0).abs() < 0.1, "{shift:?}");
 }

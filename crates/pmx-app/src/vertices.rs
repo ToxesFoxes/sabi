@@ -156,9 +156,7 @@ impl VertexTools {
 pub(crate) fn suitable(model: &OpenModel, tools: &VertexTools) -> Vec<bool> {
     let picked = |i: usize| !tools.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
     let vertices = model.doc.pmx().vertices.iter().enumerate();
-    vertices
-        .map(|(i, v)| picked(i) && (!tools.only_weighted || weights::weight_of(&v.skinning, tools.bone) > 0.0))
-        .collect()
+    vertices.map(|(i, v)| picked(i) && (!tools.only_weighted || weights::weight_of(&v.skinning, tools.bone) > 0.0)).collect()
 }
 
 /// Как новый выбор сочетается с прежним.
@@ -442,7 +440,9 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
             });
             match tools.brush_mode {
                 BrushMode::Smooth => ui.weak(t!("Сглаживаются веса всех костей: вершина сдвигается к среднему своих соседей по сетке.")),
-                _ if !has_bone && tools.brush_mode != BrushMode::Uv => ui.colored_label(WARNING_COLOR, t!("Выберите кость выше: кисть красит её вес.")),
+                _ if !has_bone && tools.brush_mode != BrushMode::Uv => {
+                    ui.colored_label(WARNING_COLOR, t!("Выберите кость выше: кисть красит её вес."))
+                }
                 BrushMode::Blend => ui.weak(t!("Вес доводится до значения поля «Вес» выше.")),
                 _ => ui.weak(t!("К краю кисти сила спадает до нуля.")),
             };

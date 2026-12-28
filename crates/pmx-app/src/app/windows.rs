@@ -434,6 +434,9 @@ impl App {
     // ───────────────────────────── теги ─────────────────────────────
 
     fn tags_ui(&mut self, ctx: &egui::Context) {
+        if self.legacy() {
+            return;
+        }
         let Some(rows) = &mut self.tag_rows else { return };
         let (mut open, mut apply, mut remove) = (true, false, None);
         window(t!("Теги модели"), &mut open).show(ctx, |ui| {

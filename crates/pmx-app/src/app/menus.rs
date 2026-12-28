@@ -121,6 +121,7 @@ pub(super) fn classic(list: List) -> Vec<Item> {
                 Sub(
                     t!("Создать морф"),
                     vec![
+                        Do(t!("Вершины или UV, правкой модели…"), "", Wish::DraftMorph),
                         new(t!("Вершины"), 1),
                         new("UV", 3),
                         new(t!("Кость"), 2),
@@ -131,7 +132,7 @@ pub(super) fn classic(list: List) -> Vec<Item> {
                         new(t!("Группа"), 0),
                     ],
                 ),
-                Do(t!("Открыть редактор"), "Ctrl+E", Wish::Details(true)),
+                Do(t!("Открыть редактор"), "Ctrl+E", Wish::EditMorph),
                 act(t!("Дублировать"), "Ctrl+D", ListAction::Duplicate),
                 Line,
                 run(t!("Собрать в группу"), "Ctrl+G", "Собрать в группу"),
@@ -450,6 +451,9 @@ impl App {
                     self.settings.details = on;
                     self.store_settings();
                 }
+                Wish::EditMorph if self.legacy() => self.edit_morph(),
+                Wish::EditMorph => self.settings.details = true,
+                Wish::DraftMorph => self.draft_morph(None),
                 Wish::Numbers(list) => {
                     let all = self.selected_all(list);
                     ctx.copy_text(bridge::joined(&all));
