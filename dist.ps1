@@ -82,6 +82,10 @@ try {
     if (Get-Process sabi, sabi-dance, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Force $target | Out-Null
+
+    # Без .pdb от этой самой сборки отчёт о падении не расшифровать, а следующая сборка его затрёт.
+    New-Item -ItemType Directory -Force "$PSScriptRoot\target\symbols" | Out-Null
+    Copy-Item "$output\release\$(if ($Dance) { 'sabi_dance' } else { 'sabi' }).pdb" "$PSScriptRoot\target\symbols\$title.pdb" -ErrorAction SilentlyContinue
     Copy-Item "$output\release\$exe.exe" $target
     Copy-Item 'LICENSE' "$target\LICENSE.txt"
     if ($Dance) {
