@@ -109,6 +109,8 @@ pub struct MaterialDesc {
     pub toon: Option<TextureKey>,
     /// Окраска текстуры, сферы и toon морфами: у каждой множитель и добавка.
     pub tints: [[f32; 4]; 6],
+    /// Свет считается, как у аксессуаров MMD: плавная светотень вместо toon.
+    pub accessory: bool,
 }
 
 /// Картинки показаны как есть.
@@ -196,6 +198,7 @@ pub fn describe_materials(pmx: &Pmx) -> Vec<MaterialDesc> {
                     Toon::Shared(n) => Some(TextureKey::SharedToon(n)),
                 },
                 tints: NO_TINTS,
+                accessory: false,
             }
         })
         .collect()

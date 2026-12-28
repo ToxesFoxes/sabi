@@ -20,7 +20,16 @@ pub struct Ready {
 
 impl Ready {
     pub fn new(asset: Arc<Asset>, options: &PrepareOptions) -> Self {
-        Self { prepared: prepare(&asset.pmx, asset.folder(), options), asset }
+        let mut prepared = prepare(&asset.pmx, asset.folder(), options);
+        as_in_mmd(&asset, &mut prepared.materials);
+        Self { prepared, asset }
+    }
+}
+
+/// У аксессуаров MMD свой свет, а изнанка граней не видна.
+fn as_in_mmd(asset: &Asset, materials: &mut [MaterialDesc]) {
+    if asset.is_accessory() {
+        materials.iter_mut().for_each(|m| (m.accessory, m.double_sided) = (true, false));
     }
 }
 
@@ -82,7 +91,8 @@ impl Cast {
     /// Показать файл под этим номером.
     pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, id: Id, ready: &Ready) {
         let gpu = renderer.upload(device, queue, &ready.prepared);
-        let plain = describe_materials(&ready.asset.pmx);
+        let mut plain = describe_materials(&ready.asset.pmx);
+        as_in_mmd(&ready.asset, &mut plain);
         let screens = plain.iter().enumerate().filter(|(_, m)| is_screen(&ready.asset.pmx, m.texture)).map(|(i, _)| i).collect();
         let figure = Figure {
             asset: ready.asset.clone(),
@@ -141,7 +151,8 @@ impl Cast {
         for accessory in &project.accessories {
             let Some(figure) = self.figures.get_mut(&accessory.id) else { continue };
             figure.stand(queue, renderer, stage.accessory(&accessory.now));
-            let look = Look { morphs: Vec::new(), edge: 0.0, edge_color, opacity: accessory.now.opacity, self_shadow: true };
+            let look =
+                Look { morphs: Vec::new(), edge: 0.0, edge_color, opacity: accessory.now.opacity, self_shadow: accessory.now.shadow };
             figure.paint(device, queue, renderer, look, None);
             figure.wire(device, renderer, shown.wireframe);
         }
@@ -185,24 +196,25 @@ impl Cast {
         self.grid.get_or_insert_with(|| renderer.line_set(device, &grid()));
         let grid: Vec<&LineSet> = self.grid.iter().filter(|_| shown.axes).collect();
         let visible = |m: &&Model| m.now.show.visible && !shown.hidden;
-        let actor = |id: Id, additive, ground_shadow| {
-            self.figures.get(&id).map(|f| Actor { model: &f.gpu, additive, ground_shadow, cast_shadow: true })
+        let actor = |id: Id, additive, ground_shadow, cast_shadow| {
+            self.figures.get(&id).map(|f| Actor { model: &f.gpu, additive, ground_shadow, cast_shadow })
         };
-        let place = |a: &Accessory| actor(a.id, a.additive, a.now.shadow);
-        let on = |a: &&Accessory| a.now.visible && a.now.opacity > 0.0;
+        // Галочка «тень» у аксессуара — это и тень на земле, и собственная: и бросать, и принимать.
+        let place = |a: &Accessory| actor(a.id, a.additive, a.now.shadow, a.now.shadow);
+        let on = |a: &&Accessory| a.now.visible;
         // Номер в настройке считается с единицы: с него аксессуары рисуются после моделей.
         let split = settings.accessories_after.saturating_sub(1).min(project.accessories.len());
         let before: Vec<Actor> = project.accessories[..split].iter().filter(on).filter_map(place).collect();
         let mut actors: Vec<Actor> =
-            project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow)).collect();
+            project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow, true)).collect();
         actors.extend(project.accessories[split..].iter().filter(on).filter_map(place));
 
         let light = &project.light_now;
         let color = light.color * (256.0 / 255.0);
         let brightness = settings.ground_shadow_brightness;
         let ground = if settings.ground_shadow_clear { 0.65 } else { 1.0 };
-        let grey = (0.6 * brightness).clamp(0.0, 1.0);
-        let ground = [grey, grey, grey, ground];
+        let tint = (light.color * brightness).clamp(Vec3::ZERO, Vec3::ONE);
+        let ground = [tint.x, tint.y, tint.z, ground];
         let shadow = project.shadow_now;
         let reach = (settings.self_shadow && shadow.mode > 0)
             .then(|| self.bounds(project))

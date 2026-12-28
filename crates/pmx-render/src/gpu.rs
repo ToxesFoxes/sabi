@@ -78,7 +78,7 @@ struct MaterialUniform {
     edge_color: [f32; 4],
     params: [f32; 4],
     tints: [[f32; 4]; 6],
-    /// Цвет вершин включён; остальное не занято.
+    /// Цвет вершин включён; свет аксессуара; остальное не занято.
     more: [f32; 4],
 }
 
@@ -985,7 +985,7 @@ impl Renderer {
                     edge_color: m.edge_color,
                     params: [m.edge_size, sphere_mode as f32, texture.is_some() as u32 as f32, toon.is_some() as u32 as f32],
                     tints: m.tints,
-                    more: [f32::from(u8::from(m.vertex_color)), 0.0, 0.0, 0.0],
+                    more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), 0.0, 0.0],
                 };
                 let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("материал"),
@@ -1116,7 +1116,7 @@ impl Renderer {
                 edge_color: m.edge_color,
                 params: [m.edge_size, gpu.params[1], gpu.params[2], gpu.params[3]],
                 tints: m.tints,
-                more: [f32::from(u8::from(m.vertex_color)), 0.0, 0.0, 0.0],
+                more: [f32::from(u8::from(m.vertex_color)), f32::from(u8::from(m.accessory)), 0.0, 0.0],
             };
             queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         }

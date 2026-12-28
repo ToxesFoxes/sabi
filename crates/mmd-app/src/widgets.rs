@@ -140,6 +140,7 @@ impl<'a> Classic<'a> {
         }
         let kept: Option<String> = self.ui.data(|d| d.get_temp(id));
         let mut text = kept.clone().unwrap_or_else(|| value.to_owned());
+        let side = if self.framed { 5 } else { 2 };
         let edit = egui::TextEdit::singleline(&mut text)
             .id(id)
             .font(theme::classic(11.5))
@@ -149,11 +150,11 @@ impl<'a> Classic<'a> {
                 (_, true) => Align2::LEFT_CENTER,
                 _ => Align2::RIGHT_CENTER,
             })
-            .margin(egui::Margin::symmetric(if self.framed { 5 } else { 2 }, 0))
+            .margin(egui::Margin::symmetric(side, 0))
             .frame(egui::Frame::NONE)
             .interactive(enabled)
-            .desired_width(rect.width() - 4.0)
-            .min_size(rect.size());
+            .desired_width(rect.width() - 2.0 * f32::from(side))
+            .min_size(rect.size() - vec2(2.0 * f32::from(side), 0.0));
         let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect.intersect(self.ui.clip_rect()));
         child.spacing_mut().interact_size.y = rect.height();

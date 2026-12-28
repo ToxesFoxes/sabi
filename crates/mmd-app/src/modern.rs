@@ -267,7 +267,7 @@ fn scene(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(8.0);
         title(app, ui, t!("аксессуары"), C::LoadAccessory);
-        let list: Vec<_> = app.studio.project.accessories.iter().map(|a| (a.id, a.name.clone())).collect();
+        let list: Vec<_> = app.studio.project.listed().into_iter().map(|a| (a.id, a.name.clone())).collect();
         for (id, name) in list {
             let chosen = on_stage && app.timeline.stage_row == 4 && app.studio.accessory == Some(id);
             if line(ui, chosen, Icon::Cube, &name, |_| {}) {

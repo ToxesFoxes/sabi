@@ -388,7 +388,7 @@ impl Default for Settings {
             axes: true,
             ground_shadow: true,
             ground_shadow_brightness: 1.0,
-            ground_shadow_clear: false,
+            ground_shadow_clear: true,
             self_shadow: true,
             black_background: false,
             edge_color: [0; 3],
@@ -488,6 +488,13 @@ impl Project {
 
     pub fn model_mut(&mut self, id: Id) -> Option<&mut Model> {
         self.models.iter_mut().find(|m| m.id == id)
+    }
+
+    /// Аксессуары в том порядке, в каком их добавляли: так их перечисляет окно. Сам список — порядок рисования.
+    pub fn listed(&self) -> Vec<&Accessory> {
+        let mut list: Vec<&Accessory> = self.accessories.iter().collect();
+        list.sort_by_key(|a| a.id);
+        list
     }
 
     pub fn accessory(&self, id: Id) -> Option<&Accessory> {

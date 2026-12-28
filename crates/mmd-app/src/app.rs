@@ -479,7 +479,7 @@ impl App {
     }
 
     /// Перейти на кадр руками.
-    pub(crate) fn go(&mut self, frame: f32) {
+    pub fn go(&mut self, frame: f32) {
         let frame = frame.max(0.0).round();
         if frame == self.studio.frame() {
             return;

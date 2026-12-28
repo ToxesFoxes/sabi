@@ -340,6 +340,52 @@ impl<'a> Reader<'a> {
 
 /// Разобрать файл X. Вторым значением возвращаются замечания.
 pub fn read(data: &[u8], name: &str, scale: f32) -> Result<(Pmx, Vec<String>), String> {
+    let (mesh, notes) = read_mesh(data, name, scale)?;
+    Ok((mesh.into_pmx(), notes))
+}
+
+/// Разобрать файл X так, как это делает MMD с аксессуарами. Нормали берутся из файла, только если есть
+/// и развёртка; иначе они говорят лишь о том, какие углы граней сглажены вместе, а сами считаются заново.
+pub fn read_accessory(data: &[u8], name: &str) -> Result<Pmx, String> {
+    let (mut mesh, _) = read_mesh(data, name, ACCESSORY_SCALE)?;
+    if !mesh.uvs.is_empty() && !mesh.normals.is_empty() {
+        return Ok(mesh.into_pmx());
+    }
+    let mut numbers: HashMap<(usize, Option<[u32; 3]>), usize> = HashMap::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    for (corners, _) in &mut mesh.triangles {
+        let points = corners.map(|c| wide(mesh.positions[c.0]));
+        for (k, corner) in corners.iter_mut().enumerate() {
+            let key = (corner.0, corner.2.map(|n| mesh.normals[n].map(f32::to_bits)));
+            let number = *numbers.entry(key).or_insert_with(|| {
+                normals.push([0.0; 3]);
+                normals.len() - 1
+            });
+            let (a, b) = (minus(points[(k + 1) % 3], points[k]), minus(points[(k + 2) % 3], points[k]));
+            let across = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let length = |v: [f64; 3]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let (sine, cosine) = (length(across), a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>());
+            if sine > 0.0 {
+                // Грань весит столько, каков её угол у этой вершины.
+                let weight = sine.atan2(cosine) / sine;
+                normals[number].iter_mut().zip(across).for_each(|(n, v)| *n += (v * weight) as f32);
+            }
+            corner.2 = Some(number);
+        }
+    }
+    mesh.normals = normals;
+    Ok(mesh.into_pmx())
+}
+
+fn wide(v: [f32; 3]) -> [f64; 3] {
+    v.map(f64::from)
+}
+
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+
+fn read_mesh(data: &[u8], name: &str, scale: f32) -> Result<(MeshFile, Vec<String>), String> {
     if !is_x(data) || data.len() < 16 {
         return Err("это не файл X: он начинается не с «xof»".to_owned());
     }
@@ -374,7 +420,7 @@ pub fn read(data: &[u8], name: &str, scale: f32) -> Result<(Pmx, Vec<String>), S
     if reader.mesh.positions.is_empty() {
         return Err("в файле X нет ни одной сетки".to_owned());
     }
-    Ok((reader.mesh.into_pmx(), reader.notes))
+    Ok((reader.mesh, reader.notes))
 }
 
 /// Записать сетку модели текстовым файлом X в кодировке Shift-JIS.

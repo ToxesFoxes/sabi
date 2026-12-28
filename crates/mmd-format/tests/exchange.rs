@@ -313,3 +313,25 @@ fn spoiled_files_of_every_text_format_never_crash_the_reader() {
     assert!(mmd_format::vpd::Vpd::from_bytes(&pose).is_ok());
     spoil(&pose, |data| drop(mmd_format::vpd::Vpd::from_bytes(data)));
 }
+
+/// MMD берёт нормали аксессуара из файла, только если есть развёртка; иначе считает их сам, не сглаживая
+/// рёбра, у которых в файле разные нормали.
+#[test]
+fn accessory_normals_follow_mmd() {
+    let roof = |extra: &str| {
+        let text = format!(
+            "xof 0302txt 0064\nMesh m {{\n6;\n0;0;2;,\n2;0;0;,\n2;-2;0;,\n0;-2;2;,\n4;0;2;,\n4;-2;2;;\n2;\n4;0,1,2,3;,\n4;1,4,5,2;;\n{extra}}}\n"
+        );
+        xfile::read_accessory(text.as_bytes(), "крыша").unwrap()
+    };
+    let normals = |extra: &str| roof(extra).vertices.iter().map(|v| v.normal).collect::<Vec<_>>();
+    let ridge = |list: &[[f32; 3]]| list.iter().filter(|n| n[2] < -0.99).count();
+    let flat = "MeshNormals {\n2;\n-1;0;-1;,\n1;0;-1;;\n2;\n4;0,0,0,0;,\n4;1,1,1,1;;\n}\n";
+    let same = "MeshNormals {\n2;\n0;1;0;,\n0;1;0;;\n2;\n4;0,0,0,0;,\n4;1,1,1,1;;\n}\n";
+    let map = "MeshTextureCoords {\n6;\n0;0;,\n0;0;,\n0;0;,\n0;0;,\n0;0;,\n0;0;;\n}\n";
+    assert_eq!(ridge(&normals("")), 2, "без нормалей гребень сглажен");
+    assert_eq!(ridge(&normals(flat)), 0, "разные нормали делят гребень");
+    assert_eq!(normals(flat).len(), 8);
+    assert_eq!(ridge(&normals(same)), 2, "одинаковые — нет, а сами не действуют");
+    assert!(normals(&format!("{same}{map}")).iter().all(|n| *n == [0.0, 1.0, 0.0]), "с развёрткой нормали как в файле");
+}

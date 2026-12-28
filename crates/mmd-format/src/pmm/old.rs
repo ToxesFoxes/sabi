@@ -205,8 +205,9 @@ impl Pmm {
         };
         if c.remaining() >= 15 {
             let _unknown = c.u8()?;
-            (tail.edge_color, tail.black_background) = (Field::read(c)?, c.u8()?);
-            let _unknown = c.u8()?;
+            tail.edge_color = Field::read(c)?;
+            // На месте «чёрного фона» здесь единица, но нынешний MMD показывает такой проект на белом.
+            let _unknown: [u8; 2] = c.array()?;
         }
         if c.remaining() > 1 {
             let _unknown = c.u8()?;
@@ -261,7 +262,7 @@ impl Pmm {
                 accessories_after,
                 // Ноль здесь значит «не задана»: тень в таком проекте обычная.
                 ground_shadow_brightness: if brightness > 0.0 { brightness } else { 1.0 },
-                ground_shadow_clear: 0,
+                ground_shadow_clear: 1,
                 physics_mode,
                 gravity,
             },

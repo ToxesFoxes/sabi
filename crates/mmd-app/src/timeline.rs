@@ -94,14 +94,16 @@ impl Timeline {
 pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
     let plain = |label: String, channels: Vec<Channel>, chosen| Row { label, group: None, inside: false, channels, chosen };
     let Some(m) = studio.model().filter(|_| studio.target != Target::Stage) else {
-        let accessory = studio.accessory.and_then(|id| studio.project.accessory(id));
         let mut rows = vec![
             plain(t!("камера").into(), vec![Channel::Camera], stage_row == 0),
             plain(t!("свет").into(), vec![Channel::Light], stage_row == 1),
             plain(t!("тени").into(), vec![Channel::Shadow], stage_row == 2),
             plain(t!("тяжесть").into(), vec![Channel::Gravity], stage_row == 3),
         ];
-        rows.extend(accessory.map(|a| plain(a.name.clone(), vec![Channel::Accessory(a.id)], stage_row == 4)));
+        rows.extend(studio.project.listed().into_iter().map(|a| {
+            let chosen = stage_row == 4 && studio.accessory == Some(a.id);
+            plain(a.name.clone(), vec![Channel::Accessory(a.id)], chosen)
+        }));
         return rows;
     };
     let pmx = &m.asset.pmx;
@@ -164,7 +166,7 @@ pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
     };
     let own = |a: &mmd_scene::Accessory| (a.name.clone(), RangeKind::One(Channel::Accessory(a.id)));
     let accessories: Vec<_> =
-        if studio.target == Target::Stage { studio.project.accessories.iter().map(own).collect() } else { Vec::new() };
+        if studio.target == Target::Stage { studio.project.listed().into_iter().map(own).collect() } else { Vec::new() };
     let all = (t!("все ключи").to_owned(), RangeKind::All);
     list.into_iter().map(|(name, kind)| (name.to_owned(), kind)).chain(accessories).chain([all]).collect()
 }
@@ -479,7 +481,10 @@ fn toggle(app: &mut App, group: usize) {
 /// Выбрать то, что стоит в строке: кости, морф панели или аксессуар.
 fn choose(app: &mut App, row: &Row, index: usize, add: bool) {
     if app.studio.target == Target::Stage {
-        app.timeline.stage_row = index;
+        app.timeline.stage_row = index.min(4);
+        if let [Channel::Accessory(id)] = row.channels[..] {
+            app.studio.accessory = Some(id);
+        }
         return;
     }
     let bones: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Bone(b) = c { Some(*b) } else { None }).collect();

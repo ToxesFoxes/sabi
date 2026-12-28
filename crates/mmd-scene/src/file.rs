@@ -307,11 +307,13 @@ impl Project {
             scale: p.scale,
         };
         let mut accessories: Vec<&pmm::Accessory> = pmm.accessories.iter().collect();
-        accessories.sort_by_key(|a| a.draw_order);
+        accessories.sort_by_key(|a| a.index);
+        let mut drawn = Vec::new();
         let mut nows = Vec::new();
         for source in accessories {
             let Some(asset) = load(&source.path.text(), true, place, resolve)? else { continue };
             let id = project.add_accessory(asset);
+            drawn.push((source.draw_order, id));
             let target = project.accessory_mut(id).expect("только что добавлен");
             target.name = source.name.text();
             target.additive = source.additive != 0;
@@ -319,6 +321,8 @@ impl Project {
             target.track = track(PlaceValue::default(), &keys, |k| (place_value(&k.place), k.selected != 0));
             nows.push((id, place_value(&source.now)));
         }
+
+        project.accessories.sort_by_key(|a| drawn.iter().find(|(_, id)| *id == a.id).map(|(order, _)| *order));
 
         let p = &pmm.playback;
         let sound = |on: bool, path: &FixedText<256>| {
@@ -482,14 +486,14 @@ impl Project {
             shadow: flag(v.shadow),
         };
         let accessories: Vec<pmm::Accessory> = self
-            .accessories
-            .iter()
+            .listed()
+            .into_iter()
             .enumerate()
             .map(|(number, a)| pmm::Accessory {
                 index: number as u8,
                 name: FixedText::new(&a.name),
                 path: path(&a.asset.path),
-                draw_order: number as u8,
+                draw_order: self.accessories.iter().position(|o| o.id == a.id).unwrap_or(number) as u8,
                 keys: Keys::link(vec![
                     a.track.keys().map(|(f, k)| (f, pmm::AccessoryKey { place: place(&k.value), selected: flag(k.selected) })).collect(),
                 ]),

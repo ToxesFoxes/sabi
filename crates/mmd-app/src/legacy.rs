@@ -313,7 +313,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     press(app, c, c.at(x + 5.0, y + 3.0, 55.0, 27.0), if stage { t!("к модели") } else { t!("к сцене") }, command);
     let colors = [Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 130, 0), Color32::from_rgb(0, 0, 200)];
     let word = |c: &Classic, at: f32, width: f32, text: &str| {
-        let size = crate::widgets::fit(c.ui, text, theme::names(12.0), width - text.chars().count() as f32).size;
+        let size = crate::widgets::fit(c.ui, text, theme::names(14.0), width - text.chars().count() as f32).size;
         theme::bold(c.ui.painter(), bar.left_top() + vec2(at, 16.0), Align2::RIGHT_CENTER, text, size, Color32::BLACK);
     };
     let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
@@ -322,7 +322,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         None => (app.studio.project.camera_now.target.to_array(), app.studio.project.camera_now.angles(), stage),
     };
     word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
-    word(c, 397.0, 36.0, t!("угол"));
+    word(c, 397.0, 42.0, t!("угол"));
     let mut changed = false;
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let i_f = i as f32;
@@ -640,7 +640,7 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
         {
             app.studio.project.light_now.color[i] = v.round() / 256.0;
         }
-        if let Some(v) = c.number(&t!("свет {}", name), c.at(668.0, y, 24.0, 14.0), value.round(), 0, true) {
+        if let Some(v) = c.number(&t!("свет {}", name), c.at(668.0, y, 24.0, 14.0), (value + 0.001).floor(), 0, true) {
             app.studio.project.light_now.color[i] = v.clamp(0.0, 255.0) / 256.0;
         }
     }
@@ -697,11 +697,12 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     if fold(app, c, 882.0, h, 5) {
         return;
     }
-    let list = &app.studio.project.accessories;
+    let list = app.studio.project.listed();
     let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
     let index = app.studio.accessory.and_then(|id| list.iter().position(|a| a.id == id));
+    let ids: Vec<_> = list.iter().map(|a| a.id).collect();
     if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, !names.is_empty()) {
-        app.studio.accessory = Some(app.studio.project.accessories[i].id);
+        app.studio.accessory = Some(ids[i]);
     }
     press(app, c, c.at(886.0, h - 116.0, 60.0, 18.0), t!("загрузить"), C::LoadAccessory);
     press(app, c, c.at(952.0, h - 116.0, 60.0, 18.0), t!("удалить"), C::DeleteAccessory);
@@ -807,7 +808,8 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     if c.check(x + 70.0, h - 58.0, 60.0, t!("по кругу"), set.repeat, true) {
         app.studio.project.settings.repeat = !set.repeat;
     }
-    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), (set.from > 0).then_some(set.from)) {
+    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), (set.from > 0 || set.to > 0).then_some(set.from))
+    {
         app.studio.project.settings.from = v.unwrap_or(0);
     }
     c.text(x + 60.0, h - 37.0, "-");

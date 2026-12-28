@@ -33,7 +33,7 @@ fn shot() {
     }
     if let Some(frame) = get("SABI_FRAME") {
         let frame = frame.parse().unwrap();
-        harness.state_mut().studio_mut().seek(frame);
+        harness.state_mut().go(frame);
     }
     for name in get("SABI_RUN").unwrap_or_default().split(',') {
         if let Some(command) = Command::ALL.iter().find(|c| format!("{c:?}") == name) {

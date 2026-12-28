@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mmd_format::pmx::{BodyMode, BoneFlags, FrameItem, MorphPanel, Pmx};
+use mmd_format::xfile;
 use pmx_anim::{Rig, motion_name};
 
 /// Четыре списка морфов на панели, в порядке файла проекта.
@@ -55,13 +56,27 @@ impl std::fmt::Debug for Asset {
     }
 }
 
+fn is_x(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x"))
+}
+
 impl Asset {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
         if crate::Vac::is(path) {
             return Self::load(&crate::Vac::read(path)?.file);
         }
+        if is_x(path) {
+            let data = std::fs::read(path).map_err(|e| format!("не удалось прочитать файл: {e}"))?;
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            return Ok(Self::new(path.to_owned(), xfile::read_accessory(&data, &name)?));
+        }
         let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
         Ok(Self::new(path.to_owned(), opened.pmx))
+    }
+
+    /// Файл X: MMD освещает его не так, как модели.
+    pub fn is_accessory(&self) -> bool {
+        is_x(&self.path)
     }
 
     pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {

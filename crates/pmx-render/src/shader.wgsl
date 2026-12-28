@@ -38,7 +38,7 @@ struct Material {
     sphere_add: vec4<f32>,
     toon_mul: vec4<f32>,
     toon_add: vec4<f32>,
-    // x — цвет вершин в доп. UV1.
+    // x — цвет вершин в доп. UV1, y — свет считается, как у аксессуара.
     more: vec4<f32>,
 };
 
@@ -153,7 +153,12 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         return vec4<f32>(vec3<f32>(0.78, 0.77, 0.75) * shade, 1.0);
     }
 
-    var color = vec4<f32>(clamp(m.ambient.rgb + m.diffuse.rgb * light, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
+    let open = lit(in.world);
+    // Аксессуар в MMD: половина света со всех сторон, остальное — по углу к свету. Числа сняты с оригинала.
+    let straight = max(dot(n, -g.light_dir.xyz), 0.0) * open;
+    let around = light * 0.5 + (light * 0.5 + vec3<f32>(0.698)) * straight;
+    let shine = select(light, around, m.more.y > 0.5);
+    var color = vec4<f32>(clamp(m.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
 
     let picture = textureSample(t_color, s_repeat, in.uv);
     let tex = vec4<f32>(tinted(picture.rgb, m.texture_mul, m.texture_add, 1.0), picture.a);
@@ -174,7 +179,6 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     }
 
     // В тени поверхность красится нижним краем toon, как отвёрнутая от света.
-    let open = lit(in.world);
     let facing = mix(-1.0, dot(n, -g.light_dir.xyz), open);
     let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, 0.5 - facing * 0.5)).rgb;
     let toon = tinted(ramp, m.toon_mul, m.toon_add, 1.0);
@@ -184,7 +188,8 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         let to_eye = normalize(g.camera_pos.xyz - in.world);
         let half_vec = normalize(to_eye - g.light_dir.xyz);
         let s = pow(max(dot(half_vec, n), 0.0), m.specular.a);
-        color = vec4<f32>(color.rgb + m.specular.rgb * light * s * open, color.a);
+        let gloss = select(light * open, vec3<f32>(0.06 * f32(straight > 0.0) * open), m.more.y > 0.5);
+        color = vec4<f32>(color.rgb + m.specular.rgb * gloss * s, color.a);
     }
 
     if color.a <= 0.0 {
