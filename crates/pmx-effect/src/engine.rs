@@ -492,7 +492,7 @@ impl Engine {
         // Один и тот же эффект может стоять на многих материалах, а кадровые значения ему нужны один раз.
         let mut used: Vec<(usize, Rc<Effect>)> = Vec::new();
         for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.shown) {
-            for effect in object.scene.iter().chain(object.paint.effects()) {
+            for effect in object.scene.iter().filter(|_| !object.away).chain(object.paint.effects()) {
                 if !used.iter().any(|(_, e)| Rc::ptr_eq(e, effect)) {
                     used.push((i, effect.clone()));
                 }
@@ -611,7 +611,7 @@ impl Engine {
         let [r, g, b] = frame.background;
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 0.0], 1.0)?;
         let of = |order: Order| -> Vec<(usize, &Rc<Effect>)> {
-            let all = frame.objects.iter().enumerate().filter(|(_, o)| o.shown);
+            let all = frame.objects.iter().enumerate().filter(|(_, o)| o.shown && !o.away);
             all.filter_map(|(i, o)| Some((i, o.scene.as_ref().filter(|e| e.order == order)?))).collect()
         };
         let (first, after) = (of(Order::Before), of(Order::After));

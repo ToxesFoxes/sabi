@@ -495,6 +495,10 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     let lit = first.pixels().filter(|p| p.0[1] > 220 && p.0[0] < 60 && p.0[2] < 60).count();
     assert!(lit > 1000, "в видео виден эффект: {lit}");
 
+    let seen = |h: &Harness<App>, name: &str| {
+        let mark = h.get_by_role_and_label(Role::CheckBox, name);
+        mark.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+    };
     let row = |h: &Harness<App>, end: &str| {
         let found = h
             .query_all_by_role(Role::Button)
@@ -505,7 +509,8 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     row(&h, "зелёный.fx");
     h.get_by_role_and_label(Role::CheckBox, "образец.pmx").click();
     (0..3).for_each(|_| h.step());
-    row(&h, "(hide)");
+    assert!(!seen(&h, "образец.pmx"));
+    row(&h, "зелёный.fx");
     assert_eq!(green(&mut h, &folder), all, "без «применить» сцена прежняя");
     click(&mut h, "применить");
     assert_eq!(green(&mut h, &folder), 0, "модель скрыта");
@@ -522,6 +527,65 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     h.state_mut().open_file(&project, &ctx);
     wait(&mut h);
     assert_eq!(green(&mut h, &folder), all, "назначения прочитаны вместе с проектом");
+}
+
+/// Эффект всего кадра приходит с аксессуаром. Сменить его нельзя, а выключить, как в MME, можно.
+#[test]
+#[cfg(windows)]
+fn a_post_effect_is_switched_off_and_the_window_stretches() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("эффект кадра");
+    let mut h = with_model(&folder, Look::Legacy);
+    let ctx = h.ctx.clone();
+    h.state_mut().studio_mut().project.settings.size = [320, 180];
+    std::fs::write(folder.file("кадр.x"), "xof 0303txt 0032\nMesh { 3; 0;0;0;, 0;1;0;, 1;0;0;; 1; 3;0,1,2;; }\n").unwrap();
+    let text = "float Script : STANDARDSGLOBAL < string ScriptClass = \"scene\"; string ScriptOrder = \"postprocess\"; > = 0.8;\n\
+        texture Aside : OFFSCREENRENDERTARGET < string Description = \"подсветка\"; string DefaultEffect = \"self = hide; * = none\"; >;\n\
+        float4 VS(float4 p : POSITION) : POSITION { return p; }\n\
+        float4 PS() : COLOR { return float4(0, 1, 0, 1); }\n\
+        technique T < string Script = \"ScriptExternal=Color; Pass=P;\"; > {\n\
+        pass P < string Script = \"Draw=Buffer;\"; > { ZEnable = false; VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n";
+    std::fs::write(folder.file("кадр.fx"), text).unwrap();
+    h.state_mut().open_file(&folder.file("кадр.x"), &ctx);
+    wait(&mut h);
+    assert!(green(&mut h, &folder) > 50_000, "эффект закрывает весь кадр");
+
+    run(&mut h, Command::EffectMapping);
+    let tabs = |h: &Harness<App>| h.query_by_role_and_label(Role::Tab, "Aside").is_some();
+    assert!(tabs(&h));
+    h.get_by_role_and_label(Role::CheckBox, "кадр.x").click();
+    (0..3).for_each(|_| h.step());
+    assert!(!tabs(&h), "у выключенного эффекта сторонних кадров нет");
+    let apply = h.get_by_label("применить").rect();
+    click(&mut h, "применить");
+    assert_eq!(green(&mut h, &folder), 0, "эффект выключен");
+
+    // Окно растягивается за угол: кнопки уходят вниз вместе с ним.
+    let corner = apply.right_bottom() + vec2(24.0, 20.0);
+    let found = (0..12).any(|i| {
+        let from = corner - vec2(0.0, 1.0) * i as f32;
+        pull(&mut h, from, from + vec2(60.0, 80.0));
+        h.get_by_label("применить").rect().bottom() > apply.bottom() + 20.0
+    });
+    assert!(found, "окно не растянулось");
+    let size = h.get_by_label("применить").rect();
+    (0..20).for_each(|_| h.step());
+    assert_eq!(h.get_by_label("применить").rect(), size, "само окно не растёт");
+    click(&mut h, "отмена");
+
+    let project = folder.file("сцена.pmm");
+    assert!(h.state_mut().save_project(&project));
+    let saved = String::from_utf8_lossy(&std::fs::read(folder.file("сцена.emm")).unwrap()).into_owned();
+    let accessory = saved.lines().filter(|l| l.starts_with("Acs")).skip(1).collect::<Vec<_>>();
+    assert!(accessory.len() == 1 && accessory[0].ends_with(".show = false"), "{saved}");
+    h.state_mut().open_file(&project, &ctx);
+    wait(&mut h);
+    assert_eq!(green(&mut h, &folder), 0, "и после открытия выключен");
+    run(&mut h, Command::EffectMapping);
+    h.get_by_role_and_label(Role::CheckBox, "кадр.x").click();
+    (0..3).for_each(|_| h.step());
+    click(&mut h, "ОК");
+    assert!(green(&mut h, &folder) > 50_000, "и включается обратно");
 }
 
 /// Место вкладки панели на экране.

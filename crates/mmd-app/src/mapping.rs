@@ -26,12 +26,20 @@ pub struct Mapping {
     /// Объекты, показанные по материалам.
     open: BTreeSet<Id>,
     changed: bool,
+    /// Доля ширины списка под названия.
+    split: f32,
+    /// Насколько прокручены вкладки.
+    scroll: f32,
+    /// Окно развёрнуто на всю программу.
+    pub wide: bool,
 }
 
 struct Row {
     key: Key,
     name: String,
     answer: Answer,
+    /// Правила самого эффекта — у строки «для всех» в стороннем кадре.
+    rules: Option<String>,
 }
 
 enum Act {
@@ -50,7 +58,18 @@ impl Mapping {
     pub fn new(app: &App) -> Self {
         let (main, asides) = (app.effects.main.clone(), app.effects.asides.clone());
         let open = main.rows.keys().chain(asides.values().flat_map(|t| t.rows.keys())).filter(|k| k.1.is_some()).map(|k| k.0).collect();
-        Self { main, asides, tab: Tab::Main, picked: BTreeSet::new(), anchor: None, open, changed: false }
+        Self {
+            main,
+            asides,
+            tab: Tab::Main,
+            picked: BTreeSet::new(),
+            anchor: None,
+            open,
+            changed: false,
+            split: 0.3,
+            scroll: 0.0,
+            wide: false,
+        }
     }
 
     /// Посмотреть на сцену так, будто правки уже применены.
@@ -76,14 +95,28 @@ impl Mapping {
         self.with(app, |app| {
             let effects = &app.effects;
             let default = effects.table(&tab).and_then(|t| t.default.clone());
-            let mut rows = vec![Row { key: None, name: "(default)".into(), answer: Answer { effect: default, ..Answer::default() } }];
-            for (id, asset) in objects(&app.studio.project) {
-                rows.push(Row { key: Some((id, None)), name: file_name(asset), answer: effects.answer(&tab, id, asset, None) });
+            #[cfg(windows)]
+            let rules = if let Tab::Aside(owner, target) = &tab { effects.live.rules(*owner, target) } else { None };
+            #[cfg(not(windows))]
+            let rules = None;
+            let mut rows =
+                vec![Row { key: None, name: "(default)".into(), answer: Answer { effect: default, ..Answer::default() }, rules }];
+            // Как в MME: сначала модели, потом аксессуары.
+            let mut all = objects(&app.studio.project);
+            all.sort_by_key(|(_, asset)| asset.is_accessory());
+            for (id, asset) in all {
+                rows.push(Row {
+                    key: Some((id, None)),
+                    name: file_name(asset),
+                    answer: effects.answer(&tab, id, asset, None),
+                    rules: None,
+                });
                 if open.contains(&id) {
                     rows.extend(asset.pmx.materials.iter().enumerate().map(|(i, m)| Row {
                         key: Some((id, Some(i))),
                         name: format!("    [{i}] {}", m.name),
                         answer: effects.answer(&tab, id, asset, Some(i)),
+                        rules: None,
                     }));
                 }
             }
@@ -100,7 +133,7 @@ impl Mapping {
 
     /// Назначить выбранным строкам эффект; внешний `None` — вернуть то, что было бы само собой.
     fn set(&mut self, effect: Option<Option<PathBuf>>, rows: &[Row]) {
-        for key in rows.iter().filter(|r| self.picked.contains(&r.key) && !r.answer.scene).map(|r| r.key).collect::<Vec<_>>() {
+        for key in rows.iter().filter(|r| self.picked.contains(&r.key) && free(&self.tab, r)).map(|r| r.key).collect::<Vec<_>>() {
             match key {
                 None => self.table().default = effect.clone().flatten(),
                 Some((id, part)) => self.table().row_mut(&id, part).effect = effect.clone(),
@@ -110,8 +143,7 @@ impl Mapping {
     }
 
     fn toggle(&mut self, rows: &[Row]) {
-        let picked = rows.iter().filter(|r| self.picked.contains(&r.key) && !r.answer.scene).collect::<Vec<_>>();
-        for row in picked {
+        for row in rows.iter().filter(|r| self.picked.contains(&r.key)).collect::<Vec<_>>() {
             if let Some((id, part)) = row.key {
                 self.table().row_mut(&id, part).shown = Some(row.answer.hidden);
                 self.changed = true;
@@ -208,8 +240,13 @@ impl Mapping {
     }
 }
 
+/// Можно ли сменить эффект строки. Эффект всего кадра объект приносит сам, а «для всех» в стороннем кадре решает эффект.
+fn free(tab: &Tab, row: &Row) -> bool {
+    !row.answer.scene && (row.key.is_some() || *tab == Tab::Main)
+}
+
 /// Путь для показа: от папки MMD, если файл в ней.
-fn short(path: &Path) -> String {
+pub fn short(path: &Path) -> String {
     let base = path.ancestors().skip(1).find(|p| p.join("UserFile").is_dir());
     base.and_then(|b| path.strip_prefix(b).ok()).unwrap_or(path).display().to_string()
 }
@@ -221,7 +258,6 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
         *ui.visuals_mut() = egui::Visuals::light();
         ui.style_mut().override_font_id = Some(crate::theme::dialog(12.0));
     }
-    ui.set_width(560.0);
     let tabs = m.with(app, |app| app.effects.tabs(&app.studio.project));
     if !tabs.iter().any(|t| t.0 == m.tab) {
         m.tab = Tab::Main;
@@ -229,12 +265,21 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
     let rows = m.rows(app);
     let present: BTreeSet<Key> = rows.iter().map(|r| r.key).collect();
     m.picked.retain(|k| present.contains(k));
-    let free = rows.iter().any(|r| m.picked.contains(&r.key) && !r.answer.scene);
+    let free = rows.iter().any(|r| m.picked.contains(&r.key) && free(&m.tab, r));
+    let seen = m.picked.iter().any(Option::is_some);
     let one = m.object().is_some();
     let mut act = None;
     let mut keep = true;
-    let inside = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 8 });
-    inside.show(ui, |ui| {
+    // Список занимает всё, что остаётся между вкладками и кнопками.
+    let place = ui.available_rect_before_wrap();
+    let place = Rect::from_min_size(place.min, place.size().max(vec2(420.0, 260.0)));
+    ui.allocate_rect(place, Sense::hover());
+    let inside = place.shrink2(vec2(12.0, 0.0));
+    let foot = Rect::from_min_max(pos2(inside.left(), place.bottom() - 40.0), inside.max - vec2(0.0, 8.0));
+    let top = Rect::from_min_max(inside.min, pos2(inside.right(), foot.top()));
+    let child = |ui: &mut Ui, rect: Rect, name: &str| ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(name));
+    {
+        let ui = &mut child(ui, top, "верх окна назначения");
         egui::MenuBar::new().ui(ui, |ui| {
             let mut item = |ui: &mut Ui, on: bool, text: &str, what: Act| {
                 if ui.add_enabled(on, egui::Button::new(text)).clicked() {
@@ -257,21 +302,18 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
             ui.menu_button(format!("{}(E)", t!("правка")), |ui| {
                 item(ui, free, t!("назначить эффект"), Act::Set);
                 item(ui, free, t!("убрать эффект"), Act::Remove);
-                item(ui, free, t!("скрыть или показать"), Act::Toggle);
+                item(ui, seen, t!("скрыть или показать"), Act::Toggle);
                 item(ui, free, t!("вернуть как было задумано"), Act::Reset);
                 ui.separator();
                 item(ui, one, t!("показать по материалам"), Act::Parts);
             });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = if m.wide { t!("вернуть размер") } else { t!("развернуть") };
+                m.wide ^= ui.button(text).clicked();
+            });
         });
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (tab, _) in &tabs {
-                let name = if let Tab::Aside(_, target) = tab { target } else { "Main" };
-                if ui.selectable_label(m.tab == *tab, name).clicked() {
-                    m.tab = tab.clone();
-                }
-            }
-        });
+        strip(ui, m, &tabs);
         let about = tabs.iter().find(|t| t.0 == m.tab).map_or("", |t| t.1.as_str());
         egui::Frame::NONE.fill(ui.visuals().faint_bg_color).inner_margin(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -279,21 +321,21 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
         });
         ui.add_space(3.0);
         list(ui, m, &rows, &mut act);
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+    }
+    {
+        let ui = &mut child(ui, foot, "низ окна назначения");
+        ui.horizontal_centered(|ui| {
             for (on, text, what) in [
                 (free, t!("назначить эффект"), Act::Set),
                 (free, t!("убрать эффект"), Act::Remove),
-                (free, t!("скрыть или показать"), Act::Toggle),
+                (seen, t!("скрыть или показать"), Act::Toggle),
             ] {
                 if ui.add_enabled(on, egui::Button::new(text)).clicked() {
                     act = Some(what);
                 }
             }
-        });
-        ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = |text: &str| egui::Button::new(text.to_owned()).min_size(vec2(72.0, 0.0));
+                let button = |text: &str| egui::Button::new(text.to_owned()).min_size(vec2(64.0, 0.0));
                 let apply = ui.add_enabled(m.changed, button(t!("применить"))).clicked();
                 keep &= !ui.add(button(t!("отмена"))).clicked();
                 let done = ui.add(button(t!("ОК"))).clicked();
@@ -303,17 +345,73 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
                 keep &= !done;
             });
         });
-    });
+    }
     if let Some(act) = act {
         m.act(app, &rows, act);
     }
     keep
 }
 
+/// Вкладки кадров одной строкой. Если не поместились, по краям появляются стрелки, как в MME.
+fn strip(ui: &mut Ui, m: &mut Mapping, tabs: &[(Tab, String)]) {
+    let name = |tab: &Tab| if let Tab::Aside(_, target) = tab { target.clone() } else { "Main".to_owned() };
+    let font = ui.style().override_font_id.clone().unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
+    let names: Vec<_> =
+        tabs.iter().map(|(tab, _)| ui.painter().layout_no_wrap(name(tab), font.clone(), ui.visuals().text_color())).collect();
+    let (height, pad, arrows) = (22.0, 9.0, 40.0);
+    let whole: f32 = names.iter().map(|n| n.size().x + 2.0 * pad).sum();
+    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let tight = whole > outer.width();
+    let place = if tight { outer.with_max_x(outer.right() - arrows) } else { outer };
+    let most = (whole - place.width()).max(0.0);
+    if ui.rect_contains_pointer(outer) {
+        m.scroll -= ui.input(|i| i.smooth_scroll_delta().x + i.smooth_scroll_delta().y);
+    }
+    if tight {
+        for (i, (text, by)) in [("<", -120.0), (">", 120.0)].into_iter().enumerate() {
+            let at = Rect::from_min_size(pos2(place.right() + 2.0 + 19.0 * i as f32, outer.top()), vec2(18.0, height));
+            if ui.put(at, egui::Button::new(text)).clicked() {
+                m.scroll += by;
+            }
+        }
+    }
+    m.scroll = m.scroll.clamp(0.0, most);
+    let painter = ui.painter().with_clip_rect(place.expand2(vec2(0.0, 1.0)));
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    painter.hline(place.x_range(), place.bottom(), line);
+    let mut x = place.left() - m.scroll;
+    for ((tab, _), text) in tabs.iter().zip(names) {
+        let rect = Rect::from_min_size(pos2(x, place.top()), vec2(text.size().x + 2.0 * pad, height));
+        x = rect.right();
+        let seen = rect.intersect(place);
+        if !seen.is_positive() {
+            continue;
+        }
+        let response = ui.interact(seen, ui.scope_id().with(("вкладка кадра", tab)), Sense::click());
+        let on = m.tab == *tab;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name(tab)));
+        if on {
+            painter.rect_filled(rect, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, ui.visuals().extreme_bg_color);
+            painter.line_segment([rect.left_bottom(), rect.left_top()], line);
+            painter.hline(rect.x_range(), rect.top(), line);
+            painter.line_segment([rect.right_top(), rect.right_bottom()], line);
+        } else if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(3), ui.visuals().widgets.hovered.weak_bg_fill.gamma_multiply(0.5));
+        }
+        painter.galley(rect.center() - 0.5 * text.size(), text, ui.visuals().text_color());
+        if response.clicked() {
+            m.tab = tab.clone();
+            // Выбранная вкладка показывается целиком.
+            m.scroll += (rect.right() - place.right()).max(0.0) - (place.left() - rect.left()).max(0.0);
+        }
+    }
+}
+
 fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
     let height = 17.0;
-    let (wide, split) = (ui.available_width(), 150.0);
-    let (outer, _) = ui.allocate_exact_size(vec2(wide, height * 11.0 + 4.0), Sense::hover());
+    let wide = ui.available_width();
+    let split = (wide * m.split).clamp(80.0, wide - 80.0);
+    let (outer, _) = ui.allocate_exact_size(vec2(wide, ui.available_height().max(60.0)), Sense::hover());
     let visuals = ui.visuals().clone();
     ui.painter().rect(outer, 0.0, visuals.extreme_bg_color, visuals.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
     let line = Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6));
@@ -331,10 +429,11 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
         for i in range {
             let row = &rows[i];
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-            let effect = match (&row.answer.effect, row.answer.hidden) {
-                (_, true) => "(hide)".to_owned(),
+            let fixed = !free(&m.tab, row);
+            let effect = match (&row.answer.effect, &row.rules) {
                 (Some(path), _) => short(path),
-                (None, _) => "(none)".to_owned(),
+                (None, Some(rules)) => rules.clone(),
+                (None, None) => "(none)".to_owned(),
             };
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {effect}", row.name.trim())));
             if m.picked.contains(&row.key) {
@@ -342,7 +441,6 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
             } else if response.hovered() {
                 ui.painter().rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill.gamma_multiply(0.4));
             }
-            let color = if row.answer.scene { visuals.weak_text_color() } else { visuals.text_color() };
             let mut x = 7.0;
             if row.key.is_some() {
                 let tick = Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(13.0, 13.0));
@@ -351,7 +449,6 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
                 x = 23.0 + indent;
                 let on = !row.answer.hidden;
                 let fill = if on { Color32::from_rgb(0, 95, 184) } else { visuals.extreme_bg_color };
-                let fill = if row.answer.scene { fill.gamma_multiply(0.4) } else { fill };
                 ui.painter().rect(tick, CornerRadius::same(3), fill, Stroke::new(1.0, visuals.weak_text_color()), StrokeKind::Inside);
                 if on {
                     let c = tick.center();
@@ -361,39 +458,45 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
                     });
                 }
                 let mark = ui.interact(tick.expand(2.0), response.id.with("галочка"), Sense::click());
-                mark.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !row.answer.scene, on, row.name.trim()));
-                if mark.clicked() && !row.answer.scene {
+                mark.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, row.name.trim()));
+                if mark.clicked() {
                     m.picked = BTreeSet::from([row.key]);
                     *act = Some(Act::Toggle);
                 }
             }
-            let text = |x: f32, right: f32, text: &str| {
+            let text = |x: f32, right: f32, text: &str, color: Color32| {
                 let text = egui::WidgetText::from(RichText::new(text).font(font.clone()).color(color));
                 let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), right - x, egui::TextStyle::Body);
                 ui.painter().galley(rect.left_center() + vec2(x, -0.5 * galley.size().y), galley, color);
             };
-            text(x, split, row.name.trim());
-            text(split + 7.0, rect.width() - 4.0, &effect);
-            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, line.color.gamma_multiply(0.5)));
-            if row.answer.scene {
-                response.on_hover_text(t!("Эффект всего кадра приходит вместе с файлом: сменить его нельзя."));
-                continue;
+            text(x, split, row.name.trim(), visuals.text_color());
+            if fixed && !m.picked.contains(&row.key) {
+                ui.painter().rect_filled(rect.with_min_x(rect.left() + split), 0.0, visuals.faint_bg_color);
             }
-            if response.double_clicked() {
+            text(split + 7.0, rect.width() - 4.0, &effect, if fixed { visuals.weak_text_color() } else { visuals.text_color() });
+            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, line.color.gamma_multiply(0.5)));
+            if response.double_clicked() && !fixed {
                 m.picked = BTreeSet::from([row.key]);
                 *act = Some(Act::Set);
             } else if response.clicked() {
                 m.click(rows, i, ui.input(|i| i.modifiers));
             }
-            response.on_hover_cursor(CursorIcon::Default);
+            let response = response.on_hover_cursor(CursorIcon::Default);
+            if row.answer.scene {
+                response.on_hover_text(t!("Эффект всего кадра приходит вместе с файлом: сменить его нельзя, а выключить можно галочкой."));
+            }
         }
     });
     ui.painter().vline(outer.left() + split, outer.y_range(), line);
+    let grip = Rect::from_center_size(pos2(outer.left() + split, head.center().y), vec2(8.0, head.height()));
+    let grip = ui.interact(grip, ui.scope_id().with("граница колонок"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+    if let Some(p) = grip.interact_pointer_pos() {
+        m.split = ((p.x - outer.left()) / wide).clamp(0.1, 0.9);
+    }
 }
 
 /// Что не удалось эффектам.
 pub fn log(app: &mut App, ui: &mut Ui) {
-    ui.set_width(520.0);
     #[cfg(windows)]
     let lines = app.effects.live.problems();
     #[cfg(not(windows))]
@@ -401,7 +504,8 @@ pub fn log(app: &mut App, ui: &mut Ui) {
         let _ = &app;
         vec![t!("Эффекты .fx работают только в Windows: им нужен Direct3D 9.").to_owned()]
     };
-    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+    let height = (ui.available_height() - 34.0).max(60.0);
+    egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
         if lines.is_empty() {
             ui.label(t!("Замечаний нет."));
         }

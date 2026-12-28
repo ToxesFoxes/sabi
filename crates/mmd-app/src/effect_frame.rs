@@ -146,11 +146,19 @@ impl Live {
         self.effect(path, None).map(of).unwrap_or_default()
     }
 
+    fn plan(&self, owner: Id, target: &str) -> Option<&pmx_effect::OffscreenPlan> {
+        let paths = self.owners.get(&owner)?;
+        paths.iter().filter_map(|p| self.effect(p, None)).find_map(|e| e.asides().find(|(t, _)| *t == target)).map(|(_, plan)| plan)
+    }
+
+    /// Правила стороннего кадра, как они записаны в эффекте.
+    pub fn rules(&self, owner: Id, target: &str) -> Option<String> {
+        self.plan(owner, target).map(|plan| plan.text(crate::mapping::short))
+    }
+
     /// Что эффект с таким сторонним кадром сам велит делать с объектом.
     pub fn rule(&self, owner: Id, target: &str, name: &str, own: bool) -> Option<Answer> {
-        let path = self.owners.get(&owner)?;
-        let effect = path.iter().filter_map(|p| self.effect(p, None)).find(|e| e.asides().any(|(t, _)| t == target))?;
-        let paint = effect.asides().find(|(t, _)| *t == target)?.1.pick(name, own);
+        let paint = self.plan(owner, target)?.pick(name, own);
         Some(Answer { hidden: paint.is_none(), effect: paint.and_then(|p| p.effects().first().map(|e| e.path.clone())), scene: false })
     }
 

@@ -62,6 +62,13 @@ fn shot() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         (0..3).for_each(|_| harness.step());
     }
+    // Окна открываются уже после всего.
+    for name in get("SABI_OPEN").unwrap_or_default().split(',') {
+        if let Some(command) = Command::ALL.iter().find(|c| format!("{c:?}") == name) {
+            let ctx: egui::Context = harness.ctx.clone();
+            harness.state_mut().run(*command, &ctx);
+        }
+    }
     // Кадр с эффектами показывается на шаг позже.
     (0..3).for_each(|_| harness.step());
     // Перенос панели, пойманный на полпути: «откуда x, y, куда x, y».

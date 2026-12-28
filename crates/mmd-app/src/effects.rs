@@ -8,7 +8,7 @@ use mmd_scene::{Asset, Id, Project};
 use pmx_effect::{Emd, Emm, EmmAside, Table};
 
 /// Кадр, для которого назначаются эффекты: основной или сторонний кадр чьего-то эффекта.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tab {
     Main,
     Aside(Id, String),
@@ -19,7 +19,7 @@ pub enum Tab {
 pub struct Answer {
     pub effect: Option<PathBuf>,
     pub hidden: bool,
-    /// Эффект всего кадра: он пришёл вместе с файлом, и сменить его нельзя.
+    /// Эффект всего кадра: он пришёл вместе с файлом. Сменить его нельзя, а выключить можно.
     pub scene: bool,
 }
 
@@ -127,7 +127,6 @@ impl Effects {
         answer
     }
 
-    /// Обрабатывает ли эффект объекта весь кадр.
     /// Сколько эффектов ещё собирается.
     pub fn building(&self) -> usize {
         #[cfg(windows)]
@@ -136,6 +135,7 @@ impl Effects {
         0
     }
 
+    /// Обрабатывает ли эффект объекта весь кадр.
     pub fn is_scene(&self, id: Id) -> bool {
         #[cfg(windows)]
         if let Some(path) = self.chosen(&Tab::Main, id, None).and_then(|a| a.effect) {
@@ -151,6 +151,10 @@ impl Effects {
         let mut tabs = vec![(Tab::Main, "Main Render Target".to_owned())];
         #[cfg(windows)]
         for (id, _) in objects(project) {
+            // Выключенный эффект кадра не рисует и сторонних.
+            if self.is_scene(id) && self.chosen(&Tab::Main, id, None).is_some_and(|a| a.hidden) {
+                continue;
+            }
             let parts = self.main.rows.range((id, None)..).take_while(|((i, _), _)| *i == id).map(|((_, part), _)| *part);
             for part in std::iter::once(None).chain(parts) {
                 let Some(path) = self.chosen(&Tab::Main, id, part).and_then(|a| a.effect) else { continue };
@@ -209,7 +213,8 @@ impl Effects {
         // Об эффектах всего кадра файл молчит: их объекты приносят сами.
         let mut main = convert(&emm.main);
         for (key, entry) in std::mem::take(&mut self.main.rows) {
-            main.rows.entry(key).or_insert(entry);
+            let told = main.rows.entry(key).or_default();
+            told.effect = told.effect.take().or(entry.effect);
         }
         self.main = main;
         self.asides = emm.asides.iter().filter_map(|a| Some(((*names.get(&a.owner)?, a.target.clone()), convert(&a.table)))).collect();
@@ -230,7 +235,14 @@ impl Effects {
         let table = |tab: &Tab| {
             let own = self.table(tab).cloned().unwrap_or_default();
             let mut table = Table { default: own.default.as_deref().map(short), rows: BTreeMap::new() };
-            for (id, asset) in all.iter().filter(|(id, _)| !self.is_scene(*id)) {
+            for (id, asset) in &all {
+                if self.is_scene(*id) {
+                    // Свой эффект объект приносит сам: в файле только то, что его выключили.
+                    if self.answer(tab, *id, asset, None).hidden {
+                        table.row_mut(&name(id).unwrap_or_default(), None).shown = Some(false);
+                    }
+                    continue;
+                }
                 let parts = own.rows.range((*id, None)..).take_while(|((i, _), _)| i == id).map(|((_, part), _)| *part);
                 for part in std::iter::once(None).chain(parts.filter(Option::is_some)) {
                     let answer = self.answer(tab, *id, asset, part);

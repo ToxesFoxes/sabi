@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, DragValue, Ui};
+use eframe::egui::{self, Align2, DragValue, Ui, vec2};
 use mmd_scene::{BoneRef, Id, Resolution, Target};
 use pmx_render::glam::Vec3;
 
@@ -12,6 +12,7 @@ use crate::app::App;
 use crate::command::Command;
 use crate::files::{self, Question};
 use crate::i18n::shown;
+use crate::mapping::Mapping;
 use crate::settings::Look;
 
 /// Что сделать после вопроса о несохранённом проекте.
@@ -79,7 +80,7 @@ pub enum Dialog {
     Rig(crate::rig::Rig),
     Video(crate::export::Plan),
     Settings,
-    Effects(crate::mapping::Mapping),
+    Effects(Mapping),
     EffectLog,
     /// Имя макета: новое или, если назван прежний макет, вместо прежнего.
     /// Имя макета или его удаление.
@@ -185,17 +186,34 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     app.dialogs = open;
 }
 
+/// Окна со списками растягиваются за край; число — размер, с которым они открываются.
+fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
+    match dialog {
+        Dialog::Effects(_) => Some(vec2(576.0, 408.0)),
+        Dialog::EffectLog => Some(vec2(540.0, 340.0)),
+        Dialog::Terms { .. } => Some(vec2(460.0, 420.0)),
+        _ => None,
+    }
+}
+
 /// Нарисовать окно. `false` — оно закрыто.
 fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) -> bool {
     let mut stay = true;
     let mut keep = true;
     let title = dialog.title();
     let mut window = egui::Window::new(&title)
-        .id(egui::Id::unique(("окно", index, std::mem::discriminant(dialog))))
+        .id(egui::Id::unique(("окно", if stretches(dialog).is_some() { 0 } else { index }, std::mem::discriminant(dialog))))
         .collapsible(false)
-        .resizable(matches!(dialog, Dialog::Terms { .. } | Dialog::Names(_)))
+        .resizable(false)
         .pivot(Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center());
+    if let Some(size) = stretches(dialog) {
+        let room = ctx.content_rect().shrink(12.0);
+        window = window.resizable(true).default_size(size.min(room.size())).min_size(size.min(vec2(300.0, 160.0))).max_size(room.size());
+    }
+    if let Dialog::Effects(Mapping { wide: true, .. }) = dialog {
+        window = window.pivot(Align2::LEFT_TOP).fixed_rect(ctx.content_rect().shrink(12.0));
+    }
     if !matches!(dialog, Dialog::Missing(_) | Dialog::Unsaved(_)) {
         window = window.open(&mut stay);
     }
@@ -264,8 +282,8 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         }
         Dialog::Terms { text, .. } => {
             ui.label(t!("Автор модели просит прочитать это перед использованием:"));
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                ui.set_min_width(420.0);
+            let height = (ui.available_height() - 40.0).max(60.0);
+            egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
                 ui.label(text.as_str());
             });
             buttons(ui, &[t!("ОК")]).is_none()

@@ -148,6 +148,16 @@ impl OffscreenPlan {
             Some(Offscreen::Basic) | None => Some(Paint::Plain),
         }
     }
+
+    /// Правила так, как их пишут в эффекте: «self=hide; *=…».
+    pub fn text(&self, name: impl Fn(&Path) -> String) -> String {
+        let how = |how: &Offscreen| match how {
+            Offscreen::Hidden => "hide".to_owned(),
+            Offscreen::Basic => "none".to_owned(),
+            Offscreen::With(effect) => name(&effect.path),
+        };
+        self.rules.iter().map(|r| format!("{}={}; ", r.pattern, how(&r.how))).collect::<String>().trim_end().to_owned()
+    }
 }
 
 /// Картинка, в которую эффект рисует.
