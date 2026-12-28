@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.6.0"
@@ -9,6 +10,10 @@ rust-version = "1.95"
 license = "GPL-3.0-or-later"
 # Отсюда программа берёт обновления. Пусто — проверка обновлений выключена.
 repository = "https://github.com/ToxesFoxes/sabi"
+
+# Физика настроена под Bullet, который стоит в самом MMD: см. vendor/README.md.
+[patch.crates-io]
+mmd-anim-physics-bullet = { path = "vendor/mmd-anim-physics-bullet" }
 
 [profile.dev]
 opt-level = 1

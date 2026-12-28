@@ -1961,8 +1961,6 @@ dependencies = [
 [[package]]
 name = "mmd-anim-physics-bullet"
 version = "0.5.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c6a00533c95232e97b92acf9aa8453edc3468babebc73d8d7239ce7effa06c"
 dependencies = [
  "cc",
  "glam 0.32.1",
