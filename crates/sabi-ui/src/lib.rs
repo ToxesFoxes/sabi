@@ -2,6 +2,8 @@
 
 #[macro_use]
 pub mod i18n;
+pub mod classic;
 pub mod dock;
 pub mod icons;
 pub mod layouts;
+pub mod theme;

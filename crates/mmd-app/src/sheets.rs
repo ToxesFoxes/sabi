@@ -10,7 +10,7 @@ use crate::dialogs::{Dialog, Outside};
 use crate::files;
 use crate::i18n::shown;
 use crate::theme;
-use crate::widgets::{Classic, fit};
+use crate::widgets::{Classic, classic, fit};
 
 const UNIT: egui::Vec2 = vec2(1.75, 1.875);
 const LINE: Color32 = Color32::from_rgb(220, 220, 220);
@@ -22,7 +22,7 @@ pub struct Sheet<'a> {
 impl<'a> Sheet<'a> {
     pub fn new(ui: &'a mut Ui, w: f32, h: f32) -> Self {
         let (rect, _) = ui.allocate_exact_size(vec2(w, h) * UNIT, Sense::hover());
-        let mut c = Classic::new(ui, rect.min, Colors::default());
+        let mut c = classic(ui, rect.min, Colors::default());
         (c.ink, c.framed) = (Color32::BLACK, true);
         Self { c }
     }

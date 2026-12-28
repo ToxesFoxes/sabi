@@ -12,7 +12,7 @@ use crate::dialogs::subject;
 use crate::i18n::shown;
 use crate::theme;
 use crate::timeline::{self, Look};
-use crate::widgets::{Classic, shade};
+use crate::widgets::{Classic, classic, shade};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::top("меню")
@@ -96,7 +96,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     let colors = Colors::from_list(&app.settings.colors);
     let most = (w - 260.0).max(280.0);
     let l = app.settings.split.clamp(270.0, most).round();
-    let mut c = Classic::new(ui, area.min, colors);
+    let mut c = classic(ui, area.min, colors);
     shade(c.ui, area, colors.background());
     let bottom = h - 165.0;
 

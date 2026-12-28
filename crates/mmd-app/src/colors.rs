@@ -5,7 +5,7 @@ use std::path::Path;
 use eframe::egui::Color32;
 
 /// Переливающаяся панель: цвет сверху и снизу.
-pub type Shade = (Color32, Color32);
+pub use sabi_ui::classic::Shade;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colors([[u8; 3]; Colors::COUNT]);
