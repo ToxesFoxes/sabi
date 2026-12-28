@@ -33,8 +33,6 @@ pub struct Studio {
     pub(crate) frame: f32,
     pub target: Target,
     pub accessory: Option<Id>,
-    /// При правке модели камера и свет идут за ключами; иначе остаются, где их поставили.
-    pub tracking: bool,
     pub clipboard: Option<Clipboard>,
     pub pose: Option<PoseClip>,
     undo: VecDeque<Snapshot>,
@@ -75,22 +73,37 @@ impl Studio {
 
     /// Перейти на кадр. Незаписанные правки пропадают.
     pub fn seek(&mut self, frame: f32) {
+        let kept: Option<Vec<_>> = self.holds_stage().then(|| self.project.accessories.iter().map(|a| a.now).collect());
+        self.play_to(frame);
+        for (accessory, now) in self.project.accessories.iter_mut().zip(kept.into_iter().flatten()) {
+            accessory.now = now;
+        }
+    }
+
+    /// То же при проигрывании: аксессуары, как в MMD, играют всегда.
+    pub fn play_to(&mut self, frame: f32) {
         self.frame = frame.max(0.0);
         let p = &self.project;
-        let kept = (self.target != Target::Stage && !self.tracking).then_some((p.camera_now, p.light_now));
+        let kept = self.holds_stage().then_some((p.camera_now, p.light_now, p.shadow_now, p.gravity_now));
         self.project.seek(self.frame);
         if let Some(kept) = kept {
-            (self.project.camera_now, self.project.light_now) = kept;
+            let p = &mut self.project;
+            (p.camera_now, p.light_now, p.shadow_now, p.gravity_now) = kept;
         }
+    }
+
+    /// Правится модель, а за ключами сцены следить не велено: всё, кроме моделей, стоит на месте.
+    pub fn holds_stage(&self) -> bool {
+        self.target != Target::Stage && !self.project.settings.tracking
     }
 
     /// Выбрать, что правится. У сцены камера и свет встают по ключам, а модель, как в MMD, правится
     /// при обычном свете, если за светом сцены не велено следить.
     pub fn set_target(&mut self, target: Target) {
         let before = std::mem::replace(&mut self.target, target);
-        if target == Target::Stage {
+        if !self.holds_stage() {
             self.project.seek_stage(self.frame);
-        } else if before == Target::Stage && !self.tracking {
+        } else if before == Target::Stage {
             self.project.light_now = Default::default();
         }
     }

@@ -220,7 +220,19 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         }
         ui.separator();
         ui.menu_button(t!("вид"), |ui| {
-            for command in [C::ViewFront, C::ViewBack, C::ViewLeft, C::ViewRight, C::ViewTop, C::ViewBottom, C::ViewCamera, C::FullScreen] {
+            for command in [
+                C::ViewFront,
+                C::ViewBack,
+                C::ViewLeft,
+                C::ViewRight,
+                C::ViewTop,
+                C::ViewBottom,
+                C::ViewCamera,
+                C::Tracking,
+                C::FollowModel,
+                C::FollowBone,
+                C::FullScreen,
+            ] {
                 let button = Button::new(command.label());
                 let button = match command.shortcut() {
                     Some(keys) => button.shortcut_text(ui.ctx().format_shortcut(&keys)),

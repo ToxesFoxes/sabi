@@ -18,6 +18,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Scenes with effects are two to three times faster. The processor and the video card now work at the same time instead of waiting for each other, vertices are computed on all cores and are kept in video memory.
 - The Effect Mapping window can be stretched and maximized, its tabs stay in one row, and the border between its columns can be dragged. The effect log and the terms of use of a model stretch too.
 - Post effects such as AutoLuminous or ray can be switched off with their check box, as in MikuMikuEffect, and the choice is kept in the `.emm` file. A hidden object still shows which effect it has.
+- The track button and "camera & lighting tracking" are one switch, as in MMD: while a model is edited, the camera, light, shadow, gravity and accessories follow their registered frames. Without it they stay where they are. The switch is saved with the project.
+- The view of an edited model turns around the origin, and with "model" or "bone" checked it keeps following the model or the chosen bone. The front, back and other view buttons also bring the camera back to its place.
+- The camera of a project saved while a model was edited is read and written the way MMD does it.
 - Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
 - Models in folders with simplified Chinese or Korean names are found again when a project is opened.
 - Pictures are saved with a transparent background, as in MikuMikuDance, with and without effects. Edges have no rim of the background color.

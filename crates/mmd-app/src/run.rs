@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
-use mmd_scene::{Channel, Panel, PhysicsMode, Project, RangeKind, Target};
+use mmd_scene::{Channel, Panel, PhysicsMode, Pivot, Project, RangeKind, Target};
 
 use crate::app::{APP_NAME, App};
 use crate::command::Command as C;
@@ -195,7 +195,9 @@ impl App {
             C::SameFolder => own.same_folder,
             C::SeparateWindow => self.view.separate,
             C::OnTop => self.view.on_top,
-            C::Tracking => own.tracking,
+            C::Tracking => set.tracking,
+            C::FollowModel => set.pivot == Pivot::Model,
+            C::FollowBone => set.pivot == Pivot::Bone,
             C::Information => set.information,
             C::Axes => set.axes,
             C::GroundShadow => set.ground_shadow,
@@ -401,11 +403,17 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::SeparateWindow => flip(&mut app.view.separate),
         C::OnTop => flip(&mut app.view.on_top),
         C::Tracking => {
-            flip(&mut app.settings.tracking);
-            app.studio.tracking = app.settings.tracking;
-            if app.settings.tracking {
-                app.studio.refresh();
+            let tracking = !app.studio.project.settings.tracking;
+            set!(tracking);
+            if tracking {
+                let frame = app.studio.frame();
+                app.studio.project.seek_stage(frame);
             }
+        }
+        C::FollowModel | C::FollowBone => {
+            let pivot = if command == C::FollowModel { Pivot::Model } else { Pivot::Bone };
+            let now = &mut app.studio.project.settings.pivot;
+            *now = if *now == pivot { Pivot::Origin } else { pivot };
         }
         C::Information => set!(information),
         C::Axes => set!(axes),

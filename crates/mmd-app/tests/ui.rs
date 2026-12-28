@@ -9,6 +9,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use glam::Vec3;
 use mmd_app::command::Command;
 use mmd_app::layouts::PANELS;
 use mmd_app::settings::{Look, Settings};
@@ -586,6 +587,67 @@ fn a_post_effect_is_switched_off_and_the_window_stretches() {
     (0..3).for_each(|_| h.step());
     click(&mut h, "ОК");
     assert!(green(&mut h, &folder) > 50_000, "и включается обратно");
+}
+
+/// «track»: при правке модели камера идёт за записанными ключами, а без неё стоит на месте. Галочки «model» и «bone»
+/// ведут вид за моделью и костью.
+#[test]
+fn the_camera_follows_its_keys_while_a_model_is_edited() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("слежение");
+    let mut h = with_model(&folder, Look::Legacy);
+    let ctx = h.ctx.clone();
+    let id = h.state().studio().project.models[0].id;
+    let place = |h: &Harness<App>| h.state().studio().project.camera_now.target;
+    let near = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-3, "{a} вместо {b}");
+    let go = |h: &mut Harness<App>, frame: f32| {
+        h.state_mut().go(frame);
+        (0..3).for_each(|_| h.step());
+    };
+    {
+        let studio = h.state_mut().studio_mut();
+        studio.set_target(Target::Stage);
+        for (frame, x) in [(0.0, 0.0), (30.0, 8.0)] {
+            studio.seek(frame);
+            studio.project.camera_now.target = Vec3::new(x, 10.0, 0.0);
+            studio.register_camera(None);
+        }
+        studio.seek(0.0);
+        studio.set_target(Target::Model(id));
+    }
+    (0..3).for_each(|_| h.step());
+    go(&mut h, 30.0);
+    near(place(&h), Vec3::new(0.0, 10.0, 0.0));
+    click(&mut h, "следить");
+    near(place(&h), Vec3::new(8.0, 10.0, 0.0));
+    go(&mut h, 15.0);
+    near(place(&h), Vec3::new(4.0, 10.0, 0.0));
+
+    // Кнопка сохраняется вместе с проектом.
+    let project = folder.file("слежение.pmm");
+    assert!(h.state_mut().save_project(&project));
+    let file = mmd_format::pmm::Pmm::from_bytes(&std::fs::read(&project).unwrap()).unwrap();
+    assert_eq!((file.camera_now.target, file.tail.unwrap().camera_follows), ([4.0, 10.0, -45.0], 1));
+    h.state_mut().open_file(&project, &ctx);
+    wait(&mut h);
+    assert!(h.state().studio().project.settings.tracking);
+    near(place(&h), Vec3::new(4.0, 10.0, 0.0));
+    click(&mut h, "следить");
+    go(&mut h, 0.0);
+    near(place(&h), Vec3::new(4.0, 10.0, 0.0));
+
+    // Вид идёт за выбранной костью, но не прыгает, когда выбирают другую.
+    run(&mut h, Command::FollowBone);
+    near(place(&h), Vec3::new(4.0, 10.0, 0.0));
+    let bone = h.state().studio().model().unwrap().active;
+    h.state_mut().studio_mut().model_mut().unwrap().now.bones[bone].position.x += 2.0;
+    (0..3).for_each(|_| h.step());
+    near(place(&h), Vec3::new(6.0, 10.0, 0.0));
+    run(&mut h, Command::FollowBone);
+    near(place(&h), Vec3::new(6.0, 10.0, 0.0));
+    // Вид спереди возвращает камеру на место.
+    run(&mut h, Command::ViewFront);
+    near(place(&h), Vec3::new(0.0, 10.0, 0.0));
 }
 
 /// Место вкладки панели на экране.

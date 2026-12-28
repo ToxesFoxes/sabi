@@ -805,15 +805,16 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
             press(app, c, c.at(x + 4.0 + 38.5 * i as f32, h - y, 38.0, 17.0), text, *command);
         }
     }
-    let (aim_model, aim_bone) = app.aim;
-    if c.button(c.at(x + 120.0, h - 141.0, 35.0, 37.0), t!("следить"), app.trace, true).clicked() {
-        app.trace = !app.trace;
+    let on = |app: &App, command| app.checked(command) == Some(true);
+    let (tracking, aim_model, aim_bone) = (on(app, C::Tracking), on(app, C::FollowModel), on(app, C::FollowBone));
+    if c.button(c.at(x + 120.0, h - 141.0, 35.0, 37.0), t!("следить"), tracking, true).clicked() {
+        app.run(C::Tracking, &c.ui.ctx().clone());
     }
     if c.check(x + 20.0, h - 99.0, 66.0, t!("модель"), aim_model, true) {
-        app.aim.0 = !aim_model;
+        app.run(C::FollowModel, &c.ui.ctx().clone());
     }
     if c.check(x + 89.0, h - 99.0, 66.0, t!("кость"), aim_bone, true) {
-        app.aim.1 = !aim_bone;
+        app.run(C::FollowBone, &c.ui.ctx().clone());
     }
 
     c.panel(c.at(x, h - 79.0, 131.0, 75.0), c.colors.play(), t!("проигрывание"));

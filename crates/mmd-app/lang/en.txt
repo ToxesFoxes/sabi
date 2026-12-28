@@ -43,6 +43,8 @@
 отдельное окно = separate window
 отдельное окно поверх всех = to the fore
 камера и свет следуют движению = camera & lighting tracking
+вид следует за моделью = view follows the model
+вид следует за костью = view follows the bone
 сведения на экране = information display
 оси и сетка = display coordinate axis
 тень на полу = display ground shadow

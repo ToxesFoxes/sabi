@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::wgpu;
 use mmd_format::pmx::BoneFlags;
-use mmd_scene::{BoneRef, CameraValue, PhysicsMode, Target};
+use mmd_scene::{BoneRef, CameraValue, PhysicsMode, Pivot, Target};
 use pmx_render::bones::{BoneKind, BoneView, bone_handles};
 use pmx_render::glam::{Mat3, Quat, Vec3};
 use pmx_render::{Lens, RenderTarget};
@@ -164,7 +164,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
 /// Показать сцену в отведённом месте вместе со значками и мышью.
 pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-    trace(app);
+    hold(app);
     let rect = fit(area, app.studio.project.settings.size);
     if rect.width() < 2.0 || rect.height() < 2.0 {
         return;
@@ -348,7 +348,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     let wide = |by: Vec2| lens.right() * by.x - lens.up() * by.y;
     if response.dragged() && delta != Vec2::ZERO {
         match app.view.drag {
-            Some(Drag::Turn) => camera(app, &|c| orbit(c, delta)),
+            Some(Drag::Turn) => swing(app, delta),
             Some(Drag::Pan) => camera(app, &|c| c.pan(-delta.x * camera_units, delta.y * camera_units)),
             Some(Drag::Zoom) => camera(app, &|c| c.distance += delta.y * 0.1 * (1.0 + c.distance.abs() * 0.05)),
             Some(Drag::Ring(axis, along)) => turn(
@@ -689,39 +689,75 @@ fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     }
 }
 
-/// Поставить камеру с одной из сторон.
+/// Поставить камеру с одной из сторон. При правке модели вид ещё и возвращается на место.
 pub fn side(app: &mut App, degrees: [f32; 2]) {
-    let camera = &mut app.studio.project.camera_now;
+    let level = degrees[0] == 0.0;
+    let project = &mut app.studio.project;
+    let camera = &mut project.camera_now;
     camera.set_angles([degrees[0], degrees[1], 0.0]);
-    // Галочки «model» и «bone»: вид с этой стороны на саму модель или на кость.
-    let (model, bone) = app.aim;
-    if model || bone {
-        aim(app, bone);
-    }
-}
-
-/// Пока нажата «track», камера идёт за выбранной костью.
-pub fn trace(app: &mut App) {
-    if app.trace && app.studio.target != Target::Stage {
-        aim(app, true);
-    }
-}
-
-/// Навести камеру на модель или её кость.
-pub fn aim(app: &mut App, bone: bool) {
-    let point = match app.studio.target {
-        Target::Model(id) => app.studio.model().and_then(|m| {
-            let bones = &app.stage.pose(id)?.global;
-            let index = if bone { m.active } else { m.asset.bone("センター").unwrap_or(0) };
-            Some(bones.get(index)?.w_axis.truncate())
-        }),
-        Target::Stage => None,
-    };
-    if let Some(point) = point.filter(|p| p.is_finite()) {
-        let camera = &mut app.studio.project.camera_now;
+    camera.distance = -45.0;
+    if app.studio.target != Target::Stage {
+        let up = if level && project.settings.pivot != Pivot::Bone { 10.0 } else { 0.0 };
         camera.follow = None;
-        camera.target = point;
+        camera.target = project.pivot + camera.turn() * Vec3::Y * up;
     }
+}
+
+/// Для чего отсчитана точка вращения вида: вид следует за ней, только пока выбрано то же самое.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Held {
+    target: Target,
+    pivot: Pivot,
+    bone: Option<usize>,
+}
+
+impl Held {
+    pub fn of(app: &App) -> Self {
+        let pivot = app.studio.project.settings.pivot;
+        let bone = app.studio.model().filter(|_| pivot == Pivot::Bone).map(|m| m.active);
+        Self { target: app.studio.target, pivot, bone }
+    }
+}
+
+/// При правке модели вид стоит на месте или идёт за моделью либо костью — галочки «model» и «bone».
+pub fn hold(app: &mut App) {
+    let Target::Model(id) = app.studio.target else {
+        app.held = None;
+        return;
+    };
+    let Some(pose) = app.stage.pose(id) else { return };
+    let held = Held::of(app);
+    let bone = match held.pivot {
+        Pivot::Origin => None,
+        Pivot::Model => Some(app.studio.model().and_then(|m| m.asset.bone("センター")).unwrap_or(0)),
+        Pivot::Bone => held.bone,
+    };
+    let point = bone.and_then(|b| pose.global.get(b)).map_or(Vec3::ZERO, |m| m.w_axis.truncate());
+    if !point.is_finite() {
+        return;
+    }
+    if app.studio.holds_stage() && app.studio.project.camera_now.follow.is_some() {
+        app.hold_camera(None);
+    }
+    let project = &mut app.studio.project;
+    if app.held.replace(held) == Some(held) && !project.settings.tracking {
+        project.camera_now.target += point - project.pivot;
+    }
+    project.pivot = point;
+}
+
+/// Повернуть вид мышью. Камера сцены вращается вокруг своей точки, а при правке модели, как в MMD, —
+/// вокруг начала координат, модели или кости.
+fn swing(app: &mut App, by: Vec2) {
+    let project = &mut app.studio.project;
+    let camera = &mut project.camera_now;
+    if app.studio.target == Target::Stage || camera.follow.is_some() {
+        return orbit(camera, by);
+    }
+    let place = camera.turn().inverse() * (camera.target - project.pivot);
+    orbit(camera, by);
+    camera.target = project.pivot + camera.turn() * Vec3::new(place.x, place.y, 0.0);
+    camera.distance += place.z;
 }
 
 pub fn full_screen(app: &mut App, ui: &mut Ui) {

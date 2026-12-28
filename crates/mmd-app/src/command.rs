@@ -65,6 +65,8 @@ commands! {
     SeparateWindow "W" "отдельное окно",
     OnTop "F" "отдельное окно поверх всех",
     Tracking "C" "камера и свет следуют движению",
+    FollowModel "" "вид следует за моделью",
+    FollowBone "" "вид следует за костью",
     Information "D" "сведения на экране",
     Axes "G" "оси и сетка",
     GroundShadow "S" "тень на полу",

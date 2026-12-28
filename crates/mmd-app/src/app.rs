@@ -103,9 +103,8 @@ pub struct App {
     /// Что показывают текстуры-экраны: строка меню «background».
     /// Строка списка IK и галочки «модель» и «кость» у кнопки слежения.
     pub(crate) ik: usize,
-    pub(crate) aim: (bool, bool),
-    /// «track»: камера идёт за костью.
-    pub(crate) trace: bool,
+    /// За чем следует вид при правке модели: точка вращения отсчитана для этого выбора.
+    pub(crate) held: Option<crate::view::Held>,
     pub(crate) headless: bool,
     /// Свёрнутые панели прежнего вида, по биту на панель.
     pub(crate) folded: u8,
@@ -156,8 +155,7 @@ impl App {
             leaving: false,
             export: None,
             ik: 0,
-            aim: (false, false),
-            trace: false,
+            held: None,
             headless: launch.headless,
             folded: 0,
             dock: Default::default(),
@@ -166,7 +164,6 @@ impl App {
         if !launch.headless {
             app.watch();
         }
-        app.studio.tracking = app.settings.tracking;
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
         }
@@ -378,7 +375,7 @@ impl App {
         self.cast.clear();
         self.stage = Stage::new();
         self.studio = Studio::open(project, frame, target);
-        self.studio.tracking = self.settings.tracking;
+        self.held = Some(crate::view::Held::of(self));
         (self.path, self.player, self.now, self.jump) = (None, None, None, true);
         self.backs.clear();
         self.effects.clear();
@@ -602,7 +599,7 @@ impl App {
             return self.say(t!("проигрывать нечего"));
         }
         self.play = Some(Play { since: Instant::now(), from, to, home: self.studio.frame() });
-        self.studio.seek(from);
+        self.studio.play_to(from);
         self.jump = true;
         self.sound_from(from);
     }
@@ -624,7 +621,7 @@ impl App {
         if let Some(play) = self.play.take() {
             let here = self.studio.project.settings.stop_here;
             let frame = if here { self.studio.frame().floor() } else { play.home };
-            self.studio.seek(frame);
+            self.studio.play_to(frame);
             self.timeline.follow(frame);
             self.jump = true;
         }
@@ -658,19 +655,19 @@ impl App {
         let (from, to) = (play.from, play.to);
         let was = self.studio.frame();
         if frame < to {
-            self.studio.seek(frame);
+            self.studio.play_to(frame);
             self.timeline.follow(frame);
             return ((frame - was) / FPS).max(0.0);
         }
         if self.studio.project.settings.repeat {
-            self.studio.seek(from);
+            self.studio.play_to(from);
             if let Some(play) = &mut self.play {
                 play.since = Instant::now();
             }
             self.sound_from(from);
             self.jump = true;
         } else {
-            self.studio.seek(to);
+            self.studio.play_to(to);
             self.stop();
         }
         0.0

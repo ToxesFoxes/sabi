@@ -376,6 +376,18 @@ pub struct Settings {
     pub accessories_after: usize,
     /// Что видно на текстурах с именем `screen.bmp`: 0 — сам файл, 1 — весь кадр, 2 — его середина 4:3, 3 — видео с фона.
     pub capture: u8,
+    /// «track»: при правке модели камера, свет и аксессуары идут за своими ключами; иначе остаются, где стояли.
+    pub tracking: bool,
+    pub pivot: Pivot,
+}
+
+/// Вокруг чего вращается и за чем следует вид при правке модели.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pivot {
+    #[default]
+    Origin,
+    Model,
+    Bone,
 }
 
 impl Default for Settings {
@@ -403,6 +415,8 @@ impl Default for Settings {
             to: 0,
             accessories_after: 1,
             capture: 0,
+            tracking: false,
+            pivot: Pivot::Origin,
         }
     }
 }
@@ -423,6 +437,8 @@ pub struct Project {
     pub shadow_now: ShadowValue,
     pub gravity_now: GravityValue,
     pub settings: Settings,
+    /// Где сейчас точка, вокруг которой вращается вид при правке модели.
+    pub pivot: Vec3,
     pub(crate) next_id: Id,
 }
 
@@ -441,6 +457,7 @@ impl Default for Project {
             shadow_now: ShadowValue::default(),
             gravity_now: GravityValue::default(),
             settings: Settings::default(),
+            pivot: Vec3::ZERO,
             next_id: 1,
         }
     }

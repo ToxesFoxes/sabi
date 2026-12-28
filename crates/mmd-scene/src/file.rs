@@ -407,6 +407,12 @@ impl Project {
             to: p.to.max(0) as u32,
             accessories_after: p.accessories_after.max(0) as usize,
             capture: p.capture_mode.clamp(0, 3) as u8,
+            tracking: tail.is_some_and(|t| t.camera_follows != 0),
+            pivot: match p.tracking {
+                1 => Pivot::Model,
+                2 => Pivot::Bone,
+                _ => Pivot::Origin,
+            },
         };
         let frame = p.frame.max(0) as u32;
         // Нынешнее положение в файле лежит отдельно от ключей: незаписанные правки возвращаются вместе с проектом.
@@ -414,6 +420,17 @@ impl Project {
         let now = &pmm.camera_now;
         (project.camera_now.target, project.camera_now.distance) = apart(project.camera_now.follow, now.eye, now.target[2]);
         project.camera_now.rotation = now.rotation.into();
+        // При правке модели место камеры отсчитано от точки вращения в осях самой камеры. Точка пока в начале
+        // координат: где кость, станет известно после расчёта позы.
+        let [x, y, distance] = now.target;
+        let (editing, set) = (pmm.layout.camera_mode == 0, &project.settings);
+        if editing && set.tracking && set.pivot != Pivot::Origin {
+            // Камера идёт за ключами: где была точка вращения, уже не важно.
+            project.camera_now = project.camera.at(frame as f32);
+        } else if editing && project.camera_now.follow.is_none() && (x != 0.0 || y != 0.0) {
+            project.camera_now.target = project.camera_now.turn() * Vec3::new(x, y, 0.0);
+            project.camera_now.distance = distance;
+        }
         project.camera_now.flat = now.flat != 0;
         project.camera_now.fov = pmm.layout.fov;
         project.light_now = LightValue { color: pmm.light_now.color.into(), direction: pmm.light_now.direction.into() };
@@ -590,7 +607,13 @@ impl Project {
             ]),
             camera_now: pmm::CameraNow {
                 eye: camera.stored(),
-                target: [0.0, 0.0, camera.distance],
+                target: match target {
+                    Target::Model(_) if camera.follow.is_none() => {
+                        let place = camera.turn().inverse() * (camera.target - self.pivot);
+                        [place.x, place.y, place.z + camera.distance]
+                    }
+                    _ => [0.0, 0.0, camera.distance],
+                },
                 rotation: camera.rotation.to_array(),
                 flat: flag(camera.flat),
             },
@@ -613,7 +636,7 @@ impl Project {
                 scroll: frame.saturating_sub(13) as i32,
                 scroll_length: self.last_frame() as i32,
                 bone_tool: 2,
-                tracking: 0,
+                tracking: s.pivot as u8,
                 repeat: flag(s.repeat),
                 stop_here: flag(s.stop_here),
                 start_here: flag(s.start_here),
@@ -675,7 +698,7 @@ impl Project {
                 black_background: flag(s.black_background),
                 follow: link(camera.follow),
                 matrix: glam::Mat4::IDENTITY.to_cols_array(),
-                camera_follows: flag(camera.follow.is_some()),
+                camera_follows: flag(s.tracking),
                 unknown: 0,
                 floor: flag(s.floor),
                 frame_field: 0,
