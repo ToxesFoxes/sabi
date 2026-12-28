@@ -163,17 +163,22 @@ pub(super) fn mirrored_vertices(pmx: &Pmx, chosen: &[usize], tolerance: f32) -> 
 }
 
 impl App {
-    pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context) {
+    /// `owner` — 3D-окно, за которым едут его окна.
+    pub(super) fn dialogs_ui(&mut self, ctx: &egui::Context, owner: egui::ViewportId) {
+        use crate::pane::owned;
+        owned(ctx, Some(owner));
         self.display_ui(ctx);
         self.select_ui(ctx);
         self.mask_ui(ctx);
         self.object_ui(ctx);
         self.sets_ui(ctx);
         self.build_ui(ctx);
+        self.old_paint(ctx);
+        owned(ctx, Some(egui::ViewportId::ROOT));
+        self.texture_ui(ctx);
+        owned(ctx, None);
         self.text_ui(ctx);
         self.take_ui(ctx);
-        self.texture_ui(ctx);
-        self.old_paint(ctx);
         self.old_morphs(ctx);
         self.old_shaping(ctx);
         self.old_little(ctx);

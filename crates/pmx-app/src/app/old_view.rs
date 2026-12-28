@@ -58,6 +58,8 @@ pub(super) struct OldView {
     /// Боковые виды смотрят с обратной стороны: спереди, сбоку, сверху.
     pub reversed: [bool; 3],
     pub handle: OldHandle,
+    /// Щелчок мимо костей не снимает их выбора.
+    pub keep_bones: bool,
     /// Что было показано, пока кнопка вида не включила показ сама.
     before: [bool; 5],
     /// Где сходятся четыре вида, доля от размера.
@@ -89,6 +91,7 @@ impl Default for OldView {
             handle: OldHandle::default(),
             before: [true, false, true, false, false],
             cross: egui::vec2(0.5, 0.5),
+            keep_bones: false,
             crossing: false,
             camera_drag: None,
             press: None,
@@ -739,6 +742,9 @@ impl App {
         }
         let Some(model) = &mut self.model else { return };
         let picked = model.selection.of(list);
+        if list == List::Bones && found.is_empty() && self.old.keep_bones {
+            return;
+        }
         match mode {
             SelectMode::Replace => picked.set_many(found, None),
             SelectMode::Add => picked.add(found),

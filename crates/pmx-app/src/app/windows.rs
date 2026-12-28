@@ -97,11 +97,15 @@ fn window<'a>(title: &'a str, open: &'a mut bool) -> crate::pane::Window<'a> {
 
 impl App {
     pub(super) fn windows_ui(&mut self, ctx: &egui::Context) {
+        crate::pane::owned(ctx, None);
         self.palette_ui(ctx);
         self.question_ui(ctx);
         self.opening_ui(ctx);
+        crate::pane::owned(ctx, Some(screen::view_window_id()));
         self.figure_ui(ctx);
+        crate::pane::owned(ctx, Some(egui::ViewportId::ROOT));
         self.tags_ui(ctx);
+        crate::pane::owned(ctx, None);
         self.measure_ui(ctx);
         self.timeline_ui(ctx);
         self.updates_ui(ctx);
@@ -109,13 +113,16 @@ impl App {
         self.settings_ui(ctx);
         self.help_ui(ctx);
         self.check_ui(ctx);
-        self.dialogs_ui(ctx);
+        self.dialogs_ui(ctx, screen::view_window_id());
         self.customize_ui(ctx);
         self.welcome_ui(ctx);
         self.send_ui(ctx);
         self.bridge_ui(ctx);
+        crate::pane::owned(ctx, Some(screen::view_window_id()));
         self.effects_ui(ctx);
+        self.second_window(ctx);
         self.transform_window(ctx);
+        crate::pane::owned(ctx, None);
     }
 
     // ───────────────────────────── палитра команд ─────────────────────────────

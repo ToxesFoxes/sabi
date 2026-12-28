@@ -475,16 +475,16 @@ impl App {
             return;
         }
         child.settings.one_window = self.settings.one_window;
-        child.settings.habits.clone_from(&self.settings.habits);
+        child.take_habits(&self.settings.habits);
         child.settings.language.clone_from(&self.settings.language);
         sabi_ui::classic::set_mark(ctx, 1);
         child.stage_window(ctx, self);
-        child.dialogs_ui(ctx);
+        child.dialogs_ui(ctx, stage_window_id());
+        crate::pane::owned(ctx, Some(stage_window_id()));
         child.send_ui(ctx);
         child.stage_dialogs(ctx);
         child.messages_ui(ctx);
         sabi_ui::classic::set_mark(ctx, 0);
-        self.settings.habits.clone_from(&child.settings.habits);
         let wishes = child.stage.as_mut().map(|s| std::mem::take(&mut s.wishes)).unwrap_or_default();
         if let Some((text, at)) = child.notice.take() {
             self.notice = Some((text, at));
@@ -576,15 +576,14 @@ impl App {
             .with_min_inner_size([420.0, 360.0])
             .with_window_level(level);
         if let Some(frame) = ctx.input(|i| i.viewport().outer_rect) {
-            let place = ctx.data_mut(|d| {
-                *d.get_temp_mut_or_insert_with(egui::Id::unique("место трансформаций"), || {
-                    frame.left_top() + egui::vec2(60.0, 60.0)
-                })
-            });
-            builder = builder.with_position(place);
+            crate::pane::owned(ctx, None);
+            let first = || frame.left_top() + egui::vec2(60.0, 60.0);
+            builder = builder.with_position(crate::pane::place(ctx, stage_window_id(), first));
         }
         let closed = ctx.show_viewport_immediate(stage_window_id(), builder, |ui, class| {
             let ctx = ui.ctx().clone();
+            crate::pane::settle(&ctx);
+            crate::pane::lead(&ctx, self.view_rules());
             let inside = class == egui::ViewportClass::EmbeddedWindow;
             let focused = inside || ctx.input(|i| i.viewport().focused.unwrap_or(false));
             if inside {
@@ -665,35 +664,11 @@ impl App {
             }
         }
         self.numpad_keys(ctx);
+        self.plain_view_keys(ctx);
         use egui::Key as K;
         let plain = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        for (key, tool) in [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6].into_iter().zip(TOOLS) {
-            if plain(key) {
-                self.set_old_tool(tool.0);
-            }
-        }
-        for (at, key) in [K::V, K::F, K::B, K::D, K::J].into_iter().enumerate() {
-            if plain(key) {
-                self.set_old_kind(at, !self.view.kinds[at]);
-            }
-        }
         if plain(K::H) {
             self.toggle_handle();
-        }
-        if plain(K::X) {
-            self.settings.show_mut().points ^= true;
-        }
-        if plain(K::N) {
-            self.toggle_normals();
-        }
-        if plain(K::Z) {
-            self.vertex_tools.facing_only ^= true;
-        }
-        if plain(K::W) {
-            self.toggle_wire();
-        }
-        if plain(K::O) {
-            self.toggle_flat();
         }
         for (key, act) in [(K::P, Act::Play), (K::M, Act::Motion), (K::Escape, Act::ResetAll)] {
             if plain(key) {
@@ -723,8 +698,8 @@ impl App {
             Act::AutoPhysics => s.auto_physics,
             Act::Motion => s.motion,
             Act::Exclude => s.exclude,
-            Act::Follow => habits.follow,
-            Act::Inside => habits.inside,
+            Act::Follow => habits.view_follow,
+            Act::Inside => habits.view_inside,
             Act::Panels => s.panels,
             Act::OnTop => s.on_top,
             Act::ListsAuto => s.form.auto,
@@ -847,8 +822,8 @@ impl App {
             Act::Send => self.send.shown ^= true,
             Act::Poses => self.dialogs.poses ^= true,
             Act::Morphs => self.dialogs.morphs ^= true,
-            Act::Follow => self.settings.habits.follow ^= true,
-            Act::Inside => self.settings.habits.inside ^= true,
+            Act::Follow => self.settings.habits.view_follow ^= true,
+            Act::Inside => self.settings.habits.view_inside ^= true,
             Act::Panels => self.st().panels ^= true,
             Act::OnTop => self.st().on_top ^= true,
             Act::ResetBones => self.reset_bones(),

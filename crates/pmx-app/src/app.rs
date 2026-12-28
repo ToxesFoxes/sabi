@@ -22,6 +22,7 @@ mod pose;
 mod pose_history;
 mod report;
 mod screen;
+mod second;
 mod select;
 mod stage;
 mod timeline;
@@ -374,6 +375,12 @@ impl OpenModel {
         }
     }
 
+    /// Грани, выбранные отдельно от вершин.
+    pub(crate) fn own_faces(&self) -> Option<Vec<usize>> {
+        let (key, faces) = self.face_pick.as_ref()?;
+        (*key == (self.selection_version, self.faces_serial)).then(|| faces.clone())
+    }
+
     /// Выбрать ровно эти грани, не трогая выбора вершин.
     pub(crate) fn choose_faces(&mut self, mut faces: Vec<usize>) {
         faces.sort_unstable();
@@ -616,7 +623,6 @@ pub struct App {
     port: form::port::Port,
     /// 3D-окно прежнего вида открыто, где было главное и что сохраняли в этом запуске.
     view_shown: bool,
-    parent_at: Option<egui::Pos2>,
     saved_once: bool,
     close_allowed: bool,
     /// Заголовок окна, выставленный в последний раз.
@@ -733,6 +739,9 @@ pub struct App {
     stage: Option<Box<stage::Stage>>,
     /// Само это окно; у него внутри такое же приложение, но без списков.
     transform: Option<Box<App>>,
+    /// «Дополнительное окно» прежнего вида и то, чем оно отличается.
+    second: Option<Box<App>>,
+    second_view: Option<Box<second::Second>>,
 }
 
 impl App {
@@ -800,7 +809,6 @@ impl App {
             faces_in_csv: false,
             port: Default::default(),
             view_shown: true,
-            parent_at: None,
             saved_once: false,
             close_allowed: false,
             title: APP_NAME.to_owned(),
@@ -882,6 +890,8 @@ impl App {
             reveal: false,
             stage: None,
             transform: None,
+            second: None,
+            second_view: None,
         }
     }
 

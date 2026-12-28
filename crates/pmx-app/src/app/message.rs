@@ -30,6 +30,7 @@ impl App {
             && (!self.messages.is_empty()
                 || self.error.is_some()
                 || self.pending.is_some()
+                || self.second.as_ref().is_some_and(|child| child.waits_answer())
                 || self.transform.as_ref().is_some_and(|child| child.waits_answer()))
     }
 

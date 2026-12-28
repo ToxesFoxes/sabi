@@ -25,7 +25,9 @@ pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui
 impl App {
     /// Мышь над окном «Трансформации», нарисованным внутри главного: клавиши его.
     fn keys_elsewhere(&self) -> bool {
-        self.stage.is_none() && self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
+        self.stage.is_none()
+            && (self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
+                || self.second.as_ref().and_then(|c| c.second_view.as_ref()).is_some_and(|s| s.shown && s.keys))
     }
 
     /// Клавиши списка, в который щёлкнули последним: в старом редакторе у каждого они свои.
@@ -318,13 +320,14 @@ impl App {
         let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([480.0, 360.0]);
         // Первый раз окно встаёт справа от главного.
         if let Some(main) = ctx.input(|i| i.viewport().outer_rect).filter(|_| legacy) {
-            let place = ctx.data_mut(|d| {
-                *d.get_temp_mut_or_insert_with(egui::Id::unique("место 3D-окна"), || main.right_top() + egui::vec2(4.0, 0.0))
-            });
-            builder = builder.with_position(place);
+            crate::pane::owned(ctx, None);
+            let first = || main.right_top() + egui::vec2(4.0, 0.0);
+            builder = builder.with_position(crate::pane::place(ctx, view_window_id(), first));
         }
         let closed = ctx.show_viewport_immediate(view_window_id(), builder, |ui, class| {
             let ctx = ui.ctx().clone();
+            crate::pane::settle(&ctx);
+            crate::pane::lead(&ctx, self.view_rules());
             if class != egui::ViewportClass::EmbeddedWindow {
                 let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
                 if focused {
@@ -377,27 +380,17 @@ impl App {
         }
     }
 
-    /// Отдельные окна прежнего вида едут за главным, пока не держат Shift.
-    pub(super) fn follow_windows(&mut self, ctx: &egui::Context) {
-        let apart = self.legacy() && !self.settings.one_window;
-        let mut windows = crate::pane::begin(ctx, apart);
-        if !crate::pane::is_apart(ctx) {
-            self.parent_at = None;
-            return;
-        }
-        if self.view_shown {
-            windows.push(view_window_id());
-        }
-        let (now, shift) = ctx.input(|i| (i.viewport().outer_rect.map(|r| r.min), i.modifiers.shift));
-        let Some(now) = now else { return };
-        if let Some(before) = self.parent_at.replace(now)
-            && before != now
-            && self.settings.habits.follow
-            && !shift
-        {
-            let screen = ctx.input(|i| i.viewport().monitor_size).filter(|_| self.settings.habits.inside);
-            windows.into_iter().for_each(|window| crate::pane::shift(ctx, window, now - before, screen));
-        }
+    /// За главным окном едут его дочерние, пока не держат Shift. У 3D-окна свои.
+    pub(super) fn follow_windows(&self, ctx: &egui::Context) {
+        crate::pane::begin(ctx, self.legacy() && !self.settings.one_window);
+        let habits = &self.settings.habits;
+        crate::pane::lead(ctx, crate::pane::Rules { follow: habits.follow, inside: habits.inside, cursor: false });
+    }
+
+    /// Правила для дочерних окон 3D-окна, этого или добавочного.
+    pub(super) fn view_rules(&self) -> crate::pane::Rules {
+        let habits = &self.settings.habits;
+        crate::pane::Rules { follow: habits.view_follow, inside: habits.view_inside, cursor: habits.view_cursor }
     }
 
     /// 3D-вид сейчас в своём окне.
@@ -925,6 +918,6 @@ fn morph_groups(pmx: &Pmx) -> Vec<usize> {
     pmx.morphs.iter().map(|m| props::panel_group(m.panel)).collect()
 }
 
-fn view_window_id() -> egui::ViewportId {
+pub(super) fn view_window_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("3D-вид")
 }

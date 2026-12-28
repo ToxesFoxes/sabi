@@ -311,9 +311,13 @@ pub struct Habits {
     pub keep_anchors: bool,
     /// Правки формы сразу видны в 3D-окне.
     pub sync_view: bool,
-    /// 3D-окно едет за главным и не уходит за край экрана.
+    /// Дочерние окна едут за главным и не уходят за край экрана.
     pub follow: bool,
     pub inside: bool,
+    /// То же у 3D-окна; указатель прыгает к окну, открытому с правой кнопкой.
+    pub view_follow: bool,
+    pub view_inside: bool,
+    pub view_cursor: bool,
     /// Четыре вида: границу между ними нельзя сдвинуть; боковые камеры двигаются вместе.
     pub fixed_split: bool,
     pub linked_sides: bool,
@@ -344,6 +348,9 @@ impl Default for Habits {
             sync_view: true,
             follow: true,
             inside: true,
+            view_follow: true,
+            view_inside: true,
+            view_cursor: true,
             fixed_split: false,
             linked_sides: true,
             limit_colors: true,

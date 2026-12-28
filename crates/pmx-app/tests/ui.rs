@@ -5258,6 +5258,54 @@ fn every_old_tab_is_drawn_and_the_soft_body_panel_opens() {
 }
 
 #[test]
+fn legacy_second_window_has_its_own_view_and_shares_the_choice() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("дополнительное");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.key_press(Key::F8);
+    harness.run();
+    assert!(harness.state().is_second_shown());
+    shot(&mut harness, "дополнительное");
+    let chosen = |harness: &Harness<'_, App>| harness.state().selected_vertices().len();
+    let count = pmx(&harness).vertices.len();
+
+    // Выбор уходит в главное окно сам, пока это не выключили.
+    press(&mut harness, Role::Button, "Дополнительное: Правка");
+    shot(&mut harness, "дополнительное-правка");
+    press(&mut harness, Role::Button, "Выбрать всё");
+    assert_eq!(harness.state().second().unwrap().selected_vertices().len(), count);
+    assert_eq!(chosen(&harness), count);
+    press(&mut harness, Role::Button, "Дополнительное: Правка");
+    press(&mut harness, Role::CheckBox, "Синхронизировать выделение");
+    press(&mut harness, Role::Button, "Дополнительное: Правка");
+    press(&mut harness, Role::Button, "Отразить выбор");
+    assert_eq!((harness.state().second().unwrap().selected_vertices().len(), chosen(&harness)), (0, count));
+    press(&mut harness, Role::Button, "Дополнительное: Правка");
+    press(&mut harness, Role::Button, "Загрузить состояние из основного окна");
+    assert_eq!(harness.state().second().unwrap().selected_vertices().len(), count);
+
+    // Своя камера и свой показ; правка модели доходит, выбор костей из главного окна — нет.
+    press(&mut harness, Role::Button, "Дополнительное: Кости (B)");
+    press(&mut harness, Role::Button, "Дополнительное: Вид");
+    shot(&mut harness, "дополнительное-вид");
+    press(&mut harness, Role::CheckBox, "Показывать панели");
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.run();
+    assert_eq!(harness.state().second().unwrap().selected(List::Bones), None);
+    shot(&mut harness, "дополнительное-без-панелей");
+    run(&mut harness, "Закрыть добавочные виды");
+    assert!(harness.state().second().is_none());
+    press(&mut harness, Role::Button, "3D: Вид");
+    shot(&mut harness, "дополнительное-меню-вида");
+    harness.key_press(Key::Escape);
+    harness.run();
+    press(&mut harness, Role::Button, "3D: Инфо");
+    shot(&mut harness, "дополнительное-меню-инфо");
+}
+
+#[test]
 fn legacy_transform_window_poses_a_copy_and_gives_the_result_back() {
     use pmx_doc::ops::List;
     let Some(_gpu) = gpu_slot() else { return };
