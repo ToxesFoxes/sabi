@@ -33,6 +33,38 @@ pub fn shown<'a>(name: &'a str, english: &'a str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
+    /// Все строки программы: из `t!` в исходниках и названия команд.
+    fn used() -> Vec<String> {
+        let mut found: Vec<String> = crate::command::Command::ALL.iter().map(|c| c.key().to_owned()).collect();
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            for (at, _) in text.match_indices(concat!("t!", "(")) {
+                // Не format! и не assert!.
+                if text[..at].ends_with(char::is_alphanumeric) {
+                    continue;
+                }
+                let tail = &text[at + 3..];
+                let Some(tail) = tail.trim_start().strip_prefix('"') else { continue };
+                let Some(end) = tail.match_indices('"').map(|m| m.0).find(|i| !tail[..*i].ends_with('\\')) else { continue };
+                found.push(tail[..end].replace("\\\"", "\"").replace("\\n", "\n"));
+            }
+        }
+        found.retain(|t| t.chars().any(|c| ('а'..='я').contains(&c)));
+        found
+    }
+
+    #[test]
+    fn every_text_is_translated() {
+        let used = used();
+        assert!(used.len() > 300, "строк нашлось {}", used.len());
+        for (code, _, texts) in super::BUILT_IN {
+            let known: std::collections::HashSet<String> =
+                texts.iter().flat_map(|t| t.lines()).filter_map(|l| Some(l.split_once(" = ")?.0.replace("\\n", "\n"))).collect();
+            let missing: Vec<_> = used.iter().filter(|t| !known.contains(*t)).collect();
+            assert!(missing.is_empty(), "{code}: {missing:?}");
+        }
+    }
+
     #[test]
     fn dictionaries_are_sound() {
         for (code, _, texts) in super::BUILT_IN {

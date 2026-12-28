@@ -307,3 +307,43 @@ fn a_real_project_opens_and_is_written_back_the_same() {
     assert_eq!(text(&pmm), text(&back));
     assert_eq!(bytes.len(), back.to_bytes().len());
 }
+
+/// Проекты прежнего вида лежат рядом с репозиторием, в папке с настоящим MMD: без них проверка пропускается.
+#[test]
+fn old_projects_open_with_their_models() {
+    fn walk(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                if path.file_name().is_none_or(|n| n != "target" && n != ".git") {
+                    walk(&path, out);
+                }
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {
+                out.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."), &mut found);
+    for path in found {
+        let data = std::fs::read(&path).unwrap();
+        if !Pmm::is_old(&data) {
+            continue;
+        }
+        let mut lost = Vec::new();
+        let opened = Project::open(&data, Some(&path), &mut |m| {
+            lost.push(m.path.clone());
+            Resolution::Skip
+        });
+        if !lost.is_empty() {
+            println!("{}: нет файлов: {lost:?}", path.display());
+            continue;
+        }
+        let project = opened.unwrap_or_else(|e| panic!("{}: {e}", path.display())).project;
+        let keys: usize = project.models.iter().flat_map(|m| &m.bones).map(|t| t.len()).sum();
+        println!("{}: моделей {}, аксессуаров {}, ключей {keys}", path.display(), project.models.len(), project.accessories.len());
+        assert!(project.models.len() >= 3 && project.accessories.len() >= 28 && keys > 3000);
+        assert!(project.camera.len() >= 5 && project.light.len() >= 19 && project.models.iter().all(|m| m.edge_width == 1.0));
+        assert!((project.gravity_now.acceleration - 9.8).abs() < 1e-4);
+        assert_eq!((project.settings.from, project.settings.to), (0, 733));
+    }
+}

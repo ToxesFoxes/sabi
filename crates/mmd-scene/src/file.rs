@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use glam::{Quat, Vec3};
-use mmd_format::pmm::{self, Keys, Pmm};
+use mmd_format::pmm::{self, Keys, Pmm, Skeleton};
 use mmd_format::text::{FixedText, encode_sjis};
 use mmd_format::vmd::{self, Vmd};
 use mmd_format::vpd::{Vpd, VpdBone};
@@ -109,7 +109,46 @@ fn track<T: Blend, K: Clone>(rest: T, keys: &[(u32, K)], convert: impl Fn(&K) ->
     track
 }
 
+/// Из чего состоит модель: этого нет в проектах прежнего вида.
+fn skeleton(path: &Path) -> Result<Skeleton, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if mmd_format::pmd::is_pmd(&data) {
+        return Ok(Skeleton::of(&mmd_format::pmd::Pmd::from_bytes(&data).map_err(|e| e.to_string())?));
+    }
+    // Старые проекты знали только PMD, но модель с тех пор могли перевести в PMX.
+    let pmx = mmd_format::pmx::Pmx::from_bytes(&data).map_err(|e| e.to_string())?;
+    let base = "base".to_owned();
+    Ok(Skeleton {
+        name: pmx.info.name.clone(),
+        name_en: pmx.info.name_en.clone(),
+        bones: pmx.bones.iter().map(|b| b.name.clone()).collect(),
+        morphs: std::iter::once(base).chain(pmx.morphs.iter().map(|m| m.name.clone())).collect(),
+        ik: (0..).zip(&pmx.bones).filter(|(_, b)| b.flags.contains(mmd_format::pmx::BoneFlags::IK)).map(|(i, _)| i).collect(),
+    })
+}
+
 impl Project {
+    /// Открыть проект MMD любого вида.
+    pub fn open(data: &[u8], place: Option<&Path>, resolve: &mut dyn FnMut(&Missing) -> Resolution) -> Result<Opened, String> {
+        if !Pmm::is_old(data) {
+            return Self::from_pmm(&Pmm::from_bytes(data).map_err(|e| e.to_string())?, place, resolve);
+        }
+        // Модели нужны уже при чтении. Ответ о каждой помнится, чтобы не спрашивать дважды.
+        let mut known: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let pmm = Pmm::from_old(data, &mut |saved| match load(saved, false, place, resolve)? {
+            Some(asset) => {
+                known.insert(saved.into(), asset.path.clone());
+                skeleton(&asset.path)
+            }
+            None => Err(format!("проект старого вида, без модели «{saved}» его не прочитать")),
+        })
+        .map_err(|e| e.to_string())?;
+        Self::from_pmm(&pmm, place, &mut |missing| match known.get(&missing.path) {
+            Some(path) if missing.reason.is_none() => Resolution::Use(path.clone()),
+            _ => resolve(missing),
+        })
+    }
+
     /// Открыть проект MMD. `place` — путь файла: по нему ищутся модели, переехавшие вместе с проектом.
     pub fn from_pmm(pmm: &Pmm, place: Option<&Path>, resolve: &mut dyn FnMut(&Missing) -> Resolution) -> Result<Opened, String> {
         let mut project = Project::default();

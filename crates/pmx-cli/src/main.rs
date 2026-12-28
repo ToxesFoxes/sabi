@@ -86,6 +86,8 @@ fn load(path: &Path) -> Result<Pmx, Box<dyn std::error::Error>> {
 fn rewrite(original: &[u8]) -> Result<(Vec<u8>, usize), Box<dyn std::error::Error>> {
     if mmd_format::vmd::is_vmd(original) {
         Ok((mmd_format::vmd::Vmd::from_bytes(original)?.to_bytes(), 0))
+    } else if original.starts_with(b"Polygon Movie maker") {
+        Ok((mmd_format::pmm::Pmm::from_bytes(original)?.to_bytes(), 0))
     } else if mmd_format::pmd::is_pmd(original) {
         Ok((mmd_format::pmd::Pmd::from_bytes(original)?.to_bytes(), 0))
     } else {
@@ -245,7 +247,7 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
             }
             collect(&p, out)?;
         }
-    } else if path.extension().is_some_and(|e| ["pmx", "pmd", "vmd"].iter().any(|known| e.eq_ignore_ascii_case(known))) {
+    } else if path.extension().is_some_and(|e| ["pmx", "pmd", "vmd", "pmm"].iter().any(|known| e.eq_ignore_ascii_case(known))) {
         out.push(path.to_owned());
     }
     Ok(())

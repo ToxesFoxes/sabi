@@ -107,7 +107,7 @@ impl Blend for CameraValue {
     fn blend(&self, next: &Self, t: f32, cut: bool) -> Self {
         // Соседние кадры — это смена плана, а не движение.
         if cut {
-            return self.clone();
+            return *self;
         }
         Self {
             target: mix(self.target, next.target, &next.curves, t),

@@ -86,9 +86,12 @@ fn explain(error: ureq::Error) -> String {
     }
 }
 
-/// Последний выпуск, если он новее `current`.
+/// Самый новый выпуск, если он новее `current`.
+///
+/// Из этого же места выходят и другие программы (`dance-v0.1.0`), поэтому смотрится весь список,
+/// а не «последний выпуск»: своя метка — это `v` и три числа.
 pub fn check(source: &Source, current: Version) -> Result<Option<Release>, String> {
-    let url = format!("{}/repos/{}/releases/latest", source.api, source.repo);
+    let url = format!("{}/repos/{}/releases?per_page=30", source.api, source.repo);
     let mut body = match get(&url, Duration::from_secs(20)) {
         Ok(body) => body,
         // Выпусков ещё нет.
@@ -96,9 +99,11 @@ pub fn check(source: &Source, current: Version) -> Result<Option<Release>, Strin
         Err(e) => return Err(explain(e)),
     };
     let text = body.read_to_string().map_err(explain)?;
-    let release: serde_json::Value = serde_json::from_str(&text).map_err(|_| "GitHub прислал непонятный ответ".to_owned())?;
+    let releases: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|_| "GitHub прислал непонятный ответ".to_owned())?;
     let word = |value: &serde_json::Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
-    let Some(version) = Version::parse(&word(&release, "tag_name")).filter(|v| *v > current) else { return Ok(None) };
+    let public = releases.iter().filter(|r| r["draft"] != true && r["prerelease"] != true);
+    let ours = public.filter_map(|r| Some((Version::parse(&word(r, "tag_name"))?, r)));
+    let Some((version, release)) = ours.max_by_key(|r| r.0).filter(|r| r.0 > current) else { return Ok(None) };
     let assets = release["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Выпуск, к которому архив ещё не приложен, — пока не выпуск.
     // Рядом лежит и sabi-cli: он другой программе не замена.
@@ -106,8 +111,8 @@ pub fn check(source: &Source, current: Version) -> Result<Option<Release>, Strin
     let Some(asset) = assets.iter().find(|a| ours(word(a, "name"))) else { return Ok(None) };
     Ok(Some(Release {
         version,
-        notes: word(&release, "body").replace('\r', ""),
-        page: word(&release, "html_url"),
+        notes: word(release, "body").replace('\r', ""),
+        page: word(release, "html_url"),
         size: asset["size"].as_u64().unwrap_or(0),
         url: word(asset, "browser_download_url"),
         sha256: word(asset, "digest").trim_start_matches("sha256:").to_lowercase(),
@@ -294,12 +299,16 @@ mod tests {
     fn a_newer_release_is_found_and_only_the_right_archive_is_taken() {
         let now = Version::parse("0.5.0").unwrap();
         let source = |api: String| Source { api, repo: "who/what".into(), folder: PathBuf::new() };
-        let path = "/repos/who/what/releases/latest";
+        let path = "/repos/who/what/releases?per_page=30";
         let sum = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"; // «hello»
         let files = serve(vec![("/archive", 200, b"hello".to_vec()), ("/archive", 200, b"hellO".to_vec())]);
+        let list = |tags: &[&str]| {
+            let all: Vec<_> = tags.iter().map(|tag| String::from_utf8(answer(tag, &files, sum)).unwrap()).collect();
+            format!("[{}]", all.join(",")).into_bytes()
+        };
         let api = source(serve(vec![
-            (path, 200, answer("v0.5.0", &files, sum)),
-            (path, 200, answer("v0.6.0", &files, sum)),
+            (path, 200, list(&["v0.5.0"])),
+            (path, 200, list(&["dance-v0.9.0", "v0.5.1", "v0.6.0", "v0.5.0"])),
             (path, 404, Vec::new()),
             (path, 403, Vec::new()),
             (path, 200, b"<html>".to_vec()),

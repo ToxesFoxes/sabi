@@ -6,14 +6,17 @@
 # закоммитить, поставить метку (git tag -a v<версия>) и запустить этот файл.
 #
 # Прежняя версия: dist.ps1 -Old 0.3.0 — соберётся из своей метки.
-param([string]$Old)
+#
+# Sabi Dance: dist.ps1 -Dance. Версия у неё своя, в crates/mmd-app/Cargo.toml, метка — dance-v<версия>.
+# Выпуск на GitHub надо создавать с --latest=false: Sabi 0.5.0 и старше ищет обновление в «последнем».
+param([string]$Old, [switch]$Dance)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 # Лицензии библиотек, вошедших в программу: их условия требуют прикладывать тексты.
-function Write-Licenses([string]$Package, [string]$Path) {
+function Write-Licenses([string]$Package, [string]$Path, [string]$Name = 'Sabi') {
     $sources = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }) 'registry\src'
-    $list = [Text.StringBuilder]::new("В Sabi входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
+    $list = [Text.StringBuilder]::new("В $Name входят эти библиотеки. Сама программа — GNU GPL версии 3 или новее (LICENSE.txt).`n`n")
     $texts = [ordered]@{}
     $packages = cargo tree --locked -e normal --prefix none -f '{p}|{l}' -p $Package --target x86_64-pc-windows-msvc | Where-Object { $_ -notmatch '\(\*\)' } | Sort-Object -Unique
     if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
@@ -45,17 +48,24 @@ if ($Old) {
 try {
     Set-Location $source
 
-    $version = [regex]::Match([IO.File]::ReadAllText("$source\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
+    $product = if ($Dance) { 'Sabi Dance' } else { 'Sabi' }
+    $exe = if ($Dance) { 'sabi-dance' } else { 'sabi' }
+    $crate = if ($Dance) { 'mmd-app' } else { 'pmx-app' }
+    $where = if ($Dance) { "$source\crates\mmd-app" } else { $source }
+
+    $version = [regex]::Match([IO.File]::ReadAllText("$where\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value
     if (-not $version) { throw 'В Cargo.toml не найдена версия' }
-    $news = [IO.File]::ReadAllText("$PSScriptRoot\CHANGELOG.md")
+    $log = if ($Dance) { "$where\CHANGELOG.md" } else { "$PSScriptRoot\CHANGELOG.md" }
+    $news = [IO.File]::ReadAllText($log)
     if ($news -notmatch "(?m)^## $([regex]::Escape($version)) — ") { throw "В CHANGELOG.md нет версии $version" }
 
     $commit = git rev-parse --short HEAD
     if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
     # Плюс: в сборку попали правки, которых в этом коммите нет.
     if (git status --porcelain) { $commit += '+' }
-    $tag = git tag --points-at HEAD --list "v$version"
-    if ($commit.EndsWith('+') -or -not $tag) { Write-Warning "Это не выпуск: на коммите нет метки v$version или есть незакоммиченные правки" }
+    $label = if ($Dance) { "dance-v$version" } else { "v$version" }
+    $tag = git tag --points-at HEAD --list $label
+    if ($commit.EndsWith('+') -or -not $tag) { Write-Warning "Это не выпуск: на коммите нет метки $label или есть незакоммиченные правки" }
 
     $env:PMX_BUILD = "$(Get-Date -Format 'yyyy-MM-dd'), $commit"
     try {
@@ -65,12 +75,27 @@ try {
         Remove-Item Env:PMX_BUILD
     }
 
-    $target = Join-Path $PSScriptRoot "dist\Sabi $version"
-    if (Get-Process sabi, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
+    $target = Join-Path $PSScriptRoot "dist\$product $version"
+    if (Get-Process sabi, sabi-dance, pmx -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target\*" }) { throw "Закройте программу, открытую из $target" }
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Force $target | Out-Null
-    Copy-Item "$output\release\sabi.exe" $target
+    Copy-Item "$output\release\$exe.exe" $target
     Copy-Item 'LICENSE' "$target\LICENSE.txt"
+    if ($Dance) {
+        Copy-Item "$where\*.txt", $log $target
+        New-Item -ItemType Directory "$target\lang" | Out-Null
+        # Свои строки лежат поверх общих со словарём редактора; строка с тем же ключом ниже по файлу главнее.
+        foreach ($language in 'en', 'ja', 'zh') {
+            $text = [IO.File]::ReadAllText("$source\crates\pmx-app\lang\$language.txt").TrimEnd() + "`n" + [IO.File]::ReadAllText("$where\lang\$language.txt")
+            [IO.File]::WriteAllText("$target\lang\$language.txt", $text)
+        }
+        Write-Licenses $crate "$target\Лицензии библиотек.txt" $product
+        $archive = Join-Path $PSScriptRoot "dist\$product $version.zip"
+        Compress-Archive -Path $target -DestinationPath $archive -Force
+        Get-ChildItem $target -Recurse -File | Select-Object @{ n = 'File'; e = { $_.FullName.Substring($target.Length + 1) } }, Length
+        "$archive ($([math]::Round((Get-Item $archive).Length / 1MB, 1)) МБ), сборка $version ($commit)"
+        return
+    }
     # В первых версиях есть ещё не всё.
     if (Test-Path 'plugins') { Copy-Item 'plugins' $target -Recurse }
     if (Test-Path 'docs') { Copy-Item 'docs\*.txt' $target }

@@ -154,7 +154,7 @@ impl Studio {
         match self.target {
             Target::Stage => {
                 let p = &self.project;
-                keys.extend(p.camera.selected().map(|(f, v)| (f, Value::Camera(v.clone()))));
+                keys.extend(p.camera.selected().map(|(f, v)| (f, Value::Camera(*v))));
                 keys.extend(p.light.selected().map(|(f, v)| (f, Value::Light(*v))));
                 keys.extend(p.shadow.selected().map(|(f, v)| (f, Value::Shadow(*v))));
                 keys.extend(p.gravity.selected().map(|(f, v)| (f, Value::Gravity(*v))));
@@ -166,7 +166,7 @@ impl Studio {
                 let Some(m) = self.project.model(id) else { return false };
                 keys.extend(m.show.selected().map(|(f, v)| (f, Value::Show(v.clone()))));
                 for (track, bone) in m.bones.iter().zip(&m.asset.pmx.bones) {
-                    keys.extend(track.selected().map(|(f, v)| (f, Value::Bone(bone.name.clone(), v.clone()))));
+                    keys.extend(track.selected().map(|(f, v)| (f, Value::Bone(bone.name.clone(), *v))));
                 }
                 for (track, morph) in m.morphs.iter().zip(&m.asset.pmx.morphs) {
                     keys.extend(track.selected().map(|(f, v)| (f, Value::Morph(morph.name.clone(), *v))));
@@ -240,7 +240,7 @@ impl Studio {
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
-                let mut value = m.now.bones[bone].clone();
+                let mut value = m.now.bones[bone];
                 value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([crate::project::LINEAR; 4], |k| k.value.curves));
                 m.bones[bone].set(frame, value);
                 m.now.changed[bone] = false;
@@ -270,7 +270,7 @@ impl Studio {
 
     pub fn register_camera(&mut self, curves: Option<[Curve; 6]>) {
         let frame = self.at();
-        let mut value = self.project.camera_now.clone();
+        let mut value = self.project.camera_now;
         value.curves = curves.unwrap_or_else(|| self.project.camera.get(frame).map_or([crate::project::LINEAR; 6], |k| k.value.curves));
         self.project.camera.set(frame, value);
     }

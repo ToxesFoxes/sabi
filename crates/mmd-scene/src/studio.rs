@@ -77,7 +77,7 @@ impl Studio {
     pub fn seek(&mut self, frame: f32) {
         self.frame = frame.max(0.0);
         let p = &self.project;
-        let kept = (self.target != Target::Stage && !self.tracking).then(|| (p.camera_now.clone(), p.light_now));
+        let kept = (self.target != Target::Stage && !self.tracking).then_some((p.camera_now, p.light_now));
         self.project.seek(self.frame);
         if let Some(kept) = kept {
             (self.project.camera_now, self.project.light_now) = kept;

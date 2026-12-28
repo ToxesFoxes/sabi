@@ -1,0 +1,16 @@
+# Sabi Dance changelog
+
+Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
+
+## 0.1.0 — unreleased
+
+- Two looks: one laid out like MikuMikuDance, with the same panels, menus and dialogs in the same places, and a new one with a scene list, an inspector and a timeline at the bottom.
+- The interface is available in Russian, English, Japanese and Chinese.
+- MMD projects (`.pmm`) are opened and saved in the same format. Projects of MMD 7 and older open too, if their models are found.
+- Models (`.pmx`, `.pmd`), accessories (`.x`, `.vac`), motions (`.vmd`), poses (`.vpd`), sound (`.wav`, `.mp3`), and lip sync from `.vsq` files.
+- Keyframes for bones, morphs, camera, light, self shadow, gravity and accessories, with interpolation curves, undo and redo.
+- Physics by Bullet, the library MMD uses, including its "trace" mode.
+- Outside parents, accessories attached to bones, self shadow, ground shadow, edge lines, additive blending.
+- Background pictures and videos; the scene itself can be shown on `screen.bmp` textures.
+- Video export to MP4 (H.264) and AVI, with sound; picture export.
+- Rigid bodies and joints can be edited without leaving the program.

@@ -120,6 +120,9 @@ macro_rules! record {
     };
 }
 
+mod old;
+pub use old::Skeleton;
+
 /// Место ключа в цепочке: номер кадра и номера соседей (0 — соседа нет).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Links {
@@ -591,7 +594,7 @@ impl Pmm {
         }
         let magic: [u8; 30] = c.array()?;
         if !magic.starts_with(MAGIC) {
-            return Err(wrong("проект записан старой версией MMD: откройте его в MMD 7.40 или новее и сохраните заново"));
+            return Err(wrong("проект записан старой версией MMD: без моделей его не прочитать"));
         }
         let layout = Layout::read(c)?;
         let count = c.u8()?;

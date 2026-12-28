@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
-use mmd_format::pmm::Pmm;
 use mmd_scene::{Asset, Missing, Opened, Project, Resolution, Vac};
 use pmx_render::PrepareOptions;
 
@@ -71,7 +70,6 @@ pub fn open_project(path: PathBuf, options: PrepareOptions, ctx: &egui::Context)
     let wake = ctx.clone();
     job(name(&path), ctx, move |ask| {
         let data = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
-        let pmm = Pmm::from_bytes(&data).map_err(|e| e.to_string())?;
         let mut cancelled = false;
         let mut resolve = |missing: &Missing| {
             let (answer, reply) = channel();
@@ -81,7 +79,7 @@ pub fn open_project(path: PathBuf, options: PrepareOptions, ctx: &egui::Context)
             cancelled |= matches!(resolution, Resolution::Cancel);
             resolution
         };
-        let opened = Project::from_pmm(&pmm, Some(&path), &mut resolve);
+        let opened = Project::open(&data, Some(&path), &mut resolve);
         if cancelled {
             return Ok(Done::Cancelled);
         }
