@@ -57,7 +57,10 @@ fn begin<'a>(model: &'a Model, places: &HashMap<Id, Vec<Mat4>>) -> Staged<'a> {
             Some((*bone, *places.get(&parent.model)?.get(parent.bone)?))
         })
         .collect();
-    model.asset.rig.begin_with(&model.asset.pmx, &Inputs { bones: &bones, morphs: &model.now.morphs, ik_off: &ik_off, outside: &outside })
+    model.asset.rig.begin_with(
+        &model.asset.pmx,
+        &Inputs { bones: &bones, morphs: &model.now.morphs, ik_off: &ik_off, outside: &outside, ..Inputs::default() },
+    )
 }
 
 impl Stage {

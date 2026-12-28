@@ -8,7 +8,7 @@
 use super::*;
 
 /// Больше шагов позы не хранится: старые забываются.
-const STEPS: usize = 300;
+const STEPS: usize = 512;
 /// Название шага, который разом меняет и модель, и позу.
 pub(super) const BAKE: &str = "Записать позу в модель";
 /// Под этим именем шаг позы виден в меню.
@@ -17,7 +17,7 @@ const NAME: &str = "поза";
 /// Поза и ползунки морфов вместе с ней.
 #[derive(Clone, Default, PartialEq)]
 struct PoseState {
-    motion: Motion,
+    hand: hand::Hand,
     weights: Vec<f32>,
 }
 
@@ -61,23 +61,23 @@ impl PoseHistory {
 }
 
 impl App {
-    fn shown_pose(&self) -> Option<(&Motion, &[f32])> {
+    fn shown_pose(&self) -> Option<(&hand::Hand, &[f32])> {
         let playback = self.playback.as_ref().filter(|p| p.manual)?;
-        Some((&playback.motion, &self.model.as_ref()?.morph_weights))
+        Some((&playback.hand, &self.model.as_ref()?.morph_weights))
     }
 
     /// Поза изменилась с последнего запомненного шага.
     fn pose_pending(&self) -> bool {
         let now = &self.pose_history.now;
-        self.shown_pose().is_some_and(|(motion, weights)| {
+        self.shown_pose().is_some_and(|(hand, weights)| {
             // Другое число морфов — это правка модели, а не позы.
-            *motion != now.motion || (weights.len() == now.weights.len() && *weights != now.weights[..])
+            *hand != now.hand || (weights.len() == now.weights.len() && *weights != now.weights[..])
         })
     }
 
     /// Запомнить нынешнюю позу шагом истории, если она изменилась.
     pub(super) fn keep_pose(&mut self) -> bool {
-        let Some((motion, weights)) = self.shown_pose() else { return false };
+        let Some((hand, weights)) = self.shown_pose() else { return false };
         let steps = self.document().map_or(0, Document::undo_steps);
         if !self.pose_pending() {
             if weights.len() != self.pose_history.now.weights.len() {
@@ -85,7 +85,7 @@ impl App {
             }
             return false;
         }
-        let next = PoseState { motion: motion.clone(), weights: weights.to_vec() };
+        let next = PoseState { hand: hand.clone(), weights: weights.to_vec() };
         self.pose_history.push(next, steps, false);
         true
     }
@@ -109,6 +109,7 @@ impl App {
         }
         // Ползунки могли сдвинуть и вне режима позы: это не её шаг.
         self.pose_history.now.weights.clone_from(&model.morph_weights);
+        self.pose_history.now.hand.fit(model.doc.pmx());
         if self.pose_history.undo.is_empty() {
             self.pose_history.base = model.doc.undo_steps();
         }
@@ -120,15 +121,15 @@ impl App {
             return;
         }
         self.keep_pose();
-        if !self.pose_history.now.motion.is_still() {
+        if !self.pose_history.now.hand.is_still() {
             self.pose_history.last = Some(self.pose_history.now.clone());
         }
     }
 
     /// Поза записана в модель и начата заново: один шаг на двоих.
     pub(super) fn pose_baked(&mut self) {
-        let Some((motion, weights)) = self.shown_pose() else { return };
-        let next = PoseState { motion: motion.clone(), weights: weights.to_vec() };
+        let Some((hand, weights)) = self.shown_pose() else { return };
+        let next = PoseState { hand: hand.clone(), weights: weights.to_vec() };
         let steps = self.document().map_or(0, Document::undo_steps);
         self.pose_history.push(next, steps, true);
         // Прежняя поза отсчитывалась от прежней модели.
@@ -137,7 +138,8 @@ impl App {
 
     fn put_pose(&mut self, state: &PoseState) {
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
-        playback.motion = state.motion.clone();
+        playback.hand = state.hand.clone();
+        playback.hand.fit(model.doc.pmx());
         if model.morph_weights.len() == state.weights.len() {
             model.morph_weights.clone_from(&state.weights);
         }
@@ -150,7 +152,7 @@ impl App {
     /// Есть ли поза, с которой вышли из режима и которую можно вернуть.
     pub fn has_last_pose(&self) -> bool {
         let last = self.pose_history.last.as_ref();
-        last.is_some_and(|last| self.shown_pose().is_none_or(|(motion, _)| *motion != last.motion))
+        last.is_some_and(|last| self.shown_pose().is_none_or(|(hand, _)| *hand != last.hand))
     }
 
     /// Вернуть позу, с которой в прошлый раз вышли из режима. Режим включается сам.

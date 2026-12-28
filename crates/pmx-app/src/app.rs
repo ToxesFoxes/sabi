@@ -9,6 +9,7 @@ mod effects;
 mod files;
 mod form;
 mod guests;
+mod hand;
 mod handle;
 mod legacy;
 mod menus;
@@ -36,7 +37,7 @@ use mmd_format::ModelFormat;
 use mmd_format::pmx::{self, Issue, MorphOffsets, Pmx, Severity};
 use mmd_format::vmd::{self, MotionMatch, Vmd};
 use mmd_format::vpd::{Vpd, VpdBone};
-use pmx_anim::{BoneSample, Deformed, Motion, Pose, Rig, motion_name};
+use pmx_anim::{BoneSample, BoneShift, Deformed, Inputs, Motion, Pose, Rig, motion_name};
 use pmx_doc::ops::{self, List, mesh};
 use pmx_doc::transform::{self, Transform};
 use pmx_doc::{Document, Sections, cleanup, csv, frames, merge, spread};
@@ -449,6 +450,9 @@ struct Playback {
     physics_frame: Option<f32>,
     /// Это не движение из файла, а ручная поза: её правят в 3D-виде.
     manual: bool,
+    /// Сама ручная поза и кости, которые поверх неё ведёт движение.
+    hand: hand::Hand,
+    driven: Vec<Option<BoneShift>>,
     /// Показанная поза целиком: по ней поза записывается в модель.
     pose: Option<Pose>,
     /// Веса морфов, с которыми поза показана.
@@ -473,6 +477,8 @@ impl Playback {
             soft: None,
             physics_frame: None,
             manual,
+            hand: Default::default(),
+            driven: Vec::new(),
             pose: None,
             weights: Vec::new(),
             physics_view: None,
@@ -481,10 +487,10 @@ impl Playback {
 }
 
 /// Кости, взятые манипулятором позы, в том виде, в каком они были в момент захвата:
-/// имя дорожки, флаги, сдвиг с поворотом и поворот родителя.
+/// номер, флаги, положение и поворот родителя.
 struct PoseGrab {
     serial: u64,
-    taken: Vec<(String, pmx::BoneFlags, BoneSample, Quat)>,
+    taken: Vec<(usize, pmx::BoneFlags, BoneShift, Quat)>,
 }
 
 /// Движение, сверенное с открытой моделью.

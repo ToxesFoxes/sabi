@@ -177,12 +177,23 @@ impl App {
         if playback.rig.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
             playback.rig = Some((Rig::new(pmx), revision));
         }
+        if manual {
+            playback.hand.fit(pmx);
+        }
+        let hand = if manual { playback.shifts(pmx.bones.len()) } else { Vec::new() };
         let Some((rig, _)) = &playback.rig else { return };
+        let begin = || {
+            if manual {
+                rig.begin_with(pmx, &Inputs { shifts: &hand, morphs: extra, ..Inputs::default() })
+            } else {
+                rig.begin(pmx, Some(&playback.motion), playback.frame, extra)
+            }
+        };
         // На сколько секунд ушла физика; `None` — её надо начать с чистого листа.
         let mut passed = None;
         let pose = if self.physics_enabled {
             // Кости считаются в два прохода: между ними тела физики ставят свои кости.
-            let mut staged = rig.begin(pmx, Some(&playback.motion), playback.frame, extra);
+            let mut staged = begin();
             let bones = staged.globals();
             if playback.physics.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
                 let mut world = World::with_floor(pmx, &bones, self.floor_enabled);
@@ -214,7 +225,7 @@ impl App {
             }
             staged.finish()
         } else {
-            rig.pose_with(pmx, Some(&playback.motion), playback.frame, extra)
+            begin().finish()
         };
         playback.posed = pmx_anim::deform(pmx, &pose);
         if self.physics_enabled && !pmx.soft_bodies.is_empty() {

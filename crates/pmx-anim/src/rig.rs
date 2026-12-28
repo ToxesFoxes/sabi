@@ -50,6 +50,8 @@ struct State {
     translation: Vec3,
     rotation: Quat,
     ik_rotation: Quat,
+    /// Поворот, с которого IK начинает искать.
+    ik_from: Quat,
     /// Кость входит в цепочку включённого IK.
     in_ik: bool,
     inherited_rotation: Quat,
@@ -69,6 +71,7 @@ impl Default for State {
             translation: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             ik_rotation: Quat::IDENTITY,
+            ik_from: Quat::IDENTITY,
             in_ik: false,
             inherited_rotation: Quat::IDENTITY,
             inherited_translation: Vec3::ZERO,
@@ -113,6 +116,8 @@ pub struct Pose {
     pub skin: Vec<Mat4>,
     /// Веса морфов с уже раскрытыми групповыми морфами.
     pub morph_weights: Vec<f32>,
+    /// Размер костей меняет и вершины SDEF.
+    pub sdef_scale: bool,
 }
 
 impl Pose {
@@ -127,6 +132,10 @@ impl Pose {
 #[derive(Clone, Copy, Default)]
 pub struct Inputs<'a> {
     pub bones: &'a [BoneSample],
+    /// То же вместе с размером костей; если список не пуст, `bones` не нужен.
+    pub shifts: &'a [BoneShift],
+    /// С каких поворотов звеньев начинать IK; без списка — с нулевых.
+    pub ik_from: &'a [Quat],
     pub morphs: &'a [f32],
     /// Выключенные кости IK.
     pub ik_off: &'a [bool],
@@ -178,6 +187,11 @@ impl Staged<'_> {
         self.state.iter().map(|s| s.global).collect()
     }
 
+    /// Повороты, найденные IK.
+    pub fn ik_rotations(&self) -> Vec<Quat> {
+        self.state.iter().map(|s| s.ik_rotation).collect()
+    }
+
     /// Поставить кость в заданное положение. Так её ведёт физика: положение
     /// больше не зависит от родителя, а потомки кости пересчитываются за ней.
     pub fn set_global(&mut self, bone: usize, global: Mat4) {
@@ -198,7 +212,7 @@ impl Staged<'_> {
         self.run(true);
         let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
         let skin = global.iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
-        Pose { global, skin, morph_weights: self.morph_weights }
+        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false }
     }
 }
 
@@ -395,12 +409,18 @@ impl Rig {
         for (s, sample) in state.iter_mut().zip(inputs.bones) {
             (s.translation, s.rotation) = (sample.translation, sample.rotation);
         }
+        for (s, shift) in state.iter_mut().zip(inputs.shifts) {
+            (s.growth, s.rotation, s.translation) = (shift.scale - Vec3::ONE, shift.rotation, shift.translation);
+        }
+        for (s, from) in state.iter_mut().zip(inputs.ik_from) {
+            s.ik_from = *from;
+        }
         for (bone, place) in inputs.outside {
             if let Some(s) = state.get_mut(*bone) {
                 s.outside = Some(*place);
             }
         }
-        let mut weights = inputs.morphs.to_vec();
+        let mut weights: Vec<f32> = inputs.morphs.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
         weights.resize(pmx.morphs.len(), 0.0);
         self.stage(pmx, state, weights, inputs.ik_off.to_vec())
     }
@@ -463,7 +483,7 @@ impl Rig {
             return;
         }
         for link in &ik.links {
-            state[link.bone].ik_rotation = Quat::IDENTITY;
+            state[link.bone].ik_rotation = state[link.bone].ik_from;
             state[link.bone].in_ik = true;
             self.update_local(state, link.bone);
         }

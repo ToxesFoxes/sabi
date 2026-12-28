@@ -44,24 +44,23 @@ impl App {
         use pmx_doc::ops::skeleton::mirrored_bone;
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
         let pmx = model.doc.pmx();
-        let still = BoneSample { translation: Vec3::ZERO, rotation: Quat::IDENTITY };
-        let flip = |s: BoneSample| BoneSample {
+        let flip = |s: BoneShift| BoneShift {
+            scale: s.scale,
             translation: s.translation * Vec3::new(-1.0, 1.0, 1.0),
             rotation: Quat::from_xyzw(s.rotation.x, -s.rotation.y, -s.rotation.z, s.rotation.w),
         };
         let chosen: Vec<usize> = if copy { model.selection.bone.all() } else { (0..pmx.bones.len()).collect() };
-        let track = |bone: usize| motion_name(&pmx.bones[bone].name);
         let mut next = Vec::new();
         for bone in chosen {
             let pair = mirrored_bone(pmx, bone);
             // Кость посередине при отражении всей позы отражается сама в себя.
             let Some(target) = pair.or((!copy).then_some(bone)) else { continue };
-            if let Some(sample) = playback.motion.bone(&track(bone), 0.0).or((!copy && pair.is_some()).then_some(still)) {
-                next.push((track(target), flip(sample)));
+            if let Some(sample) = playback.shift(bone).or((!copy && pair.is_some()).then(BoneShift::default)) {
+                next.push((target, flip(sample)));
             }
         }
-        for (track, sample) in next {
-            playback.motion.set_bone(&track, sample);
+        for (bone, shift) in next {
+            playback.hand.set(bone, shift);
         }
         playback.shown = None;
         playback.physics = None;
@@ -76,8 +75,8 @@ impl App {
             .bones
             .iter()
             .enumerate()
-            .filter_map(|(index, bone)| {
-                let s = playback.motion.bone(&motion_name(&bone.name), 0.0)?;
+            .filter_map(|(index, _)| {
+                let s = playback.shift(index)?;
                 let moved = s.translation.length() > 1e-6 || s.rotation.w.abs() < 1.0 - 1e-7;
                 moved.then(|| pmx::BoneOffset { bone: index as i32, translation: s.translation.into(), rotation: s.rotation.into() })
             })
@@ -111,23 +110,26 @@ impl App {
     pub fn enter_pose(&mut self) {
         if self.model.is_some() && !self.is_posing() {
             self.begin_pose();
-            self.playback = Some(Playback::new(t!("ручная поза").to_owned(), Motion::default(), true));
+            let mut playback = Playback::new(t!("ручная поза").to_owned(), Motion::default(), true);
+            if let Some(model) = &self.model {
+                playback.hand.fit(model.doc.pmx());
+            }
+            self.playback = Some(playback);
         }
     }
 
     /// Сдвиг и поворот (кватернион x, y, z, w) кости в ручной позе. `None` — кость стоит как в модели.
     pub fn pose_of(&self, bone: usize) -> Option<([f32; 3], [f32; 4])> {
         let playback = self.playback.as_ref().filter(|p| p.manual)?;
-        let name = &self.model.as_ref()?.doc.pmx().bones.get(bone)?.name;
-        let sample = playback.motion.bone(&motion_name(name), 0.0)?;
+        let sample = playback.shift(bone)?;
         Some((sample.translation.into(), sample.rotation.into()))
     }
 
     /// Поставить кость в ручной позе.
     pub fn set_pose(&mut self, bone: usize, translation: [f32; 3], rotation: [f32; 4]) {
-        let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
-        let Some(bone) = model.doc.pmx().bones.get(bone) else { return };
-        playback.motion.set_bone(&motion_name(&bone.name), BoneSample { translation: translation.into(), rotation: unit(rotation) });
+        let Some(playback) = self.playback.as_mut().filter(|p| p.manual) else { return };
+        let scale = playback.shift(bone).unwrap_or_default().scale;
+        playback.hand.set(bone, BoneShift { scale, translation: translation.into(), rotation: unit(rotation) });
         playback.shown = None;
     }
 
@@ -135,12 +137,14 @@ impl App {
     pub fn reset_pose(&mut self, all: bool) {
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
         if all {
-            playback.motion = Motion::default();
+            playback.hand.clear_all();
+            playback.driven.clear();
             model.morph_weights.fill(0.0);
         } else {
             for bone in model.selection.bone.all() {
-                if let Some(bone) = model.doc.pmx().bones.get(bone) {
-                    playback.motion.clear_bone(&motion_name(&bone.name));
+                playback.hand.clear(bone);
+                if let Some(driven) = playback.driven.get_mut(bone) {
+                    *driven = None;
                 }
             }
         }
@@ -164,17 +168,29 @@ impl App {
             }
         };
         self.error = None;
-        self.begin_pose();
-        let Some(model) = &mut self.model else { return };
+        self.put_vpd(&vpd, file_name(&path));
+    }
+
+    /// Поставить модель в позу из файла или буфера обмена.
+    pub(super) fn put_vpd(&mut self, vpd: &Vpd, from: String) {
+        self.enter_pose();
+        let (Some(playback), Some(model)) = (&mut self.playback, &mut self.model) else { return };
         let pmx = model.doc.pmx();
-        let mut motion = Motion::default();
+        playback.hand.fit(pmx);
+        playback.hand.clear_all();
+        playback.driven.clear();
         let mut missing = 0;
         for bone in &vpd.bones {
-            let track = motion_name(&bone.name);
-            missing += usize::from(!pmx.bones.iter().any(|b| motion_name(&b.name) == track));
+            // Имя в файле целое; урезанным оно бывает у поз, прошедших через VMD.
+            let short = motion_name(&bone.name);
+            let same = pmx.bones.iter().position(|b| b.name == bone.name);
+            let Some(index) = same.or_else(|| pmx.bones.iter().position(|b| motion_name(&b.name) == short)) else {
+                missing += 1;
+                continue;
+            };
             let shift = Vec3::from(bone.translation);
             let translation = if shift.is_finite() { shift } else { Vec3::ZERO };
-            motion.set_bone(&track, BoneSample { translation, rotation: unit(bone.rotation) });
+            playback.hand.set(index, BoneShift { translation, rotation: unit(bone.rotation), scale: Vec3::ONE });
         }
         // Веса морфов из файла встают на ползунки вкладки «Морфы».
         model.morph_weights.fill(0.0);
@@ -190,8 +206,10 @@ impl App {
         } else {
             t!("в модели нет {} костей и морфов из позы", missing)
         };
-        self.notice = Some((t!("Поза {}: {}", file_name(&path), note), Instant::now()));
-        self.playback = Some(Playback::new(file_name(&path), motion, true));
+        self.notice = Some((t!("Поза {}: {}", from, note), Instant::now()));
+        playback.file = from;
+        playback.shown = None;
+        playback.physics = None;
     }
 
     /// Записать ручную позу в файл VPD.
@@ -216,8 +234,9 @@ impl App {
         let bones = pmx
             .bones
             .iter()
-            .filter_map(|bone| {
-                let sample = playback.motion.bone(&motion_name(&bone.name), playback.frame)?;
+            .enumerate()
+            .filter_map(|(index, bone)| {
+                let sample = playback.sample(index, &bone.name)?;
                 // Кости, оставшиеся на месте, в файл не пишутся — как это делает MMD.
                 let still = sample.translation.length_squared() < 1e-12 && sample.rotation.w.abs() > 1.0 - 1e-7;
                 (!still).then(|| VpdBone {
@@ -260,7 +279,7 @@ impl App {
             ops::shape::to_sdef(p, &moved);
         });
         // Поза стала самой моделью: поверх неё начинается новая, пустая.
-        playback.motion = Motion::default();
+        playback.hand.clear_all();
         model.morph_weights.fill(0.0);
         playback.shown = None;
         playback.physics = None;
@@ -290,30 +309,27 @@ impl App {
                 .into_iter()
                 .filter_map(|index| {
                     let bone = pmx.bones.get(index)?;
-                    let track = motion_name(&bone.name);
-                    let sample =
-                        playback.motion.bone(&track, 0.0).unwrap_or(BoneSample { translation: Vec3::ZERO, rotation: Quat::IDENTITY });
+                    let shift = playback.shift(index).unwrap_or_default();
                     // Сдвиг и поворот кости заданы в осях её родителя.
                     let parent = usize::try_from(bone.parent).ok().and_then(|p| globals.get(p)).map_or(Quat::IDENTITY, Quat::from_mat4);
-                    Some((track, bone.flags, sample, parent))
+                    Some((index, bone.flags, shift, parent))
                 })
                 .collect();
             self.pose_grab = Some(PoseGrab { serial, taken });
         }
         let Some(grab) = &self.pose_grab else { return };
         let mut moved = false;
-        for (track, flags, base, parent) in &grab.taken {
-            let sample = match transform {
+        for (index, flags, base, parent) in &grab.taken {
+            let shift = match transform {
                 Transform::Move(delta) if flags.contains(pmx::BoneFlags::MOVABLE) => {
-                    BoneSample { translation: base.translation + parent.inverse() * delta, rotation: base.rotation }
+                    BoneShift { translation: base.translation + parent.inverse() * delta, ..*base }
                 }
-                Transform::Rotate { rotation, .. } if flags.contains(pmx::BoneFlags::ROTATABLE) => BoneSample {
-                    translation: base.translation,
-                    rotation: (parent.inverse() * rotation * *parent * base.rotation).normalize(),
-                },
+                Transform::Rotate { rotation, .. } if flags.contains(pmx::BoneFlags::ROTATABLE) => {
+                    BoneShift { rotation: (parent.inverse() * rotation * *parent * base.rotation).normalize(), ..*base }
+                }
                 _ => continue,
             };
-            playback.motion.set_bone(track, sample);
+            playback.hand.set(*index, shift);
             moved = true;
         }
         if moved {

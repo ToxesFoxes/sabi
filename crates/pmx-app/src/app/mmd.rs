@@ -52,7 +52,7 @@ impl App {
             let chains: Vec<i32> =
                 pmx.bones.iter().filter(|b| b.flags.contains(pmx::BoneFlags::IK)).flat_map(|b| b.ik.links.iter().map(|l| l.bone)).collect();
             for (index, bone) in pmx.bones.iter().enumerate() {
-                let sample = playback.motion.bone(&motion_name(&bone.name), playback.frame);
+                let sample = playback.sample(index, &bone.name);
                 let (shift, mut turn) = sample.map_or((Vec3::ZERO, Quat::IDENTITY), |s| (s.translation, s.rotation));
                 if solved
                     && chains.contains(&(index as i32))
