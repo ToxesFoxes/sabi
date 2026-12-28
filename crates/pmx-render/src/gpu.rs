@@ -1,6 +1,7 @@
 //! Отрисовка на видеокарте. Модуль не знает про окно: он рисует в текстуру,
 //! которую потом показывает интерфейс или сохраняет в файл проверочный запуск.
 
+mod soft;
 mod stage;
 
 pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame};
@@ -10,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use mmd_format::pmx::Pmx;
 use wgpu::util::DeviceExt;
 
@@ -22,6 +23,9 @@ use crate::prepare::{
     load_texture,
 };
 use crate::shapes;
+use soft::ShadowCover;
+pub use soft::ShadowLook;
+pub(crate) use soft::bone_spheres;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Цель отрисовки хранит цвет в гамма-пространстве, как MMD.
@@ -68,6 +72,10 @@ struct Globals {
     normal_color: [f32; 4],
     /// Окружающий свет.
     ambient: [f32; 4],
+    /// Тень, как у PMX Editor: сила, запас глубины, включена, с размытием.
+    shade: [f32; 4],
+    /// Шаг между точками карты теней при размытии.
+    soft: [f32; 4],
 }
 
 fn bytemuck_bytes(globals: &Globals) -> &[u8] {
@@ -225,6 +233,8 @@ pub struct RenderTarget {
     /// Кадр со сглаживанием; без сглаживания рисуется сразу в `color`.
     msaa_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    /// Где на экране своя тень (см. `Renderer::prepare_shadow`).
+    mask: Option<soft::Mask>,
 }
 
 impl RenderTarget {
@@ -254,7 +264,7 @@ impl RenderTarget {
         let msaa = quality.smooth.then(|| texture("кадр со сглаживанием", COLOR_FORMAT, SAMPLES, attachment));
         let depth = texture("глубина", DEPTH_FORMAT, samples, attachment);
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { width, height, color_view: view(&color), msaa_view: msaa.as_ref().map(view), depth_view: view(&depth), color }
+        Self { width, height, color_view: view(&color), msaa_view: msaa.as_ref().map(view), depth_view: view(&depth), color, mask: None }
     }
 }
 
@@ -306,6 +316,8 @@ enum StrokesGpu {
 struct Surface {
     cull: wgpu::RenderPipeline,
     double_sided: wgpu::RenderPipeline,
+    /// Только обратные стороны: PMX Editor рисует их после лицевых.
+    back: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     points: wgpu::RenderPipeline,
 }
@@ -350,6 +362,16 @@ impl ModelGpu {
         self.materials.len()
     }
 
+    /// Область тени следует за позой: `global` — где сейчас кости, `None` — на своих местах.
+    pub fn follow(&mut self, pmx: &Pmx, global: Option<&[Mat4]>) {
+        let place = |(bone, sphere): (usize, &Option<(Vec3, f32)>)| {
+            let (middle, size) = (*sphere)?;
+            let moved = global.and_then(|g| g.get(bone)).zip(pmx.bones.get(bone));
+            Some((moved.map_or(middle, |(g, b)| g.transform_point3(middle - Vec3::from(b.position))), size))
+        };
+        self.around = self.spheres.iter().enumerate().filter_map(place).collect();
+    }
+
     /// Грани, которые сейчас рисуются: все или без скрытых.
     fn faces(&self) -> &wgpu::Buffer {
         self.mask.as_ref().map_or(&self.index_buffer, |mask| &mask.buffer)
@@ -381,6 +403,9 @@ pub struct ModelGpu {
     dots: Points,
     marks: Points,
     pub bounds: (Vec3, Vec3),
+    /// Охват вершин каждой кости и он же в текущей позе: по нему тень выбирает область.
+    spheres: Vec<Option<(Vec3, f32)>>,
+    around: Vec<(Vec3, f32)>,
 }
 
 /// Части графики в стиле PMX Editor.
@@ -427,6 +452,10 @@ pub struct Renderer {
     floor: wgpu::RenderPipeline,
     floor_buffer: wgpu::Buffer,
     shadow_map: wgpu::TextureView,
+    shadow_size: u32,
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    soft: soft::Soft,
     shadow_bind_group: wgpu::BindGroup,
     sampler_repeat: wgpu::Sampler,
     sampler_clamp: wgpu::Sampler,
@@ -504,35 +533,18 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                texture_entry(2),
+                sampler_entry(3),
             ],
         });
         let shadow_size = if quality.fine_shadow { SHADOW_SIZE * 2 } else { SHADOW_SIZE };
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("карта теней"),
-                size: wgpu::Extent3d { width: shadow_size, height: shadow_size, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_map = shadow_map(device, shadow_size);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("карта теней"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
-        });
-        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("карта теней"),
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&shadow_map) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
-            ],
         });
 
         let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -653,6 +665,7 @@ impl Renderer {
             };
             Surface {
                 cull: mesh("модель", "vs_mesh", &mesh_buffers, triangles, Some(wgpu::Face::Back)),
+                back: mesh("модель, обратные стороны", "vs_mesh", &mesh_buffers, triangles, Some(wgpu::Face::Front)),
                 double_sided: mesh("модель, обе стороны", "vs_mesh", &mesh_buffers, triangles, None),
                 lines: mesh("материал линиями", "vs_mesh", &mesh_buffers, wgpu::PrimitiveTopology::LineList, None),
                 points: mesh("материал точками", "vs_dot", &normal_buffers, triangles, None),
@@ -927,6 +940,34 @@ impl Renderer {
         let sampler_clamp = sampler("край", wgpu::AddressMode::ClampToEdge);
 
         let white = upload_texture(device, queue, 1, 1, &[vec![255u8; 4]]);
+        let shadow_bind_group = shadow_group(device, &shadow_layout, &shadow_map, &shadow_sampler, &white, &sampler_clamp);
+        let floor_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("тень на полу"),
+            bind_group_layouts: &[Some(&globals_layout), None, Some(&shadow_layout)],
+            immediate_size: 0,
+        });
+        let soft = soft::Soft::new(
+            device,
+            soft::Parts {
+                shader: &shader,
+                mesh: &mesh_layout,
+                line: &line_layout,
+                picture: &picture_pipeline_layout,
+                buffers: &mesh_buffers,
+                floor: pipeline(Spec {
+                    label: "тень на полу из карты теней",
+                    layout: &floor_shadow_layout,
+                    vertex: "vs_floor_shadow",
+                    fragment: "fs_floor_shadow",
+                    buffers: &[],
+                    topology: triangles,
+                    cull: None,
+                    depth_test: true,
+                    additive: false,
+                    once: false,
+                }),
+            },
+        );
         let grid = Lines::new(device, &grid_lines());
         let old_grids = [Plane::Floor, Plane::Side, Plane::Front].map(|plane| Lines::new(device, &classic::grid(plane, 5.0)));
 
@@ -959,6 +1000,10 @@ impl Renderer {
             floor,
             floor_buffer,
             shadow_map,
+            shadow_size,
+            shadow_layout,
+            shadow_sampler,
+            soft,
             shadow_bind_group,
             sampler_repeat,
             sampler_clamp,
@@ -1018,6 +1063,8 @@ impl Renderer {
             dots: Points::default(),
             marks: Points::default(),
             bounds: model.bounds,
+            around: model.spheres.iter().flatten().copied().collect(),
+            spheres: model.spheres.clone(),
         }
     }
 
@@ -1041,6 +1088,8 @@ impl Renderer {
             dots: Points::default(),
             marks: Points::default(),
             bounds: source.bounds,
+            spheres: Vec::new(),
+            around: Vec::new(),
         };
         self.sync_geometry(device, &mut twin, pmx);
         self.sync_physics(device, &mut twin, pmx);
@@ -1147,6 +1196,8 @@ impl Renderer {
     pub fn sync_geometry(&self, device: &wgpu::Device, model: &mut ModelGpu, pmx: &Pmx) {
         let (vertices, indices) = geometry(pmx);
         model.bounds = bounds(pmx, &indices);
+        model.spheres = bone_spheres(pmx);
+        model.follow(pmx, None);
         model.vertex_buffer =
             mesh_buffer(device, "вершины", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         model.vertex_count = vertices.len();
@@ -1217,6 +1268,11 @@ impl Renderer {
         }
         model.materials = self.build_materials(device, &materials, &model.textures);
         problems
+    }
+
+    /// Модель загружал другой отрисовщик: материалам нужны способы чтения текстур этого.
+    pub fn adopt(&self, device: &wgpu::Device, model: &mut ModelGpu, pmx: &Pmx) {
+        model.materials = self.build_materials(device, &describe_materials(pmx), &model.textures);
     }
 
     /// Забыть загруженные картинки: нужно, когда изменилась сама таблица
@@ -1351,6 +1407,7 @@ impl Renderer {
                 camera_pos: back.transform_point3(camera.eye()).extend(1.0).into(),
                 viewport: [edge_width, edge_height, edge, if view.lit { 0.0 } else { FLAT_COLOR }],
                 extra: [0.0; 4],
+                shade: [0.0; 4],
                 ..*globals
             };
             queue.write_buffer(&view.guest.globals, 0, bytemuck::bytes_of(&own));
@@ -1422,6 +1479,15 @@ impl Renderer {
             pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
         };
 
+        // Тень прежнего редактора ложится иначе: через картинку «где тень».
+        let own_look = settings.classic.and_then(|c| c.shadow);
+        let group = match (own_look, model) {
+            (Some(look), Some(model)) if shadowed || settings.ground_shadow => {
+                self.mark_shadow(encoder, target, model, &parts, &look, shadowed)
+            }
+            _ => None,
+        };
+        let shadowed = shadowed && own_look.is_none();
         if let Some(model) = model.filter(|_| shadowed) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("карта теней"),
@@ -1475,12 +1541,20 @@ impl Renderer {
 
         // Тень лежит под всем остальным; из-под пола её не видно.
         let own_surface = settings.picture.is_none();
-        if let Some(model) = model.filter(|_| own_surface && settings.ground_shadow && light.y < -0.05 && camera.eye().y > 0.0) {
+        if let Some(model) =
+            model.filter(|_| own_surface && settings.ground_shadow && light.y < -0.05 && own_look.is_none() && camera.eye().y > 0.0)
+        {
             pass.set_pipeline(&self.ground);
             bind_mesh(&mut pass, model);
             for (_, _, range) in parts.iter().filter(|(_, m, _)| m.ground_shadow && m.seen.load(Relaxed)) {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
+        }
+
+        if own_look.is_some() && model.is_some() && target.mask.is_some() && settings.ground_shadow && own_surface {
+            pass.set_pipeline(&self.soft.floor);
+            pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+            pass.draw(0..6, 0..1);
         }
 
         if settings.show_grid {
@@ -1494,8 +1568,16 @@ impl Renderer {
         // Материалы рисуются в порядке списка, с записью глубины и смешиванием
         // по прозрачности — так же, как это делает MMD.
         bind_mesh(&mut pass, model);
-        pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+        pass.set_bind_group(2, group.unwrap_or(&self.shadow_bind_group), &[]);
         for (_, m, range) in parts.iter().filter(|_| own_surface && !settings.hide_surface) {
+            if settings.classic.is_some() && m.double_sided && matches!(m.strokes, StrokesGpu::Faces) {
+                pass.set_bind_group(1, &m.bind_group, &[]);
+                for side in [&self.surface.cull, &self.surface.back] {
+                    pass.set_pipeline(side);
+                    pass.draw_indexed(range.clone(), 0, 0..1);
+                }
+                continue;
+            }
             self.surface.draw(&mut pass, model, m, range.clone(), false);
         }
 
@@ -1747,16 +1829,70 @@ fn light_view(light: Vec3, middle: Vec3, reach: f32) -> Mat4 {
     Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W).transpose()
 }
 
+/// Глубина пола в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
+fn floor_depth(view_projection: Mat4) -> Vec3 {
+    let floor = view_projection.inverse().transpose() * Vec4::Y;
+    let floor = -Vec3::new(floor.x, floor.y, floor.w) / floor.z;
+    if floor.is_finite() { floor - Vec3::Z * 2e-6 } else { Vec3::ZERO }
+}
+
+fn shadow_map(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("карта теней"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Карта теней и картинка «где тень» (если её нет — белая).
+fn shadow_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    map: &wgpu::TextureView,
+    compare: &wgpu::Sampler,
+    mask: &wgpu::TextureView,
+    clamp: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    use wgpu::BindingResource::{Sampler, TextureView};
+    let entries = [TextureView(map), Sampler(compare), TextureView(mask), Sampler(clamp)];
+    let entries: Vec<_> = (0..).zip(entries).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("карта теней"), layout, entries: &entries })
+}
+
 /// Общие для кадра данные шейдера.
 fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu>, settings: &FrameSettings) -> Globals {
     let (width, height) = (target.width as f32, target.height as f32);
     let view = camera.view();
     let view_proj: Mat4 = camera.projection(width / height) * view;
+    // У Direct3D 9 середина точки — в её углу: весь кадр сдвинут на полточки вправо и вниз.
+    let nudge = Vec3::new(1.0 / width, -1.0 / height, 0.0);
+    let view_proj = if settings.classic.is_some() { Mat4::from_translation(nudge) * view_proj } else { view_proj };
     let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
     // Вид из света охватывает модель с запасом: в позе она выходит за исходные границы.
-    let shadow_view = model
+    let mut shadow_view = model
         .map_or(Mat4::IDENTITY, |m| light_view(light, (m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65));
-    let shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
+    let mut shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
+    // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
+    let mut ground_color = [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0];
+    let (mut shade, mut soft) = ([0.0; 4], [0.0; 4]);
+    if let Some(look) = settings.classic.and_then(|c| c.shadow) {
+        ground_color = [63.0 / 255.0, 63.0 / 255.0, 63.0 / 255.0, look.floor];
+        let around = model.map_or(&[][..], |m| &m.around).iter().copied();
+        let cover = ShadowCover::new(settings.light_direction, around, look.region);
+        shadow_view = cover.matrix();
+        let on = shadowed && target.mask.is_some();
+        shade = [look.own, look.margin, f32::from(u8::from(on)), f32::from(u8::from(look.blur))];
+        let step = cover.step(&look);
+        soft = [step.x, step.y, 0.0, 0.0];
+        shadowed = false;
+    }
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
         extra: [
@@ -1765,8 +1901,9 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
             settings.bone_size.max(4.0),
             f32::from(u8::from(settings.classic.is_some())),
         ],
-        // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
-        ground_color: [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0],
+        ground_color,
+        shade,
+        soft,
         wire_color: settings.wire_color,
         backdrop: [0.0; 4],
         normal_color: [
@@ -1775,7 +1912,7 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
             settings.normal_color[2],
             settings.classic.map_or(0.0, |c| f32::from(u8::from(c.no_toon) + 2 * u8::from(c.no_sphere))),
         ],
-        ambient: Vec3::from(settings.classic.map_or([1.0; 3], |c| c.ambient)).extend(1.0).into(),
+        ambient: Vec3::from(settings.classic.map_or([1.0; 3], |c| c.ambient)).extend(settings.light_direction.length()).into(),
         view_proj: view_proj.to_cols_array_2d(),
         view: view.to_cols_array_2d(),
         light_dir: light.extend(0.0).into(),

@@ -7,6 +7,8 @@
 //! --bones, --bodies, --joints, --no-edges, --no-grid, --toon-dir папка,
 //! --physics секунды — дать физике поработать столько времени перед снимком,
 //! --vmd движение.vmd и --frame номер — показать модель в позе из движения,
+//! --old — как в 3D-окне PMX Editor, --own-shadow сила, --no-blur — его тень,
+//! --eye x,y,z --at x,y,z --fov градусы — поставить камеру точно,
 //! --demo-pose — поза из встроенного пробного движения по стандартным костям MMD
 
 use std::path::{Path, PathBuf};
@@ -26,6 +28,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut vmd_path, mut frame, mut demo_pose) = (None, 0.0f32, false);
     // Сколько секунд дать физике поработать перед снимком.
     let mut physics = 0.0f32;
+    let (mut old, mut look, mut eye, mut at, mut fov) = (false, pmx_render::ShadowLook::default(), None, [0.0f32; 3], None);
+    let point = |text: String| -> Result<[f32; 3], Box<dyn std::error::Error>> {
+        let v: Vec<f32> = text.split(',').map(str::parse).collect::<Result<_, _>>()?;
+        v.try_into().map_err(|_| "нужны три числа через запятую".into())
+    };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("после {arg} нужно значение"));
         match arg.as_str() {
@@ -43,6 +50,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--frame" => frame = value()?.parse()?,
             "--demo-pose" => demo_pose = true,
             "--physics" => physics = value()?.parse()?,
+            "--old" => old = true,
+            "--own-shadow" => (settings.self_shadow, look.own) = (true, value()?.parse()?),
+            "--no-blur" => look.blur = false,
+            "--eye" => eye = Some(point(value()?)?),
+            "--at" => at = point(value()?)?,
+            "--fov" => fov = Some(value()?.parse::<f32>()?),
             "--bones" => settings.show_bones = true,
             "--bodies" => settings.show_bodies = true,
             "--joints" => settings.show_joints = true,
@@ -60,7 +73,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pmx = Pmx::load(model_path)?;
     let read = started.elapsed();
 
-    let gpu = Headless::new()?;
+    let mut gpu = Headless::new()?;
+    if old {
+        let quality = pmx_render::Quality { mipmaps: false, ..Default::default() };
+        gpu.renderer = pmx_render::Renderer::with(&gpu.device, &gpu.queue, quality);
+    }
     let started = Instant::now();
     let options = PrepareOptions { shared_toon_dir: toon_dir, max_texture_size: gpu.max_texture_size() };
     let prepared = prepare(&pmx, model_path.parent().unwrap_or(Path::new(".")), &options);
@@ -110,7 +127,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(h) = look_height {
         camera.target.y = model.bounds.0.y + (model.bounds.1.y - model.bounds.0.y) * h;
     }
-    let pixels = gpu.render(width, height, &camera, Some(&model), &settings)?;
+    if let Some(fov) = fov {
+        camera.set_fov(fov.to_radians());
+    }
+    if let Some(eye) = eye {
+        camera.place(eye.into(), at.into(), pmx_anim::glam::Vec3::Y);
+    }
+    let mut target = pmx_render::RenderTarget::new(&gpu.device, width, height);
+    if old {
+        (settings.ground_shadow, settings.background) = (true, [30.0 / 255.0; 3]);
+        settings.light_color = [0.5; 3];
+        settings.classic = Some(pmx_render::classic::Classic { ambient: [1.0; 3], shadow: Some(look), ..Default::default() });
+        gpu.renderer.prepare_shadow(&gpu.device, &mut target, &look);
+    }
+    let pixels = pmx_render::read_back(&gpu.device, &gpu.queue, &target, |encoder| {
+        gpu.renderer.render(&gpu.queue, encoder, &target, &camera, Some(&model), &settings);
+    })?;
     let draw = started.elapsed();
 
     image::save_buffer(out_path, &pixels, width, height, image::ColorType::Rgba8)?;

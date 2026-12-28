@@ -5,7 +5,10 @@ use super::*;
 use crate::app::handle::HandleMode;
 use crate::app::legacy::menu_row;
 use crate::app::select::{KINDS, SelectTool};
-use crate::settings::{Display, OldMode};
+use crate::settings::{Display, OldMode, OldShadow};
+
+/// Стороны карты теней, из которых выбирают.
+const SHADOW_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
 /// По чему решают, что скрыто.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +34,7 @@ pub(in crate::app) struct Look {
     /// Какие материалы были скрыты, пока их показ не включили на время.
     stash: Option<Vec<bool>>,
     page: usize,
+    shadow: bool,
 }
 
 /// Какие вершины остаются видны.
@@ -266,6 +270,76 @@ impl App {
         }
     }
 
+    /// «Параметры тени».
+    pub(in crate::app) fn old_shadow_ui(&mut self, ctx: &egui::Context) {
+        if !self.form.look.shadow || !self.legacy() {
+            return;
+        }
+        let mut open = true;
+        let mut next = self.settings.show().old.shadow;
+        let s = &mut next;
+        tool(ctx, t!("Параметры тени"), vec2(264.0, 309.0), &mut open, |f| {
+            f.label(17.0, 15.0, 88.0, t!("Размер:"));
+            let names = SHADOW_SIZES.map(|n| format!("{n}x{n}"));
+            let now = SHADOW_SIZES.iter().position(|n| *n == s.size);
+            if let Some(n) = f.combo(t!("Размер карты теней"), 109.0, 12.0, 109.0, &names, now) {
+                s.size = SHADOW_SIZES[n];
+            }
+            if f.check(20.0, 43.0, 87.0, t!("Размытие"), s.blur) {
+                s.blur ^= true;
+            }
+            f.label(110.0, 45.0, 76.0, t!("Порог видим :"));
+            if let Some(v) = f.num(t!("Порог видимости"), 188.0, 42.0, 47.0, s.margin * 1000.0) {
+                s.margin = v * 0.001;
+            }
+            f.group(10.0, 67.0, 242.0, 129.0, t!("Сила тени"));
+            let two = |v: f32| format!("{v:.2}");
+            for (y, title, name, value, most, text) in [
+                (87.0, t!("Сила"), t!("Сила размытия"), &mut s.spread, 100.0, (|v| format!("{v:.0}")) as fn(f32) -> String),
+                (112.0, t!("Собственная"), t!("Сила собственной тени"), &mut s.own, 1.0, two),
+                (137.0, t!("Падающая"), t!("Сила падающей тени"), &mut s.floor, 1.0, two),
+            ] {
+                f.label(20.0, y + 3.0, 78.0, title);
+                if let Some(v) = f.track(name, (98.0, y + 3.0, 83.0, 18.0), *value, (0.0, most)) {
+                    let step = most * 0.01;
+                    *value = (v / step).round() * step;
+                }
+                if let Some(v) = f.num_as(name, 188.0, y, 47.0, text(*value)) {
+                    *value = v;
+                }
+            }
+            if f.press(163.0, 164.0, 79.0, 23.0, t!("Сброс")) {
+                let usual = OldShadow::default();
+                (s.spread, s.own, s.floor) = (usual.spread, usual.own, usual.floor);
+            }
+            f.group(10.0, 202.0, 242.0, 95.0, t!("Область действия"));
+            for (x, w, title, manual) in [(25.0, 82.0, t!("Выбрать"), true), (110.0, 130.0, t!("Автоматически"), false)]
+            {
+                if f.radio(x, 219.0, w, title, s.manual == manual) {
+                    s.manual = manual;
+                }
+            }
+            f.when(s.manual, |f| {
+                f.label(25.0, 248.0, 39.0, t!("Центр:"));
+                for (n, (x, axis)) in [(78.0, "x:"), (134.0, "y:"), (188.0, "z:")].into_iter().enumerate() {
+                    f.label(x - 14.0, 248.0, 13.0, axis);
+                    if let Some(v) = f.num(&format!("{} {axis}", t!("Центр тени")), x, 245.0, 33.0, s.middle[n]) {
+                        s.middle[n] = v;
+                    }
+                }
+                f.label(25.0, 273.0, 45.0, t!("Диап:"));
+                if let Some(v) = f.num(t!("Размер области тени"), 71.0, 270.0, 48.0, s.range) {
+                    s.range = v;
+                }
+            });
+        });
+        self.form.look.shadow = open;
+        if next != self.settings.show().old.shadow {
+            self.settings.show_mut().old.shadow = next;
+            self.store_settings();
+        }
+    }
+
     fn display_menu(&mut self, wish: usize, ctx: &egui::Context) {
         let dialog = || rfd::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
         match wish {
@@ -444,6 +518,9 @@ impl App {
             if f.check(x, 255.0, w, title, *flag) {
                 *flag ^= true;
             }
+        }
+        if f.press(168.0, 252.0, 49.0, 23.0, t!("Настр")) {
+            self.form.look.shadow = true;
         }
         f.group(12.0, 291.0, 211.0, 69.0, t!("Отображение вершин"));
         for (x, y, w, title, flag) in [

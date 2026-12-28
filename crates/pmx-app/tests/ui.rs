@@ -4829,6 +4829,22 @@ fn legacy_windows_mask_show_and_select_like_pmx_editor() {
         click(&mut harness, &format!("  {page}  "));
         shot(&mut harness, &format!("отображение-{page}"));
     }
+    // «Параметры тени»: своё окно, цифры — как у PMX Editor.
+    click(&mut harness, "  3  ");
+    click(&mut harness, "Настр");
+    let shadow = |h: &Harness<'_, App>| h.state().settings().old_display.old.shadow;
+    assert_eq!(shadow(&harness), pmx_app::settings::OldShadow::default());
+    fill(&mut harness, "Порог видимости", "5");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!((shadow(&harness).margin - 0.005).abs() < 1e-6);
+    press(&mut harness, Role::RadioButton, "Выбрать");
+    fill(&mut harness, "Размер области тени", "7");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!((shadow(&harness).manual, shadow(&harness).range), (true, 7.0));
+    shot(&mut harness, "тень");
+    click(&mut harness, "  4  ");
     fill(&mut harness, "Размер точек", "4");
     harness.key_press(Key::Enter);
     harness.run();

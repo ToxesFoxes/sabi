@@ -462,6 +462,7 @@ impl App {
         self.bones = bones::bone_handles(pmx, &view);
         if let Some(model) = &mut self.model {
             self.renderer.set_bones(&self.gpu.device, &mut model.gpu, &self.bones);
+            model.gpu.follow(model.doc.pmx(), pose.map(|p| p.global.as_slice()));
         }
     }
 
@@ -1003,6 +1004,13 @@ impl App {
             self.refresh_old_handle();
         }
         let picture = if pane == 0 { self.effect_picture(ui, rect, (width, height)) } else { None };
+        let shadows = self.settings.show();
+        if legacy && (shadows.ground_shadow || shadows.self_shadow) {
+            let look = self.old_shadow();
+            if let Some(viewport) = &mut self.viewports[pane] {
+                self.renderer.prepare_shadow(&self.gpu.device, &mut viewport.target, &look);
+            }
+        }
         let Some(viewport) = &self.viewports[pane] else { return };
 
         let hidden: &[bool] = self.model.as_ref().map_or(&[], |m| &m.hidden);

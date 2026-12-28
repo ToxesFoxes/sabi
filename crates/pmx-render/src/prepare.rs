@@ -134,6 +134,7 @@ pub struct PreparedModel {
     pub body_lines: Vec<LineVertex>,
     pub joint_lines: Vec<LineVertex>,
     pub bounds: (Vec3, Vec3),
+    pub(crate) spheres: Vec<Option<(Vec3, f32)>>,
     /// Что не удалось загрузить и почему — для показа пользователю.
     pub problems: Vec<String>,
 }
@@ -247,6 +248,7 @@ pub fn prepare(pmx: &Pmx, base_dir: &Path, options: &PrepareOptions) -> Prepared
         body_lines: crate::shapes::all_bodies(pmx),
         joint_lines: crate::shapes::all_joints(pmx),
         bounds: bounds(pmx, &indices),
+        spheres: crate::gpu::bone_spheres(pmx),
         vertices,
         indices,
         textures,

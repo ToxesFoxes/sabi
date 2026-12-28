@@ -17,6 +17,7 @@ pub mod shapes;
 
 pub use camera::Camera;
 pub use glam;
+pub use gpu::ShadowLook;
 pub use gpu::floor_corners;
 pub use gpu::{
     Actor, Backcloth, COLOR_FORMAT, FrameSettings, Guest, GuestView, Layer, Lens, LineSet, ModelGpu, Picture, PointInstance, Quality,

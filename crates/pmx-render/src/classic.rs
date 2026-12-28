@@ -42,29 +42,35 @@ pub struct Classic {
     pub grid_behind: bool,
     /// Окружающий свет: на него умножается цвет «ambient» материалов.
     pub ambient: [f32; 3],
+    /// Тень, как в «Параметрах тени»; `None` — тень, как в MMD.
+    pub shadow: Option<crate::ShadowLook>,
 }
 
 /// Сетка ±50 с шагом `step` и оси по 100 единиц от начала; ось Z — к зрителю.
 pub(crate) fn grid(plane: Plane, step: f32) -> Vec<LineVertex> {
     let gray = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
-    let ((u, first), (v, second)) = match plane {
-        Plane::Floor => ((Vec3::X, RED), (Vec3::Z, BLUE)),
-        Plane::Side => ((Vec3::Y, GREEN), (Vec3::Z, BLUE)),
-        Plane::Front => ((Vec3::X, RED), (Vec3::Y, GREEN)),
+    let (u, v) = match plane {
+        Plane::Floor => (Vec3::X, Vec3::Z),
+        Plane::Side => (Vec3::Y, Vec3::Z),
+        Plane::Front => (Vec3::X, Vec3::Y),
     };
+    const HALF: f32 = 50.0;
     let mut lines = Vec::new();
     let mut line = |a: Vec3, b: Vec3, color| lines.extend([a, b].map(|p| LineVertex { position: p.into(), color }));
+    let step = step.clamp(0.5, HALF);
+    let inside = (1..).map(|i| i as f32 * step).take_while(|at| *at < HALF).flat_map(|at| [at, -at]);
+    // Там, где поверх лягут оси, серых линий нет: иначе они мерцали бы друг в друге.
+    for axis in [u, v] {
+        let bare = if axis == Vec3::Z { axis } else { -axis };
+        line(Vec3::ZERO, bare * HALF, gray);
+    }
+    for at in inside.chain([HALF, -HALF]) {
+        line(u * at - v * HALF, u * at + v * HALF, gray);
+        line(v * at - u * HALF, v * at + u * HALF, gray);
+    }
+    // Оси — только в положительную сторону (Z — к зрителю), поверх серых линий.
     for (axis, end, color) in [(Vec3::X, 100.0, RED), (Vec3::Y, 100.0, GREEN), (Vec3::Z, -100.0, BLUE)] {
         line(Vec3::ZERO, axis * end, color);
-    }
-    line(-u * 50.0, u * 50.0, first);
-    line(-v * 50.0, v * 50.0, second);
-    let step = step.clamp(0.5, 50.0);
-    let count = (50.0 / step) as i32;
-    for i in (-count..=count).filter(|i| *i != 0) {
-        let at = i as f32 * step;
-        line(u * at - v * 50.0, u * at + v * 50.0, gray);
-        line(v * at - u * 50.0, v * at + u * 50.0, gray);
     }
     lines
 }
@@ -285,8 +291,9 @@ mod tests {
     #[test]
     fn axes_start_at_the_origin() {
         let lines = grid(Plane::Floor, 5.0);
-        assert_eq!((lines[2].position, lines[3].position), ([0.0; 3], [0.0, 100.0, 0.0]));
-        assert_eq!(lines[5].position, [0.0, 0.0, -100.0]);
+        let axes = &lines[lines.len() - 6..];
+        assert_eq!((axes[2].position, axes[3].position), ([0.0; 3], [0.0, 100.0, 0.0]));
+        assert_eq!(axes[5].position, [0.0, 0.0, -100.0]);
         assert_eq!(lines.len(), (3 + 2 + 40) * 2);
     }
 }

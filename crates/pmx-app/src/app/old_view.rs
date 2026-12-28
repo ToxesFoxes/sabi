@@ -1,6 +1,7 @@
 //! 3D-окно прежнего вида: камера, мышь и выбор — по правилам PMX Editor.
 
 use pmx_doc::taken::Taken;
+use pmx_render::ShadowLook;
 use pmx_render::classic::{Classic, Plane, Shapes, Style};
 use pmx_render::glam::Vec2;
 
@@ -65,6 +66,7 @@ pub(super) struct OldView {
     /// Где сходятся четыре вида, доля от размера.
     pub cross: egui::Vec2,
     crossing: bool,
+    mipmaps: bool,
     camera_drag: Option<CameraDeed>,
     press: Option<Press>,
     /// Мышь: где была в прошлом кадре и куда её переставили.
@@ -93,6 +95,7 @@ impl Default for OldView {
             cross: egui::vec2(0.5, 0.5),
             keep_bones: false,
             crossing: false,
+            mipmaps: false,
             camera_drag: None,
             press: None,
             last: None,
@@ -1039,6 +1042,20 @@ impl App {
             no_sphere: !show.old.sphere,
             grid_behind: show.old.grid_behind,
             ambient: show.old.ambient,
+            shadow: Some(self.old_shadow()),
+        }
+    }
+
+    pub(super) fn old_shadow(&self) -> ShadowLook {
+        let own = self.settings.show().old.shadow;
+        ShadowLook {
+            size: own.size,
+            blur: own.blur,
+            spread: own.spread,
+            own: own.own,
+            floor: own.floor,
+            margin: own.margin,
+            region: own.manual.then(|| (own.middle.into(), own.range)),
         }
     }
 
@@ -1088,24 +1105,27 @@ impl App {
 
     /// Уменьшенные копии текстур и анизотропия.
     pub(super) fn toggle_mipmaps(&mut self) {
-        self.quality.mipmaps ^= true;
-        self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, self.quality);
-        self.grid_step = 5.0;
-        self.say(if self.quality.mipmaps {
+        self.old.mipmaps ^= true;
+        self.say(if self.old.mipmaps {
             t!("Mip-текстуры включены")
         } else {
             t!("Mip-текстуры выключены")
         });
     }
 
-    /// Сглаживание краёв: от него зависит весь отрисовщик.
+    /// Сглаживание краёв и текстур: от него зависит весь отрисовщик.
     pub(super) fn apply_smoothing(&mut self) {
-        let smooth = !self.legacy() || self.settings.show().old.smooth;
-        if smooth == self.quality.smooth {
+        let legacy = self.legacy();
+        let smooth = !legacy || self.settings.show().old.smooth;
+        let mipmaps = !legacy || self.old.mipmaps;
+        if (smooth, mipmaps) == (self.quality.smooth, self.quality.mipmaps) {
             return;
         }
-        self.quality.smooth = smooth;
+        (self.quality.smooth, self.quality.mipmaps) = (smooth, mipmaps);
         self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, self.quality);
+        if let Some(model) = &mut self.model {
+            self.renderer.adopt(&self.gpu.device, &mut model.gpu, model.doc.pmx());
+        }
         self.grid_step = 5.0;
         self.viewports.iter_mut().flatten().for_each(|v| v.asked = (0, 0));
     }

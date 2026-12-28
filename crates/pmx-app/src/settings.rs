@@ -165,6 +165,40 @@ pub struct OldShow {
     /// Границы глубины; без `auto_depth` действуют как есть.
     pub depth: [f32; 2],
     pub auto_depth: bool,
+    pub shadow: OldShadow,
+}
+
+/// «Параметры тени».
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OldShadow {
+    /// Сторона карты теней.
+    pub size: u32,
+    pub margin: f32,
+    pub blur: bool,
+    pub spread: f32,
+    pub own: f32,
+    pub floor: f32,
+    /// Область задана вручную: середина и размер; иначе — вся модель.
+    pub manual: bool,
+    pub middle: [f32; 3],
+    pub range: f32,
+}
+
+impl Default for OldShadow {
+    fn default() -> Self {
+        Self {
+            size: 2048,
+            margin: 0.003,
+            blur: true,
+            spread: 45.0,
+            own: 0.3,
+            floor: 0.7,
+            manual: false,
+            middle: [0.0, 5.0, 5.0],
+            range: 20.0,
+        }
+    }
 }
 
 const fn bytes(r: u8, g: u8, b: u8) -> [f32; 3] {
@@ -201,6 +235,7 @@ impl Default for OldShow {
             none_color: [0.0; 3],
             depth: [1.0, 100_000.0],
             auto_depth: true,
+            shadow: OldShadow::default(),
         }
     }
 }

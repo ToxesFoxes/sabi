@@ -20,8 +20,12 @@ struct Globals {
     backdrop: vec4<f32>,
     // Цвет нормалей; четвёртое число: 1 — без toon, 2 — без сфер, 3 — без обоих.
     normal_color: vec4<f32>,
-    // Окружающий свет.
+    // Окружающий свет; четвёртое число — длина направления света, как её задали: PMX Editor её не выравнивает.
     ambient: vec4<f32>,
+    // Тень PMX Editor: x — сила, y — запас глубины, z — включена, w — с размытием.
+    shade: vec4<f32>,
+    // xy — половина точки карты теней, растянутая размытием.
+    soft: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -60,6 +64,9 @@ fn tinted(color: vec3<f32>, multiply: vec4<f32>, add: vec4<f32>, empty: f32) -> 
 
 @group(2) @binding(0) var t_shadow: texture_depth_2d;
 @group(2) @binding(1) var s_shadow: sampler_comparison;
+// Где на экране своя тень: 1 — свет.
+@group(2) @binding(2) var t_mask: texture_2d<f32>;
+@group(2) @binding(3) var s_mask: sampler;
 
 // Какая доля света дошла до точки: 1 — освещена, 0 — в тени.
 fn lit(world: vec3<f32>) -> f32 {
@@ -176,7 +183,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let open = lit(in.world);
     let accessory = m.more.y > 0.5;
     let shine = select(light, light - 77.0 / 256.0, accessory);
-    var color = vec4<f32>(clamp(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
+    // У PMX Editor окружающий свет множит всё, а сверху ложится постоянная добавка (снята с его кадров).
+    let base = select(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, g.ambient.rgb * (m.ambient.rgb + m.diffuse.rgb * light) + 18.0 / 255.0, g.extra.w > 0.5);
+    var color = vec4<f32>(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
     if accessory {
         color = vec4<f32>(mix(color.rgb, in.bright, open), color.a);
     }
@@ -199,14 +208,25 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(color.rgb * sph, color.a);
     }
 
+    let old_shade = g.shade.z > 0.5 && m.ambient.a > 0.5 && !accessory;
     // С собственной тенью MMD не читает toon по точкам, а переходит к его нижнему цвету: и в тени, и на отвёрнутом от света.
-    let facing = dot(n, -g.light_dir.xyz);
+    let to_light = -g.light_dir.xyz * select(1.0, g.ambient.w, g.extra.w > 0.5);
+    let facing = dot(n, to_light);
     // Материал, который чужую тень не принимает, рисуется так же — просто на него ничего не падает.
     let shadowed = g.extra.x > 0.5 && m.more.z > 0.5 && !accessory;
     let reached = select(open, min(clamp(facing * 3.0, 0.0, 1.0), open), shadowed);
     let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, select(0.5 - facing * 0.5, 1.0, shadowed))).rgb;
     let toon = mix(tinted(ramp, m.toon_mul, m.toon_add, 1.0), vec3<f32>(1.0), select(0.0, reached, shadowed));
-    color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, select(m.params.w, 0.0, fract(g.normal_color.w * 0.5) > 0.25)), color.a);
+    let tooned = select(m.params.w, 0.0, fract(g.normal_color.w * 0.5) > 0.25);
+    if old_shade {
+        // Сила тени и её вид измерены по кадрам PMX Editor: без toon она вычитается, с ним — множит.
+        let dark = g.shade.x * (1.0 - textureSampleLevel(t_mask, s_mask, (in.clip.xy - 0.5 - 0.5 * g.shade.w) / g.viewport.xy, 0.0).r);
+        let bottom = tinted(textureSampleLevel(t_toon, s_clamp, vec2<f32>(0.0, 1.0), 0.0).rgb, m.toon_mul, m.toon_add, 1.0);
+        let painted = max(vec3<f32>(1.0) + 2.0 * dark * (bottom - vec3<f32>(1.0)), vec3<f32>(0.0));
+        color = vec4<f32>(max(mix(color.rgb - 75.0 / 255.0 * dark, color.rgb * painted, tooned), vec3<f32>(0.0)), color.a);
+    } else {
+        color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, tooned), color.a);
+    }
 
     if accessory {
         color = vec4<f32>(color.rgb + in.gloss * open, color.a);
@@ -342,6 +362,82 @@ fn fs_ground_once(in: LineOut) -> Painted {
 @vertex
 fn vs_shadow(in: MeshIn) -> @builtin(position) vec4<f32> {
     return g.shadow_view * vec4<f32>(in.position, 1.0);
+}
+
+// Доля из шестнадцати точек карты теней вокруг места, до которых дошёл свет.
+fn old_lit(world: vec3<f32>) -> f32 {
+    let p = (g.shadow_view * vec4<f32>(world, 1.0)).xyz;
+    if any(abs(p.xy) >= vec2<f32>(1.0)) || p.z >= 1.0 {
+        return 1.0;
+    }
+    let at = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let size = vec2<f32>(textureDimensions(t_shadow));
+    let near = p.z - g.shade.y;
+    if g.shade.w < 0.5 {
+        return select(0.0, 1.0, textureLoad(t_shadow, vec2<i32>(at * size), 0) >= near);
+    }
+    var steps = array<f32, 4>(-2.0, -1.0, 1.0, 2.0);
+    var open = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let there = clamp((at + vec2<f32>(steps[x], steps[y]) * g.soft.xy) * size, vec2<f32>(0.0), size - 1.0);
+            open += select(0.0, 1.0, textureLoad(t_shadow, vec2<i32>(there), 0) >= near);
+        }
+    }
+    return open / 16.0;
+}
+
+// Где на экране своя тень модели.
+@fragment
+fn fs_shade_mask(in: MeshOut) -> @location(0) vec4<f32> {
+    let alpha = mix(1.0, textureSample(t_color, s_repeat, in.uv).a, m.params.z);
+    if alpha <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(old_lit(in.world));
+}
+
+struct FloorOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+// Пол, на который падает тень: сто на сто единиц.
+@vertex
+fn vs_floor_shadow(@builtin(vertex_index) i: u32) -> FloorOut {
+    let corner = vec2<f32>(f32((0x1au >> i) & 1u), f32((0x34u >> i) & 1u)) * 100.0 - 50.0;
+    var out: FloorOut;
+    out.world = vec3<f32>(corner.x, 0.0, corner.y);
+    out.clip = g.view_proj * vec4<f32>(out.world, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_floor_shadow(in: FloorOut) -> @location(0) vec4<f32> {
+    let dark = 1.0 - old_lit(in.world);
+    if dark <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(g.ground_color.rgb, g.ground_color.a * dark);
+}
+
+struct Whole {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+// Картинка на весь кадр, растянутая под его размер.
+@vertex
+fn vs_whole(@builtin(vertex_index) i: u32) -> Whole {
+    var out: Whole;
+    out.uv = vec2<f32>(f32(i & 1u) * 2.0, f32(i >> 1u) * 2.0);
+    out.clip = vec4<f32>(out.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_whole(in: Whole) -> @location(0) vec4<f32> {
+    return textureSampleLevel(t_picture, s_picture, in.uv, 0.0);
 }
 
 // Готовая картинка вместо поверхности модели: её нарисовали эффекты.

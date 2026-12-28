@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use glam::{Mat4, Vec3, Vec4};
 
-use super::{Globals, Lines, MaterialGpu, ModelGpu, Picture, RenderTarget, Renderer, bytemuck_bytes, light_view};
+use super::{Globals, Lines, MaterialGpu, ModelGpu, Picture, RenderTarget, Renderer, bytemuck_bytes, floor_depth, light_view};
 use crate::camera::Camera;
 use crate::prepare::LineVertex;
 
@@ -147,11 +147,10 @@ impl Renderer {
             backdrop,
             normal_color: [0.0; 4],
             ambient: [1.0; 4],
+            shade: [0.0; 4],
+            soft: [0.0; 4],
         };
-        // Глубина пола в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
-        let floor = frame.lens.view_projection().inverse().transpose() * Vec4::Y;
-        let floor = -Vec3::new(floor.x, floor.y, floor.w) / floor.z;
-        let floor = if floor.is_finite() { floor - Vec3::Z * 2e-6 } else { Vec3::ZERO };
+        let floor = floor_depth(frame.lens.view_projection());
         queue.write_buffer(&self.globals_buffer, 0, bytemuck_bytes(&globals(floor.extend(0.0).into())));
         for (cloth, (buffer, _)) in frame.backcloths.iter().zip(&self.backdrops) {
             let (x, y) = (cloth.at[0] / width * 2.0 - 1.0, 1.0 - cloth.at[1] / height * 2.0);
