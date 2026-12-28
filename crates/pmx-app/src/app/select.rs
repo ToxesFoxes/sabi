@@ -36,6 +36,24 @@ pub enum Build {
     Faces,
     /// Каждая следующая кость — потомок предыдущей.
     Bones,
+    /// Отдельные вершины.
+    Vertices,
+    /// Грани только из готовых вершин.
+    OnlyFaces,
+    /// Отдельная кость: потомок выбранной.
+    Bone,
+    /// Щелчок по кости меняет её тип, ставит на неё тело или соединение.
+    BoneType,
+    Body,
+    /// Тела на костях по порядку, соединённые друг с другом.
+    BodyChain,
+    Joint,
+    /// Щелчок по телу меняет его.
+    BodyMode,
+    BodyShape,
+    BodyGroup,
+    /// Соединение между двумя телами.
+    Link,
 }
 
 pub(super) struct ViewTools {
@@ -48,6 +66,8 @@ pub(super) struct ViewTools {
     pub radius: f32,
     path: Vec<egui::Pos2>,
     pub build: Option<Build>,
+    /// Что строить, когда нажмут «Пуск» в окне прежнего вида.
+    pub wanted: Build,
     /// Точки начатой грани или последняя кость цепочки.
     pub corners: Vec<usize>,
     /// Следующая грань продолжает предыдущую: достаточно одной новой точки.
@@ -67,6 +87,7 @@ impl Default for ViewTools {
             radius: 40.0,
             path: Vec::new(),
             build: None,
+            wanted: Build::Faces,
             corners: Vec::new(),
             strip: false,
             snap: true,
@@ -333,7 +354,10 @@ impl App {
             let Some(p) = self.document().map(Document::pmx) else { return };
             let place = |i: &usize| match build {
                 Build::Faces => p.vertices.get(*i).map(|v| v.position),
+                Build::OnlyFaces => p.vertices.get(*i).map(|v| v.position),
                 Build::Bones => p.bones.get(*i).map(|b| b.position),
+                Build::BodyChain | Build::Link => p.rigid_bodies.get(*i).map(|b| b.position),
+                _ => None,
             };
             let corners = self.view.corners.iter().filter_map(place).filter_map(|at| view.project(at));
             let points: Vec<egui::Pos2> = corners.map(|at| egui::pos2(rect.min.x + at.x, rect.min.y + at.y)).chain(here).collect();
@@ -445,11 +469,32 @@ impl App {
             origin + direction * depth
         });
         match build {
+            Build::OnlyFaces => {
+                let near = pick::nearest(view, &positions, at, 8.0, |_| true);
+                if near.is_some() {
+                    self.build_corner(near, place, forward);
+                }
+            }
+            Build::Vertices => {
+                let Some(model) = &mut self.model else { return };
+                let count = model.doc.pmx().vertices.len();
+                model.doc.edit("Построить вершину", mesh::SECTIONS, |p| {
+                    p.vertices.push(pmx::Vertex { position: place.into(), normal: (-forward).into(), ..pmx::Vertex::default() });
+                });
+                model.reconcile();
+                model.select_vertices([count], SelectMode::Replace);
+            }
             Build::Faces => {
                 let near = self.view.snap.then(|| pick::nearest(view, &positions, at, 8.0, |_| true)).flatten();
                 self.build_corner(near, place, forward);
             }
             Build::Bones => self.build_bone(place),
+            Build::Bone => {
+                self.view.corners.clear();
+                self.build_bone(place);
+                self.view.corners.clear();
+            }
+            other => self.build_on(other, view, at),
         }
         ui.ctx().request_repaint();
     }

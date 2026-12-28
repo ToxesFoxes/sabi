@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- The working windows of the PMX Editor look are laid out as in PMX Editor: masking (by vertex range, bones, morphs or materials), display settings, selection, object settings, extended editing and primitives. In the object window you drag a button to move, rotate, scale, turn normals or edit UV; there are five selection slots and mirrored editing.
+- Extended editing also places single vertices, faces on existing vertices, single bones, bodies with joints on the bones you click, and changes the type of the bone or body you click.
+- Colors of vertices and of selected vertices can be changed; the 3D handle can be larger or smaller and can hide while you drag it.
 - In the PMX Editor look the menus of both windows have the original order and rows, including the ones that were missing: the model archive, clearing the history, the file version, copying and applying a position, the UV decal, cutting faces out, resetting and evening out weights, binding to the nearest bone, bodies and joints on bones, tip bones. They can be found by name in the new look too.
 - The lists of that look have their original right-click menus and keys (Ctrl+I, P, D, R, L, J, K, X, N…). The keys work in the list you clicked last. IK links, morph offsets, frame items and anchors have menus and keys as well, and copied indices can be pasted into them.
 - Double-clicking the name of a parent, target or morph item goes to it; Edit → Lists goes back. Bones listed before their parent are red.

@@ -3,9 +3,12 @@
 //! Размеры — точки его окна: страница вкладки 636×312. Если места больше, список
 //! растягивается, а поля держатся правого края, как и там.
 
+mod look;
 mod model;
 mod physics;
+mod shape;
 mod skeleton;
+mod tool;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
@@ -84,6 +87,10 @@ pub(super) struct FormState {
     /// 3D-вид стоит в своём окне, и главное ужато до формы; `full` — каким оно было.
     apart: bool,
     full: Option<egui::Vec2>,
+    /// Окна маскировки и отображения.
+    look: look::Look,
+    /// Окна объекта, расширенной правки и фигур.
+    shape: shape::Shape,
 }
 
 /// О чём форма просит программу.
@@ -680,7 +687,7 @@ impl App {
             pmx_doc::ops::classic::bones_before_parent(p).into_iter().for_each(|b| late[b] = true);
         }
         let marked = |i: usize| late.get(i).copied().unwrap_or(false);
-        let rows = Rows { count, text: &text, chosen: &chosen, main: index, reveal, marked: Some(&marked) };
+        let rows = Rows { count, text: &text, chosen: &chosen, main: index, reveal, marked: Some(&marked), checks: None };
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
         let (picked, action) = form.list(title, places, &rows, list.is_some(), Some(&mut menu));
         if let (Some(list), Some(action)) = (list, action) {

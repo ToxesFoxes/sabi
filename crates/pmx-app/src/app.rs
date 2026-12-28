@@ -361,7 +361,7 @@ struct PointsKey {
     heat: bool,
     hidden: Vec<bool>,
     mask: u64,
-    sizes: (u32, u32),
+    display: crate::settings::Display,
 }
 
 /// Морфы, показанные в 3D-виде ползунками предпросмотра.
@@ -741,6 +741,11 @@ impl App {
     /// Открытый документ, если он есть.
     pub fn document(&self) -> Option<&Document> {
         self.model.as_ref().map(|m| &m.doc)
+    }
+
+    /// Что скрыто в 3D-виде: материалы и вершины.
+    pub fn hidden(&self) -> (&[bool], &[bool]) {
+        self.model.as_ref().map_or((&[], &[]), |m| (&m.hidden, &m.masked))
     }
 
     /// Номера выбранных вершин.

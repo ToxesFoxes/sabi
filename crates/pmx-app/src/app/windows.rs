@@ -47,13 +47,13 @@ impl Palette {
 
 /// Настройки окна создания фигур. Сохраняются между вызовами.
 pub(super) struct FigureTools {
-    figure: Figure,
-    name: String,
-    position: [f32; 3],
-    into_selected: bool,
-    bone: bool,
-    body: bool,
-    soft: bool,
+    pub figure: Figure,
+    pub name: String,
+    pub position: [f32; 3],
+    pub into_selected: bool,
+    pub bone: bool,
+    pub body: bool,
+    pub soft: bool,
 }
 
 impl Default for FigureTools {
@@ -305,6 +305,9 @@ impl App {
         if !self.windows.figure {
             return;
         }
+        if self.legacy() {
+            return self.old_figure(ctx);
+        }
         let (mut open, mut create) = (true, false);
         let target = self.model.as_ref().and_then(|m| m.selection.material.primary());
         let tools = &mut self.figures;
@@ -386,7 +389,17 @@ impl App {
             ui.add_space(6.0);
             create = ui.button(t!("Создать фигуру")).clicked();
         });
-        if create && let Some(model) = &mut self.model {
+        self.windows.figure = open;
+        if create {
+            self.create_figure(Quat::IDENTITY);
+        }
+    }
+
+    /// Поставить фигуру в модель, повернув её на `turn` вокруг своего места.
+    pub(super) fn create_figure(&mut self, turn: Quat) {
+        let tools = &self.figures;
+        if let Some(model) = &mut self.model {
+            let target = model.selection.material.primary();
             let options = FigureOptions {
                 name: if tools.name.trim().is_empty() { tools.figure.name().to_owned() } else { tools.name.clone() },
                 position: tools.position,
@@ -400,7 +413,15 @@ impl App {
                 if options.soft_body {
                     p.header.version = 2.1;
                 }
-                primitive::create(p, &figure, &options)
+                let made = primitive::create(p, &figure, &options);
+                if turn != Quat::IDENTITY {
+                    for vertex in &mut p.vertices[made.vertices.clone()] {
+                        let pivot = Vec3::from(options.position);
+                        vertex.position = (pivot + turn * (Vec3::from(vertex.position) - pivot)).into();
+                        vertex.normal = (turn * Vec3::from(vertex.normal)).into();
+                    }
+                }
+                made
             });
             model.reconcile();
             model.select_vertices(made.vertices.clone(), SelectMode::Replace);
@@ -408,7 +429,6 @@ impl App {
             self.tab = Tab::Vertices;
             self.say(t!("Создано вершин: {}", made.vertices.len()));
         }
-        self.windows.figure = open;
     }
 
     // ───────────────────────────── теги ─────────────────────────────

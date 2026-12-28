@@ -4778,3 +4778,151 @@ fn the_masking_window_has_a_right_click_menu() {
     undo(&mut harness);
     assert_eq!(pmx(&harness).materials.len(), 2);
 }
+
+/// Рабочие окна прежнего вида: маска по весу и материалам, показ, выделение.
+#[test]
+fn legacy_windows_mask_show_and_select_like_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старые-окна");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Маскировка…");
+    let total = pmx(&harness).vertices.len();
+    press(&mut harness, Role::RadioButton, "Вес");
+    // Ни одна кость не отмечена: видеть нечего.
+    let masked = |h: &Harness<'_, App>| h.state().hidden().1.iter().filter(|m| **m).count();
+    assert_eq!(masked(&harness), total);
+    shot(&mut harness, "маскировка");
+    click(&mut harness, "+");
+    assert_eq!(masked(&harness), 0);
+    press(&mut harness, Role::RadioButton, "Матер");
+    click(&mut harness, "-");
+    assert!(harness.state().hidden().0.iter().all(|h| *h));
+    click(&mut harness, "Показ");
+    assert!(harness.state().hidden().0.iter().all(|h| !h), "отжатый «Показ» показывает всё");
+    click(&mut harness, "Показ");
+    assert!(harness.state().hidden().0.iter().all(|h| *h), "и помнит отметки");
+    press(&mut harness, Role::RadioButton, "Без маски");
+    assert!(harness.state().hidden().0.iter().all(|h| !h));
+    run(&mut harness, "Маскировка…");
+
+    run(&mut harness, "Параметры отображения…");
+    press(&mut harness, Role::CheckBox, "Скрытые кости");
+    assert!(harness.state().settings().display.hidden_bones);
+    shot(&mut harness, "отображение-1");
+    for page in ["2", "3", "4"] {
+        click(&mut harness, &format!("  {page}  "));
+        shot(&mut harness, &format!("отображение-{page}"));
+    }
+    fill(&mut harness, "Размер точек", "4");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().settings().display.dot_size, 4.0);
+    run(&mut harness, "Параметры отображения…");
+
+    run(&mut harness, "Параметры выбора…");
+    press(&mut harness, Role::RadioButton, "Своб");
+    fill(&mut harness, "Радиус круга", "25");
+    harness.key_press(Key::Enter);
+    harness.run();
+    shot(&mut harness, "выделение");
+}
+
+/// Нажать элемент заданного рода: подписи окон прежнего вида повторяются в форме.
+fn press(harness: &mut Harness<'_, App>, role: Role, label: &str) {
+    harness.get_all_by_role_and_label(role, label).last().unwrap().click();
+    harness.run();
+}
+
+/// Потянуть ручку окна на столько точек.
+fn pull_grip(harness: &mut Harness<'_, App>, name: &str, by: eframe::egui::Vec2) {
+    let from = harness.get_by_role_and_label(Role::Button, name).rect().center();
+    drag(harness, from, from + by);
+}
+
+#[test]
+fn legacy_object_window_drags_and_remembers() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-объект");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Параметры объекта…");
+    run(&mut harness, "Выбрать всё");
+    shot(&mut harness, "объект-1");
+    let before = pmx(&harness).vertices[0].position;
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(100.0, 0.0));
+    let after = pmx(&harness).vertices[0].position;
+    assert!((after[0] - before[0] - 1.0).abs() < 0.05 && after[1] == before[1], "{before:?} → {after:?}");
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).vertices[0].position, before, "вся протяжка — один шаг");
+
+    click(&mut harness, "Запомнить в ячейку 1");
+    run(&mut harness, "Снять выбор");
+    assert!(harness.state().selected_vertices().is_empty());
+    click(&mut harness, "Выбрать из ячейки 1");
+    assert_eq!(harness.state().selected_vertices().len(), 4);
+
+    press(&mut harness, Role::Tab, "Цифр");
+    fill(&mut harness, "Поворот Z", "90");
+    harness.key_press(Key::Enter);
+    harness.run();
+    shot(&mut harness, "объект-2");
+    press(&mut harness, Role::Button, "Вращ");
+    // Отсчёт — ноль: (−5, 0) переходит в (0, −5).
+    let turned = pmx(&harness).vertices[0].position;
+    assert!(turned[0].abs() < 1e-3 && (turned[1] + 5.0).abs() < 1e-3, "{turned:?}");
+    undo(&mut harness);
+    press(&mut harness, Role::Tab, "Норм");
+    shot(&mut harness, "объект-3");
+    pull_grip(&mut harness, "Тянуть: вдоль нормалей", vec2(0.0, -50.0));
+    let moved = pmx(&harness).vertices[0].position;
+    assert!((moved[2] - before[2] + 0.5).abs() < 0.03, "{moved:?}");
+    press(&mut harness, Role::Tab, "UV");
+    shot(&mut harness, "объект-4");
+    fill(&mut harness, "Значение U", "0.25");
+    harness.key_press(Key::Enter);
+    harness.run();
+    press(&mut harness, Role::Button, "Прим");
+    assert!(pmx(&harness).vertices.iter().all(|v| v.uv == [0.25, 0.0]));
+}
+
+#[test]
+fn legacy_building_windows_make_vertices_bones_bodies_and_figures() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старая-постройка");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    run(&mut harness, "Построение щелчками…");
+    shot(&mut harness, "расширенное-1");
+    let count = pmx(&harness).vertices.len();
+    press(&mut harness, Role::RadioButton, "Вершины");
+    press(&mut harness, Role::Button, "Пуск");
+    let place = at(&harness, [3.0, 3.0, 0.0]);
+    clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    assert_eq!(pmx(&harness).vertices.len(), count + 1);
+    press(&mut harness, Role::Tab, "Физ-Прив");
+    shot(&mut harness, "расширенное-3");
+    press(&mut harness, Role::Button, "Пуск");
+    let (bodies, joints) = (pmx(&harness).rigid_bodies.len(), pmx(&harness).joints.len());
+    for bone in 0..2 {
+        let place = at(&harness, pmx(&harness).bones[bone].position);
+        clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    }
+    let p = pmx(&harness);
+    assert_eq!((p.rigid_bodies.len(), p.joints.len()), (bodies + 2, joints + 1));
+    let joint = p.joints.last().unwrap();
+    assert_eq!((joint.body_a, joint.body_b), (bodies as i32, bodies as i32 + 1));
+    press(&mut harness, Role::Tab, "Кость");
+    shot(&mut harness, "расширенное-2");
+    run(&mut harness, "Построение щелчками…");
+
+    run(&mut harness, "Создать фигуру…");
+    press(&mut harness, Role::Tab, "Плоскость");
+    press(&mut harness, Role::RadioButton, "X - Z");
+    shot(&mut harness, "примитивы");
+    let first = pmx(&harness).vertices.len();
+    press(&mut harness, Role::Button, "Создать");
+    let p = pmx(&harness);
+    assert_eq!(p.vertices.len(), first + 11 * 11);
+    assert!(p.vertices[first..].iter().all(|v| (v.position[1] - 5.0).abs() < 1e-3), "плоскость лежит");
+}

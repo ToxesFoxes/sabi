@@ -390,7 +390,7 @@ impl App {
             preview: self.preview_serial,
             morph,
             mask: model.mask_version,
-            sizes: (self.settings.display.dot_size.to_bits(), self.settings.display.mark_size.to_bits()),
+            display: self.settings.display,
             weight_bone: if self.kind_on(Tab::Vertices) { self.vertex_tools.bone } else { -1 },
             hidden: model.hidden.clone(),
             heat: self.heat_shown(),
@@ -401,7 +401,10 @@ impl App {
         let (positions, _) = self.shown_vertices();
         let pmx = model.doc.pmx();
         let pickable = model.pickable();
-        let (dot_size, mark_size) = (self.settings.display.dot_size, self.settings.display.mark_size);
+        let show = self.settings.display;
+        let (dot_size, mark_size) = (show.dot_size, show.mark_size);
+        let ([r, g, b], [mr, mg, mb]) = (show.dot_color, show.mark_color);
+        let (plain, chosen) = ([r, g, b, 0.5], [mr, mg, mb, 1.0]);
         let weight_bone = usize::try_from(key.weight_bone).ok().filter(|b| *b < pmx.bones.len());
         // При правке морфа цветом выделены вершины, которые он уже сдвигает.
         let mut in_morph = vec![false; positions.len()];
@@ -442,10 +445,10 @@ impl App {
                 let [r, g, b] = heat_color(weight);
                 (weight > 0.0).then_some([r, g, b, 1.0])
             };
-            let (color, size) = lit.map_or(([0.8, 0.85, 0.95, 0.5], dot_size), |color| (color, dot_size + 1.5));
+            let (color, size) = lit.map_or((plain, dot_size), |color| (color, dot_size + 1.5));
             dots.push(PointInstance { position: *position, size, color });
-            if model.vertex_selection[i] {
-                marks.push(PointInstance { position: *position, size: mark_size, color: [1.0, 0.6, 0.1, 1.0] });
+            if show.marks && model.vertex_selection[i] {
+                marks.push(PointInstance { position: *position, size: mark_size, color: chosen });
                 // У выбранной вершины её цвет виден в середине метки, а не закрыт ею.
                 if lit.is_some() {
                     marks.push(PointInstance { position: *position, size: mark_size * 0.45, color });

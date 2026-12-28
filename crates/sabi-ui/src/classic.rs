@@ -57,6 +57,8 @@ pub struct Rows<'r> {
     pub reveal: bool,
     /// Строки, с которыми что-то не так: они красные.
     pub marked: Option<&'r dyn Fn(usize) -> bool>,
+    /// У каждой строки галочка.
+    pub checks: Option<&'r dyn Fn(usize) -> bool>,
 }
 
 /// Высота строки списка.
@@ -402,7 +404,9 @@ impl<'a, C> Classic<'a, C> {
             for i in range {
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 let (text, on) = ((rows.text)(i), (rows.chosen)(i));
-                response.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, on, &text));
+                let ticked = rows.checks.map(|c| c(i));
+                let (role, state) = ticked.map_or((Role::ListBoxOption, on), |ticked| (Role::CheckBox, ticked));
+                response.widget_info(|| WidgetInfo::selected(role, true, state, &text));
                 if on {
                     ui.painter().rect_filled(row, 0.0, Color32::from_rgb(0, 120, 215));
                 }
@@ -411,7 +415,20 @@ impl<'a, C> Classic<'a, C> {
                     (_, true) => Color32::from_rgb(220, 0, 0),
                     _ => Color32::BLACK,
                 };
-                ui.painter().text(row.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, text, plain(11.5), color);
+                let left = if let Some(ticked) = ticked {
+                    tick(
+                        ui.painter(),
+                        Rect::from_min_size(row.min + vec2(2.0, 1.0), vec2(12.0, 12.0)),
+                        ticked,
+                        true,
+                        response.hovered(),
+                        false,
+                    );
+                    17.0
+                } else {
+                    2.0
+                };
+                ui.painter().text(row.left_center() + vec2(left, 0.0), Align2::LEFT_CENTER, text, plain(11.5), color);
                 if response.clicked() || response.secondary_clicked() && !on {
                     picked = Some((i, if response.clicked() { ui.input(|i| i.modifiers) } else { egui::Modifiers::NONE }));
                     ui.data_mut(|d| d.insert_temp(active, id));
@@ -429,28 +446,34 @@ impl<'a, C> Classic<'a, C> {
     }
 
     fn tick(&self, mark: Rect, on: bool, enabled: bool, hot: bool, round: bool) {
-        let painter = self.ui.painter();
-        let fill = match (on, enabled) {
-            (true, true) => BLUE,
-            (_, false) => Color32::from_gray(200),
-            _ => Color32::from_gray(250),
-        };
-        let line = Stroke::new(1.0, if on || hot && enabled { BLUE } else { Color32::from_gray(140) });
-        if round {
-            painter.circle(mark.center(), 6.0, fill, line);
-            if on {
-                painter.circle_filled(mark.center(), 2.5, Color32::WHITE);
-            }
-        } else {
-            painter.rect(mark, 2.0, fill, line, StrokeKind::Inside);
-            if on {
-                let c = mark.center();
-                let tick = vec![c + vec2(-3.0, 0.0), c + vec2(-1.0, 2.5), c + vec2(3.5, -2.5)];
-                painter.add(Shape::line(tick, Stroke::new(1.5, Color32::WHITE)));
-            }
+        tick(self.ui.painter(), mark, on, enabled, hot, round);
+    }
+}
+
+/// Галочка или кружок выбора.
+fn tick(painter: &egui::Painter, mark: Rect, on: bool, enabled: bool, hot: bool, round: bool) {
+    let fill = match (on, enabled) {
+        (true, true) => BLUE,
+        (_, false) => Color32::from_gray(200),
+        _ => Color32::from_gray(250),
+    };
+    let line = Stroke::new(1.0, if on || hot && enabled { BLUE } else { Color32::from_gray(140) });
+    if round {
+        painter.circle(mark.center(), 6.0, fill, line);
+        if on {
+            painter.circle_filled(mark.center(), 2.5, Color32::WHITE);
+        }
+    } else {
+        painter.rect(mark, 2.0, fill, line, StrokeKind::Inside);
+        if on {
+            let c = mark.center();
+            let tick = vec![c + vec2(-3.0, 0.0), c + vec2(-1.0, 2.5), c + vec2(3.5, -2.5)];
+            painter.add(Shape::line(tick, Stroke::new(1.5, Color32::WHITE)));
         }
     }
+}
 
+impl<C> Classic<'_, C> {
     /// Ползунок Windows. Возвращает отклик и новое значение, пока его тянут.
     pub fn slider(
         &mut self,

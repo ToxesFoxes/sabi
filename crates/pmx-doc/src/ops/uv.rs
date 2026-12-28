@@ -26,8 +26,11 @@ impl UvTransform {
 }
 
 /// Координаты вершины в наборе: 0 — основная развёртка, 1..=4 — первые два
-/// числа дополнительной.
+/// числа дополнительной, 5..=8 — её последние два.
 pub fn coords(vertex: &Vertex, channel: usize) -> [f32; 2] {
+    if let Some(uv) = channel.checked_sub(5).and_then(|c| vertex.additional_uv.get(c)) {
+        return [uv[2], uv[3]];
+    }
     match channel.checked_sub(1).and_then(|c| vertex.additional_uv.get(c)) {
         Some(uv) => [uv[0], uv[1]],
         None => vertex.uv,
@@ -35,6 +38,10 @@ pub fn coords(vertex: &Vertex, channel: usize) -> [f32; 2] {
 }
 
 pub fn set_coords(vertex: &mut Vertex, channel: usize, uv: [f32; 2]) {
+    if let Some(slot) = channel.checked_sub(5).and_then(|c| vertex.additional_uv.get_mut(c)) {
+        (slot[2], slot[3]) = (uv[0], uv[1]);
+        return;
+    }
     match channel.checked_sub(1).and_then(|c| vertex.additional_uv.get_mut(c)) {
         Some(slot) => (slot[0], slot[1]) = (uv[0], uv[1]),
         None => vertex.uv = uv,

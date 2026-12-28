@@ -53,6 +53,10 @@ pub(crate) struct GizmoTools {
     pub local: bool,
     /// Вместе с костью преобразуются все её потомки.
     pub with_children: bool,
+    /// Во сколько раз рукоятки крупнее обычных.
+    pub scale: f32,
+    /// Пока рукоятку тянут, манипулятора не видно.
+    pub shy: bool,
     active: Option<Active>,
     free: Option<FreeActive>,
     hovered: Option<Handle>,
@@ -61,7 +65,17 @@ pub(crate) struct GizmoTools {
 
 impl Default for GizmoTools {
     fn default() -> Self {
-        Self { mode: Mode::Move, local: false, with_children: false, active: None, free: None, hovered: None, serial: 0 }
+        Self {
+            mode: Mode::Move,
+            local: false,
+            with_children: false,
+            scale: 1.0,
+            shy: false,
+            active: None,
+            free: None,
+            hovered: None,
+            serial: 0,
+        }
     }
 }
 
@@ -91,7 +105,7 @@ impl GizmoTools {
         // Размер тела задан вдоль его собственных осей, поэтому растягивается оно только вдоль них.
         let local = self.local || (self.mode == Mode::Scale && grab.is_bodies());
         let basis = if local { grab.basis(model.doc.pmx()) } else { Mat3::IDENTITY };
-        Some((Gizmo::new(view, grab.pivot(), basis, self.mode)?, grab))
+        Some((Gizmo::new(view, grab.pivot(), basis, self.mode)?.scaled(self.scale), grab))
     }
 
     /// Бросить рукоятку, если её держали: вкладку сменили или манипулятор отключён.
@@ -163,12 +177,13 @@ impl GizmoTools {
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, tab: Tab, model: &OpenModel) {
         let gizmo = match &self.active {
             // Пока рукоятку тянут, манипулятор едет за объектом, но оси держит прежние.
+            Some(_) if self.shy => return,
             Some(active) => {
                 let moved = match active.last {
                     Some(Transform::Move(delta)) => delta,
                     _ => Vec3::ZERO,
                 };
-                Gizmo::new(view, active.gizmo.origin + moved, active.gizmo.basis, active.gizmo.mode)
+                Gizmo::new(view, active.gizmo.origin + moved, active.gizmo.basis, active.gizmo.mode).map(|g| g.scaled(self.scale))
             }
             None => self.gizmo(tab, model, view).map(|(gizmo, _)| gizmo),
         };

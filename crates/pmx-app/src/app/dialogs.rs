@@ -32,19 +32,19 @@ pub(super) struct Dialogs {
     pub text: bool,
     pub texture: bool,
     pivot: Pivot,
-    custom: [f32; 3],
-    shift: [f32; 3],
-    turn: [f32; 3],
-    factors: [f32; 3],
+    pub custom: [f32; 3],
+    pub shift: [f32; 3],
+    pub turn: [f32; 3],
+    pub factors: [f32; 3],
     /// Повторять преобразование с другой стороны модели.
-    mirrored: bool,
+    pub mirrored: bool,
     pub memory: Option<[f32; 3]>,
     set_name: String,
-    letters: String,
-    font: Option<PathBuf>,
-    height: f32,
-    depth: f32,
-    place: [f32; 3],
+    pub letters: String,
+    pub font: Option<PathBuf>,
+    pub height: f32,
+    pub depth: f32,
+    pub place: [f32; 3],
     take: Option<(PathBuf, Pmx, Take)>,
     shown: usize,
     zoom: f32,
@@ -83,6 +83,22 @@ impl Default for Dialogs {
     }
 }
 
+impl Dialogs {
+    /// Выбранный шрифт, а пока не выбирали — системный.
+    pub fn usual_font(&mut self) -> Option<PathBuf> {
+        self.font = self.font.take().or_else(system_font);
+        self.font.clone()
+    }
+
+    pub fn choose_font(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter(t!("Шрифты"), &["ttf", "otf", "ttc"]);
+        if let Some(folder) = self.font.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(folder);
+        }
+        self.font = dialog.pick_file().or(self.font.take());
+    }
+}
+
 pub(super) fn window<'a>(title: &'a str, open: &'a mut bool) -> egui::Window<'a> {
     // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
@@ -104,7 +120,7 @@ fn system_font() -> Option<PathBuf> {
 }
 
 /// То же преобразование, отражённое относительно плоскости X = 0.
-fn reflected(transform: &Transform) -> Transform {
+pub(super) fn reflected(transform: &Transform) -> Transform {
     let flip = |v: Vec3| Vec3::new(-v.x, v.y, v.z);
     match *transform {
         Transform::Move(delta) => Transform::Move(flip(delta)),
@@ -119,7 +135,7 @@ fn reflected(transform: &Transform) -> Transform {
 }
 
 /// Вершины, стоящие зеркально к выбранным; сами выбранные не повторяются.
-fn mirrored_vertices(pmx: &Pmx, chosen: &[usize], tolerance: f32) -> Vec<usize> {
+pub(super) fn mirrored_vertices(pmx: &Pmx, chosen: &[usize], tolerance: f32) -> Vec<usize> {
     let cell = |p: [f32; 3]| p.map(|v| (v / tolerance).round() as i64);
     let mut wanted = std::collections::HashSet::new();
     for v in chosen {
@@ -155,6 +171,9 @@ impl App {
     fn display_ui(&mut self, ctx: &egui::Context) {
         if !self.dialogs.display {
             return;
+        }
+        if self.legacy() {
+            return self.old_display(ctx);
         }
         let mut open = true;
         let mut next = self.settings.clone();
@@ -221,6 +240,9 @@ impl App {
         if !self.dialogs.select {
             return;
         }
+        if self.legacy() {
+            return self.old_select(ctx);
+        }
         let mut open = true;
         window(t!("Параметры выбора"), &mut open).resizable(false).show(ctx, |ui| {
             ui.checkbox(&mut self.vertex_tools.facing_only, t!("Только обращённые к камере"));
@@ -244,6 +266,9 @@ impl App {
     fn mask_ui(&mut self, ctx: &egui::Context) {
         if !Self::shown(self.dialogs.mask, &self.model) {
             return;
+        }
+        if self.legacy() {
+            return self.old_mask(ctx);
         }
         let (mut open, mut wish, mut asked) = (true, None, Vec::new());
         window(t!("Маскировка"), &mut open).show(ctx, |ui| {
@@ -298,32 +323,39 @@ impl App {
     /// Преобразовать выбранное; с `mirrored` — и парное ему с другой стороны.
     pub(super) fn transform_selected(&mut self, transform: &Transform, mirrored: bool) -> bool {
         let tab = self.view_tab();
+        let other = if mirrored { self.opposite() } else { None };
         let Some(model) = &mut self.model else { return false };
         let Some(grab) = self.gizmo.grab(tab, model) else { return false };
-        let other = mirrored.then(|| {
-            let pmx = model.doc.pmx();
-            match tab {
-                Tab::Vertices | Tab::Faces => transform::Grab::vertices(pmx, &mirrored_vertices(pmx, &model.selected_vertices(), 0.005)),
-                Tab::Bones => {
-                    let chosen = model.selection.bone.all();
-                    let pairs = chosen.iter().filter_map(|b| ops::skeleton::mirrored_bone(pmx, *b)).filter(|b| !chosen.contains(b));
-                    transform::Grab::bones(pmx, &pairs.collect::<Vec<_>>(), self.gizmo.with_children)
-                }
-                _ => None,
-            }
-        });
         model.doc.edit(grab.label(transform), grab.sections(), |p| {
             grab.apply(p, transform);
-            if let Some(Some(other)) = &other {
+            if let Some(other) = &other {
                 other.apply(p, &reflected(transform));
             }
         });
         true
     }
 
+    /// Стоящее зеркально к выбранному: вершины и кости.
+    pub(super) fn opposite(&self) -> Option<transform::Grab> {
+        let model = self.model.as_ref()?;
+        let pmx = model.doc.pmx();
+        match self.view_tab() {
+            Tab::Vertices | Tab::Faces => transform::Grab::vertices(pmx, &mirrored_vertices(pmx, &model.selected_vertices(), 0.005)),
+            Tab::Bones => {
+                let chosen = model.selection.bone.all();
+                let pairs = chosen.iter().filter_map(|b| ops::skeleton::mirrored_bone(pmx, *b)).filter(|b| !chosen.contains(b));
+                transform::Grab::bones(pmx, &pairs.collect::<Vec<_>>(), self.gizmo.with_children)
+            }
+            _ => None,
+        }
+    }
+
     fn object_ui(&mut self, ctx: &egui::Context) {
         if !Self::shown(self.dialogs.object, &self.model) {
             return;
+        }
+        if self.legacy() {
+            return self.old_object(ctx);
         }
         let centre = self.selection_centre();
         let (mut open, mut wish) = (true, None);
@@ -481,6 +513,9 @@ impl App {
             self.view.build = None;
             return;
         }
+        if self.legacy() {
+            return self.old_build(ctx);
+        }
         let mut open = true;
         let view = &mut self.view;
         window(t!("Построение щелчками"), &mut open).resizable(false).show(ctx, |ui| {
@@ -511,20 +546,14 @@ impl App {
         }
         let (mut open, mut create) = (true, false);
         let d = &mut self.dialogs;
-        if d.font.is_none() {
-            d.font = system_font();
-        }
+        d.usual_font();
         window(t!("Объёмный текст"), &mut open).resizable(false).show(ctx, |ui| {
             let label = ui.label(t!("Текст"));
             ui.add(egui::TextEdit::multiline(&mut d.letters).desired_rows(2).desired_width(300.0)).labelled_by(label.id);
             ui.horizontal(|ui| {
                 ui.label(d.font.as_deref().map_or_else(|| t!("Шрифт не выбран").to_owned(), file_name));
                 if ui.button(t!("Шрифт…")).clicked() {
-                    let mut dialog = rfd::FileDialog::new().add_filter(t!("Шрифты"), &["ttf", "otf", "ttc"]);
-                    if let Some(folder) = d.font.as_deref().and_then(Path::parent) {
-                        dialog = dialog.set_directory(folder);
-                    }
-                    d.font = dialog.pick_file().or(d.font.take());
+                    d.choose_font();
                 }
             });
             grid(ui, "текст", |ui| {
@@ -546,7 +575,7 @@ impl App {
         }
     }
 
-    fn create_text(&mut self, font: &Path) {
+    pub(super) fn create_text(&mut self, font: &Path) {
         let d = &self.dialogs;
         let (letters, height, depth, position) = (d.letters.clone(), d.height, d.depth, d.place);
         let bytes = match std::fs::read(font) {

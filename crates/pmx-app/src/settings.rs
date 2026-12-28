@@ -79,7 +79,11 @@ pub struct Display {
     pub fov: f32,
     pub points: bool,
     pub dot_size: f32,
+    pub dot_color: [f32; 3],
+    /// Выбранные вершины отмечены.
+    pub marks: bool,
     pub mark_size: f32,
+    pub mark_color: [f32; 3],
     /// Размер значка кости, точек экрана.
     pub bone_size: f32,
     /// Показывать кости, скрытые в MMD.
@@ -103,7 +107,10 @@ impl Default for Display {
             fov: 30.0,
             points: true,
             dot_size: 2.5,
+            dot_color: [0.8, 0.85, 0.95],
+            marks: true,
             mark_size: 7.0,
+            mark_color: [1.0, 0.6, 0.1],
             bone_size: 12.0,
             hidden_bones: false,
             wire: false,

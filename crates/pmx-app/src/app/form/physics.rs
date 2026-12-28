@@ -360,7 +360,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
             if a.near { " N" } else { "" }
         )
     };
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
+    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None, checks: None };
     let rect = form.at(347.0, 87.0, 101.0, 76.0);
     let mut asked = state.asked.take();
     let can = [RowAct::Do(ListAction::Remove), RowAct::Do(ListAction::Up), RowAct::Do(ListAction::Down), RowAct::All];

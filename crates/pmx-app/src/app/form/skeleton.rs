@@ -227,7 +227,8 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
     let mut action = None;
     let text = |n: usize| format!("{n} : {}", item(&doc.pmx().bones, links[n].bone).map_or("", |b| b.name.as_str()));
-    let rows = Rows { count: links.len(), text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
+    let rows =
+        Rows { count: links.len(), text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None, checks: None };
     let mut asked = state.asked.take();
     let copied = copied(state, &[List::Bones]);
     let can = able(&[ListAction::Add], copied.is_some());
@@ -461,7 +462,7 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     form.on = on;
     form.label(180.0, 80.0, 60.0, t!("Номер:"));
     let text = |n: usize| offset_text(doc.pmx(), &m.offsets, n);
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None };
+    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main, reveal: false, marked: None, checks: None };
     let places = (form.at(182.0, 95.0, 54.0, 20.0), form.at(274.0, 102.0, 100.0, 12.0), form.at(182.0, 118.0, 192.0, 170.0 + form.low));
     let mut asked = state.asked.take();
     let list = list_of(&m.offsets);
@@ -663,7 +664,15 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         };
         format!("{n} : {sign}{index} | {}", name.unwrap_or(""))
     };
-    let rows = Rows { count, text: &text, chosen: &|n| state.row.contains(n), main: state.row.primary(), reveal: false, marked: None };
+    let rows = Rows {
+        count,
+        text: &text,
+        chosen: &|n| state.row.contains(n),
+        main: state.row.primary(),
+        reveal: false,
+        marked: None,
+        checks: None,
+    };
     let places = (
         form.at(206.0, 68.0, 54.0, 20.0),
         form.at(269.0 + half, 75.0, 100.0, 12.0),

@@ -214,7 +214,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     // ── Сетка ──
     c(M::Mesh, P::Mesh, "Создать фигуру…", "Плоскость, куб, сфера, цилиндр, тор, верёвка", "", when::model, |a, _| a.windows.figure = true),
     c(M::Mesh, P::Mesh, "Объёмный текст…", "Буквы любого шрифта объёмной сеткой", "", when::model, |a, _| a.dialogs.text = true),
-    c(M::Mesh, P::Mesh, "Построение щелчками…", "Ставить грани и кости щелчками в 3D-виде", "", when::model, |a, _| { a.dialogs.build ^= true; a.view.build = a.dialogs.build.then_some(Build::Faces); }).switch(|a| a.dialogs.build),
+    c(M::Mesh, P::Mesh, "Построение щелчками…", "Ставить грани и кости щелчками в 3D-виде", "", when::model, |a, _| { a.dialogs.build ^= true; a.view.build = (a.dialogs.build && !a.legacy()).then_some(Build::Faces); }).switch(|a| a.dialogs.build),
     c(M::Mesh, P::Mesh, "Параметры объекта…", "Сдвинуть, повернуть и растянуть выбранное на точные числа", "", when::model, |a, _| a.dialogs.object ^= true).switch(|a| a.dialogs.object),
     c(M::Mesh, P::Mesh, "Нож", "Провести в 3D-виде линию: грани под ней разрежутся. Если выбраны грани, режутся только они", "K", when::model, |a, _| a.toggle_knife()).switch(|a| a.knife.on).below(),
     c(M::Mesh, P::Mesh, "Разрезать посередине", "Разрез по плоскости X = 0: после него половину можно отзеркалить без щели", "", when::model, |a, _| a.cut_by(Vec3::ZERO, Vec3::X)),
@@ -565,7 +565,7 @@ impl App {
         self.on_vertices("Выровнять вершины", Sections::VERTICES, |p, v| shape::align(p, v, axes, None));
     }
 
-    fn toggle_knife(&mut self) {
+    pub(super) fn toggle_knife(&mut self) {
         self.knife = Knife { on: !self.knife.on, from: None };
         if self.knife.on {
             self.show_vertices();

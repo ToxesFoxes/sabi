@@ -64,6 +64,11 @@ impl Gizmo {
         (size.is_finite() && size > 0.0).then_some(Self { origin, basis, mode, size, centre, view: *view })
     }
 
+    /// Тот же манипулятор, но в `scale` раз крупнее на экране.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self { size: self.size * scale, ..self }
+    }
+
     /// Единичный вектор оси.
     pub fn axis(&self, index: usize) -> Vec3 {
         self.basis.col(index % 3).normalize_or(Vec3::AXES[index % 3])
