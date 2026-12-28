@@ -3232,6 +3232,8 @@ name = "sabi-ui"
 version = "0.5.0"
 dependencies = [
  "egui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
