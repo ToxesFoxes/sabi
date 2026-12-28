@@ -10,6 +10,7 @@ Your version is shown in Help → About.
 - Effects are compiled in the background and kept on disk: the window no longer freezes, and an effect opens at once the next time.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is.
 - Fully transparent materials no longer cast shadows.
+- Physics is tuned to the version of the engine inside MikuMikuDance: the chest of some models no longer moves far enough for the skin to show through the clothes.
 
 ## 0.6.0 — 2026-12-28
 

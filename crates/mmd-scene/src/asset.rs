@@ -168,6 +168,24 @@ impl Asset {
             }
             groups.push(group);
         }
+        // Модели с повторами в рамках: MMD собирает все морфы в строке лица, а кость показывает
+        // один раз — в последней из рамок; кость корня остаётся только в своей строке.
+        if let Some(face) = groups.iter().position(|g: &RowGroup| g.facial) {
+            let morphs: Vec<usize> = groups.iter_mut().flat_map(|g| std::mem::take(&mut g.morphs)).collect();
+            groups[face].morphs = morphs;
+        }
+        let root = pmx
+            .display_frames
+            .first()
+            .filter(|f| f.special)
+            .and_then(|f| f.items.iter().find_map(|i| if let FrameItem::Bone(b) = *i { usize::try_from(b).ok() } else { None }));
+        let mut seen = vec![false; pmx.bones.len()];
+        if let Some(root) = root.filter(|b| *b < seen.len()) {
+            seen[root] = true;
+        }
+        for group in groups.iter_mut().rev() {
+            group.bones.retain(|b| !std::mem::replace(&mut seen[*b], true));
+        }
         groups
     }
 

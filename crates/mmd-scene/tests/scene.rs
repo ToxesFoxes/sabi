@@ -435,3 +435,28 @@ fn a_project_describes_the_model_like_mmd_does() {
     let same = pmm.models[0].bones.clone();
     assert_eq!(same[4], same[5]);
 }
+
+/// Кость, записанная в нескольких рамках, стоит на шкале один раз, а морфы собраны в строке лица.
+#[test]
+fn repeated_display_frames_are_shown_as_in_mmd() {
+    use mmd_format::pmx::{Bone, DisplayFrame, FrameItem, Pmx};
+    let frame =
+        |name: &str, special, items: &[FrameItem]| DisplayFrame { name: name.into(), special, items: items.to_vec(), ..Default::default() };
+    let pmx = Pmx {
+        bones: vec![Bone::default(); 3],
+        morphs: vec![new_morph(); 2],
+        display_frames: vec![
+            frame("Root", true, &[FrameItem::Bone(0)]),
+            frame("表情", true, &[]),
+            frame("Root", true, &[FrameItem::Bone(1)]),
+            frame("表情", true, &[FrameItem::Morph(1)]),
+            frame("耳", false, &[FrameItem::Bone(0), FrameItem::Bone(1), FrameItem::Bone(2)]),
+        ],
+        ..Default::default()
+    };
+    let asset = Asset::new(PathBuf::from("x.pmx"), pmx);
+    let bones: Vec<_> = asset.groups.iter().map(|g| g.bones.clone()).collect();
+    let morphs: Vec<_> = asset.groups.iter().map(|g| g.morphs.clone()).collect();
+    assert_eq!(bones, [vec![], vec![], vec![], vec![1, 2]]);
+    assert_eq!(morphs, [vec![1], vec![], vec![], vec![]]);
+}

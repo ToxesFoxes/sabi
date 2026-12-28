@@ -827,12 +827,11 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     if c.check(x + 70.0, h - 58.0, 60.0, t!("по кругу"), set.repeat, true) {
         app.studio.project.settings.repeat = !set.repeat;
     }
-    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), (set.from > 0 || set.to > 0).then_some(set.from))
-    {
+    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), Some(set.from)) {
         app.studio.project.settings.from = v.unwrap_or(0);
     }
     c.text(x + 60.0, h - 37.0, "-");
-    if let Some(v) = c.whole(t!("играть до кадра"), c.at(x + 70.0, h - 36.0, 50.0, 14.0), (set.to > 0).then_some(set.to)) {
+    if let Some(v) = c.whole(t!("играть до кадра"), c.at(x + 70.0, h - 36.0, 50.0, 14.0), Some(set.to)) {
         app.studio.project.settings.to = v.unwrap_or(0);
     }
     if c.check(x + 6.0, h - 19.0, 63.0, t!("отсюда"), set.start_here, true) {

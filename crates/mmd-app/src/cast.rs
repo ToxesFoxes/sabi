@@ -454,10 +454,10 @@ pub(crate) fn grid() -> Vec<LineVertex> {
     let mut lines = Vec::new();
     let mut line = |a: [f32; 3], b: [f32; 3], [r, g, b_]: [f32; 3]| {
         for position in [a, b] {
-            lines.push(LineVertex { position, color: [r, g, b_, 0.8] });
+            lines.push(LineVertex { position, color: [r, g, b_, 1.0] });
         }
     };
-    let grey = [0.7; 3];
+    let grey = [0.72; 3];
     for i in -10..=10 {
         let p = i as f32 * 5.0;
         // Там, где идут оси, серой линии нет.

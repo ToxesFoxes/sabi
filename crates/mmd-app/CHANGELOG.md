@@ -21,6 +21,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The track button and "camera & lighting tracking" are one switch, as in MMD: while a model is edited, the camera, light, shadow, gravity and accessories follow their registered frames. Without it they stay where they are. The switch is saved with the project.
 - The view of an edited model turns around the origin, and with "model" or "bone" checked it keeps following the model or the chosen bone. The front, back and other view buttons also bring the camera back to its place.
 - The mouse moves the camera at the speed of MMD: turning, sliding, the wheel (6 units a step), the corner icons, and Shift and Ctrl for ten times faster or slower. Ctrl with the right button no longer zooms the wrong way.
+- Physics is tuned to the version of the engine inside MikuMikuDance. Before, the chest of some models sank or rose enough for the skin to show through the clothes.
+- The grid and the axes are as bright as in MikuMikuDance.
+- The timeline shows a bone listed in several frames only once, and gathers all morphs in the "Facial" row, as MikuMikuDance does.
 - The camera of a project saved while a model was edited is read and written the way MMD does it.
 - Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
 - Models in folders with simplified Chinese or Korean names are found again when a project is opened.
