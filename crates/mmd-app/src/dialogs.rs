@@ -38,6 +38,7 @@ pub struct Stretch {
     pub kinds: [bool; 3],
 }
 
+#[allow(clippy::large_enum_variant)] // окон открыто одно-два, коробка тут ничего не бережёт
 pub enum Dialog {
     Message(String),
     /// Условия автора модели.
@@ -532,10 +533,10 @@ fn numeric(app: &mut App, ui: &mut Ui) {
     };
     if app.studio.target == Target::Stage {
         let camera = &mut app.studio.project.camera_now;
-        let (mut place, mut angles) = (camera.target.to_array(), camera.angles());
+        let (mut place, mut angles) = (camera.place(), camera.angles());
         egui::Grid::new("камера числами").show(ui, |ui| {
             if row(ui, t!("место"), &mut place, 0.05) {
-                camera.target = place.into();
+                camera.set_place(place);
             }
             if row(ui, t!("угол"), &mut angles, 0.5) {
                 camera.set_angles(angles);

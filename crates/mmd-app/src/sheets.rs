@@ -53,6 +53,7 @@ impl<'a> Sheet<'a> {
         self.c.button(place, text, false, enabled).clicked()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn combo(&mut self, name: &str, x: f32, y: f32, w: f32, items: &[String], chosen: Option<usize>, enabled: bool) -> Option<usize> {
         let place = Rect::from_min_size(self.at(x, y, w, 0.0).min, vec2(w * UNIT.x, 22.0));
         self.c.combo(name, place, items, chosen, enabled)
@@ -369,7 +370,7 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
     let stage = app.studio.target == Target::Stage;
     let now = if stage {
         let c = &app.studio.project.camera_now;
-        let (p, a) = (c.target.to_array(), c.angles());
+        let (p, a) = (c.place(), c.angles());
         [p[0], p[1], p[2], a[0], a[1], a[2], -c.distance]
     } else {
         let Some(b) = app.studio.model().and_then(|m| m.now.bones.get(m.active)) else { return false };
@@ -405,7 +406,10 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
         app.studio.edit(|s| {
             if stage {
                 let c = &mut s.project.camera_now;
-                (c.target, c.distance) = ([w[0], w[1], w[2]].into(), -w[6]);
+                if c.follow.is_none() {
+                    c.distance = -w[6];
+                }
+                c.set_place([w[0], w[1], w[2]]);
                 c.set_angles([w[3], w[4], w[5]]);
             } else {
                 let turn = mmd_scene::angles_to_rotation([w[3], w[4], w[5]]);

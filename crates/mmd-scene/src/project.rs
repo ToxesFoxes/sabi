@@ -75,7 +75,8 @@ impl Blend for ShowValue {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraValue {
-    /// Точка, на которую смотрит камера.
+    /// Точка, на которую смотрит камера. У следящей за костью — сдвиг от кости в осях самой камеры,
+    /// и третьего числа у него нет: его место в MMD занимает расстояние.
     pub target: Vec3,
     /// Углы как в файле, радианы.
     pub rotation: Vec3,
@@ -112,7 +113,7 @@ impl Blend for CameraValue {
         Self {
             target: mix(self.target, next.target, &next.curves, t),
             rotation: self.rotation.lerp(next.rotation, ease(next.curves[3], t)),
-            distance: self.distance + (next.distance - self.distance) * ease(next.curves[4], t),
+            distance: self.distance + (next.distance - self.distance) * ease(next.curves[if self.follow.is_some() { 2 } else { 4 }], t),
             fov: self.fov + (next.fov - self.fov) * ease(next.curves[5], t),
             flat: self.flat,
             follow: self.follow,

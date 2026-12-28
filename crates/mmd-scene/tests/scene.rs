@@ -364,3 +364,30 @@ fn a_written_key_is_selected_and_takes_the_curve() {
     s.clear_key_selection();
     assert!(s.selected_curves().is_empty());
 }
+
+/// Камера, которая следит за костью: сдвиг отсчитывается в её собственных осях, а третье число — расстояние.
+#[test]
+fn a_following_camera_is_shifted_in_its_own_axes() {
+    let mut s = studio();
+    let id = s.project.models[0].id;
+    let mut stage = mmd_scene::Stage::default();
+    stage.update(&s.project, mmd_scene::PhysicsMode::Never, mmd_scene::Staging::Jump);
+    let camera = &mut s.project.camera_now;
+    camera.follow = Some(mmd_scene::BoneRef { model: id, bone: 1 });
+    camera.set_place([3.0, 1.0, 20.0]);
+    camera.set_angles([50.0, 60.0, 0.0]);
+    assert_eq!((camera.distance, camera.place()), (-20.0, [3.0, 1.0, 20.0]));
+    let bone = stage.camera_bone(&s.project).unwrap();
+    let turn = stage.camera_turn(&s.project);
+    let seen = turn.inverse() * (bone - stage.camera_target(&s.project));
+    assert!((seen - Vec3::new(-3.0, -1.0, 0.0)).length() < 1e-4, "{seen}");
+    let mut free = s.project.camera_now;
+    free.set_turn(turn);
+    assert!(free.turn().angle_between(turn) < 1e-3);
+    s.project.camera_now.pan(-3.0, -1.0);
+    assert!((stage.camera_target(&s.project) - bone).length() < 1e-4);
+    s.register_camera(None);
+    let pmm = s.project.to_pmm(s.at(), s.target);
+    let key = &pmm.camera_keys.chains()[0][0].1;
+    assert_eq!((key.position, key.distance), ([0.0, 0.0, -20.0], -20.0));
+}

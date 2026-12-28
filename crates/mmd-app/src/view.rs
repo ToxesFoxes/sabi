@@ -76,10 +76,8 @@ impl View {
 
     pub fn drop_target(&mut self) {
         // Текстуры остаются у egui под теми же номерами, но рисовать в них надо заново.
-        for slot in &mut self.targets {
-            if let Some(v) = slot {
-                v.stale = true;
-            }
+        for view in self.targets.iter_mut().flatten() {
+            view.stale = true;
         }
     }
 }
@@ -136,14 +134,13 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     }
     let response = ui.interact(area, egui::Id::unique(("3D-вид", slot)), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("3D-вид")));
-    let target = app.stage.camera_target(&app.studio.project);
-    let lens = crate::cast::lens(&app.studio.project.camera_now, target, rect.width() / rect.height());
+    let lens = crate::cast::lens(&app.stage, &app.studio.project, rect.width() / rect.height());
     if app.play.is_none() || app.studio.target != Target::Stage {
         mouse(app, ui, &response, rect, &lens);
     }
     // Мышь могла сдвинуть камеру: кадр рисуется уже новой.
     let target = app.stage.camera_target(&app.studio.project);
-    let lens = crate::cast::lens(&app.studio.project.camera_now, target, rect.width() / rect.height());
+    let lens = crate::cast::lens(&app.stage, &app.studio.project, rect.width() / rect.height());
     app.view.last = Some((rect, lens));
     let texture = draw(app, ui.ctx(), slot, rect, lens);
     if matches!(app.studio.project.settings.capture, 1 | 2) && app.cast.has_screens() {
@@ -315,7 +312,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     if response.dragged() && delta != Vec2::ZERO {
         match app.view.drag {
             Some(Drag::Turn) => camera(app, &|c| orbit(c, delta)),
-            Some(Drag::Pan) => camera(app, &|c| c.target -= wide(delta) * camera_units),
+            Some(Drag::Pan) => camera(app, &|c| c.pan(-delta.x * camera_units, delta.y * camera_units)),
             Some(Drag::Zoom) => camera(app, &|c| c.distance += delta.y * 0.1 * (1.0 + c.distance.abs() * 0.05)),
             Some(Drag::Ring(axis, along)) => turn(
                 app,
@@ -395,7 +392,9 @@ fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, units: f32) {
         if turns {
             camera.rotation[axis] += by * 0.01;
         } else {
-            camera.target[axis] += by * units;
+            let mut place = camera.place();
+            place[axis] += by * units;
+            camera.set_place(place);
         }
         return;
     }
@@ -472,10 +471,9 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         return;
     }
     if app.studio.target == Target::Stage {
-        // Точка, на которую смотрит камера.
-        if settings.axes
-            && let Some(p) = spot(lens, rect, target)
-        {
+        // Точка, на которую смотрит камера, или кость, за которой она следит.
+        let target = app.stage.camera_bone(&app.studio.project).unwrap_or(target);
+        if let Some(p) = spot(lens, rect, target) {
             let pink = Color32::from_rgb(240, 20, 90);
             painter.circle_stroke(p, 7.5, Stroke::new(1.5, pink));
             painter.circle_filled(p, 4.5, pink);

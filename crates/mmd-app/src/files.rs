@@ -9,11 +9,14 @@ use pmx_render::PrepareOptions;
 
 use crate::cast::Ready;
 
+/// Файл, сам проект и всё, что в нём надо показать.
+pub type Loaded = (PathBuf, Opened, Vec<(u32, Ready)>);
+
 pub enum Done {
     Model(Box<Ready>),
     /// Аксессуар и его место, если открыт `.vac`.
     Accessory(Box<Ready>, Option<Vac>),
-    Project(Box<(PathBuf, Opened, Vec<(u32, Ready)>)>),
+    Project(Box<Loaded>),
     /// Текстуры и модели, которых не хватало для показа.
     Figures(Vec<(u32, Ready)>),
     /// Человек передумал.

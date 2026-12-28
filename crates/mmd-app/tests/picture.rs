@@ -25,7 +25,7 @@ fn a_frame_of_a_real_project() {
     let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false, finish: true };
     cast.update(&gpu.device, &gpu.queue, &gpu.renderer, &project, &stage, shown);
     let target = RenderTarget::new(&gpu.device, w, h);
-    let lens = lens(&project.camera_now, stage.camera_target(&project), w as f32 / h as f32);
+    let lens = lens(&stage, &project, w as f32 / h as f32);
     let pixels = read_back(&gpu.device, &gpu.queue, &target, |encoder| {
         cast.render(&gpu.device, &gpu.queue, &gpu.renderer, encoder, &target, &project, lens, shown, &Default::default());
     })

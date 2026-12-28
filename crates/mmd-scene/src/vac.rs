@@ -64,11 +64,11 @@ mod tests {
 
     #[test]
     fn six_lines_are_read_and_the_rest_is_a_comment() {
-        let text = "ネギ\r\nsub\\negi.x\r\n1.5\r\n0.5,-1.0,0.0\r\n0.0, 0.0, 3.14\r\n左手首\r\n\r\n// 1,2\r\n";
+        let text = "ネギ\r\nsub\\negi.x\r\n1.5\r\n0.5,-1.0,0.0\r\n0.0, 0.0, 2.5\r\n左手首\r\n\r\n// 1,2\r\n";
         let vac = Vac::parse(text, Path::new("dir")).unwrap();
         assert_eq!((vac.name.as_str(), vac.bone.as_str(), vac.scale), ("ネギ", "左手首", 1.5));
         assert_eq!(vac.file, Path::new("dir").join("sub/negi.x"));
-        assert_eq!((vac.position, vac.rotation), (Vec3::new(0.5, -1.0, 0.0), Vec3::new(0.0, 0.0, 3.14)));
+        assert_eq!((vac.position, vac.rotation), (Vec3::new(0.5, -1.0, 0.0), Vec3::new(0.0, 0.0, 2.5)));
         assert!(Vac::parse("ネギ\nnegi.x\nмного", Path::new("")).is_none());
     }
 }

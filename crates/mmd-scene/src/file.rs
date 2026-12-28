@@ -276,10 +276,15 @@ impl Project {
             (model.edge_width, model.additive, model.self_shadow) = (source.edge_width, source.additive != 0, source.self_shadow != 0);
         }
 
+        // У следящей камеры третье число места и есть расстояние.
+        let apart = |follow: Option<BoneRef>, [x, y, z]: [f32; 3], distance: f32| match follow {
+            Some(_) => (Vec3::new(x, y, 0.0), z),
+            None => (Vec3::new(x, y, z), distance),
+        };
         let camera = |k: &pmm::CameraKey| CameraValue {
-            target: k.position.into(),
+            target: apart(bone_ref(k.follow), k.position, k.distance).0,
             rotation: k.rotation.into(),
-            distance: k.distance,
+            distance: apart(bone_ref(k.follow), k.position, k.distance).1,
             fov: k.fov as f32,
             flat: k.flat != 0,
             follow: bone_ref(k.follow),
@@ -370,8 +375,7 @@ impl Project {
         // Нынешнее положение в файле лежит отдельно от ключей: незаписанные правки возвращаются вместе с проектом.
         project.seek_stage(frame as f32);
         let now = &pmm.camera_now;
-        project.camera_now.target = now.eye.into();
-        project.camera_now.distance = now.target[2];
+        (project.camera_now.target, project.camera_now.distance) = apart(project.camera_now.follow, now.eye, now.target[2]);
         project.camera_now.rotation = now.rotation.into();
         project.camera_now.flat = now.flat != 0;
         project.camera_now.fov = pmm.layout.fov;
@@ -532,7 +536,7 @@ impl Project {
                         let v = &k.value;
                         let key = pmm::CameraKey {
                             distance: v.distance,
-                            position: v.target.to_array(),
+                            position: v.stored(),
                             rotation: v.rotation.to_array(),
                             follow: link(v.follow),
                             curves: v.curves,
@@ -545,7 +549,7 @@ impl Project {
                     .collect(),
             ]),
             camera_now: pmm::CameraNow {
-                eye: camera.target.to_array(),
+                eye: camera.stored(),
                 target: [0.0, 0.0, camera.distance],
                 rotation: camera.rotation.to_array(),
                 flat: flag(camera.flat),
@@ -805,7 +809,7 @@ pub fn camera_vmd(project: &Project) -> Option<Vmd> {
     let cameras = project.camera.selected().map(|(frame, v)| vmd::CameraKey {
         frame,
         distance: v.distance,
-        position: v.target.to_array(),
+        position: v.stored(),
         rotation: v.rotation.to_array(),
         interpolation: camera_table(&v.curves),
         fov: v.fov.round() as u32,

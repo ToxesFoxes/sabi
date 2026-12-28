@@ -295,7 +295,8 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
         let (tip, side) = (m + d * 10.0, vec2(d.y, d.x) * 5.0);
         painter.add(Shape::convex_polygon(vec![tip, m + d * 5.0 + side, m + d * 5.0 - side], green, Stroke::NONE));
     }
-    let units = app.view.last.map_or(0.05, |(rect, lens)| lens.units_per_pixel(app.studio.project.camera_now.target, rect.height()));
+    let units =
+        app.view.last.map_or(0.05, |(rect, lens)| lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height()));
     for (i, centre) in [at, m].into_iter().enumerate() {
         let id = egui::Id::unique(("значок камеры", i));
         let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
@@ -304,8 +305,8 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
             let camera = &mut app.studio.project.camera_now;
             if i == 0 {
                 camera.distance += -delta.y * 0.1 * (1.0 + camera.distance.abs() * 0.05);
-            } else if let Some((_, lens)) = app.view.last {
-                camera.target -= (lens.right() * delta.x - lens.up() * delta.y) * units;
+            } else {
+                camera.pan(-delta.x * units, delta.y * units);
             }
         }
     }
@@ -325,7 +326,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
     let (mut place, mut angles, able) = match bone.filter(|_| !stage) {
         Some((b, selected)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), selected),
-        None => (app.studio.project.camera_now.target.to_array(), app.studio.project.camera_now.angles(), stage),
+        None => (app.studio.project.camera_now.place(), app.studio.project.camera_now.angles(), stage),
     };
     word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
     word(c, 397.0, 42.0, t!("угол"));
@@ -348,15 +349,17 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         }
     }
     if stage {
-        let pulled = c.grip(t!("расстояние"), c.at(x + 579.0, y + 5.0, 36.0, 21.0), t!("даль"), Color32::BLACK, true);
+        // У следящей камеры расстояние — это Z.
+        let free = app.studio.project.camera_now.follow.is_none();
+        let pulled = c.grip(t!("расстояние"), c.at(x + 579.0, y + 5.0, 36.0, 21.0), t!("даль"), Color32::BLACK, free);
         app.studio.project.camera_now.distance -= pulled * 0.1;
-        let distance = -app.studio.project.camera_now.distance;
-        if let Some(v) = c.number(t!("расстояние"), c.at(x + 616.0, y + 11.0, 53.0, 14.0), distance, 2, true) {
+        let distance = if free { -app.studio.project.camera_now.distance } else { 0.0 };
+        if let Some(v) = c.number(t!("расстояние"), c.at(x + 616.0, y + 11.0, 53.0, 14.0), distance, 2, free) {
             app.studio.project.camera_now.distance = -v;
         }
     }
     if changed && stage {
-        app.studio.project.camera_now.target = place.into();
+        app.studio.project.camera_now.set_place(place);
         app.studio.project.camera_now.set_angles(angles);
     } else if changed {
         let value = (place.into(), mmd_scene::angles_to_rotation(angles));
@@ -616,8 +619,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
             let m = &app.studio.project.models[i];
             BoneRef { model: m.id, bone: m.asset.bone("センター").unwrap_or(0) }
         });
-        app.studio.project.camera_now.follow = to;
-        app.studio.project.camera_now.target = if to.is_some() { Default::default() } else { pmx_render::glam::vec3(0.0, 10.0, 0.0) };
+        app.hold_camera(to);
     }
     let bones: Vec<String> = follow
         .and_then(|f| app.studio.project.model(f.model))

@@ -19,7 +19,7 @@ use crate::sound::{FPS, Wave};
 /// Нарисовать нынешнюю сцену без сетки и значков.
 pub fn frame(app: &mut App, target: &RenderTarget) -> Result<image::RgbaImage, String> {
     let project = &app.studio.project;
-    let lens = crate::cast::lens(&project.camera_now, app.stage.camera_target(project), target.width as f32 / target.height as f32);
+    let lens = crate::cast::lens(&app.stage, project, target.width as f32 / target.height as f32);
     let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true };
     let (device, queue) = (&app.gpu.device, &app.gpu.queue);
     let pixels = read_back(device, queue, target, |encoder| {

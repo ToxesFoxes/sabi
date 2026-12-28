@@ -518,9 +518,9 @@ fn stage(app: &mut App, ui: &mut Ui) {
 fn camera(app: &mut App, ui: &mut Ui) {
     let mut now = app.studio.project.camera_now;
     let before = now;
-    let (mut place, mut angles, mut distance) = (now.target.to_array(), now.angles(), -now.distance);
+    let (mut place, mut angles, mut distance) = (now.place(), now.angles(), -now.distance);
     if axes(ui, t!("место"), &mut place, 0.05, 2) {
-        now.target = place.into();
+        now.set_place(place);
     }
     if axes(ui, t!("угол"), &mut angles, 0.5, 1) {
         now.set_angles(angles);
@@ -540,9 +540,9 @@ fn camera(app: &mut App, ui: &mut Ui) {
         now.flat = !deep;
     }
     ui.label(t!("за какой костью"));
-    now.follow = holder(app, ui, "камера", t!("нет"), now.follow);
-    if now.follow.is_some() != before.follow.is_some() {
-        now.target = if now.follow.is_some() { Default::default() } else { pmx_render::glam::vec3(0.0, 10.0, 0.0) };
+    let to = holder(app, ui, "камера", t!("нет"), now.follow);
+    if to != now.follow {
+        now = app.held_camera(now, to);
     }
     if now != before {
         app.studio.edit_along(2, |s| s.project.camera_now = now);

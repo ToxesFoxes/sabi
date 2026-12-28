@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::backdrop::Backs;
-use mmd_scene::{Accessory, Asset, CameraValue, Id, Model, Project, Stage};
+use mmd_scene::{Accessory, Asset, Id, Model, Project, Stage};
 use pmx_anim::{Pose, deform, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
@@ -374,9 +374,10 @@ impl Figure {
     }
 }
 
-/// Объектив по камере сцены; `target` — точка, на которую она смотрит.
-pub fn lens(camera: &CameraValue, target: Vec3, aspect: f32) -> Lens {
-    Lens::new(target, camera.turn(), -camera.distance, camera.fov, camera.flat, aspect)
+/// Объектив по камере сцены.
+pub fn lens(stage: &Stage, project: &Project, aspect: f32) -> Lens {
+    let camera = &project.camera_now;
+    Lens::new(stage.camera_target(project), stage.camera_turn(project), -camera.distance, camera.fov, camera.flat, aspect)
 }
 
 /// Сетка MMD: серые линии через 5 единиц, ось X красная, Y зелёная, Z синяя.

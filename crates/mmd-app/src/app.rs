@@ -528,6 +528,25 @@ impl App {
         if self.play.is_some() && self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics }
     }
 
+    /// Привязать камеру к кости или отвязать. Картинка по возможности не прыгает: углы и расстояние
+    /// остаются, а отвязанная камера смотрит туда же, куда смотрела.
+    pub(crate) fn held_camera(&self, mut camera: mmd_scene::CameraValue, to: Option<mmd_scene::BoneRef>) -> mmd_scene::CameraValue {
+        if camera.follow.is_some() != to.is_some() {
+            if to.is_some() {
+                camera.target = Default::default();
+            } else {
+                camera.target = self.stage.camera_target(&self.studio.project);
+                camera.set_turn(self.stage.camera_turn(&self.studio.project));
+            }
+        }
+        camera.follow = to;
+        camera
+    }
+
+    pub(crate) fn hold_camera(&mut self, to: Option<mmd_scene::BoneRef>) {
+        self.studio.project.camera_now = self.held_camera(self.studio.project.camera_now, to);
+    }
+
     pub(crate) fn shown(&self) -> Shown {
         Shown {
             axes: self.studio.project.settings.axes,
@@ -565,6 +584,15 @@ impl App {
         self.stage.update(project, mode, staging);
         if mode == PhysicsMode::Trace {
             self.stage.trace(&mut self.studio.project);
+        }
+        self.redraw();
+    }
+
+    /// Прожить столько секунд физики на месте: для снимков.
+    pub fn rest(&mut self, seconds: f32) {
+        let mode = self.physics();
+        for _ in 0..(seconds * 60.0) as u32 {
+            self.stage.update(&self.studio.project, mode, Staging::Advance(1.0 / 60.0));
         }
         self.redraw();
     }

@@ -80,10 +80,26 @@ impl Stage {
         base * crate::project::Accessory::local(place)
     }
 
-    /// Точка, на которую смотрит камера: у следящей она отсчитывается от кости.
+    /// Поворот камеры в сцене: следящая поворачивается вместе с костью.
+    pub fn camera_turn(&self, project: &Project) -> glam::Quat {
+        let camera = &project.camera_now;
+        let bone = camera.follow.and_then(|f| self.bone(f)).map(|m| m.to_scale_rotation_translation().1);
+        bone.unwrap_or_default() * camera.turn()
+    }
+
+    /// Точка, на которую смотрит камера: у следящей она отсчитывается от кости в осях камеры.
     pub fn camera_target(&self, project: &Project) -> Vec3 {
         let camera = &project.camera_now;
-        camera.follow.and_then(|f| self.bone(f)).map_or(Vec3::ZERO, |m| m.w_axis.truncate()) + camera.target
+        match self.camera_bone(project) {
+            Some(bone) => bone + self.camera_turn(project) * camera.target,
+            None => camera.target,
+        }
+    }
+
+    /// Где кость, за которой следит камера.
+    pub fn camera_bone(&self, project: &Project) -> Option<Vec3> {
+        let bone = project.camera_now.follow.and_then(|f| self.bone(f))?;
+        Some(bone.w_axis.truncate())
     }
 
     /// Положение тела физики в сцене: номер модели считается по порядку расчёта.

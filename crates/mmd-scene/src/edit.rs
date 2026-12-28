@@ -730,6 +730,30 @@ impl Studio {
 
 impl CameraValue {
     /// Углы, как их показывает панель: градусы, X с обратным знаком.
+    /// Три числа места, как их показывает MMD: у следящей камеры третье — расстояние до кости.
+    pub fn place(&self) -> [f32; 3] {
+        [self.target.x, self.target.y, if self.follow.is_some() { -self.distance } else { self.target.z }]
+    }
+
+    pub fn set_place(&mut self, [x, y, z]: [f32; 3]) {
+        if self.follow.is_some() {
+            (self.target, self.distance) = (Vec3::new(x, y, 0.0), -z);
+        } else {
+            self.target = Vec3::new(x, y, z);
+        }
+    }
+
+    /// Место, как оно лежит в файлах: третье число следящей камеры повторяет расстояние.
+    pub(crate) fn stored(&self) -> [f32; 3] {
+        [self.target.x, self.target.y, if self.follow.is_some() { self.distance } else { self.target.z }]
+    }
+
+    /// Сдвинуть камеру вправо и вверх в её собственных осях.
+    pub fn pan(&mut self, right: f32, up: f32) {
+        let by = Vec3::new(right, up, 0.0);
+        self.target += if self.follow.is_some() { by } else { self.turn() * by };
+    }
+
     pub fn angles(&self) -> [f32; 3] {
         let r = self.rotation;
         [-r.x, r.y, r.z].map(|v| v.to_degrees() + 0.0)
@@ -744,5 +768,10 @@ impl CameraValue {
     pub fn turn(&self) -> Quat {
         let r = self.rotation;
         Quat::from_rotation_y(-r.y) * Quat::from_rotation_x(-r.x) * Quat::from_rotation_z(-r.z)
+    }
+
+    pub fn set_turn(&mut self, turn: Quat) {
+        let (y, x, z) = turn.to_euler(glam::EulerRot::YXZ);
+        self.rotation = -Vec3::new(x, y, z);
     }
 }

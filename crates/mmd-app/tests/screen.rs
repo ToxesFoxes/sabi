@@ -41,7 +41,10 @@ fn shot() {
             harness.state_mut().run(*command, &ctx);
         }
     }
-    (0..6).for_each(|_| harness.step());
+    // Первый кадр ставит сцену, дальше физика успокаивается, как в окне.
+    harness.step();
+    harness.state_mut().rest(get("SABI_REST").and_then(|s| s.parse().ok()).unwrap_or(3.0));
+    (0..5).for_each(|_| harness.step());
     harness.render().unwrap().save(out).unwrap();
     let _ = std::fs::remove_file(settings);
 }
