@@ -2595,3 +2595,5 @@ Pin Вершины = Pin vertices
 Объединить материалы = Merge the materials
 Дублировать материалы = Duplicate the materials
 Вставить свойства материала = Paste the material properties
+Видеопамяти не хватает: уменьшено текстур — {} = Not enough video memory: {} textures were made smaller
+Видеокарта не справилась: сохраните модель под новым именем и перезапустите программу. {} = The video card could not cope: save the model under a new name and restart the program. {}

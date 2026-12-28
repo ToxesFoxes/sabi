@@ -11,6 +11,7 @@ mod gpu;
 mod headless;
 pub mod pick;
 mod prepare;
+mod refusal;
 pub mod shapes;
 
 pub use camera::Camera;
@@ -25,4 +26,5 @@ pub use prepare::{
     LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, Strokes, TextureImage, TextureKey, describe_materials,
     geometry, load_texture, prepare, visible_faces,
 };
+pub use refusal::{caught, shrunk};
 pub use wgpu;

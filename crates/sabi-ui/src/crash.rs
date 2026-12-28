@@ -14,8 +14,8 @@ struct Run {
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
-/// Ошибки видеокарты, о которых человеку ещё не сказали.
-static TROUBLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Ошибки видеокарты: все разные с начала работы и те, о которых человеку ещё не сказали.
+static TROUBLES: Mutex<(Vec<String>, Vec<String>)> = Mutex::new((Vec::new(), Vec::new()));
 
 /// Отчёт о прошлом запуске, который оборвался.
 static LEFT: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -72,25 +72,36 @@ fn put(text: &str) {
     let _ = run.file.flush();
 }
 
-/// Запомнить ошибку, после которой можно работать дальше.
+/// Сколько разных ошибок записывать: дальше они только повторяют друг друга.
+const TOLD: usize = 60;
+
+/// Запомнить ошибку, после которой можно работать дальше. Одна и та же приходит каждый кадр,
+/// поэтому записывается и показывается один раз, а человеку говорят только о первой: остальные — её следствия.
 pub fn trouble(text: String) {
-    note(format!("ошибка: {text}"));
-    if let Ok(mut all) = TROUBLES.lock()
-        && !all.contains(&text)
-    {
-        all.push(text);
+    let Ok(mut troubles) = TROUBLES.lock() else { return };
+    let (all, fresh) = &mut *troubles;
+    if all.len() >= TOLD || all.contains(&text) {
+        return;
     }
+    note(format!("ошибка: {text}"));
+    if all.is_empty() {
+        fresh.push(text.clone());
+    }
+    all.push(text);
 }
 
-/// Забрать ошибки, о которых ещё не говорили.
+/// Забрать ошибку, о которой ещё не говорили.
 pub fn troubles() -> Vec<String> {
-    TROUBLES.lock().map(|mut all| std::mem::take(&mut *all)).unwrap_or_default()
+    TROUBLES.lock().map(|mut all| std::mem::take(&mut all.1)).unwrap_or_default()
 }
 
-/// Обычный выход: рассказывать не о чем.
+/// Обычный выход. Если всё шло гладко, запись не нужна, а после ошибок она остаётся: по ней их и ищут.
 pub fn finish() {
-    if let Some(run) = RUN.lock().ok().and_then(|mut r| r.take()) {
-        drop(run.file);
+    let Some(run) = RUN.lock().ok().and_then(|mut r| r.take()) else { return };
+    drop(run.file);
+    let clean = TROUBLES.lock().is_ok_and(|all| all.0.is_empty());
+    let kept = run.path.with_file_name(run.path.file_name().unwrap_or_default().to_string_lossy().replace("-run-", "-errors-"));
+    if clean || std::fs::rename(&run.path, kept).is_err() {
         let _ = std::fs::remove_file(run.path);
     }
 }
@@ -118,9 +129,11 @@ fn left(folder: &Path, name: &str) -> Option<PathBuf> {
             found = Some(report);
         }
     }
-    let reports = list(&format!("{name}-crash-"));
-    for old in &reports[..reports.len().saturating_sub(KEPT)] {
-        let _ = std::fs::remove_file(old);
+    for kind in ["crash", "errors"] {
+        let reports = list(&format!("{name}-{kind}-"));
+        for old in &reports[..reports.len().saturating_sub(KEPT)] {
+            let _ = std::fs::remove_file(old);
+        }
     }
     found
 }
@@ -218,11 +231,19 @@ mod tests {
                 "native" => unsafe { std::ptr::null_mut::<u32>().add(4).write_volatile(1) },
                 "abort" => std::process::abort(),
                 "panic" => panic!("нарочно"),
+                "errors" => {
+                    for text in ["нет памяти", "текстура негодна", "нет памяти", "текстура негодна"]
+                    {
+                        trouble(text.into());
+                    }
+                    assert_eq!((troubles(), troubles()), (vec!["нет памяти".to_owned()], vec![]));
+                    finish();
+                }
                 _ => finish(),
             }
             return;
         }
-        for (kind, trace) in [("native", "0xC0000005"), ("panic", "нарочно"), ("abort", "открываю сцену"), ("clean", "")]
+        for (kind, trace) in [("native", "0xC0000005"), ("panic", "нарочно"), ("abort", "открываю сцену"), ("clean", ""), ("errors", "")]
         {
             let folder = folder(kind);
             let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -232,9 +253,16 @@ mod tests {
                 .output()
                 .unwrap()
                 .status;
-            assert_eq!(status.success(), kind == "clean", "{kind}");
+            let quiet = matches!(kind, "clean" | "errors");
+            assert_eq!(status.success(), quiet, "{kind}");
+            let kept = std::fs::read_dir(&folder).unwrap().flatten().find(|e| e.file_name().to_string_lossy().contains("-errors-"));
+            assert_eq!(kept.is_some(), kind == "errors", "{kind}");
+            if let Some(kept) = kept {
+                let text = std::fs::read_to_string(kept.path()).unwrap();
+                assert_eq!((text.matches("нет памяти").count(), text.matches("негодна").count()), (1, 1), "{text}");
+            }
             let report = left(&folder, "test");
-            assert_eq!(report.is_some(), kind != "clean", "{kind}");
+            assert_eq!(report.is_some(), !quiet, "{kind}");
             if let Some(report) = report {
                 let text = std::fs::read_to_string(report).unwrap();
                 assert!(text.contains("Проба 1.0") && text.contains("открываю сцену") && text.contains(trace), "{kind}: {text}");

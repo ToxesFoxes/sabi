@@ -801,9 +801,15 @@ impl App {
 
         // Цель отрисовки пересоздаётся при изменении размера вида.
         let device = &self.gpu.device;
-        let fits = self.viewports[pane].as_ref().is_some_and(|v| v.target.width == width && v.target.height == height);
+        let fits = self.viewports[pane].as_ref().is_some_and(|v| v.asked == (width, height));
         if !fits {
-            let target = RenderTarget::new(device, width, height);
+            let target = match RenderTarget::fitting(device, width, height, pmx_render::Quality::default()) {
+                Ok(target) => target,
+                Err(e) => {
+                    sabi_ui::crash::trouble(format!("3D-вид {width}×{height}: {e}"));
+                    return;
+                }
+            };
             let mut egui_renderer = self.gpu.renderer.write();
             let texture = match self.viewports[pane].take() {
                 Some(old) => {
@@ -812,7 +818,7 @@ impl App {
                 }
                 None => egui_renderer.register_native_texture(device, &target.color_view, wgpu::FilterMode::Linear),
             };
-            self.viewports[pane] = Some(Viewport { target, texture });
+            self.viewports[pane] = Some(Viewport { asked: (width, height), target, texture });
         }
         let picture = if pane == 0 { self.effect_picture(ui, rect, (width, height)) } else { None };
         let Some(viewport) = &self.viewports[pane] else { return };

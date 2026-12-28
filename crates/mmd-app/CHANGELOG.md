@@ -4,6 +4,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- When the video card runs out of memory, for example on opening a heavy project, the scene is drawn with smaller textures or at a lower resolution. Before, the frame failed and a new error window opened for every frame.
+- An error of the video card is shown once, with its first cause, and the log of such a run is kept in the `reports` folder.
 - As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.
 - The pressed bone button is saved in the project and restored from it.
 - AutoLuminous and other glow, blur and sketch effects (ikDiffusion, ikDryBrush, Stillness, p_GrayBlue) now give the same picture as in MikuMikuDance with MikuMikuEffect. Before, blurs were spread too wide and glow could be missing or wash out the model.

@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- When the video card runs out of memory, textures or the 3D view become smaller; before, the program closed. The log of a run with such errors is kept in the `reports` folder.
 - The ten standard toon ramps have exactly the shades of MikuMikuDance; before, they were approximate.
 - With self shadow on, materials are shaded as in MikuMikuDance, including those that do not receive shadows.
 - Models no longer lose their textures under ray-mmd and other effects when self shadow is on.

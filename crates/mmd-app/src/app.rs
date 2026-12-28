@@ -219,7 +219,12 @@ impl App {
 
     /// Показать ошибку отдельным окном: её нельзя пропустить.
     pub(crate) fn fail(&mut self, text: impl Into<String>) {
-        self.dialogs.push(Dialog::Message(text.into()));
+        let text = text.into();
+        sabi_ui::crash::note(format!("сообщение: {text}"));
+        // Одно и то же сообщение не складывается в стопку.
+        if !self.dialogs.iter().any(|d| matches!(d, Dialog::Message(shown) if *shown == text)) {
+            self.dialogs.push(Dialog::Message(text));
+        }
     }
 
     // ─────────────── файлы ───────────────
@@ -883,7 +888,14 @@ impl eframe::App for App {
         }
         self.poll(&ctx);
         for text in sabi_ui::crash::troubles() {
-            self.fail(t!("Ошибка видеокарты: {}", text));
+            let memory = if text.contains("Memory") { t!("Ей не хватило памяти.") } else { "" };
+            let advice = t!("Сохраните проект под новым именем и перезапустите программу. Подробности останутся в журнале.");
+            self.fail(format!("{} {memory}\n{advice}\n\n{text}", t!("Видеокарта не справилась со сценой.")));
+        }
+        let shrunk = pmx_render::shrunk();
+        if shrunk > 0 {
+            sabi_ui::crash::note(format!("видеопамяти не хватило: уменьшено текстур {shrunk}"));
+            self.say(t!("Видеопамяти не хватает: уменьшено текстур — {}", shrunk));
         }
         self.drops(&ctx);
         self.keys(&ctx);

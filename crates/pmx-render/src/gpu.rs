@@ -251,7 +251,7 @@ impl RenderTarget {
 
 impl RenderTarget {
     /// Куда рисовать и куда сводить сглаженное.
-    fn attachment(&self, load: wgpu::LoadOp<wgpu::Color>, store: wgpu::StoreOp) -> wgpu::RenderPassColorAttachment<'_> {
+    pub(crate) fn attachment(&self, load: wgpu::LoadOp<wgpu::Color>, store: wgpu::StoreOp) -> wgpu::RenderPassColorAttachment<'_> {
         let ops = |store| wgpu::Operations { load, store };
         match &self.msaa_view {
             Some(view) => {
@@ -1557,31 +1557,40 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
 }
 
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, mips: &[impl AsRef<[u8]>]) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let create = |level: usize| {
+        let size = wgpu::Extent3d { width: (width >> level).max(1), height: (height >> level).max(1), depth_or_array_layers: 1 };
+        (empty_texture(device, size, mips.len() - level), level)
+    };
+    // Не поместилась — берутся уровни помельче: лучше размытая ткань, чем пустой кадр.
+    let (texture, first) = crate::refusal::lighter(device, mips.len(), create).unwrap_or_else(|| create(mips.len() - 1));
+    let (width, height, mips) = ((width >> first).max(1), (height >> first).max(1), &mips[first..]);
+    fill_texture(queue, &texture, width, height, mips);
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn empty_texture(device: &wgpu::Device, size: wgpu::Extent3d, levels: usize) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("текстура"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: mips.len() as u32,
+        size,
+        mip_level_count: levels as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    })
+}
+
+fn fill_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, width: u32, height: u32, mips: &[impl AsRef<[u8]>]) {
     for (level, pixels) in mips.iter().enumerate() {
         let (w, h) = ((width >> level).max(1), (height >> level).max(1));
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: level as u32,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             pixels.as_ref(),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Сетка на полу с шагом 5 единиц и цветные оси.

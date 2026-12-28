@@ -327,6 +327,7 @@ pub fn bind_to_nearest(pmx: &mut Pmx, vertices: &[usize], bones: &[usize], how: 
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 

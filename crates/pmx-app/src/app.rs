@@ -338,6 +338,8 @@ impl OpenModel {
 
 /// Текстура, в которую рисуется 3D-вид, и её номер в интерфейсе.
 struct Viewport {
+    /// Какой размер просили: при нехватке видеопамяти кадр бывает мельче.
+    asked: (u32, u32),
     target: RenderTarget,
     texture: egui::TextureId,
 }
@@ -711,6 +713,13 @@ impl App {
         if app.settings.check_updates && app.screenshot.is_none() {
             app.check_updates(false, &cc.egui_ctx);
         }
+        if app.settings_path.is_some() {
+            let info = app.gpu.adapter.get_info();
+            sabi_ui::crash::note(format!("видеокарта: {} ({}, {:?})", info.name, info.driver_info, info.backend));
+            // Обычно такая ошибка закрывает программу. Лучше неверный кадр, чем потерянная модель.
+            app.gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| sabi_ui::crash::trouble(e.to_string())));
+            app.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
+        }
         if let Some(report) = sabi_ui::crash::last() {
             app.error = Some(t!("В прошлый раз программа закрылась из-за ошибки. Отчёт: {}", report.display()));
         }
@@ -837,6 +846,14 @@ impl eframe::App for App {
             && let Some(message) = skeleton::windows(&ctx, model, &mut self.skeleton)
         {
             self.notice = Some((message, Instant::now()));
+        }
+        for text in sabi_ui::crash::troubles() {
+            self.error = Some(t!("Видеокарта не справилась: сохраните модель под новым именем и перезапустите программу. {}", text));
+        }
+        let shrunk = pmx_render::shrunk();
+        if shrunk > 0 {
+            sabi_ui::crash::note(format!("видеопамяти не хватило: уменьшено текстур {shrunk}"));
+            self.notice = Some((t!("Видеопамяти не хватает: уменьшено текстур — {}", shrunk), Instant::now()));
         }
         self.windows_ui(&ctx);
         self.layout_window(&ctx);

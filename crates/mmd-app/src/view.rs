@@ -1,5 +1,7 @@
 //! 3D-вид: кадр сцены, камера мышью, выбор костей, кольца поворота и стрелки сдвига.
 
+use std::time::Instant;
+
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
     self, Align2, Color32, Event, FontId, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
@@ -68,6 +70,8 @@ enum Drag {
 struct Viewport {
     /// Нарисована прежним отрисовщиком: нужна новая цель.
     stale: bool,
+    /// Какой размер просили: при нехватке видеопамяти кадр бывает мельче.
+    asked: (u32, u32),
     target: RenderTarget,
     texture: egui::TextureId,
 }
@@ -76,6 +80,8 @@ struct Viewport {
 pub struct View {
     pub ctx: Option<egui::Context>,
     targets: [Option<Viewport>; 2],
+    /// Когда видеокарта отказалась дать место под кадр.
+    refused: Option<Instant>,
     pub wireframe: bool,
     pub ghost: bool,
     pub hide_models: bool,
@@ -123,13 +129,28 @@ pub fn fit(area: Rect, size: [u32; 2]) -> Rect {
 }
 
 /// Нарисовать кадр сцены в текстуру окна номер `slot`.
-fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens) -> egui::TextureId {
+fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens) -> Option<egui::TextureId> {
     let scale = ctx.pixels_per_point();
     let limit = app.gpu.device.limits().max_texture_dimension_2d;
     let [w, h] = [rect.width(), rect.height()].map(|v| ((v * scale).round() as u32).clamp(1, limit));
     let device = &app.gpu.device;
-    if app.view.targets[slot].as_ref().is_none_or(|v| v.stale || (v.target.width, v.target.height) != (w, h)) {
-        let target = RenderTarget::with(device, w, h, app.quality);
+    if app.view.targets[slot].as_ref().is_none_or(|v| v.stale || v.asked != (w, h)) {
+        // Просить каждый кадр незачем: память освобождается не так быстро.
+        if app.view.refused.is_some_and(|at| at.elapsed().as_secs_f32() < 1.0) {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            return None;
+        }
+        let target = match RenderTarget::fitting(device, w, h, app.quality) {
+            Ok(target) => target,
+            Err(e) => {
+                sabi_ui::crash::trouble(format!("3D-вид {w}×{h}: {e}"));
+                app.view.refused = Some(Instant::now());
+                return None;
+            }
+        };
+        app.view.refused = None;
+        sabi_ui::crash::note(format!("3D-вид {}×{} из {w}×{h}", target.width, target.height));
+        let smaller = target.width < w;
         let mut egui = app.gpu.renderer.write();
         let texture = match app.view.targets[slot].take() {
             Some(old) => {
@@ -138,8 +159,13 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
             }
             None => egui.register_native_texture(device, &target.color_view, wgpu::FilterMode::Linear),
         };
-        app.view.targets[slot] = Some(Viewport { stale: false, target, texture });
+        app.view.targets[slot] = Some(Viewport { stale: false, asked: (w, h), target, texture });
+        drop(egui);
+        if smaller {
+            app.say(t!("Видеопамяти не хватает: сцена рисуется мельче"));
+        }
     }
+    let [w, h] = app.view.targets[slot].as_ref().map_or([w, h], |v| [v.target.width, v.target.height]);
     let shown = app.shown();
     let whole = app.effect_frame(slot, lens, [w, h], shown, ctx);
     let device = &app.gpu.device;
@@ -158,7 +184,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
         whole.as_ref(),
     );
     app.gpu.queue.submit([encoder.finish()]);
-    view.texture
+    Some(view.texture)
 }
 
 /// Показать сцену в отведённом месте вместе со значками и мышью.
@@ -184,7 +210,15 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
         // Кадр виден на текстурах самого кадра: он меняется, даже когда в сцене всё стоит.
         ui.ctx().request_repaint();
     }
-    ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    match texture {
+        Some(texture) => {
+            ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            let text = t!("Видеокарте не хватает памяти, чтобы нарисовать сцену");
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), Color32::WHITE);
+        }
+    }
     overlay(app, ui, rect, &lens, target);
 }
 

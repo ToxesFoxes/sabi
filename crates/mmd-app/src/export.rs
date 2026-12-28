@@ -53,9 +53,15 @@ fn clean(pixels: &mut [u8], background: [f32; 3]) {
     }
 }
 
+/// Цель отрисовки ровно такого размера: картинка мельче заказанной никому не нужна.
+fn whole(app: &App, [w, h]: [u32; 2]) -> Result<RenderTarget, String> {
+    let made = pmx_render::caught(&app.gpu.device, || RenderTarget::with(&app.gpu.device, w, h, app.quality));
+    made.map_err(|e| t!("видеокарта не может нарисовать картинку {}×{}: {}", w, h, e))
+}
+
 pub fn picture(app: &mut App, path: &Path) -> Result<(), String> {
     let [w, h] = app.studio.project.settings.size;
-    let target = RenderTarget::with(&app.gpu.device, w, h, app.quality);
+    let target = whole(app, [w, h])?;
     let solid = |e: &std::ffi::OsStr| ["jpg", "jpeg", "bmp"].iter().any(|s| e.eq_ignore_ascii_case(s));
     // Как MMD: на месте фона — прозрачность. JPEG и BMP её не знают.
     let transparent = !path.extension().is_some_and(solid);
@@ -214,7 +220,7 @@ impl Export {
         let frames = plan.to.saturating_sub(plan.from);
         Ok(Self {
             path: path.to_owned(),
-            target: RenderTarget::with(&app.gpu.device, size[0], size[1], app.quality),
+            target: whole(app, size)?,
             send: Some(send),
             writer: Some(writer),
             sound,
