@@ -33,7 +33,11 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
 impl Form<'_> {
     /// Полоса меню вверху окна.
     pub(super) fn menus(&mut self, width: f32, draw: impl FnOnce(&mut Ui)) {
-        let rect = self.at(4.0, 1.0, width - 8.0, 21.0);
+        self.menus_at(4.0, width - 8.0, draw);
+    }
+
+    pub(super) fn menus_at(&mut self, x: f32, width: f32, draw: impl FnOnce(&mut Ui)) {
+        let rect = self.at(x, 1.0, width, 21.0);
         let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt("меню окна").max_rect(rect));
         child.horizontal(|ui| {
             ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;

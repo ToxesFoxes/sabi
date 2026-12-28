@@ -748,6 +748,13 @@ impl App {
         self.model.as_ref().map_or((&[], &[]), |m| (&m.hidden, &m.masked))
     }
 
+    /// Выбрать ровно эти вершины.
+    pub fn pick_vertices(&mut self, vertices: impl IntoIterator<Item = usize>) {
+        if let Some(model) = &mut self.model {
+            model.select_vertices(vertices, SelectMode::Replace);
+        }
+    }
+
     /// Номера выбранных вершин.
     pub fn selected_vertices(&self) -> Vec<usize> {
         self.model.as_ref().map(OpenModel::selected_vertices).unwrap_or_default()

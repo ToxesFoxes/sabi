@@ -4926,3 +4926,78 @@ fn legacy_building_windows_make_vertices_bones_bodies_and_figures() {
     assert_eq!(p.vertices.len(), first + 11 * 11);
     assert!(p.vertices[first..].iter().all(|v| (v.position[1] - 5.0).abs() < 1e-3), "плоскость лежит");
 }
+
+#[test]
+fn legacy_weight_window_paints_picks_and_draws_a_transition() {
+    use pmx_doc::weights::weight_of;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-вес");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    harness.state_mut().pick_vertices([]);
+    run(&mut harness, "Кисть весов");
+    shot(&mut harness, "вес-1");
+    press(&mut harness, Role::Button, "50");
+    // Shift+щелчок берёт кость.
+    let place = at(&harness, pmx(&harness).bones[1].position);
+    clicks(&mut harness, place, 1, Modifiers::SHIFT, eframe::egui::PointerButton::Primary);
+    fill(&mut harness, "Радиус кисти", "12");
+    harness.key_press(Key::Enter);
+    harness.run();
+    let spot = pmx(&harness).vertices[0].position;
+    let place = at(&harness, spot);
+    let before = harness.state().document().unwrap().revision();
+    clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    assert_ne!(harness.state().document().unwrap().revision(), before);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Кисть весов"));
+    let near: Vec<f32> = pmx(&harness)
+        .vertices
+        .iter()
+        .filter(|v| v.position == spot)
+        .map(|v| weight_of(&v.skinning, 1))
+        .collect();
+    assert!(near.iter().any(|w| (w - 0.5).abs() < 1e-3), "{near:?}");
+    // Четыре кости и переход.
+    press(&mut harness, Role::Button, "Четыре кости сразу");
+    shot(&mut harness, "вес-4");
+    press(&mut harness, Role::Button, "Дополнительные UV");
+    shot(&mut harness, "вес-uv");
+    press(&mut harness, Role::Button, "Переход вдоль линии");
+    shot(&mut harness, "вес-переход");
+    let all = pmx(&harness).vertices.len();
+    harness.state_mut().pick_vertices(0..all);
+    let heights: Vec<f32> = pmx(&harness).vertices.iter().map(|v| v.position[1]).collect();
+    let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
+    let (from, to) = (at(&harness, [0.0, low, 0.0]), at(&harness, [0.0, high, 0.0]));
+    drag(&mut harness, from, to);
+    let p = pmx(&harness);
+    let own = |edge: f32| p.vertices.iter().filter(move |v| (v.position[1] - edge).abs() < 1e-4);
+    assert!(own(low).all(|v| weight_of(&v.skinning, 1) < 0.1), "внизу веса нет");
+    assert!(own(high).all(|v| weight_of(&v.skinning, 1) > 0.9), "вверху — целиком");
+    run(&mut harness, "Кисть весов");
+}
+
+#[test]
+fn legacy_selection_helper_and_morph_sliders_work() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-помощник");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    run(&mut harness, "Наборы выбора…");
+    press(&mut harness, Role::Button, "Загрузить");
+    shot(&mut harness, "помощник");
+    harness.state_mut().pick_vertices([1]);
+    harness.run();
+    press(&mut harness, Role::Button, "Выбр");
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
+    run(&mut harness, "Наборы выбора…");
+
+    run(&mut harness, "Регулятор морфа…");
+    shot(&mut harness, "регулятор-морфа");
+    let name = format!("Сила: {}", pmx(&harness).morphs[0].name);
+    fill(&mut harness, &name, "0.5");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().morph_weight(0), 0.5);
+}

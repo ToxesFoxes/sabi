@@ -31,6 +31,9 @@ pub(super) struct Dialogs {
     pub build: bool,
     pub text: bool,
     pub texture: bool,
+    /// Окна только прежнего вида: рисование веса и ползунки морфов.
+    pub paint: bool,
+    pub morphs: bool,
     pivot: Pivot,
     pub custom: [f32; 3],
     pub shift: [f32; 3],
@@ -62,6 +65,8 @@ impl Default for Dialogs {
             build: false,
             text: false,
             texture: false,
+            paint: false,
+            morphs: false,
             pivot: Pivot::default(),
             custom: [0.0; 3],
             shift: [0.0; 3],
@@ -160,6 +165,8 @@ impl App {
         self.text_ui(ctx);
         self.take_ui(ctx);
         self.texture_ui(ctx);
+        self.old_paint(ctx);
+        self.old_morphs(ctx);
         self.classic_ui(ctx);
     }
 
@@ -433,6 +440,9 @@ impl App {
         if !Self::shown(self.dialogs.sets, &self.model) {
             return;
         }
+        if self.legacy() {
+            return self.old_guide(ctx);
+        }
         let mut open = true;
         let (mut save, mut load, mut chosen) = (false, false, None);
         let Some(model) = &mut self.model else { return };
@@ -480,6 +490,11 @@ impl App {
             set.apply(model, mode);
         }
         self.dialogs.sets = open;
+        self.sets_files(save, load);
+    }
+
+    /// Спросить файл и сохранить в него наборы или открыть их.
+    pub(super) fn sets_files(&mut self, save: bool, load: bool) {
         let dialog = || rfd::FileDialog::new().add_filter(t!("Наборы выбора"), &["json"]);
         if save && let Some(path) = dialog().set_file_name("selection.json").save_file() {
             self.save_sets(&path);

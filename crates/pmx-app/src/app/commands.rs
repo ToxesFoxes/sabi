@@ -408,6 +408,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Вершины без контура", "Толщина контура выбранных вершин — 0", "", when::vertices, |a, _| a.set_edges(0.0)),
     c(M::Classic, P::Mesh, "Обычный контур вершин", "Толщина контура выбранных вершин — 1", "", when::vertices, |a, _| a.set_edges(1.0)),
     c(M::Classic, P::Mesh, "Показать необычный контур", "На виду остаются вершины, у которых толщина контура не 1", "", when::model, |a, _| a.mask_plain_edges()),
+    c(M::Classic, P::Morphs, "Регулятор морфа…", "Ползунки всех морфов по панелям", "", when::model, |a, _| a.dialogs.morphs ^= true).switch(|a| a.dialogs.morphs),
     c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
     c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),
     c(M::Classic, P::Uv, "Скопировать UV между наборами…", "Перенести развёртку выбранных вершин в дополнительный набор или обратно", "", when::vertices, |a, _| a.ask_copy_uv()),
@@ -573,6 +574,9 @@ impl App {
     }
 
     fn toggle_brush(&mut self) {
+        if self.legacy() {
+            return self.toggle_old_brush();
+        }
         self.vertex_tools.brush ^= true;
         if self.vertex_tools.brush {
             self.brush_bone();

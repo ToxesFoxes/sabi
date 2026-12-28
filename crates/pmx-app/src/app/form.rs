@@ -5,6 +5,7 @@
 
 mod look;
 mod model;
+mod paint;
 mod physics;
 mod shape;
 mod skeleton;
@@ -91,6 +92,8 @@ pub(super) struct FormState {
     look: look::Look,
     /// Окна объекта, расширенной правки и фигур.
     shape: shape::Shape,
+    /// Окна веса, помощника и морфов.
+    paint: paint::Paint,
 }
 
 /// О чём форма просит программу.
