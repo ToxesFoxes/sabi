@@ -204,6 +204,24 @@ impl Document {
         self.changes |= Sections::ANCHORS;
     }
 
+    /// Изменить то, что в историю не входит: показан ли анкер.
+    pub fn show_anchors(&mut self, apply: impl FnOnce(&mut [Anchor])) {
+        apply(&mut self.anchors);
+        self.changes |= Sections::ANCHORS;
+    }
+
+    /// Двигать взятое, пока держат ручку: всё с одним `key` — один шаг истории.
+    pub fn pull(&mut self, label: &str, taken: &taken::Taken, key: u64, pull: &taken::Pull) {
+        if taken.has_anchors() {
+            self.edit_anchors(label, taken.sections(), Some(key), |anchors, pmx| {
+                taken.apply(pmx, pull);
+                taken.apply_anchors(anchors, pull);
+            });
+        } else {
+            self.edit_held(label, taken.sections(), key, |pmx| taken.apply(pmx, pull));
+        }
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }

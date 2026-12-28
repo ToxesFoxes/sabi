@@ -278,7 +278,7 @@ pub fn apply(pmx: &mut Pmx, list: &[Anchor], chosen: &[usize]) -> usize {
             grouped.push(v);
         }
     }
-    let before: Vec<Skinning> = pmx.vertices.iter().map(|v| v.skinning.clone()).collect();
+    let before: Vec<Skinning> = pmx.vertices.iter().map(|v| v.skinning).collect();
     made.into_iter().for_each(|(v, skinning)| pmx.vertices[v].skinning = skinning);
     to_sdef(pmx, &grouped);
     for vertex in &mut pmx.vertices {

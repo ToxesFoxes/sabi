@@ -12,7 +12,7 @@ use crate::settings::OldMode;
 
 /// Нажата ли клавиша цифры на цифровом блоке: egui её от верхнего ряда не отличает.
 #[cfg(windows)]
-fn on_numpad(digit: u8) -> bool {
+pub(super) fn on_numpad(digit: u8) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_NUMPAD0};
     // SAFETY: функция только читает состояние клавиши.
     let state = unsafe { GetAsyncKeyState((VK_NUMPAD0 + u16::from(digit)).into()) };
@@ -20,7 +20,7 @@ fn on_numpad(digit: u8) -> bool {
 }
 
 #[cfg(not(windows))]
-fn on_numpad(_: u8) -> bool {
+pub(super) fn on_numpad(_: u8) -> bool {
     false
 }
 
@@ -108,7 +108,7 @@ impl Default for OldView {
 }
 
 /// Редакция модели, выбор вершин, костей, тел и соединений, включённые виды.
-type HandleKey = (u64, u64, [Vec<usize>; 3], [bool; 5]);
+type HandleKey = (u64, u64, [Vec<usize>; 3], [bool; 5], Vec<(usize, usize)>);
 
 const LEFT: egui::PointerButton = egui::PointerButton::Primary;
 const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
@@ -231,7 +231,9 @@ impl App {
         let bones = own(on[2], &|| model.selection.bone.all());
         let bodies = own(on[3], &|| model.selection.body.all());
         let joints = own(on[4], &|| model.selection.joint.all());
-        Taken::new(model.doc.pmx(), [&vertices, &bones, &bodies, &joints])
+        let taken = Taken::new(model.doc.pmx(), [&vertices, &bones, &bodies, &joints]);
+        let points = self.anchors.chosen.iter().copied().filter(|_| self.anchors.pick);
+        taken.with_anchors(model.doc.anchors(), points)
     }
 
     /// Поставить ручку посередине выбранного; без выбора она прячется.
@@ -246,7 +248,13 @@ impl App {
     fn handle_key(&self) -> Option<HandleKey> {
         let model = self.model.as_ref()?;
         let s = &model.selection;
-        Some((model.doc.revision(), model.selection_version, [s.bone.all(), s.body.all(), s.joint.all()], self.view.kinds))
+        Some((
+            model.doc.revision(),
+            model.selection_version,
+            [s.bone.all(), s.body.all(), s.joint.all()],
+            self.view.kinds,
+            self.anchors.chosen.iter().copied().collect(),
+        ))
     }
 
     /// Ручка следует за выбранным, если его сменили не мышью в 3D-виде.
@@ -678,7 +686,7 @@ impl App {
                     *changed = true;
                     let delta = (forward.0 * moved.x - forward.1 * moved.y) * *unit;
                     let pull = pmx_doc::taken::Pull::Move(delta);
-                    model.doc.edit_held("Переместить выбранное", taken.sections(), *key, |p| taken.apply(p, &pull));
+                    model.doc.pull("Переместить выбранное", taken, *key, &pull);
                 }
                 if !down {
                     if *changed {
@@ -816,6 +824,7 @@ impl App {
             let next = now.map_or(0, |at| (at + 1) % under.len().max(1));
             self.old_pick(List::Bones, under.get(next).map(|f| f.0).into_iter().collect(), mode);
         }
+        self.click_anchor(view, at, mode);
         let (origin, direction) = view.ray(at);
         for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
             if !self.view.kinds[kind] {
@@ -841,6 +850,10 @@ impl App {
     /// Выбор областью. Вершины выбираются, только когда кнопку отпустили.
     fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, inside: &dyn Fn(Vec2) -> bool) {
         let held = |list: Vec<(usize, Vec2)>| -> Vec<usize> { list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect() };
+        if self.anchors.show && self.anchors.pick {
+            let found = self.anchor_points(view).into_iter().filter(|(_, p)| inside(*p)).map(|f| f.0).collect();
+            self.pick_points(found, mode);
+        }
         if self.view.kinds[0] && done {
             let found = held(self.old_vertices(view));
             if let Some(model) = &mut self.model {
@@ -858,6 +871,15 @@ impl App {
     /// Всё в круге под мышью, а с `nearest` — одно самое близкое к его середине.
     fn arc_select(&mut self, view: &PickView, at: Vec2, mode: SelectMode, nearest: bool) {
         let radius = self.view.radius;
+        if self.anchors.show && self.anchors.pick {
+            let mut found = self.anchor_points(view);
+            found.retain(|(_, p)| p.distance(at) <= radius);
+            if nearest {
+                found.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+                found.truncate(1);
+            }
+            self.pick_points(found.into_iter().map(|f| f.0).collect(), mode);
+        }
         let held = |mut list: Vec<(usize, Vec2)>| -> Vec<usize> {
             list.retain(|(_, p)| p.distance(at) <= radius);
             if nearest {
@@ -977,6 +999,7 @@ impl App {
         if !self.legacy() {
             return;
         }
+        self.update_volumes();
         let show = *self.settings.show();
         if show.old.grid_step != self.grid_step {
             self.grid_step = show.old.grid_step;
@@ -1043,6 +1066,7 @@ impl App {
             grid_behind: show.old.grid_behind,
             ambient: show.old.ambient,
             shadow: Some(self.old_shadow()),
+            volumes: self.anchors.show,
         }
     }
 

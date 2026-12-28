@@ -3,7 +3,16 @@
 
 use super::*;
 
-type Then = Box<dyn FnOnce(&mut App, &egui::Context)>;
+type Agreed = dyn FnOnce(&mut App, &egui::Context);
+type Answered = dyn FnOnce(&mut App, bool);
+
+/// Что сделать, когда ответили.
+enum Then {
+    /// Только после согласия.
+    Yes(Box<Agreed>),
+    /// После любого ответа.
+    Any(Box<Answered>),
+}
 
 pub(super) struct Message {
     title: &'static str,
@@ -27,7 +36,8 @@ impl App {
     /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
     pub(super) fn waits_answer(&self) -> bool {
         self.legacy()
-            && (!self.messages.is_empty()
+            && (self.classic.archive_open
+                || !self.messages.is_empty()
                 || self.error.is_some()
                 || self.pending.is_some()
                 || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
@@ -56,8 +66,21 @@ impl App {
         }
         let (yes, no) = (t!("Да"), Some(t!("Нет")));
         self.post(Message {
-            title: t!("Подтверждение"), text: text.into(), yes, no, then: Some(Box::new(then)), typed: None, fresh: true
+            title: t!("Подтверждение"),
+            text: text.into(),
+            yes,
+            no,
+            then: Some(Then::Yes(Box::new(then))),
+            typed: None,
+            fresh: true,
         });
+    }
+
+    /// Вопрос, на который и «нет» — ответ.
+    pub(super) fn choose(&mut self, text: impl Into<String>, then: impl FnOnce(&mut App, bool) + 'static) {
+        let (yes, no) = (t!("Да"), Some(t!("Нет")));
+        let then = Some(Then::Any(Box::new(then)));
+        self.post(Message { title: t!("Подтверждение"), text: text.into(), yes, no, then, typed: None, fresh: true });
     }
 
     /// Предупреждение: `then` выполняется, когда его прочли.
@@ -67,7 +90,7 @@ impl App {
             text: text.into(),
             yes: "OK",
             no: None,
-            then: Some(Box::new(then)),
+            then: Some(Then::Yes(Box::new(then))),
             typed: None,
             fresh: true,
         });
@@ -81,7 +104,7 @@ impl App {
             text: text.into(),
             yes: "OK",
             no,
-            then: Some(Box::new(then)),
+            then: Some(Then::Yes(Box::new(then))),
             typed: None,
             fresh: true,
         });
@@ -89,10 +112,10 @@ impl App {
 
     /// Окошко с одним полем.
     pub(super) fn enter(&mut self, title: &'static str, value: String, then: impl FnOnce(&mut App, String) + 'static) {
-        let then: Then = Box::new(move |app, _| {
+        let then = Then::Yes(Box::new(move |app, _| {
             let text = std::mem::take(&mut app.entered_text);
             then(app, text);
-        });
+        }));
         let no = Some(t!("Отмена"));
         self.post(Message { title, text: String::new(), yes: "OK", no, then: Some(then), typed: Some(value), fresh: true });
     }
@@ -114,8 +137,10 @@ impl App {
         let Some(answer) = show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh) else { return };
         let Some(message) = self.messages.pop_front() else { return };
         self.entered_text = message.typed.unwrap_or_default();
-        if let (true, Some(then)) = (answer, message.then) {
-            then(self, ctx);
+        match message.then {
+            Some(Then::Yes(then)) if answer => then(self, ctx),
+            Some(Then::Any(then)) => then(self, answer),
+            _ => {}
         }
     }
 }

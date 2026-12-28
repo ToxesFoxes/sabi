@@ -6,6 +6,7 @@ use glam::{Mat3, Quat, Vec3};
 use mmd_format::pmx::Pmx;
 
 use crate::Sections;
+use crate::anchors::{self, Anchor};
 use crate::transform::{euler_matrix, matrix_euler};
 
 /// Что сделать со взятым.
@@ -28,6 +29,30 @@ pub enum Pull {
     },
 }
 
+impl Pull {
+    /// Насколько далеко самая дальняя точка: нужно только упругости.
+    fn reach(&self, points: impl Iterator<Item = [f32; 3]>) -> f32 {
+        match self {
+            Self::Elastic { centre, .. } => points.map(|p| Vec3::from(p).distance(*centre)).fold(0.0, f32::max),
+            _ => 0.0,
+        }
+    }
+
+    fn place(&self, p: [f32; 3], farthest: f32) -> [f32; 3] {
+        let p = Vec3::from(p);
+        match *self {
+            Self::Move(delta) => p + delta,
+            Self::Elastic { centre, power, delta } => {
+                let share = if farthest > 0.0 { 1.0 - (p.distance(centre) / farthest).powf(power) } else { 1.0 };
+                p + delta * share
+            }
+            Self::Rotate { centre, turn } => centre + turn * (p - centre),
+            Self::Scale { centre, factors } => centre + (p - centre) * factors,
+        }
+        .into()
+    }
+}
+
 type Place = (usize, [f32; 3], [f32; 3]);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +63,8 @@ pub struct Taken {
     /// Номер, положение, поворот и размер.
     bodies: Vec<(Place, [f32; 3])>,
     joints: Vec<Place>,
+    /// Анкер, его точка и её положение.
+    anchors: Vec<(usize, usize, [f32; 3])>,
 }
 
 impl Taken {
@@ -48,12 +75,43 @@ impl Taken {
             bones: bones.iter().filter_map(|&i| pmx.bones.get(i).map(|b| (i, b.position))).collect(),
             bodies: bodies.iter().filter_map(|&i| pmx.rigid_bodies.get(i).map(|b| ((i, b.position, b.rotation), b.size))).collect(),
             joints: joints.iter().filter_map(|&i| pmx.joints.get(i).map(|j| (i, j.position, j.rotation))).collect(),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Взять ещё и точки анкеров. Отражения едут за своими анкерами, а закреплённые стоят.
+    pub fn with_anchors(mut self, list: &[Anchor], points: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        let place = |(a, k): (usize, usize)| {
+            let anchor = list.get(a).filter(|x| !x.fixed && !x.reflected && k < x.free_points())?;
+            Some((a, k, anchor.points[k]))
+        };
+        self.anchors = points.into_iter().filter_map(place).collect();
+        self
+    }
+
+    pub fn has_anchors(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    pub fn apply_anchors(&self, list: &mut [Anchor], pull: &Pull) {
+        let far = pull.reach(self.anchors.iter().map(|a| a.2));
+        for &(a, k, position) in &self.anchors {
+            if let Some(point) = list.get_mut(a).and_then(|x| x.points.get_mut(k)) {
+                *point = pull.place(position, far);
+            }
+        }
+        let mut touched: Vec<usize> = self.anchors.iter().map(|a| a.0).filter(|a| *a < list.len()).collect();
+        touched.dedup();
+        for a in touched {
+            list[a].settle();
+            anchors::follow(list, a);
         }
     }
 
     fn points(&self) -> impl Iterator<Item = Vec3> {
         let places = self.vertices.iter().chain(self.bodies.iter().map(|(place, _)| place)).chain(&self.joints);
-        places.map(|(_, p, _)| *p).chain(self.bones.iter().map(|(_, p)| *p)).map(Vec3::from).filter(|p| p.is_finite())
+        let bones = self.bones.iter().map(|(_, p)| *p);
+        places.map(|(_, p, _)| *p).chain(bones).chain(self.anchors.iter().map(|a| a.2)).map(Vec3::from).filter(|p| p.is_finite())
     }
 
     /// Середина занятого объёма; `None`, если взять нечего.
@@ -76,23 +134,8 @@ impl Taken {
 
     pub fn apply(&self, pmx: &mut Pmx, pull: &Pull) {
         // Упругость считается у каждого вида объектов отдельно.
-        let reach = |points: &mut dyn Iterator<Item = [f32; 3]>| match pull {
-            Pull::Elastic { centre, .. } => points.map(|p| Vec3::from(p).distance(*centre)).fold(0.0, f32::max),
-            _ => 0.0,
-        };
-        let place = |p: [f32; 3], farthest: f32| -> [f32; 3] {
-            let p = Vec3::from(p);
-            match *pull {
-                Pull::Move(delta) => p + delta,
-                Pull::Elastic { centre, power, delta } => {
-                    let share = if farthest > 0.0 { 1.0 - (p.distance(centre) / farthest).powf(power) } else { 1.0 };
-                    p + delta * share
-                }
-                Pull::Rotate { centre, turn } => centre + turn * (p - centre),
-                Pull::Scale { centre, factors } => centre + (p - centre) * factors,
-            }
-            .into()
-        };
+        let reach = |points: &mut dyn Iterator<Item = [f32; 3]>| pull.reach(points);
+        let place = |p: [f32; 3], farthest: f32| pull.place(p, farthest);
         let turned = |r: [f32; 3]| match *pull {
             Pull::Rotate { turn, .. } => matrix_euler(Mat3::from_quat(turn) * euler_matrix(r)),
             _ => r,

@@ -106,6 +106,8 @@ impl App {
             paths.into_iter().for_each(|path| self.import_csv(path));
         } else if is(first, &["fx", "cfx"]) {
             self.add_effect(paths.swap_remove(0), None);
+        } else if is(first, &["psk"]) {
+            self.load_skeleton(paths.swap_remove(0));
         } else if is(first, &["vmd"]) {
             self.load_motion(paths.swap_remove(0));
         } else if is(first, &["vpd"]) {

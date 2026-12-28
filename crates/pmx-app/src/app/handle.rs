@@ -259,7 +259,7 @@ fn shape(part: Part, centre: Deed) -> Vec<Triangle> {
 }
 
 /// Где луч пересекает лицевую грань: расстояние вдоль луча.
-fn crossing([a, b, c]: Triangle, origin: Vec3, direction: Vec3) -> Option<f32> {
+pub(super) fn crossing([a, b, c]: Triangle, origin: Vec3, direction: Vec3) -> Option<f32> {
     let (ab, ac) = (b - a, c - a);
     let p = direction.cross(ac);
     let det = ab.dot(p);
@@ -430,7 +430,7 @@ impl OldHandle {
             _ => "Переместить выбранное",
         };
         let taken = &held.taken;
-        model.doc.edit_held(label, taken.sections(), held.key, |p| taken.apply(p, &pull));
+        model.doc.pull(label, taken, held.key, &pull);
     }
 
     /// Нарисовать ручку поверх вида.

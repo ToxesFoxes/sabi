@@ -14,8 +14,7 @@ pub(super) enum Pull {
 pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>)) {
     // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
-    let fill = ctx.style_of(ctx.theme()).visuals.panel_fill;
-    let frame = egui::Frame::window(&ctx.style_of(ctx.theme())).inner_margin(0.0).fill(fill);
+    let frame = plain_frame(ctx);
     crate::pane::Window::new(title)
         .open(open)
         .fixed_size(size)
@@ -26,6 +25,12 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             fields(ui, rect.min, draw);
         });
+}
+
+/// Рамка окна без отступов: поля стоят от самого края.
+pub(super) fn plain_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.style_of(ctx.theme());
+    egui::Frame::window(&style).inner_margin(0.0).fill(style.visuals.panel_fill)
 }
 
 /// Поля по координатам с началом в точке `origin`.

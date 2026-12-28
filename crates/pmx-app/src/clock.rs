@@ -36,7 +36,11 @@ fn local(millis: u64) -> Option<Moment> {
 
 /// Время на часах с секундами.
 pub fn time() -> String {
-    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    time_of(std::time::SystemTime::now())
+}
+
+pub fn time_of(at: std::time::SystemTime) -> String {
+    let millis = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     local(millis).map_or(String::new(), |[.., hour, minute]| format!("{hour:02}:{minute:02}:{:02}", millis / 1000 % 60))
 }
 

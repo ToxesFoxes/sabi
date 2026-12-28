@@ -27,6 +27,7 @@ impl App {
     fn keys_elsewhere(&self) -> bool {
         self.stage.is_none()
             && (self.has_player_keys()
+                || (self.anchors.shown && self.anchors.keys)
                 || self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
                 || self.second.as_ref().and_then(|c| c.second_view.as_ref()).is_some_and(|s| s.shown && s.keys))
     }

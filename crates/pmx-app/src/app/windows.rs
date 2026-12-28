@@ -120,6 +120,7 @@ impl App {
         self.bridge_ui(ctx);
         crate::pane::owned(ctx, Some(screen::view_window_id()));
         self.effects_ui(ctx);
+        self.anchors_ui(ctx);
         self.second_window(ctx);
         self.transform_window(ctx);
         self.player_window(ctx);

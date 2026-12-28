@@ -331,6 +331,7 @@ impl App {
                 self.notice = Some((t!("Сохранено: {}", name), Instant::now()));
                 self.drop_spare_copy();
                 self.point_saved();
+                self.keep_anchors();
                 true
             }
             Err(e) => {
@@ -516,6 +517,8 @@ impl App {
         self.playback = None;
         self.pose_history = Default::default();
         self.begin_timeline();
+        let beside = self.model.as_ref().filter(|m| !m.fresh).map(|m| m.source.clone());
+        self.meet_anchors(beside.as_deref());
         self.archive_opened();
     }
 

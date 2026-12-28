@@ -347,10 +347,11 @@ pub fn add_mirror(list: &mut Vec<Anchor>, pmx: &Pmx, index: usize) -> Option<usi
     if let Some(bone) = pair.and_then(|name| pmx.bones.iter().position(|b| b.name == name)) {
         anchor.bone = bone as i32;
     }
-    (anchor.reflected, anchor.mirror) = (true, Some(index));
-    list.push(anchor);
-    list[index].mirror = Some(list.len() - 1);
-    Some(list.len() - 1)
+    let place = index + 1;
+    insert(list, place, anchor);
+    (list[place].reflected, list[place].mirror) = (true, Some(index));
+    list[index].mirror = Some(place);
+    Some(place)
 }
 
 /// Отражение становится обычным анкером.

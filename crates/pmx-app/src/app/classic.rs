@@ -8,21 +8,28 @@ use pmx_doc::ops::classic::{self, Nearest};
 use pmx_doc::ops::shape;
 use pmx_render::glam::Vec2;
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::settings::Habits;
 
 /// Модель, отложенная в архив: он живёт, пока открыта программа.
 pub(super) struct Archived {
-    pmx: Pmx,
-    source: PathBuf,
-    path: Option<PathBuf>,
-    at: SystemTime,
+    pub pmx: Pmx,
+    pub source: PathBuf,
+    pub path: Option<PathBuf>,
+    pub at: SystemTime,
 }
 
 pub(super) struct Classic {
-    archive: Vec<Archived>,
-    archive_open: bool,
-    chosen: usize,
+    pub archive: Vec<Archived>,
+    pub archive_open: bool,
+    pub chosen: usize,
+    /// Все выбранные строки архива, его вид и что в нём показано.
+    pub picked: BTreeSet<usize>,
+    pub view: Option<Box<App>>,
+    pub viewed: Option<(SystemTime, usize)>,
+    pub reveal: bool,
     /// Спросить, стереть ли историю.
     pub clearing: bool,
     /// Область текстуры, на которую ложится UV-декаль: u и v от и до.
@@ -41,6 +48,10 @@ impl Default for Classic {
             archive: Vec::new(),
             archive_open: false,
             chosen: 0,
+            picked: BTreeSet::new(),
+            view: None,
+            viewed: None,
+            reveal: false,
             clearing: false,
             decal: [0.0, 1.0, 0.0, 1.0],
             leveling: 0.5,
@@ -172,9 +183,11 @@ impl App {
     pub(super) fn show_archive(&mut self) {
         self.classic.archive_open = true;
         self.classic.chosen = self.classic.archive.len().saturating_sub(1);
+        self.classic.picked = [self.classic.chosen].into();
+        self.classic.reveal = true;
     }
 
-    fn archive_take(&mut self, at: usize, join: bool) {
+    pub(super) fn archive_take(&mut self, at: usize, join: bool) {
         // Прежнее состояние тоже остаётся в архиве, как в старом редакторе.
         self.archive_push();
         let (Some(kept), Some(model)) = (self.classic.archive.get(at), &mut self.model) else { return };
@@ -225,6 +238,9 @@ impl App {
         }
         if !self.classic.archive_open {
             return;
+        }
+        if self.legacy() {
+            return self.archive_ui(ctx);
         }
         let (mut open, mut take, mut drop) = (true, None, false);
         let Classic { archive, chosen, .. } = &mut self.classic;

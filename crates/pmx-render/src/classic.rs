@@ -1,9 +1,10 @@
 //! Служебная графика 3D-окна в том виде, к которому привыкли в PMX Editor:
 //! сетка с осями, каркасы и формы тел, кубики соединений.
 
-use glam::{Mat3, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use mmd_format::pmx::{BodyMode, BodyShape, Joint, JointKind, RigidBody};
 
+use crate::gpu::PointInstance;
 use crate::prepare::LineVertex;
 use crate::shapes::rotation;
 
@@ -34,6 +35,8 @@ pub struct Classic {
     pub faces: bool,
     pub marks: bool,
     pub chosen_normals: bool,
+    /// Анкеры (задаются `Renderer::set_volumes`).
+    pub volumes: bool,
     /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`).
     pub colored_wire: bool,
     pub no_toon: bool,
@@ -168,18 +171,22 @@ fn box_sides(pen: &mut Pen, half: Vec3) {
 }
 
 fn body_wire(pen: &mut Pen, body: &RigidBody) {
+    let Some(round) = round(body) else { return box_edges(pen, Vec3::from(body.size).abs()) };
+    round_wire(pen, round, 8, 8);
+}
+
+/// Каркас шара или капсулы: `across` колец поперёк оси и `along` дуг вдоль неё.
+fn round_wire(pen: &mut Pen, (radius, half): (f32, f32), across: usize, along: usize) {
     const AROUND: usize = 32;
-    const LINES: usize = 8;
-    let Some((radius, half)) = round(body) else { return box_edges(pen, Vec3::from(body.size).abs()) };
     let place = |(ring, lift): (f32, f32), turn: f32| ball(radius, 0.0, ring, turn) + Vec3::Y * lift;
     // Кольца поперёк оси и дуги вдоль неё.
-    for ring in rings(half, LINES) {
+    for ring in rings(half, across) {
         for i in 0..AROUND {
             pen.put(&[i, i + 1].map(|i| place(ring, i as f32 / AROUND as f32)));
         }
     }
-    for turn in 0..LINES {
-        let turn = turn as f32 / LINES as f32;
+    for turn in 0..along {
+        let turn = turn as f32 / along as f32;
         for pair in rings(half, AROUND).windows(2) {
             pen.put(&[place(pair[0], turn), place(pair[1], turn)]);
         }
@@ -187,12 +194,105 @@ fn body_wire(pen: &mut Pen, body: &RigidBody) {
 }
 
 fn body_solid(pen: &mut Pen, body: &RigidBody) {
+    let Some(round) = round(body) else { return box_sides(pen, Vec3::from(body.size).abs()) };
+    round_solid(pen, round);
+}
+
+fn round_solid(pen: &mut Pen, (radius, half): (f32, f32)) {
     const AROUND: usize = 16;
-    let Some((radius, half)) = round(body) else { return box_sides(pen, Vec3::from(body.size).abs()) };
     let place = |(ring, lift): (f32, f32), turn: usize| ball(radius, 0.0, ring, turn as f32 / AROUND as f32) + Vec3::Y * lift;
     for pair in rings(half, 12).windows(2) {
         for i in 0..AROUND {
             pen.quad([place(pair[0], i), place(pair[0], i + 1), place(pair[1], i + 1), place(pair[1], i)]);
+        }
+    }
+}
+
+/// Объём анкера. Точки — как в файле `.psk`.
+#[derive(Clone, Copy, Debug)]
+pub enum Volume<'a> {
+    /// Восемь вершин и двенадцать треугольников.
+    Box(&'a [[f32; 3]], &'a [[usize; 3]]),
+    Ball(Vec3, f32),
+    Tube([Vec3; 2], f32),
+    Capsule([Vec3; 2], f32),
+}
+
+/// Анкеры, готовые к отрисовке.
+#[derive(Default)]
+pub struct Volumes {
+    pub(crate) solids: Vec<LineVertex>,
+    pub(crate) lines: Vec<LineVertex>,
+    pub(crate) points: Vec<PointInstance>,
+}
+
+impl Volumes {
+    /// Углы заливки, по три на треугольник: по ним ищут объём под мышью.
+    pub fn corners(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.solids.iter().map(|v| Vec3::from(v.position))
+    }
+
+    /// Добавить объём; `fill` — цвет заливки, `line` — каркаса.
+    pub fn add(&mut self, volume: Volume<'_>, fill: Color, line: [f32; 3]) {
+        let line = Vec3::from(line).extend(1.0).to_array();
+        let between = |[a, b]: [Vec3; 2]| ((a + b) * 0.5, Mat3::from_quat(Quat::from_rotation_arc(Vec3::Y, (a - b).normalize_or(Vec3::Y))));
+        let (origin, basis, size) = match volume {
+            Volume::Box(points, faces) => {
+                let at = |n: usize| Vec3::from(points[n]);
+                let middle = (0..points.len()).map(at).sum::<Vec3>() / points.len().max(1) as f32;
+                for [a, b, c] in faces.iter().map(|t| t.map(at)) {
+                    // Лицом наружу, как бы ни сдвинули вершины.
+                    let out = (b - a).cross(c - a).dot(a - middle) >= 0.0;
+                    let corners = if out { [a, b, c] } else { [a, c, b] };
+                    self.solids.extend(corners.map(|p| LineVertex { position: p.into(), color: fill }));
+                }
+                for n in 0..4 {
+                    for [a, b] in [[n, (n + 1) % 4], [n + 4, (n + 1) % 4 + 4], [n, n + 4]] {
+                        self.lines.extend([a, b].map(|n| LineVertex { position: points[n], color: line }));
+                    }
+                }
+                return;
+            }
+            Volume::Ball(origin, radius) => (origin, Mat3::IDENTITY, (radius, 0.0)),
+            Volume::Tube(ends, radius) | Volume::Capsule(ends, radius) => {
+                let (origin, basis) = between(ends);
+                (origin, basis, (radius, ends[0].distance(ends[1]) * 0.5))
+            }
+        };
+        let (solids, lines) =
+            (&mut Pen { out: &mut self.solids, origin, basis, color: fill }, &mut Pen { out: &mut self.lines, origin, basis, color: line });
+        match volume {
+            Volume::Tube(..) => tube(solids, lines, size),
+            Volume::Capsule(..) => {
+                round_solid(solids, size);
+                round_wire(lines, size, 8, 4);
+            }
+            _ => {
+                round_solid(solids, size);
+                round_wire(lines, size, 4, 4);
+            }
+        }
+    }
+
+    /// Добавить точку, которую можно двигать.
+    pub fn point(&mut self, position: [f32; 3], [r, g, b]: [f32; 3], size: f32) {
+        self.points.push(PointInstance { position, size, color: [r, g, b, 1.0] });
+    }
+}
+
+fn tube(solids: &mut Pen, lines: &mut Pen, (radius, half): (f32, f32)) {
+    const AROUND: usize = 32;
+    let at = |n: usize, y: f32| {
+        let (s, c) = (n as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
+        Vec3::new(c * radius, y, s * radius)
+    };
+    let (top, bottom) = (Vec3::Y * half, Vec3::NEG_Y * half);
+    for n in 0..AROUND {
+        solids.quad([at(n, half), at(n + 1, half), at(n + 1, -half), at(n, -half)]);
+        solids.put(&[top, at(n + 1, half), at(n, half), bottom, at(n, -half), at(n + 1, -half)]);
+        lines.put(&[at(n, half), at(n + 1, half), at(n, -half), at(n + 1, -half)]);
+        if n % (AROUND / 8) == 0 {
+            lines.put(&[at(n, half), at(n, -half)]);
         }
     }
 }
@@ -274,6 +374,21 @@ mod tests {
                 let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(t[k].position));
                 let normal = (b - a).cross(c - a);
                 assert!(normal.dot(a + b + c) >= -1e-4, "{shape:?}: {a} {b} {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn solid_volumes_look_outwards() {
+        let middle = Vec3::new(2.0, 3.0, 4.0);
+        let ends = [middle + Vec3::new(1.0, 2.0, 0.0), middle - Vec3::new(1.0, 2.0, 0.0)];
+        for volume in [Volume::Ball(middle, 1.0), Volume::Tube(ends, 1.0), Volume::Capsule(ends, 1.0)] {
+            let mut out = Volumes::default();
+            out.add(volume, RED, [0.0; 3]);
+            assert!(!out.lines.is_empty());
+            for t in out.solids.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(t[k].position) - middle);
+                assert!((b - a).cross(c - a).dot(a + b + c) >= -1e-4, "{volume:?}: {a} {b} {c}");
             }
         }
     }

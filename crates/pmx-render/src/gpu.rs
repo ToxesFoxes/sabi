@@ -17,7 +17,7 @@ use wgpu::util::DeviceExt;
 
 use crate::bones::{BoneHandle, BoneInstance};
 use crate::camera::Camera;
-use crate::classic::{self, Classic, Plane, Shapes};
+use crate::classic::{self, Classic, Plane, Shapes, Volumes};
 use crate::prepare::{
     LineVertex, MaterialDesc, MeshVertex, PrepareOptions, PreparedModel, Strokes, TextureKey, bounds, describe_materials, geometry,
     load_texture,
@@ -422,6 +422,7 @@ struct Old {
     edges: Lines,
     faces: Lines,
     normals: Lines,
+    volumes: (Lines, Lines, Points),
 }
 
 pub struct Renderer {
@@ -1349,7 +1350,14 @@ impl Renderer {
             edges: lines(&shapes.edges),
             faces: lines(faces),
             normals: std::mem::take(&mut model.old.normals),
+            volumes: std::mem::take(&mut model.old.volumes),
         };
+    }
+
+    /// Задать анкеры: объёмы, их каркасы и точки.
+    pub fn set_volumes(&self, device: &wgpu::Device, model: &mut ModelGpu, volumes: &Volumes) {
+        let lines = |list| Lines::new(device, list);
+        model.old.volumes = (lines(&volumes.solids), lines(&volumes.lines), Points::new(device, &volumes.points));
     }
 
     /// Нормали выбранных вершин: по две точки на отрезок.
@@ -1727,6 +1735,18 @@ impl Renderer {
             pass.set_pipeline(&self.points_overlay);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..model.marks.count);
+        }
+        if classic.volumes {
+            let (solids, lines, points) = &model.old.volumes;
+            pass.set_pipeline(&self.solid_overlay);
+            solids.draw(pass);
+            pass.set_pipeline(&self.lines);
+            lines.draw(pass);
+            if let Some(buffer) = &points.buffer {
+                pass.set_pipeline(&self.points_overlay);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..points.count);
+            }
         }
     }
 }

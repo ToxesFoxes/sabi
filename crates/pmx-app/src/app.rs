@@ -1,3 +1,4 @@
+mod anchors;
 mod asks;
 mod bridge;
 mod classic;
@@ -325,7 +326,11 @@ impl OpenModel {
             highlighted: None,
             load_time: Duration::ZERO,
             serial: self.serial,
-            doc: Document::new(pmx, self.doc.path().map(Path::to_owned)),
+            doc: {
+                let mut doc = Document::new(pmx, self.doc.path().map(Path::to_owned));
+                doc.set_anchors(self.doc.anchors().to_vec());
+                doc
+            },
         }
     }
 
@@ -737,6 +742,8 @@ pub struct App {
     /// Выбор сменился щелчком в 3D-виде: список надо прокрутить к выбранному.
     reveal: bool,
     /// Это окно «Трансформации»: второй 3D-вид со своей позой.
+    /// Окно «Анкеры» и то, что в нём выбрано.
+    anchors: anchors::Anchors,
     stage: Option<Box<stage::Stage>>,
     /// Само это окно; у него внутри такое же приложение, но без списков.
     transform: Option<Box<App>>,
@@ -892,6 +899,7 @@ impl App {
             pressed_at: None,
             view_rect: egui::Rect::NOTHING,
             reveal: false,
+            anchors: Default::default(),
             stage: None,
             transform: None,
             player_app: None,

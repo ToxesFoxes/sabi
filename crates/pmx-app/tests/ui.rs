@@ -5590,3 +5590,160 @@ fn press_now(harness: &mut Harness<'_, App>, label: &str) {
     harness.step();
     harness.step();
 }
+
+/// Окно «Анкеры»: завести, поправить, раздать веса, отменить, прочитать файл.
+#[test]
+fn legacy_anchors_hold_weights_like_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("анкеры");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.key_press(Key::F10);
+    harness.run();
+    shot(&mut harness, "анкеры-пусто");
+    let list = |harness: &Harness<'_, App>| harness.state().document().unwrap().anchors().to_vec();
+    press(&mut harness, Role::Button, "Анкеры: Файл");
+    press(&mut harness, Role::Button, "Инициализация");
+
+    // Анкер вдоль кости — из меню её строки.
+    let bone = |harness: &Harness<'_, App>, n: usize| format!("{n} : {}", pmx(harness).bones[n].name);
+    let row = bone(&harness, 0);
+    harness.get_by_role_and_label(Role::TreeItem, &row).click_secondary();
+    harness.run();
+    press(&mut harness, Role::Button, "Добавить");
+    press(&mut harness, Role::Button, "Капсула");
+    assert_eq!(list(&harness).len(), 1);
+    assert_eq!(list(&harness)[0].bone, 0);
+    shot(&mut harness, "анкеры-капсула");
+
+    fill(&mut harness, "Имя анкера", "торс");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(list(&harness)[0].name, "торс");
+
+    // Точку выбирают в списке и правят числом.
+    let choose = |harness: &mut Harness<'_, App>, name: &str, item: &str| {
+        harness.get_by_role_and_label(Role::ComboBox, name).click();
+        harness.run();
+        harness.get_all_by_label(item).find(|n| !n.accesskit_node().is_disabled()).unwrap().click();
+        harness.run();
+    };
+    choose(&mut harness, "Вершина анкера", "2");
+    fill(&mut harness, "Вершина анкера: X", "0.25");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(list(&harness)[0].points[1][0], 0.25);
+    shot(&mut harness, "анкеры-точка");
+    undo(&mut harness);
+    assert_ne!(list(&harness)[0].points[1][0], 0.25);
+
+    // Материалы по номерам и цвет строк.
+    fill(&mut harness, "Материалы анкера", "0");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(list(&harness)[0].materials, [0]);
+    press(&mut harness, Role::Button, "Материалы анкера: меню");
+    undo(&mut harness);
+    assert!(list(&harness)[0].materials.is_empty());
+
+    // Отражение и дочерний анкер: меню закрывает то, чего у них нет.
+    harness.get_by_role_and_label(Role::TreeItem, &row).click();
+    harness.run();
+    harness.get_by_role_and_label(Role::TreeItem, &row).click_secondary();
+    harness.run();
+    press(&mut harness, Role::Button, "Добавить");
+    press(&mut harness, Role::Button, "Куб");
+    let cube = list(&harness)[1].clone();
+    let title = |harness: &Harness<'_, App>, sign: &str| {
+        let items = harness.get_all_by_role(Role::TreeItem);
+        items.filter_map(|n| n.accesskit_node().label()).find(|l| l.contains(sign)).unwrap_or_else(|| panic!("нет строки «{sign}»"))
+    };
+    let row_of_cube = title(&harness, &cube.name);
+    right_click_row(&mut harness, &row_of_cube);
+    press(&mut harness, Role::Button, "Добавить отражение");
+    assert_eq!(list(&harness).len(), 3);
+    assert!(list(&harness)[2].reflected);
+    shot(&mut harness, "анкеры-отражение");
+    let mirror = title(&harness, "[M]");
+    right_click_row(&mut harness, &mirror);
+    shot(&mut harness, "анкеры-меню");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(list(&harness).len(), 3);
+
+    // Большой шар у второй кости накрывает всю модель, остальные анкеры скрыты.
+    let row = bone(&harness, 1);
+    harness.get_by_role_and_label(Role::TreeItem, &row).click();
+    harness.run();
+    right_click_row(&mut harness, &row);
+    press(&mut harness, Role::Button, "Добавить");
+    press(&mut harness, Role::Button, "Сфера");
+    fill(&mut harness, "Радиус анкера", "30");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(list(&harness)[3].radius, 30.0);
+    let ball = title(&harness, &list(&harness)[3].name);
+    right_click_row(&mut harness, &ball);
+    press(&mut harness, Role::Button, "Показать только этот анкер");
+    assert_eq!(list(&harness).iter().map(|a| a.visible).collect::<Vec<_>>(), [false, false, false, true]);
+    shot(&mut harness, "анкеры-шар");
+    let before = pmx(&harness).clone();
+    press(&mut harness, Role::Button, "Анкеры: Применить вес из видимых анкеров");
+    press(&mut harness, Role::Button, "Да");
+    press(&mut harness, Role::Button, "OK");
+    assert!(pmx(&harness).vertices.iter().all(|v| pmx_doc::weights::weight_of(&v.skinning, 1) > 0.99));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before);
+
+    // Вместе с моделью пишется и её .psk, и открывается он тоже сам.
+    let kept = list(&harness);
+    assert!(harness.state_mut().save_as(fixture.path.clone()));
+    assert!(fixture.path.with_extension("psk").is_file());
+    drop(harness);
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open(fixture.path.clone(), &ctx);
+    wait(&mut harness);
+    assert_eq!(list(&harness), kept);
+}
+
+fn right_click_row(harness: &mut Harness<'_, App>, label: &str) {
+    harness.get_by_role_and_label(Role::TreeItem, label).click_secondary();
+    harness.run();
+}
+
+/// «Архив»: список копий с видом, перестановка, замена и отмена замены.
+#[test]
+fn legacy_archive_shows_copies_and_swaps_them() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старый-архив");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    run(&mut harness, "Отложить в архив");
+    let first = pmx(&harness).clone();
+    harness.state_mut().select(pmx_doc::ops::List::Bones, Some(1));
+    harness.run();
+    fill(&mut harness, "Позиция X", "3");
+    harness.key_press(Key::Enter);
+    harness.run();
+    let second = pmx(&harness).clone();
+    assert_ne!(first, second);
+    run(&mut harness, "Отложить в архив");
+    run(&mut harness, "Архив…");
+    harness.run_steps(6);
+    shot(&mut harness, "архив");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowUp);
+    harness.run_steps(3);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowDown);
+    harness.run_steps(3);
+    let rows = harness.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | ")));
+    let rows: Vec<_> = rows.collect();
+    assert_eq!(rows.len(), 2);
+    rows[0].click();
+    harness.run_steps(3);
+    press(&mut harness, Role::Button, "Заменить");
+    assert_eq!(*pmx(&harness), first);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), second);
+}
