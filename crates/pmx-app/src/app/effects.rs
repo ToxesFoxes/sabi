@@ -354,7 +354,7 @@ impl App {
 
     fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
         use pmx_effect::{Control, Engine, Failure, Frame, Object, Order, Paint};
-        let background = self.settings.display.background.unwrap_or_else(|| crate::theme::view_background(ui.visuals().dark_mode));
+        let background = crate::theme::view_background(&self.settings, ui.visuals().dark_mode);
         let options = self.prepare_options();
         let Some(model) = &self.model else { return Ok(None) };
         let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);

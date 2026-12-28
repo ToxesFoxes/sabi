@@ -2964,6 +2964,148 @@ fn the_old_layout_has_the_old_menus_tabs_and_keys() {
     assert!(harness.state().selected_vertices().is_empty());
 }
 
+/// Набрать в поле формы. Щелчок выделяет прежнее, поэтому новое его заменяет.
+fn fill(harness: &mut Harness<'_, App>, name: &str, text: &str) {
+    harness.get_by_role_and_label(Role::TextInput, name).focus();
+    harness.run();
+    harness.get_by_role_and_label(Role::TextInput, name).type_text(text);
+    harness.run();
+}
+
+#[test]
+fn the_old_form_edits_fields_when_they_are_left() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("old-form");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    assert!(!harness.state().settings().details && !harness.state().settings().legacy_toolbar);
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");
+    assert_eq!(field.value().as_deref(), Some("8"));
+
+    // Пока поле не покинули, модель прежняя.
+    fill(&mut harness, "Позиция Y", "9,5");
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 8.0, 0.0]);
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.5, 0.0]);
+    assert_eq!(harness.state().document().unwrap().undo_label(), Some("Позиция кости"));
+
+    // Escape отменяет набранное, а три числа через «;» заполняют весь ряд.
+    fill(&mut harness, "Позиция X", "7");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.5, 0.0]);
+    fill(&mut harness, "Позиция X", "1; 2; 3");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].position, [1.0, 2.0, 3.0]);
+
+    // Ctrl+Z при недописанном поле отменяет именно его, а команда видит уже новое значение.
+    fill(&mut harness, "Позиция X", "4");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].position, [1.0, 2.0, 3.0]);
+    fill(&mut harness, "Позиция X", "4");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].position, [4.0, 2.0, 3.0]);
+    assert!(!is_dirty(&harness), "сохранилось вместе с набранным");
+
+    // Щелчок по другой строке при недописанном поле: имя достаётся прежней кости.
+    fill(&mut harness, "Имя", "макушка");
+    harness.get_by_label("0 : центр").click();
+    harness.run();
+    let names: Vec<&str> = pmx(&harness).bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["центр", "макушка"]);
+    assert_eq!(harness.state().selected(pmx_doc::ops::List::Bones), Some(0));
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).bones[1].name, "голова");
+
+    // EN показывает английские имена и в поле, и в списке.
+    harness.get_by_label("EN").click();
+    harness.run();
+    fill(&mut harness, "Имя (англ.)", "center");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!((pmx(&harness).bones[0].name.as_str(), pmx(&harness).bones[0].name_en.as_str()), ("центр", "center"));
+    assert!(harness.query_by_label("0 : center").is_some());
+    shot(&mut harness, "legacy_form");
+}
+
+#[test]
+fn the_buttons_below_the_old_lists_keep_references() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("old-lists", |p| p.materials.push(Material { name: "сталь".into(), ..p.materials[0].clone() }));
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let press = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run();
+    };
+    let names = |h: &Harness<'_, App>| pmx(h).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    press(&mut harness, "Кости: В начало списка");
+    assert_eq!(names(&harness), ["голова", "центр"]);
+    assert_eq!((pmx(&harness).bones[0].parent, harness.state().selected(List::Bones)), (1, Some(0)));
+    press(&mut harness, "Кости: В конец списка");
+    assert_eq!((names(&harness), pmx(&harness).bones[1].parent), (vec!["центр".to_owned(), "голова".to_owned()], 0));
+    press(&mut harness, "Кости: Добавить");
+    assert_eq!(pmx(&harness).bones.len(), 3);
+    press(&mut harness, "Кости: Удалить");
+    assert_eq!(names(&harness), ["центр", "голова"]);
+
+    // Второй список: состав рамки. Из него предлагают только то, чего нет ни в одной рамке.
+    harness.get_by_label("Контроллеры").click();
+    harness.run();
+    harness.get_by_label("0 : [Root]").click();
+    harness.run();
+    harness.get_all_by_label("Добав.").last().unwrap().click();
+    harness.run();
+    assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0), FrameItem::Bone(1)]);
+    shot(&mut harness, "legacy_frames");
+    press(&mut harness, "Состав рамки: В начало списка");
+    assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(1), FrameItem::Bone(0)]);
+    press(&mut harness, "Состав рамки: Удалить");
+    assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0)]);
+}
+
+#[test]
+fn vertices_and_faces_are_picked_and_edited_in_the_old_form() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("old-vertices");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    harness.get_by_label("1 : (-5, 10, 0)").click();
+    harness.run();
+    harness.get_by_label("3 : (5, 0, 0)").click_modifiers(Modifiers::COMMAND);
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [1, 3]);
+    // Поля меняют все выбранные вершины.
+    fill(&mut harness, "Толщина контура вершины", "0.5");
+    harness.key_press(Key::Enter);
+    harness.run();
+    let widths: Vec<f32> = pmx(&harness).vertices.iter().map(|v| v.edge_scale).collect();
+    assert_eq!((widths[1], widths[3]), (0.5, 0.5));
+    assert!(widths[0] != 0.5 && widths[2] != 0.5);
+    shot(&mut harness, "legacy_vertices");
+
+    harness.get_by_label("Полигоны").click();
+    harness.run();
+    harness.get_by_label("0 : (0, 1, 2)").click();
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
+    harness.get_by_label("Инвертировать").click();
+    harness.run();
+    let face = pmx(&harness).faces[..3].to_vec();
+    let turns = [[0, 2, 1], [2, 1, 0], [1, 0, 2]];
+    assert!(turns.iter().any(|t| face == t), "порядок {face:?} не перевёрнут");
+    assert_eq!(pmx(&harness).faces[3..], [0, 2, 3]);
+}
+
 #[test]
 fn vertices_are_selected_with_every_tool_hidden_and_remembered() {
     let Some(_gpu) = gpu_slot() else { return };
@@ -3254,12 +3396,17 @@ fn the_view_moves_to_its_own_window_and_back() {
     harness.state_mut().change_settings(legacy, &ctx);
     run_command(&mut harness, "3D-вид отдельным окном");
     harness.run_steps(4);
-    assert!(harness.query_by_label("Вернуть сюда").is_some());
+    // Форма остаётся в главном окне, а оно ужимается до размеров старого редактора.
+    assert!(harness.state().settings().view_window);
+    assert!(harness.query_by_label("Привязки").is_some() && harness.query_all_by_label("Операция:").next().is_some());
+    let small = harness.ctx.content_rect().size();
+    assert!(small.x < 700.0 && small.y < 450.0, "главное окно {small:?}");
     shot(&mut harness, "view_window");
-    // В тесте окно вложено в основное и закрывает кнопку, поэтому — той же командой.
     run_command(&mut harness, "3D-вид отдельным окном");
-    harness.run_steps(2);
-    assert!(harness.query_by_label("Вернуть сюда").is_none());
+    harness.run_steps(4);
+    assert!(!harness.state().settings().view_window);
+    let back = harness.ctx.content_rect().size();
+    assert!(back.x > 1000.0 && back.y > 700.0, "главное окно {back:?}");
 }
 
 /// Для MMD поза, морфы и камера собираются в кадр движения.

@@ -6,6 +6,10 @@ Your version is shown in Help → About.
 
 - New look: every part of the window is a panel you can move. Drag a tab to another edge, into another panel or out of the window; drag the border between panels to resize them; double-click a tab to expand it.
 - Layouts keep the arrangement of panels. Five are ready-made (Standard, Bones and physics, Mesh and UV, Morphs and materials, Viewing), and you can save your own. The menu is at the top right.
+- The PMX Editor look is now laid out like PMX Editor itself: every tab is the same form with the same fields in the same places, the lists have the same buttons below them, and the 3D view has the same strips of letters and coloured icons on a white background.
+- In that look a field takes effect when you leave it or press Enter; Esc puts the old value back. Pasting "1; 2; 3" into one of the X, Y, Z fields fills the whole row. Ctrl+S saves the value being typed too.
+- With View → 3D view in a separate window, the main window shrinks to the size of PMX Editor, as the old program had it, and grows back afterwards.
+- What PMX Editor did not have is still there under Details, below the fields.
 - Any list can be opened as its own panel next to the others. The UV map and the edit history can be panels too.
 - Models drawn through post effects have smooth edges, as in MikuMikuEffect.
 

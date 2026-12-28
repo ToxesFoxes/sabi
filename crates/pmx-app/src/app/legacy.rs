@@ -5,6 +5,7 @@ use super::commands::{COMMANDS, Menu};
 use super::customize::Scope;
 use super::select::KINDS;
 use super::*;
+use crate::icons::Icon;
 
 pub(super) enum Entry {
     Line,
@@ -105,6 +106,9 @@ const FORM: &[(&str, &[Entry])] = &[
             Do("Настройки…", "Настройки…"),
             Entry::Languages,
             Do("Поверх окон", "Поверх всех окон"),
+            Line,
+            Do("3D-вид отдельным окном", "3D-вид отдельным окном"),
+            Do("Подробные свойства", "Подробные свойства"),
         ],
     ),
     (
@@ -348,30 +352,43 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
     ("Ш", "C", "Построение щелчками…"),
     ("В", "W", "Кисть весов"),
     ("П", "H", "Наборы выбора…"),
+    ("Д", "D", "3D-вид отдельным окном"),
     ("Т", "T", "Режим позы"),
 ];
 
 pub(super) const TOOLS: &[&str] =
     &["Выбор щелчком", "Выбор рамкой", "Выбор обводкой", "Выбор кистью", "Выбор по граням", "Выбор кругом", "Мышь не выбирает"];
 
-/// Переключатели нижней полосы 3D-окна.
+/// Значки нижней полосы 3D-окна.
+const SIGNS: &[&str] = &[
+    "Показывать кости",
+    "Показывать вершины",
+    "Показывать скрытые кости",
+    "Показывать нормали",
+    "Показывать рёбра",
+    "Показывать тела",
+    "Показывать соединения",
+    "Показывать веса цветом",
+];
+
+/// Её подписанные переключатели; пустая подпись — черта, «Режим» — меню.
 const SHOWN: &[(&str, &str)] = &[
-    ("Кости", "Показывать кости"),
-    ("Вершины", "Показывать вершины"),
-    ("Нормали", "Показывать нормали"),
-    ("Каркас", "Показывать рёбра"),
-    ("Тела", "Показывать тела"),
-    ("Привязки", "Показывать соединения"),
     ("Спереди", "Только лицевая сторона"),
-    ("Вес", "Показывать веса цветом"),
+    ("", ""),
     ("Ось", "Показывать пол"),
     ("Контур", "Показывать контур"),
+    ("", ""),
+    ("Режим", ""),
+    ("", ""),
     ("Тень", "Показывать тень на полу"),
     ("Своя тень", "Показывать свою тень"),
+    ("", ""),
     ("Без перспективы", "Без перспективы"),
 ];
 
-const TABS: &[(Tab, &str)] = &[
+const SHADES: &[&str] = &["Как в MMD", "Без света", "Нормали цветом", "Клетка по развёртке", "Однотонная поверхность"];
+
+pub(super) const TABS: &[(Tab, &str)] = &[
     (Tab::Info, "Инфо"),
     (Tab::Vertices, "Вершины"),
     (Tab::Faces, "Полигоны"),
@@ -399,7 +416,8 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
     }
     FORM.iter().chain(VIEW).for_each(|(_, entries)| walk(entries, visit));
     OPERATIONS.iter().for_each(|(.., title)| visit(title, title));
-    SHOWN.iter().for_each(|(label, title)| visit(label, title));
+    SHOWN.iter().filter(|(_, title)| !title.is_empty()).for_each(|(label, title)| visit(label, title));
+    SIGNS.iter().chain(SHADES).for_each(|title| visit(title, title));
     TOOLS.iter().for_each(|title| visit(title, title));
 }
 
@@ -456,23 +474,6 @@ impl App {
         }
     }
 
-    /// Вкладки главного окна над списком.
-    pub(super) fn legacy_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (tab, title) in TABS {
-                if *tab == Tab::SoftBodies && !self.settings.has(crate::settings::Module::Physics) {
-                    continue;
-                }
-                if ui.selectable_label(self.tab == *tab, crate::i18n::tr(title)).clicked() && self.tab != *tab {
-                    self.tab = *tab;
-                    self.filter.clear();
-                }
-            }
-        });
-        ui.separator();
-    }
-
     /// Меню и кнопки над 3D-видом, как в отдельном 3D-окне старого редактора.
     pub(super) fn legacy_view_top(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -486,9 +487,8 @@ impl App {
         if !self.settings.show_view_tools {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.weak(t!("Выделение:"));
+        strip(ui, |ui| {
+            word(ui, t!("Выделение:"));
             for (kind, letter, title) in [
                 (KINDS[0], t!("В"), "Работать с вершинами"),
                 (KINDS[1], t!("П"), "Работать с гранями"),
@@ -497,48 +497,183 @@ impl App {
                 (KINDS[4], t!("З"), "Работать с соединениями"),
             ] {
                 let on = self.kind_on(kind);
-                self.letter_button(ui, letter, title, on);
+                self.strip_button(ui, Face::Text(letter), title, on, Told::Button);
             }
-            ui.separator();
-            ui.weak(t!("Инструмент:"));
-            self.command_buttons(ui, TOOLS.iter().copied());
-            ui.separator();
-            ui.weak(t!("Операция:"));
+            edge(ui);
+            word(ui, t!("Инструмент:"));
+            for (sign, title) in ["・", "□", "δ", "○", "△", "Φ", "×"].into_iter().zip(TOOLS) {
+                self.strip_switch(ui, Face::Text(sign), title, Told::Button);
+            }
+            edge(ui);
+            word(ui, t!("Операция:"));
             for (letter, latin, title) in OPERATIONS {
-                let on = COMMANDS.iter().find(|c| c.title == *title).and_then(|c| c.on).is_some_and(|on| on(self));
-                self.letter_button(ui, if crate::i18n::is_russian() { letter } else { latin }, title, on);
+                self.strip_switch(ui, Face::Text(if crate::i18n::is_russian() { letter } else { latin }), title, Told::Button);
             }
-            ui.separator();
-            self.command_buttons(ui, ["Показывать манипулятор", "Четыре вида"]);
+            edge(ui);
+            self.strip_switch(ui, Face::Icon(Icon::Gizmo), "Показывать манипулятор", Told::Button);
+            self.strip_switch(ui, Face::Icon(Icon::Quad), "Четыре вида", Told::Button);
+            self.strip_switch(ui, Face::Text("Fx"), "Эффекты (.fx)…", Told::Button);
         });
-    }
-
-    fn letter_button(&mut self, ui: &mut egui::Ui, letter: &str, title: &'static str, on: bool) {
-        let Some(command) = COMMANDS.iter().find(|c| c.title == title) else { return };
-        let (name, keys) = (crate::i18n::tr(title), self.keys.of(title));
-        let hint = format!("{name}   {keys}\n{}", crate::i18n::tr(command.hint));
-        let enabled = (command.ready)(self);
-        let button = egui::Button::new(egui::RichText::new(letter).strong()).selected(on).min_size(egui::vec2(24.0, 24.0));
-        let response = ui.add_enabled(enabled, button);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, t!("Кнопка: {}", name)));
-        if response.on_hover_text(hint.as_str()).on_disabled_hover_text(hint.as_str()).clicked() {
-            (command.run)(self, &ui.ctx().clone());
-        }
     }
 
     pub(super) fn legacy_view_bottom(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+        strip(ui, |ui| {
+            for (at, title) in SIGNS.iter().enumerate() {
+                self.strip_switch(ui, Face::Sign(at), title, Told::Shown(title));
+            }
+            edge(ui);
             for (label, title) in SHOWN {
-                let Some(command) = COMMANDS.iter().find(|c| c.title == *title) else { continue };
-                let on = command.on.is_some_and(|on| on(self));
-                let name = crate::i18n::tr(label);
-                let response = ui.add_enabled((command.ready)(self), egui::Button::selectable(on, name));
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t!("3D: {}", name)));
-                if response.on_hover_text(crate::i18n::tr(command.hint)).clicked() {
-                    (command.run)(self, &ui.ctx().clone());
+                if label.is_empty() {
+                    edge(ui);
+                } else if *label == "Режим" {
+                    let mode = ui.menu_button(crate::i18n::tr(label), |ui| {
+                        let ctx = ui.ctx().clone();
+                        for title in SHADES {
+                            if let Some(command) = COMMANDS.iter().find(|c| c.title == *title && self.offers(c)) {
+                                self.menu_item(ui, &ctx, command, title);
+                            }
+                        }
+                    });
+                    mode.response.on_hover_text(t!("Как рисовать поверхность"));
+                } else {
+                    self.strip_switch(ui, Face::Text(crate::i18n::tr(label)), title, Told::Shown(label));
                 }
             }
         });
+    }
+
+    /// Кнопка полосы, нажатая, пока действует её команда.
+    fn strip_switch(&mut self, ui: &mut egui::Ui, face: Face, title: &'static str, told: Told) {
+        let on = COMMANDS.iter().find(|c| c.title == title).and_then(|c| c.on).is_some_and(|on| on(self));
+        self.strip_button(ui, face, title, on, told);
+    }
+
+    fn strip_button(&mut self, ui: &mut egui::Ui, face: Face, title: &'static str, on: bool, told: Told) {
+        let Some(command) = COMMANDS.iter().find(|c| c.title == title && self.offers(c)) else { return };
+        let (name, keys) = (crate::i18n::tr(title), self.keys.of(title));
+        let hint = format!("{name}   {keys}\n{}", crate::i18n::tr(command.hint));
+        let enabled = (command.ready)(self);
+        let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
+        let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
+        let text = if let Face::Text(text) = face { Some(ui.painter().layout_no_wrap(text.to_owned(), font, ink)) } else { None };
+        let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0).max(23.0));
+        let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), sense);
+        response.widget_info(|| {
+            let label = match told {
+                Told::Button => t!("Кнопка: {}", name),
+                Told::Shown(label) => t!("3D: {}", crate::i18n::tr(label)),
+            };
+            egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label)
+        });
+        // Кнопки полос Windows плоские: рамка видна только у нажатой и под указателем.
+        if let Some((fill, line)) = match (on, response.hovered() && enabled) {
+            (true, _) => Some(([204, 232, 255], [153, 209, 255])),
+            (_, true) => Some(([229, 243, 255], [204, 232, 255])),
+            _ => None,
+        } {
+            let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+            ui.painter().rect(rect, 0.0, color(fill), egui::Stroke::new(1.0, color(line)), egui::StrokeKind::Inside);
+        }
+        match face {
+            Face::Icon(icon) => crate::icons::paint(ui.painter(), rect.shrink2(egui::vec2(3.5, 3.0)), icon, ink),
+            Face::Sign(at) => sign(ui.painter(), rect.center(), at, if enabled { 1.0 } else { 0.4 }),
+            Face::Text(_) => {}
+        }
+        if let Some(text) = text {
+            ui.painter().galley(rect.center() - text.size() * 0.5, text, ink);
+        }
+        let response = response.on_hover_text(hint.as_str()).on_disabled_hover_text(hint.as_str());
+        if response.clicked() {
+            (command.run)(self, &ui.ctx().clone());
+        }
+    }
+}
+
+/// Что нарисовано на кнопке полосы.
+#[derive(Clone, Copy)]
+enum Face {
+    Text(&'static str),
+    Icon(Icon),
+    /// Цветной значок нижней полосы: номер в [`SIGNS`].
+    Sign(usize),
+}
+
+/// Как кнопка называется для программ чтения с экрана.
+#[derive(Clone, Copy)]
+enum Told {
+    Button,
+    Shown(&'static str),
+}
+
+/// Полоса кнопок Windows: в одну строку, а если тесно — в несколько.
+fn strip(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(1.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
+        ui.spacing_mut().interact_size.y = 22.0;
+        // Ряд точек слева, как у полос старого редактора.
+        let (grip, _) = ui.allocate_exact_size(egui::vec2(9.0, 22.0), egui::Sense::hover());
+        for y in 0..5 {
+            let at = egui::pos2(grip.left() + 4.0, grip.top() + 3.0 + 4.0 * y as f32);
+            ui.painter().rect_filled(egui::Rect::from_min_size(at, egui::vec2(2.0, 2.0)), 0.0, egui::Color32::from_gray(190));
+        }
+        add(ui);
+    });
+    ui.add_space(1.0);
+}
+
+fn word(ui: &mut egui::Ui, text: &str) {
+    ui.label(text);
+    ui.add_space(3.0);
+}
+
+fn edge(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 22.0), egui::Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, egui::Color32::from_gray(160)));
+}
+
+/// Цветные значки нижней полосы: по ним узнают, что показано в 3D-виде.
+fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
+    use egui::{Color32, Stroke, vec2};
+    let color = |r, g, b| Color32::from_rgb(r, g, b).gamma_multiply(strength);
+    let ring = |color| {
+        painter.circle(at, 4.8, Color32::TRANSPARENT, Stroke::new(1.0, color));
+        painter.circle_filled(at, 2.1, color);
+    };
+    let dots = |color| {
+        for (x, y) in [(-4.0, -3.0), (0.0, -4.5), (4.0, -2.0), (-2.0, 0.5), (2.5, 1.5), (-4.5, 3.5), (0.5, 4.5), (4.5, 4.5)] {
+            painter.rect_filled(egui::Rect::from_center_size(at + vec2(x, y), vec2(2.0, 2.0)), 0.0, color);
+        }
+    };
+    let hatch = |color| {
+        (0..4).for_each(|i| {
+            let from = at + vec2(-5.0 + 3.0 * i as f32, 3.0);
+            painter.line_segment([from, from + vec2(1.5, -6.0)], Stroke::new(1.2, color));
+        })
+    };
+    let capsule = |fill: Color32, line: Color32| {
+        let rect = egui::Rect::from_center_size(at, vec2(7.0, 12.0));
+        painter.rect(rect, 3.5, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    };
+    match which {
+        0 => ring(color(64, 72, 204)),
+        1 => dots(color(96, 200, 40)),
+        2 => ring(color(140, 140, 140)),
+        3 => hatch(color(120, 120, 120)),
+        4 => {
+            let points = [vec2(-5.0, -4.0), vec2(5.0, -4.0), vec2(0.0, 5.0)].map(|v| at + v);
+            painter.add(egui::Shape::closed_line(points.to_vec(), Stroke::new(1.3, color(230, 40, 40))));
+        }
+        5 => capsule(color(150, 230, 60), color(90, 170, 20)),
+        6 => {
+            let rect = egui::Rect::from_center_size(at, vec2(8.0, 8.0));
+            painter.rect(rect, 1.0, color(240, 214, 40), Stroke::new(1.0, color(120, 100, 0)), egui::StrokeKind::Inside);
+        }
+        _ => {
+            // Вес цветом: от синего к красному.
+            let rect = egui::Rect::from_center_size(at, vec2(12.0, 12.0));
+            sabi_ui::classic::shade_on(painter, rect, (color(230, 30, 30), color(40, 40, 220)));
+        }
     }
 }

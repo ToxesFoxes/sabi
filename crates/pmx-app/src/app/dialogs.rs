@@ -166,7 +166,7 @@ impl App {
                 ui.end_row();
             };
             grid(ui, "отображение", |ui| {
-                let mut background = d.background.unwrap_or_else(|| crate::theme::view_background(dark));
+                let mut background = crate::theme::view_background(&self.settings, dark);
                 let before = background;
                 color(ui, t!("Цвет фона"), &mut background);
                 if background != before {

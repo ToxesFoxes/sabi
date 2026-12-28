@@ -821,7 +821,7 @@ impl App {
             hidden_materials: hidden,
             shading: self.shading,
             show_heat: self.heat_shown(),
-            background: show.background.unwrap_or_else(|| crate::theme::view_background(ui.visuals().dark_mode)),
+            background: crate::theme::view_background(&self.settings, ui.visuals().dark_mode),
             edge_scale: show.edge_scale,
             show_wire: show.wire,
             hide_surface: show.wire && show.wire_only,

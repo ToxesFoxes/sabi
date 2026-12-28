@@ -360,6 +360,10 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Манипулятор: растягивать", "Рукоятки растягивают выбранное", "R", when::always, |a, _| a.gizmo.mode = Mode::Scale).switch(|a| a.gizmo.mode == Mode::Scale),
     c(M::View, P::Core, "Показывать манипулятор", "Рукоятки у выбранного в 3D-виде", "H", when::always, |a, _| a.view.gizmo ^= true).switch(|a| a.view.gizmo),
     c(M::View, P::Core, "Вид как в PMX Editor", "Меню, вкладки, кнопки и клавиши расположены как в старом редакторе", "", when::always, |a, x| a.switch_layout(x)).switch(App::legacy).below(),
+    c(M::View, P::Core, "Подробные свойства", "Под полями прежнего вида: всё, чего не было в форме PMX Editor", "", |a| a.legacy(), |a, _| {
+        a.settings.details ^= true;
+        a.store_settings();
+    }).switch(|a| a.settings.details),
     c(M::View, P::Core, "Эффекты (.fx)…", "Эффекты MikuMikuEffect: на материалы и на весь кадр", "", when::always, |a, _| a.show_effects()),
     c(M::View, P::Core, "3D-вид отдельным окном", "Вид модели уходит в своё окно — удобно для двух мониторов", "", when::always, |a, _| a.toggle_view_window()).switch(|a| a.is_view_apart()),
     c(M::View, P::Core, "Только 3D-вид", "Спрятать списки и свойства, чтобы модель была на всё окно", "Ctrl+Space", when::always, |a, _| a.bare ^= true).switch(|a| a.bare),
@@ -515,6 +519,8 @@ impl App {
         if self.vertex_tools.brush {
             self.brush_bone();
             self.go_to(Tab::Vertices);
+            // В низком окне прежнего вида настройки кисти стоят отдельным окошком.
+            self.settings.details |= self.is_view_apart() && self.legacy();
         }
     }
 

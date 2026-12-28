@@ -5,6 +5,7 @@ mod dialogs;
 mod dock;
 mod effects;
 mod files;
+mod form;
 mod guests;
 mod legacy;
 mod mmd;
@@ -529,6 +530,8 @@ pub struct App {
     on_top: bool,
     /// Панели спрятаны: виден только 3D-вид.
     bare: bool,
+    /// Форма прежнего вида.
+    form: form::FormState,
     /// Панели нового вида: что тащат и что развёрнуто; макеты, как они записаны на диск; вопрос о макете.
     dock: sabi_ui::dock::State,
     written_layouts: crate::layouts::Layouts,
@@ -605,6 +608,7 @@ impl App {
 
         let settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
         crate::i18n::set_language(&settings.language);
+        crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
         let mut app = Self {
             gpu,
@@ -652,6 +656,7 @@ impl App {
             view_area: egui::Rect::NOTHING,
             on_top: false,
             bare: false,
+            form: Default::default(),
             dock: Default::default(),
             written_layouts: settings.layouts.clone(),
             layout_question: None,
@@ -781,7 +786,7 @@ impl eframe::App for App {
         self.poll_bridge(&ctx);
 
         // Закрытие окна с несохранёнными изменениями сначала задаёт вопрос.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.close_allowed && self.is_dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_allowed && (self.is_dirty() || self.form_typed()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
@@ -803,15 +808,6 @@ impl eframe::App for App {
             // 3D-вид уже показан своей панелью.
         } else if self.settings.view_window && self.legacy() {
             self.view_window(&ctx);
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.4);
-                    ui.weak(t!("3D-вид открыт в своём окне"));
-                    if ui.button(t!("Вернуть сюда")).clicked() {
-                        self.toggle_view_window();
-                    }
-                });
-            });
         } else {
             egui::CentralPanel::no_frame().show(ui, |ui| self.viewport_ui(ui));
         }

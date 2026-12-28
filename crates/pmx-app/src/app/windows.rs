@@ -840,7 +840,8 @@ impl App {
         if before.language != self.settings.language {
             crate::i18n::set_language(&self.settings.language);
         }
-        if (before.theme, before.scale, before.accent) != (self.settings.theme, self.settings.scale, self.settings.accent) {
+        let looks = |s: &Settings| (s.theme, s.scale, s.accent, s.layout);
+        if looks(&before) != looks(&self.settings) {
             crate::theme::apply(ctx, &self.settings);
         }
         self.store_settings();

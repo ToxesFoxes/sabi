@@ -273,12 +273,14 @@ impl App {
         });
         super::modern::name_views(ui, &mut next);
         section(ui, t!("Панели"));
-        ui.checkbox(&mut next.show_toolbar, t!("Панель кнопок"));
+        let toolbar = if next.layout == Layout::Legacy { &mut next.legacy_toolbar } else { &mut next.show_toolbar };
+        ui.checkbox(toolbar, t!("Панель кнопок"));
         ui.checkbox(&mut next.show_view_tools, t!("Полоса инструментов 3D-вида"));
         if next.layout == Layout::Legacy {
-            ui.checkbox(&mut next.show_lists, t!("Списки"));
-            ui.checkbox(&mut next.show_properties, t!("Свойства выбранного"));
-            ui.checkbox(&mut next.lists_right, t!("Списки справа от 3D-вида"));
+            ui.checkbox(&mut next.show_lists, t!("Форма со списками"));
+            ui.checkbox(&mut next.lists_right, t!("Форма справа от 3D-вида"));
+            ui.checkbox(&mut next.details, t!("Подробные свойства под полями"));
+            ui.checkbox(&mut next.view_window, t!("3D-вид отдельным окном"));
             ui.weak(t!("Ширину панелей меняют, потянув за край."));
         } else {
             ui.checkbox(&mut next.layouts.locked, t!("Закрепить панели"));

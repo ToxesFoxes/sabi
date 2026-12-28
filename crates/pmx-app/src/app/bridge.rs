@@ -494,10 +494,11 @@ impl App {
             return Err(t!("неверное положение камеры").to_owned());
         }
         ctx.request_repaint();
+        let shown = crate::theme::view_background(&self.settings, ctx.global_style().visuals.dark_mode);
         let show = &mut self.settings.display;
         let values = match name {
             "background" => {
-                let mut now = show.background.unwrap_or_else(|| crate::theme::view_background(ctx.global_style().visuals.dark_mode));
+                let mut now = shown;
                 let values = three(&mut now, new);
                 if new.len() == 3 {
                     show.background = Some(now);

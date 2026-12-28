@@ -16,7 +16,9 @@ impl App {
 
         // Пока курсор стоит в текстовом поле, буква F — это текст, а не команда.
         let typing = ctx.text_edit_focused();
-        let busy = typing || self.palette_shown() || egui::Popup::is_any_open(ctx);
+        // Escape в поле формы отменяет набранное: фокус egui к этому времени уже снял.
+        let editing = self.form_editing();
+        let busy = typing || editing || self.palette_shown() || egui::Popup::is_any_open(ctx);
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) {
             self.redo();
         }
@@ -39,7 +41,9 @@ impl App {
                 }
                 cutting || i.consume_key(modifiers, key)
             });
-            if hit {
+            if hit && editing {
+                self.finish_field_then(command.title, ctx);
+            } else if hit {
                 (command.run)(self, ctx);
             }
         }
@@ -182,6 +186,7 @@ impl App {
             self.view_focus = !self.settings.view_window && self.view_area.contains(at);
         }
         let legacy = self.legacy();
+        self.fit_window(ui.ctx());
         let show = self.settings.clone();
         egui::Panel::top("меню").show(ui, |ui| {
             if legacy {
@@ -189,7 +194,7 @@ impl App {
             } else {
                 self.menu(ui);
             }
-            if show.show_toolbar {
+            if if legacy { show.legacy_toolbar } else { show.show_toolbar } {
                 self.toolbar(ui);
             }
         });
@@ -198,29 +203,28 @@ impl App {
             egui::Panel::bottom("воспроизведение").show(ui, |ui| self.playback_bar(ui));
         }
         // В новом виде остальное — перетаскиваемые панели.
-        if self.bare || !legacy {
+        if !legacy || (self.bare && !show.view_window) {
             return;
         }
-        let side = |id: &'static str| if show.lists_right { egui::Panel::right(id) } else { egui::Panel::left(id) };
+        // 3D-вид в своём окне: главное — целиком форма, как у старого редактора.
+        if show.view_window {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.legacy_form(ui));
+            return;
+        }
         if show.show_lists {
-            side("списки").resizable(true).default_size(340.0).min_size(240.0).show(ui, |ui| {
-                self.legacy_tabs(ui);
-                self.side_panel(ui);
-            });
+            let side = if show.lists_right { egui::Panel::right("форма") } else { egui::Panel::left("форма") };
+            let side = side.frame(egui::Frame::NONE).resizable(true).default_size(form::WIDTH).min_size(form::MIN_WIDTH);
+            side.show(ui, |ui| self.legacy_form(ui));
         }
-        if show.show_properties {
-            self.properties_panel(ui);
-        }
-        if !show.view_window {
-            self.legacy_view_panels(ui);
-        }
+        self.legacy_view_panels(ui);
     }
 
     /// Меню и полосы 3D-окна старого редактора.
     fn legacy_view_panels(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("3D сверху").show(ui, |ui| self.legacy_view_top(ui));
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill);
+        egui::Panel::top("3D сверху").frame(frame).show(ui, |ui| self.legacy_view_top(ui));
         if self.settings.show_view_tools {
-            egui::Panel::bottom("3D снизу").show(ui, |ui| self.legacy_view_bottom(ui));
+            egui::Panel::bottom("3D снизу").frame(frame).show(ui, |ui| self.legacy_view_bottom(ui));
         }
     }
 
@@ -314,7 +318,8 @@ impl App {
                 } else if model.source_format != ModelFormat::Pmx && model.doc.path().is_none() {
                     ui.weak(t!("открыта из {}: сохранится новым файлом PMX", model.source_format.name()));
                 } else if model.doc.is_dirty() {
-                    ui.colored_label(WARNING_COLOR, t!("есть несохранённые изменения"));
+                    let color = if ui.visuals().dark_mode { WARNING_COLOR } else { egui::Color32::from_rgb(160, 92, 0) };
+                    ui.colored_label(color, t!("есть несохранённые изменения"));
                 } else {
                     ui.weak(t!("загружено за {} с", format!("{:.2}", model.load_time.as_secs_f32())));
                 }
@@ -602,12 +607,15 @@ impl App {
                     self.notice = Some((t!("Заодно удалено {}", also.join(", ")), Instant::now()));
                 }
             }
-            ListAction::Up | ListAction::Down => {
+            ListAction::Up | ListAction::Down | ListAction::Top | ListAction::Bottom => {
                 let up = action == ListAction::Up;
                 // Когда морфы собраны по панелям, соседом считается следующий на той же панели.
                 let grouped = list == List::Morphs && self.settings.groups_morphs();
                 let groups = grouped.then(|| morph_groups(model.doc.pmx()));
                 let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| match &groups {
+                    _ if matches!(action, ListAction::Top | ListAction::Bottom) => {
+                        ops::move_to_edge(p, list, &chosen, action == ListAction::Top)
+                    }
                     Some(groups) => ops::move_grouped(p, list, &chosen, groups, up),
                     None => ops::move_many(p, list, &chosen, up),
                 }) else {
@@ -713,21 +721,6 @@ impl App {
             }
         };
         self.notice = Some((message, Instant::now()));
-    }
-
-    /// Правая панель со свойствами выбранного объекта. Показывается, только
-    /// когда на текущей вкладке что-то выбрано.
-    pub(super) fn properties_panel(&mut self, ui: &mut egui::Ui) {
-        if self.model.is_none() || self.tab.list().and_then(|list| self.selected(list)).is_none() {
-            return;
-        }
-        // В старом редакторе свойства стоят рядом со списком.
-        let panel = if self.settings.lists_right { egui::Panel::right("свойства") } else { egui::Panel::left("свойства") };
-        panel.resizable(true).default_size(360.0).min_size(300.0).show(ui, |ui| {
-            ui.add_space(4.0);
-            // В режиме позы вместо свойств кости — её поза числами.
-            if self.is_posing() && self.tab == Tab::Bones { self.pose_form(ui) } else { self.properties_body(ui) }
-        });
     }
 
     /// Свойства выбранного объекта — без самой панели, в которой они стоят.

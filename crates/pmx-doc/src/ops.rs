@@ -622,13 +622,25 @@ pub fn move_grouped(pmx: &mut Pmx, list: List, indices: &[usize], groups: &[usiz
             places.windows(2).rev().for_each(|pair| step(pair[0], pair[1]));
         }
     }
+    rearrange(pmx, list, &order)
+}
+
+/// Поднять объекты в самое начало списка или опустить в самый конец. Порядок между собой они сохраняют.
+pub fn move_to_edge(pmx: &mut Pmx, list: List, indices: &[usize], top: bool) -> Option<Remap> {
+    let (chosen, rest): (Vec<usize>, Vec<usize>) = (0..list.len(pmx)).partition(|i| indices.contains(i));
+    let order: Vec<usize> = if top { chosen.into_iter().chain(rest).collect() } else { rest.into_iter().chain(chosen).collect() };
+    rearrange(pmx, list, &order)
+}
+
+/// Поставить объекты в порядке `order`. `None`, если они уже так стоят.
+fn rearrange(pmx: &mut Pmx, list: List, order: &[usize]) -> Option<Remap> {
     if order.iter().enumerate().all(|(new, &old)| new == old) {
         return None;
     }
-    let map = Remap::reorder(len, &order);
+    let map = Remap::reorder(order.len(), order);
     if list == List::Materials {
         let ranges = material_ranges(pmx);
-        reorder_faces(pmx, &ranges, &order);
+        reorder_faces(pmx, &ranges, order);
     }
     retarget(pmx, list, &map);
     apply(pmx, list, &map);

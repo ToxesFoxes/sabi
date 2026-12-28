@@ -210,7 +210,10 @@ pub struct Settings {
     pub toolbar: Option<Vec<String>>,
     pub show_toolbar: bool,
     pub show_lists: bool,
-    pub show_properties: bool,
+    /// Подробные свойства под полями прежнего вида.
+    pub details: bool,
+    /// Панель кнопок в прежнем виде: у старого редактора её не было.
+    pub legacy_toolbar: bool,
     /// Полоса инструментов над 3D-видом.
     pub show_view_tools: bool,
     /// Списки справа от 3D-вида, а не слева.
@@ -256,7 +259,8 @@ impl Default for Settings {
             toolbar: None,
             show_toolbar: true,
             show_lists: true,
-            show_properties: true,
+            details: false,
+            legacy_toolbar: false,
             show_view_tools: true,
             lists_right: false,
             mouse: Mouse::default(),
