@@ -438,6 +438,7 @@ fn the_grid_brings_an_invisible_floor() {
         camera.look_from(0.0, pitch);
         camera.target = Vec3::new(0.0, -15.0, 0.0);
         let frame = StageFrame {
+            transparent: false,
             lens: Lens::from_camera(&camera, 1.0),
             background: [1.0, 0.0, 0.0],
             backcloths: &[],

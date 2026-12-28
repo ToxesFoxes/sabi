@@ -99,6 +99,8 @@ pub struct Shown {
     pub hidden: bool,
     /// Контуры и тени: MMD убирает их, пока правят модель.
     pub finish: bool,
+    /// Пустое место остаётся прозрачным.
+    pub transparent: bool,
 }
 
 #[derive(Default)]
@@ -273,6 +275,7 @@ impl Cast {
         let frame = StageFrame {
             lens,
             background: light.background,
+            transparent: shown.transparent,
             backcloths: full.as_ref().map_or(backcloths, |f| f),
             lines: if ready { &[] } else { &grid },
             before: if ready { &[] } else { &before },

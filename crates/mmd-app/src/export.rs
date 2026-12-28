@@ -16,33 +16,57 @@ use crate::cast::Shown;
 use crate::media::Mp4;
 use crate::sound::{FPS, Wave};
 
-/// Нарисовать нынешнюю сцену без сетки и значков.
-pub fn frame(app: &mut App, target: &RenderTarget) -> Result<image::RgbaImage, String> {
+/// Нарисовать нынешнюю сцену без сетки и значков. `transparent` — пустое место остаётся прозрачным.
+pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<image::RgbaImage, String> {
     let lens = crate::cast::lens(&app.stage, &app.studio.project, target.width as f32 / target.height as f32);
-    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true };
+    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true, transparent };
     let ctx = app.view.ctx.clone().unwrap_or_default();
     app.writing = true;
-    let whole = app.effect_frame(lens, [target.width, target.height], shown, &ctx);
+    let whole = app.effect_pixels(lens, [target.width, target.height], shown, &ctx);
     app.writing = false;
+    let whole_image = |pixels| image::RgbaImage::from_raw(target.width, target.height, pixels).ok_or_else(|| "размер кадра".into());
+    if let Some(mut pixels) = whole {
+        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        return whole_image(pixels);
+    }
     let project = &app.studio.project;
     let (device, queue) = (&app.gpu.device, &app.gpu.queue);
-    let pixels = read_back(device, queue, target, |encoder| {
-        app.cast.render(device, queue, &app.renderer, encoder, target, project, lens, shown, &app.backs, whole.as_ref());
+    let mut pixels = read_back(device, queue, target, |encoder| {
+        app.cast.render(device, queue, &app.renderer, encoder, target, project, lens, shown, &app.backs, None);
     })?;
-    image::RgbaImage::from_raw(target.width, target.height, pixels).ok_or_else(|| "размер кадра".into())
+    if transparent {
+        clean(&mut pixels, app.cast.light(project, shown).background);
+    }
+    whole_image(pixels)
+}
+
+/// Убрать цвет фона из полупрозрачных точек: иначе на другом фоне вокруг модели была бы видна кайма.
+fn clean(pixels: &mut [u8], background: [f32; 3]) {
+    for [r, g, b, a] in pixels.as_chunks_mut::<4>().0 {
+        if !(1..255).contains(a) {
+            continue;
+        }
+        let part = f32::from(*a) / 255.0;
+        for (c, back) in [r, g, b].into_iter().zip(background) {
+            *c = ((f32::from(*c) - back * 255.0 * (1.0 - part)) / part).round().clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 pub fn picture(app: &mut App, path: &Path) -> Result<(), String> {
     let [w, h] = app.studio.project.settings.size;
     let target = RenderTarget::with(&app.gpu.device, w, h, app.quality);
-    let image = frame(app, &target)?;
+    let solid = |e: &std::ffi::OsStr| ["jpg", "jpeg", "bmp"].iter().any(|s| e.eq_ignore_ascii_case(s));
+    // Как MMD: на месте фона — прозрачность. JPEG и BMP её не знают.
+    let transparent = !path.extension().is_some_and(solid);
+    let image = frame(app, &target, transparent)?;
     let done = match path.extension() {
-        // JPEG не знает прозрачности.
         Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
             let file = std::fs::File::create(path).map_err(|e| t!("не удалось сохранить: {}", e))?;
             let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
             image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 95).encode_image(&rgb)
         }
+        _ if transparent => image.save(path),
         _ => image::DynamicImage::ImageRgba8(image).to_rgb8().save(path),
     };
     done.map_err(|e| t!("не удалось сохранить: {}", e))
@@ -271,7 +295,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         app.stand(frame, staging);
         app.film(true);
         let heard = export.heard();
-        match self::frame(app, &export.target) {
+        match self::frame(app, &export.target, false) {
             Ok(image) => {
                 // Поток записи закрылся раньше времени — причина придёт от него.
                 if export.send.as_ref().is_none_or(|s| s.send((image, heard)).is_err()) {

@@ -497,7 +497,7 @@ impl App {
         self.effects.changed = true;
     }
 
-    /// Кадр сцены с эффектами или `None`, если их нет.
+    /// Кадр сцены с эффектами, готовый к показу, или `None`, если их нет.
     pub(crate) fn effect_frame(
         &mut self,
         lens: pmx_render::Lens,
@@ -505,6 +505,12 @@ impl App {
         shown: Shown,
         ctx: &egui::Context,
     ) -> Option<pmx_render::Picture> {
+        let pixels = self.effect_pixels(lens, size, shown, ctx)?;
+        Some(backdrop::upload(&pixels, size, &self.gpu, &self.renderer))
+    }
+
+    /// То же точками BGRA.
+    pub(crate) fn effect_pixels(&mut self, lens: pmx_render::Lens, size: [u32; 2], shown: Shown, ctx: &egui::Context) -> Option<Vec<u8>> {
         #[cfg(windows)]
         {
             let scene = crate::effect_frame::Scene {
@@ -517,7 +523,7 @@ impl App {
                 size,
                 frame: self.studio.frame(),
                 running: self.play.is_some() || self.writing,
-                wait: self.headless || self.writing,
+                wait: self.writing,
                 smooth: self.settings.antialias,
                 reload: self.settings.effects_reload,
                 options: self.options(),
@@ -528,7 +534,7 @@ impl App {
             if self.effects.live.moves {
                 ctx.request_repaint();
             }
-            pixels.map(|p| backdrop::upload(&p, size, &self.gpu, &self.renderer))
+            pixels
         }
         #[cfg(not(windows))]
         {
@@ -690,6 +696,7 @@ impl App {
             ghost: self.view.ghost,
             hidden: self.view.hide_models,
             finish: self.studio.target == Target::Stage || self.play.is_some(),
+            transparent: false,
         }
     }
 

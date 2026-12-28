@@ -438,7 +438,7 @@ fn effects_are_compiled_aside_and_kept() {
     wait(&first);
     let ready = first.get(&main);
     assert!(ready.code.is_ok(), "{:?}", ready.code.as_ref().err());
-    assert_eq!(ready.nested, [side.clone()]);
+    assert_eq!(ready.nested, std::slice::from_ref(&side));
     assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 2, "сохранены оба");
     assert!(!first.refresh(&main));
 

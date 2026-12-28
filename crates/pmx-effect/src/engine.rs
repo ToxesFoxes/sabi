@@ -589,7 +589,7 @@ impl Engine {
         }
         self.aim(&main.color, &main.depth);
         let [r, g, b] = frame.background;
-        self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 1.0], 1.0)?;
+        self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 0.0], 1.0)?;
         let of = |order: Order| -> Vec<(usize, &Rc<Effect>)> {
             let all = frame.objects.iter().enumerate().filter(|(_, o)| o.shown);
             all.filter_map(|(i, o)| Some((i, o.scene.as_ref().filter(|e| e.order == order)?))).collect()

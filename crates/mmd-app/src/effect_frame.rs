@@ -60,7 +60,7 @@ pub struct Live {
     sent: HashMap<Id, Sent>,
     images: (Sender<Image>, Receiver<Image>),
     /// Сколько картинок ещё читается.
-    pending: usize,
+    pub pending: usize,
     cloths: HashMap<usize, u64>,
     /// Прошлый кадр для текстур `screen.bmp`.
     screen: Option<TextureImage>,
@@ -460,8 +460,10 @@ impl Effects {
         };
         let Some(engine) = &mut self.live.engine else { return Err(Failure::Lost) };
         let mut pixels = engine.render(&frame)?;
-        // Прозрачность кадра нужна только самим эффектам.
-        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        // Окну кадр нужен сплошным, а картинке в файл — с той прозрачностью, которую оставили эффекты.
+        if !scene.shown.transparent {
+            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        }
         let moves = list.iter().filter(|o| o.shown).any(|o| o.scene.iter().chain(o.paint.effects()).any(|e| e.moves()));
         self.live.moves = moves;
         self.keep_screen(scene, &pixels);

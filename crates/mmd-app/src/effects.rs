@@ -131,7 +131,7 @@ impl Effects {
     /// Сколько эффектов ещё собирается.
     pub fn building(&self) -> usize {
         #[cfg(windows)]
-        return self.live.building;
+        return self.live.building + self.live.pending;
         #[cfg(not(windows))]
         0
     }

@@ -104,6 +104,8 @@ pub struct LineSet(Lines);
 pub struct StageFrame<'a> {
     pub lens: Lens,
     pub background: [f32; 3],
+    /// Оставить пустое место прозрачным: для картинок в файл. Окну такой кадр не годится.
+    pub transparent: bool,
     pub backcloths: &'a [Backcloth<'a>],
     /// Сетка и оси: рисуются до моделей, с глубиной. Вместе с ними MMD ставит невидимый пол: сверху он закрывает всё,
     /// что ниже нуля, а снизу сквозь него видно.
@@ -194,7 +196,10 @@ impl Renderer {
         let [r, g, b] = frame.background.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("сцена"),
-            color_attachments: &[Some(target.attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), wgpu::StoreOp::Discard))],
+            color_attachments: &[Some(target.attachment(
+                wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: if frame.transparent { 0.0 } else { 1.0 } }),
+                wgpu::StoreOp::Discard,
+            ))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth_view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),

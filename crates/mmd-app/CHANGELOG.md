@@ -16,6 +16,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is. The report has the last steps, the opened files and the name of the video card; nothing is sent anywhere.
 - A failed video card command shows a message instead of closing the program, and a file that cannot be read never leaves the window loading forever.
 - Models in folders with simplified Chinese or Korean names are found again when a project is opened.
+- Pictures are saved with a transparent background, as in MikuMikuDance, with and without effects. Edges have no rim of the background color.
 - Mappings saved in `.emm` files are read by MikuMikuEffect.
 
 ## 0.1.0 — 2026-12-28

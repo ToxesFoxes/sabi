@@ -465,6 +465,13 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
         technique S < string MMDPass = \"object_ss\"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n";
     std::fs::write(&fx, text).unwrap();
     assert_eq!(green(&mut h, &folder), 0);
+    // Без эффектов, закрывающих кадр, фон картинки прозрачный, как у MMD; в JPEG он белый.
+    let picture = image::open(folder.file("кадр.png")).unwrap().to_rgba8();
+    let (empty, solid) =
+        (picture.pixels().filter(|p| p.0 == [255, 255, 255, 0]).count(), picture.pixels().filter(|p| p.0[3] == 255).count());
+    assert!(empty > 1000 && solid > 1000, "прозрачных {empty}, сплошных {solid}");
+    h.state_mut().save_picture(&folder.file("кадр.jpg")).unwrap();
+    assert!(image::open(folder.file("кадр.jpg")).unwrap().to_rgb8().get_pixel(0, 0).0.iter().all(|c| *c > 250));
     h.state_mut().open_file(&fx, &ctx);
     let all = green(&mut h, &folder);
     assert!(all > 1000, "модель рисует её эффект: {all}");
