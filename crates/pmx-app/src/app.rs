@@ -708,6 +708,9 @@ impl App {
         if app.settings.check_updates && app.screenshot.is_none() {
             app.check_updates(false, &cc.egui_ctx);
         }
+        if let Some(report) = sabi_ui::crash::last() {
+            app.error = Some(t!("В прошлый раз программа закрылась из-за ошибки. Отчёт: {}", report.display()));
+        }
         if let Some(path) = launch.model {
             app.open(path, &cc.egui_ctx);
         }

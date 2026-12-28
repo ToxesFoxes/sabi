@@ -10,6 +10,13 @@ use mmd_app::{APP_NAME, App, Launch};
 fn main() -> eframe::Result {
     let launch =
         Launch { settings: Settings::default_path(), files: std::env::args_os().skip(1).map(PathBuf::from).collect(), headless: false };
+    if let Some(folder) = Settings::default_path().as_deref().and_then(std::path::Path::parent) {
+        sabi_ui::crash::watch(&folder.join("reports"), "dance", &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
+    }
+    #[cfg(windows)]
+    if let Some(folder) = std::env::var_os("LOCALAPPDATA") {
+        pmx_effect::keep_compiled(PathBuf::from(folder).join("Sabi").join("effects"));
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
@@ -19,5 +26,9 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))))
+    let end = eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))));
+    if end.is_ok() {
+        sabi_ui::crash::finish();
+    }
+    end
 }

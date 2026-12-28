@@ -412,3 +412,43 @@ fn the_viewport_size_does_not_follow_the_target() {
     let picture = stand.draw(Paint::Plain, Some(effect), |_| ());
     assert!(close(at(&picture, 100, 100), [SIZE as u8, SIZE as u8, 0], 1), "{:?}", at(&picture, 100, 100));
 }
+
+/// Сборка в стороне: включения, сохранение на диск и замена изменившихся файлов.
+#[test]
+fn effects_are_compiled_aside_and_kept() {
+    use pmx_effect::Compiler;
+    let folder = std::env::temp_dir().join(format!("sabi-сборка-{}", std::process::id()));
+    let kept = folder.join("готовое");
+    std::fs::create_dir_all(folder.join("части")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let technique = "technique T { pass P { PixelShader = compile ps_2_0 PS(); } }";
+    write("части/a.fxsub", "#include \"b.fxsub\"");
+    write("части/b.fxsub", "float4 PS() : COLOR { return 0.5; }");
+    write("side.fx", &format!("#include \"части/a.fxsub\"\n{technique}"));
+    let target = "texture Map : OFFSCREENRENDERTARGET < string DefaultEffect = \"self = hide; * = side.fx\"; >;";
+    write("main.fx", &format!("{target}\n#include \"части/a.fxsub\"\n{technique}"));
+    let (main, side) = (folder.join("main.fx"), folder.join("side.fx"));
+    let wake: pmx_effect::Wake = std::sync::Arc::new(|| ());
+    let wait = |c: &std::sync::Arc<Compiler>| {
+        while !c.ready(&main, &wake) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    let first = Compiler::new(Some(kept.clone())).unwrap();
+    wait(&first);
+    let ready = first.get(&main);
+    assert!(ready.code.is_ok(), "{:?}", ready.code.as_ref().err());
+    assert_eq!(ready.nested, [side.clone()]);
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 2, "сохранены оба");
+    assert!(!first.refresh(&main));
+
+    // Другой запуск берёт готовое, пока включённый файл прежний.
+    let again = Compiler::new(Some(kept.clone())).unwrap();
+    assert_eq!(again.get(&main).code, ready.code);
+    write("части/b.fxsub", "float4 PS() : COLOR { return wrong; }");
+    assert!(again.refresh(&main));
+    wait(&again);
+    let error = again.get(&side).code.clone().unwrap_err();
+    assert!(error.contains("error X3") && error.contains("b.fxsub("), "{error}");
+    std::fs::remove_dir_all(folder).unwrap();
+}

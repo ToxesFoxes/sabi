@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
-use pmx_effect::{Cloth, Control, Effect, Engine, Failure, Frame, Object, Order, Paint, Pointer};
+use pmx_effect::{Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
 
@@ -28,8 +28,17 @@ struct Sent {
 }
 
 struct Loaded {
-    stamp: Option<SystemTime>,
     effect: Result<Rc<Effect>, String>,
+}
+
+/// Как собирать эффекты в этом кадре.
+struct Build {
+    compiler: Arc<Compiler>,
+    wake: pmx_effect::Wake,
+    /// Дождаться готовых: для записи и снимков.
+    wait: bool,
+    /// Уже собраны заново: прежние пора заменить.
+    old: HashSet<PathBuf>,
 }
 
 type Image = (Id, Arc<Asset>, TextureKey, Option<TextureImage>);
@@ -42,6 +51,10 @@ pub struct Live {
     /// Эффекты по файлам. Эффект всего кадра у каждого объекта свой: у него свои картинки.
     loaded: HashMap<(PathBuf, Option<Id>), Loaded>,
     checked: Option<Instant>,
+    /// Изменились на диске, но новая сборка ещё не готова.
+    aged: HashSet<PathBuf>,
+    /// Сколько эффектов ещё собирается в стороне.
+    pub building: usize,
     /// Какие эффекты назначены каждому объекту.
     owners: HashMap<Id, Vec<PathBuf>>,
     sent: HashMap<Id, Sent>,
@@ -69,6 +82,8 @@ impl Default for Live {
             problem: None,
             loaded: HashMap::new(),
             checked: None,
+            building: 0,
+            aged: HashSet::new(),
             owners: HashMap::new(),
             sent: HashMap::new(),
             images: channel(),
@@ -147,19 +162,19 @@ impl Live {
     }
 
     /// Загрузить эффект, если его ещё нет или файл изменился.
-    fn load(&mut self, path: &Path, id: Option<Id>, check: bool) {
+    fn load(&mut self, path: &Path, id: Option<Id>, build: &Build) {
         let Some(engine) = &self.engine else { return };
-        let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
         let key = (path.to_owned(), id);
-        let stamp = match self.loaded.get(&key) {
-            Some(old) if !check || old.stamp == modified() => return,
-            _ => modified(),
-        };
+        // Большие эффекты собираются долго: пока новый не готов, рисует прежний или обычный вид.
+        if self.loaded.contains_key(&key) && !build.old.contains(path) || !build.wait && !build.compiler.ready(path, &build.wake) {
+            return;
+        }
+        sabi_ui::crash::note(format!("эффект {}", path.display()));
         let effect = engine.load(path);
         if let Err(e) = &effect {
             self.news.push(format!("{}\n{}", path.display(), crate::i18n::dynamic(e)));
         }
-        self.loaded.insert(key, Loaded { stamp, effect });
+        self.loaded.insert(key, Loaded { effect });
     }
 
     /// Отдать движку вершины, материалы и картинки фигуры, если они изменились.
@@ -233,7 +248,7 @@ impl Effects {
             return None;
         }
         if self.live.engine.is_none() {
-            match Engine::new() {
+            match Compiler::shared().and_then(Engine::with) {
                 Ok(engine) => self.live.engine = Some(engine),
                 Err(e) => {
                     self.live.news.push(crate::i18n::dynamic(&e));
@@ -261,11 +276,22 @@ impl Effects {
     }
 
     /// Загрузить всё, что назначено.
-    fn gather(&mut self, scene: &Scene) {
+    fn gather(&mut self, scene: &Scene, ctx: &egui::Context) -> Result<(), Failure> {
+        let ctx = ctx.clone();
+        let mut build = Build {
+            compiler: Compiler::shared().map_err(Failure::Problem)?,
+            wake: Arc::new(move || ctx.request_repaint()),
+            wait: scene.wait,
+            old: HashSet::new(),
+        };
         let check = scene.reload && self.live.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if check {
             self.live.checked = Some(Instant::now());
+            self.live.aged.extend(self.live.loaded.keys().map(|(path, _)| path.clone()).filter(|path| build.compiler.refresh(path)));
         }
+        // Новая сборка изменившегося файла может занять не один кадр.
+        build.old = self.live.aged.iter().filter(|p| scene.wait || build.compiler.ready(p, &build.wake)).cloned().collect();
+        self.live.aged.retain(|p| !build.old.contains(p));
         let mut first: HashMap<PathBuf, Id> = HashMap::new();
         self.live.owners.clear();
         for (id, _) in objects(scene.project) {
@@ -274,17 +300,19 @@ impl Effects {
             let mut paths: Vec<PathBuf> = parts.iter().filter_map(|p| self.chosen(&Tab::Main, id, *p)?.effect).collect();
             paths.dedup();
             for path in &paths {
-                self.live.load(path, None, check);
+                self.live.load(path, None, &build);
                 if self.live.is_scene(path) && *first.entry(path.clone()).or_insert(id) != id {
-                    self.live.load(path, Some(id), check);
+                    self.live.load(path, Some(id), &build);
                 }
             }
             self.live.owners.insert(id, paths);
         }
         let aside = self.asides.values().flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
         for path in aside.collect::<HashSet<_>>() {
-            self.live.load(&path, None, check);
+            self.live.load(&path, None, &build);
         }
+        self.live.building = build.compiler.left();
+        Ok(())
     }
 
     /// Чем рисовать объект в этом кадре; `None` — человек ничего не назначал.
@@ -303,7 +331,7 @@ impl Effects {
     }
 
     fn draw(&mut self, scene: &Scene, ctx: &egui::Context) -> Result<Vec<u8>, Failure> {
-        self.gather(scene);
+        self.gather(scene, ctx)?;
         let project = scene.project;
         let all = objects(project);
         let live = &mut self.live;

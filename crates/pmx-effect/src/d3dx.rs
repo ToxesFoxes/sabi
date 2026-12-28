@@ -14,14 +14,14 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::core::{HRESULT, Interface, PCWSTR, s, w};
 
 pub type Handle = *const c_char;
-type Raw = *mut c_void;
+pub type Raw = *mut c_void;
 
 /// Старые эффекты пишут то, что новый компилятор считает ошибкой.
 const BACKWARDS_COMPATIBLE: u32 = 1 << 12;
 const FILTER_NONE: u32 = 1;
 const DEFAULT: u32 = u32::MAX;
 
-type EffectFromFile = unsafe extern "system" fn(Raw, PCWSTR, *const c_void, Raw, u32, Raw, *mut Raw, *mut Raw) -> HRESULT;
+type CompilerFromMemory = unsafe extern "system" fn(*const c_void, u32, *const c_void, Raw, u32, *mut Raw, *mut Raw) -> HRESULT;
 type EffectFromMemory = unsafe extern "system" fn(Raw, *const c_void, u32, *const c_void, Raw, u32, Raw, *mut Raw, *mut Raw) -> HRESULT;
 type TextureFromFile = unsafe extern "system" fn(
     Raw,
@@ -43,7 +43,6 @@ type OtherFromFile = unsafe extern "system" fn(Raw, PCWSTR, *mut Raw) -> HRESULT
 type SurfaceFromSurface = unsafe extern "system" fn(Raw, *const c_void, *const RECT, Raw, *const c_void, *const RECT, u32, u32) -> HRESULT;
 
 pub struct D3dx {
-    effect_file: EffectFromFile,
     effect_memory: EffectFromMemory,
     texture_file: TextureFromFile,
     cube_file: OtherFromFile,
@@ -89,21 +88,27 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
+/// Содержимое буфера D3DX; сам он освобождается.
+fn bytes(buffer: Raw) -> Vec<u8> {
+    let start = call!(buffer, 3, () -> *const u8,);
+    let length = call!(buffer, 4, () -> u32,) as usize;
+    // SAFETY: память принадлежит объекту, который ещё жив.
+    let out = unsafe { std::slice::from_raw_parts(start, length) }.to_vec();
+    release(buffer);
+    out
+}
+
 /// Сообщение компилятора; объект с ним освобождается.
 fn message(errors: Raw, code: HRESULT) -> String {
     if errors.is_null() {
         return code.message();
     }
-    let start = call!(errors, 3, () -> *const u8,);
-    let length = call!(errors, 4, () -> u32,) as usize;
-    // SAFETY: буфер принадлежит объекту, который ещё жив.
-    let text = decode(unsafe { std::slice::from_raw_parts(start, length) });
-    release(errors);
+    let text = decode(&bytes(errors));
     text.trim_end_matches('\0').trim().to_owned()
 }
 
 /// Строки эффектов — в Shift-JIS, а у новых бывают в UTF-8.
-fn decode(bytes: &[u8]) -> String {
+pub fn decode(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned)
 }
 
@@ -112,9 +117,49 @@ fn text(start: *const c_char) -> String {
     if start.is_null() { String::new() } else { decode(unsafe { CStr::from_ptr(start) }.to_bytes()) }
 }
 
+const MISSING: &str = "не найдена библиотека d3dx9_43.dll: её ставит DirectX End-User Runtime от Microsoft";
+
+/// Компилятор эффектов: ему не нужна видеокарта, и работать он может в любом потоке.
+pub struct Builder {
+    compiler: CompilerFromMemory,
+}
+
+impl Builder {
+    pub fn load() -> Result<Self, String> {
+        // SAFETY: загружается системная библиотека, и функция описана так же, как в заголовке.
+        unsafe {
+            let library = LoadLibraryExW(w!("d3dx9_43.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| MISSING)?;
+            let compiler = GetProcAddress(library, s!("D3DXCreateEffectCompiler")).ok_or(MISSING)?;
+            Ok(Self { compiler: std::mem::transmute::<unsafe extern "system" fn() -> isize, CompilerFromMemory>(compiler) })
+        }
+    }
+
+    /// Собрать текст эффекта в код. `look` видит параметры и аннотации; `include` — объект `ID3DXInclude`.
+    pub fn build(&self, source: &[u8], include: Raw, look: impl FnOnce(&RawEffect)) -> Result<Vec<u8>, String> {
+        let (mut compiler, mut errors) = (null_mut(), null_mut());
+        let macros = MACROS.0.as_ptr().cast();
+        // SAFETY: все указатели живут до конца вызова.
+        let code = unsafe {
+            let (text, length) = (source.as_ptr().cast(), source.len() as u32);
+            (self.compiler)(text, length, macros, include, BACKWARDS_COMPATIBLE, &mut compiler, &mut errors)
+        };
+        // Начало таблицы методов у компилятора и эффекта общее: описания читаются одинаково.
+        let compiler = finish(code, compiler, errors)?;
+        look(&compiler);
+        let (mut binary, mut errors) = (null_mut(), null_mut());
+        let code = call!(compiler.raw(), 59, (u32, *mut Raw, *mut Raw) -> HRESULT, BACKWARDS_COMPATIBLE, &mut binary, &mut errors);
+        if binary.is_null() || code.is_err() {
+            release(binary);
+            return Err(message(errors, code));
+        }
+        release(errors);
+        Ok(bytes(binary))
+    }
+}
+
 impl D3dx {
     pub fn load() -> Result<Self, String> {
-        let missing = "не найдена библиотека d3dx9_43.dll: её ставит DirectX End-User Runtime от Microsoft";
+        let missing = MISSING;
         // SAFETY: загружается системная библиотека, и её функции описаны выше так же, как в заголовках.
         unsafe {
             let library = LoadLibraryExW(w!("d3dx9_43.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| missing)?;
@@ -128,7 +173,6 @@ impl D3dx {
             let _ = make_pool(&mut pool);
             Ok(Self {
                 pool,
-                effect_file: function!("D3DXCreateEffectFromFileW", EffectFromFile),
                 effect_memory: function!("D3DXCreateEffect", EffectFromMemory),
                 texture_file: function!("D3DXCreateTextureFromFileExW", TextureFromFile),
                 cube_file: function!("D3DXCreateCubeTextureFromFileW", OtherFromFile),
@@ -138,16 +182,18 @@ impl D3dx {
         }
     }
 
-    pub fn effect_from_file(&self, device: &IDirect3DDevice9, path: &Path) -> Result<RawEffect, String> {
-        let (name, mut effect, mut errors) = (wide(path), null_mut(), null_mut());
+    /// Эффект из кода, который отдал [`Builder`].
+    pub fn effect_from_code(&self, device: &IDirect3DDevice9, code: &[u8]) -> Result<RawEffect, String> {
+        let (mut effect, mut errors) = (null_mut(), null_mut());
         // SAFETY: все указатели живут до конца вызова.
         let code = unsafe {
-            (self.effect_file)(
+            (self.effect_memory)(
                 device.as_raw(),
-                PCWSTR(name.as_ptr()),
-                MACROS.0.as_ptr().cast(),
+                code.as_ptr().cast(),
+                code.len() as u32,
+                null(),
                 null_mut(),
-                BACKWARDS_COMPATIBLE,
+                0,
                 self.pool,
                 &mut effect,
                 &mut errors,

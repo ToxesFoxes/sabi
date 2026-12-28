@@ -128,6 +128,14 @@ impl Effects {
     }
 
     /// Обрабатывает ли эффект объекта весь кадр.
+    /// Сколько эффектов ещё собирается.
+    pub fn building(&self) -> usize {
+        #[cfg(windows)]
+        return self.live.building;
+        #[cfg(not(windows))]
+        0
+    }
+
     pub fn is_scene(&self, id: Id) -> bool {
         #[cfg(windows)]
         if let Some(path) = self.chosen(&Tab::Main, id, None).and_then(|a| a.effect) {

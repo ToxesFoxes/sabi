@@ -57,6 +57,11 @@ fn shot() {
     harness.step();
     harness.state_mut().rest(get("SABI_REST").and_then(|s| s.parse().ok()).unwrap_or(3.0));
     (0..5).for_each(|_| harness.step());
+    // Эффекты собираются в стороне.
+    while harness.state().busy().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        (0..3).for_each(|_| harness.step());
+    }
     // Перенос панели, пойманный на полпути: «откуда x, y, куда x, y».
     if let Some(way) = get("SABI_DRAG") {
         let n: Vec<f32> = way.split(',').map(|v| v.parse().unwrap()).collect();

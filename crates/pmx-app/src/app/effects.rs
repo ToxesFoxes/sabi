@@ -33,7 +33,9 @@ struct Item {
     path: PathBuf,
     on: bool,
     scope: Scope,
-    stamp: Option<std::time::SystemTime>,
+    /// Файл изменился, и собирается заново.
+    #[cfg(windows)]
+    old: bool,
     #[cfg(windows)]
     loaded: Option<Result<Rc<pmx_effect::Effect>, String>>,
 }
@@ -41,7 +43,8 @@ struct Item {
 impl Item {
     fn new(path: PathBuf, scope: Scope) -> Self {
         Self {
-            stamp: crate::thumbs::modified(&path),
+            #[cfg(windows)]
+            old: false,
             path,
             on: true,
             scope,
@@ -353,13 +356,13 @@ impl App {
     }
 
     fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
-        use pmx_effect::{Control, Engine, Failure, Frame, Object, Order, Paint};
+        use pmx_effect::{Compiler, Control, Engine, Failure, Frame, Object, Order, Paint};
         let background = crate::theme::view_background(&self.settings, ui.visuals().dark_mode);
         let options = self.prepare_options();
         let Some(model) = &self.model else { return Ok(None) };
         let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
         if live.engine.is_none() {
-            live.engine = Some(Engine::new().map_err(Failure::Problem)?);
+            live.engine = Some(Compiler::shared().and_then(Engine::with).map_err(Failure::Problem)?);
         }
         let Some(engine) = &mut live.engine else { return Ok(None) };
 
@@ -368,10 +371,16 @@ impl App {
         if check {
             self.effects.checked = Some(Instant::now());
         }
+        let compiler = Compiler::shared().map_err(Failure::Problem)?;
+        let ctx = ui.ctx().clone();
+        let wake: pmx_effect::Wake = std::sync::Arc::new(move || ctx.request_repaint());
         for item in self.effects.list.iter_mut().filter(|i| i.on) {
-            let stamp = if check { crate::thumbs::modified(&item.path) } else { item.stamp };
-            if item.loaded.is_none() || stamp != item.stamp {
-                item.stamp = stamp;
+            // Большие эффекты собираются в стороне: до готовности рисует прежний.
+            if check && item.loaded.is_some() && !item.old {
+                item.old = compiler.refresh(&item.path);
+            }
+            if (item.loaded.is_none() || item.old) && compiler.ready(&item.path, &wake) {
+                item.old = false;
                 item.loaded = Some(engine.load(&item.path));
             }
         }

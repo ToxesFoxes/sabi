@@ -163,11 +163,26 @@ impl App {
             dock: Default::default(),
             pressed_outside: false,
         };
+        if !launch.headless {
+            app.watch();
+        }
         app.studio.tracking = app.settings.tracking;
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
         }
         Ok(app)
+    }
+
+    /// Записывать всё, что поможет разобраться в вылете, и рассказать о прошлом.
+    fn watch(&mut self) {
+        let info = self.gpu.adapter.get_info();
+        sabi_ui::crash::note(format!("видеокарта: {} ({}, {:?})", info.name, info.driver_info, info.backend));
+        // Обычно такая ошибка закрывает программу. Лучше неверный кадр, чем потерянная сцена.
+        self.gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: eframe::wgpu::Error| sabi_ui::crash::trouble(e.to_string())));
+        self.gpu.device.set_device_lost_callback(|why, text| sabi_ui::crash::note(format!("видеокарта отключилась: {why:?} {text}")));
+        if let Some(report) = sabi_ui::crash::last() {
+            self.dialogs.push(Dialog::Fallen(report));
+        }
     }
 
     pub(crate) fn options(&self) -> PrepareOptions {
@@ -190,6 +205,13 @@ impl App {
         &mut self.settings
     }
 
+    /// Что сейчас делается в стороне: для строки внизу окна.
+    pub fn busy(&self) -> Option<String> {
+        let effects = self.effects.building();
+        let effects = (effects > 0).then(|| t!("собираются эффекты: осталось {}", effects));
+        self.job.as_ref().map(|j| t!("загружается: {}", j.title)).or(effects)
+    }
+
     pub fn is_loading(&self) -> bool {
         self.job.is_some() || !self.waiting.is_empty()
     }
@@ -207,6 +229,7 @@ impl App {
 
     /// Открыть файл любого известного рода: так же, как если бросить его в окно.
     pub fn open_file(&mut self, path: &Path, ctx: &egui::Context) {
+        sabi_ui::crash::note(format!("открыть {}", path.display()));
         let kind = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match kind.as_str() {
             "pmx" | "pmd" => self.load(path, false, ctx),
@@ -266,6 +289,7 @@ impl App {
         }
         let Ok(result) = job.result.try_recv() else { return };
         self.job = None;
+        sabi_ui::crash::note("прочитано");
         match result {
             Err(message) => self.fail(message),
             Ok(Done::Cancelled) => {}
@@ -844,6 +868,9 @@ impl eframe::App for App {
             self.studio.end_edit();
         }
         self.poll(&ctx);
+        for text in sabi_ui::crash::troubles() {
+            self.fail(t!("Ошибка видеокарты: {}", text));
+        }
         self.drops(&ctx);
         self.keys(&ctx);
         let seconds = self.tick();

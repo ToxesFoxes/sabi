@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3, Vec4};
 use pmx_render::{Lens, LineVertex, MaterialDesc, MeshVertex, TextureImage, TextureKey};
@@ -12,6 +13,7 @@ use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows::core::{HRESULT, Interface};
 
+use crate::compile::Compiler;
 use crate::d3dx::{D3dx, Kind, Parameter};
 use crate::fx::{self, Animated, Color, Effect, Notes, Order, Role, Slot, Stage, Step, Target, Technique};
 
@@ -218,6 +220,7 @@ struct Scene {
 }
 
 pub struct Engine {
+    compiler: Arc<Compiler>,
     device: IDirect3DDevice9,
     basic: Effect,
     mesh_layout: IDirect3DVertexDeclaration9,
@@ -281,14 +284,19 @@ fn color(c: [f32; 4]) -> u32 {
 // SAFETY для всех блоков ниже: вызываются методы живых COM-объектов одного устройства с указателями на локальные
 // данные, живущие до конца вызова; запись в буферы идёт в пределах размера, с которым они созданы.
 impl Engine {
+    /// Движок со своим сборщиком эффектов, который ничего не хранит на диске.
     pub fn new() -> Result<Self, String> {
-        Self::create().map_err(|f| match f {
+        Self::with(Compiler::new(None)?)
+    }
+
+    pub fn with(compiler: Arc<Compiler>) -> Result<Self, String> {
+        Self::create(compiler).map_err(|f| match f {
             Failure::Lost => "видеокарта сейчас занята другой программой".to_owned(),
             Failure::Problem(message) => message,
         })
     }
 
-    fn create() -> Result<Self, Failure> {
+    fn create(compiler: Arc<Compiler>) -> Result<Self, Failure> {
         let d3dx = D3dx::load().map_err(Failure::Problem)?;
         unsafe {
             let d3d = Direct3DCreate9(D3D_SDK_VERSION).ok_or_else(|| Failure::Problem("Direct3D 9 не запустился".to_owned()))?;
@@ -345,9 +353,10 @@ impl Engine {
             let surface = depth_surface(&device, (SHADOW, SHADOW), D3DFMT_D24X8, D3DMULTISAMPLE_NONE)?;
             let shadow_depth = Target { texture: None, surface, smooth: None, mips: false, size: (SHADOW, SHADOW) };
             let engine = Self {
+                compiler,
                 mesh_layout: device.CreateVertexDeclaration(mesh.as_ptr())?,
                 quad_layout: device.CreateVertexDeclaration(quad.as_ptr())?,
-                basic: understand(&d3dx, &device, raw, Path::new("basic.fx"), true),
+                basic: understand(&d3dx, &device, raw, Path::new("basic.fx"), None),
                 line_layout: device.CreateVertexDeclaration(line.as_ptr())?,
                 meshes: HashMap::new(),
                 cloths: HashMap::new(),
@@ -371,8 +380,8 @@ impl Engine {
 
     /// Прочитать и собрать эффект. Текст ошибки — от компилятора, со строкой и столбцом.
     pub fn load(&self, path: &Path) -> Result<Rc<Effect>, String> {
-        let raw = self.d3dx.effect_from_file(&self.device, path)?;
-        Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, false)))
+        let raw = open(&self.d3dx, &self.device, &self.compiler, path)?;
+        Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, Some(&self.compiler))))
     }
 
     /// Забыть общие картинки эффектов: их создадут заново.
@@ -1385,9 +1394,13 @@ fn control(effect: &Effect, parameter: &Parameter, object: Option<&Object>, item
     }
 }
 
-/// Разобрать собранный эффект и загрузить его картинки. `nested` — эффект
-/// для стороннего кадра: свои сторонние кадры ему уже не положены.
-fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffect, path: &Path, nested: bool) -> Effect {
+fn open(d3dx: &D3dx, device: &IDirect3DDevice9, compiler: &Compiler, path: &Path) -> Result<crate::d3dx::RawEffect, String> {
+    d3dx.effect_from_code(device, compiler.get(path).code.as_deref().map_err(Clone::clone)?)
+}
+
+/// Разобрать собранный эффект и загрузить его картинки. Без `compiler` это
+/// эффект для стороннего кадра: свои сторонние кадры ему уже не положены.
+fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffect, path: &Path, compiler: Option<&Compiler>) -> Effect {
     let parameters = raw.parameters();
     let (order, chosen) = fx::standards(&raw, &parameters);
     let mut techniques = fx::techniques(&raw);
@@ -1398,12 +1411,10 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
     for parameter in parameters {
         let notes = Notes::new(&raw, raw.annotations_of(&parameter));
         let mut open = |name: &str| {
-            if nested {
-                return None;
-            }
+            let compiler = compiler?;
             let path = fx::beside(path, name);
-            match d3dx.effect_from_file(device, &path) {
-                Ok(raw) => Some(Rc::new(understand(d3dx, device, raw, &path, true))),
+            match open(d3dx, device, compiler, &path) {
+                Ok(raw) => Some(Rc::new(understand(d3dx, device, raw, &path, None))),
                 Err(message) => {
                     problems.push(format!("{name}: {message}"));
                     None

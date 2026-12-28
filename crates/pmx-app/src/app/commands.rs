@@ -396,6 +396,7 @@ impl App {
     /// Выполнить команду по названию — то же, что пункт меню. Возвращает `false`, если её нет или она недоступна.
     pub fn run_command(&mut self, title: &str, ctx: &egui::Context) -> bool {
         let Some(command) = COMMANDS.iter().find(|c| c.title == title && self.offers(c) && (c.ready)(self)) else { return false };
+        sabi_ui::crash::note(format!("команда {}", command.title));
         (command.run)(self, ctx);
         true
     }

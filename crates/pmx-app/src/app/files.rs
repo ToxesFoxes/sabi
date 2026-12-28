@@ -228,6 +228,7 @@ impl App {
 
     /// Начать загрузку модели в фоне. Несохранённые изменения не проверяются.
     pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        sabi_ui::crash::note(format!("открыть {}", path.display()));
         self.error = None;
         self.loading = Some(loader::start(path, self.prepare_options(), ctx.clone()));
     }

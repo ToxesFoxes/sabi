@@ -392,6 +392,23 @@ fn a_following_camera_is_shifted_in_its_own_axes() {
     assert_eq!((key.position, key.distance), ([0.0, 0.0, -20.0], -20.0));
 }
 
+/// Путь с упрощёнными иероглифами в .pmm не помещается, но модель всё равно находится.
+#[test]
+fn a_model_behind_foreign_letters_is_found() {
+    let root = std::env::temp_dir().join(format!("sabi-путь-{}", std::process::id()));
+    let folder = root.join("丝댕моделька");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(root.join("лишняя")).unwrap();
+    let path = folder.join("安娜丝塔夏.pmx");
+    std::fs::write(&path, asset().pmx.to_bytes().unwrap()).unwrap();
+    let mut studio = Studio::new();
+    studio.add_model(Asset::load(&path).unwrap());
+    let data = studio.project.to_pmm(0, Target::Stage).to_bytes();
+    let opened = Project::open(&data, Some(Path::new("Z:/нет/x.pmm")), &mut |m| panic!("не нашлась {:?}", m.path)).unwrap();
+    assert_eq!(opened.project.models[0].asset.path, path);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// MMD сверяет проект с моделью и чужим считает любое расхождение: длинные имена, внешних родителей, число групп.
 #[test]
 fn a_project_describes_the_model_like_mmd_does() {

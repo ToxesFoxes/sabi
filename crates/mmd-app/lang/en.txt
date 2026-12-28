@@ -1,3 +1,9 @@
+загрузка прервалась из-за внутренней ошибки = loading stopped because of an internal error
+Ошибка видеокарты: {} = Video card error: {}
+В прошлый раз программа закрылась из-за ошибки. Что она делала перед этим, записано в файле: = Last time the program closed because of an error. What it was doing before that is written in this file:
+Пришлите его разработчику: в нём пути открытых файлов и сведения о видеокарте. = Please send it to the developer: it holds the paths of the opened files and the name of your video card.
+собираются эффекты: осталось {} = compiling effects: {} left
+Показать файл = Show the file
 новый проект = new
 открыть проект = open
 сохранить = save

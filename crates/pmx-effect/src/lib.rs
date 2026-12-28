@@ -13,12 +13,16 @@ pub use emd::{Emd, read_emd, write_emd};
 pub use emm::{Emm, EmmAside, Entry, Table, read_emm, write_emm};
 
 #[cfg(windows)]
+mod compile;
+#[cfg(windows)]
 mod d3dx;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod fx;
 
+#[cfg(windows)]
+pub use compile::{Compiled, Compiler, Wake, keep_compiled};
 #[cfg(windows)]
 pub use engine::{Aside, Cloth, Control, Engine, Failure, Frame, MoreUv, Object, Paint, Pointer};
 #[cfg(windows)]

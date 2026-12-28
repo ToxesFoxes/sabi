@@ -53,6 +53,29 @@ fn quat(q: [f32; 4]) -> Quat {
     if q.is_finite() && q.length_squared() > 1e-12 { q.normalize() } else { Quat::IDENTITY }
 }
 
+/// Файл в папке по частям пути. В проекте пути хранятся в Shift-JIS, и вместо знаков, которых там нет
+/// (упрощённые иероглифы, корейский), стоят вопросы: на их месте подходит любой знак.
+fn guess(dir: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let (part, rest) = parts.split_first()?;
+    if !part.contains('?') {
+        let next = dir.join(part);
+        return if rest.is_empty() { next.is_file().then_some(next) } else { next.is_dir().then(|| guess(&next, rest))? };
+    }
+    let fits = |name: &str| {
+        let mut name = name.chars();
+        part.chars().all(|p| name.next().is_some_and(|n| if p == '?' { !fits_sjis(n) } else { n.to_lowercase().eq(p.to_lowercase()) }))
+            && name.next().is_none()
+    };
+    let mut all: Vec<PathBuf> =
+        std::fs::read_dir(dir).ok()?.flatten().filter(|e| fits(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
+    all.sort();
+    all.iter().find_map(|next| if rest.is_empty() { next.is_file().then(|| next.clone()) } else { guess(next, rest) })
+}
+
+fn fits_sjis(c: char) -> bool {
+    mmd_format::text::fits_sjis(c.encode_utf8(&mut [0; 4]), 2)
+}
+
 /// Где искать файл, которого нет по записанному пути: MMD считает папку `UserFile`
 /// общей для всех, а людям привычно класть модель рядом с проектом.
 fn find(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
@@ -61,14 +84,20 @@ fn find(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
         return Some(path);
     }
     let parts: Vec<&str> = saved.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    // Буква диска и корень: дальше путь можно искать по частям.
+    if let Some((disk, rest)) = parts.split_first()
+        && disk.ends_with(':')
+        && let Some(found) = guess(Path::new(&format!("{disk}/")), rest)
+    {
+        return Some(found);
+    }
     let folder = project?.parent()?;
     let mut base = Some(folder);
     // Самое длинное окончание пути, которое нашлось у самой близкой папки.
     while let Some(dir) = base {
         for from in (0..parts.len()).skip(1) {
-            let candidate = parts[from..].iter().fold(dir.to_owned(), |p, part| p.join(part));
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Some(found) = guess(dir, &parts[from..]) {
+                return Some(found);
             }
         }
         if dir.join("UserFile").is_dir() {

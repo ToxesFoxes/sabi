@@ -246,7 +246,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
 
 fn status(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
-        let busy = app.job.as_ref().map(|j| t!("загружается: {}", j.title));
+        let busy = app.busy();
         if busy.is_some() {
             ui.spinner();
         }

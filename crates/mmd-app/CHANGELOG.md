@@ -12,6 +12,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Fully transparent materials no longer cast shadows.
 - The self shadow switch of a model works without effects too.
 - Projects saved by Sabi Dance open in MikuMikuDance without the "Model structure is different from pmm" message: long and non-Japanese bone names, outside parents and models with more than 255 groups are written the way it expects.
+- Effects are compiled in the background on several cores, and compiled effects are kept on disk. Before, a scene with a heavy effect such as ray-mmd froze the window for up to half a minute, and Windows could close it as not responding; now the window keeps working, and the next time the effect opens at once.
+- When the program stops because of an error, a report stays next to its settings, and the next start says where it is. The report has the last steps, the opened files and the name of the video card; nothing is sent anywhere.
+- A failed video card command shows a message instead of closing the program, and a file that cannot be read never leaves the window loading forever.
+- Models in folders with simplified Chinese or Korean names are found again when a project is opened.
 - Mappings saved in `.emm` files are read by MikuMikuEffect.
 
 ## 0.1.0 — 2026-12-28

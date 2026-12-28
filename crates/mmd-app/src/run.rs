@@ -300,6 +300,7 @@ fn flip(value: &mut bool) {
 
 #[allow(clippy::too_many_lines)]
 pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
+    sabi_ui::crash::note(format!("команда {command:?}"));
     let stage = app.studio.target == Target::Stage;
     let kind = |model, other| if stage { RangeKind::One(other) } else { model };
     macro_rules! set {

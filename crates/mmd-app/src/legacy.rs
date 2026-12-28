@@ -131,7 +131,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     view_panel(app, &mut c, x, h);
 
     // Строка о том, что произошло, и что сейчас читается.
-    let busy = app.job.as_ref().map(|j| t!("загружается: {}", j.title));
+    let busy = app.busy();
     let text = busy.or_else(|| app.notice.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 6.0).map(|(text, _)| text.clone()));
     if let Some(text) = text {
         c.ui.painter().text(area.min + vec2(x + 170.0, h - 14.0), Align2::LEFT_CENTER, text, theme::classic(12.0), colors.text());

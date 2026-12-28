@@ -41,7 +41,9 @@ fn job(title: String, ctx: &egui::Context, work: impl FnOnce(&Sender<Question>) 
     let (ask, questions) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = sender.send(work(&ask));
+        // Неудачный файл не должен оставлять окно в вечной загрузке.
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ask)));
+        let _ = sender.send(done.unwrap_or_else(|_| Err(t!("загрузка прервалась из-за внутренней ошибки").to_owned())));
         ctx.request_repaint();
     });
     Job { title, result, questions }

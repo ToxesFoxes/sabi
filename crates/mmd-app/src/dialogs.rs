@@ -43,6 +43,8 @@ pub struct Stretch {
 #[allow(clippy::large_enum_variant)] // окон открыто одно-два, коробка тут ничего не бережёт
 pub enum Dialog {
     Message(String),
+    /// Прошлый запуск оборвался: где лежит отчёт.
+    Fallen(std::path::PathBuf),
     /// Условия автора модели.
     Terms {
         name: String,
@@ -90,6 +92,7 @@ impl Dialog {
         matches!(
             self,
             Dialog::Message(_)
+                | Dialog::Fallen(_)
                 | Dialog::Terms { .. }
                 | Dialog::Missing(_)
                 | Dialog::Unsaved(_)
@@ -118,7 +121,7 @@ impl Dialog {
     fn title(&self) -> String {
         use Command as C;
         match self {
-            Dialog::Message(_) => crate::app::APP_NAME.into(),
+            Dialog::Message(_) | Dialog::Fallen(_) => crate::app::APP_NAME.into(),
             Dialog::Terms { name, .. } => name.clone(),
             Dialog::Missing(_) => t!("файл не найден").into(),
             Dialog::Unsaved(_) => t!("проект не сохранён").into(),
@@ -239,6 +242,20 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         Dialog::EffectLog => {
             crate::mapping::log(app, ui);
             true
+        }
+        Dialog::Fallen(report) => {
+            ui.set_max_width(460.0);
+            ui.label(t!("В прошлый раз программа закрылась из-за ошибки. Что она делала перед этим, записано в файле:"));
+            ui.label(report.display().to_string());
+            ui.label(t!("Пришлите его разработчику: в нём пути открытых файлов и сведения о видеокарте."));
+            match buttons(ui, &[t!("Показать файл"), t!("Закрыть")]) {
+                Some(0) => {
+                    #[cfg(windows)]
+                    let _ = std::process::Command::new("explorer").arg("/select,").arg(report.as_os_str()).spawn();
+                    true
+                }
+                answer => answer.is_none(),
+            }
         }
         Dialog::Message(text) => {
             ui.set_max_width(460.0);
