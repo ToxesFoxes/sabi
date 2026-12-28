@@ -30,6 +30,8 @@ impl App {
             && (!self.messages.is_empty()
                 || self.error.is_some()
                 || self.pending.is_some()
+                || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
+                || self.player_app.as_ref().is_some_and(|child| child.waits_answer())
                 || self.second.as_ref().is_some_and(|child| child.waits_answer())
                 || self.transform.as_ref().is_some_and(|child| child.waits_answer()))
     }
@@ -55,6 +57,19 @@ impl App {
         let (yes, no) = (t!("Да"), Some(t!("Нет")));
         self.post(Message {
             title: t!("Подтверждение"), text: text.into(), yes, no, then: Some(Box::new(then)), typed: None, fresh: true
+        });
+    }
+
+    /// Предупреждение: `then` выполняется, когда его прочли.
+    pub(super) fn warn(&mut self, text: impl Into<String>, then: impl FnOnce(&mut App, &egui::Context) + 'static) {
+        self.post(Message {
+            title: t!("Предупреждение"),
+            text: text.into(),
+            yes: "OK",
+            no: None,
+            then: Some(Box::new(then)),
+            typed: None,
+            fresh: true,
         });
     }
 

@@ -11,7 +11,16 @@ const PIECES: usize = 512;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Coding {
     Raw,
+    /// Без сжатия, четвёртый байт точки — прозрачность.
+    Alpha,
     Jpeg,
+}
+
+impl Coding {
+    /// Байт в одной точке кадра.
+    fn depth(self) -> u32 {
+        if self == Coding::Alpha { 4 } else { 3 }
+    }
 }
 
 struct Entry {
@@ -63,7 +72,7 @@ impl<W: Write + Seek> Avi<W> {
         };
         avi.riff = avi.open(b"RIFF", Some(b"AVI "))?;
         let head = avi.open(b"LIST", Some(b"hdrl"))?;
-        let whole = Self::stride(w) * h;
+        let whole = avi.stride(w) * h;
         let main = avi.open(b"avih", None)?;
         avi.words(&[1_000_000 / fps.max(1), 0, 0, 0x910])?;
         avi.frames_at[0] = avi.out.stream_position()?;
@@ -81,7 +90,7 @@ impl<W: Write + Seek> Avi<W> {
         avi.close(strh)?;
         let strf = avi.open(b"strf", None)?;
         let compression = if coding == Coding::Jpeg { u32::from_le_bytes(*b"MJPG") } else { 0 };
-        avi.words(&[40, w, h, 1 | 24 << 16, compression, whole, 0, 0, 0, 0])?;
+        avi.words(&[40, w, h, 1 | ((coding.depth() * 8) << 16), compression, whole, 0, 0, 0, 0])?;
         avi.close(strf)?;
         avi.table(0)?;
         avi.close(list)?;
@@ -112,8 +121,8 @@ impl<W: Write + Seek> Avi<W> {
         Ok(avi)
     }
 
-    fn stride(width: u32) -> u32 {
-        (width * 3).next_multiple_of(4)
+    fn stride(&self, width: u32) -> u32 {
+        (width * self.coding.depth()).next_multiple_of(4)
     }
 
     fn words(&mut self, values: &[u32]) -> Result<()> {
@@ -149,7 +158,7 @@ impl<W: Write + Seek> Avi<W> {
 
     fn id(&self, track: usize) -> [u8; 4] {
         match (track, self.coding) {
-            (0, Coding::Raw) => *b"00db",
+            (0, Coding::Raw | Coding::Alpha) => *b"00db",
             (0, Coding::Jpeg) => *b"00dc",
             _ => *b"01wb",
         }
@@ -189,11 +198,17 @@ impl<W: Write + Seek> Avi<W> {
     /// Кадр: строки сверху вниз по четыре байта RGBA.
     pub fn frame(&mut self, image: &image::RgbaImage) -> Result<()> {
         let data = match self.coding {
-            Coding::Raw => {
+            Coding::Raw | Coding::Alpha => {
                 let (w, h) = image.dimensions();
-                let stride = Self::stride(w) as usize;
+                let stride = self.stride(w) as usize;
                 let mut data = vec![0; stride * h as usize];
                 for (row, line) in image.as_raw().chunks_exact(w as usize * 4).rev().zip(data.chunks_exact_mut(stride)) {
+                    if self.coding == Coding::Alpha {
+                        for (from, to) in row.as_chunks::<4>().0.iter().zip(line.as_chunks_mut::<4>().0) {
+                            *to = [from[2], from[1], from[0], from[3]];
+                        }
+                        continue;
+                    }
                     for (from, to) in row.as_chunks::<4>().0.iter().zip(line.as_chunks_mut::<3>().0) {
                         *to = [from[2], from[1], from[0]];
                     }
@@ -297,5 +312,14 @@ mod tests {
         // Синий, зелёный, красный; строка дополнена до четырёх байт.
         let first = movi + long(index + 16) as usize;
         assert_eq!((long(first + 4), &data[first + 8..first + 11]), (48, [3, 2, 0].as_slice()));
+    }
+    #[test]
+    fn transparent_frames_keep_the_fourth_byte() {
+        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [3, 1], 30, Coding::Alpha, None).unwrap();
+        avi.frame(&image::RgbaImage::from_pixel(3, 1, image::Rgba([1, 2, 3, 4]))).unwrap();
+        let data = avi.finish().unwrap().into_inner();
+        let movi = data.windows(4).position(|w| w == b"movi").unwrap();
+        let at = movi + 4;
+        assert_eq!(data[at + 4..at + 16], [12, 0, 0, 0, 3, 2, 1, 4, 3, 2, 1, 4]);
     }
 }

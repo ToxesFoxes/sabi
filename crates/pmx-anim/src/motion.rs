@@ -64,7 +64,7 @@ pub fn motion_name(name: &str) -> String {
 }
 
 /// Найти ключи вокруг кадра: последний не позже него и первый после.
-fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) -> (Option<&T>, Option<&T>) {
+pub(crate) fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) -> (Option<&T>, Option<&T>) {
     let next = keys.partition_point(|k| frame_of(k) as f32 <= frame);
     (next.checked_sub(1).map(|i| &keys[i]), keys.get(next))
 }
@@ -169,9 +169,14 @@ impl Motion {
         })
     }
 
+    /// Что ключи движения говорят об IK кости на кадре; до первого ключа — ничего.
+    pub fn ik_key(&self, name: &str, frame: f32) -> Option<bool> {
+        self.ik.get(name).and_then(|keys| around(keys, frame, |k| k.0).0).map(|key| key.1)
+    }
+
     /// Включён ли IK кости на кадре. Если движение об этом молчит, IK включён.
     pub fn ik_enabled(&self, name: &str, frame: f32) -> bool {
-        self.ik.get(name).and_then(|keys| around(keys, frame, |k| k.0).0).is_none_or(|key| key.1)
+        self.ik_key(name, frame).unwrap_or(true)
     }
 }
 

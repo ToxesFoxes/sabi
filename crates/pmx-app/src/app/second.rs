@@ -208,7 +208,7 @@ impl App {
 
     /// Убрать добавочные виды вместе с их копиями модели.
     pub(super) fn close_views(&mut self) {
-        (self.second, self.transform) = (None, None);
+        (self.second, self.transform, self.player_app) = (None, None, None);
     }
 
     pub(super) fn toggle_second(&mut self) {

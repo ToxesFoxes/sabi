@@ -34,6 +34,12 @@ fn local(millis: u64) -> Option<Moment> {
     Some([year as u16, month as u16, date as u16, (minutes / 60 % 24) as u16, (minutes % 60) as u16])
 }
 
+/// Время на часах с секундами.
+pub fn time() -> String {
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    local(millis).map_or(String::new(), |[.., hour, minute]| format!("{hour:02}:{minute:02}:{:02}", millis / 1000 % 60))
+}
+
 /// «14:03» — сегодня, «23.12 14:03» — раньше, с годом — в другом году.
 pub fn moment(millis: u64, now: u64) -> String {
     let (Some([year, month, day, hour, minute]), Some(now)) = (local(millis), local(now)) else { return String::new() };

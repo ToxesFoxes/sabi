@@ -828,11 +828,73 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// Как рисовать вид `pane`; `scale` — точек экрана в единице размера.
+    fn view_settings<'a>(
+        &'a self,
+        pane: usize,
+        scale: f32,
+        dark: bool,
+        guests: &'a [pmx_render::GuestView<'a>],
+        picture: Option<&'a pmx_render::Picture>,
+    ) -> FrameSettings<'a> {
+        let legacy = self.legacy();
+        let hidden: &[bool] = self.model.as_ref().map_or(&[], |m| &m.hidden);
+        let kinds = self.view_kinds();
+        let show = *self.settings.show();
+        let [r, g, b] = show.wire_color;
+        use crate::settings::OldMode as M;
+        let mode = show.old.mode;
+        FrameSettings {
+            normal_color: if legacy { show.old.normal_color } else { FrameSettings::default().normal_color },
+            classic: legacy.then(|| self.old_graphics(pane)),
+            guests,
+            show_grid: self.show_grid,
+            // На вкладке костей, тел или соединений они видны и без галочки в меню.
+            show_bones: self.show_bones || (!legacy && kinds.contains(&Tab::Bones)),
+            bone_size: show.bone_size * scale,
+            show_points: (legacy || self.picks_vertices()) && show.points,
+            show_bodies: self.show_bodies || (!legacy && kinds.contains(&Tab::Bodies)),
+            show_joints: self.show_joints || (!legacy && kinds.contains(&Tab::Joints)),
+            show_edges: self.show_edges && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire | M::Wire)),
+            hidden_materials: hidden,
+            shading: self.shading,
+            show_heat: self.heat_shown(),
+            background: crate::theme::view_background(&self.settings, dark),
+            edge_scale: show.edge_scale,
+            show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
+            hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) } else { show.wire && show.wire_only },
+            wire_color: [r, g, b, if legacy { 1.0 } else { 0.7 }],
+            normal_length: if show.normals { show.normal_length } else { 0.0 },
+            ground_shadow: show.ground_shadow && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire)),
+            self_shadow: show.self_shadow,
+            light_direction: show.light.into(),
+            light_color: show.light_color,
+            picture,
+            transparent: false,
+        }
+    }
+
+    /// Нарисовать главный вид в `target` и вернуть его точки. `transparent` — на месте фона прозрачность.
+    pub(super) fn snap_view(&mut self, target: &mut RenderTarget, transparent: bool) -> Result<Vec<u8>, String> {
+        let show = self.settings.show();
+        if show.ground_shadow || show.self_shadow {
+            let look = self.old_shadow();
+            self.renderer.prepare_shadow(&self.gpu.device, target, &look);
+        }
+        let settings = FrameSettings { transparent, ..self.view_settings(0, 1.0, false, &[], None) };
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        let model = self.model.as_ref().map(|m| &m.gpu);
+        pmx_render::read_back(device, queue, target, |encoder| {
+            self.renderer.render(queue, encoder, target, &self.camera, model, &settings);
+        })
+    }
+
     /// Один 3D-вид. `live` — мышь сейчас работает в нём; остальные только показывают.
     fn pane_ui(&mut self, ui: &mut egui::Ui, rect: egui::Rect, pane: usize, live: bool) {
         let sense = if live { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
         let response = ui.interact(rect, ui.scope_id().with(("3D-вид", pane)), sense);
         let scale = ui.pixels_per_point();
+        let playing = self.player.is_some();
         let (width, height) = ((rect.width() * scale).round().max(1.0) as u32, (rect.height() * scale).round().max(1.0) as u32);
 
         if pane == 0 {
@@ -851,6 +913,10 @@ impl App {
         let taken = live && self.guest_events(ui, &response, rect, &view);
         let response = if taken { ui.interact(rect, response.id.with("занят"), egui::Sense::hover()) } else { response };
         let live = live && !taken;
+        // В проигрывателе мышь водит только камеру, а двойной щелчок показывает параметры.
+        if playing && live && response.double_clicked_by(egui::PointerButton::Primary) {
+            self.pl().windows.settings ^= true;
+        }
 
         // Манипулятор забирает левую кнопку, когда её нажали на рукоятке.
         // В прежнем виде он остался только у морфов и позы: остальное двигает своя ручка.
@@ -885,6 +951,7 @@ impl App {
             }
         }
 
+        busy |= playing;
         // Рамка с Ctrl выбирает кости, тела и соединения; без Ctrl левая кнопка вращает камеру.
         let free = legacy && live && !busy && !cutting && !building && !brushing && self.morph_editing().is_none();
         if live && legacy {
@@ -1013,40 +1080,9 @@ impl App {
         }
         let Some(viewport) = &self.viewports[pane] else { return };
 
-        let hidden: &[bool] = self.model.as_ref().map_or(&[], |m| &m.hidden);
         let kinds = self.view_kinds();
-        let show = *self.settings.show();
-        let [r, g, b] = show.wire_color;
         let guests = self.guests.views(&self.camera.view());
-        use crate::settings::OldMode as M;
-        let mode = show.old.mode;
-        let settings = FrameSettings {
-            normal_color: if legacy { show.old.normal_color } else { FrameSettings::default().normal_color },
-            classic: legacy.then(|| self.old_graphics(pane)),
-            guests: &guests,
-            show_grid: self.show_grid,
-            // На вкладке костей, тел или соединений они видны и без галочки в меню.
-            show_bones: self.show_bones || (!legacy && kinds.contains(&Tab::Bones)),
-            bone_size: show.bone_size * ui.pixels_per_point(),
-            show_points: (legacy || self.picks_vertices()) && show.points,
-            show_bodies: self.show_bodies || (!legacy && kinds.contains(&Tab::Bodies)),
-            show_joints: self.show_joints || (!legacy && kinds.contains(&Tab::Joints)),
-            show_edges: self.show_edges && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire | M::Wire)),
-            hidden_materials: hidden,
-            shading: self.shading,
-            show_heat: self.heat_shown(),
-            background: crate::theme::view_background(&self.settings, ui.visuals().dark_mode),
-            edge_scale: show.edge_scale,
-            show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
-            hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) } else { show.wire && show.wire_only },
-            wire_color: [r, g, b, if legacy { 1.0 } else { 0.7 }],
-            normal_length: if show.normals { show.normal_length } else { 0.0 },
-            ground_shadow: show.ground_shadow && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire)),
-            self_shadow: show.self_shadow,
-            light_direction: show.light.into(),
-            light_color: show.light_color,
-            picture: picture.as_ref(),
-        };
+        let settings = self.view_settings(pane, ui.pixels_per_point(), ui.visuals().dark_mode, &guests, picture.as_ref());
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D-вид") });
         self.renderer.render(&self.gpu.queue, &mut encoder, &viewport.target, &self.camera, self.model.as_ref().map(|m| &m.gpu), &settings);
         self.gpu.queue.submit([encoder.finish()]);
@@ -1063,7 +1099,7 @@ impl App {
         if live && let (Some(from), Some(to)) = (self.knife.from, ui.input(|i| i.pointer.latest_pos())) {
             ui.painter().with_clip_rect(rect).line_segment([from, to], egui::Stroke::new(1.5, Color32::from_rgb(255, 90, 70)));
         }
-        if legacy {
+        if legacy && !playing {
             let painter = ui.painter().with_clip_rect(rect);
             self.old_paint_view(&painter, rect, &view, live && free);
             self.camera_strip(ui, rect, pane);

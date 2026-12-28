@@ -18,6 +18,7 @@ mod mmd;
 mod modern;
 mod old_view;
 mod playback;
+mod player;
 mod pose;
 mod pose_history;
 mod report;
@@ -739,6 +740,9 @@ pub struct App {
     stage: Option<Box<stage::Stage>>,
     /// Само это окно; у него внутри такое же приложение, но без списков.
     transform: Option<Box<App>>,
+    /// Окно «Проигрыватель движений», а в нём — его состояние.
+    player_app: Option<Box<App>>,
+    player: Option<Box<player::Player>>,
     /// «Дополнительное окно» прежнего вида и то, чем оно отличается.
     second: Option<Box<App>>,
     second_view: Option<Box<second::Second>>,
@@ -890,6 +894,8 @@ impl App {
             reveal: false,
             stage: None,
             transform: None,
+            player_app: None,
+            player: None,
             second: None,
             second_view: None,
         }

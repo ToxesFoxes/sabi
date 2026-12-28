@@ -26,7 +26,8 @@ impl App {
     /// Мышь над окном «Трансформации», нарисованным внутри главного: клавиши его.
     fn keys_elsewhere(&self) -> bool {
         self.stage.is_none()
-            && (self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
+            && (self.has_player_keys()
+                || self.transform.as_ref().and_then(|c| c.stage.as_ref()).is_some_and(|s| s.shown && s.form.keys)
                 || self.second.as_ref().and_then(|c| c.second_view.as_ref()).is_some_and(|s| s.shown && s.keys))
     }
 

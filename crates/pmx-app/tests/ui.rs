@@ -5462,3 +5462,131 @@ fn legacy_transform_window_plays_motions_and_drags_bones() {
     assert_eq!(*pmx(&harness), original);
     assert_eq!(harness.state().selected(List::Bones), Some(1));
 }
+
+#[test]
+fn legacy_player_plays_fixes_and_records_a_motion() {
+    use mmd_format::vmd::{BoneKey, CameraKey, Vmd};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("проигрыватель", |p| {
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE;
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let original = pmx(&harness).clone();
+    let key = |frame: u32, x: f32| BoneKey {
+        name: original.bones[0].name.as_str().into(),
+        frame,
+        position: [x, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        interpolation: BoneKey::pack([[20, 20, 107, 107]; 4], false),
+    };
+    let moving = Vmd { bones: vec![key(0, 0.0), key(60, 6.0)], ..Vmd::default() };
+    let filming = Vmd {
+        cameras: Some(vec![CameraKey {
+            frame: 90,
+            distance: -30.0,
+            position: [0.0, 10.0, 0.0],
+            rotation: [0.0; 3],
+            interpolation: [20; 24],
+            fov: 40,
+            orthographic: 0,
+        }]),
+        ..Vmd::default()
+    };
+    let (motion, camera) = (fixture.dir.join("шаг.vmd"), fixture.dir.join("камера.vmd"));
+    fs::write(&motion, moving.to_bytes()).unwrap();
+    fs::write(&camera, filming.to_bytes()).unwrap();
+
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    let ctx = harness.ctx.clone();
+    for path in [motion, camera] {
+        harness.state_mut().player_mut().unwrap().player_drop(path, &ctx);
+        harness.run();
+    }
+    shot(&mut harness, "проигрыватель");
+    let shift = |harness: &Harness<'_, App>| harness.state().player().unwrap().pose_of(0).map_or(0.0, |p| p.0[0]);
+
+    fill(&mut harness, "Показанный кадр", "30");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!((shift(&harness) - 3.0).abs() < 1e-3, "{}", shift(&harness));
+    assert_eq!(*pmx(&harness), original, "сама модель не меняется");
+
+    // Играет с показанного кадра и сам останавливается в конце.
+    fill(&mut harness, "Конец воспроизведения", "40");
+    harness.key_press(Key::Enter);
+    harness.run();
+    press_now(&mut harness, "▶");
+    for _ in 0..200 {
+        harness.step();
+    }
+    harness.run();
+    assert!((shift(&harness) - 4.0).abs() < 1e-3, "{}", shift(&harness));
+    assert!(harness.query_by_role_and_label(Role::Button, "▶").is_some());
+
+    for (menu, item, name) in [
+        ("Вид", "Параметры отображения...", "проигрыватель-параметры"),
+        ("Вид", "Контур...", "проигрыватель-контур"),
+        ("Вид", "ИК...", "проигрыватель-ик"),
+        ("Правка", "История фиксов...", "проигрыватель-фиксы"),
+    ] {
+        press(&mut harness, Role::Button, &format!("Проигрыватель: {menu}"));
+        press(&mut harness, Role::Button, item);
+        shot(&mut harness, name);
+    }
+
+    // Фикс помнит каждый кадр и пишется движением.
+    press(&mut harness, Role::Button, "Проигрыватель: Правка");
+    press(&mut harness, Role::CheckBox, "Фикс движений");
+    for _ in 0..400 {
+        harness.step();
+    }
+    harness.run();
+    let fixed = fixture.dir.join("шаг_fix.vmd");
+    assert!(harness.state().player().unwrap().write_fix(&fixed));
+    let led = original.rigid_bodies.iter().filter(|b| b.mode != mmd_format::pmx::BodyMode::Static && b.bone >= 0);
+    let led: std::collections::BTreeSet<i32> = led.map(|b| b.bone).collect();
+    assert!(!led.is_empty() && !led.contains(&0));
+    let keys = Vmd::from_bytes(&fs::read(&fixed).unwrap()).unwrap().bones.len();
+    assert_eq!(keys, 2 + led.len() * 61, "кости, которые вела физика, получают ключ на каждом кадре");
+    fill(&mut harness, "Показанный кадр", "30");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!((shift(&harness) - 3.0).abs() < 1e-3);
+    shot(&mut harness, "проигрыватель-фикс");
+
+    // Файл параметров читается обратно таким же.
+    let child = harness.state_mut().player_mut().unwrap();
+    let text = child.view_text();
+    assert!(text.contains("<MaterialType>true</MaterialType>") && child.put_view(&text));
+    assert_eq!(child.view_text(), text);
+    assert!(!child.put_view("не то"));
+    harness.run();
+
+    press(&mut harness, Role::Button, "Проигрыватель: Файл");
+    press(&mut harness, Role::Button, "Запись...");
+    shot(&mut harness, "проигрыватель-запись");
+    let film = fixture.dir.join("фильм.avi");
+    fill(&mut harness, "Путь записи", &film.display().to_string());
+    for (name, value) in [("Ширина записи", "64"), ("Высота записи", "48"), ("Конечный кадр записи", "4")]
+    {
+        fill(&mut harness, name, value);
+    }
+    press(&mut harness, Role::Button, "Пуск");
+    shot(&mut harness, "проигрыватель-сжатие");
+    press_now(&mut harness, "OK");
+    for _ in 0..60 {
+        harness.step();
+    }
+    harness.run();
+    shot(&mut harness, "проигрыватель-записано");
+    let size = fs::metadata(&film).expect("единственная часть называется как просили").len();
+    assert!(size > 5 * 64 * 48 * 3, "{size}");
+}
+
+/// Нажать, не дожидаясь, пока окно успокоится: дальше оно рисует без остановки.
+fn press_now(harness: &mut Harness<'_, App>, label: &str) {
+    harness.get_all_by_role_and_label(Role::Button, label).last().unwrap().click();
+    harness.step();
+    harness.step();
+}

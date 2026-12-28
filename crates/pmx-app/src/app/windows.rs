@@ -122,6 +122,7 @@ impl App {
         self.effects_ui(ctx);
         self.second_window(ctx);
         self.transform_window(ctx);
+        self.player_window(ctx);
         crate::pane::owned(ctx, None);
     }
 

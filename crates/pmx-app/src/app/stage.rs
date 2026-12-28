@@ -35,6 +35,10 @@ pub(super) struct Clip {
     pub about: [String; 7],
 }
 
+/// Посчитанное заранее движение: места костей на каждой шестидесятой доле секунды.
+#[derive(Default)]
+pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>);
+
 /// От чего зависит показанная поза.
 #[derive(Clone, PartialEq)]
 struct Key {
@@ -85,6 +89,14 @@ pub(super) struct Stage {
     pub again: bool,
     pub clips: Vec<Clip>,
     pub clip: Option<usize>,
+    /// Время ведёт проигрыватель: считаются только моменты из `queue`.
+    pub lead: bool,
+    pub queue: Vec<u32>,
+    /// Движение проигрывателя.
+    pub own: Option<Motion>,
+    pub fix: Option<std::rc::Rc<Fix>>,
+    /// Что движение в последний раз сказало об IK каждой кости.
+    pub led_ik: Vec<Option<bool>>,
     /// Веса морфов нынешнего кадра движения.
     pub led: Vec<Option<f32>>,
     pub ik_off: Vec<bool>,
@@ -130,6 +142,11 @@ impl Default for Stage {
             again: false,
             clips: Vec::new(),
             clip: None,
+            lead: false,
+            queue: Vec::new(),
+            own: None,
+            fix: None,
+            led_ik: Vec::new(),
             led: Vec::new(),
             ik_off: Vec::new(),
             ik_turns: Vec::new(),
@@ -520,12 +537,12 @@ impl App {
 // ───────────────────────────── само окно ─────────────────────────────
 
 impl App {
-    fn st(&mut self) -> &mut Stage {
+    pub(super) fn st(&mut self) -> &mut Stage {
         self.stage.get_or_insert_default()
     }
 
     /// Снять копию модели главного окна. Поза остаётся, если кости те же.
-    fn copy_model(&mut self, from: &OpenModel) {
+    pub(super) fn copy_model(&mut self, from: &OpenModel) {
         let mut twin = from.twin(&self.renderer, &self.gpu);
         let bones = twin.doc.pmx().bones.len();
         let same = self.model.as_ref().is_some_and(|m| m.serial == from.serial);
@@ -544,8 +561,14 @@ impl App {
             }
         }
         twin.reconcile();
-        let copied = (from.serial, from.doc.revision());
         self.model = Some(twin);
+        self.restage();
+        self.st().copied = (from.serial, from.doc.revision());
+    }
+
+    /// Начать позу заново: модель в окне сменилась.
+    pub(super) fn restage(&mut self) {
+        let bones = self.model.as_ref().map_or(0, |m| m.doc.pmx().bones.len());
         self.enter_pose();
         if let Some(playback) = &mut self.playback {
             (playback.rig, playback.physics, playback.soft, playback.shown) = (None, None, None, None);
@@ -553,10 +576,10 @@ impl App {
         }
         self.points_key = None;
         let stage = self.st();
-        stage.copied = copied;
         stage.ik_off.resize(bones, false);
         stage.ik_turns.clear();
         stage.led.clear();
+        stage.led_ik.clear();
         stage.key = None;
         stage.form.stale = true;
         if self.old.handle.at.is_some() && self.playback.as_ref().is_some_and(|p| p.bones.len() != bones) {
@@ -1010,7 +1033,7 @@ impl App {
         }
     }
 
-    fn stage_pose(&mut self, s: &mut Stage, ctx: &egui::Context) -> Option<(Pose, Vec<f32>, Option<f32>)> {
+    pub(super) fn stage_pose(&mut self, s: &mut Stage, ctx: &egui::Context) -> Option<(Pose, Vec<f32>, Option<f32>)> {
         let (playback, model) = (self.playback.as_mut()?, self.model.as_ref()?);
         let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
         let count = pmx.bones.len();
@@ -1018,13 +1041,15 @@ impl App {
         playback.driven.resize(count, None);
         s.ik_off.resize(count, false);
         s.led.resize(pmx.morphs.len(), None);
-        playback.led = s.motion && s.clip.is_some() && !s.exclude;
+        s.led_ik.resize(count, None);
+        playback.led = s.motion && (s.clip.is_some() || s.lead) && !s.exclude;
         self.physics_enabled = s.physics;
         if playback.rig.as_ref().is_none_or(|(_, built)| *built != revision) {
             playback.rig = Some((Rig::new(pmx), revision));
         }
         let rate = if s.fps60 { 60.0 } else { 30.0 };
-        let mut ticks = usize::from(std::mem::take(&mut s.step));
+        let queue = std::mem::take(&mut s.queue);
+        let mut ticks = usize::from(std::mem::take(&mut s.step)) + queue.len();
         if s.play {
             let passed = ctx.input(|i| i.stable_dt).min(0.1);
             s.clock += passed * rate;
@@ -1043,11 +1068,15 @@ impl App {
             shifts: playback.hand.shifts().to_vec(),
             weights: model.morph_weights.clone(),
             ik_off: s.ik_off.clone(),
-            flags: [s.physics, s.motion, s.exclude, s.reset_ik, s.skip_ik, s.sdef_scale],
+            // Когда проигрыватель остановят, модель остаётся там, куда её привела физика.
+            flags: [s.physics && !s.lead, s.motion, s.exclude, s.reset_ik, s.skip_ik, s.sdef_scale],
             revision,
             clip: s.clip,
             gravity: self.settings.gravity,
         };
+        if ticks == 0 && s.lead && s.physics {
+            return None;
+        }
         if ticks == 0 && !s.again && playback.pose.is_some() && s.key.as_ref() == Some(&key) {
             return None;
         }
@@ -1058,25 +1087,32 @@ impl App {
             Vec::new()
         };
         let mut ready = None;
-        for _ in 0..ticks.clamp(1, 4) {
+        for tick in 0..ticks.clamp(1, 4) {
             let mut again = std::mem::take(&mut s.again);
             let mut ik_off = s.ik_off.clone();
             skipped.iter().for_each(|b| ik_off[*b] = true);
-            if let Some(clip) = s.clip.and_then(|at| s.clips.get(at)).filter(|_| s.motion) {
+            s.time = queue.get(tick).copied().unwrap_or(s.time);
+            let motion = if s.lead { s.own.as_ref() } else { s.clip.and_then(|at| s.clips.get(at)).map(|clip| &clip.motion) };
+            if let Some(motion) = motion.filter(|_| s.motion) {
                 let frame = s.time as f32 / 2.0;
                 for (index, bone) in pmx.bones.iter().enumerate() {
                     let track = motion_name(&bone.name);
-                    if let Some(now) = clip.motion.bone(&track, frame) {
+                    if let Some(now) = motion.bone(&track, frame) {
                         playback.driven[index] = Some(BoneShift { scale: Vec3::ONE, rotation: now.rotation, translation: now.translation });
                     }
-                    ik_off[index] |= !clip.motion.ik_enabled(&track, frame);
+                    if !s.lead {
+                        ik_off[index] |= !motion.ik_enabled(&track, frame);
+                    } else if let Some(on) = motion.ik_key(&track, frame).filter(|on| s.led_ik[index] != Some(*on)) {
+                        // Между ключами IK остаётся таким, каким его сделали в окне «Настройки ИК».
+                        (s.led_ik[index], s.ik_off[index], ik_off[index]) = (Some(on), !on, !on);
+                    }
                 }
                 for (led, morph) in s.led.iter_mut().zip(&pmx.morphs) {
-                    *led = clip.motion.morph(&motion_name(&morph.name), frame).or(*led);
+                    *led = motion.morph(&motion_name(&morph.name), frame).or(*led);
                 }
-                if ticks > 0 {
+                if ticks > 0 && !s.lead {
                     s.time += if s.fps60 { 1 } else { 2 };
-                    if s.time > clip.motion.last_frame * 2 {
+                    if s.time > motion.last_frame * 2 {
                         (s.time, again) = (0, true);
                     }
                 }
@@ -1094,7 +1130,11 @@ impl App {
             let inputs = Inputs { shifts: &shifts, ik_from, morphs: &weights, ik_off: &ik_off, ..Inputs::default() };
             let mut staged = rig.begin_with(pmx, &inputs);
             let mut passed = None;
-            if s.physics {
+            if let Some(frame) = s.fix.as_ref().and_then(|fix| fix.0.get(s.time as usize)) {
+                for (bone, (at, turn)) in frame.iter().enumerate().take(count) {
+                    staged.set_global(bone, Mat4::from_rotation_translation(*turn, *at));
+                }
+            } else if s.physics {
                 let bones = staged.globals();
                 if playback.physics.as_ref().is_none_or(|(_, built)| *built != revision) {
                     playback.physics = Some((World::with_floor(pmx, &bones, self.floor_enabled), revision));
@@ -1105,6 +1145,10 @@ impl App {
                     (world.fit, world.pull) = (s.fit, s.pull.then_some(2.0));
                     if again {
                         world.reset(&bones);
+                        // Проигрыватель даёт телам осесть, прежде чем показать первый кадр.
+                        (0..if s.lead { 5 } else { 0 }).for_each(|_| {
+                            world.advance(&bones, 1.0 / 60.0);
+                        });
                     } else {
                         world.advance(&bones, 1.0 / rate);
                         passed = Some(1.0 / rate);
@@ -1117,6 +1161,9 @@ impl App {
             pose.sdef_scale = s.sdef_scale;
             s.ik_turns = turns;
             ready = Some((pose, weights, passed));
+        }
+        if let Some(key) = s.key.as_mut().filter(|_| s.lead) {
+            key.ik_off.clone_from(&s.ik_off);
         }
         ready
     }
@@ -1417,6 +1464,11 @@ impl App {
         let stage = self.st();
         if at >= stage.clips.len() {
             return;
+        }
+        if stage.lead {
+            let path = stage.clips[at].path.clone();
+            stage.clip = Some(at);
+            return self.player_load(path, None);
         }
         (stage.clip, stage.motion, stage.time, stage.again) = (Some(at), true, 0, true);
         if !stage.play {

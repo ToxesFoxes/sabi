@@ -66,7 +66,7 @@ pub(super) struct OldView {
     /// Где сходятся четыре вида, доля от размера.
     pub cross: egui::Vec2,
     crossing: bool,
-    mipmaps: bool,
+    pub mipmaps: bool,
     camera_drag: Option<CameraDeed>,
     press: Option<Press>,
     /// Мышь: где была в прошлом кадре и куда её переставили.

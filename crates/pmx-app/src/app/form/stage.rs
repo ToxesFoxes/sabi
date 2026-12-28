@@ -74,7 +74,8 @@ pub(in crate::app) struct Fields {
     trees: [Vec<Node>; 2],
     closed: [BTreeSet<usize>; 2],
     top: [f32; 2],
-    gravity: (f32, f32, [f32; 3]),
+    /// Ускорение, множитель и направление тяжести.
+    pub gravity: (f32, f32, [f32; 3]),
     chosen: Option<usize>,
     list_path: Option<PathBuf>,
 }

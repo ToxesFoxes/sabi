@@ -118,6 +118,8 @@ pub struct FrameSettings<'a> {
     /// Закраска поверхности цветом веса (задаётся `Renderer::set_heat`).
     pub show_heat: bool,
     pub background: [f32; 3],
+    /// Пустое место кадра прозрачное.
+    pub transparent: bool,
     pub show_grid: bool,
     pub show_bones: bool,
     /// Размер значка кости в пикселях.
@@ -163,6 +165,7 @@ impl Default for FrameSettings<'_> {
             shading: Shading::Mmd,
             show_heat: false,
             background: [0.23, 0.24, 0.27],
+            transparent: false,
             show_grid: true,
             show_bones: false,
             bone_size: 12.0,
@@ -1510,11 +1513,12 @@ impl Renderer {
         }
 
         let [r, g, b] = settings.background.map(f64::from);
+        let a = if settings.transparent { 0.0 } else { 1.0 };
         // Глубина и точки сглаживания нужны дальше, только если есть отдельные модели.
         let store = if settings.guests.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("кадр"),
-            color_attachments: &[Some(target.attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store))],
+            color_attachments: &[Some(target.attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth_view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }),

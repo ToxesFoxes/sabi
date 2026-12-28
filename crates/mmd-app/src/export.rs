@@ -11,10 +11,10 @@ use mmd_scene::{Project, Staging};
 use pmx_render::{RenderTarget, read_back};
 
 use crate::app::App;
-use crate::avi::{Avi, Coding};
 use crate::cast::Shown;
 use crate::media::Mp4;
 use crate::sound::{FPS, Wave};
+use sabi_avi::{Avi, Coding};
 
 /// Нарисовать нынешнюю сцену без сетки и значков. `transparent` — пустое место остаётся прозрачным.
 pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<image::RgbaImage, String> {

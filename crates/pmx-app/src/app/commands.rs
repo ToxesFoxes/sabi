@@ -381,6 +381,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Help, P::Core, "О программе", "Версия и на чём сделано", "", when::always, |a, _| a.windows.about = true),
 
     // ── Старые меню ──
+    c(M::Classic, P::Poses, "Проигрыватель движений: подчинённый", "Движения VMD на копии открытой модели", "", when::model, |a, _| a.show_player(true)),
+    c(M::Classic, P::Poses, "Проигрыватель движений: независимый", "Движения VMD; модель можно открыть и другую", "", when::model, |a, _| a.show_player(false)),
     c(M::Classic, P::Core, "3D-окно", "Показать окно с моделью", "", when::always, |a, x| a.show_view_window(x)),
     c(M::Classic, P::Exchange, "Импорт…", "Взять из файла всю модель, только вершины или только развёртку", "", when::model, |a, _| a.import_dialog()),
     c(M::Classic, P::Exchange, "Экспорт…", "Записать модель в X, PMD, OBJ или PMX другого размера", "", when::model, |a, _| a.port_export_dialog()),

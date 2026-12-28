@@ -4,7 +4,6 @@
 extern crate sabi_ui;
 
 mod app;
-mod avi;
 mod backdrop;
 pub mod cast;
 mod colors;
