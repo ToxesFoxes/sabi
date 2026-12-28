@@ -2,11 +2,12 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use mmd_format::pmx::Pmx;
-use pmx_effect::{Assignment, BoneAt, Engine, Frame, Order, Pointer};
+use pmx_effect::{Cloth, Control, Effect, Engine, Frame, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
-use pmx_render::{Camera, FrameSettings, Headless, PrepareOptions, PreparedModel, prepare};
+use pmx_render::{Camera, FrameSettings, Headless, Lens, LineVertex, PrepareOptions, PreparedModel, prepare};
 
 const SIZE: u32 = 200;
 
@@ -31,13 +32,13 @@ struct Stand {
 impl Stand {
     /// `None` — на машине нет DirectX 9: проверять нечем.
     fn new(name: &str) -> Option<Self> {
-        let mut engine = Engine::new().map_err(|e| eprintln!("пропуск: {e}")).ok()?;
+        let mut engine = Engine::new().map_err(|e| assert!(!e.contains("error"), "свой эффект не собрался: {e}")).ok()?;
         let model = prepare(&ball(), Path::new("."), &PrepareOptions::default());
-        engine.set_geometry(&model.vertices, &[], &model.indices).unwrap();
-        engine.set_materials(&model.materials);
+        engine.set_geometry(0, &model.vertices, &[], &model.indices).unwrap();
+        engine.set_materials(0, &model.materials);
         for (key, image) in &model.textures {
             if let Some(image) = image {
-                engine.set_texture(*key, image).unwrap();
+                engine.set_texture(0, *key, image).unwrap();
             }
         }
         let dir = std::env::temp_dir().join(format!("pmx-effect-{name}-{}", std::process::id()));
@@ -51,30 +52,62 @@ impl Stand {
         path
     }
 
-    fn draw(&mut self, with: &Assignment, change: impl FnOnce(&mut Frame)) -> Vec<u8> {
-        let mut frame = Frame {
-            width: SIZE,
-            height: SIZE,
-            camera: &self.camera,
-            background: [0.0, 0.0, 1.0],
-            light_direction: Vec3::new(-0.5, -1.0, 0.5),
-            light_color: [0.6; 3],
-            self_shadow: false,
-            ground_shadow: false,
-            edges: false,
-            edge_scale: 1.0,
-            hidden: &[],
-            bounds: self.model.bounds,
-            time: 0.0,
-            elapsed: 0.0,
-            motion_time: 0.0,
-            pointer: Pointer::default(),
-            model_name: "шар.pmx",
-            bone: &|name| (name == "центр").then_some(BoneAt { position: Vec3::new(0.0, 1.0, 0.0), matrix: Mat4::IDENTITY }),
-            morph: &|_| None,
-        };
+    /// Шар с этим эффектом и, если есть, эффект всего кадра.
+    fn draw(&mut self, paint: Paint, scene: Option<Rc<Effect>>, change: impl FnOnce(&mut Frame)) -> Vec<u8> {
+        let mut objects = vec![Object { paint, ..object(0, "шар.pmx") }];
+        objects.extend(scene.map(|e| Object { scene: Some(e), ..object(9, "кадр.x") }));
+        self.stage(&objects, change)
+    }
+
+    fn stage<'a>(&mut self, objects: &'a [Object<'a>], change: impl FnOnce(&mut Frame<'a>)) -> Vec<u8> {
+        let mut frame = Frame { objects, ..frame(SIZE, &self.camera) };
+        frame.background = [0.0, 0.0, 1.0];
+        frame.light_direction = Vec3::new(-0.5, -1.0, 0.5);
+        frame.light_color = [0.6; 3];
         change(&mut frame);
-        self.engine.render(&frame, with).unwrap()
+        self.engine.render(&frame).unwrap()
+    }
+}
+
+fn object(mesh: u32, name: &str) -> Object<'_> {
+    Object {
+        mesh,
+        name,
+        accessory: name.ends_with(".x"),
+        shown: true,
+        world: Mat4::IDENTITY,
+        hidden: &[],
+        additive: false,
+        ground_shadow: false,
+        cast_shadow: true,
+        paint: Paint::Plain,
+        scene: None,
+        control: &|name| (name == "центр").then_some(Control::Bone(Mat4::from_translation(Vec3::Y))),
+    }
+}
+
+fn frame(size: u32, camera: &Camera) -> Frame<'static> {
+    Frame {
+        width: size,
+        height: size,
+        lens: Lens::from_camera(camera, 1.0),
+        background: [1.0; 3],
+        cloths: &[],
+        lines: &[],
+        light_direction: Vec3::NEG_Y,
+        light_color: [0.6; 3],
+        shadow: None,
+        ground_shadow: None,
+        edges: false,
+        edge_scale: 1.0,
+        time: 0.0,
+        elapsed: 0.0,
+        motion_time: 0.0,
+        motion_elapsed: 0.0,
+        pointer: Pointer::default(),
+        objects: &[],
+        before_ground: 0,
+        aside: &|_, _, _| None,
     }
 }
 
@@ -98,8 +131,9 @@ fn close(a: [u8; 3], b: [u8; 3], tolerance: u8) -> bool {
 fn without_effects_the_picture_matches_the_usual_view() {
     let Some(mut stand) = Stand::new("basic") else { return };
     for shadow in [false, true] {
-        let ours = stand.draw(&Assignment::default(), |f| {
-            f.self_shadow = shadow;
+        let (min, max) = stand.model.bounds;
+        let ours = stand.draw(Paint::Plain, None, |f| {
+            f.shadow = shadow.then(|| ((min + max) * 0.5, min.distance(max) * 0.65));
             f.edges = true;
         });
         let usual = Headless::new().unwrap();
@@ -148,8 +182,7 @@ fn an_object_effect_gets_its_values() {
     let Some(mut stand) = Stand::new("object") else { return };
     let effect = stand.engine.load(&stand.write("object.fx", OBJECT)).unwrap();
     assert_eq!((effect.order, effect.moves()), (Order::Object, true));
-    let with = Assignment { materials: vec![Some(effect)], scene: vec![] };
-    let picture = stand.draw(&with, |f| f.time = 0.5);
+    let picture = stand.draw(Paint::One(effect), None, |f| f.time = 0.5);
     assert!(close(at(&picture, 100, 100), [204, 64, 128], 2), "{:?}", at(&picture, 100, 100));
     assert_eq!(at(&picture, 2, 2), [0, 0, 255], "вокруг — фон");
     // Ошибка компилятора называет строку.
@@ -196,8 +229,7 @@ fn a_scene_effect_processes_the_picture() {
     let object = stand.engine.load(&stand.write("object.fx", OBJECT)).unwrap();
     let scene = stand.engine.load(&stand.write("scene.fx", SCENE)).unwrap();
     assert_eq!((scene.order, scene.problems.clone()), (Order::After, vec![]));
-    let with = Assignment { materials: vec![Some(object)], scene: vec![scene] };
-    let picture = stand.draw(&with, |f| f.time = 0.5);
+    let picture = stand.draw(Paint::Each(vec![Some(object)]), Some(scene), |f| f.time = 0.5);
     // Шар: (204, 64, 128) наоборот — (51, 191, 127), и трижды добавлен красный сторонний кадр с долями 0, 1/8 и 2/8.
     assert!(close(at(&picture, 100, 100), [51 + 96, 191, 127], 3), "{:?}", at(&picture, 100, 100));
     // Вокруг: чёрная очистка сценария наоборот — белая.
@@ -212,46 +244,32 @@ fn a_real_model_looks_the_same_as_in_the_usual_view() {
     let Ok(mut engine) = Engine::new() else { return };
     let pmx = Pmx::from_bytes(&bytes).unwrap();
     let model = prepare(&pmx, path.parent().unwrap(), &PrepareOptions::default());
-    engine.set_geometry(&model.vertices, &[], &model.indices).unwrap();
-    engine.set_materials(&model.materials);
+    engine.set_geometry(0, &model.vertices, &[], &model.indices).unwrap();
+    engine.set_materials(0, &model.materials);
     for (key, image) in &model.textures {
         if let Some(image) = image {
-            engine.set_texture(*key, image).unwrap();
+            engine.set_texture(0, *key, image).unwrap();
         }
     }
     let camera = Camera { target: Vec3::new(0.0, 10.0, 0.0), distance: 45.0, ..Camera::default() };
     let (width, height) = (900, 900);
     let show = FrameSettings { show_grid: false, ..FrameSettings::default() };
+    let objects = [object(0, "Ciri")];
     let frame = Frame {
-        width,
-        height,
-        camera: &camera,
         background: show.background,
         light_direction: show.light_direction,
         light_color: show.light_color,
-        self_shadow: false,
-        ground_shadow: false,
-        edges: false,
-        edge_scale: 1.0,
-        hidden: &[],
-        bounds: model.bounds,
-        time: 0.0,
-        elapsed: 0.0,
-        motion_time: 0.0,
-        pointer: Pointer::default(),
-        model_name: "Ciri",
-        bone: &|_| None,
-        morph: &|_| None,
+        objects: &objects,
+        ..frame(width, &camera)
     };
-    let with = Assignment { materials: vec![None; model.materials.len()], scene: Vec::new() };
-    engine.render(&frame, &with).unwrap();
+    engine.render(&frame).unwrap();
     let start = std::time::Instant::now();
     for _ in 0..10 {
-        engine.pose(&model.vertices).unwrap();
-        engine.render(&frame, &with).unwrap();
+        engine.pose(0, &model.vertices).unwrap();
+        engine.render(&frame).unwrap();
     }
     eprintln!("кадр: {:.1} мс, вершин {}", start.elapsed().as_secs_f64() * 100.0, model.vertices.len());
-    let ours = engine.render(&frame, &with).unwrap();
+    let ours = engine.render(&frame).unwrap();
     let ours: Vec<u8> = ours.chunks(4).flat_map(|c| [c[2], c[1], c[0], 255]).collect();
     let usual = Headless::new().unwrap();
     let gpu = usual.renderer.upload(&usual.device, &usual.queue, &model);
@@ -268,4 +286,63 @@ fn a_real_model_looks_the_same_as_in_the_usual_view() {
     let share = far as f64 / f64::from(width * height);
     eprintln!("расходится точек: {:.2}%", share * 100.0);
     assert!(share < 0.02, "{share}");
+}
+
+const NAMED: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+float Size : CONTROLOBJECT < string name = "(self)"; >;
+float Si : CONTROLOBJECT < string name = "(self)"; string item = "Si"; >;
+float3 Other : CONTROLOBJECT < string name = "b.x"; >;
+bool Here : CONTROLOBJECT < string name = "b.x"; >;
+float Nowhere : CONTROLOBJECT < string name = "c.x"; >;
+shared texture Common : RENDERCOLORTARGET < int Width = 4; int Height = 4; >;
+float4 VS(float4 p : POSITION, int i : _INDEX) : POSITION { return mul(p, M) + (i < 0 ? 1 : 0); }
+float4 PS() : COLOR { return float4(Size / 20, Here ? Other.x / 10 + Si / 100 : 0, Nowhere / 20, 1); }
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }
+"#;
+
+/// Сцена из нескольких объектов: у каждого своё место, а один эффект на всех получает значения того, кого рисует.
+#[test]
+fn a_stage_of_objects_shares_effects() {
+    let Some(mut stand) = Stand::new("stage") else { return };
+    let named = stand.engine.load(&stand.write("named.fx", NAMED)).unwrap();
+    assert!(named.problems.is_empty(), "{:?}", named.problems);
+    let place = |x: f32, size: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(size));
+    let si = |name: &str| (name == "Si").then_some(Control::Number(20.0));
+    let objects = [
+        Object { world: place(-5.0, 0.5), paint: Paint::One(named.clone()), ..object(0, "a.pmx") },
+        Object { world: place(5.0, 0.8), paint: Paint::One(named.clone()), control: &si, ..object(0, "b.x") },
+    ];
+    let picture = stand.stage(&objects, |_| ());
+    let (left, right) = (at(&picture, 38, 100), at(&picture, 162, 100));
+    assert!(close(left, [6, 128, 128], 3), "{left:?}");
+    assert!(close(right, [10, 128 + 51, 128], 3), "{right:?}");
+    assert_eq!(at(&picture, 100, 30), [0, 0, 255]);
+
+    // Невидимый объект не рисуется, и эффекты об этом знают.
+    let mut objects = objects;
+    objects[1].shown = false;
+    let picture = stand.stage(&objects, |_| ());
+    assert_eq!(at(&picture, 162, 100), [0, 0, 255]);
+    assert!(close(at(&picture, 38, 100), [6, 0, 128], 3));
+
+    // Сторонний кадр эффекта всего кадра: правило эффекта, а поверх него — назначение человека.
+    stand.write("side.fx", SIDE);
+    let scene = stand.engine.load(&stand.write("scene.fx", SCENE)).unwrap();
+    assert_eq!(scene.asides().map(|a| a.0).collect::<Vec<_>>(), ["Side"]);
+    let objects = [object(0, "шар.pmx"), Object { scene: Some(scene), ..object(9, "кадр.x") }];
+    let usual = stand.stage(&objects, |_| ());
+    let hidden = stand.stage(&objects, |f| f.aside = &|owner, name, i| ((owner, name, i) == (1, "Side", 0)).then_some(None));
+    // Шар в стороннем кадре красный; без него там зелёная очистка.
+    let (usual, hidden) = (at(&usual, 100, 100), at(&hidden, 100, 100));
+    assert!(usual[0] > hidden[0] + 80 && hidden[1] > usual[1].saturating_add(40), "{usual:?} {hidden:?}");
+
+    // Подложка и линии лежат позади объектов.
+    stand.engine.set_cloth(0, (1, 1), &[255, 0, 0, 255]).unwrap();
+    let cloth = [Cloth { slot: 0, at: [0.0, 0.0], size: [100.0, 200.0] }];
+    let line = [[-20.0, 6.0, 0.0], [20.0, 6.0, 0.0]].map(|position| LineVertex { position, color: [0.0, 1.0, 0.0, 1.0] });
+    let picture = stand.stage(&[object(0, "шар.pmx")], |f| (f.cloths, f.lines) = (&cloth, &line));
+    assert_eq!((at(&picture, 20, 150), at(&picture, 180, 150)), ([255, 0, 0], [0, 0, 255]));
+    assert!((0..60).any(|y| at(&picture, 150, y)[1] > 60), "линия нарисована");
+    assert_ne!(at(&picture, 95, 100), [255, 0, 0], "шар поверх подложки");
 }

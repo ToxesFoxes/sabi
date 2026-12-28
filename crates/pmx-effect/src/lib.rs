@@ -18,6 +18,6 @@ mod engine;
 mod fx;
 
 #[cfg(windows)]
-pub use engine::{Assignment, BoneAt, Engine, Failure, Frame, Pointer};
+pub use engine::{Aside, Cloth, Control, Engine, Failure, Frame, MoreUv, Object, Paint, Pointer};
 #[cfg(windows)]
-pub use fx::{Effect, Order};
+pub use fx::{Effect, OffscreenPlan, Order};

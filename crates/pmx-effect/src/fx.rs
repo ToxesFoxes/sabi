@@ -11,6 +11,7 @@ use glam::Mat4;
 use windows::Win32::Graphics::Direct3D9::*;
 
 use crate::d3dx::{Handle, Kind, Parameter, RawEffect};
+use crate::engine::Paint;
 
 /// Когда выполняется эффект.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,9 +124,25 @@ pub enum Offscreen {
 
 /// Дополнительный кадр, который рисуется до основного.
 pub struct OffscreenPlan {
+    /// Что рассказывает о картинке автор эффекта.
+    pub about: String,
+    /// Сглаживать края.
+    pub smooth: bool,
     pub clear: [f32; 4],
     pub depth: f32,
     pub rules: Vec<OffscreenRule>,
+}
+
+impl OffscreenPlan {
+    /// Чем рисовать объект с таким именем файла; `own` — кадр просит эффект самого объекта. `None` — не рисовать.
+    pub fn pick(&self, name: &str, own: bool) -> Option<Paint> {
+        let rule = self.rules.iter().find(|r| (own && r.pattern.eq_ignore_ascii_case("self")) || matches(&r.pattern, name));
+        match rule.map(|r| &r.how) {
+            Some(Offscreen::Hidden) => None,
+            Some(Offscreen::With(effect)) => Some(Paint::One(effect.clone())),
+            Some(Offscreen::Basic) | None => Some(Paint::Plain),
+        }
+    }
 }
 
 /// Картинка, в которую эффект рисует.
@@ -226,6 +243,11 @@ impl Effect {
         !self.animated.is_empty() || self.roles.iter().any(|(_, r)| matches!(r, Role::Time { motion: false, .. }))
     }
 
+    /// Сторонние кадры эффекта: имя, описание автора и чем в них рисовать объекты.
+    pub fn asides(&self) -> impl Iterator<Item = (&str, &OffscreenPlan)> {
+        self.plans.iter().filter_map(|p| Some((p.parameter.name.as_str(), p.offscreen.as_ref()?)))
+    }
+
     /// Сам ли эффект задаёт толщину контура.
     pub(crate) fn sizes_edges(&self) -> bool {
         self.roles.iter().any(|(_, r)| matches!(r, Role::Color { what: Color::EdgeSize, .. }))
@@ -264,7 +286,8 @@ impl<'a> Notes<'a> {
     }
 }
 
-const FIXED: [&str; 12] = [
+const FIXED: [&str; 13] = [
+    "sabi_accessory",
     "parthf",
     "spadd",
     "transp",
@@ -408,6 +431,8 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
     };
     let fallback = if depth { D3DFMT_D24S8 } else { D3DFMT_A8R8G8B8 };
     let offscreen = aside.then(|| OffscreenPlan {
+        about: notes.text("Description").unwrap_or_default(),
+        smooth: notes.flag("AntiAlias").unwrap_or(false),
         clear: notes.numbers("ClearColor").and_then(|c| c.get(..4)?.try_into().ok()).unwrap_or([0.0, 0.0, 0.0, 1.0]),
         depth: notes.number("ClearDepth").unwrap_or(1.0),
         rules: rules(&notes.text("DefaultEffect").unwrap_or_default())

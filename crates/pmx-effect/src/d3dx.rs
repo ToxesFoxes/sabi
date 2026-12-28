@@ -49,7 +49,21 @@ pub struct D3dx {
     cube_file: OtherFromFile,
     volume_file: OtherFromFile,
     surface: SurfaceFromSurface,
+    /// Общие значения эффектов.
+    pool: Raw,
 }
+
+impl Drop for D3dx {
+    fn drop(&mut self) {
+        release(self.pool);
+    }
+}
+
+/// Замены, которые MME делает в тексте эффекта. Номера вершины у Direct3D 9 нет: он лежит в девятой развёртке.
+struct Macros([*const c_char; 4]);
+// SAFETY: внутри только указатели на строки, живущие всегда.
+unsafe impl Sync for Macros {}
+static MACROS: Macros = Macros([c"_INDEX".as_ptr(), c"TEXCOORD8".as_ptr(), null(), null()]);
 
 macro_rules! call {
     ($this:expr, $slot:expr, ($($kind:ty),*) $(-> $result:ty)?, $($value:expr),*) => {{
@@ -109,7 +123,11 @@ impl D3dx {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, $kind>(GetProcAddress(library, s!($name)).ok_or(missing)?)
                 };
             }
+            let make_pool = function!("D3DXCreateEffectPool", unsafe extern "system" fn(*mut Raw) -> HRESULT);
+            let mut pool = null_mut();
+            let _ = make_pool(&mut pool);
             Ok(Self {
+                pool,
                 effect_file: function!("D3DXCreateEffectFromFileW", EffectFromFile),
                 effect_memory: function!("D3DXCreateEffect", EffectFromMemory),
                 texture_file: function!("D3DXCreateTextureFromFileExW", TextureFromFile),
@@ -127,10 +145,10 @@ impl D3dx {
             (self.effect_file)(
                 device.as_raw(),
                 PCWSTR(name.as_ptr()),
-                null(),
+                MACROS.0.as_ptr().cast(),
                 null_mut(),
                 BACKWARDS_COMPATIBLE,
-                null_mut(),
+                self.pool,
                 &mut effect,
                 &mut errors,
             )
@@ -277,6 +295,8 @@ pub struct Parameter {
     /// Сколько чисел в одном значении и сколько всего вместе с элементами массива.
     pub columns: u32,
     pub numbers: u32,
+    /// Значение общее у всех эффектов, где есть параметр с таким именем.
+    pub shared: bool,
     annotations: u32,
 }
 
@@ -317,6 +337,7 @@ impl RawEffect {
             },
             columns: d.columns,
             numbers: d.rows * d.columns * d.elements.max(1),
+            shared: d.flags & 1 != 0,
             annotations: d.annotations,
         })
     }

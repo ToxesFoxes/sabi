@@ -1,9 +1,11 @@
 // Обычный вид MMD: им рисуются материалы без эффекта и то, чего в эффекте нет.
 float4x4 WorldViewProj : WORLDVIEWPROJECTION;
+float4x4 World : WORLD;
 float4x4 View : VIEW;
 float4x4 LightWorldViewProj : WORLDVIEWPROJECTION < string Object = "Light"; >;
 float3 LightDirection : DIRECTION < string Object = "Light"; >;
 float3 LightColor : AMBIENT < string Object = "Light"; >;
+float3 LightStraight : DIFFUSE < string Object = "Light"; >;
 float3 Eye : POSITION < string Object = "Camera"; >;
 float4 Diffuse : DIFFUSE < string Object = "Geometry"; >;
 float3 Emissive : EMISSIVE < string Object = "Geometry"; >;
@@ -20,6 +22,8 @@ bool use_spheremap;
 bool use_toon;
 bool spadd;
 bool subtex;
+// У аксессуаров MMD свой свет.
+bool sabi_accessory;
 
 texture Picture : MATERIALTEXTURE;
 texture SpherePicture : MATERIALSPHEREMAP;
@@ -44,9 +48,9 @@ Point ObjectVS(float4 position : POSITION, float3 normal : NORMAL, float2 uv : T
     Point o;
     o.clip = mul(position, WorldViewProj);
     o.uv = uv;
-    o.normal = normal;
-    o.eye = Eye - position.xyz;
-    o.sphere = mul(normal, (float3x3)View).xy * float2(0.5, -0.5) + 0.5;
+    o.normal = normalize(mul(normal, (float3x3)World));
+    o.eye = Eye - mul(position, World).xyz;
+    o.sphere = mul(o.normal, (float3x3)View).xy * float2(0.5, -0.5) + 0.5;
     o.light = mul(position, LightWorldViewProj);
     o.uv1 = uv1.xy;
     return o;
@@ -68,7 +72,9 @@ float Lit(float4 at) {
 
 float4 ObjectPS(Point i, uniform bool shadowed) : COLOR {
     float3 n = normalize(i.normal);
-    float4 color = float4(saturate(Emissive + Diffuse.rgb * LightColor), Diffuse.a);
+    float open = shadowed ? Lit(i.light) : 1;
+    float straight = max(dot(n, -LightDirection), 0) * open;
+    float4 color = float4(saturate(Emissive + Diffuse.rgb * (LightColor + LightStraight * straight)), Diffuse.a);
     float4 picture = tex2D(Color, i.uv);
     float3 sphere = tex2D(Sphere, subtex ? i.uv1 : i.sphere).rgb;
     if (use_texture) color *= float4(Tint(picture.rgb, MulTexture, AddTexture, 1), picture.a);
@@ -76,17 +82,33 @@ float4 ObjectPS(Point i, uniform bool shadowed) : COLOR {
         if (spadd) color.rgb += Tint(sphere, MulSphere, AddSphere, 0);
         else color.rgb *= Tint(sphere, MulSphere, AddSphere, 1);
     }
-    float open = shadowed ? Lit(i.light) : 1;
     float facing = lerp(-1, dot(n, -LightDirection), open);
     if (use_toon) color.rgb *= tex2D(Toon, float2(0, 0.5 - facing * 0.5)).rgb;
     float3 middle = normalize(normalize(i.eye) - LightDirection);
-    if (Power > 0) color.rgb += Specular * LightColor * pow(max(dot(middle, n), 0.0001), Power) * open;
+    float3 gloss = sabi_accessory ? (straight > 0 ? 0.06 : 0) : LightColor;
+    if (Power > 0) color.rgb += Specular * gloss * pow(max(dot(middle, n), 0.0001), Power) * open;
     return color;
 }
 
 float4 FlatVS(float4 position : POSITION) : POSITION { return mul(position, WorldViewProj); }
 float4 EdgePS() : COLOR { return EdgeColor; }
 float4 GroundPS() : COLOR { return GroundColor; }
+
+// Сетка и оси.
+void LineVS(float3 position : POSITION, float4 color : TEXCOORD0, out float4 clip : POSITION, out float4 paint : TEXCOORD0) {
+    clip = mul(float4(position, 1), WorldViewProj);
+    paint = color;
+}
+float4 LinePS(float4 color : TEXCOORD0) : COLOR { return color; }
+
+// Картинка позади сцены.
+texture ClothPicture;
+sampler ClothView = sampler_state { texture = <ClothPicture>; MINFILTER = LINEAR; MAGFILTER = LINEAR; MIPFILTER = NONE; ADDRESSU = CLAMP; ADDRESSV = CLAMP; };
+void ClothVS(float4 position : POSITION, float2 uv : TEXCOORD0, out float4 clip : POSITION, out float2 at : TEXCOORD0) {
+    clip = position;
+    at = uv;
+}
+float4 ClothPS(float2 uv : TEXCOORD0) : COLOR { return tex2D(ClothView, uv); }
 
 void DepthVS(float4 position : POSITION, out float4 clip : POSITION, out float4 at : TEXCOORD0) {
     clip = mul(position, LightWorldViewProj);
@@ -112,4 +134,10 @@ technique Ground < string MMDPass = "shadow"; > {
 }
 technique Depth < string MMDPass = "zplot"; > {
     pass P { AlphaBlendEnable = false; VertexShader = compile vs_3_0 DepthVS(); PixelShader = compile ps_3_0 DepthPS(); }
+}
+technique Lines < string MMDPass = "lines"; > {
+    pass P { VertexShader = compile vs_3_0 LineVS(); PixelShader = compile ps_3_0 LinePS(); }
+}
+technique Cloth < string MMDPass = "cloth"; > {
+    pass P { ZEnable = false; ZWriteEnable = false; CullMode = NONE; VertexShader = compile vs_3_0 ClothVS(); PixelShader = compile ps_3_0 ClothPS(); }
 }

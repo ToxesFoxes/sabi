@@ -1,4 +1,4 @@
-//! Кадр с эффектами: модель, тени, сторонние цели и обработка картинки.
+//! Кадр с эффектами: сцена из моделей и аксессуаров, тени, сторонние цели и обработка картинки.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -7,13 +7,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use glam::{Mat4, Vec3, Vec4};
-use pmx_render::{Camera, MaterialDesc, MeshVertex, TextureImage, TextureKey};
+use pmx_render::{Lens, LineVertex, MaterialDesc, MeshVertex, TextureImage, TextureKey};
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows::core::{HRESULT, Interface};
 
 use crate::d3dx::{D3dx, Kind, Parameter};
-use crate::fx::{self, Animated, Color, Effect, Notes, Offscreen, Order, Role, Slot, Stage, Step, Target, Technique};
+use crate::fx::{self, Animated, Color, Effect, Notes, Order, Role, Slot, Stage, Step, Target, Technique};
 
 /// `D3DERR_DEVICELOST` и `D3DERR_DEVICENOTRESET`.
 const LOST: [HRESULT; 2] = [HRESULT(0x8876_0868_u32 as i32), HRESULT(0x8876_0869_u32 as i32)];
@@ -21,6 +21,10 @@ const LOST: [HRESULT; 2] = [HRESULT(0x8876_0868_u32 as i32), HRESULT(0x8876_0869
 const SHADOW: u32 = 2048;
 /// Сколько раз сценарию можно повторить цикл: ошибка в эффекте не должна подвесить окно.
 const LOOPS: usize = 256;
+/// В какой ячейке вершины лежит её номер: эффекты просят его под именем `_INDEX`.
+const INDEX_SLOT: u8 = 8;
+/// Масштаб, который MME называет у объекта, которого в сцене нет.
+const NOWHERE: f32 = 10.0;
 
 /// Почему кадра нет.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,58 +48,161 @@ pub struct Pointer {
     pub buttons: [[f32; 4]; 3],
 }
 
-/// Где сейчас кость: её точка и перенос вершин за ней.
+/// Что объект сообщает эффектам о своей части: `CONTROLOBJECT` с `item`.
 #[derive(Clone, Copy, Debug)]
-pub struct BoneAt {
-    pub position: Vec3,
-    pub matrix: Mat4,
+pub enum Control {
+    /// Кость: её точка и матрица.
+    Bone(Mat4),
+    Number(f32),
+    Numbers([f32; 3]),
 }
+
+/// Чем рисовать объект.
+#[derive(Clone, Default)]
+pub enum Paint {
+    /// Как в MMD.
+    #[default]
+    Plain,
+    One(Rc<Effect>),
+    /// Своё у каждого материала.
+    Each(Vec<Option<Rc<Effect>>>),
+}
+
+impl Paint {
+    fn of(&self, material: usize) -> Option<&Rc<Effect>> {
+        match self {
+            Self::Plain => None,
+            Self::One(effect) => Some(effect),
+            Self::Each(list) => list.get(material)?.as_ref(),
+        }
+    }
+
+    /// Разные эффекты, по одному разу каждый.
+    pub fn effects(&self) -> Vec<&Rc<Effect>> {
+        let mut out: Vec<&Rc<Effect>> = Vec::new();
+        let list = match self {
+            Self::Plain => &[],
+            Self::One(effect) => return vec![effect],
+            Self::Each(list) => &list[..],
+        };
+        for effect in list.iter().flatten() {
+            if !out.iter().any(|e| Rc::ptr_eq(e, effect)) {
+                out.push(effect);
+            }
+        }
+        out
+    }
+}
+
+/// Модель или аксессуар в кадре.
+pub struct Object<'a> {
+    /// Номер сетки, отданной движку.
+    pub mesh: u32,
+    /// Имя файла: по нему эффекты узнают объект.
+    pub name: &'a str,
+    pub accessory: bool,
+    pub shown: bool,
+    /// Место в сцене; вершины моделей уже стоят на своих местах.
+    pub world: Mat4,
+    /// Скрытые материалы.
+    pub hidden: &'a [bool],
+    pub additive: bool,
+    pub ground_shadow: bool,
+    pub cast_shadow: bool,
+    pub paint: Paint,
+    /// Эффект всего кадра. Сам объект тогда не рисуется.
+    pub scene: Option<Rc<Effect>>,
+    pub control: &'a dyn Fn(&str) -> Option<Control>,
+}
+
+/// Картинка позади сцены: номер отданной движку, место и величина в точках кадра.
+#[derive(Clone, Copy, Debug)]
+pub struct Cloth {
+    pub slot: usize,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+}
+
+/// Чем рисовать объект в сторонний кадр: владелец кадра, имя цели, объект.
+/// `None` — как велит сам эффект, `Some(None)` — не рисовать.
+pub type Aside<'a> = dyn Fn(usize, &str, usize) -> Option<Option<Paint>> + 'a;
 
 pub struct Frame<'a> {
     pub width: u32,
     pub height: u32,
-    pub camera: &'a Camera,
+    pub lens: Lens,
     pub background: [f32; 3],
+    pub cloths: &'a [Cloth],
+    /// Сетка и оси.
+    pub lines: &'a [LineVertex],
     pub light_direction: Vec3,
     pub light_color: [f32; 3],
-    pub self_shadow: bool,
-    pub ground_shadow: bool,
+    /// Что охватывает карта теней: середина и радиус. `None` — собственных теней нет.
+    pub shadow: Option<(Vec3, f32)>,
+    /// Цвет тени на полу.
+    pub ground_shadow: Option<[f32; 4]>,
     pub edges: bool,
     pub edge_scale: f32,
-    /// Скрытые материалы.
-    pub hidden: &'a [bool],
-    /// Габариты модели: по ним ставится камера света.
-    pub bounds: (Vec3, Vec3),
-    /// Часы, прошло с прошлого кадра и время движения, секунды.
+    /// Часы и время движения, секунды, и сколько прошло с прошлого кадра.
     pub time: f32,
     pub elapsed: f32,
     pub motion_time: f32,
+    pub motion_elapsed: f32,
     pub pointer: Pointer,
-    /// Имя файла модели: по нему эффекты узнают её в `CONTROLOBJECT`.
-    pub model_name: &'a str,
-    pub bone: &'a dyn Fn(&str) -> Option<BoneAt>,
-    pub morph: &'a dyn Fn(&str) -> Option<f32>,
-}
-
-/// Чем рисовать: эффект каждого материала и обработка кадра по порядку.
-#[derive(Clone, Default)]
-pub struct Assignment {
-    pub materials: Vec<Option<Rc<Effect>>>,
-    pub scene: Vec<Rc<Effect>>,
+    pub objects: &'a [Object<'a>],
+    /// Столько первых объектов рисуется до тени на полу.
+    pub before_ground: usize,
+    pub aside: &'a Aside<'a>,
 }
 
 struct Geometry {
     vertices: IDirect3DVertexBuffer9,
     /// Те же вершины, раздутые на толщину контура.
     edges: IDirect3DVertexBuffer9,
-    /// Дополнительные развёртки со второй по четвёртую.
+    /// Дополнительные развёртки со второй по четвёртую и номер вершины.
     more: IDirect3DVertexBuffer9,
     indices: IDirect3DIndexBuffer9,
     vertex_count: u32,
     index_count: u32,
 }
 
-/// Матрицы и размер цели, с которыми рисуется сейчас.
+/// Дополнительные развёртки вершины со второй по четвёртую.
+pub type MoreUv = [[f32; 4]; 3];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MoreVertex {
+    uv: MoreUv,
+    index: f32,
+}
+
+/// Сетка одного объекта.
+#[derive(Default)]
+struct Mesh {
+    geometry: Option<Geometry>,
+    /// Вершины последней позы: из них считается контур.
+    posed: Vec<MeshVertex>,
+    index_copy: Vec<u32>,
+    materials: Vec<MaterialDesc>,
+    /// Картинка и цвет её нижнего края.
+    textures: HashMap<TextureKey, (IDirect3DTexture9, [f32; 3])>,
+}
+
+impl Mesh {
+    fn texture(&self, key: Option<TextureKey>) -> Option<&(IDirect3DTexture9, [f32; 3])> {
+        self.textures.get(&key?)
+    }
+
+    fn shown(&self, object: &Object) -> Vec<usize> {
+        let seen = |i: &usize| {
+            let m = &self.materials[*i];
+            m.index_count > 0 && m.diffuse[3] > 0.0 && !object.hidden.get(*i).copied().unwrap_or(false)
+        };
+        (0..self.materials.len()).filter(seen).collect()
+    }
+}
+
+/// Матрицы, с которыми рисуется сейчас.
 #[derive(Clone, Copy)]
 struct Scene {
     world: Mat4,
@@ -107,23 +214,26 @@ struct Scene {
 
 pub struct Engine {
     device: IDirect3DDevice9,
-    d3dx: D3dx,
     basic: Effect,
     mesh_layout: IDirect3DVertexDeclaration9,
     quad_layout: IDirect3DVertexDeclaration9,
-    geometry: Option<Geometry>,
-    /// Вершины последней позы: из них считается контур.
-    posed: Vec<MeshVertex>,
-    index_copy: Vec<u32>,
-    materials: Vec<MaterialDesc>,
-    textures: HashMap<TextureKey, (IDirect3DTexture9, [f32; 3])>,
+    line_layout: IDirect3DVertexDeclaration9,
+    meshes: HashMap<u32, Mesh>,
+    cloths: HashMap<usize, IDirect3DTexture9>,
+    white: IDirect3DTexture9,
     main: Option<Main>,
+    /// Сглаженные поверхности для сторонних кадров, по размеру и виду точек.
+    smooth: RefCell<HashMap<(u32, u32, u32), (IDirect3DSurface9, IDirect3DSurface9)>>,
+    /// Цели, общие для нескольких эффектов (`shared`).
+    shared: RefCell<HashMap<String, Target>>,
     shadow: Target,
     shadow_depth: IDirect3DSurface9,
     /// Цель, которую сценарии считают основной, и её размер.
     current: RefCell<Option<Target>>,
     current_depth: RefCell<Option<IDirect3DSurface9>>,
     viewport: Cell<(u32, u32)>,
+    // Библиотека хранит общие значения эффектов и потому уходит последней.
+    d3dx: D3dx,
 }
 
 struct Main {
@@ -192,9 +302,12 @@ impl Engine {
                 element(1, 0, D3DDECLTYPE_FLOAT4, uv, 2),
                 element(1, 16, D3DDECLTYPE_FLOAT4, uv, 3),
                 element(1, 32, D3DDECLTYPE_FLOAT4, uv, 4),
+                // Номер вершины: `_INDEX` в эффектах.
+                element(1, 48, D3DDECLTYPE_FLOAT1, uv, INDEX_SLOT),
                 LAST,
             ];
             let quad = [element(0, 0, D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITION, 0), element(0, 16, D3DDECLTYPE_FLOAT2, uv, 0), LAST];
+            let line = [element(0, 0, D3DDECLTYPE_FLOAT3, D3DDECLUSAGE_POSITION, 0), element(0, 12, D3DDECLTYPE_FLOAT4, uv, 0), LAST];
             let shadow_texture = made(|out| {
                 device.CreateTexture(
                     SHADOW,
@@ -214,12 +327,13 @@ impl Engine {
                 mesh_layout: device.CreateVertexDeclaration(mesh.as_ptr())?,
                 quad_layout: device.CreateVertexDeclaration(quad.as_ptr())?,
                 basic: understand(&d3dx, &device, raw, Path::new("basic.fx"), true),
-                geometry: None,
-                posed: Vec::new(),
-                index_copy: Vec::new(),
-                materials: Vec::new(),
-                textures: HashMap::new(),
+                line_layout: device.CreateVertexDeclaration(line.as_ptr())?,
+                meshes: HashMap::new(),
+                cloths: HashMap::new(),
+                white: upload(&device, 1, 1, &[[255u8; 4]])?,
                 main: None,
+                smooth: RefCell::default(),
+                shared: RefCell::default(),
                 shadow,
                 shadow_depth,
                 current: RefCell::default(),
@@ -238,15 +352,22 @@ impl Engine {
         Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, false)))
     }
 
-    /// Задать сетку. `more` — развёртки со второй по четвёртую, по одной записи на вершину.
-    pub fn set_geometry(&mut self, vertices: &[MeshVertex], more: &[[[f32; 4]; 3]], indices: &[u32]) -> Result<(), Failure> {
-        self.geometry = None;
-        self.index_copy = indices.to_vec();
+    /// Забыть общие картинки эффектов: их создадут заново.
+    pub fn forget_shared(&mut self) {
+        self.shared.borrow_mut().clear();
+        self.smooth.borrow_mut().clear();
+    }
+
+    /// Задать сетку объекта. `more` — развёртки со второй по четвёртую, по одной записи на вершину.
+    pub fn set_geometry(&mut self, id: u32, vertices: &[MeshVertex], more: &[MoreUv], indices: &[u32]) -> Result<(), Failure> {
+        let mesh = self.meshes.entry(id).or_default();
+        mesh.geometry = None;
+        mesh.index_copy = indices.to_vec();
         if vertices.is_empty() || indices.is_empty() {
             return Ok(());
         }
         let size = size_of_val(vertices) as u32;
-        let extra = (vertices.len() * size_of::<[[f32; 4]; 3]>()) as u32;
+        let extra = (vertices.len() * size_of::<MoreVertex>()) as u32;
         let none = std::ptr::null_mut;
         unsafe {
             let changing = (D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY) as u32;
@@ -262,84 +383,93 @@ impl Engine {
                 vertex_count: vertices.len() as u32,
                 index_count: indices.len() as u32,
             };
-            let mut padded = more.to_vec();
-            padded.resize(vertices.len(), [[0.0; 4]; 3]);
+            let padded: Vec<MoreVertex> =
+                (0..vertices.len()).map(|i| MoreVertex { uv: more.get(i).copied().unwrap_or_default(), index: i as f32 }).collect();
             fill(&geometry.more, &padded, 0)?;
             let mut at = std::ptr::null_mut();
             geometry.indices.Lock(0, 0, &mut at, 0)?;
             std::ptr::copy_nonoverlapping(indices.as_ptr(), at.cast(), indices.len());
             geometry.indices.Unlock()?;
-            self.geometry = Some(geometry);
+            mesh.geometry = Some(geometry);
         }
-        self.pose(vertices)
+        self.pose(id, vertices)
     }
 
     /// Записать вершины в новой позе.
-    pub fn pose(&mut self, vertices: &[MeshVertex]) -> Result<(), Failure> {
-        self.posed = vertices.to_vec();
-        match &self.geometry {
+    pub fn pose(&mut self, id: u32, vertices: &[MeshVertex]) -> Result<(), Failure> {
+        let mesh = self.meshes.entry(id).or_default();
+        mesh.posed.clear();
+        mesh.posed.extend_from_slice(vertices);
+        match &mesh.geometry {
             Some(g) if g.vertex_count as usize == vertices.len() => Ok(fill(&g.vertices, vertices, D3DLOCK_DISCARD as u32)?),
             _ => Ok(()),
         }
     }
 
     /// Материалы с границами в том же списке граней.
-    pub fn set_materials(&mut self, materials: &[MaterialDesc]) {
-        self.materials = materials.to_vec();
+    pub fn set_materials(&mut self, id: u32, materials: &[MaterialDesc]) {
+        self.meshes.entry(id).or_default().materials = materials.to_vec();
     }
 
-    pub fn has_texture(&self, key: TextureKey) -> bool {
-        self.textures.contains_key(&key)
+    pub fn has_texture(&self, id: u32, key: TextureKey) -> bool {
+        self.meshes.get(&id).is_some_and(|m| m.textures.contains_key(&key))
     }
 
-    pub fn forget_textures(&mut self) {
-        self.textures.clear();
+    /// Каких сеток больше нет в сцене.
+    pub fn keep(&mut self, wanted: impl Fn(u32) -> bool) {
+        self.meshes.retain(|id, _| wanted(*id));
     }
 
-    pub fn set_texture(&mut self, key: TextureKey, image: &TextureImage) -> Result<(), Failure> {
+    pub fn set_texture(&mut self, id: u32, key: TextureKey, image: &TextureImage) -> Result<(), Failure> {
         let texture = upload(&self.device, image.width, image.height, &image.mips)?;
         // Цвет тени toon — его нижний край.
         let last = image.mips.first().and_then(|m| m.get(m.len().saturating_sub(image.width as usize * 4)..));
         let toon = last.and_then(|row| row.get(..3)).map_or([1.0; 3], |c| [c[0], c[1], c[2]].map(|b| f32::from(b) / 255.0));
-        self.textures.insert(key, (texture, toon));
+        self.meshes.entry(id).or_default().textures.insert(key, (texture, toon));
+        Ok(())
+    }
+
+    /// Картинка позади сцены: точки RGBA. Без точек место освобождается.
+    pub fn set_cloth(&mut self, slot: usize, size: (u32, u32), pixels: &[u8]) -> Result<(), Failure> {
+        if pixels.is_empty() {
+            self.cloths.remove(&slot);
+        } else {
+            self.cloths.insert(slot, upload(&self.device, size.0, size.1, &[pixels])?);
+        }
         Ok(())
     }
 
     /// Нарисовать кадр: точки BGRA, строка за строкой.
-    pub fn render(&mut self, frame: &Frame, with: &Assignment) -> Result<Vec<u8>, Failure> {
+    pub fn render(&mut self, frame: &Frame) -> Result<Vec<u8>, Failure> {
         unsafe { self.device.TestCooperativeLevel()? };
         let size = (frame.width.clamp(1, 8192), frame.height.clamp(1, 8192));
+        // Один и тот же эффект может стоять на многих материалах, а кадровые значения ему нужны один раз.
+        let mut used: Vec<(usize, Rc<Effect>)> = Vec::new();
+        for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.shown) {
+            for effect in object.scene.iter().chain(object.paint.effects()) {
+                if !used.iter().any(|(_, e)| Rc::ptr_eq(e, effect)) {
+                    used.push((i, effect.clone()));
+                }
+            }
+        }
         // Обработка кадра читает картинку, а сглаженную поверхность прочитать нельзя.
-        let scripted = with.materials.iter().flatten().any(|e| e.techniques.iter().any(|t| !t.script.is_empty()));
-        let samples = if with.scene.is_empty() && !scripted { D3DMULTISAMPLE_4_SAMPLES } else { D3DMULTISAMPLE_NONE };
+        let scripted = used.iter().any(|(_, e)| e.order != Order::Object || e.techniques.iter().any(|t| !t.script.is_empty()));
+        let samples = if scripted { D3DMULTISAMPLE_NONE } else { D3DMULTISAMPLE_4_SAMPLES };
         if self.main.as_ref().is_none_or(|m| m.size != size || m.samples != samples) {
             self.main = None;
             self.main = Some(self.targets(size, samples).or_else(|_| self.targets(size, D3DMULTISAMPLE_NONE))?);
         }
         if frame.edges {
-            self.write_edges(frame)?;
-        }
-        let Some(main) = &self.main else { return Err(Failure::Lost) };
-
-        // Один и тот же эффект может стоять на многих материалах, а кадровые значения ему нужны один раз.
-        let mut used: Vec<&Rc<Effect>> = Vec::new();
-        for effect in with.materials.iter().flatten().chain(&with.scene) {
-            if !used.iter().any(|e| Rc::ptr_eq(e, effect)) {
-                used.push(effect);
+            for object in frame.objects.iter().filter(|o| o.shown) {
+                self.write_edges(frame, object)?;
             }
         }
-        let aspect = size.0 as f32 / size.1 as f32;
+        let Some(main) = &self.main else { return Err(Failure::Lost) };
         let (light_view, light_projection) = light(frame);
-        let scene = Scene {
-            world: Mat4::IDENTITY,
-            view: frame.camera.view(),
-            projection: frame.camera.projection(aspect),
-            light_view,
-            light_projection,
-        };
+        let scene = Scene { world: Mat4::IDENTITY, view: frame.lens.view, projection: frame.lens.projection, light_view, light_projection };
 
         unsafe { self.device.BeginScene()? };
-        let result = self.draw_frame(main, frame, with, &used, &scene);
+        let result = self.draw_frame(main, frame, &used, &scene);
         unsafe { self.device.EndScene()? };
         *self.current.borrow_mut() = None;
         *self.current_depth.borrow_mut() = None;
@@ -353,10 +483,7 @@ impl Engine {
     }
 
     fn targets(&self, size: (u32, u32), samples: D3DMULTISAMPLE_TYPE) -> Result<Main, Failure> {
-        let none = std::ptr::null_mut;
-        let target = |samples| {
-            made(|out| unsafe { self.device.CreateRenderTarget(size.0, size.1, D3DFMT_A8R8G8B8, samples, 0, false, out, none()) })
-        };
+        let target = |samples| color_surface(&self.device, size, D3DFMT_A8R8G8B8, samples);
         Ok(Main {
             size,
             samples,
@@ -368,27 +495,31 @@ impl Engine {
     }
 
     /// Контур MMD — оболочка, раздутая на постоянную толщину в точках экрана.
-    fn write_edges(&self, frame: &Frame) -> Result<(), Failure> {
-        let Some(geometry) = &self.geometry else { return Ok(()) };
-        let mut thickness = vec![0f32; self.posed.len()];
-        for m in self.materials.iter().filter(|m| m.edge) {
+    fn write_edges(&self, frame: &Frame, object: &Object) -> Result<(), Failure> {
+        let Some(mesh) = self.meshes.get(&object.mesh) else { return Ok(()) };
+        let Some(geometry) = &mesh.geometry else { return Ok(()) };
+        if !mesh.materials.iter().any(|m| m.edge) {
+            return Ok(());
+        }
+        let mut thickness = vec![0f32; mesh.posed.len()];
+        for m in mesh.materials.iter().filter(|m| m.edge) {
             let range = m.index_start as usize..(m.index_start + m.index_count) as usize;
-            for i in self.index_copy.get(range).into_iter().flatten() {
+            for i in mesh.index_copy.get(range).into_iter().flatten() {
                 if let Some(t) = thickness.get_mut(*i as usize) {
                     *t = m.edge_size;
                 }
             }
         }
-        let forward = frame.camera.view().row(2);
+        let away = frame.lens.view_projection().row(3);
         let pixels = (frame.height as f32 / 900.0).max(1.0) * frame.edge_scale;
-        let per_pixel = 2.0 * (frame.camera.fov_y * 0.5).tan() / frame.height.max(1) as f32 * pixels;
-        let grown: Vec<MeshVertex> = self
+        let per_pixel = 2.0 / (frame.lens.projection.y_axis.y * frame.height.max(1) as f32) * pixels;
+        let grown: Vec<MeshVertex> = mesh
             .posed
             .iter()
             .zip(&thickness)
             .map(|(v, t)| {
                 let at = Vec3::from(v.position);
-                let away = forward.dot(at.extend(1.0)).max(0.0);
+                let away = away.dot(at.extend(1.0)).max(0.0);
                 MeshVertex { position: (at + Vec3::from(v.normal) * (t * v.edge_scale * away * per_pixel)).into(), ..*v }
             })
             .collect();
@@ -398,61 +529,127 @@ impl Engine {
         Ok(())
     }
 
-    fn draw_frame(&self, main: &Main, frame: &Frame, with: &Assignment, used: &[&Rc<Effect>], scene: &Scene) -> Result<(), Failure> {
+    fn draw_frame(&self, main: &Main, frame: &Frame, used: &[(usize, Rc<Effect>)], scene: &Scene) -> Result<(), Failure> {
         self.usual_states()?;
         self.set_frame(&self.basic, frame, scene)?;
-        for effect in used {
+        for (_, effect) in used {
             self.prepare_targets(effect, main.size)?;
             self.set_frame(effect, frame, scene)?;
         }
-        if frame.self_shadow {
-            self.draw_shadow_map(frame, with)?;
+        let paints: Vec<Option<Paint>> = frame.objects.iter().map(|o| (o.shown && o.scene.is_none()).then(|| o.paint.clone())).collect();
+        if frame.shadow.is_some() {
+            self.draw_shadow_map(frame, &paints, scene)?;
         }
-        // Сторонние кадры: в них модель рисуют другие эффекты.
-        for effect in used {
-            for plan in &effect.plans {
-                let Some(aside) = &plan.offscreen else { continue };
-                let Some(target) = effect.targets.borrow().get(&plan.parameter.name).cloned() else { continue };
-                let how = aside.rules.iter().find(|r| {
-                    (r.pattern.eq_ignore_ascii_case("self") && effect.order == Order::Object) || fx::matches(&r.pattern, frame.model_name)
-                });
-                let depth = depth_surface(&self.device, target.size, D3DFMT_D24S8, D3DMULTISAMPLE_NONE)?;
-                self.aim(&target, &depth)?;
-                self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, aside.clear, aside.depth)?;
-                let only = match how.map(|r| &r.how) {
-                    Some(Offscreen::Hidden) => continue,
-                    Some(Offscreen::With(inner)) => {
-                        self.prepare_targets(inner, target.size)?;
-                        self.set_frame(inner, frame, scene)?;
-                        vec![Some(inner.clone()); self.materials.len()]
-                    }
-                    Some(Offscreen::Basic) | None => Vec::new(),
-                };
-                self.draw_model(frame, &Assignment { materials: only, scene: Vec::new() }, scene)?;
+        for (owner, effect) in used {
+            for plan in effect.plans.iter().filter(|p| p.offscreen.is_some()) {
+                self.draw_aside(frame, *owner, effect, plan, scene)?;
             }
         }
         let back = Target { texture: None, surface: main.color.clone(), size: main.size };
         self.aim(&back, &main.depth)?;
         let [r, g, b] = frame.background;
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 1.0], 1.0)?;
-        for effect in with.scene.iter().filter(|e| e.order == Order::Before) {
-            self.run_scene(effect, &|| Ok(()))?;
+        let of = |order: Order| -> Vec<(usize, &Rc<Effect>)> {
+            let all = frame.objects.iter().enumerate().filter(|(_, o)| o.shown);
+            all.filter_map(|(i, o)| Some((i, o.scene.as_ref().filter(|e| e.order == order)?))).collect()
+        };
+        let (first, after) = (of(Order::Before), of(Order::After));
+        self.draw_stage(&after, &first, frame, &paints, scene)
+    }
+
+    /// Сторонний кадр эффекта: в нём объекты рисуют другие эффекты.
+    fn draw_aside(&self, frame: &Frame, owner: usize, effect: &Rc<Effect>, plan: &fx::TargetPlan, scene: &Scene) -> Result<(), Failure> {
+        let Some(aside) = &plan.offscreen else { return Ok(()) };
+        let name = &plan.parameter.name;
+        let Some(target) = effect.targets.borrow().get(name).cloned() else { return Ok(()) };
+        let mut paints = Vec::with_capacity(frame.objects.len());
+        for (i, object) in frame.objects.iter().enumerate() {
+            if !object.shown || object.scene.is_some() {
+                paints.push(None);
+                continue;
+            }
+            let own = object.paint.effects().iter().any(|e| Rc::ptr_eq(e, effect));
+            let paint = (frame.aside)(owner, name, i).unwrap_or_else(|| aside.pick(object.name, own));
+            for inner in paint.iter().flat_map(Paint::effects) {
+                self.prepare_targets(inner, target.size)?;
+                self.set_frame(inner, frame, scene)?;
+            }
+            paints.push(paint);
         }
-        let after: Vec<&Rc<Effect>> = with.scene.iter().filter(|e| e.order == Order::After).collect();
-        self.draw_stage(&after, frame, with, scene)
+        let smooth = if aside.smooth { self.smooth_surfaces(target.size, plan.format) } else { None };
+        let (surface, depth) = match &smooth {
+            Some((color, depth)) => (Target { texture: None, surface: color.clone(), size: target.size }, depth.clone()),
+            None => (target.clone(), depth_surface(&self.device, target.size, D3DFMT_D24S8, D3DMULTISAMPLE_NONE)?),
+        };
+        self.aim(&surface, &depth)?;
+        self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, aside.clear, aside.depth)?;
+        self.draw_objects(frame, Some(owner), &paints, scene)?;
+        if smooth.is_some() {
+            unsafe { self.device.StretchRect(&surface.surface, std::ptr::null(), &target.surface, std::ptr::null(), D3DTEXF_NONE)? };
+        }
+        if let Some(texture) = target.texture.filter(|_| plan.levels != 1) {
+            unsafe { texture.GenerateMipSubLevels() };
+        }
+        Ok(())
+    }
+
+    /// Сглаженные цвет и глубина такого размера, если видеокарта умеет.
+    fn smooth_surfaces(&self, size: (u32, u32), format: D3DFORMAT) -> Option<(IDirect3DSurface9, IDirect3DSurface9)> {
+        let key = (size.0, size.1, format.0 as u32);
+        if let Some(made) = self.smooth.borrow().get(&key) {
+            return Some(made.clone());
+        }
+        let color = color_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok()?;
+        let depth = depth_surface(&self.device, size, D3DFMT_D24S8, D3DMULTISAMPLE_4_SAMPLES).ok()?;
+        self.smooth.borrow_mut().insert(key, (color.clone(), depth.clone()));
+        Some((color, depth))
     }
 
     /// Последний эффект списка обрабатывает то, что нарисовали предыдущие.
-    fn draw_stage(&self, after: &[&Rc<Effect>], frame: &Frame, with: &Assignment, scene: &Scene) -> Result<(), Failure> {
-        match after.split_last() {
-            None => self.draw_model(frame, with, scene),
-            Some((effect, inner)) => self.run_scene(effect, &|| self.draw_stage(inner, frame, with, scene)),
-        }
+    fn draw_stage(
+        &self,
+        after: &[(usize, &Rc<Effect>)],
+        first: &[(usize, &Rc<Effect>)],
+        frame: &Frame,
+        paints: &[Option<Paint>],
+        scene: &Scene,
+    ) -> Result<(), Failure> {
+        let Some(((owner, effect), inner)) = after.split_last() else {
+            self.draw_cloths(frame)?;
+            for (owner, effect) in first {
+                self.run_scene(frame, *owner, effect, scene, &|| Ok(()))?;
+            }
+            self.draw_lines(frame, scene)?;
+            return self.draw_objects(frame, None, paints, scene);
+        };
+        self.run_scene(frame, *owner, effect, scene, &|| self.draw_stage(inner, first, frame, paints, scene))
     }
 
-    fn run_scene(&self, effect: &Effect, external: &dyn Fn() -> Result<(), Failure>) -> Result<(), Failure> {
+    fn run_scene(
+        &self,
+        frame: &Frame,
+        owner: usize,
+        effect: &Effect,
+        scene: &Scene,
+        external: &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         let Some(technique) = effect.techniques.first() else { return external() };
-        self.run(effect, technique, external, &|_| Ok(()))
+        let object = &frame.objects[owner];
+        let ready = || self.set_object(effect, frame, owner, None, &Scene { world: object.world, ..*scene });
+        ready();
+        let outside = || {
+            external()?;
+            ready();
+            Ok(())
+        };
+        self.run(effect, technique, &outside, &|_| {
+            let Some(mesh) = self.meshes.get(&object.mesh) else { return Ok(()) };
+            for i in mesh.shown(object) {
+                self.set_material(effect, mesh, object, i)?;
+                self.draw_mesh(mesh, i, false)?;
+            }
+            Ok(())
+        })
     }
 
     fn usual_states(&self) -> Result<(), Failure> {
@@ -469,16 +666,19 @@ impl Engine {
             (D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL.0 as u32),
             (D3DRS_CULLMODE, D3DCULL_CCW.0 as u32),
             (D3DRS_LIGHTING, 0),
+            (D3DRS_STENCILENABLE, 0),
+            (D3DRS_DEPTHBIAS, 0),
         ];
-        for (state, value) in states {
-            unsafe { self.device.SetRenderState(state, value)? };
-        }
+        states.into_iter().try_for_each(|(state, value)| self.state(state, value))
+    }
+
+    fn state(&self, state: D3DRENDERSTATETYPE, value: u32) -> Result<(), Failure> {
+        unsafe { self.device.SetRenderState(state, value)? };
         Ok(())
     }
 
     fn cull(&self, mode: D3DCULL) -> Result<(), Failure> {
-        unsafe { self.device.SetRenderState(D3DRS_CULLMODE, mode.0 as u32)? };
-        Ok(())
+        self.state(D3DRS_CULLMODE, mode.0 as u32)
     }
 
     fn clear(&self, what: i32, with: [f32; 4], depth: f32) -> Result<(), Failure> {
@@ -503,93 +703,173 @@ impl Engine {
         Ok(())
     }
 
-    fn draw_shadow_map(&self, frame: &Frame, with: &Assignment) -> Result<(), Failure> {
+    fn draw_shadow_map(&self, frame: &Frame, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
         self.aim(&self.shadow, &self.shadow_depth)?;
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [1.0; 4], 1.0)?;
         self.cull(D3DCULL_NONE)?;
-        for i in self.shown(frame) {
-            if self.materials[i].cast_shadow {
-                self.draw_part(with, i, Stage::Depth)?;
+        for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.cast_shadow) {
+            let (Some(paint), Some(mesh)) = (&paints[i], self.meshes.get(&object.mesh)) else { continue };
+            self.set_objects(paint, frame, i, None, &Scene { world: object.world, ..*scene });
+            for m in mesh.shown(object) {
+                if mesh.materials[m].cast_shadow {
+                    self.draw_part(object, mesh, paint, m, Stage::Depth)?;
+                }
             }
         }
         self.cull(D3DCULL_CCW)
     }
 
-    fn shown(&self, frame: &Frame) -> Vec<usize> {
-        let empty = |m: &MaterialDesc| m.index_count == 0;
-        (0..self.materials.len()).filter(|i| !empty(&self.materials[*i]) && !frame.hidden.get(*i).copied().unwrap_or(false)).collect()
-    }
-
-    /// Модель целиком: тень на полу, поверхность, контур.
-    fn draw_model(&self, frame: &Frame, with: &Assignment, scene: &Scene) -> Result<(), Failure> {
+    /// Всё, что стоит в сцене, по порядку. Тень на полу ложится между объектами.
+    fn draw_objects(&self, frame: &Frame, owner: Option<usize>, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
         self.usual_states()?;
-        let shown = self.shown(frame);
+        let split = frame.before_ground.min(paints.len());
+        for (i, paint) in paints.iter().enumerate().take(split) {
+            self.draw_object(frame, i, owner, paint.as_ref(), scene)?;
+        }
+        self.draw_ground(frame, owner, paints, scene)?;
+        for (i, paint) in paints.iter().enumerate().skip(split) {
+            self.draw_object(frame, i, owner, paint.as_ref(), scene)?;
+        }
+        Ok(())
+    }
+
+    fn draw_ground(&self, frame: &Frame, owner: Option<usize>, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
         let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
-        if frame.ground_shadow && direction.y < -0.05 && frame.camera.eye().y > 0.0 {
-            let flat =
-                Mat4::from_cols(Vec4::X, Vec4::new(-direction.x / direction.y, 0.0, -direction.z / direction.y, 0.0), Vec4::Z, Vec4::W);
-            self.each_effect(with, |e| self.set_matrices(e, &Scene { world: flat, ..*scene }));
-            self.cull(D3DCULL_NONE)?;
-            for i in shown.iter().filter(|i| self.materials[**i].ground_shadow) {
-                self.draw_part(with, *i, Stage::GroundShadow)?;
+        if frame.ground_shadow.is_none() || direction.y > -0.05 {
+            return Ok(());
+        }
+        let slope = Vec4::new(-direction.x / direction.y, 0.0, -direction.z / direction.y, 0.0);
+        let flat = Mat4::from_cols(Vec4::X, slope, Vec4::Z, Vec4::W);
+        // Каждая точка пола темнеет один раз: трафарет отмечает закрашенное. У чужой глубины его может не быть.
+        let _ = unsafe { self.device.Clear(0, std::ptr::null(), D3DCLEAR_STENCIL as u32, 0, 1.0, 0) };
+        let states = [
+            (D3DRS_STENCILENABLE, 1),
+            (D3DRS_STENCILREF, 0),
+            (D3DRS_STENCILMASK, 0xFF),
+            (D3DRS_STENCILWRITEMASK, 0xFF),
+            (D3DRS_STENCILFUNC, D3DCMP_EQUAL.0 as u32),
+            (D3DRS_STENCILPASS, D3DSTENCILOP_INCRSAT.0 as u32),
+            (D3DRS_STENCILFAIL, D3DSTENCILOP_KEEP.0 as u32),
+            (D3DRS_STENCILZFAIL, D3DSTENCILOP_KEEP.0 as u32),
+            (D3DRS_DEPTHBIAS, (-2e-6f32).to_bits()),
+            (D3DRS_CULLMODE, D3DCULL_NONE.0 as u32),
+        ];
+        states.into_iter().try_for_each(|(state, value)| self.state(state, value))?;
+        for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.ground_shadow) {
+            let (Some(paint), Some(mesh)) = (&paints[i], self.meshes.get(&object.mesh)) else { continue };
+            self.set_objects(paint, frame, i, owner, &Scene { world: flat * object.world, ..*scene });
+            for m in mesh.shown(object) {
+                if mesh.materials[m].ground_shadow {
+                    self.draw_part(object, mesh, paint, m, Stage::GroundShadow)?;
+                }
             }
-            self.each_effect(with, |e| self.set_matrices(e, scene));
         }
-        for i in &shown {
-            let m = &self.materials[*i];
-            self.cull(if m.double_sided { D3DCULL_NONE } else { D3DCULL_CCW })?;
-            let shadowed = frame.self_shadow && m.receive_shadow;
-            self.draw_part(with, *i, if shadowed { Stage::ObjectShadowed } else { Stage::Object })?;
+        self.usual_states()
+    }
+
+    /// Объект целиком: поверхность и контур.
+    fn draw_object(&self, frame: &Frame, i: usize, owner: Option<usize>, paint: Option<&Paint>, scene: &Scene) -> Result<(), Failure> {
+        let object = &frame.objects[i];
+        let (Some(paint), Some(mesh)) = (paint, self.meshes.get(&object.mesh)) else { return Ok(()) };
+        self.set_objects(paint, frame, i, owner, &Scene { world: object.world, ..*scene });
+        let mix = if object.additive { D3DBLEND_ONE } else { D3DBLEND_INVSRCALPHA };
+        self.state(D3DRS_DESTBLEND, mix.0 as u32)?;
+        let shown = mesh.shown(object);
+        for m in &shown {
+            let material = &mesh.materials[*m];
+            self.cull(if material.double_sided { D3DCULL_NONE } else { D3DCULL_CCW })?;
+            let shadowed = frame.shadow.is_some() && material.receive_shadow;
+            self.draw_part(object, mesh, paint, *m, if shadowed { Stage::ObjectShadowed } else { Stage::Object })?;
         }
+        self.state(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA.0 as u32)?;
         self.cull(D3DCULL_CW)?;
-        for i in shown.iter().filter(|i| frame.edges && self.materials[**i].edge) {
-            self.draw_part(with, *i, Stage::Edge)?;
+        for m in shown.iter().filter(|m| frame.edges && mesh.materials[**m].edge) {
+            self.draw_part(object, mesh, paint, *m, Stage::Edge)?;
         }
         self.cull(D3DCULL_CCW)
     }
 
-    fn each_effect(&self, with: &Assignment, act: impl Fn(&Effect)) {
-        act(&self.basic);
-        with.materials.iter().flatten().for_each(|e| act(e));
+    fn set_objects(&self, paint: &Paint, frame: &Frame, object: usize, owner: Option<usize>, scene: &Scene) {
+        self.set_object(&self.basic, frame, object, owner, scene);
+        paint.effects().iter().for_each(|e| self.set_object(e, frame, object, owner, scene));
     }
 
     /// Один материал: техникой его эффекта, а если подходящей нет — как в MMD.
-    fn draw_part(&self, with: &Assignment, index: usize, stage: Stage) -> Result<(), Failure> {
-        let Some(geometry) = &self.geometry else { return Ok(()) };
-        let m = &self.materials[index];
-        let own = with.materials.get(index).and_then(Option::as_deref);
-        let has = |key: Option<TextureKey>| key.is_some_and(|k| self.textures.contains_key(&k));
+    fn draw_part(&self, object: &Object, mesh: &Mesh, paint: &Paint, index: usize, stage: Stage) -> Result<(), Failure> {
+        let m = &mesh.materials[index];
+        let own = paint.of(index).map(Rc::as_ref);
         let fits = |wanted: Option<bool>, present: bool| wanted.is_none_or(|w| w == present);
         let suitable = |t: &&Technique| {
             t.stage == stage
                 && t.covers(index)
-                && fits(t.texture, has(m.texture))
-                && fits(t.sphere, has(m.sphere))
-                && fits(t.toon, has(m.toon))
+                && fits(t.texture, mesh.texture(m.texture).is_some())
+                && fits(t.sphere, mesh.texture(m.sphere).is_some())
+                && fits(t.toon, !object.accessory)
         };
         let found = own.and_then(|e| Some((e, e.techniques.iter().find(suitable)?)));
         let Some((effect, technique)) = found.or_else(|| Some((&self.basic, self.basic.techniques.iter().find(suitable)?))) else {
             return Ok(());
         };
-        self.set_material(effect, m);
+        self.set_material(effect, mesh, object, index)?;
         self.set_viewport(effect);
         // Толщину, которую эффект считает сам, нельзя добавить дважды.
         let grown = stage == Stage::Edge && !effect.sizes_edges();
-        let bind = || unsafe {
-            self.device.SetVertexDeclaration(&self.mesh_layout)?;
-            self.device.SetStreamSource(0, if grown { &geometry.edges } else { &geometry.vertices }, 0, size_of::<MeshVertex>() as u32)?;
-            self.device.SetStreamSource(1, &geometry.more, 0, 48)?;
-            self.device.SetIndices(&geometry.indices)
-        };
-        let count = m.index_count.min(geometry.index_count.saturating_sub(m.index_start)) / 3;
         self.run(effect, technique, &|| Ok(()), &|_| unsafe {
-            bind()?;
             // Карта теней MMD лежит в первой ячейке: многие эффекты берут её оттуда.
             if stage == Stage::ObjectShadowed && self.basic_slot_free(effect) {
                 let map = self.shadow.texture.as_ref().map(base).transpose()?;
                 self.device.SetTexture(0, map.as_ref())?;
             }
+            self.draw_mesh(mesh, index, grown)
+        })
+    }
+
+    /// Грани одного материала с теми состояниями, что уже поставлены.
+    fn draw_mesh(&self, mesh: &Mesh, material: usize, grown: bool) -> Result<(), Failure> {
+        let (Some(geometry), m) = (&mesh.geometry, &mesh.materials[material]) else { return Ok(()) };
+        let count = m.index_count.min(geometry.index_count.saturating_sub(m.index_start)) / 3;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe {
+            self.device.SetVertexDeclaration(&self.mesh_layout)?;
+            self.device.SetStreamSource(0, if grown { &geometry.edges } else { &geometry.vertices }, 0, size_of::<MeshVertex>() as u32)?;
+            self.device.SetStreamSource(1, &geometry.more, 0, size_of::<MoreVertex>() as u32)?;
+            self.device.SetIndices(&geometry.indices)?;
             Ok(self.device.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, geometry.vertex_count, m.index_start, count)?)
+        }
+    }
+
+    /// Подложка: картинки позади сцены.
+    fn draw_cloths(&self, frame: &Frame) -> Result<(), Failure> {
+        let (Some(technique), Some(picture)) =
+            (self.basic.techniques.iter().find(|t| t.name == "Cloth"), self.basic.raw.parameter("ClothPicture"))
+        else {
+            return Ok(());
+        };
+        for cloth in frame.cloths {
+            let Some(texture) = self.cloths.get(&cloth.slot) else { continue };
+            self.basic.raw.set_texture(&picture, Some(&base(texture)?));
+            // Середина точки в Direct3D 9 сдвинута на половину.
+            let x = |x: f32| (cloth.at[0] + cloth.size[0] * x - 0.5) / frame.width as f32 * 2.0 - 1.0;
+            let y = |y: f32| 1.0 - (cloth.at[1] + cloth.size[1] * y - 0.5) / frame.height as f32 * 2.0;
+            let corner = |u: f32, v: f32| [x(u), y(v), 0.0, 1.0, u, v];
+            let quad = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+            self.run(&self.basic, technique, &|| Ok(()), &|_| self.draw_corners(&quad))?;
+        }
+        Ok(())
+    }
+
+    fn draw_lines(&self, frame: &Frame, scene: &Scene) -> Result<(), Failure> {
+        let Some(technique) = self.basic.techniques.iter().find(|t| t.name == "Lines") else { return Ok(()) };
+        if frame.lines.len() < 2 {
+            return Ok(());
+        }
+        self.set_matrices(&self.basic, scene);
+        self.run(&self.basic, technique, &|| Ok(()), &|_| unsafe {
+            self.device.SetVertexDeclaration(&self.line_layout)?;
+            let (count, size) = (frame.lines.len() as u32 / 2, size_of::<LineVertex>() as u32);
+            Ok(self.device.DrawPrimitiveUP(D3DPT_LINELIST, count, frame.lines.as_ptr().cast(), size)?)
         })
     }
 
@@ -697,7 +977,11 @@ impl Engine {
 
     fn draw_quad(&self) -> Result<(), Failure> {
         let corner = |x: f32, y: f32| [x, y, 0.0, 1.0, (x + 1.0) * 0.5, (1.0 - y) * 0.5];
-        let quad = [corner(-1.0, 1.0), corner(1.0, 1.0), corner(-1.0, -1.0), corner(1.0, -1.0)];
+        self.draw_corners(&[corner(-1.0, 1.0), corner(1.0, 1.0), corner(-1.0, -1.0), corner(1.0, -1.0)])
+    }
+
+    /// Прямоугольник: место вершины (четыре числа) и точка картинки (два).
+    fn draw_corners(&self, quad: &[[f32; 6]; 4]) -> Result<(), Failure> {
         unsafe {
             self.device.SetVertexDeclaration(&self.quad_layout)?;
             Ok(self.device.DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad.as_ptr().cast(), 24)?)
@@ -711,27 +995,39 @@ impl Engine {
             if effect.targets.borrow().get(name).is_some_and(|t| t.size == size) {
                 continue;
             }
-            let target = if plan.depth {
-                Target { texture: None, surface: depth_surface(&self.device, size, plan.format, D3DMULTISAMPLE_NONE)?, size }
-            } else {
-                let usage = D3DUSAGE_RENDERTARGET | if plan.levels == 1 { 0 } else { D3DUSAGE_AUTOGENMIPMAP };
-                let levels = u32::from(plan.levels == 1);
-                let make = |format| {
-                    made(|out| unsafe {
-                        let pool = D3DPOOL_DEFAULT;
-                        self.device.CreateTexture(size.0, size.1, levels, usage as u32, format, pool, out, std::ptr::null_mut())
-                    })
-                };
-                // Редкий вид точек видеокарта может не уметь.
-                let texture = make(plan.format).or_else(|_| make(D3DFMT_A8R8G8B8))?;
-                let surface = unsafe { texture.GetSurfaceLevel(0)? };
-                unsafe { self.device.ColorFill(&surface, std::ptr::null(), 0)? };
-                effect.raw.set_texture(&plan.parameter, Some(&base(&texture)?));
-                Target { texture: Some(texture), surface, size }
+            let common = self.shared.borrow().get(name).filter(|t| plan.parameter.shared && t.size == size).cloned();
+            let target = match common {
+                Some(target) => target,
+                None => self.make_target(plan, size)?,
             };
+            if plan.parameter.shared {
+                self.shared.borrow_mut().insert(name.clone(), target.clone());
+            }
+            if let Some(texture) = &target.texture {
+                effect.raw.set_texture(&plan.parameter, Some(&base(texture)?));
+            }
             effect.targets.borrow_mut().insert(name.clone(), target);
         }
         Ok(())
+    }
+
+    fn make_target(&self, plan: &fx::TargetPlan, size: (u32, u32)) -> Result<Target, Failure> {
+        if plan.depth {
+            return Ok(Target { texture: None, surface: depth_surface(&self.device, size, plan.format, D3DMULTISAMPLE_NONE)?, size });
+        }
+        let usage = D3DUSAGE_RENDERTARGET | if plan.levels == 1 { 0 } else { D3DUSAGE_AUTOGENMIPMAP };
+        let levels = u32::from(plan.levels == 1);
+        let make = |format| {
+            made(|out| unsafe {
+                let pool = D3DPOOL_DEFAULT;
+                self.device.CreateTexture(size.0, size.1, levels, usage as u32, format, pool, out, std::ptr::null_mut())
+            })
+        };
+        // Редкий вид точек видеокарта может не уметь.
+        let texture = make(plan.format).or_else(|_| make(D3DFMT_A8R8G8B8))?;
+        let surface = unsafe { texture.GetSurfaceLevel(0)? };
+        unsafe { self.device.ColorFill(&surface, std::ptr::null(), 0)? };
+        Ok(Target { texture: Some(texture), surface, size })
     }
 
     fn set_matrices(&self, effect: &Effect, scene: &Scene) {
@@ -755,34 +1051,32 @@ impl Engine {
         self.set_matrices(effect, scene);
         let raw = &effect.raw;
         let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
-        let [r, g, b] = frame.light_color;
         for (parameter, role) in &effect.roles {
             let point = |v: Vec3, w: f32| raw.set(parameter, &[v.x, v.y, v.z, w]);
             match role {
-                Role::Position { light: false } => point(frame.camera.eye(), 1.0),
-                Role::Position { light: true } => point(direction * -1e20, 1.0),
-                Role::Direction { light: false } => point((frame.camera.target - frame.camera.eye()).normalize_or(Vec3::Z), 0.0),
+                Role::Position { light: false } => point(frame.lens.eye, 1.0),
+                Role::Position { light: true } => point(-frame.light_direction, 1.0),
+                Role::Direction { light: false } => point(frame.lens.forward(), 0.0),
                 Role::Direction { light: true } => point(direction, 0.0),
-                Role::Color { what: Color::Diffuse, light: true } => raw.set(parameter, &[0.0, 0.0, 0.0, 1.0]),
-                Role::Color { what: Color::Ambient | Color::Specular, light: true } => raw.set(parameter, &[r, g, b, 1.0]),
-                Role::Color { what: Color::GroundShadow, .. } => {
-                    let [r, g, b] = frame.background.map(|c| c * 0.6);
-                    raw.set(parameter, &[r, g, b, 1.0]);
-                }
+                Role::Color { what: Color::GroundShadow, .. } => raw.set(parameter, &frame.ground_shadow.unwrap_or_default()),
                 Role::Viewport => raw.set(parameter, &[frame.width as f32, frame.height as f32]),
-                Role::Time { elapsed: true, .. } => raw.set(parameter, &[frame.elapsed]),
-                Role::Time { motion, .. } => raw.set(parameter, &[if *motion { frame.motion_time } else { frame.time }]),
+                Role::Time { elapsed, motion } => raw.set(
+                    parameter,
+                    &[match (elapsed, motion) {
+                        (true, true) => frame.motion_elapsed,
+                        (true, false) => frame.elapsed,
+                        (false, true) => frame.motion_time,
+                        (false, false) => frame.time,
+                    }],
+                ),
                 Role::Pointer => raw.set(parameter, &frame.pointer.at),
                 Role::Button(i) => raw.set(parameter, &frame.pointer.buttons[*i]),
-                Role::Control { object, item } => control(effect, parameter, object, item, frame),
+                Role::Control { object, item } if !object.starts_with('(') => {
+                    control(effect, parameter, frame.objects.iter().find(|o| o.name.eq_ignore_ascii_case(object)), item);
+                }
                 Role::Texture(Slot::Shadow) => raw.set_texture(parameter, self.shadow.texture.as_ref().map(base).transpose()?.as_ref()),
-                Role::Fixed(name) => match name.as_str() {
-                    "parthf" => raw.set_flag(parameter, frame.camera.is_flat()),
-                    "transp" | "opadd" | "vcol" => raw.set_flag(parameter, false),
-                    "VertexCount" => raw.set(parameter, &[self.posed.len() as f32]),
-                    "SubsetCount" => raw.set(parameter, &[self.materials.len() as f32]),
-                    _ => {}
-                },
+                // `parthf` — собственная тень вида 2: у нас карта теней всегда ровная. `transp` — полупрозрачный показ при правке.
+                Role::Fixed(name) if ["parthf", "transp", "vcol"].contains(&name.as_str()) => raw.set_flag(parameter, false),
                 Role::TextureValue(name) => {
                     if let Some(values) = self.texture_value(effect, name) {
                         raw.set(parameter, &values);
@@ -803,9 +1097,39 @@ impl Engine {
         Ok(())
     }
 
-    fn set_material(&self, effect: &Effect, m: &MaterialDesc) {
-        let raw = &effect.raw;
-        let texture = |key: Option<TextureKey>| key.and_then(|k| self.textures.get(&k));
+    /// Значения объекта, который сейчас рисуется. `owner` — чей это сторонний кадр.
+    fn set_object(&self, effect: &Effect, frame: &Frame, object: usize, owner: Option<usize>, scene: &Scene) {
+        self.set_matrices(effect, scene);
+        let (raw, now) = (&effect.raw, &frame.objects[object]);
+        let light = Vec3::from(frame.light_color);
+        // У аксессуаров MMD половина света идёт со всех сторон, а остальное — прямо.
+        let (ambient, diffuse) = if now.accessory { (light * 0.5, light * 0.5 + 0.698) } else { (light, Vec3::ZERO) };
+        let solid = |v: Vec3| [v.x.min(1.0), v.y.min(1.0), v.z.min(1.0), 1.0];
+        for (parameter, role) in &effect.roles {
+            match role {
+                Role::Color { what: Color::Diffuse, light: true } => raw.set(parameter, &solid(diffuse)),
+                Role::Color { what: Color::Ambient, light: true } => raw.set(parameter, &solid(ambient)),
+                Role::Color { what: Color::Specular, light: true } => raw.set(parameter, &solid(light)),
+                Role::Control { object: who, item } if who.starts_with('(') => {
+                    let who = if who.eq_ignore_ascii_case("(OffscreenOwner)") { owner } else { Some(object) };
+                    control(effect, parameter, who.map(|i| &frame.objects[i]), item);
+                }
+                Role::Fixed(name) => {
+                    let mesh = self.meshes.get(&now.mesh);
+                    match name.as_str() {
+                        "opadd" => raw.set_flag(parameter, now.additive),
+                        "VertexCount" => raw.set(parameter, &[mesh.map_or(0, |m| m.posed.len()) as f32]),
+                        "SubsetCount" => raw.set(parameter, &[mesh.map_or(0, |m| m.materials.len()) as f32]),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn set_material(&self, effect: &Effect, mesh: &Mesh, object: &Object, index: usize) -> Result<(), Failure> {
+        let (raw, m) = (&effect.raw, &mesh.materials[index]);
         let [r, g, b, _] = m.diffuse;
         let solid = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
         for (parameter, role) in &effect.roles {
@@ -818,7 +1142,7 @@ impl Engine {
                         Color::Emissive => solid(m.ambient),
                         Color::Specular => solid(m.specular),
                         Color::Power => [m.specular_power; 4],
-                        Color::Toon => solid(texture(m.toon).map_or([1.0; 3], |t| t.1)),
+                        Color::Toon => solid(mesh.texture(m.toon).map_or([1.0; 3], |t| t.1)),
                         Color::Edge => m.edge_color,
                         Color::EdgeSize => [m.edge_size; 4],
                         Color::MulTexture => m.tints[0],
@@ -831,18 +1155,20 @@ impl Engine {
                 }
                 Role::Texture(slot) => {
                     let picture = match slot {
-                        Slot::Material => m.texture,
-                        Slot::Sphere => m.sphere,
-                        Slot::Toon => m.toon,
+                        Slot::Material => mesh.texture(m.texture).map(|t| &t.0),
+                        Slot::Sphere => mesh.texture(m.sphere).map(|t| &t.0),
+                        // Пустая картинка читается чёрной, а материал без toon темнеть не должен.
+                        Slot::Toon => Some(mesh.texture(m.toon).map_or(&self.white, |t| &t.0)),
                         Slot::Shadow => continue,
                     };
-                    raw.set_texture(parameter, texture(picture).and_then(|t| base(&t.0).ok()).as_ref());
+                    raw.set_texture(parameter, picture.map(base).transpose()?.as_ref());
                 }
                 Role::Fixed(name) => {
                     let on = match name.as_str() {
-                        "use_texture" => texture(m.texture).is_some(),
-                        "use_spheremap" => texture(m.sphere).is_some(),
-                        "use_toon" => texture(m.toon).is_some(),
+                        "use_texture" => mesh.texture(m.texture).is_some(),
+                        "use_spheremap" => mesh.texture(m.sphere).is_some(),
+                        "use_toon" => !object.accessory,
+                        "sabi_accessory" => object.accessory,
                         "spadd" => m.sphere_mode == 2,
                         "subtex" | "use_subtexture" => m.sphere_mode == 3,
                         _ => continue,
@@ -852,6 +1178,7 @@ impl Engine {
                 _ => {}
             }
         }
+        Ok(())
     }
 
     /// Цвета всех точек картинки эффекта числами.
@@ -873,6 +1200,16 @@ impl Engine {
 
 fn base(texture: &IDirect3DTexture9) -> Result<IDirect3DBaseTexture9, Failure> {
     Ok(texture.cast()?)
+}
+
+fn color_surface(
+    device: &IDirect3DDevice9,
+    size: (u32, u32),
+    format: D3DFORMAT,
+    samples: D3DMULTISAMPLE_TYPE,
+) -> Result<IDirect3DSurface9, Failure> {
+    let none = std::ptr::null_mut();
+    made(|out| unsafe { device.CreateRenderTarget(size.0, size.1, format, samples, 0, false, out, none) })
 }
 
 fn depth_surface(
@@ -918,7 +1255,7 @@ fn fill<T: Copy>(buffer: &IDirect3DVertexBuffer9, data: &[T], flags: u32) -> win
 }
 
 /// Картинка RGBA со всеми уровнями в текстуру.
-fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[Vec<u8>]) -> Result<IDirect3DTexture9, Failure> {
+fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[impl AsRef<[u8]>]) -> Result<IDirect3DTexture9, Failure> {
     let none = std::ptr::null_mut();
     let levels = mips.len().max(1) as u32;
     let texture = made(|out| unsafe { device.CreateTexture(width, height, levels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, out, none) })?;
@@ -928,7 +1265,7 @@ fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[Vec<u8>]) 
         // SAFETY: уровень создан этого размера; строк пишется не больше, чем в нём есть.
         unsafe {
             texture.LockRect(level as u32, &mut locked, std::ptr::null(), 0)?;
-            for (y, line) in pixels.chunks_exact(row).take((height >> level).max(1) as usize).enumerate() {
+            for (y, line) in pixels.as_ref().chunks_exact(row).take((height >> level).max(1) as usize).enumerate() {
                 let start = locked.pBits.cast::<u8>().add(y * locked.Pitch as usize);
                 let to = std::slice::from_raw_parts_mut(start, row);
                 for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
@@ -941,11 +1278,10 @@ fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[Vec<u8>]) 
     Ok(texture)
 }
 
-/// Камера света: охватывает модель с запасом, как карта теней обычного вида.
+/// Камера света: охватывает то же, что карта теней обычного вида.
 fn light(frame: &Frame) -> (Mat4, Mat4) {
     let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
-    let (min, max) = frame.bounds;
-    let (middle, reach) = ((min + max) * 0.5, min.distance(max).max(0.1) * 0.65);
+    let (middle, reach) = frame.shadow.unwrap_or((Vec3::ZERO, 50.0));
     let right = direction.cross(if direction.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
     let up = right.cross(direction);
     let row = |axis: Vec3| axis.extend(-axis.dot(middle));
@@ -954,23 +1290,29 @@ fn light(frame: &Frame) -> (Mat4, Mat4) {
     (view, Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * scale)
 }
 
-/// Значение из другого объекта сцены. В редакторе есть только сама модель:
-/// аксессуары и контроллеры считаются не загруженными.
-fn control(effect: &Effect, parameter: &Parameter, object: &str, item: &str, frame: &Frame) {
+/// Значение объекта сцены. Для того, чего нет, — те же числа, что даёт MME.
+fn control(effect: &Effect, parameter: &Parameter, object: Option<&Object>, item: &str) {
     let raw = &effect.raw;
-    let ours = ["(self)", "(OffscreenOwner)"].contains(&object) || object.eq_ignore_ascii_case(frame.model_name);
-    let bone = (frame.bone)(item).filter(|_| ours && !item.is_empty());
-    match parameter.kind {
-        Kind::Bool => raw.set_flag(parameter, ours),
-        Kind::Matrix => raw.set_matrix(parameter, &bone.map_or(Mat4::IDENTITY, |b| b.matrix).to_cols_array()),
-        _ => match (bone, item) {
-            (Some(b), _) if parameter.columns >= 3 => raw.set(parameter, &[b.position.x, b.position.y, b.position.z, 1.0]),
-            // Размер и непрозрачность аксессуара по умолчанию — единица.
-            (_, "Si" | "Tr") => raw.set(parameter, &[1.0]),
-            (_, "") if parameter.columns == 1 => raw.set(parameter, &[1.0]),
-            _ if parameter.columns == 1 => raw.set(parameter, &[(frame.morph)(item).filter(|_| ours).unwrap_or(0.0)]),
-            _ => raw.set(parameter, &[0.0, 0.0, 0.0, 1.0]),
-        },
+    let place = |m: Mat4| match parameter.kind {
+        Kind::Matrix => raw.set_matrix(parameter, &m.to_cols_array()),
+        _ => raw.set(parameter, &[m.w_axis.x, m.w_axis.y, m.w_axis.z, 1.0]),
+    };
+    if item.is_empty() {
+        let world = object.map_or_else(|| Mat4::from_scale(Vec3::splat(NOWHERE)), |o| o.world);
+        return match parameter.kind {
+            Kind::Bool => raw.set_flag(parameter, object.is_some_and(|o| o.shown)),
+            Kind::Matrix => place(world),
+            _ if parameter.columns >= 3 => place(world),
+            _ => raw.set(parameter, &[world.x_axis.truncate().length()]),
+        };
+    }
+    match object.and_then(|o| (o.control)(item)) {
+        Some(Control::Bone(m)) if parameter.columns >= 3 => place(m),
+        Some(Control::Number(n)) if parameter.kind == Kind::Bool => raw.set_flag(parameter, n != 0.0),
+        Some(Control::Number(n)) if parameter.columns == 1 => raw.set(parameter, &[n]),
+        Some(Control::Numbers([x, y, z])) if parameter.columns >= 3 => raw.set(parameter, &[x, y, z, 1.0]),
+        _ if parameter.kind == Kind::Matrix || parameter.columns >= 3 => place(Mat4::IDENTITY),
+        _ => raw.set(parameter, &[0.0]),
     }
 }
 

@@ -6,10 +6,20 @@ use std::rc::Rc;
 
 use pmx_render::Picture;
 #[cfg(windows)]
-use pmx_render::{TextureImage, TextureKey, wgpu};
+use pmx_render::{
+    Lens, TextureImage, TextureKey,
+    glam::{Mat4, Vec3},
+    wgpu,
+};
 
 use super::*;
 use crate::icons::{self, Icon};
+
+/// Сетка модели у движка и номер, под которым ничего нет.
+#[cfg(windows)]
+const MESH: u32 = 0;
+#[cfg(windows)]
+const NOTHING: u32 = 1;
 
 /// Для чего предназначен эффект из списка.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +78,7 @@ struct Live {
     texture: Option<(wgpu::Texture, wgpu::TextureView)>,
     started: Option<Instant>,
     last: f32,
+    motion: f32,
     pointer: pmx_effect::Pointer,
 }
 
@@ -80,7 +91,7 @@ impl Effects {
             self.live.wanted.clear();
             self.live.textures = None;
             if let Some(engine) = &mut self.live.engine {
-                engine.forget_textures();
+                engine.keep(|_| false);
             }
         }
     }
@@ -342,7 +353,7 @@ impl App {
     }
 
     fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
-        use pmx_effect::{Assignment, BoneAt, Engine, Failure, Frame, Order};
+        use pmx_effect::{Control, Engine, Failure, Frame, Object, Order, Paint};
         let background = self.settings.display.background.unwrap_or_else(|| crate::theme::view_background(ui.visuals().dark_mode));
         let options = self.prepare_options();
         let Some(model) = &self.model else { return Ok(None) };
@@ -379,19 +390,19 @@ impl App {
             for (m, range) in materials.iter_mut().zip(ranges) {
                 (m.index_start, m.index_count) = (range.start, range.end - range.start);
             }
-            engine.set_materials(&materials);
+            engine.set_materials(MESH, &materials);
             let vertices = posed.unwrap_or_else(|| pmx_render::geometry(pmx).0);
             if same_mesh {
-                engine.pose(&vertices)?;
+                engine.pose(MESH, &vertices)?;
             } else {
                 let more: Vec<[[f32; 4]; 3]> = pmx.vertices.iter().map(|v| std::array::from_fn(|i| v.additional_uv[i + 1])).collect();
-                engine.set_geometry(&vertices, &more, &indices)?;
+                engine.set_geometry(MESH, &vertices, &more, &indices)?;
             }
             // Чего у движка ещё нет, читается в фоне.
             let new: Vec<TextureKey> = materials.iter().flat_map(MaterialDesc::texture_keys).filter(|k| live.wanted.insert(*k)).collect();
             if !new.is_empty() {
                 // Не дочитанное прошлым потоком запрашивается снова: его канал сейчас закроется.
-                let missing: Vec<TextureKey> = live.wanted.iter().copied().filter(|k| !engine.has_texture(*k)).collect();
+                let missing: Vec<TextureKey> = live.wanted.iter().copied().filter(|k| !engine.has_texture(MESH, *k)).collect();
                 let (sender, receiver) = std::sync::mpsc::channel();
                 live.textures = Some(receiver);
                 let (textures, dir, ctx) = (pmx.textures.clone(), model.base_dir(), ui.ctx().clone());
@@ -409,19 +420,19 @@ impl App {
         }
         while let Some(Ok((key, image))) = live.textures.as_ref().map(|t| t.try_recv()) {
             if let Some(image) = image {
-                engine.set_texture(key, &image)?;
+                engine.set_texture(MESH, key, &image)?;
             }
         }
 
-        let mut with = Assignment { materials: vec![None; pmx.materials.len()], scene: Vec::new() };
+        let (mut paint, mut scene) = (vec![None; pmx.materials.len()], Vec::new());
         for item in self.effects.list.iter().filter(|i| i.on) {
             let Some(Ok(effect)) = &item.loaded else { continue };
             match (&item.scope, effect.order) {
-                (_, Order::Before | Order::After) => with.scene.push(effect.clone()),
-                (Scope::Whole, _) => with.materials.fill(Some(effect.clone())),
+                (_, Order::Before | Order::After) => scene.push(effect.clone()),
+                (Scope::Whole, _) => paint.fill(Some(effect.clone())),
                 (Scope::Materials(own), _) => {
                     for n in own {
-                        if let Some(slot) = with.materials.get_mut(*n) {
+                        if let Some(slot) = paint.get_mut(*n) {
                             *slot = Some(effect.clone());
                         }
                     }
@@ -447,37 +458,77 @@ impl App {
         });
         let show = self.settings.display;
         let (pose, weights) = (shown.map(|s| s.0), shown.map(|s| &s.0.morph_weights));
-        let bone = |name: &str| {
-            let i = pmx.bones.iter().position(|b| b.name == name)?;
-            let place = pmx_render::glam::Mat4::from_translation(pmx.bones[i].position.into());
-            let matrix = pose.map_or(place, |p| p.global[i]);
-            Some(BoneAt { position: matrix.w_axis.truncate(), matrix })
+        let part = |name: &str| {
+            let Some(i) = pmx.bones.iter().position(|b| b.name == name) else {
+                let i = pmx.morphs.iter().position(|m| m.name == name)?;
+                return Some(Control::Number(weights.and_then(|w| w.get(i)).copied().unwrap_or(0.0)));
+            };
+            let place = Mat4::from_translation(pmx.bones[i].position.into());
+            Some(Control::Bone(pose.map_or(place, |p| p.global[i])))
         };
-        let morph = |name: &str| weights?.get(pmx.morphs.iter().position(|m| m.name == name)?).copied();
+        // Эффект всего кадра в MMD стоит на аксессуаре: здесь это пустышка с размером и непрозрачностью по умолчанию.
+        let accessory = |name: &str| match name {
+            "Si" => Some(Control::Number(10.0)),
+            "Tr" => Some(Control::Number(1.0)),
+            _ => None,
+        };
         let name = file_name(&model.source);
+        let moving = scene.iter().chain(paint.iter().flatten()).any(|e: &Rc<pmx_effect::Effect>| e.moves());
+        let mut objects = vec![Object {
+            mesh: MESH,
+            name: &name,
+            accessory: false,
+            shown: true,
+            world: Mat4::IDENTITY,
+            hidden: &model.hidden,
+            additive: false,
+            ground_shadow: true,
+            cast_shadow: true,
+            paint: Paint::Each(paint),
+            scene: None,
+            control: &part,
+        }];
+        objects.extend(scene.into_iter().map(|effect| Object {
+            mesh: NOTHING,
+            name: "",
+            accessory: true,
+            shown: true,
+            world: Mat4::from_scale(Vec3::splat(10.0)),
+            hidden: &[],
+            additive: false,
+            ground_shadow: false,
+            cast_shadow: false,
+            paint: Paint::Plain,
+            scene: Some(effect),
+            control: &accessory,
+        }));
+        let (min, max) = model.gpu.bounds;
+        let [r, g, b] = background.map(|c| c * 0.6);
+        let motion_time = self.playback.as_ref().map_or(0.0, |p| p.frame / 30.0);
         let frame = Frame {
             width: size.0,
             height: size.1,
-            camera: &self.camera,
+            lens: Lens::from_camera(&self.camera, size.0 as f32 / size.1.max(1) as f32),
             background,
+            cloths: &[],
+            lines: &[],
             light_direction: show.light.into(),
             light_color: show.light_color,
-            self_shadow: show.self_shadow,
-            ground_shadow: show.ground_shadow,
+            shadow: show.self_shadow.then(|| ((min + max) * 0.5, min.distance(max).max(0.1) * 0.65)),
+            ground_shadow: (show.ground_shadow && self.camera.eye().y > 0.0).then_some([r, g, b, 1.0]),
             edges: self.show_edges,
             edge_scale: show.edge_scale,
-            hidden: &model.hidden,
-            bounds: model.gpu.bounds,
             time,
             elapsed,
-            motion_time: self.playback.as_ref().map_or(0.0, |p| p.frame / 30.0),
+            motion_time,
+            motion_elapsed: motion_time - std::mem::replace(&mut live.motion, motion_time),
             pointer: live.pointer,
-            model_name: &name,
-            bone: &bone,
-            morph: &morph,
+            objects: &objects,
+            before_ground: 0,
+            aside: &|_, _, _| None,
         };
-        let pixels = engine.render(&frame, &with)?;
-        if with.scene.iter().chain(with.materials.iter().flatten()).any(|e| e.moves()) {
+        let pixels = engine.render(&frame)?;
+        if moving {
             ui.ctx().request_repaint();
         }
 
