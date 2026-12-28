@@ -263,7 +263,7 @@ pub fn give(table: &Table<Id>, id: Id, file: &Path) -> Emd {
     let short = |p: &PathBuf| file.parent().and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(p).to_owned();
     let rows = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id);
     let parts = rows.filter_map(|((_, part), e)| Some(((*part)?, e.effect.as_ref()?.as_ref().map(short))));
-    let whole = table.row(&id, None).and_then(|e| e.effect.clone()).map_or_else(|| table.default.clone(), |e| e);
+    let whole = table.row(&id, None).and_then(|e| e.effect.clone()).unwrap_or_else(|| table.default.clone());
     Emd { whole: whole.as_ref().map(short), parts: parts.collect() }
 }
 

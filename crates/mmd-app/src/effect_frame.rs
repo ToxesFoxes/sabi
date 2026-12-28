@@ -85,6 +85,9 @@ impl Default for Live {
     }
 }
 
+/// Отвечает эффекту, где объект или его кость: `CONTROLOBJECT`.
+type Asker<'a> = Box<dyn Fn(&str) -> Option<Control> + 'a>;
+
 /// Сцена, какой её сейчас видно.
 pub struct Scene<'a> {
     pub cast: &'a Cast,
@@ -329,9 +332,9 @@ impl Effects {
         let motion_elapsed = (motion - std::mem::replace(&mut live.motion, motion)).clamp(0.0, 1.0);
         let pointer = live.pointer;
 
-        let controls: Vec<Box<dyn Fn(&str) -> Option<Control> + '_>> = all
+        let controls: Vec<Asker<'_>> = all
             .iter()
-            .map(|(id, asset)| -> Box<dyn Fn(&str) -> Option<Control> + '_> {
+            .map(|(id, asset)| -> Asker<'_> {
                 if let Some(a) = project.accessories.iter().find(|a| a.id == *id) {
                     return Box::new(|item| accessory(&a.now, item));
                 }
