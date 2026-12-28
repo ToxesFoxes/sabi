@@ -2,6 +2,10 @@
 
 Your version is shown in Help → About.
 
+## Unreleased
+
+- Models drawn through post effects have smooth edges, as in MikuMikuEffect.
+
 ## 0.5.0 — 2026-12-27
 
 - Settings and restore points from the early test builds, which were named PMX Rusted, move over on the first start.
