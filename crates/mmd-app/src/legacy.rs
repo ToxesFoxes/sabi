@@ -102,6 +102,7 @@ fn window(app: &mut App, ui: &mut Ui) {
         app.settings.split = (at.x - area.left() - 7.0).clamp(270.0, most);
     }
 
+    c.locked = app.play.is_some();
     left(app, &mut c, l, h);
     scene(app, &mut c, l + 11.0, w, h);
 
@@ -110,7 +111,9 @@ fn window(app: &mut App, ui: &mut Ui) {
     let x = if app.studio.target == Target::Stage {
         camera_panel(app, &mut c, h);
         light_panel(app, &mut c, h);
+        c.locked = false;
         shadow_panel(app, &mut c, h);
+        c.locked = app.play.is_some();
         accessory_panel(app, &mut c, h);
         1080.0
     } else {
@@ -118,6 +121,7 @@ fn window(app: &mut App, ui: &mut Ui) {
         face_panel(app, &mut c, h);
         834.0
     };
+    c.locked = false;
     view_panel(app, &mut c, x, h);
 
     // Строка о том, что произошло, и что сейчас читается.
@@ -247,7 +251,7 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     shade(c.ui, bottom, (Color32::from_gray(125), Color32::from_gray(200)));
     crate::view::show(app, c.ui, picture, 0);
 
-    let title = subject(app);
+    let title = if app.play.is_some() { t!("проигрывается").to_owned() } else { subject(app) };
     let room = (top.width() - 460.0).max(40.0);
     let font = crate::widgets::fit(c.ui, &title, theme::title(&title, 20.0), room);
     let at = top.left_center() + vec2(9.0, 0.0);
@@ -256,13 +260,14 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     }
     let y = top.top() - c.origin.y + 2.0;
     let mark = app.view.mark;
+    let locked = std::mem::take(&mut c.locked);
     if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
         app.view.mark = app.studio.at();
     }
     if let Some(v) = c.whole(t!("метка кадра"), c.at(w - 398.0, y + 3.0, 34.0, 14.0), Some(mark)) {
         app.view.mark = v.unwrap_or(0);
     }
-    if c.button(c.at(w - 360.0, y, 38.0, 19.0), t!("туда"), false, true).clicked() {
+    if c.button(c.at(w - 360.0, y, 38.0, 19.0), t!("туда"), false, !locked).clicked() {
         app.go(mark as f32);
     }
     for (dx, text, command) in [
@@ -274,6 +279,7 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
         press(app, c, c.at(w - dx, y, 48.0, 19.0), text, command);
     }
     corner_tools(app, c, pos2(c.origin.x + w - 48.0, top.center().y));
+    c.locked = locked;
     fields(app, c, bottom);
 }
 
@@ -801,8 +807,7 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     }
 
     c.panel(c.at(x, h - 79.0, 131.0, 75.0), c.colors.play(), t!("проигрывание"));
-    let text = if app.play.is_some() { t!("стоп") } else { t!("играть") };
-    if c.button(c.at(x + 5.0, h - 63.0, 50.0, 24.0), text, app.play.is_some(), true).clicked() {
+    if c.button(c.at(x + 5.0, h - 63.0, 50.0, 24.0), t!("играть"), app.play.is_some(), true).clicked() {
         app.run(C::Play, &c.ui.ctx().clone());
     }
     let set = app.studio.project.settings.clone();

@@ -483,3 +483,5 @@ AVI без сжатия = AVI, uncompressed
 имя морфа = Facial Name
 имя группы = Division Name
 файл не найден: {} = file not found: {}
+проигрывается = Playing
+кадр {} ({}) = {}frame ({})

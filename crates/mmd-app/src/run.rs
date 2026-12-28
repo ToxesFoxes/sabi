@@ -100,7 +100,23 @@ impl App {
         let stage = !model;
         let idle = self.play.is_none() && self.export.is_none();
         if !idle {
-            return command == C::Play || command == C::FullScreen || command == C::Exit;
+            // Пока идёт проигрывание, можно менять только то, как оно выглядит.
+            let view = matches!(
+                command,
+                C::ViewFront
+                    | C::ViewBack
+                    | C::ViewLeft
+                    | C::ViewRight
+                    | C::ViewTop
+                    | C::ViewBottom
+                    | C::ViewCamera
+                    | C::Information
+                    | C::Axes
+                    | C::GroundShadow
+                    | C::FineShadow
+                    | C::SaveCpu
+            );
+            return command == C::Play || command == C::FullScreen || command == C::Exit || view && self.export.is_none();
         }
         match command {
             C::Undo => self.studio.can_undo(),

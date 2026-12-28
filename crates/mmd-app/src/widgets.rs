@@ -22,6 +22,8 @@ pub struct Classic<'a> {
     pub ink: Color32,
     /// Поля с кромкой, как в отдельных окнах Windows.
     pub framed: bool,
+    /// Всё серое: идёт проигрывание.
+    pub locked: bool,
 }
 
 /// Залить прямоугольник переливом сверху вниз.
@@ -44,7 +46,7 @@ pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
 impl<'a> Classic<'a> {
     pub fn new(ui: &'a mut Ui, origin: Pos2, colors: Colors) -> Self {
         let ink = colors.text();
-        Self { ui, origin, colors, middle: false, ink, framed: false }
+        Self { ui, origin, colors, middle: false, ink, framed: false, locked: false }
     }
 
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -72,6 +74,7 @@ impl<'a> Classic<'a> {
 
     /// Кнопка: `on` — нажатая, голубая с жирной синей надписью.
     pub fn button(&mut self, rect: Rect, text: &str, on: bool, enabled: bool) -> Response {
+        let enabled = enabled && !self.locked;
         let id = self.ui.scope_id().with(("кнопка", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, text));
@@ -113,6 +116,7 @@ impl<'a> Classic<'a> {
 
     /// Подпись-ручка у поля: если потянуть её вбок, число меняется.
     pub fn grip(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> f32 {
+        let enabled = enabled && !self.locked;
         let id = Id::unique(("ручка", name));
         let response = self.ui.interact(rect, id, if enabled { Sense::drag() } else { Sense::hover() });
         let response = if enabled { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
@@ -130,6 +134,7 @@ impl<'a> Classic<'a> {
 
     /// Поле с текстом: возвращает введённое, когда ввод закончен.
     pub fn field(&mut self, name: &str, rect: Rect, value: &str, enabled: bool) -> Option<String> {
+        let enabled = enabled && !self.locked;
         let id = Id::unique(("поле", name));
         self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         if self.framed {
@@ -185,6 +190,7 @@ impl<'a> Classic<'a> {
 
     /// Раскрывающийся список. Возвращает выбранную строку.
     pub fn combo(&mut self, name: &str, rect: Rect, items: &[String], chosen: Option<usize>, enabled: bool) -> Option<usize> {
+        let enabled = enabled && !self.locked;
         let id = Id::unique(("список", name));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         let shown = chosen.and_then(|i| items.get(i)).map_or("", String::as_str);
@@ -232,6 +238,7 @@ impl<'a> Classic<'a> {
     }
 
     pub fn check(&mut self, x: f32, y: f32, width: f32, text: &str, on: bool, enabled: bool) -> bool {
+        let enabled = enabled && !self.locked;
         let rect = self.at(x, y, width, 14.0);
         let id = self.ui.scope_id().with(("галочка", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
@@ -243,6 +250,7 @@ impl<'a> Classic<'a> {
     }
 
     pub fn radio(&mut self, x: f32, y: f32, width: f32, text: &str, on: bool, enabled: bool) -> bool {
+        let enabled = enabled && !self.locked;
         let rect = self.at(x, y, width, 14.0);
         let id = self.ui.scope_id().with(("выбор", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
@@ -285,6 +293,7 @@ impl<'a> Classic<'a> {
         ticks: usize,
         enabled: bool,
     ) -> (Response, Option<f32>) {
+        let enabled = enabled && !self.locked;
         let id = Id::unique(("ползунок", name));
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
