@@ -372,6 +372,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Tracking => {
             flip(&mut app.settings.tracking);
             app.studio.tracking = app.settings.tracking;
+            if app.settings.tracking {
+                app.studio.refresh();
+            }
         }
         C::Information => set!(information),
         C::Axes => set!(axes),

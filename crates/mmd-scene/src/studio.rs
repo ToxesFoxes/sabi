@@ -84,11 +84,14 @@ impl Studio {
         }
     }
 
-    /// Выбрать, что правится. У сцены камера и свет встают по ключам.
+    /// Выбрать, что правится. У сцены камера и свет встают по ключам, а модель, как в MMD, правится
+    /// при обычном свете, если за светом сцены не велено следить.
     pub fn set_target(&mut self, target: Target) {
-        self.target = target;
+        let before = std::mem::replace(&mut self.target, target);
         if target == Target::Stage {
             self.project.seek_stage(self.frame);
+        } else if before == Target::Stage && !self.tracking {
+            self.project.light_now = Default::default();
         }
     }
 
@@ -175,7 +178,7 @@ impl Studio {
     pub fn add_model(&mut self, asset: Arc<Asset>) -> Id {
         self.edit(|s| {
             let id = s.project.add_model(asset);
-            s.target = Target::Model(id);
+            s.set_target(Target::Model(id));
             id
         })
     }
@@ -193,7 +196,7 @@ impl Studio {
         self.edit(|s| {
             s.project.remove_model(id);
             if s.target == Target::Model(id) {
-                s.target = Target::Stage;
+                s.set_target(Target::Stage);
             }
         });
     }

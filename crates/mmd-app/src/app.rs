@@ -534,7 +534,7 @@ impl App {
             wireframe: self.view.wireframe,
             ghost: self.view.ghost,
             hidden: self.view.hide_models,
-            ground: self.studio.target == Target::Stage || self.play.is_some(),
+            finish: self.studio.target == Target::Stage || self.play.is_some(),
         }
     }
 

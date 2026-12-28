@@ -71,8 +71,8 @@ pub struct Shown {
     pub ghost: bool,
     /// Моделей не видно совсем.
     pub hidden: bool,
-    /// Тень на земле: MMD убирает её, пока правят модель.
-    pub ground: bool,
+    /// Контуры и тени: MMD убирает их, пока правят модель.
+    pub finish: bool,
 }
 
 #[derive(Default)]
@@ -216,7 +216,7 @@ impl Cast {
         let tint = (light.color * brightness).clamp(Vec3::ZERO, Vec3::ONE);
         let ground = [tint.x, tint.y, tint.z, ground];
         let shadow = project.shadow_now;
-        let reach = (settings.self_shadow && shadow.mode > 0)
+        let reach = (settings.self_shadow && shadow.mode > 0 && shown.finish)
             .then(|| self.bounds(project))
             .flatten()
             .map(|(min, max)| ((min + max) * 0.5, (min.distance(max) * 0.52).clamp(0.5, 20.0 + shadow.distance * 8000.0)));
@@ -229,9 +229,9 @@ impl Cast {
             actors: &actors,
             light_direction: light.direction,
             light_color: color.into(),
-            ground_shadow: (settings.ground_shadow && shown.ground).then_some(ground),
+            ground_shadow: (settings.ground_shadow && shown.finish).then_some(ground),
             shadow_reach: reach,
-            edges: true,
+            edges: shown.finish,
             wireframe: shown.wireframe,
         };
         renderer.render_stage(queue, encoder, target, &frame);
