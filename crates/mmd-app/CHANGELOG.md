@@ -2,7 +2,7 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-28
 
 - Two looks: one laid out like MikuMikuDance, with the same panels, menus and dialogs in the same places, and a new one with a scene list, an inspector and a timeline at the bottom.
 - Panels of the new look can be dragged by their tabs: next to other panels, into them as tabs, to an edge of the window or out into a window of their own. The arrangement is kept in named layouts; five are ready-made, and you can save your own.
@@ -17,3 +17,5 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Background pictures and videos; the scene itself can be shown on `screen.bmp` textures.
 - Video export to MP4 (H.264) and AVI, with sound; picture export.
 - Rigid bodies and joints can be edited without leaving the program.
+
+This is a test release: work on copies of important projects. There is no Kinect capture and no automatic update yet.
