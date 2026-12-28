@@ -99,6 +99,7 @@ pub struct Scene<'a> {
     pub running: bool,
     /// Дождаться всех картинок: для записи и снимков.
     pub wait: bool,
+    pub smooth: bool,
     /// Собирать изменившиеся эффекты заново.
     pub reload: bool,
     pub options: PrepareOptions,
@@ -414,6 +415,7 @@ impl Effects {
             light_color: light.color,
             shadow: light.reach,
             ground_shadow: light.ground,
+            smooth: scene.smooth,
             edges: scene.shown.finish,
             edge_scale: 1.0,
             time,

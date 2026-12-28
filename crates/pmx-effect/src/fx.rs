@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -126,8 +127,6 @@ pub enum Offscreen {
 pub struct OffscreenPlan {
     /// Что рассказывает о картинке автор эффекта.
     pub about: String,
-    /// Сглаживать края.
-    pub smooth: bool,
     pub clear: [f32; 4],
     pub depth: f32,
     pub rules: Vec<OffscreenRule>,
@@ -152,7 +151,25 @@ pub struct TargetPlan {
     pub size: Size,
     pub levels: u32,
     pub format: D3DFORMAT,
+    /// Сглаживать края (`AntiAlias`). Без указания сглаживаются цели, в которые рисуется сама сцена.
+    pub smooth: Option<bool>,
     pub offscreen: Option<OffscreenPlan>,
+}
+
+/// Цели, в которые сценарии просят нарисовать сцену.
+pub fn exposed(scripts: &[&[Step]]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for script in scripts {
+        let mut now: [Option<&String>; 4] = [None; 4];
+        for step in *script {
+            match step {
+                Step::Target(slot, name) => now[*slot] = name.as_ref(),
+                Step::External => found.extend(now.iter().flatten().map(|n| (*n).clone())),
+                _ => {}
+            }
+        }
+    }
+    found
 }
 
 /// Созданная цель. У глубины картинки нет, только поверхность.
@@ -160,6 +177,10 @@ pub struct TargetPlan {
 pub struct Target {
     pub texture: Option<IDirect3DTexture9>,
     pub surface: IDirect3DSurface9,
+    /// Сглаженная пара: рисуют в неё, потом она сводится в `surface`.
+    pub smooth: Option<IDirect3DSurface9>,
+    /// Уменьшенные копии картинки считаются заново после рисования.
+    pub mips: bool,
     pub size: (u32, u32),
 }
 
@@ -373,7 +394,8 @@ pub fn role(parameter: &Parameter, notes: &Notes) -> Option<Role> {
 pub fn matrix(role: &Role, world: Mat4, view: Mat4, projection: Mat4) -> [f32; 16] {
     let Role::Matrix { world: w, view: v, projection: p, inverse, transpose, .. } = *role else { return Mat4::IDENTITY.to_cols_array() };
     let pick = |on: bool, m: Mat4| if on { m } else { Mat4::IDENTITY };
-    let mut m = pick(p, projection) * pick(v, view) * pick(w, world);
+    // Порядок D3DX: от него зависят последние знаки глубины у совпадающих плоскостей.
+    let mut m = pick(p, projection) * (pick(v, view) * pick(w, world));
     if inverse {
         m = m.inverse();
     }
@@ -432,7 +454,6 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
     let fallback = if depth { D3DFMT_D24S8 } else { D3DFMT_A8R8G8B8 };
     let offscreen = aside.then(|| OffscreenPlan {
         about: notes.text("Description").unwrap_or_default(),
-        smooth: notes.flag("AntiAlias").unwrap_or(false),
         clear: notes.numbers("ClearColor").and_then(|c| c.get(..4)?.try_into().ok()).unwrap_or([0.0, 0.0, 0.0, 1.0]),
         depth: notes.number("ClearDepth").unwrap_or(1.0),
         rules: rules(&notes.text("DefaultEffect").unwrap_or_default())
@@ -453,6 +474,7 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
         size,
         levels: notes.number("Miplevels").or_else(|| notes.number("Levels")).map_or(1, |n| n.max(0.0) as u32),
         format: notes.text("Format").and_then(|f| format(&f)).unwrap_or(fallback),
+        smooth: notes.flag("AntiAlias").or(aside.then_some(false)),
         offscreen,
     })
 }

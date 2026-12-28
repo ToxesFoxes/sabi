@@ -99,6 +99,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         light_color: [0.6; 3],
         shadow: None,
         ground_shadow: None,
+        smooth: true,
         edges: false,
         edge_scale: 1.0,
         time: 0.0,

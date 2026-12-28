@@ -143,6 +143,8 @@ pub struct Frame<'a> {
     pub shadow: Option<(Vec3, f32)>,
     /// Цвет тени на полу.
     pub ground_shadow: Option<[f32; 4]>,
+    /// Сглаживать края.
+    pub smooth: bool,
     pub edges: bool,
     pub edge_scale: f32,
     /// Часы и время движения, секунды, и сколько прошло с прошлого кадра.
@@ -224,27 +226,35 @@ pub struct Engine {
     cloths: HashMap<usize, IDirect3DTexture9>,
     white: IDirect3DTexture9,
     main: Option<Main>,
-    /// Сглаженные поверхности для сторонних кадров, по размеру и виду точек.
-    smooth: RefCell<HashMap<(u32, u32, u32), (IDirect3DSurface9, IDirect3DSurface9)>>,
+    /// Глубина для сторонних кадров, по размеру.
+    depths: RefCell<HashMap<(u32, u32), Target>>,
     /// Цели, общие для нескольких эффектов (`shared`).
     shared: RefCell<HashMap<String, Target>>,
     shadow: Target,
-    shadow_depth: IDirect3DSurface9,
-    /// Цель, которую сценарии считают основной, и её размер.
-    current: RefCell<Option<Target>>,
-    current_depth: RefCell<Option<IDirect3DSurface9>>,
+    shadow_depth: Target,
+    /// Куда рисовать следующему проходу. Устройству это сообщается перед самим рисованием.
+    place: RefCell<Option<Place>>,
+    moved: Cell<bool>,
+    smooth: Cell<bool>,
+    /// Цели, в которые рисуют сейчас: сглаженные ещё надо свести.
+    drawn: RefCell<Vec<Target>>,
     viewport: Cell<(u32, u32)>,
     // Библиотека хранит общие значения эффектов и потому уходит последней.
     d3dx: D3dx,
 }
 
+/// Цели рисования: до четырёх картинок сразу и глубина к ним.
+#[derive(Clone)]
+struct Place {
+    colors: [Option<Target>; 4],
+    depth: Target,
+}
+
 struct Main {
     size: (u32, u32),
-    samples: D3DMULTISAMPLE_TYPE,
-    color: IDirect3DSurface9,
-    depth: IDirect3DSurface9,
-    /// Без сглаживания: отсюда кадр читается.
-    flat: IDirect3DSurface9,
+    smooth: bool,
+    color: Target,
+    depth: Target,
     memory: IDirect3DSurface9,
 }
 
@@ -322,9 +332,16 @@ impl Engine {
                     std::ptr::null_mut(),
                 )
             })?;
-            let shadow = Target { surface: shadow_texture.GetSurfaceLevel(0)?, texture: Some(shadow_texture), size: (SHADOW, SHADOW) };
+            let shadow = Target {
+                surface: shadow_texture.GetSurfaceLevel(0)?,
+                texture: Some(shadow_texture),
+                smooth: None,
+                mips: false,
+                size: (SHADOW, SHADOW),
+            };
             let raw = d3dx.effect_from_source(&device, include_str!("basic.fx")).map_err(Failure::Problem)?;
-            let shadow_depth = depth_surface(&device, (SHADOW, SHADOW), D3DFMT_D24X8, D3DMULTISAMPLE_NONE)?;
+            let surface = depth_surface(&device, (SHADOW, SHADOW), D3DFMT_D24X8, D3DMULTISAMPLE_NONE)?;
+            let shadow_depth = Target { texture: None, surface, smooth: None, mips: false, size: (SHADOW, SHADOW) };
             let engine = Self {
                 mesh_layout: device.CreateVertexDeclaration(mesh.as_ptr())?,
                 quad_layout: device.CreateVertexDeclaration(quad.as_ptr())?,
@@ -334,12 +351,14 @@ impl Engine {
                 cloths: HashMap::new(),
                 white: upload(&device, 1, 1, &[[255u8; 4]])?,
                 main: None,
-                smooth: RefCell::default(),
+                depths: RefCell::default(),
                 shared: RefCell::default(),
                 shadow,
                 shadow_depth,
-                current: RefCell::default(),
-                current_depth: RefCell::default(),
+                place: RefCell::default(),
+                moved: Cell::new(false),
+                smooth: Cell::new(true),
+                drawn: RefCell::default(),
                 viewport: Cell::new((1, 1)),
                 d3dx,
                 device,
@@ -357,7 +376,7 @@ impl Engine {
     /// Забыть общие картинки эффектов: их создадут заново.
     pub fn forget_shared(&mut self) {
         self.shared.borrow_mut().clear();
-        self.smooth.borrow_mut().clear();
+        self.depths.borrow_mut().clear();
     }
 
     /// Задать сетку объекта. `more` — развёртки со второй по четвёртую, по одной записи на вершину.
@@ -454,12 +473,10 @@ impl Engine {
                 }
             }
         }
-        // Обработка кадра читает картинку, а сглаженную поверхность прочитать нельзя.
-        let scripted = used.iter().any(|(_, e)| e.order != Order::Object || e.techniques.iter().any(|t| !t.script.is_empty()));
-        let samples = if scripted { D3DMULTISAMPLE_NONE } else { D3DMULTISAMPLE_4_SAMPLES };
-        if self.main.as_ref().is_none_or(|m| m.size != size || m.samples != samples) {
+        self.smooth.set(frame.smooth);
+        if self.main.as_ref().is_none_or(|m| m.size != size || m.smooth != frame.smooth) {
             self.main = None;
-            self.main = Some(self.targets(size, samples).or_else(|_| self.targets(size, D3DMULTISAMPLE_NONE))?);
+            self.main = Some(self.targets(size, frame.smooth)?);
         }
         if frame.edges {
             for object in frame.objects.iter().filter(|o| o.shown) {
@@ -471,29 +488,40 @@ impl Engine {
         let scene = Scene { world: Mat4::IDENTITY, view: frame.lens.view, projection: frame.lens.projection, light_view, light_projection };
 
         unsafe { self.device.BeginScene()? };
-        let result = self.draw_frame(main, frame, &used, &scene);
+        let result = self.draw_frame(main, frame, &used, &scene).and_then(|()| self.settle());
         unsafe { self.device.EndScene()? };
-        *self.current.borrow_mut() = None;
-        *self.current_depth.borrow_mut() = None;
+        *self.place.borrow_mut() = None;
+        self.drawn.borrow_mut().clear();
         result?;
 
         unsafe {
-            self.device.StretchRect(&main.color, std::ptr::null(), &main.flat, std::ptr::null(), D3DTEXF_NONE)?;
-            self.device.GetRenderTargetData(&main.flat, &main.memory)?;
+            self.device.GetRenderTargetData(&main.color.surface, &main.memory)?;
             read(&main.memory, size, 4)
         }
     }
 
-    fn targets(&self, size: (u32, u32), samples: D3DMULTISAMPLE_TYPE) -> Result<Main, Failure> {
+    fn targets(&self, size: (u32, u32), smooth: bool) -> Result<Main, Failure> {
         let target = |samples| color_surface(&self.device, size, D3DFMT_A8R8G8B8, samples);
+        let color = Target {
+            texture: None,
+            surface: target(D3DMULTISAMPLE_NONE)?,
+            smooth: smooth.then(|| target(D3DMULTISAMPLE_4_SAMPLES).ok()).flatten(),
+            mips: false,
+            size,
+        };
         Ok(Main {
             size,
-            samples,
-            color: target(samples)?,
-            depth: depth_surface(&self.device, size, D3DFMT_D24S8, samples)?,
-            flat: target(D3DMULTISAMPLE_NONE)?,
+            smooth,
+            color,
+            depth: self.make_depth(size, D3DFMT_D24S8)?,
             memory: memory_surface(&self.device, size, D3DFMT_A8R8G8B8)?,
         })
+    }
+
+    fn make_depth(&self, size: (u32, u32), format: D3DFORMAT) -> Result<Target, Failure> {
+        let surface = depth_surface(&self.device, size, format, D3DMULTISAMPLE_NONE)?;
+        let smooth = depth_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok();
+        Ok(Target { texture: None, surface, smooth, mips: false, size })
     }
 
     /// Контур MMD — оболочка, раздутая на постоянную толщину в точках экрана.
@@ -548,8 +576,7 @@ impl Engine {
                 self.draw_aside(frame, *owner, effect, plan, scene)?;
             }
         }
-        let back = Target { texture: None, surface: main.color.clone(), size: main.size };
-        self.aim(&back, &main.depth)?;
+        self.aim(&main.color, &main.depth);
         let [r, g, b] = frame.background;
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 1.0], 1.0)?;
         let of = |order: Order| -> Vec<(usize, &Rc<Effect>)> {
@@ -579,33 +606,15 @@ impl Engine {
             }
             paints.push(paint);
         }
-        let smooth = if aside.smooth { self.smooth_surfaces(target.size, plan.format) } else { None };
-        let (surface, depth) = match &smooth {
-            Some((color, depth)) => (Target { texture: None, surface: color.clone(), size: target.size }, depth.clone()),
-            None => (target.clone(), depth_surface(&self.device, target.size, D3DFMT_D24S8, D3DMULTISAMPLE_NONE)?),
+        let known = self.depths.borrow().get(&target.size).cloned();
+        let depth = match known {
+            Some(depth) => depth,
+            None => self.make_depth(target.size, D3DFMT_D24S8)?,
         };
-        self.aim(&surface, &depth)?;
+        self.depths.borrow_mut().insert(target.size, depth.clone());
+        self.aim(&target, &depth);
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, aside.clear, aside.depth)?;
-        self.draw_objects(frame, Some(owner), &paints, scene)?;
-        if smooth.is_some() {
-            unsafe { self.device.StretchRect(&surface.surface, std::ptr::null(), &target.surface, std::ptr::null(), D3DTEXF_NONE)? };
-        }
-        if let Some(texture) = target.texture.filter(|_| plan.levels != 1) {
-            unsafe { texture.GenerateMipSubLevels() };
-        }
-        Ok(())
-    }
-
-    /// Сглаженные цвет и глубина такого размера, если видеокарта умеет.
-    fn smooth_surfaces(&self, size: (u32, u32), format: D3DFORMAT) -> Option<(IDirect3DSurface9, IDirect3DSurface9)> {
-        let key = (size.0, size.1, format.0 as u32);
-        if let Some(made) = self.smooth.borrow().get(&key) {
-            return Some(made.clone());
-        }
-        let color = color_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok()?;
-        let depth = depth_surface(&self.device, size, D3DFMT_D24S8, D3DMULTISAMPLE_4_SAMPLES).ok()?;
-        self.smooth.borrow_mut().insert(key, (color.clone(), depth.clone()));
-        Some((color, depth))
+        self.draw_objects(frame, Some(owner), &paints, scene)
     }
 
     /// Последний эффект списка обрабатывает то, что нарисовали предыдущие.
@@ -685,29 +694,67 @@ impl Engine {
     }
 
     fn clear(&self, what: i32, with: [f32; 4], depth: f32) -> Result<(), Failure> {
+        self.bind()?;
         unsafe { self.device.Clear(0, std::ptr::null(), what as u32, color(with), depth, 0)? };
         Ok(())
     }
 
     /// Рисовать теперь сюда. Эту цель сценарии называют пустым именем.
-    fn aim(&self, target: &Target, depth: &IDirect3DSurface9) -> Result<(), Failure> {
+    fn aim(&self, target: &Target, depth: &Target) {
+        *self.place.borrow_mut() = Some(Place { colors: [Some(target.clone()), None, None, None], depth: depth.clone() });
+        self.moved.set(true);
+        self.viewport.set(target.size);
+    }
+
+    fn turn(&self, change: impl FnOnce(&mut Place)) {
+        if let Some(place) = self.place.borrow_mut().as_mut() {
+            change(place);
+            self.moved.set(true);
+        }
+    }
+
+    /// Сообщить устройству, куда рисовать. Сглаживание у всех целей и глубины должно быть одинаковым.
+    fn bind(&self) -> Result<(), Failure> {
+        if !self.moved.replace(false) {
+            return Ok(());
+        }
+        self.settle()?;
+        let place = self.place.borrow();
+        let Some(Place { colors, depth }) = place.as_ref() else { return Ok(()) };
+        let smooth = depth.smooth.as_ref().filter(|_| self.smooth.get() && colors.iter().flatten().all(|c| c.smooth.is_some()));
         unsafe {
             for i in 1..4 {
                 self.device.SetRenderTarget(i, None)?;
             }
             // Глубина снимается первой: старая может не подойти к новой цели по размеру.
             self.device.SetDepthStencilSurface(None)?;
-            self.device.SetRenderTarget(0, &target.surface)?;
-            self.device.SetDepthStencilSurface(depth)?;
+            for (i, color) in colors.iter().enumerate() {
+                let Some(color) = color else { continue };
+                let surface = color.smooth.as_ref().filter(|_| smooth.is_some()).unwrap_or(&color.surface);
+                self.device.SetRenderTarget(i as u32, surface)?;
+            }
+            self.device.SetDepthStencilSurface(smooth.unwrap_or(&depth.surface))?;
         }
-        *self.current.borrow_mut() = Some(target.clone());
-        *self.current_depth.borrow_mut() = Some(depth.clone());
-        self.viewport.set(target.size);
+        let pair = |c: &Target| Target { smooth: c.smooth.clone().filter(|_| smooth.is_some()), ..c.clone() };
+        self.drawn.borrow_mut().extend(colors.iter().flatten().map(pair));
+        Ok(())
+    }
+
+    /// Свести нарисованное со сглаживанием в обычные картинки.
+    fn settle(&self) -> Result<(), Failure> {
+        for target in self.drawn.borrow_mut().drain(..) {
+            if let Some(smooth) = &target.smooth {
+                unsafe { self.device.StretchRect(smooth, std::ptr::null(), &target.surface, std::ptr::null(), D3DTEXF_NONE)? };
+            }
+            if let Some(texture) = target.texture.as_ref().filter(|_| target.mips) {
+                unsafe { texture.GenerateMipSubLevels() };
+            }
+        }
         Ok(())
     }
 
     fn draw_shadow_map(&self, frame: &Frame, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
-        self.aim(&self.shadow, &self.shadow_depth)?;
+        self.aim(&self.shadow, &self.shadow_depth);
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [1.0; 4], 1.0)?;
         self.cull(D3DCULL_NONE)?;
         for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.cast_shadow) {
@@ -890,6 +937,7 @@ impl Engine {
         geometry: &dyn Fn(usize) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
         let pass = |i: usize| {
+            self.bind()?;
             let mut result = Ok(());
             effect.raw.with_pass(technique.handle, i, || {
                 result = if technique.passes[i].buffer { self.draw_quad() } else { geometry(i) };
@@ -899,9 +947,7 @@ impl Engine {
         if technique.script.is_empty() {
             return (0..technique.passes.len()).try_for_each(pass);
         }
-        let home = self.current.borrow().clone();
-        let home_depth = self.current_depth.borrow().clone();
-        let (Some(home), Some(home_depth)) = (home, home_depth) else { return Ok(()) };
+        let Some(home) = self.place.borrow().clone() else { return Ok(()) };
         let number = |name: &str| effect.raw.parameter(name).map(|p| effect.raw.numbers(&p)).unwrap_or_default();
         let (mut clear_color, mut clear_depth) = ([1.0; 4], 1.0);
         let mut loops: Vec<(usize, usize, usize)> = Vec::new();
@@ -911,19 +957,16 @@ impl Engine {
             match step {
                 Step::Target(slot, name) => {
                     let target = name.as_ref().and_then(|n| effect.targets.borrow().get(n).cloned());
-                    let target = if *slot == 0 { Some(target.unwrap_or_else(|| home.clone())) } else { target };
-                    unsafe { self.device.SetRenderTarget(*slot as u32, target.as_ref().map(|t| &t.surface))? };
-                    if let Some(target) = target.filter(|_| *slot == 0) {
+                    let target = target.or_else(|| home.colors[*slot].clone());
+                    if let Some(target) = target.as_ref().filter(|_| *slot == 0) {
                         self.viewport.set(target.size);
                         self.set_viewport(effect);
-                        *self.current.borrow_mut() = Some(target);
                     }
+                    self.turn(|p| p.colors[*slot] = target);
                 }
                 Step::Depth(name) => {
-                    let depth = name.as_ref().and_then(|n| effect.targets.borrow().get(n).map(|t| t.surface.clone()));
-                    let depth = depth.unwrap_or_else(|| home_depth.clone());
-                    unsafe { self.device.SetDepthStencilSurface(&depth)? };
-                    *self.current_depth.borrow_mut() = Some(depth);
+                    let depth = name.as_ref().and_then(|n| effect.targets.borrow().get(n).cloned());
+                    self.turn(|p| p.depth = depth.unwrap_or_else(|| home.depth.clone()));
                 }
                 Step::ClearColorFrom(name) => {
                     if let Some(c) = number(name).get(..4).and_then(|c| c.try_into().ok()) {
@@ -975,7 +1018,11 @@ impl Engine {
                 }
             }
         }
-        self.aim(&home, &home_depth)
+        if let Some(target) = &home.colors[0] {
+            self.viewport.set(target.size);
+        }
+        self.turn(|p| *p = home);
+        Ok(())
     }
 
     fn draw_quad(&self) -> Result<(), Failure> {
@@ -1016,7 +1063,7 @@ impl Engine {
 
     fn make_target(&self, plan: &fx::TargetPlan, size: (u32, u32)) -> Result<Target, Failure> {
         if plan.depth {
-            return Ok(Target { texture: None, surface: depth_surface(&self.device, size, plan.format, D3DMULTISAMPLE_NONE)?, size });
+            return self.make_depth(size, plan.format);
         }
         let usage = D3DUSAGE_RENDERTARGET | if plan.levels == 1 { 0 } else { D3DUSAGE_AUTOGENMIPMAP };
         let levels = u32::from(plan.levels == 1);
@@ -1027,10 +1074,15 @@ impl Engine {
             })
         };
         // Редкий вид точек видеокарта может не уметь.
-        let texture = make(plan.format).or_else(|_| make(D3DFMT_A8R8G8B8))?;
+        let (texture, format) = match make(plan.format) {
+            Ok(texture) => (texture, plan.format),
+            Err(_) => (make(D3DFMT_A8R8G8B8)?, D3DFMT_A8R8G8B8),
+        };
         let surface = unsafe { texture.GetSurfaceLevel(0)? };
         unsafe { self.device.ColorFill(&surface, std::ptr::null(), 0)? };
-        Ok(Target { texture: Some(texture), surface, size })
+        let smooth =
+            plan.smooth.unwrap_or(false).then(|| color_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok()).flatten();
+        Ok(Target { texture: Some(texture), surface, smooth, mips: plan.levels != 1, size })
     }
 
     fn set_matrices(&self, effect: &Effect, scene: &Scene) {
@@ -1379,6 +1431,10 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
             Ok(texture) => raw.set_texture(&parameter, Some(&texture)),
             Err(message) => problems.push(format!("{name}: {message}")),
         }
+    }
+    let scene = fx::exposed(&techniques.iter().map(|t| t.script.as_slice()).collect::<Vec<_>>());
+    for plan in &mut plans {
+        plan.smooth.get_or_insert(scene.contains(&plan.parameter.name));
     }
     Effect { raw, path: path.to_owned(), order, roles, techniques, plans, targets: RefCell::default(), animated, problems }
 }

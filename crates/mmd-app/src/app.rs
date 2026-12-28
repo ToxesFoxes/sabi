@@ -474,6 +474,7 @@ impl App {
                 frame: self.studio.frame(),
                 running: self.play.is_some() || self.writing,
                 wait: self.headless || self.writing,
+                smooth: self.settings.antialias,
                 reload: self.settings.effects_reload,
                 options: self.options(),
             };
