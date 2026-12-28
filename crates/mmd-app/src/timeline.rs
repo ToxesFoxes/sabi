@@ -171,6 +171,9 @@ pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
     list.into_iter().map(|(name, kind)| (name.to_owned(), kind)).chain(accessories).chain([all]).collect()
 }
 
+/// Светлая кромка ключа в прежнем виде.
+const YELLOW: Color32 = Color32::from_rgb(255, 255, 0);
+
 fn diamond(centre: Pos2, size: f32, fill: Color32, line: Color32) -> Shape {
     let points = [vec2(0.0, -size), vec2(size, 0.0), vec2(0.0, size), vec2(-size, 0.0)].map(|v| centre + v).to_vec();
     Shape::convex_polygon(points, fill, Stroke::new(1.0, line))
@@ -323,12 +326,19 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
                 })
             });
             if physical && look.gothic {
-                for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
-                    marks.push(Shape::line_segment([at - d, at + d], Stroke::new(2.0, fill)));
+                // Как и у ромба, левая верхняя кромка светится жёлтым.
+                for (shift, color) in [(vec2(-1.0, 0.0), YELLOW), (egui::Vec2::ZERO, fill)] {
+                    for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
+                        marks.push(Shape::line_segment([at + shift - d, at + shift + d], Stroke::new(1.8, color)));
+                    }
                 }
                 continue;
             }
             marks.push(diamond(at, (size.x.min(size.y) * 0.5 - 1.0).clamp(3.0, 6.0), fill, look.keys[3]));
+            if look.gothic {
+                let r = (size.x.min(size.y) * 0.5 - 1.0).clamp(3.0, 6.0);
+                marks.push(Shape::line_segment([at - vec2(r, 0.0), at - vec2(0.0, r)], Stroke::new(1.0, YELLOW)));
+            }
         }
     }
     grid.extend(marks);

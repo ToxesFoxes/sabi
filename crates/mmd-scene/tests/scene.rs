@@ -347,3 +347,20 @@ fn old_projects_open_with_their_models() {
         assert_eq!((project.settings.from, project.settings.to), (0, 733));
     }
 }
+
+/// Записанный ключ остаётся выбранным, прежний выбор снимается, и панель кривой правит именно его.
+#[test]
+fn a_written_key_is_selected_and_takes_the_curve() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    turn(&mut s, 1, 20, 0.0);
+    let chosen: Vec<_> = s.model().unwrap().bones[1].selected().map(|(f, _)| f).collect();
+    assert_eq!(chosen, [20]);
+    assert_eq!(s.selected_curves(), [vec![mmd_scene::LINEAR; 4]]);
+    s.set_selected_curves(&[None, None, None, Some([1, 2, 3, 4])]);
+    let bone = &s.model().unwrap().bones[1];
+    assert_eq!(bone.get(20).unwrap().value.curves[3], [1, 2, 3, 4]);
+    assert_eq!(bone.get(10).unwrap().value.curves[3], mmd_scene::LINEAR);
+    s.clear_key_selection();
+    assert!(s.selected_curves().is_empty());
+}

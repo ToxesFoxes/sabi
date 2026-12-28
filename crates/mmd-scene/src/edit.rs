@@ -101,6 +101,13 @@ impl Studio {
         self.lanes_mut().into_iter().for_each(|(_, lane)| lane.set_selected(false, &|_| true));
     }
 
+    /// Как в MMD: только что записанные ключи остаются выбранными, а прежний выбор снимается.
+    fn choose_new(&mut self, new: impl Fn(Channel) -> bool) {
+        let at = self.at();
+        self.lanes_mut().into_iter().for_each(|(c, lane)| lane.set_selected(false, &|f| f != at || !new(c)));
+        self.lanes_mut().into_iter().filter(|(c, _)| new(*c)).for_each(|(_, lane)| lane.set_selected(true, &|f| f == at));
+    }
+
     /// Выбрать ключи отрезка кадров в строках этого вида.
     pub fn select_range(&mut self, kind: RangeKind, from: u32, to: u32, add: bool) {
         if !add {
@@ -246,6 +253,8 @@ impl Studio {
                 m.now.changed[bone] = false;
             }
         }
+        let written = m.selected.clone();
+        self.choose_new(|c| matches!(c, Channel::Bone(b) if written[b]));
     }
 
     pub fn register_morph(&mut self, morph: usize) {
@@ -255,10 +264,12 @@ impl Studio {
         {
             track.set(frame, *weight);
         }
+        self.choose_new(|c| c == Channel::Morph(morph));
     }
 
     pub fn register_all_morphs(&mut self) {
         (0..self.model().map_or(0, |m| m.morphs.len())).for_each(|morph| self.register_morph(morph));
+        self.choose_new(|c| matches!(c, Channel::Morph(_)));
     }
 
     pub fn register_show(&mut self) {
@@ -266,6 +277,7 @@ impl Studio {
         if let Some(m) = self.model_mut() {
             m.show.set(frame, m.now.show.clone());
         }
+        self.choose_new(|c| c == Channel::Show);
     }
 
     pub fn register_camera(&mut self, curves: Option<[Curve; 6]>) {
@@ -273,18 +285,22 @@ impl Studio {
         let mut value = self.project.camera_now;
         value.curves = curves.unwrap_or_else(|| self.project.camera.get(frame).map_or([crate::project::LINEAR; 6], |k| k.value.curves));
         self.project.camera.set(frame, value);
+        self.choose_new(|c| c == Channel::Camera);
     }
 
     pub fn register_light(&mut self) {
         self.project.light.set(self.at(), self.project.light_now);
+        self.choose_new(|c| c == Channel::Light);
     }
 
     pub fn register_shadow(&mut self) {
         self.project.shadow.set(self.at(), self.project.shadow_now);
+        self.choose_new(|c| c == Channel::Shadow);
     }
 
     pub fn register_gravity(&mut self) {
         self.project.gravity.set(self.at(), self.project.gravity_now);
+        self.choose_new(|c| c == Channel::Gravity);
     }
 
     pub fn register_accessory(&mut self) {
@@ -292,6 +308,8 @@ impl Studio {
         if let Some(a) = self.accessory.and_then(|id| self.project.accessory_mut(id)) {
             a.track.set(frame, a.now);
         }
+        let own = self.accessory;
+        self.choose_new(|c| own.is_some_and(|id| c == Channel::Accessory(id)));
     }
 
     // ─────────────── поза ───────────────
@@ -474,6 +492,26 @@ impl Studio {
             let frame = self.curve_frame(Channel::Bone(bone));
             if let (Some(frame), Some(m)) = (frame, self.model_mut()) {
                 m.bones[bone].each(|f, _| f == frame, |k| apply(&mut k.value.curves));
+            }
+        }
+    }
+
+    /// Кривые выбранных на шкале ключей: камеры или костей модели.
+    pub fn selected_curves(&self) -> Vec<Vec<Curve>> {
+        match self.model() {
+            Some(m) => m.bones.iter().flat_map(|t| t.selected()).map(|(_, k)| k.curves.to_vec()).collect(),
+            None => self.project.camera.selected().map(|(_, k)| k.curves.to_vec()).collect(),
+        }
+    }
+
+    /// Задать кривые выбранным на шкале ключам. `None` в списке — не менять.
+    pub fn set_selected_curves(&mut self, curves: &[Option<Curve>]) {
+        let apply = |own: &mut [Curve]| own.iter_mut().zip(curves).for_each(|(own, new)| *own = new.unwrap_or(*own));
+        if self.target == Target::Stage {
+            self.project.camera.each(|_, k| k.selected, |k| apply(&mut k.value.curves));
+        } else if let Some(m) = self.model_mut() {
+            for track in &mut m.bones {
+                track.each(|_, k| k.selected, |k| apply(&mut k.value.curves));
             }
         }
     }

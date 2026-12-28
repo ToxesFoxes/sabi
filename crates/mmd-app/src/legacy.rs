@@ -176,7 +176,7 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         chosen_name: colors.chosen_name(),
         header: colors.names()[0],
         number: colors.name(),
-        keys: [Color32::from_rgb(230, 30, 60), Color32::WHITE, Color32::from_gray(128), Color32::from_rgb(200, 190, 0)],
+        keys: [Color32::from_rgb(230, 30, 60), Color32::WHITE, Color32::from_gray(128), Color32::from_rgb(160, 150, 0)],
         cell: vec2(13.0, 14.0),
         font: theme::names(12.0),
         gothic: true,
@@ -382,16 +382,17 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
     if c.check(144.0, h - 105.0, 68.0, t!("авто"), app.settings.auto_curve, true) {
         app.run(C::AutoCurve, &c.ui.ctx().clone());
     }
-    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, true).clicked() {
+    let lines = curve::shown(app).len();
+    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, lines == 1).clicked() {
         app.curves.copied = Some(curve::now(app));
     }
     let copied = app.curves.copied;
-    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some()).clicked()
+    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some() && lines > 0).clicked()
         && let Some(copied) = copied
     {
         curve::set(app, copied, true);
     }
-    if c.button(c.at(144.0, h - 26.0, 63.0, 18.0), t!("прямая"), false, true).clicked() {
+    if c.button(c.at(144.0, h - 26.0, 63.0, 18.0), t!("прямая"), false, lines > 0).clicked() {
         curve::set(app, mmd_scene::LINEAR, true);
     }
 }
