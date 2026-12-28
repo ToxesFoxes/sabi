@@ -1,7 +1,7 @@
 //! Снимок окна без самого окна: `SABI_FILES` — что открыть (через `;`), `SABI_SHOT` — куда положить картинку.
 //! Без этих переменных тест ничего не делает.
 
-use eframe::egui::{self, vec2};
+use eframe::egui::{self, pos2, vec2};
 use egui_kittest::Harness;
 use mmd_app::command::Command;
 use mmd_app::settings::{Look, Settings};
@@ -14,7 +14,10 @@ fn shot() {
     let files = get("SABI_FILES").unwrap_or_default().split(';').filter(|f| !f.is_empty()).map(Into::into).collect();
     let settings = std::env::temp_dir().join(format!("sabi-shot-{}.json", std::process::id()));
     let look = if get("SABI_LOOK").as_deref() == Some("new") { Look::Modern } else { Look::Legacy };
-    let own = Settings { language: get("SABI_LANG").unwrap_or_else(|| "en".into()), look, ..Settings::default() };
+    let mut own = Settings { language: get("SABI_LANG").unwrap_or_else(|| "en".into()), look, ..Settings::default() };
+    if let Some(layout) = get("SABI_LAYOUT") {
+        own.layouts.current = layout;
+    }
     own.save(&settings).unwrap();
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
     let launch = Launch { files, settings: Some(settings.clone()), headless: true };
@@ -45,6 +48,16 @@ fn shot() {
     harness.step();
     harness.state_mut().rest(get("SABI_REST").and_then(|s| s.parse().ok()).unwrap_or(3.0));
     (0..5).for_each(|_| harness.step());
+    // Перенос панели, пойманный на полпути: «откуда x, y, куда x, y».
+    if let Some(way) = get("SABI_DRAG") {
+        let n: Vec<f32> = way.split(',').map(|v| v.parse().unwrap()).collect();
+        harness.drag_at(pos2(n[0], n[1]));
+        harness.step();
+        for part in [0.5, 1.0] {
+            harness.hover_at(pos2(n[0], n[1]).lerp(pos2(n[2], n[3]), part));
+            (0..2).for_each(|_| harness.step());
+        }
+    }
     harness.render().unwrap().save(out).unwrap();
     let _ = std::fs::remove_file(settings);
 }

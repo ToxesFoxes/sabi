@@ -6,16 +6,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use mmd_app::command::Command;
+use mmd_app::layouts::PANELS;
 use mmd_app::settings::{Look, Settings};
 use mmd_app::{App, Launch};
 use mmd_format::pmx::{
     BodyMode, BodyShape, Bone, BoneFlags, DisplayFrame, FrameItem, Material, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody, Toon, Vertex,
 };
 use mmd_scene::Target;
+use sabi_ui::dock::{Dock, Float, row, tabs};
 
 /// Видеокарта одна на все тесты: по очереди быстрее, чем все сразу.
 static GPU: Mutex<()> = Mutex::new(());
@@ -114,6 +116,7 @@ fn window(folder: &Folder, files: Vec<PathBuf>, settings: &Settings) -> Harness<
     let mut harness = Harness::builder()
         .with_size(vec2(1584.0, 961.0))
         .with_max_steps(4)
+        .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
         .wgpu()
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
@@ -295,7 +298,7 @@ fn keys_are_chosen_and_moved_on_the_timeline() {
     h.state_mut().studio_mut().seek(5.0);
     h.step();
     run(&mut h, Command::Register);
-    let cells = h.get_by_label("шкала кадров").rect();
+    let cells = h.get_by_role_and_label(Role::Unknown, "шкала кадров").rect();
     // Ширина кадра — 12 точек, высота строки — 20; первая строка — главная кость.
     let at = |frame: f32| cells.left_top() + vec2((frame + 0.5) * 12.0, 10.0);
     h.hover_at(at(5.0));
@@ -462,4 +465,182 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     h.state_mut().open_file(&project, &ctx);
     wait(&mut h);
     assert_eq!(green(&mut h, &folder), all, "назначения прочитаны вместе с проектом");
+}
+
+/// Место вкладки панели на экране.
+fn tab(h: &Harness<App>, name: &str) -> Option<Rect> {
+    h.query_by_role_and_label(Role::Tab, name).map(|n| n.rect())
+}
+
+fn at(h: &Harness<App>, name: &str) -> Rect {
+    tab(h, name).unwrap_or_else(|| panic!("нет панели «{name}»"))
+}
+
+/// Перетащить мышью.
+fn pull(h: &mut Harness<App>, from: Pos2, to: Pos2) {
+    h.drag_at(from);
+    h.step();
+    for part in [0.3, 0.7, 1.0] {
+        h.hover_at(from.lerp(to, part));
+        h.step();
+    }
+    h.drop_at(to);
+    (0..3).for_each(|_| h.step());
+}
+
+fn choose(h: &mut Harness<App>, layout: &str, item: &str) {
+    click(h, &format!("макет: {layout}"));
+    click(h, item);
+}
+
+fn written(folder: &Folder) -> Settings {
+    Settings::load(&folder.file("настройки.json"))
+}
+
+#[test]
+fn panels_are_dragged_and_stay_where_they_were_put() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("панели");
+    let mut h = with_model(&folder, Look::Modern);
+    // К нижнему краю картинки: список сцены встаёт под неё.
+    let (scene, view) = (at(&h, "сцена"), at(&h, "картинка"));
+    pull(&mut h, scene.center(), pos2(view.left() + 400.0, 600.0));
+    let (scene, view) = (at(&h, "сцена"), at(&h, "картинка"));
+    assert!(scene.top() > 300.0 && (scene.left() - view.left()).abs() < 1.0, "сцена {scene:?}, картинка {view:?}");
+    assert!(view.left() < 10.0, "освободившееся место досталось картинке");
+    // В середину другой панели: вкладкой к ней.
+    let properties = at(&h, "свойства");
+    pull(&mut h, scene.center(), properties.center() + vec2(60.0, 250.0));
+    let scene = at(&h, "сцена");
+    assert!((scene.top() - properties.top()).abs() < 1.0 && scene.left() > properties.left(), "сцена {scene:?}");
+    // Перестановка вкладок и край всего окна.
+    pull(&mut h, scene.center(), properties.left_center() + vec2(4.0, 0.0));
+    assert!(at(&h, "сцена").left() < at(&h, "свойства").left());
+    let curve = at(&h, "кривые");
+    pull(&mut h, curve.center(), pos2(3.0, 400.0));
+    assert!(at(&h, "кривые").left() < 10.0 && at(&h, "кривые").top() < 100.0);
+    // Граница: картинка отдаёт место соседу.
+    let before = at(&h, "картинка").left();
+    pull(&mut h, pos2(before - 4.5, 400.0), pos2(before + 95.5, 400.0));
+    let after = at(&h, "картинка").left();
+    assert!((after - before - 100.0).abs() < 2.0, "{before} → {after}");
+    // Escape отменяет перенос.
+    let place = at(&h, "кривые");
+    h.drag_at(place.center());
+    h.step();
+    h.hover_at(pos2(800.0, 400.0));
+    h.step();
+    h.key_press(Key::Escape);
+    h.step();
+    h.drop_at(pos2(800.0, 400.0));
+    (0..2).for_each(|_| h.step());
+    assert_eq!(at(&h, "кривые"), place);
+
+    // Новый запуск: всё там же, а сброс возвращает обычный вид.
+    let places = |h: &Harness<App>| ["картинка", "кривые", "сцена", "шкала кадров"].map(|n| at(h, n));
+    let (own, last) = (written(&folder), places(&h));
+    drop(h);
+    let mut h = window(&folder, Vec::new(), &own);
+    assert_eq!(places(&h), last);
+    choose(&mut h, "обычный *", "вернуть как было");
+    assert!(at(&h, "сцена").left() < 10.0 && at(&h, "кривые").top() > 500.0);
+}
+
+#[test]
+fn layouts_are_chosen_saved_and_locked() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("макеты");
+    let mut h = with_model(&folder, Look::Modern);
+    choose(&mut h, "обычный", "позы и лицо");
+    assert!(tab(&h, "лицо").is_some() && tab(&h, "свойства").is_none());
+    // Крестик закрывает панель.
+    let model = at(&h, "модель");
+    h.hover_at(model.center());
+    h.step();
+    click(&mut h, "× модель");
+    assert!(tab(&h, "модель").is_none());
+    choose(&mut h, "позы и лицо *", "сохранить как…");
+    assert!(h.query_by_role_and_label(Role::TextInput, "название макета").is_some());
+    h.get_by_role_and_label(Role::TextInput, "название макета").type_text("мой");
+    (0..2).for_each(|_| h.step());
+    // Первая кнопка с таким названием — «сохранить проект» на панели инструментов.
+    h.query_all_by_role_and_label(Role::Button, "сохранить").last().expect("кнопка окна").click();
+    (0..2).for_each(|_| h.step());
+    assert_eq!(written(&folder).layouts.current, "мой");
+    choose(&mut h, "мой", "позы и лицо");
+    assert!(tab(&h, "модель").is_some(), "готовый макет остался каким был");
+    choose(&mut h, "позы и лицо", "мой");
+    assert!(tab(&h, "модель").is_none());
+
+    // Двойной щелчок разворачивает панель и возвращает её.
+    let face = at(&h, "лицо");
+    // Прошлый щелчок по меню не должен сойти за половину двойного.
+    (0..30).for_each(|_| h.step());
+    for shown in [false, true] {
+        let place = at(&h, "лицо").center();
+        (0..2).for_each(|_| {
+            h.drag_at(place);
+            h.drop_at(place);
+        });
+        (0..3).for_each(|_| h.step());
+        assert_eq!(tab(&h, "картинка").is_some(), shown);
+        (0..30).for_each(|_| h.step());
+    }
+    assert_eq!(at(&h, "лицо"), face);
+
+    // Закреплённые панели не сдвинуть, а у одиночных нет полоски с названием.
+    h.state_mut().settings_mut().layouts.locked = true;
+    (0..2).for_each(|_| h.step());
+    assert!(tab(&h, "картинка").is_none());
+    h.state_mut().settings_mut().layouts.locked = false;
+    (0..2).for_each(|_| h.step());
+
+    choose(&mut h, "мой", "удалить макет…");
+    click(&mut h, "удалить");
+    let left = written(&folder).layouts;
+    assert_eq!((left.current.as_str(), left.own.len()), ("#main", 0));
+}
+
+#[test]
+fn every_panel_opens_everywhere() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("все панели");
+    let mut h = with_model(&folder, Look::Modern);
+    let ctx = h.ctx.clone();
+    for stage in [false, true] {
+        let target = h.state().studio().project.models.first().map(|m| Target::Model(m.id));
+        h.state_mut().studio_mut().set_target(if stage { Target::Stage } else { target.expect("модель на месте") });
+        for (key, _) in PANELS {
+            let name = mmd_app::layouts::title(key);
+            // Одна во всём окне, в тесной полоске и в своём окне.
+            for tight in [false, true] {
+                let mut dock = Dock::new(tabs([key]));
+                if tight {
+                    let other = if key == "view" { "scene" } else { "view" };
+                    dock = Dock::new(row([(1500.0, tabs([other])), (30.0, tabs([key]))]));
+                }
+                h.state_mut().settings_mut().layouts.set(dock);
+                (0..3).for_each(|_| h.step());
+                assert!(tab(&h, name).is_some(), "{key}");
+            }
+            let mut dock = Dock::new(tabs([if key == "view" { "scene" } else { "view" }]));
+            dock.floats.push(Float { tabs: vec![key.into()], active: 0, size: [500.0, 400.0], place: None });
+            h.state_mut().settings_mut().layouts.set(dock);
+            (0..3).for_each(|_| h.step());
+            assert!(tab(&h, name).is_some(), "{key} в отдельном окне");
+        }
+    }
+    // Закрыто всё: из пустого места открывается любая.
+    h.state_mut().settings_mut().layouts.set(Dock::default());
+    (0..2).for_each(|_| h.step());
+    click(&mut h, "картинка");
+    assert!(tab(&h, "картинка").is_some());
+    // Мимо окна программы: панель уходит в своё окно.
+    h.state_mut().settings_mut().layouts.reset();
+    (0..2).for_each(|_| h.step());
+    let curve = at(&h, "кривые").center();
+    pull(&mut h, curve, pos2(1900.0, 400.0));
+    assert!(h.state().settings().layouts.now().is_floating("curve"));
+    h.state_mut().run(Command::Play, &ctx);
+    (0..3).for_each(|_| h.step());
 }

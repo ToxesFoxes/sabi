@@ -124,11 +124,20 @@ struct Held {
 pub struct State {
     held: Option<Held>,
     expanded: Option<String>,
+    area: Option<Rect>,
 }
 
 impl State {
     pub fn is_dragging(&self) -> bool {
         self.held.is_some()
+    }
+    /// Место панелей в прошлом кадре.
+    pub fn area(&self) -> Option<Rect> {
+        self.area
+    }
+    /// Ничего не тащат и ничего не развёрнуто: например, выбрали другой макет.
+    pub fn calm(&mut self) {
+        (self.held, self.expanded) = (None, None);
     }
     pub fn expanded(&self) -> Option<&str> {
         self.expanded.as_deref()
@@ -136,8 +145,8 @@ impl State {
 }
 
 pub struct Options<'a> {
-    /// Панель, которая берёт себе всё свободное место.
-    pub main: &'a str,
+    /// Панели, которым достаётся свободное место, по старшинству: старшая из тех, что есть в делении.
+    pub main: &'a [&'a str],
     /// Панели закреплены: не таскаются, а у одиночных нет полоски с названием.
     pub locked: bool,
     /// Заголовок отдельного окна дополняется этим именем.
@@ -219,7 +228,7 @@ impl Node {
     }
 
     /// Записать в дерево размеры, которые части занимают сейчас.
-    fn measure(&mut self, area: Rect, main: &str) {
+    fn measure(&mut self, area: Rect, main: &[&str]) {
         if let Node::Split { across, parts } = self {
             let rects = share(area, *across, parts, main);
             for (part, rect) in parts.iter_mut().zip(rects) {
@@ -239,11 +248,11 @@ impl Node {
 }
 
 /// Поделить место между частями.
-fn share(area: Rect, across: bool, parts: &[Part], main: &str) -> Vec<Rect> {
+fn share(area: Rect, across: bool, parts: &[Part], main: &[&str]) -> Vec<Rect> {
     let axis = usize::from(!across);
     let room = (area.size()[axis] - GAP * (parts.len().saturating_sub(1)) as f32).max(1.0);
     let wanted: Vec<f32> = parts.iter().map(|p| p.size.max(1.0)).collect();
-    let free = parts.iter().position(|p| p.node.has(main));
+    let free = main.iter().find_map(|m| parts.iter().position(|p| p.node.has(m)));
     let whole: f32 = wanted.iter().sum();
     let sizes: Vec<f32> = match free {
         Some(free) => {
@@ -295,6 +304,13 @@ impl Dock {
 
     pub fn is_floating(&self, key: &str) -> bool {
         self.floats.iter().any(|f| f.tabs.iter().any(|t| t == key))
+    }
+
+    /// Место группы с этой панелью в главном окне.
+    fn rect(&self, key: &str, area: Rect, main: &[&str]) -> Option<Rect> {
+        let mut groups = Vec::new();
+        lay(self.root.as_ref()?, area, main, &mut Vec::new(), &mut groups, &mut Vec::new());
+        groups.into_iter().find(|g| g.tabs.iter().any(|t| t == key)).map(|g| g.rect)
     }
 
     fn retain(&mut self, keep: &mut dyn FnMut(&str) -> bool) {
@@ -351,7 +367,7 @@ impl Dock {
     }
 
     /// Поставить панель на место, откуда бы она ни взялась. `area` — всё место панелей.
-    pub fn put(&mut self, key: &str, spot: &Spot, area: Rect, main: &str) {
+    pub fn put(&mut self, key: &str, spot: &Spot, area: Rect, main: &[&str]) {
         let target = match spot {
             Spot::Tab { beside, .. } | Spot::Beside { beside, .. } => Some(beside.as_str()),
             _ => None,
@@ -388,11 +404,11 @@ impl Dock {
                 }
             }
             Spot::Beside { beside, side } => {
+                let half = self.rect(beside, area, main).map_or(200.0, |r| r.size()[usize::from(!side.across())] * 0.5);
                 if let Some(group) = self.root.as_mut().and_then(|r| r.group(beside)) {
                     let old = std::mem::replace(group, Node::Tabs { tabs: Vec::new(), active: 0 });
-                    // Размеры частей сложатся в прежний размер группы, если деление вольётся в соседнее.
                     let [first, second] = if side.first() { [own, old] } else { [old, own] };
-                    let half = |node| Part { size: 500.0, node };
+                    let half = |node| Part { size: half, node };
                     *group = Node::Split { across: side.across(), parts: vec![half(first), half(second)] };
                 } else {
                     self.put(key, &Spot::Edge(*side), area, main);
@@ -416,12 +432,11 @@ impl Dock {
                 });
             }
         }
-        // Деление с готовыми размерами: доли пересчитываются из половинок в точки.
         self.root = self.root.take().and_then(Node::tidy);
         self.activate(key);
     }
 
-    fn resize(&mut self, path: &[usize], index: usize, to: f32, area: Rect, main: &str) {
+    fn resize(&mut self, path: &[usize], index: usize, to: f32, area: Rect, main: &[&str]) {
         let Some(root) = &mut self.root else { return };
         root.measure(area, main);
         let mut rect = area;
@@ -442,7 +457,7 @@ impl Dock {
         }
     }
 
-    pub fn apply(&mut self, act: &Act, state: &mut State, area: Rect, main: &str) {
+    pub fn apply(&mut self, act: &Act, state: &mut State, area: Rect, main: &[&str]) {
         match act {
             Act::Show(key) => self.activate(key),
             Act::Close(key) => {
@@ -482,7 +497,7 @@ struct Border {
     across: bool,
 }
 
-fn lay(node: &Node, area: Rect, main: &str, path: &mut Vec<usize>, groups: &mut Vec<Group>, borders: &mut Vec<Border>) {
+fn lay(node: &Node, area: Rect, main: &[&str], path: &mut Vec<usize>, groups: &mut Vec<Group>, borders: &mut Vec<Border>) {
     match node {
         Node::Tabs { tabs, active } => groups.push(Group { rect: area, tabs: tabs.clone(), active: *active }),
         Node::Split { across, parts } => {
@@ -509,6 +524,7 @@ pub fn show(ui: &mut Ui, dock: &mut Dock, state: &mut State, options: &Options<'
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
     ui.painter().rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
+    state.area = Some(area);
     let mut acts: Vec<Act> = Vec::new();
     let (mut groups, mut borders) = (Vec::new(), Vec::new());
     let expanded = state.expanded.clone();
@@ -542,7 +558,7 @@ pub fn show(ui: &mut Ui, dock: &mut Dock, state: &mut State, options: &Options<'
             acts.push(Act::Resize { path: border.path.clone(), index: border.index, to });
         }
     }
-    drag(ui, area, &groups, dock, state, &mut acts);
+    drag(ui, area, &groups, dock, state, host, &mut acts);
     windows(ui, dock, state, options, host, &mut acts);
     let before = dock.clone();
     acts.iter().for_each(|act| dock.apply(act, state, area, options.main));
@@ -703,7 +719,7 @@ fn follow(ctx: &egui::Context, state: &mut State) {
     }
 }
 
-fn drag(ui: &Ui, area: Rect, groups: &[Group], dock: &Dock, state: &mut State, acts: &mut Vec<Act>) {
+fn drag(ui: &Ui, area: Rect, groups: &[Group], dock: &Dock, state: &mut State, host: &dyn Host, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     follow(&ctx, state);
     let Some(held) = &state.held else { return };
@@ -716,6 +732,13 @@ fn drag(ui: &Ui, area: Rect, groups: &[Group], dock: &Dock, state: &mut State, a
     if let Some((_, preview)) = &found {
         painter.rect(*preview, 6.0, accent.gamma_multiply(0.22), Stroke::new(2.0, accent), StrokeKind::Inside);
     }
+    // Ярлык у указателя: видно, что именно тащат.
+    let color = ui.visuals().strong_text_color();
+    let text = painter.layout_no_wrap(host.title(&held.key), FontId::proportional(12.5), color);
+    let chip = Rect::from_min_size(at + vec2(14.0, 10.0), text.size() + vec2(34.0, 10.0));
+    painter.rect(chip, 5.0, ui.visuals().widgets.active.weak_bg_fill, Stroke::new(1.0, accent), StrokeKind::Inside);
+    icons::paint(&painter, Rect::from_center_size(chip.left_center() + vec2(14.0, 0.0), Vec2::splat(12.0)), host.icon(&held.key), color);
+    painter.galley(chip.min + vec2(26.0, 5.0), text, color);
     if held.dropped {
         if let Some((spot, _)) = found {
             acts.push(Act::Put(held.key.clone(), spot));
@@ -843,6 +866,7 @@ fn on_screen(_: [f32; 2], _: f32) -> bool {
 mod tests {
     use super::*;
 
+    const MAIN: &[&str] = &["вид", "шкала"];
     const AREA: Rect = Rect { min: Pos2::ZERO, max: pos2(1000.0, 600.0) };
 
     fn sample() -> Dock {
@@ -854,7 +878,7 @@ mod tests {
 
     fn rects(dock: &Dock) -> Vec<(String, Rect)> {
         let (mut groups, mut borders) = (Vec::new(), Vec::new());
-        lay(dock.root.as_ref().unwrap(), AREA, "вид", &mut Vec::new(), &mut groups, &mut borders);
+        lay(dock.root.as_ref().unwrap(), AREA, MAIN, &mut Vec::new(), &mut groups, &mut borders);
         groups.into_iter().map(|g| (g.tabs.join("+"), g.rect)).collect()
     }
 
@@ -869,7 +893,7 @@ mod tests {
         assert_eq!(width(&dock, "вид"), 1000.0 - 500.0 - 2.0 * GAP);
         let (mut groups, mut borders) = (Vec::new(), Vec::new());
         let small = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
-        lay(dock.root.as_ref().unwrap(), small, "вид", &mut Vec::new(), &mut groups, &mut borders);
+        lay(dock.root.as_ref().unwrap(), small, MAIN, &mut Vec::new(), &mut groups, &mut borders);
         assert!(groups.iter().all(|g| g.rect.width() > 1.0 && small.expand(0.1).contains_rect(g.rect)), "в тесном окне всё умещается");
         assert_eq!(borders.len(), 3);
     }
@@ -878,33 +902,37 @@ mod tests {
     fn panels_move_beside_into_tabs_and_to_the_edge() {
         let mut dock = sample();
         let beside = |key: &str, side| Spot::Beside { beside: key.into(), side };
-        dock.put("свойства", &beside("список", Side::Bottom), AREA, "вид");
+        dock.put("свойства", &beside("список", Side::Bottom), AREA, MAIN);
         assert_eq!(rects(&dock).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["список", "свойства", "вид", "шкала"]);
         assert_eq!(width(&dock, "свойства"), 200.0);
+        // Картинка делится пополам, а не ужимается до остатка.
+        dock.put("шкала", &beside("вид", Side::Top), AREA, MAIN);
+        let half = |name: &str| rects(&dock).iter().find(|r| r.0 == name).unwrap().1.height();
+        assert!((half("вид") - half("шкала")).abs() < 2.0 * GAP, "{} и {}", half("вид"), half("шкала"));
         // Рядом в том же направлении: деление вливается в соседнее, половинки складываются в прежнюю ширину.
-        dock.put("шкала", &beside("вид", Side::Right), AREA, "вид");
+        dock.put("шкала", &beside("вид", Side::Right), AREA, MAIN);
         assert!(matches!(dock.root.as_ref().unwrap(), Node::Split { across: true, parts } if parts.len() == 3));
         let (view, time) = (width(&dock, "вид"), width(&dock, "шкала"));
         assert!((view - time).abs() < 2.0 * GAP, "{view} и {time}");
 
-        dock.put("шкала", &Spot::Tab { beside: "список".into(), index: 0 }, AREA, "вид");
+        dock.put("шкала", &Spot::Tab { beside: "список".into(), index: 0 }, AREA, MAIN);
         assert!(rects(&dock).iter().any(|r| r.0 == "шкала+список"));
-        dock.put("шкала", &Spot::Tab { beside: "список".into(), index: 2 }, AREA, "вид");
+        dock.put("шкала", &Spot::Tab { beside: "список".into(), index: 2 }, AREA, MAIN);
         assert!(rects(&dock).iter().any(|r| r.0 == "список+шкала"), "перестановка внутри группы");
-        dock.put("шкала", &Spot::Edge(Side::Bottom), AREA, "вид");
+        dock.put("шкала", &Spot::Edge(Side::Bottom), AREA, MAIN);
         assert_eq!(rects(&dock).last().unwrap().1.width(), 1000.0);
         // Сам на себя — ничего не меняет.
         let before = dock.clone();
-        dock.put("шкала", &beside("шкала", Side::Left), AREA, "вид");
+        dock.put("шкала", &beside("шкала", Side::Left), AREA, MAIN);
         assert_eq!(dock, before);
     }
 
     #[test]
     fn borders_move_and_closing_gives_the_room_back() {
         let mut dock = sample();
-        dock.resize(&[0], 0, 320.0, AREA, "вид");
+        dock.resize(&[0], 0, 320.0, AREA, MAIN);
         assert_eq!(width(&dock, "список"), 320.0);
-        dock.resize(&[0], 0, -500.0, AREA, "вид");
+        dock.resize(&[0], 0, -500.0, AREA, MAIN);
         assert_eq!(width(&dock, "список"), LEAST);
         dock.close("список");
         dock.close("свойства");
@@ -912,14 +940,14 @@ mod tests {
         dock.close("вид");
         dock.close("шкала");
         assert_eq!(dock.root, None);
-        dock.put("вид", &Spot::Edge(Side::Left), AREA, "вид");
+        dock.put("вид", &Spot::Edge(Side::Left), AREA, MAIN);
         assert_eq!(width(&dock, "вид"), 1000.0);
     }
 
     #[test]
     fn a_window_and_a_spoiled_file() {
         let mut dock = sample();
-        dock.put("шкала", &Spot::Window { place: None, size: [500.0, 200.0] }, AREA, "вид");
+        dock.put("шкала", &Spot::Window { place: None, size: [500.0, 200.0] }, AREA, MAIN);
         assert!(dock.is_floating("шкала") && dock.has("шкала"));
         let text = serde_json::to_string(&dock).unwrap();
         assert_eq!(serde_json::from_str::<Dock>(&text).unwrap(), dock);

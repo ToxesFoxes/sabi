@@ -109,6 +109,10 @@ pub struct App {
     pub(crate) headless: bool,
     /// Свёрнутые панели прежнего вида, по биту на панель.
     pub(crate) folded: u8,
+    /// Что происходит с панелями нового вида: какую тащат, какая развёрнута.
+    pub(crate) dock: sabi_ui::dock::State,
+    /// Кнопка мыши нажата в отдельном окне с панелями.
+    pub(crate) pressed_outside: bool,
 }
 
 impl App {
@@ -156,6 +160,8 @@ impl App {
             trace: false,
             headless: launch.headless,
             folded: 0,
+            dock: Default::default(),
+            pressed_outside: false,
         };
         app.studio.tracking = app.settings.tracking;
         for file in launch.files {
@@ -174,6 +180,14 @@ impl App {
 
     pub fn studio_mut(&mut self) -> &mut Studio {
         &mut self.studio
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
     }
 
     pub fn is_loading(&self) -> bool {
@@ -724,7 +738,7 @@ impl App {
         }
     }
 
-    fn keys(&mut self, ctx: &egui::Context) {
+    pub(crate) fn keys(&mut self, ctx: &egui::Context) {
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
         if ctx.text_edit_focused() || self.export.is_some() || self.dialogs.iter().any(Dialog::is_modal) {
             return;
@@ -764,7 +778,7 @@ impl App {
         }
     }
 
-    fn drops(&mut self, ctx: &egui::Context) {
+    pub(crate) fn drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         for path in dropped {
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {
@@ -797,19 +811,25 @@ impl App {
     }
 }
 
+/// Забрать клавиатуру у кнопок и списков; поле, где набирают текст, её сохраняет.
+pub(crate) fn leave_buttons(ctx: &egui::Context) {
+    if !ctx.text_edit_focused() {
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id)
+            }
+        });
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.view.ctx = Some(ctx.clone());
         // Щелчок и Tab не должны оставлять клавиатуру у кнопки: Enter и пробел — клавиши программы.
-        if !ctx.text_edit_focused() {
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id)
-                }
-            });
-        }
-        if !ctx.input(|i| i.pointer.any_down()) {
+        leave_buttons(&ctx);
+        let pressed = std::mem::take(&mut self.pressed_outside) || ctx.input(|i| i.pointer.any_down());
+        if !pressed {
             self.studio.end_edit();
         }
         self.poll(&ctx);
@@ -841,7 +861,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_then(crate::dialogs::After::Exit, &ctx);
         }
-        self.save_settings();
+        // Пока тянут границу или ползунок, настройки меняются каждый кадр: в файл уходит итог.
+        if !pressed || ctx.input(|i| i.viewport().close_requested()) {
+            self.save_settings();
+        }
 
         // Окно перерисовывается само, только пока что-то движется.
         if self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {

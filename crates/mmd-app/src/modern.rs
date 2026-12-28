@@ -1,42 +1,237 @@
-//! Новый вид: сцена слева, картинка посередине, свойства справа, шкала кадров снизу.
+//! Новый вид: панели, которые стоят так, как их расставил человек.
 
 use eframe::egui::{
-    self, Align, Align2, Button, CollapsingHeader, Color32, ComboBox, DragValue, FontId, Frame, Layout, Margin, Panel as Side, Rect,
+    self, Align, Align2, Button, CollapsingHeader, Color32, ComboBox, DragValue, FontId, Frame, Layout, Margin, Panel as Bar, Rect,
     RichText, Sense, Slider, Stroke, Ui, vec2,
 };
 use mmd_scene::{BoneRef, Channel, Panel, Target};
+use sabi_ui::dock::{self, Act, Dock, Host, Spot, Whereabouts};
 use sabi_ui::icons::{self, Icon};
 
 use crate::app::App;
 use crate::command::Command as C;
 use crate::curve;
+use crate::dialogs::Dialog;
 use crate::i18n::shown;
+use crate::layouts;
 use crate::theme::accent;
 use crate::timeline::{self, Look};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let panel = ui.visuals().panel_fill;
     let tight = Frame::NONE.fill(panel).inner_margin(Margin::symmetric(8, 4));
-    Side::top("меню").frame(tight).show(ui, |ui| crate::legacy::menu(app, ui));
-    Side::top("инструменты").frame(tight).show(ui, |ui| toolbar(app, ui));
-    Side::bottom("строка состояния").frame(tight).show(ui, |ui| status(app, ui));
-    let side = Frame::NONE.fill(panel).inner_margin(Margin::same(8));
-    Side::bottom("шкала").frame(side).resizable(true).default_size(270.0).min_size(190.0).show(ui, |ui| time(app, ui));
-    Side::left("сцена").frame(side).resizable(true).default_size(230.0).min_size(170.0).show(ui, |ui| scene(app, ui));
-    Side::right("свойства").frame(side).resizable(true).default_size(310.0).min_size(280.0).show(ui, |ui| {
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            // Полоса прокрутки не должна ложиться на поля.
-            Frame::NONE.inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| match app.studio.target {
-                Target::Stage => stage(app, ui),
-                Target::Model(_) => model(app, ui),
+    Bar::top("меню").frame(tight).show(ui, |ui| crate::legacy::menu(app, ui));
+    Bar::top("инструменты").frame(tight).show(ui, |ui| toolbar(app, ui));
+    Bar::bottom("строка состояния").frame(tight).show(ui, |ui| status(app, ui));
+    egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| panels(app, ui));
+}
+
+// ─────────────── панели ───────────────
+
+fn panels(app: &mut App, ui: &mut Ui) {
+    let mut state = std::mem::take(&mut app.dock);
+    let mut dock = app.settings.layouts.now();
+    let options = dock::Options { main: &layouts::MAIN, locked: app.settings.layouts.locked, app: crate::app::APP_NAME };
+    let changed = dock::show(ui, &mut dock, &mut state, &options, &mut Panels { app });
+    if changed {
+        app.settings.layouts.set(dock);
+    }
+    app.dock = state;
+}
+
+struct Panels<'a> {
+    app: &'a mut App,
+}
+
+impl Host for Panels<'_> {
+    fn title(&self, key: &str) -> String {
+        layouts::title(key).into()
+    }
+
+    fn icon(&self, key: &str) -> Icon {
+        layouts::PANELS.iter().find(|p| p.0 == key).map_or(Icon::Frame, |p| p.1)
+    }
+
+    fn margin(&self, key: &str) -> f32 {
+        if key == "view" { 0.0 } else { 8.0 }
+    }
+
+    fn show(&mut self, ui: &mut Ui, key: &str) {
+        let app = &mut *self.app;
+        let on_model = matches!(app.studio.target, Target::Model(_));
+        match key {
+            "view" => {
+                let area = ui.max_rect();
+                ui.painter().rect_filled(area, 0.0, ui.visuals().extreme_bg_color);
+                let picture = crate::view::fit(area.shrink(4.0), app.studio.project.settings.size);
+                crate::view::show(app, ui, picture, 0);
+            }
+            "scene" => scene(app, ui),
+            "timeline" => time(app, ui),
+            "curve" => curves(app, ui),
+            "playback" => transport(app, ui),
+            "properties" => scrolled(ui, |ui| if on_model { model(app, ui) } else { stage(app, ui) }),
+            "bone" | "face" | "model" if !on_model => {
+                ui.weak(t!("Выберите модель в списке сцены."));
+            }
+            "bone" => scrolled(ui, |ui| bone(app, ui)),
+            "face" => scrolled(ui, |ui| face(app, ui)),
+            "model" => scrolled(ui, |ui| body(app, ui)),
+            "camera" => scrolled(ui, |ui| camera(app, ui)),
+            "light" => scrolled(ui, |ui| light(app, ui)),
+            "shadow" => scrolled(ui, |ui| shadow(app, ui)),
+            _ if app.studio.accessory.is_none() => {
+                ui.weak(t!("Выберите аксессуар в списке сцены."));
+            }
+            _ => scrolled(ui, |ui| accessory(app, ui)),
+        }
+    }
+
+    fn menu(&mut self, ui: &mut Ui, key: &str, place: &Whereabouts<'_>) -> Option<Act> {
+        let mut act = None;
+        ui.set_min_width(200.0);
+        let locked = &mut self.app.settings.layouts.locked;
+        if !place.floating {
+            let text = if place.expanded { t!("вернуть размер") } else { t!("развернуть") };
+            if ui.button(text).on_hover_text(t!("То же — двойной щелчок по вкладке.")).clicked() {
+                act = Some(Act::Expand(key.into()));
+            }
+        }
+        ui.add_enabled_ui(!*locked, |ui| {
+            if place.floating {
+                if ui.button(t!("вернуть в главное окно")).clicked() {
+                    act = Some(Act::Put(key.into(), Spot::Edge(dock::Side::Right)));
+                }
+            } else if ui.button(t!("в отдельное окно")).clicked() {
+                let size = if key == "view" { [960.0, 570.0] } else { [420.0, 480.0] };
+                act = Some(Act::Put(key.into(), Spot::Window { place: None, size }));
+            }
+            ui.menu_button(t!("к краю окна"), |ui| {
+                for (text, side) in [
+                    (t!("слева"), dock::Side::Left),
+                    (t!("справа"), dock::Side::Right),
+                    (t!("сверху"), dock::Side::Top),
+                    (t!("снизу"), dock::Side::Bottom),
+                ] {
+                    if ui.button(text).clicked() {
+                        act = Some(Act::Put(key.into(), Spot::Edge(side)));
+                    }
+                }
             });
+            ui.menu_button(t!("добавить вкладку"), |ui| {
+                for (other, _) in layouts::PANELS.iter().filter(|p| p.0 != key) {
+                    if ui.button(layouts::title(other)).clicked() {
+                        act = Some(Act::Put((*other).into(), Spot::Tab { beside: key.into(), index: usize::MAX }));
+                    }
+                }
+            });
+            ui.separator();
+            if ui.button(t!("закрыть панель")).clicked() {
+                act = Some(Act::Close(key.into()));
+            }
         });
+        ui.separator();
+        ui.checkbox(locked, t!("закрепить панели"));
+        if act.is_some() {
+            ui.close();
+        }
+        act
+    }
+
+    fn empty(&mut self, ui: &mut Ui) -> Option<Act> {
+        ui.weak(t!("Все панели закрыты."));
+        ui.add_space(6.0);
+        layouts::PANELS
+            .iter()
+            .find(|(key, _)| ui.button(layouts::title(key)).clicked())
+            .map(|(key, _)| Act::Put((*key).into(), Spot::Edge(dock::Side::Left)))
+    }
+
+    fn window(&mut self, ctx: &egui::Context) {
+        crate::app::leave_buttons(ctx);
+        self.app.pressed_outside |= ctx.input(|i| i.pointer.any_down());
+        self.app.drops(ctx);
+        self.app.keys(ctx);
+    }
+}
+
+fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // Полоса прокрутки не должна ложиться на поля.
+        Frame::NONE.inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, add);
     });
-    egui::CentralPanel::default().frame(Frame::NONE.fill(ui.visuals().extreme_bg_color)).show(ui, |ui| {
-        let area = ui.max_rect();
-        let picture = crate::view::fit(area.shrink(8.0), app.studio.project.settings.size);
-        crate::view::show(app, ui, picture, 0);
+}
+
+/// Куда встаёт панель, открытая из списка: вкладкой к похожей, а без неё — к своему краю.
+fn home(dock: &Dock, key: &str) -> Spot {
+    const SIDE: [&str; 8] = ["properties", "bone", "face", "model", "camera", "light", "shadow", "accessory"];
+    let (kin, side): (&[&str], _) = match key {
+        "scene" => (&[], dock::Side::Left),
+        "view" => (&[], dock::Side::Right),
+        "timeline" | "curve" | "playback" => (&[], dock::Side::Bottom),
+        _ => (&SIDE, dock::Side::Right),
+    };
+    match kin.iter().find(|k| dock.has(k) && !dock.is_floating(k)) {
+        Some(beside) => Spot::Tab { beside: (*beside).into(), index: usize::MAX },
+        None => Spot::Edge(side),
+    }
+}
+
+/// Список макетов и то, что с ними делают.
+fn layout_menu(app: &mut App, ui: &mut Ui) {
+    let own = &app.settings.layouts;
+    let name = format!("{}{}", own.title(&own.current), if own.is_moved() { " *" } else { "" });
+    let response = ui.menu_button(t!("макет: {}", name), |ui| {
+        ui.set_min_width(230.0);
+        let layouts = &mut app.settings.layouts;
+        let mine: Vec<String> = layouts.own.iter().map(|o| o.name.clone()).collect();
+        let mut pick = |ui: &mut Ui, key: &str| {
+            if ui.selectable_label(layouts.current == key, layouts.title(key)).clicked() {
+                layouts.current = key.into();
+                app.dock.calm();
+                ui.close();
+            }
+        };
+        layouts::READY.iter().for_each(|key| pick(ui, key));
+        if !mine.is_empty() {
+            ui.separator();
+            mine.iter().for_each(|key| pick(ui, key));
+        }
+        ui.separator();
+        let (is_own, moved, current) = (layouts.is_own(&layouts.current), layouts.is_moved(), layouts.current.clone());
+        if ui.button(t!("сохранить как…")).clicked() {
+            app.dialogs.push(Dialog::LayoutName(String::new(), None));
+        }
+        if is_own {
+            if ui.add_enabled(moved, Button::new(t!("сохранить изменения"))).clicked() {
+                layouts.save();
+            }
+            if ui.button(t!("переименовать…")).clicked() {
+                app.dialogs.push(Dialog::LayoutName(current.clone(), Some(current.clone())));
+            }
+            if ui.button(t!("удалить макет…")).clicked() {
+                app.dialogs.push(Dialog::DeleteLayout(current));
+            }
+        }
+        if ui.add_enabled(moved, Button::new(t!("вернуть как было"))).clicked() {
+            layouts.reset();
+        }
+        ui.separator();
+        ui.menu_button(t!("панели"), |ui| {
+            let mut dock = layouts.now();
+            let room = app.dock.area().unwrap_or(ui.ctx().content_rect());
+            for (key, _) in layouts::PANELS {
+                let mut on = dock.has(key);
+                if ui.checkbox(&mut on, layouts::title(key)).changed() {
+                    let act = if on { Act::Put(key.into(), home(&dock, key)) } else { Act::Close(key.into()) };
+                    dock.apply(&act, &mut app.dock, room, &layouts::MAIN);
+                    layouts.set(dock.clone());
+                }
+            }
+        });
+        ui.checkbox(&mut layouts.locked, t!("закрепить панели"));
     });
+    response.response.on_hover_text(t!("Панели перетаскивают за вкладки: к краям других панелей, вкладкой к ним или мимо окна."));
 }
 
 // ─────────────── мелочи ───────────────
@@ -160,6 +355,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
             if ui.button(t!("вид как в MMD")).clicked() {
                 app.run(C::LegacyView, &ui.ctx().clone());
             }
+            layout_menu(app, ui);
         });
     });
 }
@@ -550,7 +746,9 @@ fn camera(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if register(ui, app.play.is_none()) {
-            app.register_main();
+            // Кривые панели относятся к камере, только когда она и выбрана.
+            let curves = if app.studio.target == Target::Stage { app.curves_for_key() } else { None };
+            app.studio.edit(|s| s.register_camera(curves));
         }
         if ui.button(t!("сбросить")).clicked() {
             app.studio.edit(|s| s.project.camera_now = Default::default());
@@ -687,68 +885,83 @@ fn accessory(app: &mut App, ui: &mut Ui) {
 // ─────────────── шкала ───────────────
 
 fn time(app: &mut App, ui: &mut Ui) {
-    transport(app, ui);
-    ui.add_space(4.0);
+    // Своя панель воспроизведения заменяет строку над шкалой.
+    if !app.settings.layouts.now().has("playback") {
+        transport(app, ui);
+        ui.add_space(4.0);
+    }
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
-    let side = 172.0;
-    let (left, right) = area.split_left_right_at_x(area.right() - side - 10.0);
-    lanes(app, ui, left);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right.with_min_x(right.left() + 10.0)));
-    curves(app, &mut child);
+    if area.width() > 60.0 && area.height() > 60.0 {
+        lanes(app, ui, area);
+    }
 }
 
 fn transport(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for (icon, command) in [(Icon::First, C::FirstFrame), (Icon::PreviousKey, C::PreviousKey), (Icon::Previous, C::PreviousFrame)] {
-            tool(app, ui, icon, command);
-        }
-        let playing = app.play.is_some();
-        let name = if playing { t!("стоп") } else { t!("играть") };
-        let icon = if playing { Icon::Stop } else { Icon::Play };
-        if icons::named_button(ui, true, playing, icon, name, C::Play.label()).clicked() {
-            app.run(C::Play, &ui.ctx().clone());
-        }
-        for (icon, command) in [(Icon::Next, C::NextFrame), (Icon::NextKey, C::NextKey), (Icon::Last, C::LastFrame)] {
-            tool(app, ui, icon, command);
-        }
-        let mut frame = app.studio.at();
-        let field = DragValue::new(&mut frame).speed(0.2).update_while_editing(false);
-        if ui.add_sized([64.0, 24.0], field).on_hover_text(t!("кадр")).changed() {
-            app.go(frame as f32);
-        }
-        ui.separator();
-        let set = &mut app.studio.project.settings;
-        if icons::named_button(ui, true, set.repeat, Icon::Loop, t!("по кругу"), t!("по кругу")).clicked() {
-            set.repeat = !set.repeat;
-        }
-        ui.label(t!("с"));
-        ui.add(DragValue::new(&mut set.from).speed(0.5)).on_hover_text(t!("играть с кадра"));
-        ui.label(t!("по"));
-        ui.add(DragValue::new(&mut set.to).speed(0.5).custom_formatter(|v, _| if v == 0.0 { "—".into() } else { format!("{v}") }))
-            .on_hover_text(t!("играть до кадра"));
-        ui.checkbox(&mut set.start_here, t!("отсюда"));
-        ui.checkbox(&mut set.stop_here, t!("там и стоп"));
-        ui.separator();
-        tool(app, ui, Icon::Key, C::Register);
-        for (icon, command) in
-            [(Icon::Copy, C::CopyKeys), (Icon::Paste, C::PasteKeys), (Icon::Mirror, C::PasteReversed), (Icon::Delete, C::DeleteKeys)]
-        {
-            tool(app, ui, icon, command);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().slider_width = 90.0;
-            if ui.add(Slider::new(&mut app.settings.volume, 0.0..=1.0).show_value(false)).on_hover_text(t!("громкость")).changed()
-                && let Some(player) = &app.player
-            {
-                player.set_volume(app.settings.volume);
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            icons::paint(ui.painter(), rect, Icon::Sound, ui.visuals().weak_text_color());
-            tool(app, ui, Icon::Off, C::SoundOff);
+    // В узкой панели кнопки переходят на следующую строку.
+    if ui.available_width() < 900.0 {
+        ui.horizontal_wrapped(|ui| {
+            buttons(app, ui);
+            volume(app, ui);
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            buttons(app, ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| volume(app, ui));
+        });
+    }
+}
+
+fn buttons(app: &mut App, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 3.0;
+    for (icon, command) in [(Icon::First, C::FirstFrame), (Icon::PreviousKey, C::PreviousKey), (Icon::Previous, C::PreviousFrame)] {
+        tool(app, ui, icon, command);
+    }
+    let playing = app.play.is_some();
+    let name = if playing { t!("стоп") } else { t!("играть") };
+    let icon = if playing { Icon::Stop } else { Icon::Play };
+    if icons::named_button(ui, true, playing, icon, name, C::Play.label()).clicked() {
+        app.run(C::Play, &ui.ctx().clone());
+    }
+    for (icon, command) in [(Icon::Next, C::NextFrame), (Icon::NextKey, C::NextKey), (Icon::Last, C::LastFrame)] {
+        tool(app, ui, icon, command);
+    }
+    let mut frame = app.studio.at();
+    let field = DragValue::new(&mut frame).speed(0.2).update_while_editing(false);
+    if ui.add_sized([64.0, 24.0], field).on_hover_text(t!("кадр")).changed() {
+        app.go(frame as f32);
+    }
+    ui.separator();
+    let set = &mut app.studio.project.settings;
+    if icons::named_button(ui, true, set.repeat, Icon::Loop, t!("по кругу"), t!("по кругу")).clicked() {
+        set.repeat = !set.repeat;
+    }
+    ui.label(t!("с"));
+    ui.add(DragValue::new(&mut set.from).speed(0.5)).on_hover_text(t!("играть с кадра"));
+    ui.label(t!("по"));
+    ui.add(DragValue::new(&mut set.to).speed(0.5).custom_formatter(|v, _| if v == 0.0 { "—".into() } else { format!("{v}") }))
+        .on_hover_text(t!("играть до кадра"));
+    ui.checkbox(&mut set.start_here, t!("отсюда"));
+    ui.checkbox(&mut set.stop_here, t!("там и стоп"));
+    ui.separator();
+    tool(app, ui, Icon::Key, C::Register);
+    for (icon, command) in
+        [(Icon::Copy, C::CopyKeys), (Icon::Paste, C::PasteKeys), (Icon::Mirror, C::PasteReversed), (Icon::Delete, C::DeleteKeys)]
+    {
+        tool(app, ui, icon, command);
+    }
+}
+
+fn volume(app: &mut App, ui: &mut Ui) {
+    ui.spacing_mut().slider_width = 90.0;
+    if ui.add(Slider::new(&mut app.settings.volume, 0.0..=1.0).show_value(false)).on_hover_text(t!("громкость")).changed()
+        && let Some(player) = &app.player
+    {
+        player.set_volume(app.settings.volume);
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    icons::paint(ui.painter(), rect, Icon::Sound, ui.visuals().weak_text_color());
+    tool(app, ui, Icon::Off, C::SoundOff);
 }
 
 fn lanes(app: &mut App, ui: &mut Ui, area: Rect) {
@@ -783,7 +996,7 @@ fn lanes(app: &mut App, ui: &mut Ui, area: Rect) {
         gothic: false,
         modern: true,
     };
-    let names_wide = 150.0;
+    let names_wide = (area.width() * 0.4).min(150.0);
     let bar = 12.0;
     let header = Rect::from_min_max(egui::pos2(area.left() + names_wide, area.top()), egui::pos2(area.right() - bar, area.top() + 18.0));
     let mut top = header.bottom();
@@ -853,7 +1066,7 @@ fn curves(app: &mut App, ui: &mut Ui) {
     let names: Vec<String> = curve::rows(app).iter().map(|r| r.0.to_owned()).collect();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        let wide = ui.available_width() - 3.0 * 31.0 - 26.0;
+        let wide = (ui.available_width() - 3.0 * 31.0 - 26.0).max(40.0);
         if let Some(i) = choice(ui, t!("какая кривая"), &names, Some(app.curves.row.min(names.len() - 1)), wide) {
             app.curves.row = i;
         }

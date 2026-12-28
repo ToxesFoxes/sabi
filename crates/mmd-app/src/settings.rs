@@ -45,6 +45,9 @@ pub struct Settings {
     /// «Auto Reload» и «Auto Save Mapping File» из меню MMEffect.
     pub effects_reload: bool,
     pub effects_save: bool,
+    /// Расположение панелей нового вида.
+    #[serde(deserialize_with = "crate::layouts::Layouts::read")]
+    pub layouts: crate::layouts::Layouts,
     pub window: Option<[f32; 2]>,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
@@ -75,6 +78,7 @@ impl Default for Settings {
             scale: 1.0,
             effects_reload: true,
             effects_save: true,
+            layouts: Default::default(),
             window: None,
             welcomed: false,
         }
