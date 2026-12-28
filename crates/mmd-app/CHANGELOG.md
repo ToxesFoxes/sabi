@@ -5,6 +5,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 ## 0.1.0 — unreleased
 
 - Two looks: one laid out like MikuMikuDance, with the same panels, menus and dialogs in the same places, and a new one with a scene list, an inspector and a timeline at the bottom.
+- Panels of the new look can be dragged by their tabs: next to other panels, into them as tabs, to an edge of the window or out into a window of their own. The arrangement is kept in named layouts; five are ready-made, and you can save your own.
 - The interface is available in Russian, English, Japanese and Chinese.
 - MMD projects (`.pmm`) are opened and saved in the same format. Projects of MMD 7 and older open too, if their models are found.
 - Models (`.pmx`, `.pmd`), accessories (`.x`, `.vac`), motions (`.vmd`), poses (`.vpd`), sound (`.wav`, `.mp3`), and lip sync from `.vsq` files.
