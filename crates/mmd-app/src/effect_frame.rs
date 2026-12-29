@@ -273,9 +273,14 @@ impl Effects {
             return None;
         }
         if self.live.engine.is_none() {
-            match Compiler::shared().and_then(Engine::with) {
+            match Compiler::shared().map_err(Failure::Problem).and_then(Engine::with) {
                 Ok(engine) => self.live.engine = Some(engine),
-                Err(e) => {
+                // Игра на весь экран забрала видеокарту: когда вернёт, эффекты появятся сами.
+                Err(Failure::Lost) => {
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                    return None;
+                }
+                Err(Failure::Problem(e)) => {
                     self.live.news.push(crate::i18n::dynamic(&e));
                     self.live.failed = Some(e);
                     return None;

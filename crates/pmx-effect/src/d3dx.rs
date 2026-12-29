@@ -98,10 +98,16 @@ fn bytes(buffer: Raw) -> Vec<u8> {
     out
 }
 
+/// Чем плох ответ видеокарты. Для кодов Direct3D 9 у системы слов нет, тогда остаётся сам код.
+pub(crate) fn explain(code: HRESULT) -> String {
+    let words = code.message();
+    if words.is_empty() { format!("Direct3D 9 ответил ошибкой {:08X}", code.0) } else { words }
+}
+
 /// Сообщение компилятора; объект с ним освобождается.
 fn message(errors: Raw, code: HRESULT) -> String {
     if errors.is_null() {
-        return code.message();
+        return explain(code);
     }
     let text = decode(&bytes(errors));
     text.trim_end_matches('\0').trim().to_owned()
@@ -243,7 +249,7 @@ impl D3dx {
                 &mut texture,
             )
             .ok()
-            .map_err(|e| e.message())?;
+            .map_err(|e| explain(e.code()))?;
             Ok(IDirect3DTexture9::from_raw(texture))
         }
     }
@@ -254,7 +260,7 @@ impl D3dx {
         // SAFETY: как выше; оба вида текстур — наследники базовой.
         unsafe {
             let load = if cube { self.cube_file } else { self.volume_file };
-            load(device.as_raw(), PCWSTR(name.as_ptr()), &mut texture).ok().map_err(|e| e.message())?;
+            load(device.as_raw(), PCWSTR(name.as_ptr()), &mut texture).ok().map_err(|e| explain(e.code()))?;
             Ok(IDirect3DBaseTexture9::from_raw(texture))
         }
     }
@@ -262,7 +268,9 @@ impl D3dx {
     /// Переписать картинку в поверхность другого вида.
     pub fn convert(&self, from: &IDirect3DSurface9, to: &IDirect3DSurface9) -> Result<(), String> {
         // SAFETY: обе поверхности живы.
-        unsafe { (self.surface)(to.as_raw(), null(), null(), from.as_raw(), null(), null(), FILTER_NONE, 0) }.ok().map_err(|e| e.message())
+        unsafe { (self.surface)(to.as_raw(), null(), null(), from.as_raw(), null(), null(), FILTER_NONE, 0) }
+            .ok()
+            .map_err(|e| explain(e.code()))
     }
 }
 

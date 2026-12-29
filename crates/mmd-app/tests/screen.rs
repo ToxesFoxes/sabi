@@ -63,6 +63,23 @@ fn shot() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         (0..3).for_each(|_| harness.step());
     }
+    // Сколько раз открыть те же файлы заново и сколько секунд держать сцену: для замеров памяти.
+    let number = |name: &str| get(name).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+    let hold = |harness: &mut Harness<App>| {
+        let start = std::time::Instant::now();
+        while harness.state().is_loading() || harness.state().busy().is_some() || start.elapsed().as_secs_f32() < number("SABI_HOLD") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.step();
+        }
+    };
+    hold(&mut harness);
+    for _ in 0..number("SABI_AGAIN") as usize {
+        let ctx = harness.ctx.clone();
+        for file in get("SABI_FILES").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
+            harness.state_mut().open_file(std::path::Path::new(file), &ctx);
+        }
+        hold(&mut harness);
+    }
     // Окна открываются уже после всего.
     for name in get("SABI_OPEN").unwrap_or_default().split(',') {
         if let Some(command) = Command::ALL.iter().find(|c| format!("{c:?}") == name) {

@@ -526,7 +526,7 @@ impl App {
         let Some(model) = &self.model else { return Ok(None) };
         let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
         if live.engine.is_none() {
-            live.engine = Some(Compiler::shared().and_then(Engine::with).map_err(Failure::Problem)?);
+            live.engine = Some(Compiler::shared().map_err(Failure::Problem).and_then(Engine::with)?);
         }
         let Some(engine) = &mut live.engine else { return Ok(None) };
 

@@ -2217,6 +2217,7 @@ MikuMikuDance не запущен = MikuMikuDance is not running
 Direct3D не создал объект = Direct3D did not create the object
 видеокарта сейчас занята другой программой = the graphics card is busy with another program
 Direct3D 9 не запустился = Direct3D 9 did not start
+Direct3D 9 ответил ошибкой {} = Direct3D 9 answered with error {}
 видеокарта не приняла кадр = the graphics card did not accept the frame
 в файле нет кадров = the file has no frames
 {}: плагин не смог прочитать файл {} = {}: the plugin could not read the file {}

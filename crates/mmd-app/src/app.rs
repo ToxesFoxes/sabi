@@ -611,7 +611,13 @@ impl App {
         shown: Shown,
         ctx: &egui::Context,
     ) -> Option<pmx_render::Picture> {
-        let pixels = self.effect_pixels(Some(slot), lens, size, shown, ctx)?;
+        let Some(pixels) = self.effect_pixels(Some(slot), lens, size, shown, ctx) else {
+            // Сцену рисует обычный вид, а картинки у него пока мелкие: крупные загрузит следующий кадр.
+            if self.cast.is_light() && !self.effects.draw_all(self.view.wireframe) {
+                ctx.request_repaint();
+            }
+            return None;
+        };
         self.view.sheets[slot].show(&pixels, size, &self.gpu, &self.renderer)
     }
 

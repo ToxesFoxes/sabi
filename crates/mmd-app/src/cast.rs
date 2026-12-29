@@ -171,6 +171,10 @@ impl Cast {
         }
     }
 
+    pub fn is_light(&self) -> bool {
+        self.figures.values().any(|f| f.light)
+    }
+
     pub fn largest_picture(&self) -> u32 {
         self.figures.values().map(|f| f.gpu.largest_picture()).max().unwrap_or(0)
     }

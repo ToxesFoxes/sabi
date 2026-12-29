@@ -38,9 +38,18 @@ pub enum Failure {
     Problem(String),
 }
 
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Lost => "видеокарта сейчас занята другой программой",
+            Self::Problem(message) => message,
+        })
+    }
+}
+
 impl From<windows::core::Error> for Failure {
     fn from(e: windows::core::Error) -> Self {
-        if LOST.contains(&e.code()) { Self::Lost } else { Self::Problem(e.message()) }
+        if LOST.contains(&e.code()) { Self::Lost } else { Self::Problem(crate::d3dx::explain(e.code())) }
     }
 }
 
@@ -330,17 +339,10 @@ pub(crate) fn device() -> Result<IDirect3DDevice9, Failure> {
 impl Engine {
     /// Движок со своим сборщиком эффектов, который ничего не хранит на диске.
     pub fn new() -> Result<Self, String> {
-        Self::with(Compiler::new(None)?)
+        Self::with(Compiler::new(None)?).map_err(|f| f.to_string())
     }
 
-    pub fn with(compiler: Arc<Compiler>) -> Result<Self, String> {
-        Self::create(compiler).map_err(|f| match f {
-            Failure::Lost => "видеокарта сейчас занята другой программой".to_owned(),
-            Failure::Problem(message) => message,
-        })
-    }
-
-    fn create(compiler: Arc<Compiler>) -> Result<Self, Failure> {
+    pub fn with(compiler: Arc<Compiler>) -> Result<Self, Failure> {
         let d3dx = D3dx::load().map_err(Failure::Problem)?;
         unsafe {
             let device = device()?;
@@ -1497,7 +1499,7 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
             d3dx.deep_texture(device, &file, cube)
         } else {
             let levels = notes.number("Miplevels").or_else(|| notes.number("Levels")).map_or(1, |n| n.max(0.0) as u32);
-            d3dx.texture(device, &file, levels).and_then(|t| t.cast().map_err(|e| e.message()))
+            d3dx.texture(device, &file, levels).and_then(|t| t.cast().map_err(|e| crate::d3dx::explain(e.code())))
         };
         match loaded {
             Ok(texture) => raw.set_texture(&parameter, Some(&texture)),
