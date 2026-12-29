@@ -1,6 +1,7 @@
 //! Рукоятки кости прежнего вида, как в MMD: крест с ободом для поворота и рука с двумя стрелками для сдвига.
 //! Они лежат в плоскости экрана: вправо — это вправо на экране, а не вдоль оси кости.
 
+use eframe::egui::emath::TSTransform;
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pmx_render::Lens;
 use pmx_render::glam::{Quat, Vec3};
@@ -164,8 +165,17 @@ pub struct Sign {
     pub camera: bool,
 }
 
-/// Значок в углу картинки: буква оси и стрелки сдвига либо круговая стрелка.
-pub fn draw_sign(painter: &Painter, c: Pos2, sign: &Sign) {
+/// Значок в углу картинки: буква оси и стрелки сдвига либо круговая стрелка. `k` — во сколько раз крупнее обычного.
+pub fn draw_sign(painter: &Painter, c: Pos2, k: f32, sign: &Sign) {
+    let first = painter.add(Shape::Noop);
+    sign_shapes(painter, c, sign);
+    let last = painter.add(Shape::Noop);
+    // Значок рисуется обычным и растягивается от своей середины, как картинка у MMD.
+    let grow = TSTransform::new(c.to_vec2() * (1.0 - k), k);
+    painter.ctx().graphics_mut(|g| g.entry(painter.layer_id()).transform_range(first, last, grow));
+}
+
+fn sign_shapes(painter: &Painter, c: Pos2, sign: &Sign) {
     let grey = Color32::from_gray(127);
     let body = if sign.hot && sign.able { HOT } else { grey };
     let letter = || {

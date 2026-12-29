@@ -624,17 +624,32 @@ fn an_accessory_comes_with_its_place_and_shows_the_screen() {
     assert_eq!(accessory.now.parent.map(|p| p.bone), Some(0));
 
     h.state_mut().studio_mut().project.settings.size = [320, 180];
-    let mut dark = |capture: u8| {
+    let dark = |h: &mut Harness<App>, capture: u8| {
         h.state_mut().studio_mut().project.settings.capture = capture;
         (0..4).for_each(|_| h.step());
         let path = folder.file("кадр.png");
         h.state_mut().save_picture(&path).unwrap();
         image::open(path).unwrap().to_rgb8().pixels().filter(|p| p.0.iter().all(|c| *c < 40)).count()
     };
-    let (file, screen, again) = (dark(0), dark(1), dark(0));
+    let (file, screen, again) = (dark(&mut h, 0), dark(&mut h, 1), dark(&mut h, 0));
     assert!(file > 1000, "щит чёрный: {file}");
     assert!(screen < file / 2, "на щите виден кадр: {screen} против {file}");
     assert_eq!(again, file);
+
+    // С эффектами кадр рисует другой движок, а на щите видно то же.
+    let fx = folder.file("белый.fx");
+    let text = "float4x4 m : WORLDVIEWPROJECTION;\nfloat4 VS(float4 p : POSITION) : POSITION { return mul(p, m); }\n\
+        float4 PS() : COLOR { return 1; }\n\
+        technique T < string MMDPass = \"object\"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n";
+    std::fs::write(&fx, text).unwrap();
+    let model = h.state().studio().project.models[0].id;
+    h.state_mut().studio_mut().set_target(Target::Model(model));
+    h.state_mut().open_file(&fx, &ctx);
+    wait(&mut h);
+    for middle in [1, 2] {
+        let (file, screen) = (dark(&mut h, 0), dark(&mut h, middle));
+        assert!(file > 1000 && screen < file / 2, "с эффектом на щите виден кадр: {screen} против {file}");
+    }
 }
 
 /// Имена файлов архива и он сам, распакованный в папку.
@@ -1076,9 +1091,12 @@ fn corner_signs_drive_the_accessory() {
     let picture = h.state().picture().unwrap();
     let camera = h.state().studio().project.camera_now;
     (0..2).for_each(|_| run(&mut h, Command::LocalAxes));
-    let sign = |x: f32, y: f32| picture.right_bottom() - egui::vec2(x, y);
-    pull(&mut h, sign(115.0, 26.0), sign(115.0, 46.0));
-    pull(&mut h, sign(73.0, 68.0), sign(73.0, 58.0));
+    // Значки растут вместе с шириной кадра.
+    let sign = |x: f32, y: f32| picture.right_bottom() - egui::vec2(x, y) * (picture.width() / 1141.0);
+    // Тянется на точки экрана: они от размера кадра не зависят.
+    let up = |from: Pos2, by: f32| from - egui::vec2(0.0, by);
+    pull(&mut h, sign(115.0, 26.0), up(sign(115.0, 26.0), 20.0));
+    pull(&mut h, sign(73.0, 68.0), up(sign(73.0, 68.0), -10.0));
     let project = &h.state().studio().project;
     let now = project.accessories[0].now;
     assert!((now.position.x - 1.0).abs() < 0.01, "место {}", now.position);
@@ -1086,7 +1104,7 @@ fn corner_signs_drive_the_accessory() {
     assert_eq!(project.camera_now, camera, "камера не тронута");
     // Третье нажатие возвращает оси камеры.
     run(&mut h, Command::LocalAxes);
-    pull(&mut h, sign(115.0, 26.0), sign(115.0, 46.0));
+    pull(&mut h, sign(115.0, 26.0), up(sign(115.0, 26.0), 20.0));
     assert_eq!(h.state().studio().project.accessories[0].now, now);
     assert_ne!(h.state().studio().project.camera_now, camera);
 }

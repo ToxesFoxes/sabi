@@ -4,6 +4,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- In that look the bone marks, the corner icons, the axes caption and the frame rate grow and shrink with the picture, as in MMD.
 - Projects with PMD models or with models that have no morphs open in MikuMikuDance again after being saved by Sabi Dance.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
 - Legacy look: in Japanese the windows have the layout of the Japanese windows of MMD.

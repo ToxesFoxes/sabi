@@ -332,20 +332,25 @@ fn arrow(handle: &Handle, lens: &Lens, rect: Rect, axis: usize) -> Option<(Pos2,
     Some((place(handle.at)?, place(handle.at + handle.axes.col(axis) * length)?))
 }
 
-/// Место значка в правом нижнем углу: верхний ряд поворачивает, нижний двигает.
-fn corner(rect: Rect, turns: bool, axis: usize) -> Rect {
-    let x = rect.right() - [115.0, 73.0, 32.0][axis];
-    let y = rect.bottom() - if turns { 68.0 } else { 26.0 };
-    Rect::from_center_size(pos2(x, y), vec2(36.0, 32.0))
+/// Во сколько раз крупнее обычного рисовать то, что лежит поверх кадра. У MMD это доля ширины кадра,
+/// и только рукоятки поворота и сдвига всегда одного размера.
+fn grade(app: &App, rect: Rect) -> f32 {
+    if app.is_legacy() { rect.width() / 1141.0 } else { 1.0 }
 }
-fn corner_words(rect: Rect) -> Rect {
-    Rect::from_center_size(pos2(rect.right() - 75.0, rect.bottom() - 107.0), vec2(80.0, 24.0))
+
+/// Место значка в правом нижнем углу: верхний ряд поворачивает, нижний двигает.
+fn corner(rect: Rect, k: f32, turns: bool, axis: usize) -> Rect {
+    let place = vec2([115.0, 73.0, 32.0][axis], if turns { 68.0 } else { 26.0 });
+    Rect::from_center_size(rect.max - place * k, vec2(36.0, 32.0) * k)
+}
+fn corner_words(rect: Rect, k: f32) -> Rect {
+    Rect::from_center_size(rect.max - vec2(75.0, 107.0) * k, vec2(80.0, 24.0) * k)
 }
 
 fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
     for turns in [true, false] {
         for axis in 0..3 {
-            if corner(rect, turns, axis).contains(at) {
+            if corner(rect, grade(app, rect), turns, axis).contains(at) {
                 return Some(Drag::Corner(turns, axis));
             }
         }
@@ -575,7 +580,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     if response.clicked()
         && let Some(at) = response.interact_pointer_pos()
     {
-        if corner_words(rect).contains(at) {
+        if corner_words(rect, grade(app, rect)).contains(at) {
             next_axes(app);
         } else {
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
@@ -682,7 +687,7 @@ fn pick(app: &mut App, lens: &Lens, rect: Rect, at: Pos2, add: bool) {
     let mut near: Vec<(f32, usize)> = handles(app, false)
         .iter()
         .filter_map(|h| Some((spot(lens, rect, h.head)?.distance(at), h.bone)))
-        .filter(|(d, _)| *d < 8.0)
+        .filter(|(d, _)| *d < 8.0 * grade(app, rect))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let active = app.studio.model().map(|m| m.active);
@@ -699,13 +704,14 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
     if app.view.bodies {
         bodies(app, &painter, rect, lens);
     }
+    let k = grade(app, rect);
     if settings.information {
         let text = format!("{:.0}fps", app.fps);
         painter.text(
-            rect.left_bottom() + vec2(27.0, -19.0),
+            rect.left_bottom() + vec2(27.0, -19.0) * k,
             Align2::LEFT_CENTER,
             text,
-            theme::classic_bold(20.0),
+            theme::classic_bold(20.0 * k),
             Color32::from_rgb(0, 0, 255),
         );
     }
@@ -717,8 +723,8 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         if settings.information {
             let text = t!("кадр {} ({})", at, time);
             for (shift, color) in [(2.0, Color32::BLACK), (0.0, Color32::WHITE)] {
-                let place = rect.left_top() + vec2(17.0 + shift, 17.0 + shift);
-                painter.text(place, Align2::LEFT_CENTER, &text, theme::title(&text, 21.0), color);
+                let place = rect.left_top() + vec2(17.0 + shift, 17.0 + shift) * k;
+                painter.text(place, Align2::LEFT_CENTER, &text, theme::title(&text, 21.0 * k), color);
             }
         }
         return;
@@ -729,8 +735,8 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         let target = app.stage.camera_bone(&app.studio.project).unwrap_or(target);
         if let Some(p) = spot(lens, rect, target) {
             let pink = Color32::from_rgb(240, 20, 90);
-            painter.circle_stroke(p, 7.5, Stroke::new(1.5, pink));
-            painter.circle_filled(p, 4.5, pink);
+            painter.circle_stroke(p, 7.5 * k, Stroke::new(1.5 * k, pink));
+            painter.circle_filled(p, 4.5 * k, pink);
         }
     } else {
         skeleton(app, &painter, rect, lens);
@@ -754,7 +760,7 @@ fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     if app.view.tool == Tool::Off || !picking && app.view.drag.is_some() {
         return;
     }
-    let modern = app.settings.look == crate::settings::Look::Modern;
+    let (modern, k) = (app.settings.look == crate::settings::Look::Modern, grade(app, rect));
     for h in handles(app, !picking) {
         let Some(head) = spot(lens, rect, h.head) else { continue };
         let (blue, orange) = (Color32::from_rgb(102, 102, 230), Color32::from_rgb(247, 150, 30));
@@ -767,27 +773,27 @@ fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
         let chained = matches!(h.kind, BoneKind::Ik | BoneKind::IkChain) && !h.selected;
         if picking && let Some(tail) = h.tail.and_then(|t| spot(lens, rect, t)) {
             // Две линии от краёв значка к концу кости.
-            let side = (tail - head).normalized().rot90() * 8.0;
+            let side = (tail - head).normalized().rot90() * 8.0 * k;
             let color = if h.kind == BoneKind::IkChain && !h.selected { orange } else { own };
             for from in [head + side, head - side] {
                 painter.line_segment([from, tail], Stroke::new(1.0, color));
             }
         }
         if square {
-            let whole = Rect::from_center_size(head, vec2(16.0, 16.0));
-            painter.rect_stroke(whole, 0.0, Stroke::new(if h.selected { 3.0 } else { 2.0 }, own), StrokeKind::Inside);
+            let whole = Rect::from_center_size(head, vec2(16.0, 16.0) * k);
+            painter.rect_stroke(whole, 0.0, Stroke::new(if h.selected { 3.0 } else { 2.0 } * k, own), StrokeKind::Inside);
             if chained {
-                painter.rect_stroke(whole.shrink(2.0), 0.0, Stroke::new(2.0, orange), StrokeKind::Inside);
+                painter.rect_stroke(whole.shrink(2.0 * k), 0.0, Stroke::new(2.0 * k, orange), StrokeKind::Inside);
             }
-            painter.rect_filled(Rect::from_center_size(head, vec2(9.0, 9.0)), 0.0, own);
+            painter.rect_filled(Rect::from_center_size(head, vec2(9.0, 9.0) * k), 0.0, own);
         } else {
-            painter.circle_stroke(head, 7.5, Stroke::new(1.5, if chained { orange } else { own }));
+            painter.circle_stroke(head, 7.5 * k, Stroke::new(1.5 * k, if chained { orange } else { own }));
             if h.kind == BoneKind::Twist {
                 for d in [vec2(5.3, 5.3), vec2(5.3, -5.3)] {
-                    painter.line_segment([head - d, head + d], Stroke::new(1.5, own));
+                    painter.line_segment([head - d * k, head + d * k], Stroke::new(1.5 * k, own));
                 }
             } else {
-                painter.circle_filled(head, 4.5, own);
+                painter.circle_filled(head, 4.5 * k, own);
             }
         }
     }
@@ -832,9 +838,10 @@ fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: O
 }
 
 fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
-    if rect.width() < 260.0 || rect.height() < 200.0 {
+    if !app.is_legacy() && (rect.width() < 260.0 || rect.height() < 200.0) {
         return;
     }
+    let k = grade(app, rect);
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let font = theme::serif;
     let modern = app.settings.look == crate::settings::Look::Modern;
@@ -843,12 +850,12 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
         (_, true) => t!("оси аксессуара"),
         _ => t!("оси сцены"),
     };
-    let zone = corner_words(rect);
+    let zone = corner_words(rect, k);
     painter.text(
         zone.center(),
         Align2::CENTER_CENTER,
         words,
-        if modern { FontId::proportional(16.0) } else { font(23.0) },
+        if modern { FontId::proportional(16.0) } else { font(23.0 * k) },
         Color32::from_rgb(68, 78, 214),
     );
     let bone = handle(app);
@@ -856,9 +863,9 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     for turns in [true, false].into_iter().filter(|_| !modern) {
         let able = stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
-            let place = corner(rect, turns, axis);
+            let place = corner(rect, k, turns, axis);
             let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
-            hand::draw_sign(painter, place.center(), &hand::Sign { turns, letter, color, hot, able, camera: stage });
+            hand::draw_sign(painter, place.center(), k, &hand::Sign { turns, letter, color, hot, able, camera: stage });
         }
     }
     if !modern {
@@ -867,7 +874,7 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     for turns in [true, false] {
         let able = app.studio.target == Target::Stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
-            let place = corner(rect, turns, axis);
+            let place = corner(rect, k, turns, axis);
             let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
             let grey = if hot { Color32::from_gray(60) } else { Color32::from_gray(120) };
             let c = place.center();
