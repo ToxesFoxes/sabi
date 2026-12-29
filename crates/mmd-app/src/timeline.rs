@@ -21,7 +21,10 @@ pub struct Timeline {
     moving: Option<(u32, i64)>,
     /// Последняя строка под щелчком: от неё тянется выбор с Shift.
     last: Option<(usize, u32)>,
-    pub stage_row: usize,
+    /// Рамка прежнего вида: точка, где нажали.
+    corner: Option<Pos2>,
+    /// Сколько строк прокручивается: первые в прежнем виде стоят на месте.
+    pub movable: usize,
     /// Поля «от» и «до» и список рядом с ними.
     pub range: (Option<u32>, Option<u32>),
     pub kind: usize,
@@ -73,7 +76,8 @@ impl Default for Timeline {
             from: None,
             moving: None,
             last: None,
-            stage_row: 0,
+            corner: None,
+            movable: 0,
             range: (None, None),
             kind: 0,
             rows_shown: 0,
@@ -83,7 +87,7 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn home(&mut self) {
-        (self.row, self.from, self.moving, self.last) = (0.0, None, None, None);
+        (self.row, self.from, self.moving, self.last, self.corner) = (0.0, None, None, None, None);
     }
 
     pub fn follow(&mut self, frame: f32) {
@@ -91,18 +95,19 @@ impl Timeline {
     }
 }
 
-pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
+pub fn rows(studio: &Studio) -> Vec<Row> {
+    let on = |c: Channel| studio.stage_rows.contains(&c);
     let plain = |label: String, channels: Vec<Channel>, chosen| Row { label, group: None, inside: false, channels, chosen };
     let Some(m) = studio.model().filter(|_| studio.target != Target::Stage) else {
         let mut rows = vec![
-            plain(t!("камера").into(), vec![Channel::Camera], stage_row == 0),
-            plain(t!("свет").into(), vec![Channel::Light], stage_row == 1),
-            plain(t!("тени").into(), vec![Channel::Shadow], stage_row == 2),
-            plain(t!("тяжесть").into(), vec![Channel::Gravity], stage_row == 3),
+            plain(t!("камера").into(), vec![Channel::Camera], on(Channel::Camera)),
+            plain(t!("свет").into(), vec![Channel::Light], on(Channel::Light)),
+            plain(t!("тени").into(), vec![Channel::Shadow], on(Channel::Shadow)),
+            plain(t!("тяжесть").into(), vec![Channel::Gravity], on(Channel::Gravity)),
         ];
         rows.extend(studio.project.accessories.iter().map(|a| {
-            let chosen = stage_row == 4 && studio.accessory == Some(a.id);
-            plain(a.name.clone(), vec![Channel::Accessory(a.id)], chosen)
+            let channel = Channel::Accessory(a.id);
+            plain(a.name.clone(), vec![channel], on(channel))
         }));
         return rows;
     };
@@ -117,14 +122,18 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
     if let Some(root) = root.or((!pmx.bones.is_empty()).then_some(0)) {
         rows.push(plain(bone_name(root), vec![Channel::Bone(root)], m.selected[root]));
     }
-    rows.push(plain(t!("показ, IK, OP").into(), vec![Channel::Show], false));
+    rows.push(plain(t!("показ, IK, OP").into(), vec![Channel::Show], studio.classic && m.show_row));
     for (index, group) in m.asset.groups.iter().enumerate() {
         let open = m.open.get(index).copied().unwrap_or(false);
         let label = if group.facial { t!("морфы").to_owned() } else { shown(&group.name, &group.name_en).to_owned() };
         let bones = group.bones.iter().map(|b| (Channel::Bone(*b), bone_name(*b), m.selected[*b]));
         let morphs = group.morphs.iter().map(|i| {
             let morph = &pmx.morphs[*i];
-            (Channel::Morph(*i), shown(&morph.name, &morph.name_en).to_owned(), m.panel_morphs.contains(&Some(*i)))
+            (
+                Channel::Morph(*i),
+                shown(&morph.name, &morph.name_en).to_owned(),
+                if studio.classic { m.morph_rows[*i] } else { m.panel_morphs.contains(&Some(*i)) },
+            )
         });
         let children: Vec<_> = bones.chain(morphs).collect();
         rows.push(Row {
@@ -132,7 +141,12 @@ pub fn rows(studio: &Studio, stage_row: usize) -> Vec<Row> {
             group: Some((index, open)),
             inside: false,
             channels: children.iter().map(|c| c.0).collect(),
-            chosen: !group.bones.is_empty() && children.iter().all(|c| c.2),
+            // В MMD свёрнутая группа подсвечена, если в ней выбрано хоть что-то, а раскрытая — никогда.
+            chosen: if studio.classic {
+                !open && children.iter().any(|c| c.2)
+            } else {
+                !group.bones.is_empty() && children.iter().all(|c| c.2)
+            },
         });
         if open {
             rows.extend(children.into_iter().map(|(channel, label, chosen)| Row {
@@ -182,53 +196,65 @@ fn diamond(centre: Pos2, size: f32, fill: Color32, line: Color32) -> Shape {
 /// Нарисовать шкалу. `header` — полоса с номерами кадров, `names` — имена строк, `cells` — клетки.
 /// Возвращает, сколько строк всего.
 pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, look: &Look) -> usize {
-    let rows = rows(&app.studio, app.timeline.stage_row);
+    let rows = rows(&app.studio);
+    // Главная кость, а у сцены камера, свет, тени и тяжесть при прокрутке в MMD не уезжают.
+    let frozen = match app.studio.target {
+        _ if look.modern => 0,
+        Target::Stage => 4,
+        Target::Model(_) => 1,
+    };
+    let frozen = rows.len().min(frozen);
     let size = look.cell;
     let columns = cells.width() / size.x;
     let fits = (cells.height() / size.y).floor() as usize;
     let time = &mut app.timeline;
     time.rows_shown = fits;
     if let Some(frame) = time.centre.take() {
-        time.first = (frame - (columns * 0.5).floor()).max(0.0);
+        let half = if look.modern { (columns * 0.5).floor() } else { (columns.floor() * 0.5).floor() + 1.0 };
+        time.first = (frame - half).max(0.0);
     }
-    time.row = time.row.round().clamp(0.0, rows.len().saturating_sub(fits) as f32);
+    time.movable = rows.len() - frozen;
+    let most = if look.modern { rows.len().saturating_sub(fits) } else { time.movable.saturating_sub(1) } as f32;
+    time.row = time.row.round().clamp(0.0, most);
 
     let all = names.union(cells).union(header);
     let hovered = ui.rect_contains_pointer(all);
-    if hovered {
+    if hovered && look.modern {
         let (wheel, along, zooming) = ui.input(|i| {
             let wheel: egui::Vec2 = i
                 .events
                 .iter()
                 .map(|e| if let egui::Event::MouseWheel { delta, .. } = e { *delta } else { vec2(0.0, 0.0) })
                 .fold(vec2(0.0, 0.0), |a, b| a + b);
-            (wheel, i.modifiers.shift || i.modifiers.command && !look.modern, i.modifiers.command && look.modern)
+            (wheel, i.modifiers.shift, i.modifiers.command)
         });
         if zooming {
             // Колесо с Ctrl в новом виде меняет ширину кадра.
         } else if along {
             time.first = (time.first - (wheel.y + wheel.x) * 5.0).max(0.0);
         } else {
-            time.row = (time.row - wheel.y * 3.0).clamp(0.0, rows.len().saturating_sub(fits) as f32);
+            time.row = (time.row - wheel.y * 3.0).clamp(0.0, most);
             time.first = (time.first - wheel.x * 5.0).max(0.0);
         }
     }
     let (first, top) = (time.first.floor(), time.row as usize);
     let now = app.studio.frame();
     let column = |frame: f32| cells.left() + (frame - first + 0.5) * size.x;
-    let line_of = |row: usize| cells.top() + (row as f32 - top as f32) * size.y;
+    // Какая строка стоит на этом месте шкалы и где стоит эта строка.
+    let index_of = |place: usize| if place < frozen { place } else { place + top };
+    let line_of = |row: usize| cells.top() + (row as f32 - if row < frozen { 0.0 } else { top as f32 }) * size.y;
     let frame_at = |x: f32| (first + (x - cells.left()) / size.x).floor().max(0.0) as u32;
-    let row_at = |y: f32| top + ((y - cells.top()) / size.y).floor().max(0.0) as usize;
+    let row_at = |y: f32| index_of(((y - cells.top()) / size.y).floor().max(0.0) as usize);
 
     // ─── фон ───
     let whole = Stroke::NONE;
     let painter = ui.painter_at(all.expand(1.0));
     painter.rect(header, 0.0, look.header, whole, StrokeKind::Inside);
     for i in 0..(cells.height() / size.y).ceil() as usize {
-        let (y, row) = (line_of(top + i), rows.get(top + i));
+        let (y, row) = (cells.top() + i as f32 * size.y, rows.get(index_of(i)));
         let chosen = row.is_some_and(|r| r.chosen);
-        // Цвет чередуется от первой строки, а не от видимой: при прокрутке полосы едут вместе со строками.
-        let odd = (top + i) % 2;
+        // В новом виде полосы при прокрутке едут вместе со строками, а в MMD стоят на месте.
+        let odd = if look.modern { (top + i) % 2 } else { i % 2 };
         let strip = |r: Rect| Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), size.y)).intersect(r);
         painter.rect_filled(strip(cells), 0.0, if chosen { look.chosen[1 - odd] } else { look.cells[1 - odd] });
         painter.rect_filled(strip(names), 0.0, if chosen && look.modern { look.chosen[1 - odd] } else { look.names[1 - odd] });
@@ -299,7 +325,10 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     // ─── ключи ───
     let last = first as u32 + columns.ceil() as u32;
     let mut marks = Vec::new();
-    for (i, row) in rows.iter().enumerate().skip(top).take(fits + 1) {
+    for (i, row) in (0..=fits).map(index_of).filter_map(|i| Some((i, rows.get(i)?))) {
+        if !look.modern && row.group.is_some_and(|(_, open)| open) {
+            continue;
+        }
         let mut found: std::collections::BTreeMap<u32, bool> = Default::default();
         for lane in row.channels.iter().filter_map(|c| app.studio.lane(*c)) {
             let mut frame = Some(first as u32).filter(|f| lane.has(*f).is_some()).or_else(|| lane.next(first as u32));
@@ -310,13 +339,12 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         }
         let grouped = row.group.is_some();
         for (frame, selected) in found {
-            let fill = look.keys[if selected {
-                0
-            } else if grouped {
-                2
-            } else {
-                1
-            }];
+            let fill = match (selected, grouped) {
+                (true, true) if !look.modern => Color32::from_rgb(128, 0, 0),
+                (true, _) => look.keys[0],
+                (_, true) => look.keys[2],
+                _ => look.keys[1],
+            };
             let at = pos2(column(frame as f32).round() + 0.5, line_of(i) + size.y * 0.5 - 0.5);
             // Ключ кости, которую ведёт физика, — крестик.
             let physical = app.studio.model().is_some_and(|m| {
@@ -345,6 +373,11 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
 
     // ─── мышь ───
     let id = Id::unique("шкала");
+    if !look.modern {
+        let place = Place { header, names, cells, size, first };
+        classic_mouse(app, ui, id, &rows, &place, &row_at, &grid);
+        return rows.len();
+    }
     let response = ui.interact(cells, id, Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("шкала кадров")));
     let (add, stretch) = ui.input(|i| (i.modifiers.command || i.modifiers.shift, i.modifiers.shift));
@@ -361,7 +394,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     {
         let (row, frame) = (row_at(at.y), frame_at(at.x));
         // Взяли невыбранный ключ — едет он один; взяли выбранный — едут все выбранные.
-        let under = rows.get(row).filter(|_| look.modern).and_then(|r| {
+        let under = rows.get(row).and_then(|r| {
             let found = r.channels.iter().filter_map(|c| app.studio.lane(*c)?.has(frame)).reduce(|a, b| a || b)?;
             Some((r, found))
         });
@@ -438,23 +471,21 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
                 None => app.studio.select_key(&row.channels, frame, add),
             }
             app.timeline.last = Some((index, frame));
-            choose(app, row, index, add);
+            choose(app, row, add);
         }
         // Переход на кадр не должен двигать шкалу под рукой.
         let first = app.timeline.first;
         app.go(frame as f32);
         (app.timeline.centre, app.timeline.first) = (None, first);
     }
-    if look.modern {
-        response.context_menu(|ui| {
-            use crate::command::Command as C;
-            for command in [C::CopyKeys, C::PasteKeys, C::PasteReversed, C::DeleteKeys] {
-                if ui.add_enabled(app.enabled(command), egui::Button::new(command.label())).clicked() {
-                    app.run(command, &ui.ctx().clone());
-                }
+    response.context_menu(|ui| {
+        use crate::command::Command as C;
+        for command in [C::CopyKeys, C::PasteKeys, C::PasteReversed, C::DeleteKeys] {
+            if ui.add_enabled(app.enabled(command), egui::Button::new(command.label())).clicked() {
+                app.run(command, &ui.ctx().clone());
             }
-        });
-    }
+        }
+    });
     let response = ui.interact(header, id.with("кадры"), Sense::click_and_drag());
     if (response.clicked() || response.dragged())
         && let Some(at) = response.interact_pointer_pos()
@@ -470,7 +501,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     {
         match row.group {
             Some((group, _)) if at.x < names.left() + 12.0 || row.channels.is_empty() => toggle(app, group),
-            _ => choose(app, row, row_at(at.y), add),
+            _ => choose(app, row, add),
         }
     }
     if response.double_clicked()
@@ -482,6 +513,146 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     rows.len()
 }
 
+/// Где стоит шкала прежнего вида.
+struct Place {
+    header: Rect,
+    names: Rect,
+    cells: Rect,
+    size: egui::Vec2,
+    first: f32,
+}
+
+/// Мышь на шкале, как в MMD: всё решает нажатие, а не щелчок, и важен только Shift.
+fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, row_at: &dyn Fn(f32) -> usize, grid: &egui::Painter) {
+    let Place { header, names, cells, size, first } = *place;
+    let response = ui.interact(cells, id, Sense::click_and_drag());
+    response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("шкала кадров")));
+    let (shift, ctrl, pressed, down, pointer) = ui
+        .input(|i| (i.modifiers.shift, i.modifiers.command, i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.latest_pos()));
+    let hit = |response: &egui::Response| pointer.filter(|_| pressed && response.contains_pointer());
+    let frame_at = |x: f32| (first + (x - cells.left()) / size.x).floor();
+    if let Some(at) = hit(&response) {
+        let frame = frame_at(at.x).max(0.0) as u32;
+        let under = rows.get(row_at(at.y)).filter(|r| r.group.is_none_or(|(_, open)| !open)).and_then(|r| {
+            let found = r.channels.iter().filter_map(|c| app.studio.lane(*c)?.has(frame)).reduce(|a, b| a || b)?;
+            Some((&r.channels, found))
+        });
+        match under {
+            Some((_, true)) if !shift => {
+                // Выбранный ключ: дальше едут все выбранные.
+                app.studio.checkpoint();
+                app.timeline.moving = Some((frame, 0));
+            }
+            Some((channels, selected)) => {
+                if !shift {
+                    app.studio.clear_key_selection();
+                }
+                for (_, lane) in app.studio.lanes_mut().into_iter().filter(|(c, _)| channels.contains(c)) {
+                    lane.set_selected(!selected, &|f| f == frame);
+                }
+            }
+            None => {
+                if !shift {
+                    app.studio.clear_key_selection();
+                }
+                app.timeline.corner = Some(at);
+            }
+        }
+    }
+    if let (Some((from, done)), Some(at)) = (app.timeline.moving, pointer) {
+        let wanted = frame_at(at.x) as i64 - i64::from(from);
+        if wanted != done && down {
+            app.studio.drag_selected_keys(wanted);
+            app.timeline.moving = Some((from, wanted));
+        }
+    }
+    if let (Some(corner), Some(at)) = (app.timeline.corner, pointer) {
+        let zone = Rect::from_two_pos(corner, at.clamp(cells.min, cells.max - vec2(1.0, 1.0)));
+        if zone.size() != egui::Vec2::ZERO {
+            if !shift {
+                app.studio.clear_key_selection();
+            }
+            // Клетки рамки сдвинуты на четыре точки, как в MMD.
+            let (a, b) = (frame_at(zone.left() - 4.0).max(0.0) as u32, frame_at(zone.right() - 4.0).max(0.0) as u32);
+            let wanted: Vec<Channel> = (row_at(zone.top())..=row_at(zone.bottom()))
+                .filter_map(|i| rows.get(i))
+                .filter(|r| r.group.is_none_or(|(_, open)| !open))
+                .flat_map(|r| r.channels.clone())
+                .collect();
+            for (_, lane) in app.studio.lanes_mut().into_iter().filter(|(c, _)| wanted.contains(c)) {
+                lane.set_selected(!ctrl, &|f| (a..=b).contains(&f));
+            }
+            grid.rect_stroke(zone, 0.0, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Middle);
+        }
+    }
+    if !down {
+        (app.timeline.moving, app.timeline.corner) = (None, None);
+    }
+    let response = ui.interact(header, id.with("кадры"), Sense::click());
+    if let Some(at) = hit(&response) {
+        let frame = frame_at(at.x).max(0.0);
+        app.go(frame);
+        app.timeline.follow(frame);
+    }
+    let response = ui.interact(names, id.with("имена"), Sense::click());
+    if let Some(at) = hit(&response)
+        && let Some(row) = rows.get(row_at(at.y))
+    {
+        match row.group {
+            Some((group, _)) if at.x < names.left() + 13.0 => toggle(app, group),
+            _ => mark(app, row, shift),
+        }
+    }
+}
+
+/// Подсветить строку, как в MMD: с Shift — вдобавок к прежним, а подсвеченную — погасить.
+fn mark(app: &mut App, row: &Row, shift: bool) {
+    let bones: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Bone(b) = c { Some(*b) } else { None }).collect();
+    let morphs: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Morph(m) = c { Some(*m) } else { None }).collect();
+    let studio = &mut app.studio;
+    if studio.target == Target::Stage {
+        let [channel] = row.channels[..] else { return };
+        match studio.stage_rows.iter().position(|c| *c == channel) {
+            Some(at) if shift => {
+                studio.stage_rows.remove(at);
+                return;
+            }
+            None if shift => studio.stage_rows.push(channel),
+            _ => studio.stage_rows = vec![channel],
+        }
+        if let Channel::Accessory(id) = channel {
+            studio.accessory = Some(id);
+        }
+        return;
+    }
+    if shift && let Some(m) = studio.model_mut() {
+        let lit = match row.channels[..] {
+            [Channel::Show] => m.show_row,
+            _ => bones.iter().any(|b| m.selected[*b]) || morphs.iter().any(|i| m.morph_rows[*i]),
+        };
+        if lit {
+            bones.iter().for_each(|b| m.selected[*b] = false);
+            morphs.iter().for_each(|i| m.morph_rows[*i] = false);
+            m.show_row &= row.channels[..] != [Channel::Show];
+            return;
+        }
+    }
+    if row.channels[..] == [Channel::Show] {
+        studio.select_morphs(&[], shift);
+        if let Some(m) = studio.model_mut() {
+            m.show_row = true;
+        }
+    } else if bones.is_empty() {
+        studio.select_morphs(&morphs, shift);
+    } else {
+        studio.select_bones(|b| bones.contains(&b), shift);
+        studio.select_morphs(&morphs, true);
+        if let (Some(m), [bone]) = (studio.model_mut(), bones.as_slice()) {
+            m.active = *bone;
+        }
+    }
+}
+
 fn toggle(app: &mut App, group: usize) {
     if let Some(open) = app.studio.model_mut().and_then(|m| m.open.get_mut(group)) {
         *open = !*open;
@@ -489,9 +660,9 @@ fn toggle(app: &mut App, group: usize) {
 }
 
 /// Выбрать то, что стоит в строке: кости, морф панели или аксессуар.
-fn choose(app: &mut App, row: &Row, index: usize, add: bool) {
+fn choose(app: &mut App, row: &Row, add: bool) {
     if app.studio.target == Target::Stage {
-        app.timeline.stage_row = index.min(4);
+        app.studio.stage_rows = row.channels.clone();
         if let [Channel::Accessory(id)] = row.channels[..] {
             app.studio.accessory = Some(id);
         }

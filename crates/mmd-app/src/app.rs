@@ -195,6 +195,11 @@ impl App {
         PrepareOptions { max_texture_size: self.gpu.device.limits().max_texture_dimension_2d, ..PrepareOptions::default() }
     }
 
+    /// Первый видимый кадр шкалы.
+    pub fn timeline_first(&self) -> f32 {
+        self.timeline.first
+    }
+
     pub fn studio(&self) -> &Studio {
         &self.studio
     }
@@ -893,6 +898,9 @@ impl App {
     }
 
     fn title(&self) -> String {
+        if self.settings.look == Look::Legacy {
+            return APP_NAME.to_owned();
+        }
         let name = self.path.as_deref().map_or_else(|| t!("новый проект").to_owned(), files::name);
         format!("{}{name} — {APP_NAME}", if self.is_dirty() { "* " } else { "" })
     }
@@ -919,6 +927,7 @@ impl eframe::App for App {
         if !pressed {
             self.studio.end_edit();
         }
+        self.studio.classic = self.settings.look == Look::Legacy;
         self.poll(&ctx);
         for text in sabi_ui::crash::troubles() {
             let memory = if text.contains("Memory") { t!("Ей не хватило памяти.") } else { "" };

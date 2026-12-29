@@ -1,7 +1,7 @@
 //! Прежний вид: окно MMD с теми же местами кнопок. Числа сняты с окна MMD 9.31:
 //! верх и левая часть отсчитываются от верхнего края, панели — от нижнего.
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_scene::{BoneRef, Panel, Target};
 
 use crate::app::App;
@@ -16,8 +16,14 @@ use crate::widgets::{Classic, classic, shade};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::top("меню")
-        .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(2, 0)))
-        .show(ui, |ui| menu(app, ui));
+        .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin { left: 3, right: 5, top: 0, bottom: 0 }))
+        .exact_size(20.0)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.spacing_mut().button_padding = vec2(4.0, 0.0);
+            menu(app, ui);
+        });
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| window(app, ui));
 }
 
@@ -97,11 +103,13 @@ fn window(app: &mut App, ui: &mut Ui) {
     let most = (w - 260.0).max(280.0);
     let l = app.settings.split.clamp(270.0, most).round();
     let mut c = classic(ui, area.min, colors);
-    shade(c.ui, area, colors.background());
-    let bottom = h - 165.0;
+    // Сверху фон ровный, книзу темнеет только полоса с панелями.
+    let bottom = h - 161.0;
+    c.ui.painter().rect_filled(area, 0.0, colors.background().0);
+    shade(c.ui, c.at(0.0, bottom, w, h - bottom), colors.background());
 
     // Разделитель: левую часть можно расширить.
-    let bar = c.at(l + 3.0, 0.0, 8.0, bottom);
+    let bar = c.at(l + 2.0, 0.0, 6.0, bottom);
     c.ui.painter().rect(bar, 0.0, Color32::from_gray(220), Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
     let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
     if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged()) {
@@ -114,6 +122,7 @@ fn window(app: &mut App, ui: &mut Ui) {
 
     curve_panel(app, &mut c, h);
     model_panel(app, &mut c, h);
+    let start = c.origin;
     let x = if app.studio.target == Target::Stage {
         camera_panel(app, &mut c, h);
         light_panel(app, &mut c, h);
@@ -129,23 +138,25 @@ fn window(app: &mut App, ui: &mut Ui) {
     };
     c.locked = false;
     view_panel(app, &mut c, x, h);
+    c.origin = start;
 
-    // Строка о том, что произошло, и что сейчас читается.
-    let busy = app.busy();
-    let text = busy.or_else(|| app.notice.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 6.0).map(|(text, _)| text.clone()));
-    if let Some(text) = text {
-        c.ui.painter().text(area.min + vec2(x + 170.0, h - 14.0), Align2::LEFT_CENTER, text, theme::classic(12.0), colors.text());
-        c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    // Строки состояния у MMD нет: пока что-то читается, ждёт указатель мыши.
+    if app.busy().is_some() {
+        c.ui.ctx().set_cursor_icon(CursorIcon::Wait);
+        c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
 fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     let colors = c.colors;
     let centre = l / 2.0;
-    c.panel(c.at(3.0, 2.0, l - 1.0, 46.0), colors.bone_frame(), t!("правка костей и кадров"));
+    c.panel(c.at(4.0, 4.0, l - 5.0, 43.0), colors.bone_frame(), "");
+    let text = t!("правка костей и кадров");
+    let font = crate::widgets::fit(c.ui, text, theme::classic(12.0), l - 30.0);
+    c.ui.painter().text(c.origin + vec2(centre, 13.0), Align2::CENTER_CENTER, text, font, colors.text());
     press(app, c, c.at(centre - 79.0, 21.0, 70.0, 24.0), t!("отменить"), C::Undo);
     press(app, c, c.at(centre + 11.0, 21.0, 70.0, 24.0), t!("вернуть"), C::Redo);
-    c.panel(c.at(3.0, 51.0, l - 1.0, h - 165.0 - 51.0), colors.frames(), t!("правка кадров"));
+    c.panel(c.at(4.0, 51.0, l - 5.0, h - 212.0), colors.frames(), t!("правка кадров"));
 
     for (x, text, command) in [
         (15.0, "|<", C::FirstFrame),
@@ -159,7 +170,9 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         press(app, c, c.at(x, if tall > 23.0 { 67.0 } else { 69.0 }, 20.0, tall), text, command);
     }
     c.middle = true;
-    let frame = c.whole(t!("кадр"), c.at(centre - 26.0, 66.0, 54.0, 24.0), Some(app.studio.at()));
+    // Число кадра стоит у верхнего края поля.
+    c.ui.painter().rect_filled(c.at(centre - 26.0, 66.0, 53.0, 24.0), 0.0, Color32::WHITE);
+    let frame = c.whole(t!("кадр"), c.at(centre - 26.0, 66.0, 53.0, 20.0), Some(app.studio.at()));
     c.middle = false;
     if let Some(frame) = frame {
         app.go(frame.unwrap_or(0) as f32);
@@ -167,7 +180,7 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
 
     // Белое поле с волной звука.
     let wave = c.at(6.0, 95.0, l - 8.0, 49.0);
-    let cells = c.at(97.0, 160.0, l - 114.0, h - 259.0 - 160.0);
+    let cells = c.at(97.0, 161.0, l - 114.0, h - 248.0 - 161.0);
     let painter = c.ui.painter();
     painter.rect(wave, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
     timeline::wave(app, c.ui, wave, cells, 13.0, Color32::from_rgb(0, 60, 200));
@@ -193,19 +206,22 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         modern: false,
     };
     let header = c.at(97.0, 146.0, l - 114.0, 14.0);
-    let names = c.at(7.0, 160.0, 89.0, cells.height());
+    let names = c.at(7.0, 161.0, 89.0, cells.height());
     c.ui.painter().rect_filled(cells.union(names).expand(1.0), 0.0, Color32::BLACK);
-    let total = timeline::show(app, c.ui, header, names, cells, &look);
+    timeline::show(app, c.ui, header, names, cells, &look);
     let fits = app.timeline.rows_shown as f32;
-    if let Some(row) = c.scrollbar(t!("строки"), c.at(l - 17.0, 162.0, 16.0, h - 410.0), app.timeline.row, fits, total as f32) {
-        app.timeline.row = row;
+    // Бегунок MMD доходит до того, что на месте первой едущей строки стоит последняя.
+    let movable = app.timeline.movable as f32;
+    let reach = (movable - 1.0).max(0.0) + fits;
+    if let Some(row) = c.scrollbar(t!("строки"), c.at(l - 17.0, 162.0, 16.0, h - 410.0), app.timeline.row, fits, reach) {
+        app.timeline.row = row.round();
     }
     let span = cells.width() / 13.0;
-    let last = (app.studio.project.last_frame() as f32 + span).max(app.timeline.first + span).max(300.0);
+    let last = (app.studio.project.last_frame() as f32 + span * 0.5).max(app.timeline.first + span);
     if let Some(first) = c.scrollbar(t!("кадры"), c.at(97.0, h - 247.0, l - 114.0, 16.0), app.timeline.first, span, last) {
         app.timeline.first = first.floor();
     }
-    if c.button(c.at(8.0, h - 247.0, 80.0, 18.0), t!("к кадру"), false, true).clicked() {
+    if c.button(c.at(9.0, h - 246.0, 78.0, 17.0), t!("к кадру"), false, true).clicked() {
         let frame = app.studio.frame();
         app.timeline.follow(frame);
     }
@@ -270,9 +286,11 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
         app.view.mark = app.studio.at();
     }
+    c.middle = true;
     if let Some(v) = c.whole(t!("метка кадра"), c.at(w - 398.0, y + 3.0, 34.0, 14.0), Some(mark)) {
         app.view.mark = v.unwrap_or(0);
     }
+    c.middle = false;
     if c.button(c.at(w - 360.0, y, 38.0, 19.0), t!("туда"), false, !locked).clicked() {
         app.go(mark as f32);
     }
@@ -289,18 +307,46 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     fields(app, c, bottom);
 }
 
+/// Значок по точкам, как растровые значки MMD: цвет точки по её месту от середины.
+fn pixels(ui: &Ui, at: Pos2, color: fn(f32, f32) -> Option<Color32>) {
+    let at = at.round();
+    for y in -10..=11 {
+        for x in -10..=11 {
+            if let Some(color) = color(x as f32, y as f32) {
+                ui.painter().rect_filled(Rect::from_min_size(at + vec2(x as f32, y as f32), vec2(1.0, 1.0)), 0.0, color);
+            }
+        }
+    }
+}
+
+fn glass(x: f32, y: f32) -> Option<Color32> {
+    let (r, along, across) = ((x * x + y * y).sqrt(), (x + y) * 0.5, (x - y).abs());
+    Some(match r {
+        r if r < 6.2 && r > 4.0 && along > 2.6 && across < 5.0 => Color32::WHITE,
+        r if r < 6.2 => Color32::from_rgb(150, 216, 236),
+        r if r < 8.3 => Color32::from_rgb(252, 236, 0),
+        _ if (5.5..9.2).contains(&along) && across < 2.0 => Color32::from_rgb(252, 236, 0),
+        r if r < 9.2 => Color32::from_rgb(110, 100, 30),
+        _ if (5.5..10.0).contains(&along) && across < 3.5 => Color32::from_rgb(110, 100, 30),
+        _ => return None,
+    })
+}
+
+fn arrows(x: f32, y: f32) -> Option<Color32> {
+    let (long, side) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+    let inside = |grow: f32| side <= 1.0 + grow && long <= 8.0 || (5.0 - grow..=9.0).contains(&long) && side <= 9.0 - long + 0.5 + grow;
+    match (inside(0.0), inside(1.0)) {
+        (true, _) => Some(Color32::from_rgb(0, 236, 0)),
+        (_, true) => Some(Color32::from_rgb(20, 90, 20)),
+        _ => None,
+    }
+}
+
 /// Лупа и стрелки справа вверху: потянуть — приблизить или сдвинуть камеру.
 fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
-    let painter = c.ui.painter();
-    let yellow = Color32::from_rgb(250, 220, 40);
-    painter.line_segment([at + vec2(4.0, 4.0), at + vec2(9.0, 9.0)], Stroke::new(3.0, yellow));
-    painter.circle(at, 7.0, Color32::from_rgb(150, 220, 240), Stroke::new(2.0, yellow));
-    let (m, green) = (at + vec2(28.0, 0.0), Color32::from_rgb(40, 200, 40));
-    for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
-        painter.line_segment([m, m + d * 6.0], Stroke::new(3.0, green));
-        let (tip, side) = (m + d * 10.0, vec2(d.y, d.x) * 5.0);
-        painter.add(Shape::convex_polygon(vec![tip, m + d * 5.0 + side, m + d * 5.0 - side], green, Stroke::NONE));
-    }
+    let m = at + vec2(28.0, 0.0);
+    pixels(c.ui, at, glass);
+    pixels(c.ui, m, arrows);
     let units =
         app.view.last.map_or(0.05, |(rect, lens)| lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height()));
     for (i, centre) in [at, m].into_iter().enumerate() {
@@ -333,8 +379,9 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         theme::bold(c.ui.painter(), bar.left_top() + vec2(at, 16.0), Align2::RIGHT_CENTER, text, size, Color32::BLACK);
     };
     let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
+    // Поля и ручки кости в MMD доступны всегда.
     let (mut place, mut angles, able) = match bone.filter(|_| !stage) {
-        Some((b, selected)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), selected),
+        Some((b, _)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), true),
         None => (app.studio.project.camera_now.place(), app.studio.project.camera_now.angles(), stage),
     };
     word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
@@ -385,7 +432,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
 // ─────────────── нижние панели ───────────────
 
 fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(2.0, h - 157.0, 214.0, 153.0), c.colors.curve(), t!("кривая сглаживания"));
+    c.panel(c.at(4.0, h - 156.0, 211.0, 153.0), c.colors.curve(), t!("кривая сглаживания"));
     let canvas = c.at(8.0, h - 135.0, 128.0, 128.0);
     curve::canvas(
         app,
@@ -401,11 +448,13 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
         app.run(C::AutoCurve, &c.ui.ctx().clone());
     }
     let lines = curve::shown(app).len();
-    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, lines == 1).clicked() {
+    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, app.studio.target != Target::Stage || app.studio.revision() > 0)
+        .clicked()
+    {
         app.curves.copied = Some(curve::now(app));
     }
     let copied = app.curves.copied;
-    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some() && lines > 0).clicked()
+    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some()).clicked()
         && let Some(copied) = copied
     {
         curve::set(app, copied, true);
@@ -416,7 +465,7 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(218.0, h - 157.0, 140.0, 153.0), c.colors.model(), t!("модели"));
+    c.panel(c.at(219.0, h - 156.0, 139.0, 153.0), c.colors.model(), t!("модели"));
     // Первая строка списка — камера, за ней модели.
     let mut names = vec![t!("камера, свет, аксессуары").to_owned()];
     names.extend(app.studio.project.models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
@@ -471,9 +520,9 @@ fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
         app.ik = i;
     }
     press(app, c, c.at(328.0, h - 62.0, 22.0, 22.0), "OP", C::OutsideParent);
-    let on = ik.get(index).is_some_and(|i| i.1);
+    let on = ik.get(index).is_none_or(|i| i.1);
     for (y, text, value) in [(36.0, t!("вкл"), true), (19.0, t!("выкл"), false)] {
-        if c.radio(227.0, h - y, 60.0, text, !ik.is_empty() && on == value, !ik.is_empty()) && on != value {
+        if c.radio(227.0, h - y, 60.0, text, on == value, !ik.is_empty()) && on != value {
             app.studio.edit(|s| {
                 if let Some(m) = s.model_mut() {
                     m.now.show.ik[index] = value
@@ -486,18 +535,49 @@ fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
     }
 }
 
-/// Кнопка «−» в углу панели: в MMD прячет её.
-fn fold(app: &mut App, c: &mut Classic, x: f32, h: f32, bit: u8) -> bool {
-    let hidden = app.folded & (1 << bit) != 0;
-    if c.button(c.at(x, h - 155.0, 14.0, 14.0), if hidden { "+" } else { "-" }, false, true).clicked() {
-        app.folded ^= 1 << bit;
+/// Нижняя панель, которую кнопка «−» сворачивает в узкую полосу с надписью столбиком.
+struct Side {
+    x: f32,
+    width: f32,
+    /// Где кнопка «−».
+    sign: f32,
+    bit: u8,
+    /// Ширина полосы.
+    narrow: f32,
+    /// Насколько всё правее едет влево.
+    shift: f32,
+}
+
+impl Side {
+    /// `true` — панель свёрнута: всё правее неё сдвинуто влево.
+    fn show(&self, app: &mut App, c: &mut Classic, h: f32, colors: sabi_ui::classic::Shade, title: &str, short: &str) -> bool {
+        let hidden = app.folded & (1 << self.bit) != 0;
+        c.panel(c.at(self.x, h - 156.0, if hidden { self.narrow } else { self.width }, 153.0), colors, if hidden { "" } else { title });
+        let locked = std::mem::take(&mut c.locked);
+        if c.button(c.at(self.sign, h - 155.0, 14.0, 14.0), if hidden { "+" } else { "-" }, false, true).clicked() {
+            app.folded ^= 1 << self.bit;
+        }
+        c.locked = locked;
+        if !hidden {
+            return false;
+        }
+        let count = short.chars().count();
+        let space = if count <= 6 { 20.0 } else { 13.0_f32.min(116.0 / count as f32) };
+        let mut y = h - 123.0;
+        for letter in short.chars() {
+            let letter = letter.to_string();
+            let font = theme::classic(12.0);
+            c.ui.painter().text(c.origin + vec2(self.x + 7.0, y), Align2::CENTER_CENTER, &letter, font, c.colors.text());
+            y += if letter == " " { space - 5.0 } else { space };
+        }
+        c.origin.x -= self.shift;
+        true
     }
-    hidden
 }
 
 fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(361.0, h - 157.0, 198.0, 153.0), c.colors.camera(), t!("правка костей"));
-    if fold(app, c, 363.0, h, 0) {
+    let side = Side { x: 362.0, width: 196.0, sign: 363.0, bit: 0, narrow: 17.0, shift: 179.0 };
+    if side.show(app, c, h, c.colors.camera(), t!("правка костей"), t!("кость")) {
         return;
     }
     let grid = [
@@ -518,7 +598,7 @@ fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
         chosen.peek()?;
         Some(chosen.all(|b| !m.now.bones[b].physics_off))
     });
-    if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), state == Some(true), state.is_some()).clicked() {
+    if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), state == Some(true), true).clicked() {
         let off = state == Some(true);
         app.studio.edit(|s| {
             if let Some(m) = s.model_mut() {
@@ -533,8 +613,8 @@ fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(562.0, h - 157.0, 268.0, 153.0), c.colors.light(), t!("правка лица"));
-    if fold(app, c, 563.0, h, 1) {
+    let side = Side { x: 562.0, width: 268.0, sign: 563.0, bit: 1, narrow: 17.0, shift: 251.0 };
+    if side.show(app, c, h, c.colors.light(), t!("правка лица"), t!("мимика")) {
         return;
     }
     for (panel, title, x, y) in [
@@ -565,25 +645,30 @@ fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
             app.studio.checkpoint();
             put(app, v);
         }
-        if c.button(c.at(x + 74.0, h - y - 3.0, 49.0, 18.0), t!("записать"), false, able).clicked()
+        if c.button(c.at(x + 74.0, h - y - 3.0, 49.0, 18.0), t!("записать"), false, true).clicked()
             && let Some(i) = morph
         {
-            app.studio.edit(|s| s.register_morph(i));
+            app.studio.edit(|s| {
+                s.select_morphs(&[i], false);
+                s.register_morph(i);
+            });
         }
         let last = list.len().saturating_sub(1);
         let step = |app: &mut App, to: Option<usize>| {
+            // Стрелки меняют морф на панели, но строку на шкале не подсвечивают.
             if let (Some(i), Some(m)) = (to.and_then(|i| list.get(i)), app.studio.model_mut()) {
                 m.panel_morphs[panel as usize] = Some(*i);
             }
         };
-        if c.button(c.at(x, h - y + 17.0, 15.0, 21.0), "<<", false, able && chosen != Some(0)).clicked() {
+        if c.button(c.at(x, h - y + 17.0, 15.0, 21.0), "<<", false, true).clicked() {
             step(app, chosen.and_then(|i| i.checked_sub(1)));
         }
-        if let Some(i) = c.combo(&format!("{title}…"), c.at(x + 16.0, h - y + 18.0, 91.0, 21.0), &names, chosen, !list.is_empty()) {
+        if let Some(i) = c.combo(&format!("{title}…"), c.at(x + 16.0, h - y + 18.0, 91.0, 21.0), &names, chosen, true) {
             step(app, Some(i));
+            app.studio.select_morphs(&[list[i]], false);
         }
-        if c.button(c.at(x + 108.0, h - y + 17.0, 15.0, 21.0), ">>", false, able && chosen != Some(last)).clicked() {
-            step(app, chosen.map(|i| i + 1));
+        if c.button(c.at(x + 108.0, h - y + 17.0, 15.0, 21.0), ">>", false, true).clicked() {
+            step(app, Some(chosen.map_or(0, |i| (i + 1).min(last))));
         }
         let (response, moved) =
             c.slider(&format!("{title}: {}", t!("сила")), c.at(x - 4.0, h - y + 38.0, 132.0, 25.0), weight, (0.0, 1.0), 2, able);
@@ -597,8 +682,8 @@ fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(361.0, h - 157.0, 154.0, 153.0), c.colors.camera(), t!("камера"));
-    if fold(app, c, 363.0, h, 2) {
+    let side = Side { x: 362.0, width: 152.0, sign: 363.0, bit: 2, narrow: 17.0, shift: 135.0 };
+    if side.show(app, c, h, c.colors.camera(), t!("камера"), t!("камера")) {
         return;
     }
     if c.button(c.at(368.0, h - 139.0, 70.0, 23.0), t!("сбросить"), false, true).clicked() {
@@ -608,12 +693,12 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
     if c.button(c.at(443.0, h - 139.0, 65.0, 23.0), t!("перспект."), !flat, true).clicked() {
         app.studio.project.camera_now.flat = !flat;
     }
-    c.text_in(368.0, h - 111.0, 100.0, t!("угол обзора"));
+    c.text_in(368.0, h - 110.0, 100.0, t!("угол обзора"));
     let fov = app.studio.project.camera_now.fov;
     if let Some(v) = c.number(t!("угол обзора"), c.at(477.0, h - 111.0, 30.0, 14.0), fov, 0, true) {
         app.studio.project.camera_now.fov = v.clamp(1.0, 125.0);
     }
-    if let (_, Some(v)) = c.slider(t!("угол обзора, ползунок"), c.at(363.0, h - 95.0, 151.0, 20.0), fov, (1.0, 125.0), 2, true)
+    if let (_, Some(v)) = c.slider(t!("угол обзора, ползунок"), c.at(362.0, h - 98.0, 151.0, 20.0), fov, (1.0, 125.0), 2, true)
     {
         app.studio.project.camera_now.fov = v.round();
     }
@@ -634,7 +719,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
         .and_then(|f| app.studio.project.model(f.model))
         .map(|m| m.asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect())
         .unwrap_or_default();
-    if let Some(i) = c.combo(t!("за какой костью"), c.at(368.0, h - 28.0, 90.0, 21.0), &bones, follow.map(|f| f.bone), follow.is_some())
+    if let Some(i) = c.combo(t!("за какой костью"), c.at(368.0, h - 28.0, 90.0, 21.0), &bones, follow.map(|f| f.bone), true)
         && let Some(f) = &mut app.studio.project.camera_now.follow
     {
         f.bone = i;
@@ -645,13 +730,13 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(517.0, h - 157.0, 181.0, 153.0), c.colors.light(), t!("правка света"));
-    if fold(app, c, 519.0, h, 3) {
+    let side = Side { x: 518.0, width: 179.0, sign: 519.0, bit: 3, narrow: 17.0, shift: 162.0 };
+    if side.show(app, c, h, c.colors.light(), t!("правка света"), t!("свет")) {
         return;
     }
     for (i, name) in ["R", "G", "B"].into_iter().enumerate() {
         let y = h - 140.0 + 18.0 * i as f32;
-        c.text(520.0, y, name);
+        c.text(520.0, y + 2.0, name);
         // В окне MMD цвет — числа до 255, а в проекте — доли от 256.
         let value = app.studio.project.light_now.color[i] * 256.0;
         if let (_, Some(v)) = c.slider(&t!("свет {}, ползунок", name), c.at(530.0, y - 2.0, 136.0, 18.0), value, (0.0, 255.0), 0, true)
@@ -664,10 +749,10 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
     }
     for (i, name) in ["X", "Y", "Z"].into_iter().enumerate() {
         let y = h - 84.0 + 18.0 * i as f32;
-        c.text(520.0, y, name);
+        c.text(520.0, y + 2.0, name);
         let value = app.studio.project.light_now.direction[i];
         if let (_, Some(v)) =
-            c.slider(&t!("направление света {}, ползунок", name), c.at(530.0, y - 2.0, 132.0, 20.0), value, (-1.0, 1.0), 0, true)
+            c.slider(&t!("направление света {}, ползунок", name), c.at(530.0, y - 2.0, 132.0, 20.0), value, (-1.0, 1.0), 2, true)
         {
             app.studio.project.light_now.direction[i] = (v * 100.0).round() / 100.0;
         }
@@ -684,8 +769,8 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
 }
 
 fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(700.0, h - 157.0, 180.0, 153.0), c.colors.shadow(), t!("собственные тени"));
-    if fold(app, c, 702.0, h, 4) {
+    let side = Side { x: 701.0, width: 176.0, sign: 702.0, bit: 4, narrow: 18.0, shift: 160.0 };
+    if side.show(app, c, h, c.colors.shadow(), t!("собственные тени"), t!("тени")) {
         return;
     }
     let shadow = app.studio.project.shadow_now;
@@ -694,34 +779,34 @@ fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
             app.studio.project.shadow_now.mode = i as u8;
         }
     }
-    c.text_in(708.0, h - 100.0, 120.0, t!("дальность теней"));
+    c.text_in(708.0, h - 97.0, 120.0, t!("дальность теней"));
     if let Some(v) = c.number(t!("дальность теней"), c.at(836.0, h - 100.0, 32.0, 14.0), shadow.range(), 0, true) {
         app.studio.project.shadow_now.set_range(v);
     }
     if let (_, Some(v)) =
-        c.slider(t!("дальность теней, ползунок"), c.at(701.0, h - 80.0, 176.0, 25.0), shadow.range(), (0.0, 9999.0), 11, true)
+        c.slider(t!("дальность теней, ползунок"), c.at(704.0, h - 80.0, 170.0, 25.0), shadow.range(), (0.0, 9999.0), 11, true)
     {
         app.studio.project.shadow_now.set_range(v.round());
     }
-    c.text_in(708.0, h - 53.0, 60.0, t!("подробно"));
-    c.ui.painter().text(c.origin + vec2(872.0, h - 46.0), Align2::RIGHT_CENTER, t!("далеко"), theme::classic(12.0), c.colors.text());
+    c.text_in(708.0, h - 55.0, 60.0, t!("подробно"));
+    c.ui.painter().text(c.origin + vec2(872.0, h - 48.0), Align2::RIGHT_CENTER, t!("далеко"), theme::classic(12.0), c.colors.text());
     if c.button(c.at(763.0, h - 36.0, 54.0, 30.0), t!("записать"), false, app.play.is_none()).clicked() {
         app.studio.edit(|s| s.register_shadow());
     }
 }
 
 fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
-    c.panel(c.at(882.0, h - 157.0, 196.0, 153.0), c.colors.accessory(), t!("аксессуары"));
-    if fold(app, c, 882.0, h, 5) {
+    let side = Side { x: 881.0, width: 195.0, sign: 882.0, bit: 5, narrow: 18.0, shift: 176.0 };
+    if side.show(app, c, h, c.colors.accessory(), t!("аксессуары"), t!("аксесс.")) {
         return;
     }
     let list = &app.studio.project.accessories;
     let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
     let index = app.studio.accessory.and_then(|id| list.iter().position(|a| a.id == id));
     let ids: Vec<_> = list.iter().map(|a| a.id).collect();
-    if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, !names.is_empty()) {
+    if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, true) {
         app.studio.accessory = Some(ids[i]);
-        app.timeline.stage_row = 4;
+        app.studio.stage_rows = vec![mmd_scene::Channel::Accessory(ids[i])];
     }
     press(app, c, c.at(886.0, h - 116.0, 60.0, 18.0), t!("загрузить"), C::LoadAccessory);
     press(app, c, c.at(952.0, h - 116.0, 60.0, 18.0), t!("удалить"), C::DeleteAccessory);
@@ -730,13 +815,13 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     let able = own.is_some();
     let (mut now, additive) = own.map_or((mmd_scene::PlaceValue::default(), false), |a| (a.now, a.additive));
     let before = now;
-    if c.check(1018.0, h - 142.0, 58.0, t!("видно"), able && now.visible, able) {
+    if c.check(1018.0, h - 142.0, 58.0, t!("видно"), able && now.visible, true) {
         now.visible = !now.visible;
     }
-    if c.check(1018.0, h - 127.0, 58.0, t!("тень"), able && now.shadow, able) {
+    if c.check(1018.0, h - 127.0, 58.0, t!("тень"), able && now.shadow, true) {
         now.shadow = !now.shadow;
     }
-    if c.button(c.at(1017.0, h - 113.0, 55.0, 17.0), t!("слож."), additive, able).clicked()
+    if c.button(c.at(1017.0, h - 113.0, 53.0, 17.0), t!("слож."), additive, true).clicked()
         && let Some(a) = id.and_then(|id| app.studio.project.accessory_mut(id))
     {
         a.additive = !additive;
@@ -745,7 +830,9 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     let mut names = vec![t!("земля").to_owned()];
     names.extend(models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
     let chosen = now.parent.and_then(|p| models.iter().position(|m| m.id == p.model)).map_or(0, |i| i + 1);
-    if let Some(i) = c.combo(t!("на какой модели"), c.at(886.0, h - 95.0, 90.0, 21.0), &names, able.then_some(chosen), able) {
+    if let Some(i) =
+        c.combo(t!("на какой модели"), c.at(886.0, h - 95.0, 90.0, 21.0), if able { &names } else { &[] }, able.then_some(chosen), true)
+    {
         now.parent = i.checked_sub(1).map(|i| BoneRef { model: models[i].id, bone: models[i].asset.bone("センター").unwrap_or(0) });
     }
     let bones: Vec<String> = now
@@ -753,50 +840,51 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
         .and_then(|p| app.studio.project.model(p.model))
         .map(|m| m.asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect())
         .unwrap_or_default();
-    if let Some(i) =
-        c.combo(t!("на какой кости"), c.at(980.0, h - 95.0, 90.0, 21.0), &bones, now.parent.map(|p| p.bone), now.parent.is_some())
+    if let Some(i) = c.combo(t!("на какой кости"), c.at(980.0, h - 95.0, 90.0, 21.0), &bones, now.parent.map(|p| p.bone), true)
         && let Some(p) = &mut now.parent
     {
         p.bone = i;
     }
+    // Без аксессуара поля в MMD пустые.
+    let field = |c: &mut Classic, name: &str, rect: Rect, value: f32, digits: usize| {
+        if able { c.number(name, rect, value, digits, true) } else { c.field(name, rect, "", true).and(None) }
+    };
     let mut rotation = now.rotation.to_array().map(f32::to_degrees);
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let x = [895.0, 958.0, 1021.0][i];
         c.text(x - 13.0, h - 71.0, axis);
-        if let Some(v) = c.number(&t!("аксессуар {}", axis), c.at(x, h - 70.0, 48.0, 14.0), now.position[i], 4, able) {
+        if let Some(v) = field(c, &t!("аксессуар {}", axis), c.at(x, h - 70.0, 48.0, 14.0), now.position[i], 4) {
             now.position[i] = v;
         }
         c.text(x - 15.0, h - 51.0, &format!("R{}", axis.to_lowercase()));
-        if let Some(v) = c.number(&t!("поворот аксессуара {}", axis), c.at(x, h - 50.0, 48.0, 14.0), rotation[i], 4, able)
-        {
+        if let Some(v) = field(c, &t!("поворот аксессуара {}", axis), c.at(x, h - 50.0, 48.0, 14.0), rotation[i], 4) {
             rotation[i] = v;
             now.rotation[i] = v.to_radians();
         }
     }
     c.text(882.0, h - 31.0, "Si");
-    if let Some(v) = c.number(t!("размер аксессуара"), c.at(895.0, h - 30.0, 48.0, 14.0), now.scale, 4, able) {
+    if let Some(v) = field(c, t!("размер аксессуара"), c.at(895.0, h - 30.0, 48.0, 14.0), now.scale, 4) {
         now.scale = v;
     }
     c.text(944.0, h - 31.0, "Tr");
-    if let Some(v) = c.number(t!("прозрачность аксессуара"), c.at(958.0, h - 30.0, 48.0, 14.0), now.opacity, 2, able)
-    {
+    if let Some(v) = field(c, t!("прозрачность аксессуара"), c.at(958.0, h - 30.0, 48.0, 14.0), now.opacity, 2) {
         now.opacity = v.clamp(0.0, 1.0);
     }
-    if now != before {
+    if now != before && able {
         app.studio.edit(|s| {
             if let Some(a) = s.accessory.and_then(|id| s.project.accessory_mut(id)) {
                 a.now = now;
             }
         });
     }
-    if c.button(c.at(1013.0, h - 32.0, 58.0, 26.0), t!("записать"), false, able && app.play.is_none()).clicked() {
+    if c.button(c.at(1013.0, h - 32.0, 58.0, 26.0), t!("записать"), false, app.play.is_none()).clicked() && able {
         app.studio.edit(|s| s.register_accessory());
     }
 }
 
 fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     let stage = app.studio.target == Target::Stage;
-    c.panel(c.at(x, h - 157.0, 160.0, 76.0), c.colors.view(), t!("вид"));
+    c.panel(c.at(x, h - 156.0, 160.0, 74.0), c.colors.view(), t!("вид"));
     let last = if stage { (t!("снизу"), C::ViewBottom) } else { (t!("камера"), C::ViewCamera) };
     let rows = [
         [(t!("перед"), C::ViewFront), (t!("зад"), C::ViewBack), (t!("сверху"), C::ViewTop)],
@@ -819,7 +907,7 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
         app.run(C::FollowBone, &c.ui.ctx().clone());
     }
 
-    c.panel(c.at(x, h - 79.0, 131.0, 75.0), c.colors.play(), t!("проигрывание"));
+    c.panel(c.at(x, h - 78.0, 129.0, 75.0), c.colors.play(), t!("проигрывание"));
     if c.button(c.at(x + 5.0, h - 63.0, 50.0, 24.0), t!("играть"), app.play.is_some(), true).clicked() {
         app.run(C::Play, &c.ui.ctx().clone());
     }
@@ -827,11 +915,11 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     if c.check(x + 70.0, h - 58.0, 60.0, t!("по кругу"), set.repeat, true) {
         app.studio.project.settings.repeat = !set.repeat;
     }
-    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), Some(set.from)) {
+    if let Some(v) = c.whole(t!("играть с кадра"), c.at(x + 6.0, h - 36.0, 50.0, 14.0), Some(set.from).filter(|v| *v > 0)) {
         app.studio.project.settings.from = v.unwrap_or(0);
     }
     c.text(x + 60.0, h - 37.0, "-");
-    if let Some(v) = c.whole(t!("играть до кадра"), c.at(x + 70.0, h - 36.0, 50.0, 14.0), Some(set.to)) {
+    if let Some(v) = c.whole(t!("играть до кадра"), c.at(x + 70.0, h - 36.0, 50.0, 14.0), Some(set.to).filter(|v| *v > 0)) {
         app.studio.project.settings.to = v.unwrap_or(0);
     }
     if c.check(x + 6.0, h - 19.0, 63.0, t!("отсюда"), set.start_here, true) {
@@ -840,7 +928,8 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     if c.check(x + 70.0, h - 19.0, 60.0, t!("там и стоп"), set.stop_here, true) {
         app.studio.project.settings.stop_here = !set.stop_here;
     }
-    c.panel(c.at(x + 134.0, h - 79.0, 26.0, 75.0), c.colors.play(), t!("звук"));
+    c.panel(c.at(x + 133.0, h - 78.0, 27.0, 75.0), c.colors.play(), t!("звук"));
+    c.ui.painter().rect_filled(c.at(x + 135.0, h - 65.0, 22.0, 59.0), 0.0, Color32::from_gray(54));
     let volume = app.settings.volume;
     if let (_, Some(v)) = c.slider(t!("громкость"), c.at(x + 135.0, h - 64.0, 22.0, 58.0), volume, (0.0, 1.0), 2, true) {
         app.settings.volume = v;

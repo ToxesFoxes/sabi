@@ -559,3 +559,5 @@ AVI без сжатия = AVI, uncompressed
 Видеокарта не справилась со сценой. = The video card could not cope with the scene.
 Сохраните проект под новым именем и перезапустите программу. Чтобы ошибку исправили, пришлите разработчику архив: Справка → собрать архив для отладки. = Save the project under a new name and restart the program. To get the error fixed, send the developer an archive: Help → make a debug archive.
 собрать архив для отладки = make a debug archive
+мимика = face
+аксесс. = accessory

@@ -128,7 +128,11 @@ impl App {
             );
             return command == C::Play || command == C::FullScreen || command == C::Exit || view && self.export.is_none();
         }
+        let legacy = self.settings.look == Look::Legacy;
         match command {
+            // У MMD эти кнопки доступны всегда, а «растянуть» — только у модели.
+            C::CopyKeys | C::DeleteKeys | C::DeleteAccessory if legacy => true,
+            C::Stretch if legacy => model,
             C::Undo => self.studio.can_undo(),
             C::Redo => self.studio.can_redo(),
             C::LoadPose | C::SavePose => model,
@@ -169,7 +173,7 @@ impl App {
             | C::ToolMove => model,
             C::PastePose | C::PastePoseReversed => model && self.studio.pose.is_some(),
             C::CopyKeys | C::DeleteKeys => self.studio.has_selected_keys(),
-            C::PasteKeys | C::PasteReversed | C::PasteElsewhere => self.studio.clipboard.is_some(),
+            C::PasteKeys | C::PasteReversed | C::PasteElsewhere => self.studio.clipboard().is_some(),
             C::ShowBackVideo => self.studio.project.settings.video.path.is_some(),
             C::ShowBackPicture => self.studio.project.settings.picture.path.is_some(),
             C::OnTop => self.view.separate,
@@ -249,7 +253,10 @@ impl App {
     }
 
     pub(crate) fn register_main(&mut self) {
-        if self.studio.target == Target::Stage {
+        if self.studio.target == Target::Stage && self.studio.classic {
+            let curves = self.curves_for_key();
+            self.studio.edit(|s| s.register_rows(curves));
+        } else if self.studio.target == Target::Stage {
             let curves = self.curves_for_key();
             self.studio.edit(|s| s.register_camera(curves));
         } else {
@@ -259,7 +266,7 @@ impl App {
     }
 
     fn step_bone(&mut self, by: i64) {
-        let rows = crate::timeline::rows(&self.studio, 0);
+        let rows = crate::timeline::rows(&self.studio);
         let Some(m) = self.studio.model() else { return };
         // Порядок — как на шкале, вместе со свёрнутыми группами.
         let mut bones: Vec<usize> = Vec::new();
@@ -569,7 +576,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::PasteKeys => app.studio.edit(|s| s.paste_keys(false)),
         C::PasteReversed => app.studio.edit(|s| s.paste_keys(true)),
-        C::DeleteKeys => app.studio.edit(|s| s.delete_selected_keys()),
+        C::DeleteKeys if app.studio.has_selected_keys() => app.studio.edit(|s| s.delete_selected_keys()),
+        C::DeleteKeys => {}
         C::CopyPose => {
             app.studio.copy_pose();
         }
@@ -631,6 +639,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::DeleteModel => app.dialogs.push(Dialog::Delete(true)),
+        C::DeleteAccessory if app.studio.accessory.is_none() => {}
         C::DeleteAccessory => app.dialogs.push(Dialog::Delete(false)),
         C::OutsideParent => app.dialogs.push(Dialog::outside(app)),
         C::Stretch => app.dialogs.push(Dialog::stretch(app)),

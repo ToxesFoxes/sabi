@@ -167,8 +167,9 @@ impl<'a, C> Classic<'a, C> {
         let painter = self.ui.painter();
         painter.rect_filled(rect.expand(1.0), 0.0, Color32::BLACK);
         shade(self.ui, rect, colors);
-        self.ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(128)), StrokeKind::Outside);
-        let font = fit(self.ui, title, (self.label)(title, 12.0), rect.width() - 26.0);
+        // Справа и слева от надписи — место кнопки «−»; на узкой панели её нет.
+        let room = if rect.width() > 60.0 { rect.width() - 26.0 } else { rect.width() + 4.0 };
+        let font = fit(self.ui, title, (self.label)(title, 12.0), room);
         self.ui.painter().text(pos2(rect.center().x, rect.top() + 7.0), Align2::CENTER_CENTER, title, font, self.ink);
     }
 
@@ -257,6 +258,12 @@ impl<'a, C> Classic<'a, C> {
         let enabled = enabled && !self.locked;
         let id = own(self.ui.ctx(), ("поле", name));
         self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+        if !self.framed && !self.boxed {
+            // Поле утоплено: сверху и слева серая кромка.
+            let (painter, edge) = (self.ui.painter(), Stroke::new(1.0, Color32::from_gray(160)));
+            painter.hline(rect.x_range(), rect.top() + 0.5, edge);
+            painter.vline(rect.left() + 0.5, rect.y_range(), edge);
+        }
         if self.framed {
             let painter = self.ui.painter();
             painter.rect_stroke(rect, 2.0, Stroke::new(1.0, Color32::from_gray(225)), StrokeKind::Inside);
@@ -270,7 +277,7 @@ impl<'a, C> Classic<'a, C> {
         }
         let kept: Option<String> = self.ui.data(|d| d.get_temp(id));
         let mut text = kept.clone().unwrap_or_else(|| value.to_owned());
-        let side = if self.framed {
+        let side: i8 = if self.framed {
             5
         } else if self.boxed {
             3
@@ -615,23 +622,28 @@ impl<C> Classic<'_, C> {
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::slider(enabled, f64::from(value), name));
+        // У низких ползунков указатель меньше, а дорожка короче.
+        let small = !upright && rect.height() <= 20.0;
+        let (edge, wide, tall) = if small { (7.0, 3.5, 12.0) } else { (4.0, 5.0, 17.0) };
+        let inset = edge + wide + if small { 0.0 } else { 1.0 };
         let (track, length) = if upright {
-            (Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 8.0)), rect.height() - 20.0)
+            (Rect::from_center_size(rect.center() - vec2(2.0, 0.0), vec2(4.0, rect.height() - 8.0)), rect.height() - 20.0)
         } else {
-            (Rect::from_min_size(rect.left_top() + vec2(4.0, 8.0), vec2(rect.width() - 8.0, 4.0)), rect.width() - 20.0)
+            (Rect::from_min_size(rect.left_top() + vec2(edge, 8.0), vec2(rect.width() - 2.0 * edge, 4.0)), rect.width() - 2.0 * inset)
         };
         let painter = self.ui.painter();
         painter.rect(track, 0.0, Color32::from_rgb(231, 234, 234), Stroke::new(1.0, Color32::from_gray(214)), StrokeKind::Inside);
         let spot = |t: f32| {
             if upright {
-                pos2(rect.center().x, rect.bottom() - 10.0 - length * t)
+                pos2(track.center().x, rect.bottom() - 10.0 - length * t)
             } else {
-                pos2(rect.left() + 10.0 + length * t, track.center().y)
+                pos2(rect.left() + inset + length * t, track.center().y)
             }
         };
         for i in 0..ticks {
             let at = spot(i as f32 / (ticks.max(2) - 1) as f32);
-            let (a, b) = if upright { (vec2(9.0, 0.0), vec2(12.0, 0.0)) } else { (vec2(0.0, 11.0), vec2(0.0, 14.0)) };
+            let (a, b) =
+                if upright { (vec2(10.0, 0.0), vec2(13.0, 0.0)) } else { (vec2(0.0, tall * 0.75 - 1.0), vec2(0.0, tall * 0.75 + 2.0)) };
             painter.line_segment([at + a, at + b], Stroke::new(1.0, Color32::from_gray(200)));
         }
         let t = ((value - low) / (high - low)).clamp(0.0, 1.0);
@@ -643,17 +655,21 @@ impl<C> Classic<'_, C> {
             _ => Color32::from_rgb(0, 120, 215),
         };
         if upright {
-            painter.rect_filled(Rect::from_center_size(c, vec2(18.0, 9.0)), 0.0, fill);
+            // Остриё смотрит на деления.
+            let (l, r) = (c.x - 5.0, c.x + 4.0);
+            let shape = vec![pos2(l, c.y - 4.0), pos2(r, c.y - 4.0), pos2(r + 4.0, c.y), pos2(r, c.y + 4.0), pos2(l, c.y + 4.0)];
+            painter.add(Shape::convex_polygon(shape, fill, Stroke::NONE));
         } else {
             // Указатель с остриём вниз.
-            let (l, r, top) = (c.x - 5.0, c.x + 5.0, c.y - 8.0);
-            let shape = vec![pos2(l, top), pos2(r, top), pos2(r, top + 12.0), pos2(c.x, top + 17.0), pos2(l, top + 12.0)];
+            let (l, r, top) = (c.x - wide, c.x + wide, c.y - if small { 5.0 } else { 8.0 });
+            let neck = top + tall - wide;
+            let shape = vec![pos2(l, top), pos2(r, top), pos2(r, neck), pos2(c.x, top + tall), pos2(l, neck)];
             painter.add(Shape::convex_polygon(shape, fill, Stroke::NONE));
         }
         let moved = (enabled && (response.dragged() || response.clicked()))
             .then(|| response.interact_pointer_pos())
             .flatten()
-            .map(|p| if upright { (rect.bottom() - 10.0 - p.y) / length } else { (p.x - rect.left() - 10.0) / length })
+            .map(|p| if upright { (rect.bottom() - 10.0 - p.y) / length } else { (p.x - rect.left() - inset) / length })
             .map(|t| low + (high - low) * t.clamp(0.0, 1.0));
         (response, moved)
     }
@@ -669,7 +685,36 @@ impl<C> Classic<'_, C> {
         let thumb = (length * span / total.max(1e-3)).clamp(18.0, length);
         let room = (total - span).max(0.0);
         let start = if room > 0.0 { (first / room).clamp(0.0, 1.0) * (length - thumb) } else { 0.0 };
-        let half = if response.hovered() || response.dragged() { 3.0 } else { 1.0 };
+        let wide = response.hovered() || response.dragged();
+        let half = if wide { 3.0 } else { 1.0 };
+        // Под указателем, как в Windows 11, видны стрелки: щелчок по ним сдвигает на одну строку.
+        let along = |p: Pos2| if upright { p.y - rect.top() } else { p.x - rect.left() };
+        if wide && length > 60.0 {
+            for (at, sign) in [(6.0, -1.0), (length - 6.0, 1.0)] {
+                let c = if upright { pos2(rect.center().x, rect.top() + at) } else { pos2(rect.left() + at, rect.center().y) };
+                let (tip, side) = if upright { (vec2(0.0, 2.5 * sign), vec2(3.5, 0.0)) } else { (vec2(2.5 * sign, 0.0), vec2(0.0, 3.5)) };
+                let shape = vec![c + tip, c - tip + side, c - tip - side];
+                self.ui.painter().add(Shape::convex_polygon(shape, Color32::from_gray(133), Stroke::NONE));
+            }
+        }
+        if length > 60.0
+            && response.clicked()
+            && let Some(at) = response.interact_pointer_pos().map(along)
+            && (at < 12.0 || at > length - 12.0)
+        {
+            self.ui.data_mut(|d| d.remove::<f32>(id));
+            return Some((first + if at < 12.0 { -1.0 } else { 1.0 }).max(0.0));
+        }
+        if length > 60.0
+            && self
+                .ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|p| rect.contains(*p))
+                .map(along)
+                .is_some_and(|at| at < 12.0 || at > length - 12.0)
+        {
+            return None;
+        }
         let bar = if upright {
             Rect::from_min_size(pos2(rect.center().x - half, rect.top() + start), vec2(half * 2.0, thumb))
         } else {

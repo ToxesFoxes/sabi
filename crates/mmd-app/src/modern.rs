@@ -327,10 +327,16 @@ fn scene(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let on_stage = app.studio.target == Target::Stage;
-        if line(ui, on_stage && app.timeline.stage_row < 4, Icon::Camera, t!("камера, свет, тени"), |_| {}) {
+        if line(
+            ui,
+            on_stage && !app.studio.stage_rows.iter().any(|c| matches!(c, mmd_scene::Channel::Accessory(_))),
+            Icon::Camera,
+            t!("камера, свет, тени"),
+            |_| {},
+        ) {
             app.studio.set_target(Target::Stage);
             app.timeline.home();
-            app.timeline.stage_row = 0;
+            app.studio.stage_rows = vec![mmd_scene::Channel::Camera];
         }
         ui.add_space(8.0);
         title(app, ui, t!("модели"), C::LoadModel);
@@ -361,12 +367,12 @@ fn scene(app: &mut App, ui: &mut Ui) {
         title(app, ui, t!("аксессуары"), C::LoadAccessory);
         let list: Vec<_> = app.studio.project.accessories.iter().map(|a| (a.id, a.name.clone())).collect();
         for (id, name) in list {
-            let chosen = on_stage && app.timeline.stage_row == 4 && app.studio.accessory == Some(id);
+            let chosen = on_stage && app.studio.stage_rows.contains(&mmd_scene::Channel::Accessory(id));
             if line(ui, chosen, Icon::Cube, &name, |_| {}) {
                 app.studio.set_target(Target::Stage);
                 app.studio.accessory = Some(id);
                 app.timeline.home();
-                app.timeline.stage_row = 4;
+                app.studio.stage_rows = vec![mmd_scene::Channel::Accessory(id)];
             }
         }
         ui.add_space(8.0);
@@ -585,7 +591,7 @@ fn body(app: &mut App, ui: &mut Ui) {
 
 fn stage(app: &mut App, ui: &mut Ui) {
     if app.studio.accessory.is_some() {
-        let first = app.timeline.stage_row == 4;
+        let first = app.studio.stage_rows.iter().any(|c| matches!(c, mmd_scene::Channel::Accessory(_)));
         if first {
             section(ui, t!("аксессуар"), true, |ui| accessory(app, ui));
         }

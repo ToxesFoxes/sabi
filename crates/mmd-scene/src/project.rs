@@ -257,6 +257,9 @@ pub struct Model {
     pub panel_morphs: [Option<usize>; 4],
     /// Раскрыта ли группа шкалы.
     pub open: Vec<bool>,
+    /// Подсвеченные строки шкалы: морфы и «показ, IK, OP». Строка кости подсвечена, когда выбрана кость.
+    pub morph_rows: Vec<bool>,
+    pub show_row: bool,
 }
 
 impl Model {
@@ -280,6 +283,8 @@ impl Model {
             active: 0,
             panel_morphs: std::array::from_fn(|p| asset.panels[p].first().copied()),
             open: vec![false; asset.groups.len()],
+            morph_rows: vec![false; morphs],
+            show_row: false,
             asset,
         }
     }

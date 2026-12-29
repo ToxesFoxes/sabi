@@ -17,7 +17,7 @@ use mmd_app::{App, Launch};
 use mmd_format::pmx::{
     BodyMode, BodyShape, Bone, BoneFlags, DisplayFrame, FrameItem, Material, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody, Toon, Vertex,
 };
-use mmd_scene::Target;
+use mmd_scene::{Lane, Target};
 use sabi_ui::dock::{Dock, Float, row, tabs};
 
 /// Видеокарта одна на все тесты: по очереди быстрее, чем все сразу.
@@ -366,6 +366,90 @@ fn keys_are_chosen_and_moved_on_the_timeline() {
     assert!(!bone(&h, 5) && bone(&h, 8), "ключ переехал с 5 на 8");
     run(&mut h, Command::Undo);
     assert!(bone(&h, 5) && !bone(&h, 8), "и вернулся одной отменой");
+}
+
+/// Шкала прежнего вида: клетка 13×14 точек, первая строка — главная кость.
+#[test]
+fn the_old_timeline_answers_the_mouse_as_mmd_does() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("старая шкала");
+    let mut h = with_model(&folder, Look::Legacy);
+    for frame in [5.0, 9.0] {
+        h.state_mut().studio_mut().seek(frame);
+        h.step();
+        run(&mut h, Command::Register);
+    }
+    let cells = h.get_by_role_and_label(Role::Unknown, "шкала кадров").rect();
+    let first = h.state().timeline_first();
+    let at = |frame: f32, row: f32| cells.left_top() + vec2((frame - first + 0.5) * 13.0, (row + 0.5) * 14.0);
+    let pull = |h: &mut Harness<App>, from: eframe::egui::Pos2, to: &[eframe::egui::Pos2]| {
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        for p in to {
+            h.hover_at(*p);
+            h.step();
+        }
+        h.drop_at(*to.last().unwrap());
+        (0..2).for_each(|_| h.step());
+    };
+    let keys = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        m.bones[0].frames().collect::<Vec<_>>()
+    };
+    let now = h.state().studio().at();
+    // Щелчок по ключу выбирает его, кадр остаётся прежним.
+    pull(&mut h, at(9.0, 0.0), &[at(9.0, 0.0)]);
+    assert_eq!(keys(&h), [(0, false), (5, false), (9, true)]);
+    assert_eq!(h.state().studio().at(), now);
+    // Ключ не проходит сквозь соседа.
+    pull(&mut h, at(9.0, 0.0), &[at(7.0, 0.0), at(3.0, 0.0)]);
+    assert_eq!(keys(&h), [(0, false), (5, false), (6, true)]);
+    run(&mut h, Command::Undo);
+    assert_eq!(keys(&h).iter().map(|k| k.0).collect::<Vec<_>>(), [0, 5, 9]);
+    assert_eq!(h.state().studio().at(), now, "отмена не двигает кадр");
+    // Рамка из пустой клетки, щелчок по пустой снимает выбор.
+    pull(&mut h, at(3.0, 0.0), &[at(6.0, 0.0), at(11.0, 0.0)]);
+    assert_eq!(keys(&h), [(0, false), (5, true), (9, true)]);
+    pull(&mut h, at(12.0, 1.0), &[at(12.0, 1.0)]);
+    assert!(keys(&h).iter().all(|k| !k.1));
+}
+
+#[test]
+fn undo_of_the_old_look_belongs_to_what_is_edited() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("отмена по целям");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().seek(5.0);
+    h.step();
+    run(&mut h, Command::Register);
+    run(&mut h, Command::ToStage);
+    assert!(!h.state().studio().can_undo(), "у сцены отменять нечего");
+    h.state_mut().studio_mut().seek(7.0);
+    h.step();
+    run(&mut h, Command::Register);
+    run(&mut h, Command::NextTarget);
+    run(&mut h, Command::Undo);
+    let studio = h.state().studio();
+    assert!(studio.model().unwrap().bones[0].get(5).is_none());
+    assert!(studio.project.camera.get(7).is_some(), "ключ камеры остался");
+}
+
+/// Свёрнутая панель становится узкой полосой, а всё правее едет влево.
+#[test]
+fn folded_panels_of_the_old_look_make_room() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("сворачивание");
+    let mut h = with_model(&folder, Look::Legacy);
+    let play = |h: &Harness<App>| h.get_by_role_and_label(Role::Button, "играть").rect().left();
+    let before = play(&h);
+    h.query_all_by_role_and_label(Role::Button, "-").next().unwrap().click();
+    (0..3).for_each(|_| h.step());
+    assert_eq!(play(&h), before - 179.0);
+    h.query_all_by_role_and_label(Role::Button, "-").next().unwrap().click();
+    (0..3).for_each(|_| h.step());
+    assert_eq!(play(&h), before - 179.0 - 251.0);
 }
 
 #[test]

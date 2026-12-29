@@ -27,13 +27,17 @@ struct Snapshot {
     target: Target,
 }
 
-#[derive(Default)]
 pub struct Studio {
     pub project: Project,
     pub(crate) frame: f32,
     pub target: Target,
     pub accessory: Option<Id>,
-    pub clipboard: Option<Clipboard>,
+    /// Правила MMD: у камеры и у каждой модели своя отмена, а кнопки ходят по подсвеченным строкам шкалы.
+    pub classic: bool,
+    /// Подсвеченные строки шкалы сцены.
+    pub stage_rows: Vec<Channel>,
+    /// Скопированные ключи: у сцены свои, у моделей свои.
+    pub(crate) clipboards: [Option<Clipboard>; 2],
     pub pose: Option<PoseClip>,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
@@ -44,9 +48,33 @@ pub struct Studio {
     saved: u64,
 }
 
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            project: Project::default(),
+            frame: 0.0,
+            target: Target::Stage,
+            accessory: None,
+            classic: false,
+            stage_rows: vec![Channel::Camera],
+            clipboards: [None, None],
+            pose: None,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            along: None,
+            revision: 0,
+            saved: 0,
+        }
+    }
+}
+
 impl Studio {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn clipboard(&self) -> Option<&Clipboard> {
+        self.clipboards[usize::from(self.target != Target::Stage)].as_ref()
     }
 
     /// Начать с готового проекта. Он показан таким, каким сохранён, с незаписанными правками.
@@ -130,8 +158,19 @@ impl Studio {
         if self.undo.len() > UNDO {
             self.undo.pop_front();
         }
-        self.redo.clear();
+        let (classic, target) = (self.classic, self.target);
+        self.redo.retain(|s| classic && s.target != target);
         self.revision += 1;
+    }
+
+    /// Изменение проекта, которое в MMD не отменяется: загрузка и удаление моделей, настройки сцены.
+    pub fn change<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        if self.classic {
+            self.revision += 1;
+        } else {
+            self.checkpoint();
+        }
+        change(self)
     }
 
     /// Правка, которая тянется: пока `tag` тот же и между делом ничего не меняли, отмена одна на всё.
@@ -155,29 +194,119 @@ impl Studio {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() && (!self.classic || self.undo.iter().any(|s| s.target == self.target))
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        !self.redo.is_empty() && (!self.classic || self.redo.iter().any(|s| s.target == self.target))
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        if self.classic {
+            return self.restore_part(snapshot);
+        }
         (self.project, self.frame, self.target) = (snapshot.project, snapshot.frame, snapshot.target);
         self.accessory =
             self.accessory.filter(|id| self.project.accessory(*id).is_some()).or(self.project.accessories.first().map(|a| a.id));
         self.revision += 1;
     }
 
+    /// Вернуть только то, что правится сейчас; кадр и выбор строк остаются.
+    fn restore_part(&mut self, snapshot: Snapshot) {
+        let old = snapshot.project;
+        match self.target {
+            Target::Model(id) => {
+                if let (Some(now), Some(old)) = (self.project.model_mut(id), old.model(id)) {
+                    let mut old = old.clone();
+                    std::mem::swap(&mut old.selected, &mut now.selected);
+                    std::mem::swap(&mut old.morph_rows, &mut now.morph_rows);
+                    std::mem::swap(&mut old.open, &mut now.open);
+                    (old.active, old.panel_morphs, old.show_row) = (now.active, now.panel_morphs, now.show_row);
+                    *now = old;
+                }
+            }
+            Target::Stage => {
+                let p = &mut self.project;
+                (p.camera, p.camera_now) = (old.camera, old.camera_now);
+                (p.light, p.light_now) = (old.light, old.light_now);
+                (p.shadow, p.shadow_now) = (old.shadow, old.shadow_now);
+                (p.gravity, p.gravity_now) = (old.gravity, old.gravity_now);
+                for a in old.accessories {
+                    if let Some(now) = p.accessory_mut(a.id) {
+                        *now = a;
+                    }
+                }
+            }
+        }
+        if self.frame != snapshot.frame {
+            self.refresh();
+        }
+        self.revision += 1;
+    }
+
+    /// Последнее запомненное состояние, которое сейчас можно вернуть.
+    fn latest(&self, list: impl DoubleEndedIterator<Item = Target> + ExactSizeIterator) -> Option<usize> {
+        list.enumerate().rev().find(|(_, t)| !self.classic || *t == self.target).map(|(i, _)| i)
+    }
+
     pub fn undo(&mut self) {
-        if let Some(snapshot) = self.undo.pop_back() {
+        let last = self.latest(self.undo.iter().map(|s| s.target));
+        if let Some(snapshot) = last.and_then(|i| self.undo.remove(i)) {
             self.redo.push(self.snapshot());
             self.restore(snapshot);
         }
     }
 
+    /// Поставить выбранные ключи на `by` кадров от тех мест, где они стояли, когда их взяли мышью.
+    /// Ключи не обгоняют соседей, а ключ нулевого кадра не двигается.
+    pub fn drag_selected_keys(&mut self, by: i64) {
+        let Some(old) = self.undo.back().map(|s| s.project.clone()) else { return };
+        match self.target {
+            Target::Model(id) => {
+                if let (Some(now), Some(old)) = (self.project.model_mut(id), old.model(id)) {
+                    (now.bones, now.morphs, now.show) = (old.bones.clone(), old.morphs.clone(), old.show.clone());
+                }
+            }
+            Target::Stage => {
+                let p = &mut self.project;
+                (p.camera, p.light, p.shadow, p.gravity) = (old.camera, old.light, old.shadow, old.gravity);
+                for a in old.accessories {
+                    if let Some(now) = p.accessory_mut(a.id) {
+                        now.track = a.track;
+                    }
+                }
+            }
+        }
+        for (_, lane) in self.lanes_mut() {
+            let mut frames: Vec<(u32, bool)> = lane.frames().collect();
+            if !frames.iter().any(|(_, s)| *s) {
+                continue;
+            }
+            if by > 0 {
+                frames.reverse();
+            }
+            let mut last: Option<i64> = None;
+            let mut places = std::collections::HashMap::new();
+            for (frame, selected) in frames {
+                let mut to = i64::from(frame);
+                if selected && frame > 0 {
+                    to = match last {
+                        Some(last) if by > 0 => (to + by).min(last - 1),
+                        last if by < 0 => (to + by).max(last.unwrap_or(-1) + 1),
+                        _ => to + by,
+                    };
+                }
+                last = Some(to);
+                places.insert(frame, to as u32);
+            }
+            lane.shift(&|f, _| places.get(&f).copied());
+        }
+        self.refresh();
+    }
+
     pub fn redo(&mut self) {
-        if let Some(snapshot) = self.redo.pop() {
+        let last = self.latest(self.redo.iter().map(|s| s.target));
+        if let Some(snapshot) = last.map(|i| self.redo.remove(i)) {
             self.undo.push_back(self.snapshot());
             self.restore(snapshot);
         }
@@ -189,7 +318,7 @@ impl Studio {
     }
 
     pub fn add_model(&mut self, asset: Arc<Asset>) -> Id {
-        self.edit(|s| {
+        self.change(|s| {
             let id = s.project.add_model(asset);
             s.set_target(Target::Model(id));
             id
@@ -198,7 +327,7 @@ impl Studio {
 
     pub fn load_accessory(&mut self, path: &Path) -> Result<Id, String> {
         let asset = Asset::load(path)?;
-        Ok(self.edit(|s| {
+        Ok(self.change(|s| {
             let id = s.project.add_accessory(asset);
             s.accessory = Some(id);
             id
@@ -206,7 +335,7 @@ impl Studio {
     }
 
     pub fn remove_model(&mut self, id: Id) {
-        self.edit(|s| {
+        self.change(|s| {
             s.project.remove_model(id);
             if s.target == Target::Model(id) {
                 s.set_target(Target::Stage);
@@ -215,7 +344,11 @@ impl Studio {
     }
 
     pub fn remove_accessory(&mut self, id: Id) {
-        self.edit(|s| {
+        self.change(|s| {
+            s.stage_rows.retain(|c| *c != Channel::Accessory(id));
+            if s.stage_rows.is_empty() {
+                s.stage_rows.push(Channel::Camera);
+            }
             s.project.accessories.retain(|a| a.id != id);
             s.accessory = s.project.accessories.first().map(|a| a.id);
         });

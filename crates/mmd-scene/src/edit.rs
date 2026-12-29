@@ -84,7 +84,11 @@ impl Studio {
 
     fn wanted(&self, kind: RangeKind) -> Box<dyn Fn(Channel) -> bool> {
         let selected: Vec<usize> = self.model().map(|m| m.selected_bones().collect()).unwrap_or_default();
-        let morphs: Vec<usize> = self.model().map(|m| m.panel_morphs.iter().flatten().copied().collect()).unwrap_or_default();
+        let rows = |m: &crate::project::Model| m.morph_rows.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i).collect();
+        let morphs: Vec<usize> = self
+            .model()
+            .map(|m| if self.classic { rows(m) } else { m.panel_morphs.iter().flatten().copied().collect() })
+            .unwrap_or_default();
         Box::new(move |c| match kind {
             RangeKind::All => true,
             RangeKind::SelectedBones => matches!(c, Channel::Bone(b) if selected.contains(&b)),
@@ -182,7 +186,7 @@ impl Studio {
         }
         let Some(from) = keys.iter().map(|(f, _)| *f).min() else { return false };
         keys.iter_mut().for_each(|(f, _)| *f -= from);
-        self.clipboard = Some(Clipboard { keys, from });
+        self.clipboards[usize::from(self.target != Target::Stage)] = Some(Clipboard { keys, from });
         true
     }
 
@@ -193,7 +197,7 @@ impl Studio {
     }
 
     pub fn paste_keys_at(&mut self, at: u32, reversed: bool) {
-        let Some(clipboard) = self.clipboard.clone() else { return };
+        let Some(clipboard) = self.clipboard().cloned() else { return };
         self.clear_key_selection();
         let target = self.target;
         for (offset, value) in clipboard.keys {
@@ -285,22 +289,48 @@ impl Studio {
         let mut value = self.project.camera_now;
         value.curves = curves.unwrap_or_else(|| self.project.camera.get(frame).map_or([crate::project::LINEAR; 6], |k| k.value.curves));
         self.project.camera.set(frame, value);
+        self.stage_rows = vec![Channel::Camera];
         self.choose_new(|c| c == Channel::Camera);
     }
 
     pub fn register_light(&mut self) {
         self.project.light.set(self.at(), self.project.light_now);
+        self.stage_rows = vec![Channel::Light];
         self.choose_new(|c| c == Channel::Light);
     }
 
     pub fn register_shadow(&mut self) {
         self.project.shadow.set(self.at(), self.project.shadow_now);
+        self.stage_rows = vec![Channel::Shadow];
         self.choose_new(|c| c == Channel::Shadow);
     }
 
     pub fn register_gravity(&mut self) {
         self.project.gravity.set(self.at(), self.project.gravity_now);
+        self.stage_rows = vec![Channel::Gravity];
         self.choose_new(|c| c == Channel::Gravity);
+    }
+
+    /// Записать всё, чьи строки подсвечены на шкале сцены.
+    pub fn register_rows(&mut self, curves: Option<[Curve; 6]>) {
+        let rows = self.stage_rows.clone();
+        let chosen = self.accessory;
+        for row in &rows {
+            match row {
+                Channel::Camera => self.register_camera(curves),
+                Channel::Light => self.register_light(),
+                Channel::Shadow => self.register_shadow(),
+                Channel::Gravity => self.register_gravity(),
+                Channel::Accessory(id) => {
+                    self.accessory = Some(*id);
+                    self.register_accessory();
+                }
+                _ => {}
+            }
+        }
+        self.accessory = chosen;
+        self.stage_rows.clone_from(&rows);
+        self.choose_new(|c| rows.contains(&c));
     }
 
     pub fn register_accessory(&mut self) {
@@ -309,6 +339,7 @@ impl Studio {
             a.track.set(frame, a.now);
         }
         let own = self.accessory;
+        self.stage_rows = own.map(Channel::Accessory).into_iter().collect();
         self.choose_new(|c| own.is_some_and(|id| c == Channel::Accessory(id)));
     }
 
@@ -400,8 +431,30 @@ impl Studio {
         }
     }
 
+    /// Подсветить морфы на шкале: в MMD это такой же выбор строк, как у костей.
+    pub fn select_morphs(&mut self, morphs: &[usize], add: bool) {
+        let Some(m) = self.model_mut() else { return };
+        if !add {
+            m.selected.fill(false);
+            m.morph_rows.fill(false);
+            m.show_row = false;
+        }
+        for morph in morphs {
+            if let Some(panel) = m.asset.panels.iter().position(|p| p.contains(morph))
+                && morphs.len() == 1
+            {
+                m.panel_morphs[panel] = Some(*morph);
+            }
+            m.morph_rows[*morph] = true;
+        }
+    }
+
     pub fn select_bones(&mut self, wants: impl Fn(usize) -> bool, add: bool) {
         if let Some(m) = self.model_mut() {
+            if !add {
+                m.morph_rows.fill(false);
+                m.show_row = false;
+            }
             for bone in 0..m.selected.len() {
                 m.selected[bone] = wants(bone) || (add && m.selected[bone]);
             }
@@ -419,6 +472,8 @@ impl Studio {
                 m.selected[bone] = !m.selected[bone];
             } else {
                 m.selected.fill(false);
+                m.morph_rows.fill(false);
+                m.show_row = false;
                 m.selected[bone] = true;
             }
             if m.selected[bone] {
@@ -710,6 +765,15 @@ impl Studio {
 
     /// Строки, по ключам которых ходят кнопки «.<» и «>.»: выбранные кости или камера.
     fn walk_lanes(&self) -> Vec<&dyn Lane> {
+        if self.classic {
+            let chosen = |c: Channel| match (c, self.model()) {
+                (Channel::Bone(b), Some(m)) => m.selected[b],
+                (Channel::Morph(i), Some(m)) => m.morph_rows[i],
+                (Channel::Show, Some(m)) => m.show_row,
+                _ => self.stage_rows.contains(&c),
+            };
+            return self.lanes().into_iter().filter(|(c, _)| chosen(*c)).map(|(_, l)| l).collect();
+        }
         let wanted = self.wanted(match self.target {
             Target::Stage => RangeKind::One(Channel::Camera),
             Target::Model(_) => RangeKind::SelectedBones,

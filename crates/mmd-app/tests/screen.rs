@@ -81,6 +81,16 @@ fn shot() {
             (0..2).for_each(|_| harness.step());
         }
     }
+    // Щелчки по готовому окну: «x,y;x,y».
+    for place in get("SABI_CLICK").unwrap_or_default().split(';').filter_map(|p| p.split_once(',')) {
+        let at = pos2(place.0.parse().unwrap(), place.1.parse().unwrap());
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        (0..3).for_each(|_| harness.step());
+    }
     harness.state().effect_problems().iter().for_each(|p| println!("эффект: {p}"));
     harness.render().unwrap().save(out).unwrap();
     let _ = std::fs::remove_file(settings);
