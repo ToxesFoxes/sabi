@@ -1191,3 +1191,76 @@ fn every_panel_opens_everywhere() {
     h.state_mut().run(Command::Play, &ctx);
     (0..3).for_each(|_| h.step());
 }
+
+#[test]
+fn keys_of_the_old_look_walk_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("клавиши");
+    let mut h = with_model(&folder, Look::Legacy);
+    let tap = |h: &mut Harness<App>, modifiers: Modifiers, key: Key| {
+        h.key_press_modifiers(modifiers, key);
+        (0..3).for_each(|_| h.step());
+    };
+    let active = |h: &Harness<App>| h.state().studio().model().unwrap().active;
+    let open = |h: &mut Harness<App>, on: bool| {
+        let m = h.state_mut().studio_mut().model_mut().unwrap();
+        let group = m.asset.groups.iter().position(|g| !g.bones.is_empty()).unwrap();
+        m.open[group] = on;
+    };
+    // Свёрнутые группы стрелки обходят стороной, в раскрытых идут по костям.
+    h.state_mut().studio_mut().select_bone(0, false);
+    open(&mut h, false);
+    tap(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(active(&h), 0);
+    open(&mut h, true);
+    for (key, bone) in [(Key::ArrowDown, 1), (Key::ArrowDown, 2), (Key::ArrowDown, 2), (Key::ArrowUp, 1), (Key::ArrowUp, 0)] {
+        tap(&mut h, Modifiers::NONE, key);
+        assert_eq!(active(&h), bone);
+    }
+    // Удержанная стрелка: шаг сразу, следующий через 0,4 с, дальше каждый кадр.
+    let at = |h: &Harness<App>| h.state().studio().at();
+    let from = at(&h);
+    h.key_down(Key::ArrowRight);
+    (0..20).for_each(|_| h.step());
+    assert_eq!(at(&h), from + 1);
+    (0..20).for_each(|_| h.step());
+    let gone = at(&h) - from;
+    assert!((10..=18).contains(&gone), "прошло кадров: {gone}");
+    h.key_up(Key::ArrowRight);
+    h.step();
+    let stopped = at(&h);
+    (0..40).for_each(|_| h.step());
+    assert_eq!(at(&h), stopped);
+    // Tab в числах ходит кругом по месту и углу.
+    let here = |h: &Harness<App>| {
+        let found = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next();
+        found.and_then(|n| n.accesskit_node().label())
+    };
+    h.get_by_role_and_label(Role::TextInput, "место Z").focus();
+    h.step();
+    for name in ["угол X", "угол Y", "угол Z", "место X"] {
+        tap(&mut h, Modifiers::NONE, Key::Tab);
+        assert_eq!(here(&h).as_deref(), Some(name));
+    }
+    tap(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(here(&h).as_deref(), Some("угол Z"));
+    tap(&mut h, Modifiers::NONE, Key::Escape);
+    // У сцены стрелки ходят по строкам шкалы, а в круг чисел входит расстояние.
+    run(&mut h, Command::ToStage);
+    let row = |h: &Harness<App>| h.state().studio().stage_rows.clone();
+    tap(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(row(&h), [mmd_scene::Channel::Light]);
+    (0..5).for_each(|_| tap(&mut h, Modifiers::NONE, Key::ArrowDown));
+    assert_eq!(row(&h), [mmd_scene::Channel::Gravity]);
+    (0..5).for_each(|_| tap(&mut h, Modifiers::NONE, Key::ArrowUp));
+    assert_eq!(row(&h), [mmd_scene::Channel::Camera]);
+    h.get_by_role_and_label(Role::TextInput, "угол Z").focus();
+    h.step();
+    tap(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(here(&h).as_deref(), Some("расстояние"));
+    // Без поля Tab меняет модель и ни на какую кнопку не встаёт.
+    tap(&mut h, Modifiers::NONE, Key::Escape);
+    tap(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(here(&h), None);
+    assert!(matches!(h.state().studio().target, Target::Model(_)));
+}

@@ -248,7 +248,7 @@ fn tree(
         let left = inner.left() + 2.0 + 12.0 * node.depth as f32;
         let row = Rect::from_min_size(pos2(inner.left(), inner.top() + ROW * line as f32), vec2(inner.width(), ROW));
         let id = f.c.ui.scope_id().with((name, n));
-        let response = f.c.ui.interact(row, id, egui::Sense::click());
+        let response = f.c.ui.interact(row, id, egui::Sense::CLICK);
         let on = chosen(node.kind);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &node.text));
         let sign = Rect::from_center_size(pos2(left + 4.0, row.center().y), vec2(8.0, 8.0));
@@ -298,7 +298,7 @@ fn axis(f: &mut Form<'_>, name: &str, n: usize, x: f32, y: f32) -> f32 {
     let rect = f.at(x, y, 36.0, 23.0);
     let id = sabi_ui::classic::own(f.c.ui.ctx(), ("ось", name));
     let on = f.on;
-    let response = f.c.ui.interact(rect, id, if on { egui::Sense::drag() } else { egui::Sense::hover() });
+    let response = f.c.ui.interact(rect, id, if on { egui::Sense::DRAG } else { egui::Sense::hover() });
     let response = if on { response.on_hover_cursor(egui::CursorIcon::ResizeVertical) } else { response };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
     let own = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 128, 0), Color32::from_rgb(0, 0, 255)][n];

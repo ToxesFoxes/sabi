@@ -57,7 +57,7 @@ impl App {
                 }
                 f.label(505.0, 15.0, 12.0, "-");
                 let wave = f.at(499.0, 12.0, 20.0, 19.0);
-                let wave = f.c.ui.interact(wave, egui::Id::unique("границы воспроизведения"), egui::Sense::click());
+                let wave = f.c.ui.interact(wave, egui::Id::unique("границы воспроизведения"), egui::Sense::CLICK);
                 wave.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Вернуть границы")));
                 whole = wave.double_clicked_by(egui::PointerButton::Secondary);
                 rewind = wave.double_clicked_by(egui::PointerButton::Primary);

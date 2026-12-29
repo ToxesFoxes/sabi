@@ -905,7 +905,7 @@ pub(super) fn flat_button(ui: &mut egui::Ui, face: Face, told: &str, tip: &str, 
         _ => None,
     };
     let width = text.as_ref().map_or(23.0, |g| (g.size().x + 8.0 + arrow).max(23.0));
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let sense = if enabled { egui::Sense::CLICK } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), sense);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, told));
     if let Some((fill, line)) = match (on, response.hovered() && enabled) {

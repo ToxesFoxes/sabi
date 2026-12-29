@@ -68,6 +68,28 @@ fn shot() {
             (0..2).for_each(|_| harness.step());
         }
     }
+    // Щелчки левой кнопкой: «x,y;x,y».
+    for at in get("SABI_TAP").iter().flat_map(|all| all.split(';')).filter_map(|p| p.split_once(',')) {
+        let at = pos2(at.0.parse().unwrap(), at.1.parse().unwrap());
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        (0..4).for_each(|_| harness.step());
+    }
+    // Порядок обхода клавишей Tab: место каждого поля, по строке на нажатие.
+    if let Some(list) = get("SABI_ORDER") {
+        let mut lines = String::new();
+        for _ in 0..90 {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+            harness.step();
+            let ctx = &harness.ctx;
+            if let Some(r) = ctx.memory(|m| m.focused()).or_else(|| sabi_ui::classic::under(ctx)).and_then(|id| ctx.read_response(id)) {
+                lines += &format!("{} {} {} {}\n", r.rect.min.x, r.rect.min.y, r.rect.width(), r.rect.height());
+            }
+        }
+        std::fs::write(list, lines).unwrap();
+    }
     harness.render().unwrap().save(out).unwrap();
     let _ = std::fs::remove_file(settings);
 }

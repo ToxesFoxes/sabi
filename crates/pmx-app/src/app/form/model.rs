@@ -14,7 +14,7 @@ pub(super) fn info(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     // Версию выбирает сама программа или меню «Файл», здесь она только показана.
     form.label(30.0, 32.0, 73.0, t!("Версия PMX:"));
     form.label(106.0, 32.0, 52.0, if header.is_v21() { "2.1" } else { "2.0" });
-    let caption = form.c.ui.interact(form.at(30.0, 32.0, 73.0, 13.0), form.c.ui.scope_id().with("версия"), egui::Sense::click());
+    let caption = form.c.ui.interact(form.at(30.0, 32.0, 73.0, 13.0), form.c.ui.scope_id().with("версия"), egui::Sense::CLICK);
     caption.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t!("Версия PMX")));
     if caption.double_clicked() {
         wishes.push(Wish::ShowVersion);
@@ -299,7 +299,7 @@ fn picture(
     let rect = form.at(x, y, 22.0, 22.0);
     let on = form.on;
     let id = form.c.ui.scope_id().with(("картинка", x as i32, y as i32));
-    let response = form.c.ui.interact(rect, id, egui::Sense::click());
+    let response = form.c.ui.interact(rect, id, egui::Sense::CLICK);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("{}: показать", name)));
     form.c.ui.painter().rect(rect, 0.0, empty, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
     let shown = usize::try_from(index).ok().filter(|_| on);

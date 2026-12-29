@@ -21,6 +21,47 @@ const BLUE: Color32 = Color32::from_rgb(0, 95, 184);
 const GREY: Color32 = Color32::from_rgb(160, 160, 160);
 
 /// `C` — цвета программы, если они ей нужны под рукой.
+/// Что делают клавиши там, где остановился Tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// Печатают.
+    Text,
+    /// Пробел и Enter нажимают.
+    Press,
+    /// Стрелки ходят по строкам.
+    Keys,
+    /// Стрелки меняют вкладку.
+    Header,
+}
+
+/// Место, на котором может остановиться Tab.
+#[derive(Clone, Copy, Debug)]
+pub struct Stop {
+    pub rect: Rect,
+    pub id: Id,
+    pub take: Take,
+}
+
+/// Список, выпадающий список или поле, которому достаются клавиши.
+pub fn under(ctx: &egui::Context) -> Option<Id> {
+    ctx.data(|d| d.get_temp(under_keys()))
+}
+
+/// Щёлкнули мимо: клавиши больше ничьи.
+pub fn leave(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Id>(under_keys()));
+}
+
+/// Отдать клавиши этому месту. Списки фокуса egui не держат: стрелки в них разбираются сами.
+pub fn stand(ctx: &egui::Context, stop: Stop) {
+    ctx.data_mut(|d| d.insert_temp(under_keys(), stop.id));
+    ctx.memory_mut(|m| match (stop.take, m.focused()) {
+        (Take::Keys, Some(id)) => m.surrender_focus(id),
+        (Take::Keys, None) => {}
+        _ => m.request_focus(stop.id),
+    });
+}
+
 pub struct Classic<'a, C = ()> {
     pub ui: &'a mut Ui,
     /// Левый верхний угол окна.
@@ -54,6 +95,8 @@ pub struct Classic<'a, C = ()> {
     pub pressed: bool,
     /// Цветные квадратики у строк следующего выпадающего списка.
     pub tints: Vec<Color32>,
+    /// Всё, на чём может остановиться Tab, в порядке рисования.
+    pub stops: Vec<Stop>,
 }
 
 /// Метка окна, которое сейчас рисуется: у одинаковых окон двух 3D-видов она разная.
@@ -156,6 +199,14 @@ impl<'a, C> Classic<'a, C> {
             doubled: None,
             pressed: false,
             tints: Vec::new(),
+            stops: Vec::new(),
+        }
+    }
+
+    /// Здесь может остановиться Tab.
+    pub fn stop(&mut self, on: bool, rect: Rect, id: Id, take: Take) {
+        if on {
+            self.stops.push(Stop { rect, id, take });
         }
     }
 
@@ -189,6 +240,7 @@ impl<'a, C> Classic<'a, C> {
         let id = self.ui.scope_id().with(("кнопка", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, text));
+        self.stop(enabled, rect, id, Take::Press);
         let hot = enabled && response.hovered();
         let fill = match (enabled, response.is_pointer_button_down_on(), hot || on) {
             (false, ..) => Color32::from_gray(244),
@@ -230,7 +282,7 @@ impl<'a, C> Classic<'a, C> {
     pub fn grip(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> f32 {
         let enabled = enabled && !self.locked;
         let id = own(self.ui.ctx(), ("ручка", name));
-        let response = self.ui.interact(rect, id, if enabled { Sense::drag() } else { Sense::hover() });
+        let response = self.ui.interact(rect, id, if enabled { Sense::DRAG } else { Sense::hover() });
         let response = if enabled { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
         let painter = self.ui.painter();
         painter.rect(rect, 3.0, Color32::from_gray(253), Stroke::new(1.0, Color32::from_gray(208)), StrokeKind::Inside);
@@ -257,6 +309,7 @@ impl<'a, C> Classic<'a, C> {
     pub fn field_aligned(&mut self, name: &str, rect: Rect, value: &str, enabled: bool, align: Align2) -> Option<String> {
         let enabled = enabled && !self.locked;
         let id = own(self.ui.ctx(), ("поле", name));
+        self.stop(enabled, rect, id, Take::Text);
         self.ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         if !self.framed && !self.boxed {
             // Поле утоплено: сверху и слева серая кромка.
@@ -352,6 +405,7 @@ impl<'a, C> Classic<'a, C> {
         let enabled = enabled && !self.locked;
         let id = own(self.ui.ctx(), ("список", name));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+        self.stop(enabled, rect, id, Take::Keys);
         let shown = chosen.and_then(|i| items.get(i)).map_or("", String::as_str);
         response.widget_info(|| {
             let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, name);
@@ -435,6 +489,7 @@ impl<'a, C> Classic<'a, C> {
         let id = self.ui.scope_id().with(("галочка", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, text));
+        self.stop(enabled, rect, id, Take::Press);
         let mark = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0));
         self.tick(mark, on, enabled, response.hovered(), false);
         self.text_in(x + 16.0, y, width - 16.0, text);
@@ -448,6 +503,8 @@ impl<'a, C> Classic<'a, C> {
         let id = self.ui.scope_id().with(("выбор", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, text));
+        // Из переключателей Tab останавливается только на выбранном.
+        self.stop(enabled && on, rect, id, Take::Press);
         self.tick(Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0)), on, enabled, response.hovered(), true);
         self.text_in(x + 16.0, y, width - 16.0, text);
         self.last = Some(response.clone());
@@ -480,6 +537,7 @@ impl<'a, C> Classic<'a, C> {
     ) -> Option<(usize, egui::Modifiers)> {
         let id = own(self.ui.ctx(), ("перечень", name));
         let active = under_keys();
+        self.stop(true, rect, id, Take::Keys);
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         let mut picked = None;
@@ -523,7 +581,7 @@ impl<'a, C> Classic<'a, C> {
         let (mut doubled, mut pressed) = (None, false);
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {
             for i in range {
-                let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::CLICK);
                 let (text, on) = ((rows.text)(i), (rows.chosen)(i));
                 let ticked = rows.checks.map(|c| c(i));
                 let (role, state) = ticked.map_or((Role::ListBoxOption, on), |ticked| (Role::CheckBox, ticked));
@@ -678,7 +736,7 @@ impl<C> Classic<'_, C> {
     pub fn scrollbar(&mut self, name: &str, rect: Rect, first: f32, span: f32, total: f32) -> Option<f32> {
         let id = own(self.ui.ctx(), ("прокрутка", name));
         let upright = rect.height() > rect.width();
-        let response = self.ui.interact(rect, id, Sense::click_and_drag());
+        let response = self.ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         self.ui.painter().rect_filled(rect, 0.0, Color32::from_gray(240));
         let length = if upright { rect.height() } else { rect.width() };
         let total = total.max(span);

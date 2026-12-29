@@ -475,7 +475,7 @@ impl App {
                 f.c.ui.painter().image(picture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let id = f.c.ui.scope_id().with("область декали");
-            let response = f.c.ui.interact(rect, id, egui::Sense::drag());
+            let response = f.c.ui.interact(rect, id, egui::Sense::DRAG);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("Область на картинке")));
             let share = |at: egui::Pos2| {
                 let part = ((at - rect.min) / rect.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));

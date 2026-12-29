@@ -741,7 +741,7 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
     }
     let mut spot = f.press(17.0, 327.0, 33.0, 23.0, "50").then_some([0.5, 0.5]);
     let pad = f.at(56.0, 290.0, 84.0, 64.0);
-    let response = f.c.ui.interact(pad, f.c.ui.scope_id().with("доли четырёх костей"), egui::Sense::click_and_drag());
+    let response = f.c.ui.interact(pad, f.c.ui.scope_id().with("доли четырёх костей"), egui::Sense::CLICK | egui::Sense::DRAG);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("Доли четырёх костей")));
     if let Some(at) = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on() || response.clicked()) {
         let part = (at - pad.min) / pad.size();

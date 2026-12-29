@@ -103,6 +103,8 @@ pub struct App {
     last: Instant,
     /// Тела надо поставить на места заново.
     pub(crate) jump: bool,
+    /// Сколько секунд держат стрелку.
+    pub(crate) holding: f32,
     pub(crate) fps: f32,
     /// Окно закрывается после вопроса о несохранённом.
     pub(crate) leaving: bool,
@@ -166,6 +168,7 @@ impl App {
             awake: now,
             last: now,
             jump: true,
+            holding: 0.0,
             fps: 0.0,
             leaving: false,
             enhanced: false,
@@ -880,6 +883,100 @@ impl App {
         }
     }
 
+    /// Удержанная стрелка в MMD: через 0,4 с она шагает каждый кадр, а остальные клавиши не повторяются.
+    fn hold_arrows(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        const WAIT: f32 = 0.4;
+        const PACE: f32 = 60.0;
+        let arrows = [
+            (Key::ArrowRight, Command::NextFrame),
+            (Key::ArrowLeft, Command::PreviousFrame),
+            (Key::ArrowUp, Command::PreviousBone),
+            (Key::ArrowDown, Command::NextBone),
+        ];
+        let (fresh, down, dt) = ctx.input_mut(|i| {
+            i.events.retain(|e| !matches!(e, egui::Event::Key { pressed: true, repeat: true, .. }));
+            let fresh = arrows.iter().any(|(key, _)| i.key_pressed(*key));
+            let sideways = |key: Key| matches!(key, Key::ArrowLeft | Key::ArrowRight);
+            let down = arrows.into_iter().find(|(key, _)| i.key_down(*key) && !(sideways(*key) && i.modifiers.command));
+            (fresh, down, i.stable_dt)
+        });
+        let Some((_, command)) = down else { return };
+        if fresh {
+            self.holding = 0.0;
+        }
+        let steps = |held: f32| ((held - WAIT).max(0.0) * PACE) as u32;
+        let before = steps(self.holding);
+        self.holding += dt;
+        for _ in before..steps(self.holding) {
+            self.run(command, ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Tab внутри чисел MMD ходит своим кругом, а в остальных полях не делает ничего.
+    pub(crate) fn walk_fields(&mut self, ctx: &egui::Context) {
+        use sabi_ui::classic::{self, Stop, Take};
+        if !self.is_legacy() || self.dialogs.iter().any(|d| d.waits(true)) || self.desk.is_open() || self.export.is_some() {
+            return;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused());
+        // Сам egui по Tab встал бы на первую попавшуюся кнопку.
+        if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        if focused.is_none() && ctx.input(|i| i.pointer.any_pressed()) {
+            classic::leave(ctx);
+        }
+        let Some(now) = focused.or_else(|| classic::under(ctx)) else { return };
+        let stop =
+            |kind: &str, name: String, take: Take| Stop { rect: egui::Rect::NOTHING, id: classic::own(ctx, (kind, name.as_str())), take };
+        let field = |name: String| stop("поле", name, Take::Text);
+        let combo = |name: &str| stop("список", name.to_owned(), Take::Keys);
+        let axes = |of: fn(&str) -> String| ["X", "Y", "Z"].map(|axis| field(of(axis)));
+        let mut place: Vec<Stop> =
+            axes(|a| format!("{} {a}", t!("место"))).into_iter().chain(axes(|a| format!("{} {a}", t!("угол")))).collect();
+        if self.studio.target == mmd_scene::Target::Stage {
+            place.push(field(t!("расстояние").to_owned()));
+        }
+        let mut thing: Vec<Stop> = axes(|a| t!("аксессуар {}", a)).into_iter().chain(axes(|a| t!("поворот аксессуара {}", a))).collect();
+        thing.push(field(t!("размер аксессуара").to_owned()));
+        thing.push(field(t!("прозрачность аксессуара").to_owned()));
+        let follow = vec![combo(t!("за какой моделью")), combo(t!("за какой костью"))];
+        // Из списков аксессуара Tab ведёт к его числам и обратно не возвращается.
+        let (model, bone) = (combo(t!("на какой модели")), combo(t!("на какой кости")));
+        let (first, ring) = (thing[0], [place, thing, follow].into_iter().find(|ring| ring.iter().any(|s| s.id == now)));
+        // Из поля вышли — клавиши больше не его; список остаётся под ними и без фокуса.
+        let ring = ring.filter(|ring| focused.is_some() || ring[0].take == Take::Keys);
+        let known = ring.is_some() || now == model.id || now == bone.id;
+        if focused.is_none() && !known {
+            return;
+        }
+        let back = ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) {
+                Some(true)
+            } else {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Tab).then_some(false)
+            }
+        });
+        let Some(back) = back else { return };
+        let next = match ring {
+            Some(ring) => {
+                let at = ring.iter().position(|s| s.id == now).unwrap_or(0);
+                Some(ring[(at + if back { ring.len() - 1 } else { 1 }) % ring.len()])
+            }
+            None if now == model.id => Some(bone),
+            None => (now == bone.id).then_some(first),
+        };
+        if let Some(next) = next {
+            classic::stand(ctx, next);
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn keys(&mut self, ctx: &egui::Context) {
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
         if ctx.text_edit_focused() || self.export.is_some() || self.desk.is_open() || self.dialogs.iter().any(|d| d.waits(self.is_legacy()))
@@ -888,6 +985,9 @@ impl App {
         }
         let mut pressed: Vec<Command> = Vec::new();
         let legacy = self.is_legacy();
+        if legacy {
+            self.hold_arrows(ctx);
+        }
         let digit = |key: egui::Key| key.name().parse::<u8>().ok();
         ctx.input_mut(|input| {
             // Сначала сочетания с Ctrl, Shift и Alt: простая клавиша подошла бы и к ним.
@@ -1026,6 +1126,7 @@ impl eframe::App for App {
             self.say(t!("Видеопамяти не хватает: уменьшено текстур — {}", shrunk));
         }
         self.drops(&ctx);
+        self.walk_fields(&ctx);
         self.keys(&ctx);
         let seconds = self.tick();
         if self.export.is_none() {

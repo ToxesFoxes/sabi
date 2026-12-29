@@ -18,6 +18,7 @@ mod mirror;
 mod model;
 pub(super) mod morph;
 mod object;
+mod order;
 mod physics;
 pub(super) mod player;
 pub(super) mod port;
@@ -136,6 +137,8 @@ pub(super) struct FormState {
     pub frames: frames::Frames,
     pub mirror: mirror::Mirror,
     pub object: object::Object,
+    /// Обход полей клавишей Tab.
+    pub order: order::Order,
 }
 
 impl FormState {
@@ -338,7 +341,7 @@ impl Form<'_> {
         self.label(x, y, w, text);
         let rect = self.at(x, y, w, 13.0);
         let id = self.c.ui.scope_id().with(("подпись", x as i32, y as i32));
-        let response = self.c.ui.interact(rect, id, egui::Sense::click());
+        let response = self.c.ui.interact(rect, id, egui::Sense::CLICK);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
         self.tag = Some(response);
     }
@@ -348,7 +351,7 @@ impl Form<'_> {
         self.label(x, y, w, text);
         let Ok(index) = usize::try_from(index) else { return };
         let rect = self.at(x, y, w, 13.0);
-        let response = self.c.ui.interact(rect, self.c.ui.scope_id().with(("подпись", x as i32, y as i32)), egui::Sense::click());
+        let response = self.c.ui.interact(rect, self.c.ui.scope_id().with(("подпись", x as i32, y as i32)), egui::Sense::CLICK);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t!("Перейти: {}", text)));
         if response.double_clicked() {
             self.jump = Some((tab, index));
@@ -393,7 +396,7 @@ impl Form<'_> {
         let Ok(index) = usize::try_from(index) else { return };
         let rect = self.at(x, y, w, 13.0);
         let id = self.c.ui.scope_id().with(("переход", x as i32, y as i32));
-        let response = self.c.ui.interact(rect, id, egui::Sense::click());
+        let response = self.c.ui.interact(rect, id, egui::Sense::CLICK);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t!("Перейти: {}", text)));
         if response.double_clicked() {
             self.jump = Some((tab, index));
@@ -550,8 +553,13 @@ impl Form<'_> {
     fn language(&mut self, x: f32, y: f32, english: &mut bool) {
         for (n, (title, value)) in [("JP", false), ("EN", true)].into_iter().enumerate() {
             let rect = self.at(x + 25.0 * n as f32, y, 25.0, 20.0);
-            if self.c.button(rect, title, *english == value, true).clicked() {
+            let on = *english == value;
+            if self.c.button(rect, title, on, true).clicked() {
                 *english = value;
+            }
+            // Это переключатели: Tab встаёт только на выбранный.
+            if !on {
+                self.c.stops.pop();
             }
         }
     }
@@ -579,6 +587,7 @@ impl Form<'_> {
             ui.add_enabled(on, edit.desired_width(f32::INFINITY).min_size(inner.size()))
         });
         let response = response.inner;
+        self.c.stop(on, rect, response.id, sabi_ui::classic::Take::Text);
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::text_edit(on, value, &text, "");
             info.label = Some(name.to_owned());
@@ -733,9 +742,7 @@ impl App {
         ui.painter().rect_filled(area, 0.0, ui.visuals().panel_fill);
         let tab = self.form_tabs(ui, Rect::from_min_size(area.min, vec2(area.width(), TABS)));
         if let Some(tab) = tab {
-            self.tab = tab;
-            self.filter.clear();
-            self.form.row = Picked::default();
+            self.open_tab(tab);
         }
         let page = Rect::from_min_max(area.min + vec2(2.0, TABS), area.max - vec2(2.0, 2.0));
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(page));
@@ -748,6 +755,12 @@ impl App {
         if self.model.is_some() {
             self.form_page(&mut inside, page);
         }
+    }
+
+    fn open_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.filter.clear();
+        self.form.row = Picked::default();
     }
 
     /// Поле формы сейчас правят.
@@ -787,7 +800,15 @@ impl App {
             let on = self.tab == tab;
             let top = strip.top() + if on { 1.0 } else { 3.0 };
             let rect = Rect::from_min_max(pos2(x, top), pos2(x + width, strip.bottom() - if on { 0.0 } else { 1.0 }));
-            let response = ui.interact(rect, ui.scope_id().with(("вкладка", title)), egui::Sense::click());
+            let id = ui.scope_id().with(("вкладка", title));
+            let response = ui.interact(rect, id, if on { egui::Sense::click() } else { egui::Sense::CLICK });
+            if on {
+                let stop = sabi_ui::classic::Stop { rect, id, take: sabi_ui::classic::Take::Header };
+                self.form.order.header = Some(stop);
+                if std::mem::take(&mut self.form.order.to_header) {
+                    sabi_ui::classic::stand(ui.ctx(), stop);
+                }
+            }
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
@@ -958,6 +979,8 @@ impl App {
         if !late {
             self.form_list(&mut form, tab, index, reveal, all, &mut wishes);
         }
+        let stops = std::mem::take(&mut form.c.stops);
+        self.walk(ui, tab, stops, page.min, vec2(dx, dy));
         let ctx = ui.ctx().clone();
         if let Some(title) = self.form.after.take() {
             self.run_command(title, &ctx);

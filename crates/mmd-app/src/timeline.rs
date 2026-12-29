@@ -90,6 +90,13 @@ impl Timeline {
         (self.row, self.from, self.moving, self.last, self.corner) = (0.0, None, None, None, None);
     }
 
+    /// Прокрутить так, чтобы строку было видно; первые `fixed` строк стоят на месте.
+    pub fn show(&mut self, row: usize, fixed: usize) {
+        let Some(row) = row.checked_sub(fixed) else { return };
+        let fits = self.rows_shown.saturating_sub(fixed + 1).max(1);
+        self.row = self.row.min(row as f32).max((row + 1).saturating_sub(fits) as f32);
+    }
+
     pub fn follow(&mut self, frame: f32) {
         self.centre = Some(frame);
     }
@@ -660,7 +667,7 @@ fn toggle(app: &mut App, group: usize) {
 }
 
 /// Выбрать то, что стоит в строке: кости, морф панели или аксессуар.
-fn choose(app: &mut App, row: &Row, add: bool) {
+pub fn choose(app: &mut App, row: &Row, add: bool) {
     if app.studio.target == Target::Stage {
         app.studio.stage_rows = row.channels.clone();
         if let [Channel::Accessory(id)] = row.channels[..] {

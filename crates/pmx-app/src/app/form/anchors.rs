@@ -323,7 +323,7 @@ impl App {
                     dotted(&painter, pos2(x, middle), pos2(left, middle), dots);
                 }
             }
-            let response = f.c.ui.interact(place.intersect(inner), f.c.ui.scope_id().with(("строка анкеров", n)), egui::Sense::click());
+            let response = f.c.ui.interact(place.intersect(inner), f.c.ui.scope_id().with(("строка анкеров", n)), egui::Sense::CLICK);
             let on = self.anchors.node == Some(row.node);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, f.on, on, &row.text));
             let sign = Rect::from_center_size(pos2(left - 10.0, middle), vec2(9.0, 9.0));
@@ -400,7 +400,7 @@ impl App {
             let sign = if a.reflected { "← " } else { "→ " };
             let text = pair.map_or(String::new(), |(_, p)| format!("{sign}{}", p.name));
             let place = f.at(512.0, 68.0, 95.0, 18.0);
-            let link = f.c.ui.interact(place, f.c.ui.scope_id().with("отражение"), egui::Sense::click());
+            let link = f.c.ui.interact(place, f.c.ui.scope_id().with("отражение"), egui::Sense::CLICK);
             link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, pair.is_some(), t!("Отражение анкера")));
             if known {
                 f.write(place, &text, Align2::LEFT_CENTER, 11.5);
@@ -459,7 +459,7 @@ impl App {
                 .enumerate()
                 {
                     let place = f.at(if x < 300.0 { 246.0 } else { 412.0 }, y + 2.0, if x < 300.0 { 37.0 } else { 56.0 }, 16.0);
-                    let tag = f.c.ui.interact(place, f.c.ui.scope_id().with(("подпись поля", field)), egui::Sense::click());
+                    let tag = f.c.ui.interact(place, f.c.ui.scope_id().with(("подпись поля", field)), egui::Sense::CLICK);
                     tag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, f.on, format!("{name}: {}", t!("меню"))));
                     f.write(place, title, Align2::LEFT_CENTER, 11.5);
                     let any = !mask(a, field).is_empty() || !mask(a, (field + 2) % 4).is_empty();

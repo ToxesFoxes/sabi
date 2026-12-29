@@ -6139,3 +6139,45 @@ fn legacy_check_window_has_its_background_menu() {
     press(&mut harness, Role::Button, "Цвет фона…");
     shot(&mut harness, "проверка-цвет");
 }
+
+#[test]
+fn tab_walks_the_old_form_in_the_order_of_the_original() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("tab-order", |_| {});
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.get_by_label("1 : голова").click();
+    harness.run();
+    let tap = |h: &mut Harness<'_, App>, modifiers: Modifiers, key: Key| {
+        h.key_press_modifiers(modifiers, key);
+        h.run();
+    };
+    let here = |h: &Harness<'_, App>| {
+        let found = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next();
+        found.and_then(|n| n.accesskit_node().label())
+    };
+    let next = |h: &mut Harness<'_, App>| {
+        tap(h, Modifiers::NONE, Key::Tab);
+        here(h).unwrap_or_default()
+    };
+    // После списка идут кнопки под ним, а не меню и не соседние строки.
+    let below: Vec<String> = (0..7).map(|_| next(&mut harness)).collect();
+    assert_eq!(below[0], "Кости: В начало списка");
+    assert_eq!((below[5].as_str(), below[6].as_str()), ("Кости: Удалить", "Имя"));
+    // Стрелка с кнопки идёт туда же, куда Tab.
+    assert_eq!(next(&mut harness), "JP");
+    tap(&mut harness, Modifiers::NONE, Key::ArrowRight);
+    assert_ne!(here(&harness).as_deref(), Some("JP"));
+    // Назад через начало страницы — к списку: его строками ходят стрелки.
+    (0..9).for_each(|_| tap(&mut harness, Modifiers::SHIFT, Key::Tab));
+    assert_eq!(here(&harness), None);
+    tap(&mut harness, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(harness.state().selected(pmx_doc::ops::List::Bones), Some(0));
+    // Поле номера, ярлычок вкладки; стрелки на нём и Ctrl+Tab меняют вкладку.
+    (0..2).for_each(|_| tap(&mut harness, Modifiers::SHIFT, Key::Tab));
+    assert_eq!(here(&harness).as_deref(), Some("Кости"));
+    tap(&mut harness, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(here(&harness).as_deref(), Some("Морф"));
+    tap(&mut harness, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
+    assert_eq!(here(&harness).as_deref(), Some("Кости"));
+}

@@ -1055,6 +1055,7 @@ impl eframe::App for App {
             self.pending = Some(Pending::Close);
         }
         self.guest_keys(&ctx);
+        self.take_steps(&ctx);
         self.take_input(&ctx);
         // Отмена и повтор могли изменить длину списков: панели не должны
         // увидеть номера, которых больше нет.

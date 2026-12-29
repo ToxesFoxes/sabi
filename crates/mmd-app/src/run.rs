@@ -197,8 +197,6 @@ impl App {
             | C::CopyPose
             | C::OutsideParent
             | C::DeleteModel
-            | C::PreviousBone
-            | C::NextBone
             | C::ToolSelect
             | C::ToolBox
             | C::ToolRotate
@@ -218,6 +216,8 @@ impl App {
             C::Kinect | C::CaptureMotion | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => false,
             C::NextTarget | C::PreviousTarget => !self.studio.project.models.is_empty(),
             C::ToStage => model,
+            // Без модели они в MMD ходят по камере, свету и аксессуарам.
+            C::PreviousBone | C::NextBone => model || self.is_legacy(),
             _ => true,
         }
     }
@@ -301,6 +301,9 @@ impl App {
     }
 
     fn step_bone(&mut self, by: i64) {
+        if self.is_legacy() {
+            return self.step_row(by);
+        }
         let rows = crate::timeline::rows(&self.studio);
         let Some(m) = self.studio.model() else { return };
         // Порядок — как на шкале, вместе со свёрнутыми группами.
@@ -316,6 +319,44 @@ impl App {
         if let Some(bone) = usize::try_from(now).ok().and_then(|i| bones.get(i)) {
             self.studio.select_bone(*bone, false);
         }
+    }
+
+    /// Стрелки вверх и вниз в MMD: по костям раскрытых групп, а у сцены — по строкам шкалы.
+    fn step_row(&mut self, by: i64) {
+        let rows = crate::timeline::rows(&self.studio);
+        if self.studio.target == Target::Stage {
+            let now = rows.iter().position(|r| r.chosen);
+            let next = now.map_or(0, |i| (i as i64 + by).clamp(0, rows.len() as i64 - 1) as usize);
+            crate::timeline::choose(self, &rows[next], false);
+            self.timeline.show(next, 0);
+            return;
+        }
+        let Some(m) = self.studio.model() else { return };
+        // Первая строка — главная кость; дальше в счёт идут только раскрытые группы.
+        let mut bones: Vec<usize> = Vec::new();
+        for row in rows.iter().filter(|r| r.group.is_none()) {
+            if let [Channel::Bone(b)] = row.channels[..] {
+                bones.push(b);
+            }
+        }
+        let Some(root) = bones.first().copied() else { return };
+        let next = match bones.iter().position(|b| *b == m.active) {
+            Some(i) => usize::try_from(i as i64 + by).ok().and_then(|i| bones.get(i)).copied(),
+            // Кость из свёрнутой группы: идут к ближайшей раскрытой.
+            None => m.asset.groups.iter().position(|g| g.bones.contains(&m.active)).map(|own| {
+                let open = |i: usize| m.open.get(i).copied().unwrap_or(false);
+                let groups = || m.asset.groups.iter().enumerate().filter(|(i, g)| open(*i) && !g.bones.is_empty());
+                if by < 0 {
+                    groups().rfind(|(i, _)| *i < own).and_then(|(_, g)| g.bones.last()).copied().unwrap_or(root)
+                } else {
+                    groups().find(|(i, _)| *i > own).and_then(|(_, g)| g.bones.first()).copied().unwrap_or(m.active)
+                }
+            }),
+        };
+        let Some(next) = next.filter(|next| *next != m.active) else { return };
+        self.studio.select_bone(next, false);
+        let at = rows.iter().rposition(|r| r.group.is_none() && r.channels == [Channel::Bone(next)]);
+        self.timeline.show(at.unwrap_or(0), 1);
     }
 
     fn step_target(&mut self, by: i64) {

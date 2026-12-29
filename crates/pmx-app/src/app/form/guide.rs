@@ -118,7 +118,7 @@ impl App {
             }
             f.group(4.0, 72.0, 159.0, 46.0, t!("Позиция"));
             let rect = f.at(4.0, 72.0, 159.0, 46.0);
-            let tag = f.c.ui.interact(rect, f.c.ui.scope_id().with("позиция помощника"), egui::Sense::click());
+            let tag = f.c.ui.interact(rect, f.c.ui.scope_id().with("позиция помощника"), egui::Sense::CLICK);
             tag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t!("Позиция")));
             f.tag = Some(tag);
             if let Some(typed) = f.row(t!("Позиция помощника"), &[11.0, 60.0, 109.0], 90.0, 49.0, &s.at, 1.0) {

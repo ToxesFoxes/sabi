@@ -6,6 +6,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 - The MikuMikuDance look is being made an exact copy of the original. Menus are the classic ones, with the original rows and access keys. Dialogs are separate windows with the original titles and layouts, and questions and warnings are message boxes of Windows with MMD's wording.
 - Keyboard shortcuts of that look are those of MMD: view keys are on the numeric keypad only, `G` goes to the typed frame, `F` pastes to another bone, Enter in camera mode registers every selected row, Shift+G shows the shadow map.
+- Up and Down in that look walk the bones of unfolded groups, and in camera mode the camera, light, shadow, gravity and accessory rows. A held arrow repeats after 0.4 s and then at every frame; other keys do not repeat. Tab walks the numbers below the view and those of the accessory in a circle, as in MMD.
 - Handles for rotating and moving bones, the corner icons (also for accessories), double right click and Shift/Ctrl speeds work as in MMD in that look.
 - AVI-out asks for the file first and then for size, frame rate, frames and codec, as in MMD. Esc stops recording and keeps what is already written.
 - When a project needs a model whose bones or morphs have changed, the program asks: fit the data to it, choose another file, skip it, or cancel.

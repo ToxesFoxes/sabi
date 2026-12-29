@@ -243,7 +243,7 @@ impl Form<'_> {
             let top = rect.top() + if on { 0.0 } else { 2.0 };
             let place = Rect::from_min_max(pos2(x, top), pos2(x + width, page.top() + if on { 1.0 } else { 0.0 }));
             let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
-            let response = self.c.ui.interact(place, id, egui::Sense::click());
+            let response = self.c.ui.interact(place, id, if on { egui::Sense::click() } else { egui::Sense::CLICK });
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
@@ -293,7 +293,7 @@ impl Form<'_> {
         let rect = self.at(x, y, 50.0, 25.0);
         let id = sabi_ui::classic::own(self.c.ui.ctx(), ("тяга", name));
         let on = self.on;
-        let response = self.c.ui.interact(rect, id, if on { egui::Sense::drag() } else { egui::Sense::hover() });
+        let response = self.c.ui.interact(rect, id, if on { egui::Sense::DRAG } else { egui::Sense::hover() });
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
         let held = response.is_pointer_button_down_on() && on;
         let painter = self.c.ui.painter();
@@ -367,7 +367,7 @@ impl Form<'_> {
             let (top, bottom) = if on { (page.bottom() - 1.0, rect.bottom()) } else { (page.bottom(), rect.bottom() - 2.0) };
             let place = Rect::from_min_max(pos2(x, top), pos2(x + width, bottom));
             let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
-            let response = self.c.ui.interact(place, id, egui::Sense::click());
+            let response = self.c.ui.interact(place, id, if on { egui::Sense::click() } else { egui::Sense::CLICK });
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
