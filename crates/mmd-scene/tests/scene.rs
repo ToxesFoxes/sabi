@@ -436,6 +436,35 @@ fn a_project_describes_the_model_like_mmd_does() {
     assert_eq!(same[4], same[5]);
 }
 
+/// У PMD первый морф служебный: MMD ждёт его в проекте. А у модели без морфов нет и строки лица.
+#[test]
+fn a_pmd_and_a_model_without_morphs_are_described_like_mmd_does() {
+    let folder = std::env::temp_dir().join(format!("sabi_scene_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("проба.pmd");
+    let mut pmx = asset().pmx.clone();
+    pmx.morphs[0].offsets =
+        mmd_format::pmx::MorphOffsets::Vertex(vec![mmd_format::pmx::VertexOffset { vertex: 0, offset: [0.0, 1.0, 0.0] }]);
+    pmx.vertices = vec![Default::default(); 3];
+    pmx.faces = vec![0, 1, 2];
+    pmx.materials = vec![mmd_format::pmx::Material { index_count: 3, ..Default::default() }];
+    let (pmd, _) = mmd_format::pmd::from_pmx(&pmx).unwrap();
+    std::fs::write(&path, pmd.to_bytes()).unwrap();
+    let mut bare = asset().pmx.clone();
+    bare.morphs.clear();
+    bare.display_frames[1].items.clear();
+    let mut studio = Studio::new();
+    studio.add_model(Asset::load(&path).unwrap());
+    studio.add_model(Asset::new(PathBuf::from("C:/нет/без лица.pmx"), bare));
+    let pmm = studio.project.to_pmm(0, Target::Stage);
+    let _ = std::fs::remove_dir_all(&folder);
+    let [first, second] = &pmm.models[..] else { panic!() };
+    assert_eq!((first.morphs.len(), first.morphs_now.len()), (2, 2));
+    assert_eq!(first.morphs[1], mmd_format::pmm::ShortText::part("まばたき"));
+    // Две постоянные строки, «лицо» и «腕»; у второй модели «лица» нет.
+    assert_eq!((first.top_rows, second.top_rows), (4, 3));
+}
+
 /// Кость, записанная в нескольких рамках, стоит на шкале один раз, а морфы собраны в строке лица.
 #[test]
 fn repeated_display_frames_are_shown_as_in_mmd() {

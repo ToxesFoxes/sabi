@@ -46,6 +46,8 @@ pub struct Asset {
     pub panels: [Vec<usize>; 4],
     /// Группы шкалы без первых двух строк: корня и «показ/IK/привязка».
     pub groups: Vec<RowGroup>,
+    /// Служебный первый морф PMD: в PMX его нет, но MMD считает его и ждёт в проекте.
+    pub base: Option<String>,
     /// Кость ведут тела физики.
     pub physical: Vec<bool>,
 }
@@ -87,7 +89,15 @@ impl Asset {
             return Ok(Self::new(path.to_owned(), xfile::read_accessory(&data, &name)?));
         }
         let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
-        Ok(Self::new(path.to_owned(), opened.pmx))
+        let base = (opened.format == mmd_format::ModelFormat::Pmd)
+            .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok()?.morphs.first().map(|m| m.name.text()))
+            .flatten();
+        Ok(Self::with(path.to_owned(), opened.pmx, base))
+    }
+
+    /// Та же модель с правками.
+    pub fn changed(&self, pmx: Pmx) -> Arc<Self> {
+        Self::with(self.path.clone(), pmx, self.base.clone())
     }
 
     /// Файл X: MMD освещает его не так, как модели.
@@ -96,6 +106,10 @@ impl Asset {
     }
 
     pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {
+        Self::with(path, pmx, None)
+    }
+
+    fn with(path: PathBuf, pmx: Pmx, base: Option<String>) -> Arc<Self> {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
@@ -139,6 +153,7 @@ impl Asset {
             bones,
             morphs,
             groups,
+            base,
             physical,
             path,
             pmx,
@@ -172,7 +187,12 @@ impl Asset {
         // один раз — в последней из рамок; кость корня остаётся только в своей строке.
         if let Some(face) = groups.iter().position(|g: &RowGroup| g.facial) {
             let morphs: Vec<usize> = groups.iter_mut().flat_map(|g| std::mem::take(&mut g.morphs)).collect();
-            groups[face].morphs = morphs;
+            // Без морфов строки лица в MMD нет.
+            if morphs.is_empty() && groups[face].bones.is_empty() {
+                groups.remove(face);
+            } else {
+                groups[face].morphs = morphs;
+            }
         }
         let root = pmx
             .display_frames

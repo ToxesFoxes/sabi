@@ -520,6 +520,10 @@ impl Project {
                     .morphs
                     .iter()
                     .map(|t| t.keys().map(|(f, k)| (f, pmm::MorphKey { weight: k.value, selected: flag(k.selected) })).collect());
+                // Служебный морф PMD стоит первым и сдвигает номера остальных.
+                let base = asset.base.as_deref();
+                let morphs = base.iter().map(|_| vec![(0, pmm::MorphKey { weight: 0.0, selected: 0 })]).chain(morphs);
+                let shift = i32::from(base.is_some());
                 let mut open_rows: Vec<u8> = [0, 0].into_iter().chain(m.open.iter().map(|o| flag(*o))).collect();
                 // Число групп — один байт. Когда их больше, MMD пишет остаток и столько же строк.
                 open_rows.truncate(open_rows.len() % 256);
@@ -530,12 +534,12 @@ impl Project {
                     path: path(&asset.path),
                     top_rows: open_rows.len() as u8,
                     bones: asset.pmx.bones.iter().map(|b| pmm::ShortText::part(&b.name)).collect(),
-                    morphs: asset.pmx.morphs.iter().map(|b| pmm::ShortText::part(&b.name)).collect(),
+                    morphs: base.into_iter().chain(asset.pmx.morphs.iter().map(|b| b.name.as_str())).map(pmm::ShortText::part).collect(),
                     ik: asset.ik.iter().map(|b| *b as i32).collect(),
                     draw_order: number as u8 + 1,
                     visible: flag(m.now.show.visible),
                     selected_bone: m.active as i32,
-                    selected_morphs: m.panel_morphs.map(|m| m.unwrap_or(0) as i32),
+                    selected_morphs: m.panel_morphs.map(|m| m.map_or(-1, |m| m as i32 + shift)),
                     open_rows,
                     scroll: 0,
                     last_frame: m.last_frame() as i32,
@@ -555,7 +559,7 @@ impl Project {
                             row_selected: flag(m.selected[i]),
                         })
                         .collect(),
-                    morphs_now: m.now.morphs.clone(),
+                    morphs_now: base.iter().map(|_| 0.0).chain(m.now.morphs.iter().copied()).collect(),
                     ik_now: m.now.show.ik.iter().map(|v| flag(*v)).collect(),
                     parents_now: [None]
                         .into_iter()

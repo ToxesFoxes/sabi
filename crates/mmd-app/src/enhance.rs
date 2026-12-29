@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::Pmx;
-use mmd_scene::Asset;
 
 use crate::app::App;
 
@@ -14,7 +13,7 @@ pub fn change(app: &mut App, change: impl FnOnce(&mut Pmx)) {
     let mut pmx = asset.pmx.clone();
     change(&mut pmx);
     debug_assert!(pmx.bones.len() == asset.pmx.bones.len() && pmx.morphs.len() == asset.pmx.morphs.len());
-    let changed = Asset::new(asset.path.clone(), pmx);
+    let changed = asset.changed(pmx);
     app.studio.edit(|s| {
         if let Some(m) = s.model_mut() {
             m.name_en.clone_from(&changed.pmx.info.name_en);
