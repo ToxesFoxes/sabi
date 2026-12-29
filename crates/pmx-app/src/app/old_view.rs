@@ -1014,10 +1014,7 @@ impl App {
     // ───────────────────────────── отрисовка ─────────────────────────────
 
     /// Рамка, круг, обводка и ручка поверх вида.
-    pub(super) fn old_paint_view(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, live: bool) {
-        let scale = painter.ctx().pixels_per_point();
-        let fov = self.settings.show().fov;
-        self.old.handle.paint(painter, rect, view, &self.camera, rect.height() * scale, fov);
+    pub(super) fn old_paint_view(&self, painter: &egui::Painter, rect: egui::Rect, live: bool) {
         let pointer = painter.ctx().input(|i| i.pointer.latest_pos()).filter(|at| live && rect.contains(*at));
         let red = egui::Stroke::new(1.0, Color32::RED);
         let gray = egui::Stroke::new(1.0, Color32::from_gray(127));

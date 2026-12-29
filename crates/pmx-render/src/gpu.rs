@@ -425,6 +425,8 @@ struct Old {
     solid_ends: Vec<u32>,
     joint_ends: Vec<[u32; 2]>,
     normals: Lines,
+    /// Отрезки и грани ручки.
+    handle: [Lines; 2],
     volumes: (Lines, Lines, Points),
 }
 
@@ -1386,6 +1388,7 @@ impl Renderer {
             solid_ends: shapes.solid_ends.clone(),
             joint_ends: shapes.joint_ends.clone(),
             normals: std::mem::take(&mut model.old.normals),
+            handle: std::mem::take(&mut model.old.handle),
             volumes: std::mem::take(&mut model.old.volumes),
         };
     }
@@ -1399,6 +1402,11 @@ impl Renderer {
     /// Нормали вершин прежнего вида: по две точки на отрезок.
     pub fn set_normal_lines(&self, device: &wgpu::Device, model: &mut ModelGpu, lines: &[LineVertex]) {
         model.old.normals = Lines::new(device, lines);
+    }
+
+    /// Ручка поверх всего: отрезки и грани в порядке рисования.
+    pub fn set_handle(&self, device: &wgpu::Device, model: &mut ModelGpu, parts: [Vec<LineVertex>; 2]) {
+        model.old.handle = parts.map(|part| Lines::new(device, &part));
     }
 
     /// Задать закраску поверхности: по три вершины на треугольник.
@@ -1785,6 +1793,9 @@ impl Renderer {
         model.marks.draw(pass);
         pass.set_pipeline(&self.lines_overlay);
         old.normals.draw(pass);
+        old.handle[0].draw(pass);
+        pass.set_pipeline(&self.solid_overlay);
+        old.handle[1].draw(pass);
     }
 }
 

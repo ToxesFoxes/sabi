@@ -3,9 +3,9 @@
 //! попадание мышью и перевод движения мыши в правку; мышь — в `old_view`.
 
 use pmx_doc::taken::{Pull, Taken};
-use pmx_render::Camera;
 use pmx_render::glam::{Mat3, Quat, Vec2, Vec3};
 use pmx_render::pick::PickView;
+use pmx_render::{Camera, LineVertex};
 
 use super::*;
 
@@ -162,7 +162,7 @@ impl Default for OldHandle {
 }
 
 const ARROW: (f32, f32, f32) = (12.0, 15.0, 1.2);
-const RING: (f32, f32) = (10.0, 0.5);
+const RING: (f32, f32, f32) = (9.5, 10.0, 0.5);
 const BOX: (f32, f32) = (5.0, 0.5);
 
 /// Оси ручки: X, Y и −Z — к зрителю.
@@ -227,21 +227,29 @@ fn shape(part: Part, centre: Deed) -> Vec<Triangle> {
             }
         }
         Part::Rotate(axis) => {
-            const SIDES: usize = 48;
+            // Кольцо — трубка квадратного сечения.
+            const SIDES: usize = 32;
             let own = frame(axis);
-            let point = |k: usize, x: f32| {
+            let point = |k: usize, (radius, x): (f32, f32)| {
                 let (sin, cos) = (std::f32::consts::TAU * k as f32 / SIDES as f32).sin_cos();
-                own * Vec3::new(x, cos * RING.0, sin * RING.0)
+                own * Vec3::new(x, cos * radius, sin * radius)
             };
+            let (inner, outer, half) = RING;
+            let corners = [(outer, -half), (outer, half), (inner, half), (inner, -half)];
             for k in 0..SIDES {
-                let [a, b, c, d] = [point(k, -RING.1), point(k, RING.1), point(k + 1, RING.1), point(k + 1, -RING.1)];
-                // Лента видна с обеих сторон.
-                out.extend([[a, b, c], [a, c, d], [a, c, b], [a, d, c]]);
+                for (n, from) in corners.into_iter().enumerate() {
+                    let to = corners[(n + 1) % corners.len()];
+                    let [a, b, c, d] = [point(k, from), point(k, to), point(k + 1, to), point(k + 1, from)];
+                    out.extend([[a, b, c], [a, c, d]]);
+                }
             }
         }
         Part::Scale(axis) => cube(AXES[axis] * BOX.0, BOX.1, &mut out),
         Part::Centre => match centre {
-            Deed::Rotate => ball(8, 12, &mut out),
+            Deed::Rotate => {
+                ball(8, 8, &mut out);
+                out.iter_mut().flatten().for_each(|p| *p *= 0.75);
+            }
             Deed::Scale => cube(Vec3::ZERO, 0.5, &mut out),
             _ => ball(2, 4, &mut out),
         },
@@ -433,28 +441,28 @@ impl OldHandle {
         model.doc.pull(label, taken, held.key, &pull);
     }
 
-    /// Нарисовать ручку поверх вида.
-    pub(crate) fn paint(&self, painter: &egui::Painter, rect: egui::Rect, view: &PickView, camera: &Camera, height: f32, fov: f32) {
-        let Some(at) = self.at.filter(|_| !(self.shy && self.held.is_some())) else { return };
+    /// Отрезки осей и грани ручки для этой камеры. Части ложатся одна на другую в порядке списка, без оглядки
+    /// на глубину, цвет у них ровный.
+    pub(crate) fn picture(&self, camera: &Camera, height: f32, fov: f32) -> [Vec<LineVertex>; 2] {
+        let Some(at) = self.at.filter(|_| !(self.shy && self.held.is_some())) else { return Default::default() };
         let unit = self.unit(at, camera, height, fov);
         let turn = self.turn();
-        let screen = |p: Vec3| view.project((at + turn * p * unit).into()).map(|p| egui::pos2(rect.min.x + p.x, rect.min.y + p.y));
+        let put = |p: Vec3, color| LineVertex { position: (at + turn * p * unit).into(), color };
         let lit = self.held.as_ref().map(|h| h.part).or(self.hovered.map(|(part, _)| part));
-        let [moves, _, scales] = self.kinds();
+        let [moves, turns, scales] = self.kinds();
         let length = match (moves, scales) {
             (true, _) => 15.0,
             (_, true) => 5.0,
             _ => 0.0,
         };
-        if let Some(from) = screen(Vec3::ZERO).filter(|_| length > 0.0) {
-            for end in AXES.iter().filter_map(|axis| screen(*axis * length)) {
-                painter.line_segment([from, end], egui::Stroke::new(1.0, Color32::from_rgb(255, 128, 255)));
-            }
-        }
-        let eye = turn.inverse() * (view.eye() - at) / unit;
-        let mut faces: Vec<(f32, [egui::Pos2; 3], Color32)> = Vec::new();
-        for part in self.parts() {
-            let [r, g, b, a] = match (part, self.mode.centre()) {
+        let pink = [1.0, 192.0 / 255.0, 203.0 / 255.0, 1.0];
+        let axes = AXES.iter().filter(|_| length > 0.0);
+        let lines = axes.flat_map(|axis| [put(Vec3::ZERO, pink), put(*axis * length, pink)]).collect();
+        let mut faces = Vec::new();
+        let own = |on: bool, part: fn(usize) -> Part| (0..3).filter(move |_| on).map(part);
+        let parts = own(moves, Part::Move).chain(own(turns, Part::Rotate)).chain(own(scales, Part::Scale));
+        for part in parts.chain(self.parts().filter(|p| *p == Part::Centre)) {
+            let color = match (part, self.mode.centre()) {
                 _ if lit == Some(part) => [1.0, 1.0, 0.0, 0.8],
                 (Part::Centre, Deed::Rotate) => [0.75, 0.0, 1.0, 0.7],
                 (Part::Centre, Deed::Scale) => [0.2, 0.2, 0.2, 0.7],
@@ -465,32 +473,9 @@ impl OldHandle {
                     own
                 }
             };
-            for t in shape(part, self.mode.centre()) {
-                let middle = (t[0] + t[1] + t[2]) / 3.0;
-                let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-                let toward = eye - middle;
-                let facing = normal.dot(toward);
-                let [Some(p), Some(q), Some(s)] = t.map(screen) else { continue };
-                if facing <= 0.0 {
-                    continue;
-                }
-                let shade = 0.6 + 0.4 * facing / toward.length();
-                let tint = |c: f32| (c * shade * 255.0).round() as u8;
-                faces.push((
-                    toward.length_squared(),
-                    [p, q, s],
-                    Color32::from_rgba_unmultiplied(tint(r), tint(g), tint(b), (a * 255.0) as u8),
-                ));
-            }
+            faces.extend(shape(part, self.mode.centre()).into_iter().flatten().map(|p| put(p, color)));
         }
-        faces.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut mesh = egui::Mesh::default();
-        for (_, corners, color) in faces {
-            let first = mesh.vertices.len() as u32;
-            corners.into_iter().for_each(|p| mesh.colored_vertex(p, color));
-            mesh.add_triangle(first, first + 1, first + 2);
-        }
-        painter.add(egui::Shape::mesh(mesh));
+        [lines, faces]
     }
 }
 

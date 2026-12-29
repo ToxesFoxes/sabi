@@ -210,7 +210,7 @@ impl Default for OldShow {
         Self {
             mode: OldMode::Solid,
             uva: 0,
-            fixed_w: false,
+            fixed_w: true,
             solids: false,
             faces: false,
             chosen_normals: false,

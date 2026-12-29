@@ -998,6 +998,13 @@ impl App {
         self.settings.one_window = on;
     }
 
+    /// Ручка прежнего вида у выбранной кости: номер режима в его меню. Для проверок.
+    pub fn show_handle(&mut self, mode: usize) {
+        self.view.kinds[2] = true;
+        self.old.handle.mode = handle::HandleMode::ALL[mode].0;
+        self.show_old_handle();
+    }
+
     /// Текст окошка, которое ждёт ответа.
     pub fn asked(&self) -> Option<&str> {
         self.messages.front().map(|m| m.text())

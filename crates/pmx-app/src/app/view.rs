@@ -848,7 +848,7 @@ impl App {
             background: crate::theme::view_background(&self.settings, dark),
             edge_scale: show.edge_scale,
             show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
-            hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) } else { show.wire && show.wire_only },
+            hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) || self.heat_shown() } else { show.wire && show.wire_only },
             // PMX Editor рисует рёбра материалом такого цвета: свет падает и на них.
             wire_color: if legacy {
                 let lit = |c: f32, k: usize| (c * (show.old.ambient[k] + show.light_color[k]) + 18.0 / 255.0).min(1.0);
@@ -1073,6 +1073,10 @@ impl App {
                 self.renderer.prepare_shadow(&self.gpu.device, &mut viewport.target, &look);
             }
         }
+        if legacy && let Some(model) = &mut self.model {
+            let picture = self.old.handle.picture(&self.camera, height as f32, self.settings.show().fov);
+            self.renderer.set_handle(&self.gpu.device, &mut model.gpu, picture);
+        }
         let Some(viewport) = &self.viewports[pane] else { return };
 
         let kinds = self.view_kinds();
@@ -1097,7 +1101,7 @@ impl App {
         }
         if legacy && !playing {
             let painter = ui.painter().with_clip_rect(rect);
-            self.old_paint_view(&painter, rect, &view, live && free);
+            self.old_paint_view(&painter, rect, live && free);
             self.camera_strip(ui, rect, pane);
         }
         if live && !cutting && (building || !brushing) && !free {

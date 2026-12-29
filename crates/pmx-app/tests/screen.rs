@@ -54,6 +54,9 @@ fn shot() {
     for name in get("SABI_RUN").unwrap_or_default().split(';').filter(|n| !n.is_empty()) {
         assert!(harness.state_mut().run_command(name, &ctx), "нет команды «{name}»");
     }
+    if let Some(mode) = get("SABI_HANDLE").and_then(|n| n.parse().ok()) {
+        harness.state_mut().show_handle(mode);
+    }
     (0..6).for_each(|_| harness.step());
     // Перенос панели, пойманный на полпути: «откуда x, y, куда x, y».
     if let Some(way) = get("SABI_DRAG") {

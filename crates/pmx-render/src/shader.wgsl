@@ -320,8 +320,10 @@ fn vs_point(in: PointIn, @builtin(vertex_index) corner: u32) -> LineOut {
 @vertex
 fn vs_wire(in: MeshIn) -> LineOut {
     var out: LineOut;
+    // В прежнем виде рёбра только что не тонут в своих гранях: дальние не просвечивают.
+    let lift = mix(0.0001, 0.00001, g.extra.w);
     let clip = g.view_proj * vec4<f32>(in.position, 1.0);
-    out.clip = vec4<f32>(clip.xy, clip.z - 0.0001 * clip.w, clip.w);
+    out.clip = vec4<f32>(clip.xy, clip.z - lift * clip.w, clip.w);
     out.color = g.wire_color;
     return out;
 }
