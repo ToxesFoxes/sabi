@@ -329,11 +329,9 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
     {
         let ui = &mut child(ui, foot, "низ окна назначения");
         ui.horizontal_centered(|ui| {
-            for (on, text, what) in [
-                (free, t!("назначить эффект"), Act::Set),
-                (free, t!("убрать эффект"), Act::Remove),
-                (seen, t!("скрыть или показать"), Act::Toggle),
-            ] {
+            for (on, text, what) in
+                [(free, t!("назначить"), Act::Set), (free, t!("убрать"), Act::Remove), (seen, t!("скрыть или показать"), Act::Toggle)]
+            {
                 if ui.add_enabled(on, egui::Button::new(text)).clicked() {
                     act = Some(what);
                 }

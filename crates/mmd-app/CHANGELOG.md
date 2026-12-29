@@ -4,6 +4,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
 - Legacy look: in Japanese the windows have the layout of the Japanese windows of MMD.
 - The MikuMikuDance look is being made an exact copy of the original. Menus are the classic ones, with the original rows and access keys. Dialogs are separate windows with the original titles and layouts, and questions and warnings are message boxes of Windows with MMD's wording.
 - Keyboard shortcuts of that look are those of MMD: view keys are on the numeric keypad only, `G` goes to the typed frame, `F` pastes to another bone, Enter in camera mode registers every selected row, Shift+G shows the shadow map.

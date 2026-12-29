@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
 - Legacy look: the "Sending" window of the transform window has the fields of PMX Editor — all bones or only the moved ones, bones and morphs together or apart, the pause between files, and chains sent without IK.
 - Sending to MMD: a file waits until MMD has closed its own message about the previous one; before, a pose sent together with the model came too early and was refused. The tilt of the camera is sent too.
 - Legacy look: questions, warnings and results are message boxes of Windows. Tool windows always stay above the window they belong to, are minimized with it and take no place in the taskbar, as in PMX Editor; windows without a fixed size fit their contents.

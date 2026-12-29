@@ -347,7 +347,8 @@ unsafe extern "system" fn watching(
     use std::sync::LazyLock;
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GW_OWNER, GWLP_HWNDPARENT, GetWindow, RegisterWindowMessageW, SetWindowLongPtrW, WM_KEYDOWN,
+        GW_OWNER, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
+        WM_KEYDOWN,
     };
     use windows::core::w;
     if message == WM_KEYDOWN {
@@ -366,6 +367,12 @@ unsafe extern "system" fn watching(
                 if GetWindow(child, GW_OWNER).is_ok_and(|o| o == window) && !is_service(child) {
                     SetWindowLongPtrW(child, GWLP_HWNDPARENT, 0);
                 }
+            }
+            // После выбора файла из этого окна Windows иначе выводит вперёд чужую программу.
+            if GetForegroundWindow() == window
+                && let Ok(owner) = GetWindow(window, GW_OWNER)
+            {
+                let _ = SetForegroundWindow(owner);
             }
         }
         DefSubclassProc(window, message, w, l)

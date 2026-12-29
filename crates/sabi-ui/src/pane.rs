@@ -159,6 +159,13 @@ pub fn settle(ctx: &egui::Context) {
         && let Some(window) = ctx.input(|i| i.viewport().title.clone()).and_then(|title| crate::native::meet(&title))
     {
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Handles>(key("номера")).0.insert(id, window));
+        // egui помнит, что уже отдал тему окну с этим именем, а окно у Windows новое.
+        let theme = match ctx.options(|o| o.theme_preference) {
+            egui::ThemePreference::System => egui::SystemTheme::SystemDefault,
+            egui::ThemePreference::Dark => egui::SystemTheme::Dark,
+            egui::ThemePreference::Light => egui::SystemTheme::Light,
+        };
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(theme));
     }
     let at = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
     let pull = ctx.data_mut(|d| {
@@ -346,6 +353,11 @@ impl<'a> Window<'a> {
             put_away(ctx);
             return None;
         }
+        // Окно могли закрыть и просто перестав показывать: его кнопкой или Esc.
+        let left = ctx.data(|d| d.get_temp::<Places>(key("места"))).and_then(|p| p.0.get(&ViewportId(id)).map(|p| p.closed));
+        if left == Some(true) {
+            put_away(ctx);
+        }
         let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None, settled: false });
         // В окне со своей рамкой содержимое стоит от самого края.
         let bare = self.fixed.is_some() || self.frame.is_some();
@@ -376,6 +388,8 @@ impl<'a> Window<'a> {
                 }
             });
         }
+        // Первый кадр окно спрятано: за это время ему отдают тему, рамку и место.
+        let ready = kept.size.is_some() && kept.settled;
         let builder = ViewportBuilder::default()
             .with_title(self.title.as_str())
             .with_position(place)
@@ -383,7 +397,7 @@ impl<'a> Window<'a> {
             .with_resizable(self.resizable)
             .with_maximize_button(false)
             .with_minimize_button(false)
-            .with_visible(kept.size.is_some());
+            .with_visible(ready);
         let mut draw = Some(draw);
         let (inner, size, real, closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             let ctx = ui.ctx().clone();
@@ -412,7 +426,7 @@ impl<'a> Window<'a> {
         let settled = kept.settled || kept.size.is_some();
         // Окно, размер которого не меняют, держится своего содержимого.
         let size = if self.fixed.is_some() || (self.resizable && kept.size.is_some()) { kept.size } else { Some(size) };
-        if size != kept.size {
+        if size != kept.size || !ready {
             ctx.request_repaint();
         }
         ctx.data_mut(|d| d.insert_temp(memory, Memory { size, real, settled }));
