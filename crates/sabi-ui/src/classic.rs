@@ -234,6 +234,16 @@ impl<'a, C> Classic<'a, C> {
         self.ui.painter().text(self.origin + vec2(x, y + 7.0), Align2::LEFT_CENTER, text, font, self.ink);
     }
 
+    /// Подпись галочки или переключателя: у погашенного она серая, как рисует Windows.
+    fn caption(&mut self, x: f32, y: f32, width: f32, text: &str, enabled: bool) {
+        let ink = self.ink;
+        if !enabled && ink.intensity() < 0.5 {
+            self.ink = Color32::from_gray(109);
+        }
+        self.text_in(x, y, width, text);
+        self.ink = ink;
+    }
+
     /// Кнопка: `on` — нажатая, голубая с жирной синей надписью.
     pub fn button(&mut self, rect: Rect, text: &str, on: bool, enabled: bool) -> Response {
         let enabled = enabled && !self.locked;
@@ -492,7 +502,7 @@ impl<'a, C> Classic<'a, C> {
         self.stop(enabled, rect, id, Take::Press);
         let mark = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0));
         self.tick(mark, on, enabled, response.hovered(), false);
-        self.text_in(x + 16.0, y, width - 16.0, text);
+        self.caption(x + 16.0, y, width - 16.0, text, enabled);
         self.last = Some(response.clone());
         response.clicked()
     }
@@ -506,7 +516,7 @@ impl<'a, C> Classic<'a, C> {
         // Из переключателей Tab останавливается только на выбранном.
         self.stop(enabled && on, rect, id, Take::Press);
         self.tick(Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0)), on, enabled, response.hovered(), true);
-        self.text_in(x + 16.0, y, width - 16.0, text);
+        self.caption(x + 16.0, y, width - 16.0, text, enabled);
         self.last = Some(response.clone());
         response.clicked()
     }

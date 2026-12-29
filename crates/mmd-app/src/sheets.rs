@@ -54,8 +54,13 @@ impl<'a> Sheet<'a> {
     }
 
     pub fn number(&mut self, name: &str, x: f32, y: f32, w: f32, value: f32, digits: usize) -> Option<f32> {
+        self.number_if(name, x, y, w, value, digits, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn number_if(&mut self, name: &str, x: f32, y: f32, w: f32, value: f32, digits: usize, enabled: bool) -> Option<f32> {
         let place = self.at(x, y, w, 12.0);
-        self.c.number(name, place, value, digits, true)
+        self.c.number(name, place, value, digits, enabled)
     }
 
     pub fn field(&mut self, name: &str, x: f32, y: f32, w: f32, value: &str) -> Option<String> {

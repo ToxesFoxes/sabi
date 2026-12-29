@@ -1,6 +1,9 @@
 //! Запись AVI: без сжатия или кадрами JPEG, со звуком PCM. Файлы больше гигабайта
 //! делятся на части по правилам OpenDML, поэтому длинное видео не обрывается на 2 ГБ.
 
+#[cfg(windows)]
+pub mod codec;
+
 use std::io::{Result, Seek, SeekFrom, Write};
 
 /// Сколько данных кладётся в одну часть RIFF.
@@ -26,6 +29,7 @@ impl Coding {
 struct Entry {
     at: u64,
     size: u32,
+    key: bool,
 }
 
 #[derive(Default)]
@@ -44,23 +48,39 @@ struct Track {
 pub struct Avi<W: Write + Seek> {
     out: W,
     coding: Coding,
+    /// Описание картинки от кодека: кадры приходят уже сжатыми.
+    packed: Option<Vec<u8>>,
     sound: Option<(u32, u16)>,
     tracks: Vec<Track>,
     riff: u64,
     movi: u64,
     frames_at: [u64; 2],
     first_frames: u32,
-    old_index: Vec<([u8; 4], u32, u32)>,
+    /// Имя, место, размер и ключевой ли кадр.
+    old_index: Vec<([u8; 4], u32, u32, bool)>,
     parts: u32,
 }
 
 impl<W: Write + Seek> Avi<W> {
     /// `sound` — частота и число каналов.
-    pub fn new(out: W, [w, h]: [u32; 2], fps: u32, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
+    pub fn new(out: W, size: [u32; 2], fps: u32, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
+        Self::start(out, size, fps, coding, None, sound)
+    }
+
+    /// Файл для кадров, сжатых кодеком. `picture` — его описание картинки, начиная с BITMAPINFOHEADER.
+    pub fn packed(out: W, size: [u32; 2], fps: u32, picture: Vec<u8>, sound: Option<(u32, u16)>) -> Result<Self> {
+        if picture.len() < 40 {
+            return Err(std::io::Error::other("BITMAPINFOHEADER"));
+        }
+        Self::start(out, size, fps, Coding::Raw, Some(picture), sound)
+    }
+
+    fn start(out: W, [w, h]: [u32; 2], fps: u32, coding: Coding, packed: Option<Vec<u8>>, sound: Option<(u32, u16)>) -> Result<Self> {
         let count = 1 + usize::from(sound.is_some());
         let mut avi = Self {
             out,
             coding,
+            packed,
             sound,
             tracks: (0..count).map(|_| Track::default()).collect(),
             riff: 0,
@@ -81,16 +101,24 @@ impl<W: Write + Seek> Avi<W> {
 
         let list = avi.open(b"LIST", Some(b"strl"))?;
         let strh = avi.open(b"strh", None)?;
-        let kind = if coding == Coding::Jpeg { b"MJPG" } else { b"DIB " };
+        let own = avi.packed.clone();
+        let kind: [u8; 4] = match &own {
+            Some(picture) => picture[16..20].try_into().unwrap_or_default(),
+            None if coding == Coding::Jpeg => *b"MJPG",
+            None => *b"DIB ",
+        };
         avi.out.write_all(b"vids")?;
-        avi.out.write_all(kind)?;
+        avi.out.write_all(&kind)?;
         avi.words(&[0, 0, 0, 1, fps, 0])?;
         avi.length_field(0)?;
         avi.words(&[whole, u32::MAX, 0, 0, w | h << 16])?;
         avi.close(strh)?;
         let strf = avi.open(b"strf", None)?;
         let compression = if coding == Coding::Jpeg { u32::from_le_bytes(*b"MJPG") } else { 0 };
-        avi.words(&[40, w, h, 1 | ((coding.depth() * 8) << 16), compression, whole, 0, 0, 0, 0])?;
+        match own {
+            Some(picture) => avi.out.write_all(&picture)?,
+            None => avi.words(&[40, w, h, 1 | ((coding.depth() * 8) << 16), compression, whole, 0, 0, 0, 0])?,
+        }
         avi.close(strf)?;
         avi.table(0)?;
         avi.close(list)?;
@@ -158,6 +186,7 @@ impl<W: Write + Seek> Avi<W> {
 
     fn id(&self, track: usize) -> [u8; 4] {
         match (track, self.coding) {
+            (0, _) if self.packed.is_some() => *b"00dc",
             (0, Coding::Raw | Coding::Alpha) => *b"00db",
             (0, Coding::Jpeg) => *b"00dc",
             _ => *b"01wb",
@@ -174,7 +203,7 @@ impl<W: Write + Seek> Avi<W> {
         self.close(indx)
     }
 
-    fn chunk(&mut self, track: usize, data: &[u8], length: u32) -> Result<()> {
+    fn chunk(&mut self, track: usize, data: &[u8], length: u32, key: bool) -> Result<()> {
         if self.out.stream_position()? - self.riff + data.len() as u64 > PART && !self.tracks[0].fresh.is_empty() {
             self.finish_part()?;
             self.riff = self.open(b"RIFF", Some(b"AVIX"))?;
@@ -186,10 +215,10 @@ impl<W: Write + Seek> Avi<W> {
         self.close(at)?;
         if self.parts == 0 {
             // Место в старом указателе считается от слова «movi».
-            self.old_index.push((id, (at - self.movi - 8) as u32, data.len() as u32));
+            self.old_index.push((id, (at - self.movi - 8) as u32, data.len() as u32, key));
         }
         let t = &mut self.tracks[track];
-        t.fresh.push(Entry { at: at + 4, size: data.len() as u32 });
+        t.fresh.push(Entry { at: at + 4, size: data.len() as u32, key });
         t.length += length;
         t.biggest = t.biggest.max(data.len() as u32);
         Ok(())
@@ -217,14 +246,19 @@ impl<W: Write + Seek> Avi<W> {
             }
             Coding::Jpeg => jpeg(image)?,
         };
-        self.chunk(0, &data, 1)
+        self.chunk(0, &data, 1, true)
+    }
+
+    /// Кадр, уже сжатый кодеком. `key` — распаковывается без соседних.
+    pub fn ready(&mut self, data: &[u8], key: bool) -> Result<()> {
+        self.chunk(0, data, 1, key)
     }
 
     /// Звук этого кадра: каналы вперемежку.
     pub fn sound(&mut self, samples: &[i16]) -> Result<()> {
         let Some((_, channels)) = self.sound.filter(|_| !samples.is_empty()) else { return Ok(()) };
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.chunk(1, &data, (samples.len() / usize::from(channels)) as u32)
+        self.chunk(1, &data, (samples.len() / usize::from(channels)) as u32, true)
     }
 
     fn finish_part(&mut self) -> Result<()> {
@@ -236,7 +270,7 @@ impl<W: Write + Seek> Avi<W> {
             let at = self.open(if track == 0 { b"ix00" } else { b"ix01" }, None)?;
             self.words(&[2 | 1 << 24, fresh.len() as u32, id, base as u32, (base >> 32) as u32, 0])?;
             for e in &fresh {
-                self.words(&[(e.at - base) as u32, e.size])?;
+                self.words(&[(e.at - base) as u32, if e.key { e.size } else { e.size | 1 << 31 }])?;
             }
             self.close(at)?;
             let size = (self.out.stream_position()? - place) as u32;
@@ -248,9 +282,9 @@ impl<W: Write + Seek> Avi<W> {
         if self.parts == 0 {
             self.first_frames = self.tracks[0].length;
             let index = self.open(b"idx1", None)?;
-            for (id, at, size) in std::mem::take(&mut self.old_index) {
+            for (id, at, size, key) in std::mem::take(&mut self.old_index) {
                 self.out.write_all(&id)?;
-                self.words(&[0x10, at, size])?;
+                self.words(&[if key { 0x10 } else { 0 }, at, size])?;
             }
             self.close(index)?;
         }
@@ -313,6 +347,21 @@ mod tests {
         let first = movi + long(index + 16) as usize;
         assert_eq!((long(first + 4), &data[first + 8..first + 11]), (48, [3, 2, 0].as_slice()));
     }
+    #[test]
+    fn frames_of_a_codec_keep_their_description() {
+        let mut picture = vec![0; 43];
+        picture[16..20].copy_from_slice(b"XVID");
+        let mut avi = Avi::packed(std::io::Cursor::new(Vec::new()), [16, 8], 30, picture.clone(), None).unwrap();
+        avi.ready(&[1, 2, 3], true).unwrap();
+        avi.ready(&[4], false).unwrap();
+        let data = avi.finish().unwrap().into_inner();
+        let find = |name: &[u8]| data.windows(name.len()).position(|w| w == name).unwrap();
+        assert_eq!(&data[find(b"vidsXVID")..][..8], b"vidsXVID");
+        assert_eq!(&data[find(b"strf") + 8..][..43], &picture[..]);
+        let index = find(b"idx1") + 8;
+        assert_eq!((&data[index..index + 4], data[index + 4], data[index + 20]), (b"00dc".as_slice(), 0x10, 0));
+    }
+
     #[test]
     fn transparent_frames_keep_the_fourth_byte() {
         let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [3, 1], 30, Coding::Alpha, None).unwrap();

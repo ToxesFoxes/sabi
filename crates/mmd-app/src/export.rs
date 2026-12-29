@@ -87,6 +87,13 @@ pub enum Format {
     Raw,
 }
 
+/// Кодек Windows и его настройки.
+#[derive(Clone, Default)]
+struct Codec {
+    name: String,
+    state: Vec<u8>,
+}
+
 impl Format {
     const ALL: [Self; 3] = [Self::Mp4, Self::Jpeg, Self::Raw];
 
@@ -113,8 +120,12 @@ pub struct Plan {
     pub rate: u32,
     /// Куда писать, если место уже выбрано.
     path: Option<PathBuf>,
-    /// Открыты настройки сжатия.
-    details: bool,
+    /// Прежний вид: кодеки Windows, последним — «без сжатия»; какой выбран и чем писать.
+    codecs: Vec<String>,
+    chosen: usize,
+    codec: Option<Codec>,
+    /// У выбранного кодека есть своё окно настройки.
+    settings: bool,
 }
 
 impl Plan {
@@ -126,13 +137,42 @@ impl Plan {
         let to = if set.to > 0 { set.to } else { app.studio.project.last_frame() };
         // MMD каждый раз предлагает 30 кадров в секунду.
         let fps = if app.is_legacy() { 30 } else { 60 };
-        Self { from: set.from, to, fps, format: Format::Mp4, sound: app.player.is_some(), rate, path: None, details: false }
+        let mut codecs = Vec::new();
+        if app.is_legacy() {
+            #[cfg(windows)]
+            codecs.extend(sabi_avi::codec::names());
+            codecs.push(t!("без сжатия").to_owned());
+        }
+        let format = if app.is_legacy() { Format::Raw } else { Format::Mp4 };
+        let chosen = codecs.len().saturating_sub(1);
+        let sound = app.player.is_some();
+        Self { from: set.from, to, fps, format, sound, rate, path: None, codecs, chosen, codec: None, settings: false }
     }
 
-    /// Писать в этот файл; чем сжимать, говорит расширение.
+    /// Писать в этот файл.
     pub fn aim(&mut self, path: PathBuf) {
-        self.format = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) { Format::Jpeg } else { Format::Mp4 };
         self.path = Some(path);
+    }
+
+    /// Выбрать кодек из списка. Ложь — кодек не работает, видео будет без сжатия, как и предупреждает MMD.
+    fn choose(&mut self, i: usize, size: [u32; 2]) -> bool {
+        self.chosen = i;
+        (self.codec, self.settings) = (None, false);
+        if i + 1 >= self.codecs.len() {
+            return true;
+        }
+        let name = self.codecs[i].clone();
+        #[cfg(windows)]
+        {
+            if sabi_avi::codec::Encoder::new(&name, &[], size, self.fps).is_err() {
+                return false;
+            }
+            self.settings = sabi_avi::codec::has_settings(&name);
+        }
+        #[cfg(not(windows))]
+        let _ = size;
+        self.codec = Some(Codec { name, state: Vec::new() });
+        true
     }
 }
 
@@ -179,24 +219,14 @@ const JAPANESE: &[Moved] = &[
 
 /// Окно «AVI-out» прежнего вида.
 pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
-    if plan.details {
-        let mut s = Sheet::new(ui, 110.0, 50.0);
-        s.text(10.0, 12.0, 55.0, t!("мегабит в секунду"));
-        if let Some(v) = s.number(t!("мегабит в секунду"), 68.0, 10.0, 32.0, plan.rate as f32, 0) {
-            plan.rate = v.clamp(1.0, 400.0) as u32;
-        }
-        plan.details = !s.button([36.0, 30.0, 38.0, 14.0], t!("ОК"), true);
-        return true;
-    }
     let mut s = Sheet::new(ui, 184.0, if crate::i18n::japanese() { 170.0 } else { 150.0 }).japanese(JAPANESE);
     s.text(8.0, 5.0, 45.0, t!("размер AVI"));
     s.text(84.0, 5.0, 6.0, "x");
     s.text(122.0, 5.0, 40.0, t!("точек"));
-    let size = &mut app.studio.project.settings.size;
+    // Размер здесь только показан: меняют его в «Вид → размер экрана».
+    let size = app.studio.project.settings.size;
     for (x, name, side) in [(55.0, t!("ширина"), 0), (92.0, t!("высота"), 1)] {
-        if let Some(v) = s.number(name, x, 2.0, 25.0, size[side] as f32, 0) {
-            size[side] = v.clamp(16.0, 16384.0) as u32;
-        }
+        s.number_if(name, x, 2.0, 25.0, size[side] as f32, 0, false);
     }
     s.text(8.0, 19.0, 45.0, t!("частота кадров"));
     s.text(81.0, 18.0, 15.0, "fps");
@@ -216,25 +246,24 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
     if s.check_if(56.0, 46.0, 100.0, t!("писать WAVE"), plan.sound && heard, heard) {
         plan.sound = !plan.sound;
     }
-    // Очков NVIDIA 3D Vision больше не делают, и драйверы их не знают.
+    // MMD сам гасит эти два флажка, если драйвер не включил NVIDIA 3D Vision, а новые его не знают.
     s.text(8.0, 60.0, 45.0, solid);
     s.check_if(56.0, 60.0, 120.0, "NVIDIA 3D Vision", false, false);
     s.check_if(68.0, 72.0, 112.0, t!("только левая половина (для Discover)"), false, false);
     s.text(8.0, 88.0, 100.0, t!("чем сжимать видео"));
-    let avi = plan.format != Format::Mp4;
-    let formats: &[Format] = if plan.path.is_none() {
-        &Format::ALL
-    } else if avi {
-        &[Format::Jpeg, Format::Raw]
-    } else {
-        &[Format::Mp4]
-    };
-    let names: Vec<String> = formats.iter().map(|f| f.name().to_owned()).collect();
-    let chosen = formats.iter().position(|f| *f == plan.format);
-    if let Some(i) = s.combo(t!("чем сжимать видео"), 9.0, 96.0, 168.0, &names, chosen, true) {
-        plan.format = formats[i];
+    if let Some(i) = s.combo(t!("чем сжимать видео"), 9.0, 96.0, 168.0, &plan.codecs, Some(plan.chosen), true)
+        && i != plan.chosen
+        && !plan.choose(i, size)
+    {
+        app.inform("DirectShow", t!("Этот кодек не работает через DirectShow.\n\nВидео будет записано без сжатия."));
     }
-    plan.details = s.button([134.0, 111.0, 37.0, 12.0], t!("настроить"), plan.format == Format::Mp4);
+    let tune = s.button([134.0, 111.0, 37.0, 12.0], t!("настроить"), plan.settings);
+    #[cfg(windows)]
+    if let Some(codec) = plan.codec.as_mut().filter(|_| tune) {
+        sabi_avi::codec::settings(&codec.name, sabi_ui::native::main().unwrap_or_default(), &mut codec.state);
+    }
+    #[cfg(not(windows))]
+    let _ = tune;
     match s.finish([40.0, 132.0], [105.0, 132.0], 38.0) {
         None => true,
         Some(false) => false,
@@ -242,12 +271,8 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
             app.inform(t!("ВНИМАНИЕ"), t!("Последний кадр раньше первого!"));
             true
         }
-        Some(true) if !fits(app, plan.format) => {
-            app.inform(t!("слишком большой размер"), t!("Для MP4 стороны картинки должны быть чётными и не больше 4096."));
-            true
-        }
         Some(true) => {
-            if let Some(path) = plan.path.take().or_else(|| app.pick_video(&[plan.format.extension()])) {
+            if let Some(path) = plan.path.take().or_else(|| app.pick_video(&["avi"])) {
                 begin(app, &path, plan);
             }
             false
@@ -342,7 +367,11 @@ impl Export {
         let heard = sound.as_ref().map(|s| (s.1, 2));
         let (send, receive) = sync_channel::<Piece>(3);
         let (own, format, fps, bits) = (path.to_owned(), plan.format, plan.fps, plan.rate.saturating_mul(1_000_000));
-        let writer = std::thread::spawn(move || write(&own, size, format, fps, bits, heard, &receive));
+        let codec = plan.codec.clone();
+        let writer = std::thread::spawn(move || match codec {
+            Some(codec) => squeeze(&own, size, &codec, fps, heard, &receive),
+            None => write(&own, size, format, fps, bits, heard, &receive),
+        });
         let frames = plan.to.saturating_sub(plan.from);
         Ok(Self {
             path: path.to_owned(),
@@ -376,6 +405,36 @@ impl Export {
             })
             .collect()
     }
+}
+
+/// Записать AVI, отдавая кадры кодеку Windows.
+#[cfg(windows)]
+fn squeeze(
+    path: &Path,
+    size: [u32; 2],
+    codec: &Codec,
+    fps: u32,
+    sound: Option<(u32, u16)>,
+    receive: &Receiver<Piece>,
+) -> Result<(), String> {
+    let encoder = sabi_avi::codec::Encoder::new(&codec.name, &codec.state, size, fps)?;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let file = std::io::BufWriter::with_capacity(1 << 20, file);
+    let mut out = Avi::packed(file, size, fps, encoder.picture(), sound).map_err(|e| e.to_string())?;
+    let put = |out: &mut Avi<_>, frames: Vec<sabi_avi::codec::Packed>| {
+        frames.iter().try_for_each(|(data, key)| out.ready(data, *key)).map_err(|e| e.to_string())
+    };
+    for (image, heard) in receive {
+        put(&mut out, encoder.frame(&image)?)?;
+        out.sound(&heard).map_err(|e| e.to_string())?;
+    }
+    put(&mut out, encoder.finish())?;
+    out.finish().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn squeeze(_: &Path, _: [u32; 2], codec: &Codec, _: u32, _: Option<(u32, u16)>, _: &Receiver<Piece>) -> Result<(), String> {
+    Err(codec.name.clone())
 }
 
 fn write(
@@ -483,5 +542,33 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         app.fail(t!("не удалось записать видео: {}", e));
     } else {
         app.say(t!("видео записано: {}", crate::files::name(&export.path)));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Кодеком Windows записано — проигрывателем Windows прочитано.
+    #[test]
+    fn a_film_squeezed_by_a_codec_plays() {
+        let name = "MJPEG Compressor".to_owned();
+        if !sabi_avi::codec::names().contains(&name) {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("sabi-кодек-{}.avi", std::process::id()));
+        let (send, receive) = sync_channel::<Piece>(8);
+        for i in 0..6u8 {
+            let image = image::RgbaImage::from_pixel(64, 48, image::Rgba([200, i * 10, 30, 255]));
+            send.send((image, vec![0; 3200])).unwrap();
+        }
+        drop(send);
+        squeeze(&path, [64, 48], &Codec { name, state: Vec::new() }, 30, Some((48_000, 2)), &receive).unwrap();
+        let mut film = crate::media::Movie::open(&path).unwrap();
+        assert_eq!(film.size(), (64, 48));
+        let [r, _, b, _] = film.frame(0.0).unwrap().get_pixel(30, 20).0;
+        assert!(r > 180 && b < 60, "{r} {b}");
+        drop(film);
+        std::fs::remove_file(path).unwrap();
     }
 }

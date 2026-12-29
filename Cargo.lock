@@ -3237,6 +3237,8 @@ name = "sabi-avi"
 version = "0.6.0"
 dependencies = [
  "image",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

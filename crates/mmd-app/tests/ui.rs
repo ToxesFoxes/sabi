@@ -528,7 +528,16 @@ fn old_windows_warn_as_mmd_does() {
     assert!(seen(&h, "Последний кадр раньше первого!"));
     click(&mut h, "ОК");
     assert!(!seen(&h, "Последний кадр раньше первого!"));
+    // Сперва выбрано «без сжатия», MP4 в списке нет, размер только показан.
+    let codec = h.get_by_role_and_label(Role::ComboBox, "чем сжимать видео").accesskit_node().value();
+    assert_eq!(codec.as_deref(), Some("без сжатия"));
+    assert!(!seen(&h, "MP4"));
     click(&mut h, "отмена");
+
+    // Пункт Kinect живой: он просит библиотеку датчика.
+    run(&mut h, Command::Kinect);
+    assert!(seen(&h, "DxOpenNI.dll"));
+    click(&mut h, "ОК");
 
     // Картинка теней меняется по «ОК», а без файла окно остаётся.
     let toon = |h: &Harness<App>| h.state().studio().model().unwrap().asset.pmx.materials[0].toon;

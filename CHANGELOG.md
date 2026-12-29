@@ -8,6 +8,7 @@ Your version is shown in Help → About.
 - Legacy look: bodies, joints, bones, faces, vertices and normals lie over the model in the order of PMX Editor. "Front" hides vertices covered by faces instead of those whose normal looks away. The Weight mode paints the first three selected bones red, green and blue; Weight type, UV and additional UV have the original colors. Weight painting no longer replaces the drawing mode.
 - Legacy look: the 3D handle and the bone icons have the shape and colors of PMX Editor, and additional UV is shown without the usual surface below it.
 - Legacy look: Tab and Shift+Tab walk the fields of the main window and of the tool windows in the order of PMX Editor and skip menus, captions and toolbars; arrows move between buttons, Ctrl+Tab and Ctrl+PageUp/PageDown switch the tabs.
+- Legacy look: the pose slider adds the shift of pose B to pose A, and gray grid lines run under the axes, as in PMX Editor.
 - File dialogs belong to the window they were opened from and block it, as system dialogs do.
 - The program has its own icon.
 - The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too, and the 3D window follows the main one (hold Shift to move it alone). The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.

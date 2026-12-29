@@ -62,12 +62,8 @@ pub(crate) fn grid(plane: Plane, step: f32) -> Vec<LineVertex> {
     let mut line = |a: Vec3, b: Vec3, color| lines.extend([a, b].map(|p| LineVertex { position: p.into(), color }));
     let step = step.clamp(0.5, HALF);
     let inside = (1..).map(|i| i as f32 * step).take_while(|at| *at < HALF).flat_map(|at| [at, -at]);
-    // Там, где поверх лягут оси, серых линий нет: иначе они мерцали бы друг в друге.
-    for axis in [u, v] {
-        let bare = if axis == Vec3::Z { axis } else { -axis };
-        line(Vec3::ZERO, bare * HALF, gray);
-    }
-    for at in inside.chain([HALF, -HALF]) {
+    // Серые линии проходят и под осями: в PMX Editor они так же мешаются с цветными.
+    for at in inside.chain([0.0, HALF, -HALF]) {
         line(u * at - v * HALF, u * at + v * HALF, gray);
         line(v * at - u * HALF, v * at + u * HALF, gray);
     }

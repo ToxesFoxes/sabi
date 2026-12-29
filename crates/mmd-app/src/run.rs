@@ -212,8 +212,9 @@ impl App {
             C::DeleteAccessory => self.studio.accessory.is_some(),
             C::Accessories => !self.studio.project.accessories.is_empty(),
             C::DrawOrder | C::CalcOrder => !self.studio.project.models.is_empty(),
-            // Датчику Kinect нужны его драйверы, которых давно не выпускают.
-            C::Kinect | C::CaptureMotion | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => false,
+            // MMD открывает запись движения, только когда датчик Kinect уже работает.
+            C::CaptureMotion => false,
+            C::Kinect | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => self.is_legacy(),
             C::NextTarget | C::PreviousTarget => !self.studio.project.models.is_empty(),
             C::ToStage => model,
             // Без модели они в MMD ходят по камере, свету и аксессуарам.
@@ -411,7 +412,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         // MMD сперва спрашивает файл, а уже потом — что в него писать.
         C::ExportVideo if legacy && !app.headless => {
-            if let Some(path) = app.pick_video(&["avi", "mp4"]) {
+            if let Some(path) = app.pick_video(&["avi"]) {
                 let mut plan = crate::export::Plan::new(app);
                 plan.aim(path);
                 app.dialogs.push(Dialog::Video(plan));
@@ -640,8 +641,13 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         )),
 
         C::CaptureFile if stage => app.inform(t!("открыть файл oni"), t!("Выберите модель!")),
-        // Датчику Kinect нужна сторонняя библиотека, которой, как и у MMD, в поставке нет.
-        C::Kinect | C::CaptureFile => app.inform("Kinect", t!("В папке Data нет файла DxOpenNI.dll.\n\nБез него датчик Kinect не работает.")),
+        C::Kinect => kinect(app),
+        // Как и MMD: сперва файл, потом библиотека датчика.
+        C::CaptureFile => {
+            if app.headless || app.pick("oni", t!("открыть файл oni"), &["oni"]).is_some() {
+                kinect(app);
+            }
+        }
         C::CaptureMirror => flip(&mut app.view.kinect[0]),
         C::CaptureLost => flip(&mut app.view.kinect[1]),
         C::CaptureMan => flip(&mut app.view.kinect[2]),
@@ -794,4 +800,15 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::Settings => app.dialogs.push(Dialog::Settings),
     }
+}
+
+/// Включить датчик Kinect. Библиотеку к нему MMD просит положить в Data отдельно, в поставке её нет.
+fn kinect(app: &mut App) {
+    let near = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("Data").join("DxOpenNI.dll")));
+    let text = if near.is_some_and(|path| path.exists()) {
+        t!("Работать с DxOpenNI.dll программа пока не умеет.")
+    } else {
+        t!("В папке Data нет файла DxOpenNI.dll.\n\nСкачайте его с http://www.geocities.jp/higuchuu4/index_e.htm\nи положите в папку Data.")
+    };
+    app.inform("Kinect", text);
 }

@@ -549,7 +549,8 @@ impl App {
                 Ends::Morph(a, b) => self.set_morph_weight(index, a + (b - a) * t),
                 Ends::Bone([ta, tb], [ra, rb]) => {
                     let turn = Quat::from_array(ra).normalize().slerp(Quat::from_array(rb).normalize(), t);
-                    self.set_pose(index, Vec3::from(ta).lerp(tb.into(), t).into(), turn.to_array());
+                    // Сдвиг Б прибавляется к сдвигу А, а не сменяет его: так считает PMX Editor.
+                    self.set_pose(index, (Vec3::from(ta) + Vec3::from(tb) * t).into(), turn.to_array());
                 }
             }
         }
