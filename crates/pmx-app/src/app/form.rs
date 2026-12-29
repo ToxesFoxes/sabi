@@ -1096,6 +1096,12 @@ impl App {
         }
     }
 
+    /// Насколько ещё сузится главное окно, которому уже велели ужаться.
+    pub(super) fn shrinks_by(&self, ctx: &egui::Context) -> f32 {
+        let now = ctx.input(|i| i.viewport().inner_rect).map_or(0.0, |r| r.width());
+        self.form.full.filter(|full| self.form.apart && (full.x - now).abs() < 1.0).map_or(0.0, |full| (full.x - SMALL.x).max(0.0))
+    }
+
     /// Главное окно рядом с отдельным 3D-видом — размером со старый редактор, а без него — прежнее.
     pub(super) fn fit_window(&mut self, ctx: &egui::Context) {
         // Окно первого запуска в маленькое главное не поместится: оно ужимается после него.

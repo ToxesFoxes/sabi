@@ -176,19 +176,75 @@ fn build_host(editor: &Path, cache: &Path, trust: bool) -> Result<PathBuf, Strin
     Ok(program)
 }
 
-/// Запустить хозяина и пересказывать его строки, пока он жив.
-fn serve(editor: &Path, cache: &Path, trust: bool, more: Vec<PathBuf>, sender: &Sender<Event>, wake: &dyn Fn()) -> Result<(), String> {
-    let program = build_host(editor, cache, trust)?;
+/// Где лежат плагины: папка редактора, папки из его `user.path` и своя.
+fn roots(editor: &Path, more: Option<PathBuf>) -> Vec<PathBuf> {
     let mut folders = vec![editor.join("_plugin")];
-    // Дополнительные папки старый редактор берёт из этого файла.
     let listed = std::fs::read_to_string(editor.join("_plugin").join("user.path")).unwrap_or_default();
     folders.extend(
         listed.lines().map(|l| l.trim_start_matches('\u{feff}').trim()).filter(|l| !l.is_empty() && !l.starts_with(';')).map(PathBuf::from),
     );
     folders.extend(more);
+    folders
+}
+
+/// Папки меню, в которых стоит плагин из этого файла: те же, что внутри папки плагинов.
+fn shelf(path: &Path, roots: &[PathBuf]) -> Vec<String> {
+    let inside = roots.iter().find_map(|r| path.parent()?.strip_prefix(r).ok());
+    inside.map(|p| p.iter().map(|part| part.to_string_lossy().into_owned()).collect()).unwrap_or_default()
+}
+
+/// Подпись из оригинала: «Линейка (&M)» — название и клавиша доступа.
+fn lettered(text: &str) -> (String, Option<egui::Key>) {
+    let Some(at) = text.find('&') else { return (text.to_owned(), None) };
+    let key = text[at + 1..].chars().next().and_then(|c| egui::Key::from_name(&c.to_uppercase().to_string()));
+    let bracket =
+        key.and_then(|_| text.strip_suffix(')')).and_then(|t| t.rsplit_once("(&")).filter(|(_, letter)| letter.chars().count() == 1);
+    (bracket.map_or_else(|| text.replacen('&', "", 1), |(name, _)| name.trim_end().to_owned()), key)
+}
+
+/// Подменю плагинов: сначала вложенные папки и плагины по порядку.
+#[derive(Default)]
+struct Shelf {
+    folders: Vec<(String, Shelf)>,
+    plugins: Vec<OldPlugin>,
+}
+
+impl Shelf {
+    fn put(&mut self, place: &[String], plugin: OldPlugin) {
+        let Some((first, rest)) = place.split_first() else { return self.plugins.push(plugin) };
+        let at = self.folders.iter().position(|(name, _)| name == first).unwrap_or_else(|| {
+            self.folders.push((first.clone(), Self::default()));
+            self.folders.len() - 1
+        });
+        self.folders[at].1.put(rest, plugin);
+    }
+
+    fn show(&self, ui: &mut egui::Ui, chosen: &mut Option<OldPlugin>) {
+        use sabi_ui::menu::{Row, SUBMENU, row};
+        let line = Row { enabled: true, gap: " ", ..Row::default() };
+        for (name, inner) in &self.folders {
+            let response = row(ui, Row { name, keys: SUBMENU, ..line });
+            egui::containers::menu::SubMenu::new().show(ui, &response, |ui| inner.show(ui, chosen));
+        }
+        let room = (ui.ctx().content_rect().height() - 40.0).max(200.0);
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            for plugin in &self.plugins {
+                let (name, key) = lettered(&plugin.menu);
+                if row(ui, Row { name: &name, key, ..line }).clicked() {
+                    ui.close();
+                    *chosen = Some(plugin.clone());
+                }
+            }
+        });
+    }
+}
+
+/// Запустить хозяина и пересказывать его строки, пока он жив.
+fn serve(editor: &Path, cache: &Path, trust: bool, more: Option<PathBuf>, sender: &Sender<Event>, wake: &dyn Fn()) -> Result<(), String> {
+    let program = build_host(editor, cache, trust)?;
     let mut child = quiet(program)
         .arg(editor)
-        .args(folders)
+        .args(roots(editor, more))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -215,7 +271,7 @@ impl App {
     pub(super) fn start_bridge(&mut self, ctx: &egui::Context) {
         let Some(editor) = self.settings.old_editor.clone().filter(|_| self.bridge.events.is_none()) else { return };
         let home = self.settings_path.as_deref().and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_owned);
-        let (trust, more) = (self.settings.trust_downloaded, self.settings.plugin_folder.clone().into_iter().collect());
+        let (trust, more) = (self.settings.trust_downloaded, self.settings.plugin_folder.clone());
         let (sender, events) = channel();
         self.bridge = Bridge { shown: self.bridge.shown, events: Some(events), ..Bridge::default() };
         let ctx = ctx.clone();
@@ -571,6 +627,28 @@ impl App {
         Ok(vec![joined(values)])
     }
 
+    /// Меню «Плагины» прежнего вида: папки и подписи те же, что в старом редакторе. Импорт и экспорт стоят в своих окнах.
+    pub(super) fn plugin_shelves(&mut self, ui: &mut egui::Ui) {
+        let Some(editor) = self.settings.old_editor.clone() else { return };
+        let roots = roots(&editor, self.settings.plugin_folder.clone());
+        let mut shelf = Shelf::default();
+        for kind in ["plugin", "cplugin", "check"] {
+            for plugin in self.bridge.plugins.iter().filter(|p| p.kind == kind && !p.menu.is_empty()) {
+                shelf.put(&self::shelf(Path::new(&plugin.path), &roots), plugin.clone());
+            }
+        }
+        if self.bridge.plugins.is_empty() {
+            let waits = self.bridge.events.is_some() && !self.bridge.ready;
+            ui.weak(if waits { t!("Загружаются…") } else { t!("Плагинов не найдено") });
+        }
+        let mut chosen = None;
+        shelf.show(ui, &mut chosen);
+        if let Some(plugin) = chosen {
+            let ctx = ui.ctx().clone();
+            self.start_old_plugin(&plugin, &ctx);
+        }
+    }
+
     /// Пункты меню для плагинов старого редактора.
     pub(super) fn old_plugin_menu(&mut self, ui: &mut egui::Ui) {
         if self.settings.old_editor.is_none() {
@@ -787,6 +865,16 @@ fn figure_file(kind: &str, v: &[f32]) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_stand_in_the_folders_of_the_old_editor() {
+        let roots = [PathBuf::from("ed/_plugin"), PathBuf::from("mine")];
+        assert_eq!(shelf(Path::new("ed/_plugin/A/B/x.dll"), &roots), ["A", "B"]);
+        assert!(shelf(Path::new("mine/x.dll"), &roots).is_empty());
+        assert_eq!(lettered("Линейка (&M)"), ("Линейка".to_owned(), Some(egui::Key::M)));
+        assert_eq!(lettered("&Open"), ("Open".to_owned(), Some(egui::Key::O)));
+        assert_eq!(lettered("Каркасы (группы)"), ("Каркасы (группы)".to_owned(), None));
+    }
 
     #[test]
     fn words_survive_the_pipe() {

@@ -604,6 +604,10 @@ impl App {
         if !self.plugins.loaded {
             self.reload_plugins();
         }
+        let old = self.legacy() && self.settings.old_editor.is_some();
+        if old {
+            self.plugin_shelves(ui);
+        }
         let ready = self.model.is_some() && self.plugins.running.is_none();
         let mut start = None;
         for plugin in &self.plugins.found {
@@ -612,14 +616,16 @@ impl App {
                 start = Some(plugin.clone());
             }
         }
-        if self.plugins.found.is_empty() {
+        if self.plugins.found.is_empty() && !old {
             ui.weak(t!("Плагинов не найдено"));
         }
         for problem in &self.plugins.problems {
             ui.colored_label(WARNING_COLOR, problem);
         }
-        self.old_plugin_menu(ui);
-        ui.separator();
+        if !self.legacy() {
+            self.old_plugin_menu(ui);
+            ui.separator();
+        }
         if let Some(plugin) = start {
             // Плагин с параметрами сначала спрашивает о них.
             if plugin.parameters.is_empty() { self.run_plugin(&plugin) } else { self.plugins.asking = Some(plugin) }

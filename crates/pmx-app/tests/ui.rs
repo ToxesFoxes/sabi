@@ -3904,6 +3904,26 @@ fn wait_plugin(harness: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -
     panic!("{what}: не дождались; {:?} {:?}", harness.state().last_error(), harness.state().old_plugin_notes());
 }
 
+/// В прежнем виде плагины стоят в меню по папкам и под своими подписями. Папку редактора называет `PMX_OLD_EDITOR`.
+#[test]
+#[cfg(windows)]
+fn old_plugins_stand_in_the_menu_by_folders() {
+    let Some(editor) = std::env::var_os("PMX_OLD_EDITOR") else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("plugin_menu");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    for name in ["Правка", "Плагины", "Стандартные"] {
+        press(&mut harness, Role::Button, name);
+    }
+    shot(&mut harness, "plugin_menu");
+    for name in ["Запускатор", "Скрипты", "Линейка", "Полигоны (выделение)", "UVエディタ0_219_13_2"]
+    {
+        assert!(harness.query_all_by_role_and_label(Role::Button, name).next().is_some(), "{name}");
+    }
+    assert!(harness.query_by_label("Плагинов не найдено").is_none());
+}
+
 /// Модель пробного плагина: перетаскивание, двойной щелчок с Ctrl, клавиша и новости о модели доходят до него.
 /// Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
 #[test]

@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: plugins of PMX Editor stand in Edit → Plugins in their own folders, with their own names and access keys, as in the original. The 3D window has a light title and opens right next to the main one.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
 - Legacy look: the "Sending" window of the transform window has the fields of PMX Editor — all bones or only the moved ones, bones and morphs together or apart, the pause between files, and chains sent without IK.
 - Sending to MMD: a file waits until MMD has closed its own message about the previous one; before, a pose sent together with the model came too early and was refused. The tilt of the camera is sent too.
@@ -14,7 +15,7 @@ Your version is shown in Help → About.
 - Legacy look: the pose slider adds the shift of pose B to pose A, and gray grid lines run under the axes, as in PMX Editor.
 - File dialogs belong to the window they were opened from and block it, as system dialogs do.
 - The program has its own icon.
-- The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too, and the 3D window follows the main one (hold Shift to move it alone). The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
+- The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too. The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
 - The ten tabs work like the original ones: fields change the model at every letter (one undo step per field), rows have the colour boxes of materials, bones, morphs, bodies and joints, and the menus have the original rows, access keys and greyed-out items. The menu for copying three numbers is on the caption of the row.
 - Lists keep their own selection. A single object picked in the 3D view is always shown in the list, several only for the kinds chosen in Edit → Lists.
 - New in that look: the "Bone types" window, joint captions and limits for each kind of joint, joint help below the tab, and all soft-body settings with templates that can be edited in a file.

@@ -166,7 +166,9 @@ pub fn settle(ctx: &egui::Context) {
             egui::ThemePreference::Light => egui::SystemTheme::Light,
         };
         ctx.send_viewport_cmd(ViewportCommand::SetTheme(theme));
+        ctx.data_mut(|d| d.insert_temp(key("заголовок").with(id), 3u8));
     }
+    repaint_title(ctx, id);
     let at = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
     let pull = ctx.data_mut(|d| {
         let hand: Hand = d.get_temp(key("мышь")).unwrap_or_default();
@@ -185,6 +187,22 @@ pub fn settle(ctx: &egui::Context) {
     }
     if pull.is_some() {
         ctx.send_viewport_cmd(ViewportCommand::CursorPosition(pos2(12.0, -20.0)));
+    }
+}
+
+/// Новое окно рисует заголовок цветом Windows и меняет его на свой, только если попросить, когда оно уже видно.
+fn repaint_title(ctx: &egui::Context, id: ViewportId) {
+    let left = ctx.data_mut(|d| {
+        let left = d.get_temp_mut_or_default::<u8>(key("заголовок").with(id));
+        std::mem::replace(left, left.saturating_sub(1))
+    });
+    if left == 1
+        && let Some(window) = handle(ctx, id)
+    {
+        crate::native::repaint_title(window);
+    }
+    if left > 0 {
+        ctx.request_repaint();
     }
 }
 

@@ -325,7 +325,9 @@ impl App {
         // Первый раз окно встаёт справа от главного.
         if let Some(main) = ctx.input(|i| i.viewport().outer_rect).filter(|_| legacy) {
             crate::pane::owned(ctx, None);
-            let first = || main.right_top() + egui::vec2(4.0, 0.0);
+            // В первый раз главное окно ещё большое: оно ужмётся только после этого кадра.
+            let shrinks = self.shrinks_by(ctx);
+            let first = || main.right_top() + egui::vec2(4.0 - shrinks, 0.0);
             builder = builder.with_position(crate::pane::place(ctx, view_window_id(), first));
         }
         let closed = ctx.show_viewport_immediate(view_window_id(), builder, |ui, class| {

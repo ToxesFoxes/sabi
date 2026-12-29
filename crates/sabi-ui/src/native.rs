@@ -404,6 +404,24 @@ pub fn belong(window: isize, owner: Option<isize>) {
 #[cfg(not(windows))]
 pub fn belong(_: isize, _: Option<isize>) {}
 
+/// Перерисовать заголовок: новый цвет сама Windows показала бы, только когда окно получит или потеряет фокус.
+#[cfg(windows)]
+pub fn repaint_title(window: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageW, WM_NCACTIVATE};
+    let window = HWND(window as *mut _);
+    // SAFETY: то же, что у `belong`.
+    unsafe {
+        let active = usize::from(GetForegroundWindow() == window);
+        for state in [1 - active, active] {
+            SendMessageW(window, WM_NCACTIVATE, Some(WPARAM(state)), Some(LPARAM(0)));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn repaint_title(_: isize) {}
+
 /// Убрать значок слева от названия, как у диалогов.
 #[cfg(windows)]
 pub fn plain(window: isize) {
