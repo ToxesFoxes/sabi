@@ -155,7 +155,7 @@ impl Plan {
     }
 
     /// Выбрать кодек из списка. Ложь — кодек не работает, видео будет без сжатия, как и предупреждает MMD.
-    fn choose(&mut self, i: usize, size: [u32; 2]) -> bool {
+    fn choose(&mut self, i: usize) -> bool {
         self.chosen = i;
         (self.codec, self.settings) = (None, false);
         if i + 1 >= self.codecs.len() {
@@ -164,13 +164,11 @@ impl Plan {
         let name = self.codecs[i].clone();
         #[cfg(windows)]
         {
-            if sabi_avi::codec::Encoder::new(&name, &[], size, self.fps).is_err() {
+            if !sabi_avi::codec::starts(&name) {
                 return false;
             }
             self.settings = sabi_avi::codec::has_settings(&name);
         }
-        #[cfg(not(windows))]
-        let _ = size;
         self.codec = Some(Codec { name, state: Vec::new() });
         true
     }
@@ -182,6 +180,16 @@ fn fits(app: &App, format: Format) -> bool {
 }
 
 fn begin(app: &mut App, path: &Path, plan: &Plan) {
+    // Как MMD: годится ли кодек, видно только теперь, и если нет — видео не пишется вовсе.
+    #[cfg(windows)]
+    if let Some(codec) = &plan.codec {
+        use sabi_avi::codec::{Encoder, Fault};
+        match Encoder::new(&codec.name, &codec.state, app.studio.project.settings.size, plan.fps).map(|_| ()) {
+            Ok(()) => {}
+            Err(Fault::Input) => return app.inform("DirectShow", t!("Кодек не принимает картинку такого размера.")),
+            Err(_) => return app.inform("DirectShow", t!("Выбранный кодек использовать нельзя.")),
+        }
+    }
     match Export::start(app, path, plan) {
         Ok(export) => app.export = Some(export),
         Err(e) => app.fail(e),
@@ -253,7 +261,7 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
     s.text(8.0, 88.0, 100.0, t!("чем сжимать видео"));
     if let Some(i) = s.combo(t!("чем сжимать видео"), 9.0, 96.0, 168.0, &plan.codecs, Some(plan.chosen), true)
         && i != plan.chosen
-        && !plan.choose(i, size)
+        && !plan.choose(i)
     {
         app.inform("DirectShow", t!("Этот кодек не работает через DirectShow.\n\nВидео будет записано без сжатия."));
     }
@@ -417,7 +425,7 @@ fn squeeze(
     sound: Option<(u32, u16)>,
     receive: &Receiver<Piece>,
 ) -> Result<(), String> {
-    let encoder = sabi_avi::codec::Encoder::new(&codec.name, &codec.state, size, fps)?;
+    let encoder = sabi_avi::codec::Encoder::new(&codec.name, &codec.state, size, fps).map_err(|e| format!("{}: {e:?}", codec.name))?;
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let file = std::io::BufWriter::with_capacity(1 << 20, file);
     let mut out = Avi::packed(file, size, fps, encoder.picture(), sound).map_err(|e| e.to_string())?;

@@ -186,7 +186,7 @@ fn collect_pmx(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             let name = entry.file_name();
-            if name != "target" && name != ".git" && name != "_re" {
+            if name != "target" && name != ".git" && name != "_re" && name != "scratchpad" {
                 collect_pmx(&path, out);
             }
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx")) {

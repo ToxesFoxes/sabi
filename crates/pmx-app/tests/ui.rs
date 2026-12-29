@@ -3837,8 +3837,16 @@ fn effects_paint_the_model_in_the_view() {
     }
     assert!(painted > 2000, "{painted}: {:?}", harness.state().effect_problems());
     harness.state_mut().add_effect(bad, Some(vec![0]));
-    assert!(green(&mut harness) > 2000, "плохой эффект не мешает хорошему");
+    // Эффекты считаются в стороне от окна, и ошибка приходит не сразу.
+    for _ in 0..200 {
+        harness.step();
+        if !harness.state().effect_problems().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(harness.state().effect_problems().len(), 1);
+    assert!(green(&mut harness) > 2000, "плохой эффект не мешает хорошему");
     run_command(&mut harness, "Эффекты (.fx)…");
     harness.run_steps(3);
     shot(&mut harness, "effects");

@@ -116,6 +116,23 @@ unsafe fn restore(dialogs: &IAMVfwCompressDialogs, state: &[u8]) {
     }
 }
 
+/// Запускается ли кодек вообще. Подойдёт ли он к видео, видно только в работе.
+pub fn starts(name: &str) -> bool {
+    let _com = Com::new();
+    filter(name).is_ok()
+}
+
+/// На чём споткнулся кодек.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// Не запустился.
+    Start,
+    /// Не принял картинку такого размера.
+    Input,
+    /// Не отдаёт сжатое в файл AVI.
+    Output,
+}
+
 /// Сжатый кадр и ключевой ли он.
 pub type Packed = (Vec<u8>, bool);
 
@@ -281,11 +298,12 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32) -> std::result::Result<Self, String> {
-        Self::open(name, state, [w, h], fps).map_err(|e| format!("{name}: {}", e.message()))
+    pub fn new(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32) -> std::result::Result<Self, Fault> {
+        let mut fault = Fault::Start;
+        Self::open(name, state, [w, h], fps, &mut fault).map_err(|_| fault)
     }
 
-    fn open(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32) -> Result<Self> {
+    fn open(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32, fault: &mut Fault) -> Result<Self> {
         let com = Com::new();
         let filter = filter(name)?;
         if let Ok(dialogs) = filter.cast::<IAMVfwCompressDialogs>() {
@@ -298,6 +316,7 @@ impl Encoder {
         let taken = Rc::new(Taken::default());
         let source: IPin = Pin { way: PINDIR_OUTPUT, owner: filter.clone(), taken: Rc::default() }.into();
         let sink: IPin = Pin { way: PINDIR_INPUT, owner: filter.clone(), taken: taken.clone() }.into();
+        *fault = Fault::Input;
         let mut result = Err(VFW_E_TYPE_NOT_ACCEPTED.into());
         let mut depth = 0;
         for (kind, bytes) in [(RGB24, 3), (RGB32, 4)] {
@@ -316,6 +335,7 @@ impl Encoder {
             feed.NotifyAllocator(&memory, false)?;
             memory
         };
+        *fault = Fault::Output;
         unsafe {
             pins[1].Connect(&sink, None)?;
             filter.SetSyncSource(None)?;
@@ -458,7 +478,7 @@ mod tests {
             let encoder = match Encoder::new(name, &[], size, 30) {
                 Ok(encoder) => encoder,
                 Err(e) => {
-                    println!("{e}");
+                    println!("{name}: {e:?}");
                     continue;
                 }
             };

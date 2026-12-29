@@ -20,6 +20,8 @@ mod d3dx;
 mod engine;
 #[cfg(windows)]
 mod fx;
+#[cfg(windows)]
+mod sensor;
 
 #[cfg(windows)]
 pub use compile::{Compiled, Compiler, Wake, keep_compiled};
@@ -27,3 +29,5 @@ pub use compile::{Compiled, Compiler, Wake, keep_compiled};
 pub use engine::{Aside, Cloth, Control, EdgeSource, Engine, Failure, Frame, MoreUv, Object, Paint, Pointer};
 #[cfg(windows)]
 pub use fx::{Effect, OffscreenPlan, Order};
+#[cfg(windows)]
+pub use sensor::{Refusal, Sensor};

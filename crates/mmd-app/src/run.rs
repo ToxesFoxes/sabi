@@ -44,7 +44,7 @@ impl App {
 
     pub(crate) fn pick_new(&mut self, kind: &str, title: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
         if self.headless {
-            return None;
+            return self.answer.take();
         }
         let mut dialog = sabi_ui::files::FileDialog::new().set_title(title).set_file_name(name);
         for extension in extensions {
@@ -213,7 +213,7 @@ impl App {
             C::Accessories => !self.studio.project.accessories.is_empty(),
             C::DrawOrder | C::CalcOrder => !self.studio.project.models.is_empty(),
             // MMD открывает запись движения, только когда датчик Kinect уже работает.
-            C::CaptureMotion => false,
+            C::CaptureMotion => legacy && self.kinect.is_tracking() && model,
             C::Kinect | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => self.is_legacy(),
             C::NextTarget | C::PreviousTarget => !self.studio.project.models.is_empty(),
             C::ToStage => model,
@@ -266,6 +266,8 @@ impl App {
             C::PhysicsTrace => set.physics == PhysicsMode::Trace,
             C::PhysicsNever => set.physics == PhysicsMode::Never,
             C::PhysicsPlay => own.physics_play,
+            C::Kinect => self.kinect.is_on(),
+            C::CaptureMotion => self.kinect.is_capturing(),
             C::CaptureMirror => self.view.kinect[0],
             C::CaptureLost => self.view.kinect[1],
             C::CaptureMan => self.view.kinect[2],
@@ -641,17 +643,17 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         )),
 
         C::CaptureFile if stage => app.inform(t!("открыть файл oni"), t!("Выберите модель!")),
-        C::Kinect => kinect(app),
+        C::Kinect => crate::kinect::toggle(app),
         // Как и MMD: сперва файл, потом библиотека датчика.
         C::CaptureFile => {
-            if app.headless || app.pick("oni", t!("открыть файл oni"), &["oni"]).is_some() {
-                kinect(app);
+            if let Some(oni) = app.pick("oni", t!("открыть файл oni"), &["oni"]) {
+                crate::kinect::open(app, oni);
             }
         }
         C::CaptureMirror => flip(&mut app.view.kinect[0]),
         C::CaptureLost => flip(&mut app.view.kinect[1]),
         C::CaptureMan => flip(&mut app.view.kinect[2]),
-        C::CaptureMotion => {}
+        C::CaptureMotion => crate::kinect::capture(app),
 
         // Без модели эти окна не открываются.
         C::EnglishNames | C::ToonTextures | C::SaveModel if app.studio.model().is_none() => {}
@@ -800,15 +802,4 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::Settings => app.dialogs.push(Dialog::Settings),
     }
-}
-
-/// Включить датчик Kinect. Библиотеку к нему MMD просит положить в Data отдельно, в поставке её нет.
-fn kinect(app: &mut App) {
-    let near = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("Data").join("DxOpenNI.dll")));
-    let text = if near.is_some_and(|path| path.exists()) {
-        t!("Работать с DxOpenNI.dll программа пока не умеет.")
-    } else {
-        t!("В папке Data нет файла DxOpenNI.dll.\n\nСкачайте его с http://www.geocities.jp/higuchuu4/index_e.htm\nи положите в папку Data.")
-    };
-    app.inform("Kinect", text);
 }

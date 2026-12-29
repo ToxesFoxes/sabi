@@ -19,6 +19,7 @@ mod export;
 mod files;
 mod hand;
 mod i18n;
+mod kinect;
 pub mod layouts;
 mod legacy;
 mod lips;

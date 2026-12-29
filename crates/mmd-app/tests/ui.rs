@@ -113,7 +113,7 @@ fn sample(path: &Path) {
 fn window(folder: &Folder, files: Vec<PathBuf>, settings: &Settings) -> Harness<'static, App> {
     let place = folder.file("настройки.json");
     settings.save(&place).unwrap();
-    let launch = Launch { files, settings: Some(place), headless: true };
+    let launch = Launch { files, settings: Some(place), home: Some(folder.0.clone()), headless: true };
     let mut harness = Harness::builder()
         .with_size(vec2(1584.0, 961.0))
         .with_max_steps(4)
@@ -533,6 +533,7 @@ fn old_windows_warn_as_mmd_does() {
     assert_eq!(codec.as_deref(), Some("без сжатия"));
     assert!(!seen(&h, "MP4"));
     click(&mut h, "отмена");
+    codec_that_avi_does_not_take(&mut h, &folder);
 
     // Пункт Kinect живой: он просит библиотеку датчика.
     run(&mut h, Command::Kinect);
@@ -560,6 +561,34 @@ fn old_windows_warn_as_mmd_does() {
     assert!(matches!(toon(&h), Toon::Texture(_)));
     wait(&mut h);
     assert!(seen(&h, "Сохраните итог правки как новую модель"));
+}
+
+/// WMVideo выбирается молча, а после «ОК» видео не пишется: такое сжатие в AVI не ложится, и MMD говорит то же.
+fn codec_that_avi_does_not_take(h: &mut Harness<App>, folder: &Folder) {
+    let avi = folder.file("видео.avi");
+    h.state_mut().answer = Some(avi.clone());
+    run(h, Command::ExportVideo);
+    h.get_by_role_and_label(Role::ComboBox, "чем сжимать видео").click();
+    h.run_steps(3);
+    let Some(name) = h.query_all_by_label_contains("WMVideo").next().and_then(|n| n.accesskit_node().label()) else {
+        h.key_press(Key::Escape);
+        h.step();
+        return click_if(h, "отмена");
+    };
+    h.get_by_label(&name).click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("кодек использовать нельзя").is_none());
+    click(h, "ОК");
+    // Кодек пробуется после того, как окно закрылось.
+    for _ in 0..20 {
+        h.step();
+        if h.query_by_label_contains("кодек использовать нельзя").is_some() {
+            break;
+        }
+    }
+    assert!(h.query_by_label_contains("кодек использовать нельзя").is_some());
+    click(h, "ОК");
+    assert!(!avi.exists());
 }
 
 /// Нажать кнопку, если окно с ней ещё открыто: Enter в поле мог его уже закрыть.
@@ -1289,4 +1318,107 @@ fn japanese_windows_have_their_own_layout() {
     let (english, japanese) = (field("en", "acceleration", "direction X"), field("ja", "加速度", "方向 X"));
     // 53 и 33 четверти ширины буквы.
     assert_eq!((japanese - english).round(), 35.0);
+}
+
+/// Снимок окна в папку `SABI_SHOTS`, если она задана: посмотреть глазами.
+#[cfg(windows)]
+fn shot_of(harness: &mut Harness<App>, name: &str) {
+    if let Some(folder) = std::env::var_os("SABI_SHOTS") {
+        harness.render().unwrap().save(Path::new(&folder).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// Собрать библиотеку датчика, которая вместо человека показывает застывшую позу.
+#[cfg(windows)]
+fn fake_sensor(folder: &Folder) {
+    std::fs::create_dir_all(folder.file("Data")).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake/sensor.rs");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let made = std::process::Command::new(rustc)
+        .args(["--edition", "2024", "--crate-type", "cdylib", "-o"])
+        .arg(folder.file("Data").join("DxOpenNI.dll"))
+        .arg(source)
+        .output()
+        .expect("rustc");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+}
+
+/// Датчик ведёт модель, а запись после отсчёта ложится ключами от нынешнего кадра.
+#[cfg(windows)]
+#[test]
+fn the_sensor_leads_the_model_and_records_keys() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("датчик");
+    fake_sensor(&folder);
+    let mut h = with_model(&folder, Look::Legacy);
+    let path = folder.file("человек.pmx");
+    let mut pmx = h.state().studio().model().unwrap().asset.pmx.clone();
+    let base = pmx.bones[0].clone();
+    for (name, x, y) in [("左腕", 1.0, 14.0), ("右腕", -1.0, 14.0), ("左足", 1.0, 10.0), ("左ひざ", 1.0, 5.0)] {
+        pmx.bones.push(Bone { name: name.into(), parent: 0, position: [x, y, 0.0], ..base.clone() });
+    }
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().load(&path, false, &ctx);
+    wait(&mut h);
+    if h.query_by_role_and_label(Role::Button, "ОК").is_some() {
+        click(&mut h, "ОК");
+    }
+    h.state_mut().go(10.0);
+    h.step();
+    assert!(!h.state().enabled(Command::CaptureMotion));
+
+    run(&mut h, Command::Kinect);
+    let until = |h: &mut Harness<App>, seconds: f32, done: &dyn Fn(&App) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs_f32(seconds);
+        while !done(h.state()) && std::time::Instant::now() < end {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done(h.state()));
+    };
+    until(&mut h, 5.0, &|app| app.enabled(Command::CaptureMotion));
+    (0..3).for_each(|_| h.step());
+    let bone = |h: &Harness<App>, name: &str| {
+        let model = h.state().studio().model().unwrap();
+        let bone = model.asset.bone(name).unwrap();
+        (model.now.bones[bone], model.bones[bone].clone())
+    };
+    // Рука поднята вверх: от опущенной на 35° это поворот на 125°.
+    let up = bone(&h, "右腕").0.rotation.angle_between(Default::default()).to_degrees();
+    assert!((up - 125.0).abs() < 0.5, "{up}");
+    let side = bone(&h, "左腕").0.rotation.angle_between(Default::default()).to_degrees();
+    assert!((side - 35.0).abs() < 0.5, "{side}");
+    // 800 мм ноги на 10 единиц модели.
+    assert!((bone(&h, "センター").0.position - Vec3::new(1.125, 2.5, 0.0)).length() < 1e-3);
+
+    // «L-R reversing» меняет руки местами.
+    run(&mut h, Command::CaptureMirror);
+    std::thread::sleep(Duration::from_millis(40));
+    h.step();
+    assert!((bone(&h, "左腕").0.rotation.angle_between(Default::default()).to_degrees() - 125.0).abs() < 0.5);
+    run(&mut h, Command::CaptureMirror);
+
+    run(&mut h, Command::CaptureMotion);
+    assert_eq!(h.state().checked(Command::CaptureMotion), Some(true));
+    let end = std::time::Instant::now() + Duration::from_millis(4900);
+    while std::time::Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shot_of(&mut h, "датчик");
+    h.key_press(Key::Escape);
+    // Остановка записи выключает и датчик, как в MMD.
+    until(&mut h, 2.0, &|app| app.checked(Command::Kinect) == Some(false));
+    let (now, track) = bone(&h, "右腕");
+    let frames: Vec<u32> = track.keys().map(|k| k.0).collect();
+    assert!(frames.len() > 6 && frames[1] == 10 && frames.windows(2).skip(1).all(|w| w[1] == w[0] + 1), "{frames:?}");
+    assert!((now.rotation.angle_between(Default::default()).to_degrees() - 125.0).abs() < 0.5);
+    assert_eq!(h.state().studio().at(), 10);
+    run(&mut h, Command::Undo);
+    assert_eq!(bone(&h, "右腕").1.len(), 1);
+
+    // Файл .oni, которого нет, библиотека не открывает, и датчик остаётся выключенным.
+    h.state_mut().open_file(&folder.file("нет.oni"), &ctx);
+    assert_eq!(h.state().checked(Command::Kinect), Some(false));
 }

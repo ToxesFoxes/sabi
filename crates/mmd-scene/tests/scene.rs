@@ -314,7 +314,7 @@ fn old_projects_open_with_their_models() {
     fn walk(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()) {
             if path.is_dir() {
-                if path.file_name().is_none_or(|n| n != "target" && n != ".git") {
+                if path.file_name().is_none_or(|n| n != "target" && n != ".git" && n != "scratchpad") {
                     walk(&path, out);
                 }
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {

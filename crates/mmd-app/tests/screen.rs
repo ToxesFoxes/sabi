@@ -20,7 +20,7 @@ fn shot() {
     }
     own.save(&settings).unwrap();
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
-    let launch = Launch { files, settings: Some(settings.clone()), headless: true };
+    let launch = Launch { files, settings: Some(settings.clone()), headless: true, ..Launch::default() };
     // Настоящая видеокарта, как в окне: программная отрисовка тяжёлые модели не вытягивает.
     let setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let mut harness = Harness::builder()

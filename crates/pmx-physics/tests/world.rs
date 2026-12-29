@@ -251,7 +251,7 @@ fn real_models() -> Vec<(PathBuf, Pmx)> {
             let path = entry.path();
             if path.is_dir() {
                 let name = entry.file_name();
-                if name != "target" && name != ".git" && name != "_re" {
+                if name != "target" && name != ".git" && name != "_re" && name != "scratchpad" {
                     collect(&path, out);
                 }
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx")) {

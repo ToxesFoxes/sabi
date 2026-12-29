@@ -8,7 +8,7 @@ fn projects(folder: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if path.file_name().is_none_or(|n| n != "target" && n != ".git") {
+            if path.file_name().is_none_or(|n| n != "target" && n != ".git" && n != "scratchpad") {
                 projects(&path, out);
             }
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {

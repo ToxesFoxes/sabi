@@ -62,7 +62,8 @@ mod tests {
     /// Все строки программы: из `t!` в исходниках и названия команд.
     fn used() -> Vec<String> {
         let mut found: Vec<String> = crate::command::Command::ALL.iter().map(|c| c.key().to_owned()).collect();
-        let own = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|file| file.unwrap().path());
+        let files = |folder: &str| std::fs::read_dir(env!("CARGO_MANIFEST_DIR").to_owned() + folder).unwrap().map(|f| f.unwrap().path());
+        let own = files("/src").chain(files("/src/kinect")).filter(|f| f.is_file());
         let shared =
             ["/../sabi-ui/src/layouts.rs", "/../sabi-report/src/desk.rs"].map(|f| (env!("CARGO_MANIFEST_DIR").to_owned() + f).into());
         for file in own.chain(shared) {

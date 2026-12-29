@@ -708,6 +708,7 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         }
         return;
     }
+    crate::kinect::draw(app, &painter, rect);
     if app.studio.target == Target::Stage {
         // Точка, на которую смотрит камера, или кость, за которой она следит.
         let target = app.stage.camera_bone(&app.studio.project).unwrap_or(target);

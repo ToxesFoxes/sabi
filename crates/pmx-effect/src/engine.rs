@@ -289,7 +289,7 @@ fn element(stream: u16, offset: u16, kind: D3DDECLTYPE, usage: D3DDECLUSAGE, ind
 const LAST: D3DVERTEXELEMENT9 = D3DVERTEXELEMENT9 { Stream: 0xFF, Offset: 0, Type: 17, Method: 0, Usage: 0, UsageIndex: 0 };
 
 /// Вызов, который отдаёт объект через указатель.
-fn made<T>(make: impl FnOnce(*mut Option<T>) -> windows::core::Result<()>) -> Result<T, Failure> {
+pub(crate) fn made<T>(make: impl FnOnce(*mut Option<T>) -> windows::core::Result<()>) -> Result<T, Failure> {
     let mut out = None;
     make(&mut out)?;
     out.ok_or_else(|| Failure::Problem("Direct3D не создал объект".to_owned()))
@@ -298,6 +298,31 @@ fn made<T>(make: impl FnOnce(*mut Option<T>) -> windows::core::Result<()>) -> Re
 fn color(c: [f32; 4]) -> u32 {
     let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     byte(c[3]) << 24 | byte(c[0]) << 16 | byte(c[1]) << 8 | byte(c[2])
+}
+
+/// Устройство Direct3D 9, которое рисует только в память.
+pub(crate) fn device() -> Result<IDirect3DDevice9, Failure> {
+    // SAFETY: параметры живут до конца вызова.
+    unsafe {
+        let d3d = Direct3DCreate9(D3D_SDK_VERSION).ok_or_else(|| Failure::Problem("Direct3D 9 не запустился".to_owned()))?;
+        let window = GetDesktopWindow();
+        // В окно ничего не выводится: устройству просто нужно какое-нибудь.
+        let mut present = D3DPRESENT_PARAMETERS {
+            BackBufferWidth: 1,
+            BackBufferHeight: 1,
+            BackBufferFormat: D3DFMT_UNKNOWN,
+            BackBufferCount: 1,
+            SwapEffect: D3DSWAPEFFECT_DISCARD,
+            hDeviceWindow: window,
+            Windowed: true.into(),
+            ..Default::default()
+        };
+        let flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE | D3DCREATE_MULTITHREADED | D3DCREATE_NOWINDOWCHANGES;
+        // Оверлей записи NVIDIA падает, если устройства создаются сразу в нескольких потоках.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        made(|out| d3d.CreateDevice(0, D3DDEVTYPE_HAL, window, flags as u32, &mut present, out))
+    }
 }
 
 // SAFETY для всех блоков ниже: вызываются методы живых COM-объектов одного устройства с указателями на локальные
@@ -318,27 +343,7 @@ impl Engine {
     fn create(compiler: Arc<Compiler>) -> Result<Self, Failure> {
         let d3dx = D3dx::load().map_err(Failure::Problem)?;
         unsafe {
-            let d3d = Direct3DCreate9(D3D_SDK_VERSION).ok_or_else(|| Failure::Problem("Direct3D 9 не запустился".to_owned()))?;
-            let window = GetDesktopWindow();
-            // В окно ничего не выводится: устройству просто нужно какое-нибудь.
-            let mut present = D3DPRESENT_PARAMETERS {
-                BackBufferWidth: 1,
-                BackBufferHeight: 1,
-                BackBufferFormat: D3DFMT_UNKNOWN,
-                BackBufferCount: 1,
-                SwapEffect: D3DSWAPEFFECT_DISCARD,
-                hDeviceWindow: window,
-                Windowed: true.into(),
-                ..Default::default()
-            };
-            let flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE | D3DCREATE_MULTITHREADED | D3DCREATE_NOWINDOWCHANGES;
-            let device = {
-                // Оверлей записи NVIDIA падает, если устройства создаются сразу в нескольких потоках.
-                static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-                let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-                made(|out| d3d.CreateDevice(0, D3DDEVTYPE_HAL, window, flags as u32, &mut present, out))?
-            };
-
+            let device = device()?;
             let uv = D3DDECLUSAGE_TEXCOORD;
             let mesh = [
                 element(0, 0, D3DDECLTYPE_FLOAT3, D3DDECLUSAGE_POSITION, 0),
@@ -1317,7 +1322,7 @@ fn base(texture: &IDirect3DTexture9) -> Result<IDirect3DBaseTexture9, Failure> {
     Ok(texture.cast()?)
 }
 
-fn color_surface(
+pub(crate) fn color_surface(
     device: &IDirect3DDevice9,
     size: (u32, u32),
     format: D3DFORMAT,
@@ -1337,13 +1342,13 @@ fn depth_surface(
     made(|out| unsafe { device.CreateDepthStencilSurface(size.0, size.1, format, samples, 0, false, out, none) })
 }
 
-fn memory_surface(device: &IDirect3DDevice9, size: (u32, u32), format: D3DFORMAT) -> Result<IDirect3DSurface9, Failure> {
+pub(crate) fn memory_surface(device: &IDirect3DDevice9, size: (u32, u32), format: D3DFORMAT) -> Result<IDirect3DSurface9, Failure> {
     let none = std::ptr::null_mut();
     made(|out| unsafe { device.CreateOffscreenPlainSurface(size.0, size.1, format, D3DPOOL_SYSTEMMEM, out, none) })
 }
 
 /// Прочитать поверхность из памяти без отступов между строками.
-fn read(surface: &IDirect3DSurface9, size: (u32, u32), pixel: usize) -> Result<Vec<u8>, Failure> {
+pub(crate) fn read(surface: &IDirect3DSurface9, size: (u32, u32), pixel: usize) -> Result<Vec<u8>, Failure> {
     let row = size.0 as usize * pixel;
     let mut out = Vec::with_capacity(row * size.1 as usize);
     let mut locked = D3DLOCKED_RECT::default();

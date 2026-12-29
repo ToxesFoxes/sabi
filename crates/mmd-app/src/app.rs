@@ -27,6 +27,8 @@ pub struct Launch {
     pub files: Vec<PathBuf>,
     /// Файл настроек; без него программа берёт обычные и ничего не записывает.
     pub settings: Option<PathBuf>,
+    /// Папка программы: рядом с ней лежит `Data`. Пусто — там, где сам файл программы.
+    pub home: Option<PathBuf>,
     /// Работа без человека: системные окна выбора файла не открываются, звук молчит.
     pub headless: bool,
 }
@@ -89,6 +91,10 @@ pub struct App {
     pub(crate) player: Option<Player>,
     pub(crate) backs: crate::backdrop::Backs,
     pub(crate) effects: crate::effects::Effects,
+    pub(crate) home: PathBuf,
+    /// Куда сохранить, если спросить некого: окна нет, программу ведёт тест.
+    pub answer: Option<PathBuf>,
+    pub(crate) kinect: crate::kinect::Kinect,
     /// Идёт запись картинки или видео: кадр нужен целиком готовым.
     pub(crate) writing: bool,
     pub(crate) dialogs: Vec<Dialog>,
@@ -140,6 +146,8 @@ impl App {
         let quality = Quality { smooth: settings.antialias, mipmaps: settings.mipmap, fine_shadow: settings.fine_shadow };
         let renderer = Renderer::with(&gpu.device, &gpu.queue, quality);
         let now = Instant::now();
+        let beside = || std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
+        let home = launch.home.or_else(beside).unwrap_or_default();
         let mut app = Self {
             desk: Default::default(),
             renderer,
@@ -159,6 +167,9 @@ impl App {
             player: None,
             backs: crate::backdrop::Backs::default(),
             effects: crate::effects::Effects::default(),
+            home,
+            answer: None,
+            kinect: Default::default(),
             writing: false,
             dialogs: Vec::new(),
             job: None,
@@ -188,8 +199,8 @@ impl App {
                 sabi_ui::native::set_main(own.hwnd.get());
             }
             app.watch();
-            let near = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("Data").join("color.txt")));
-            app.colors = near.filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
+            let near = app.home.join("Data").join("color.txt");
+            app.colors = Some(near).filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
         }
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
@@ -275,6 +286,9 @@ impl App {
             "emm" => self.read_effects(path),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
             "png" | "jpg" | "jpeg" | "bmp" | "tga" => self.load_back_picture(path),
+            // Как MMD: запись датчика ложится только на модель.
+            "oni" if self.is_legacy() && self.studio.model().is_none() => self.inform(t!("открыть файл oni"), t!("Выберите модель!")),
+            "oni" if self.is_legacy() => crate::kinect::open(self, path.to_owned()),
             _ => self.fail(t!("{}: такие файлы программа не открывает", files::name(path))),
         }
     }
@@ -1028,6 +1042,9 @@ impl App {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop();
+            if self.kinect.is_capturing() {
+                crate::kinect::capture(self);
+            }
             if self.view.full_screen {
                 self.run(Command::FullScreen, ctx);
             }
@@ -1129,6 +1146,7 @@ impl eframe::App for App {
         self.walk_fields(&ctx);
         self.keys(&ctx);
         let seconds = self.tick();
+        crate::kinect::step(self, &ctx);
         if self.export.is_none() {
             self.settle(seconds);
             self.film(false);

@@ -10,7 +10,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Up and Down in that look walk the bones of unfolded groups, and in camera mode the camera, light, shadow, gravity and accessory rows. A held arrow repeats after 0.4 s and then at every frame; other keys do not repeat. Tab walks the numbers below the view and those of the accessory in a circle, as in MMD.
 - Handles for rotating and moving bones, the corner icons (also for accessories), double right click and Shift/Ctrl speeds work as in MMD in that look.
 - AVI-out of that look asks for the file first and then for frame rate, frames and codec, as in MMD. The list has the video codecs installed in Windows with their own settings windows, "AVI Raw" is chosen at first, and the size is only shown. MP4 is in the new look.
-- The Kinect menu of that look works as in MMD without a sensor: it asks for `DxOpenNI.dll`. The sensor itself is not supported yet.
+- Motion capture with Kinect of that look works as in MMD, through the same `Data\DxOpenNI.dll` (versions 1.30 to 1.50): the sensor or an `.oni` file leads the selected model, and the capture is written as keys after a countdown. It has been tested with a stand-in library only, not with a real sensor.
+- A Windows codec that cannot be written to AVI, such as WMVideo, is refused after OK and nothing is recorded, as in MMD.
 - Esc stops recording and keeps what is already written.
 - When a project needs a model whose bones or morphs have changed, the program asks: fit the data to it, choose another file, skip it, or cancel.
 - Toon textures are checked and applied by OK and can be changed again later.
