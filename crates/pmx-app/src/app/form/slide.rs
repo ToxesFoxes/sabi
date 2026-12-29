@@ -292,7 +292,7 @@ impl App {
         if let Some(path) = dropped {
             self.load_morph_group(&path);
         }
-        let files = || rfd::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+        let files = || sabi_ui::files::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
         match wish {
             Some(MorphWish::Clear) => {
                 self.enter_pose();
@@ -477,7 +477,8 @@ impl App {
     }
 
     fn pose_wish(&mut self, wish: Option<PoseWish>, ctx: &egui::Context) {
-        let dialog = |title: &str, end: &str| rfd::FileDialog::new().add_filter(title, &[end]).add_filter(t!("Все файлы"), &["*"]);
+        let dialog =
+            |title: &str, end: &str| sabi_ui::files::FileDialog::new().add_filter(title, &[end]).add_filter(t!("Все файлы"), &["*"]);
         match wish {
             Some(PoseWish::Undo) => drop(self.run_command("Отменить", ctx)),
             Some(PoseWish::Redo) => drop(self.run_command("Повторить", ctx)),

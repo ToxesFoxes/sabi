@@ -108,7 +108,7 @@ impl App {
     }
 
     fn effect_do(&mut self, deed: Deed, ctx: &egui::Context) {
-        let xml = |dialog: rfd::FileDialog| dialog.add_filter(t!("Файлы XML"), &["xml"]).add_filter(t!("Все файлы"), &["*"]);
+        let xml = |dialog: sabi_ui::files::FileDialog| dialog.add_filter(t!("Файлы XML"), &["xml"]).add_filter(t!("Все файлы"), &["*"]);
         match deed {
             Deed::Browse => {
                 let mut dialog = self.dialog_here().add_filter(t!("Файлы FX"), &["fx"]).add_filter(t!("Все файлы"), &["*"]);

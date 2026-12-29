@@ -325,7 +325,7 @@ impl App {
     }
 
     pub(super) fn open_pose_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Позы VPD"), &["vpd"]);
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Позы VPD"), &["vpd"]);
         if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
             dialog = dialog.set_directory(dir);
         }
@@ -335,7 +335,7 @@ impl App {
     }
 
     pub(super) fn save_pose_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Позы VPD"), &["vpd"]).set_file_name(t!("поза.vpd"));
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Позы VPD"), &["vpd"]).set_file_name(t!("поза.vpd"));
         if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
             dialog = dialog.set_directory(dir);
         }

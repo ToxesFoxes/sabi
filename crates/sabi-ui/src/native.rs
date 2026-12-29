@@ -1,7 +1,7 @@
 //! То, что прежние виды просят прямо у Windows: окна сообщений, хозяин отдельных окон, середина экрана.
 //! Без Windows и в проверках всё это молча не делается, а сообщения рисует сама программа.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 /// Главное окно программы; ноль — его нет.
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -9,7 +9,16 @@ static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// Назвать главное окно: `HWND` числом.
 pub fn set_main(window: isize) {
     MAIN.store(window, Ordering::Relaxed);
+    #[cfg(windows)]
+    // SAFETY: главное окно создано этим же потоком, обработчик живёт всё время работы программы.
+    unsafe {
+        let window = windows::Win32::Foundation::HWND(window as *mut _);
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(window, Some(watching), 0x5ab2, 0);
+    }
 }
+
+/// Какой клавишей набрали каждую цифру в последний раз: `true` — на цифровом блоке.
+static ON_PAD: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
 
 pub fn has_main() -> bool {
     cfg!(windows) && MAIN.load(Ordering::Relaxed) != 0
@@ -33,13 +42,13 @@ pub fn is_on_screen(_: [f32; 2], _: f32) -> bool {
 /// Пока это живо, окна программы не просят перерисовки. Windows показывает окно с вопросом, только когда в очереди
 /// пусто, а winit, занятый кадром, повторяет просьбу без конца: вопрос так и остался бы невидимым.
 #[cfg(windows)]
-pub(crate) struct Hush(Vec<windows::Win32::Foundation::HWND>);
+struct Hush(Vec<windows::Win32::Foundation::HWND>);
 
 #[cfg(windows)]
 impl Hush {
     const ID: usize = 0x5ab1;
 
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         use windows::Win32::UI::Shell::SetWindowSubclass;
         let mut own = own_windows();
         // SAFETY: это окна этого же потока, обработчик живёт всё время работы программы.
@@ -103,18 +112,11 @@ pub enum Sign {
 /// Окно сообщения Windows над тем окном, где сейчас работают. `None` — главного окна нет, спросить некому.
 #[cfg(windows)]
 pub fn ask(title: &str, text: &str, buttons: Buttons, sign: Sign) -> Option<bool> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         IDOK, IDYES, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MessageBoxW,
     };
     use windows::core::HSTRING;
-    if !has_main() {
-        return None;
-    }
-    // SAFETY: у вызова нет условий, он только называет окно этого потока.
-    let active = unsafe { GetActiveWindow() };
-    let owner = if active.is_invalid() { HWND(MAIN.load(Ordering::Relaxed) as *mut _) } else { active };
+    let modal = Modal::new()?;
     let buttons = match buttons {
         Buttons::Ok => MB_OK,
         Buttons::OkCancel => MB_OKCANCEL,
@@ -125,16 +127,53 @@ pub fn ask(title: &str, text: &str, buttons: Buttons, sign: Sign) -> Option<bool
         Sign::Question => MB_ICONQUESTION,
         Sign::Warning => MB_ICONWARNING,
     };
-    let _hush = Hush::new();
-    let _wait = Wait::new(owner);
     // SAFETY: строки живут до конца вызова, окно-хозяин принадлежит этому же потоку и само за это время не закроется.
-    let answer = unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), &HSTRING::from(title), buttons | sign) };
+    let answer = unsafe { MessageBoxW(Some(modal.owner), &HSTRING::from(text), &HSTRING::from(title), buttons | sign) };
     Some(answer == IDOK || answer == IDYES)
 }
 
 #[cfg(not(windows))]
 pub fn ask(_: &str, _: &str, _: Buttons, _: Sign) -> Option<bool> {
     None
+}
+
+/// Пока это живо, программа ждёт ответа в окне самой Windows.
+#[cfg(windows)]
+pub(crate) struct Modal {
+    /// Окно, где сейчас работают.
+    pub owner: windows::Win32::Foundation::HWND,
+    _hush: Hush,
+    _wait: Wait,
+}
+
+#[cfg(windows)]
+impl Modal {
+    /// `None` — главного окна нет.
+    pub fn new() -> Option<Self> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+        let main = windows::Win32::Foundation::HWND(main()? as *mut _);
+        // SAFETY: у вызова нет условий, он только называет окно этого потока.
+        let active = unsafe { GetActiveWindow() };
+        let owner = if active.is_invalid() { main } else { active };
+        Some(Self { owner, _hush: Hush::new(), _wait: Wait::new(owner) })
+    }
+}
+
+#[cfg(windows)]
+impl raw_window_handle::HasWindowHandle for Modal {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        use raw_window_handle::{HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle};
+        let number = std::num::NonZeroIsize::new(self.owner.0 as isize).ok_or(HandleError::Unavailable)?;
+        // SAFETY: окно-хозяин не закроется, пока ждёт ответа.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(number))) })
+    }
+}
+
+#[cfg(windows)]
+impl raw_window_handle::HasDisplayHandle for Modal {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Ok(raw_window_handle::DisplayHandle::windows())
+    }
 }
 
 /// Простое сообщение; `question` — с кнопкой «Отмена».
@@ -228,18 +267,11 @@ pub fn tug(_: Option<(i32, i32)>) -> Option<((i32, i32), (f32, f32))> {
     None
 }
 
-/// Нажата ли клавиша цифрового блока с этой цифрой: обычная строка цифр ему не ровня.
-/// `None` — спросить некого, и подойдёт любая.
-#[cfg(windows)]
+/// Набрана ли эта цифра на цифровом блоке: обычная строка цифр ему не ровня. Спрашивать у Windows, зажата ли клавиша
+/// сейчас, нельзя: к началу кадра её могли уже отпустить. `None` — спросить некого, и подойдёт любая.
 pub fn numpad(digit: u8) -> Option<bool> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMPAD0};
-    // SAFETY: у вызова нет условий.
-    has_main().then(|| unsafe { GetKeyState(i32::from(VK_NUMPAD0.0) + i32::from(digit)) } < 0)
-}
-
-#[cfg(not(windows))]
-pub fn numpad(_: u8) -> Option<bool> {
-    None
+    let pad = ON_PAD.get(usize::from(digit))?;
+    has_main().then(|| pad.load(Ordering::Relaxed))
 }
 
 /// Окна, которые программа уже узнала: у двух видов бывают окна с одним названием.
@@ -284,7 +316,7 @@ pub fn meet(title: &str) -> Option<isize> {
     let owner = windows::Win32::Foundation::HWND(main as *mut _);
     // SAFETY: оба окна принадлежат этому потоку; значок живёт, пока открыто главное окно, то есть дольше остальных.
     unsafe {
-        let _ = SetWindowSubclass(found, Some(parting), 0x5ab2, 0);
+        let _ = SetWindowSubclass(found, Some(watching), 0x5ab2, 0);
         for size in [ICON_SMALL, ICON_BIG] {
             let icon = SendMessageW(owner, WM_GETICON, Some(WPARAM(size as usize)), None);
             if icon.0 != 0 {
@@ -302,9 +334,9 @@ pub fn meet(_: &str) -> Option<isize> {
 }
 
 /// Windows закрывает вместе с окном всё, что ему принадлежит, а winit об этом не знает. Поэтому перед самым закрытием
-/// окно отпускает свои дочерние.
+/// окно отпускает свои дочерние. Заодно здесь видно, какой клавишей набрали цифру.
 #[cfg(windows)]
-unsafe extern "system" fn parting(
+unsafe extern "system" fn watching(
     window: windows::Win32::Foundation::HWND,
     message: u32,
     w: windows::Win32::Foundation::WPARAM,
@@ -314,8 +346,17 @@ unsafe extern "system" fn parting(
 ) -> windows::Win32::Foundation::LRESULT {
     use std::sync::LazyLock;
     use windows::Win32::UI::Shell::DefSubclassProc;
-    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWLP_HWNDPARENT, GetWindow, RegisterWindowMessageW, SetWindowLongPtrW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_OWNER, GWLP_HWNDPARENT, GetWindow, RegisterWindowMessageW, SetWindowLongPtrW, WM_KEYDOWN,
+    };
     use windows::core::w;
+    if message == WM_KEYDOWN {
+        match w.0 {
+            key @ 0x30..=0x39 => ON_PAD[key - 0x30].store(false, Ordering::Relaxed),
+            key @ 0x60..=0x69 => ON_PAD[key - 0x60].store(true, Ordering::Relaxed),
+            _ => {}
+        }
+    }
     // SAFETY: имя сообщения — постоянная строка. Этим сообщением winit просит окно закрыться.
     static LAST: LazyLock<u32> = LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("Winit::DestroyMsg")) });
     // SAFETY: окно и параметры сообщения прислала сама Windows, остальные окна — этого же потока.

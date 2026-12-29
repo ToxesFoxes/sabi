@@ -794,7 +794,7 @@ impl App {
         }
         let folder = standard.as_deref().and_then(Path::parent).filter(|p| p.is_dir());
         let lists = || {
-            let dialog = rfd::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+            let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
             folder.map_or(dialog.clone(), |folder| dialog.set_directory(folder))
         };
         match ask {

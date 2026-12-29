@@ -851,7 +851,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(next.toon_folder.as_ref().map_or_else(|| t!("похожие, встроенные").to_owned(), |p| p.display().to_string()));
                 if ui.button(t!("Папка MMD…")).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = sabi_ui::files::FileDialog::new().pick_folder()
                 {
                     next.toon_folder = Some(folder);
                 }
@@ -865,7 +865,7 @@ impl App {
                     next.plugin_folder.as_ref().map_or_else(|| t!("только рядом с программой").to_owned(), |p| p.display().to_string()),
                 );
                 if ui.button(t!("Указать…")).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = sabi_ui::files::FileDialog::new().pick_folder()
                 {
                     next.plugin_folder = Some(folder);
                     self.plugins.loaded = false;

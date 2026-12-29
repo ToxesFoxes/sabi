@@ -138,7 +138,7 @@ impl App {
         let (path, live) = (PathBuf::from(&s.path), s.live);
         self.form.launcher = s;
         if ask {
-            let mut dialog = rfd::FileDialog::new().add_filter(t!("Файлы DLL"), &["dll"]).add_filter(t!("Все файлы"), &["*"]);
+            let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы DLL"), &["dll"]).add_filter(t!("Все файлы"), &["*"]);
             if let Some(folder) = path.parent().filter(|p| p.is_dir()) {
                 dialog = dialog.set_directory(folder);
             }

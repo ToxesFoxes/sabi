@@ -104,7 +104,7 @@ impl Dialogs {
     }
 
     pub fn choose_font(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Шрифты"), &["ttf", "otf", "ttc"]);
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Шрифты"), &["ttf", "otf", "ttc"]);
         if let Some(folder) = self.font.as_deref().and_then(Path::parent) {
             dialog = dialog.set_directory(folder);
         }
@@ -512,7 +512,7 @@ impl App {
 
     /// Спросить файл и сохранить в него наборы или открыть их.
     pub(super) fn sets_files(&mut self, save: bool, load: bool) {
-        let dialog = || rfd::FileDialog::new().add_filter(t!("Наборы выбора"), &["json"]);
+        let dialog = || sabi_ui::files::FileDialog::new().add_filter(t!("Наборы выбора"), &["json"]);
         if save && let Some(path) = dialog().set_file_name("selection.json").save_file() {
             self.save_sets(&path);
         }
@@ -636,7 +636,9 @@ impl App {
     }
 
     pub(super) fn take_dialog(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).pick_file() else { return };
+        let Some(path) = sabi_ui::files::FileDialog::new().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).pick_file() else {
+            return;
+        };
         self.stage_take(path);
     }
 

@@ -737,7 +737,7 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(t!("Папка MMD с toon-текстурами…")).clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        && let Some(folder) = sabi_ui::files::FileDialog::new().pick_folder()
                     {
                         next.toon_folder = Some(folder);
                     }

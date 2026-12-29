@@ -344,7 +344,7 @@ pub fn contents(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut UvTools) {
                     .labelled_by(label.id);
             }
             if ui.small_button(t!("Сохранить картинкой…")).on_hover_text(t!("Сетка развёртки в PNG: по ней рисуют текстуру")).clicked()
-                && let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("uv.png").save_file()
+                && let Some(path) = sabi_ui::files::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("uv.png").save_file()
             {
                 let _ = layout_image(model.doc.pmx(), tools.material, channel, 2048).save(path);
             }

@@ -21,22 +21,20 @@ pub fn ask(now: [u8; 3]) -> Option<[u8; 3]> {
     use std::sync::Mutex;
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
     /// Шестнадцать своих цветов внизу окна помнятся, пока программа открыта.
     static OWN: Mutex<[COLORREF; 16]> = Mutex::new([COLORREF(0x00FF_FFFF); 16]);
     let mut own = *OWN.lock().ok()?;
     let [r, g, b] = now.map(u32::from);
+    let modal = crate::native::Modal::new();
     let mut question = CHOOSECOLORW {
         lStructSize: size_of::<CHOOSECOLORW>() as u32,
-        // SAFETY: у вызова нет условий, он только называет окно этого потока.
-        hwndOwner: unsafe { GetActiveWindow() },
+        hwndOwner: modal.as_ref().map(|m| m.owner).unwrap_or_default(),
         rgbResult: COLORREF(r | g << 8 | b << 16),
         lpCustColors: own.as_mut_ptr(),
         Flags: CC_RGBINIT | CC_FULLOPEN,
         ..Default::default()
     };
-    let _hush = crate::native::Hush::new();
     // SAFETY: все указатели ведут в переменные, которые живут до конца вызова, размер указан верно.
     let chosen = unsafe { ChooseColorW(&mut question) }.as_bool();
     if let Ok(mut kept) = OWN.lock() {

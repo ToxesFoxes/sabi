@@ -596,7 +596,7 @@ impl App {
                 let own = part.map(|part| self.pl().paths[part as usize].clone());
                 let known = own.unwrap_or_else(|| self.pl().paths.iter().flatten().next().cloned());
                 let mut dialog = match known.as_deref().and_then(Path::parent) {
-                    Some(folder) => rfd::FileDialog::new().set_directory(folder),
+                    Some(folder) => sabi_ui::files::FileDialog::new().set_directory(folder),
                     None => self.dialog_here(),
                 };
                 dialog = dialog.add_filter(t!("Файлы движений VMD"), &["vmd"]).add_filter(t!("Все файлы"), &["*"]);
@@ -1000,7 +1000,8 @@ impl App {
         let known = self.pl().paths[0].clone().unwrap_or_default();
         let name = format!("{}_fix.vmd", known.file_stem().unwrap_or_default().to_string_lossy());
         let folder = known.parent().map(Path::to_owned).unwrap_or_default();
-        let dialog = rfd::FileDialog::new().set_directory(folder).set_file_name(name).add_filter(t!("Файлы движений VMD"), &["vmd"]);
+        let dialog =
+            sabi_ui::files::FileDialog::new().set_directory(folder).set_file_name(name).add_filter(t!("Файлы движений VMD"), &["vmd"]);
         if let Some(path) = dialog.save_file() {
             let done = self.write_fix(&path);
             self.result(if done { t!("Запись завершена.") } else { t!("Не удалось сохранить.") });
@@ -1057,8 +1058,8 @@ fn without_physics(vmd: &Vmd, fix: &Fix, pmx: &Pmx) -> Vmd {
 
 // ───────────────────────────── файл параметров ─────────────────────────────
 
-fn view_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter(t!("Файлы конфигурации VMDView"), &["vdw"]).add_filter(t!("Все файлы"), &["*"])
+fn view_dialog() -> sabi_ui::files::FileDialog {
+    sabi_ui::files::FileDialog::new().add_filter(t!("Файлы конфигурации VMDView"), &["vdw"]).add_filter(t!("Все файлы"), &["*"])
 }
 
 /// Цвет в файле — целое число ARGB.

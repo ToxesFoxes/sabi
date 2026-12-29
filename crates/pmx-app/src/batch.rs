@@ -342,8 +342,10 @@ pub fn names_window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut Name
                 .button(t!("Дополнить словарь из файла…"))
                 .on_hover_text(t!("Текстовый файл: по строке на имя, «японское, английское»"))
                 .clicked()
-                && let Some(path) =
-                    rfd::FileDialog::new().add_filter(t!("Словарь имён"), &["txt", "csv"]).add_filter(t!("Все файлы"), &["*"]).pick_file()
+                && let Some(path) = sabi_ui::files::FileDialog::new()
+                    .add_filter(t!("Словарь имён"), &["txt", "csv"])
+                    .add_filter(t!("Все файлы"), &["*"])
+                    .pick_file()
             {
                 notice = Some(match tools.load_dictionary(&path) {
                     Ok(count) => t!("Из словаря прочитано имён: {}", count),

@@ -135,7 +135,7 @@ impl App {
     }
 
     fn display_menu(&mut self, wish: usize, ctx: &egui::Context) {
-        let dialog = || rfd::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
+        let dialog = || sabi_ui::files::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
         match wish {
             0 => {
                 let Some(path) = dialog().pick_file() else { return };

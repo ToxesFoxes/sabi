@@ -1090,8 +1090,8 @@ impl App {
 
     // ───────────────────────────── файл ─────────────────────────────
 
-    fn skeleton_dialog(&self) -> rfd::FileDialog {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Файлы PSK"), &["psk"]).add_filter(t!("Все файлы"), &["*"]);
+    fn skeleton_dialog(&self) -> sabi_ui::files::FileDialog {
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы PSK"), &["psk"]).add_filter(t!("Все файлы"), &["*"]);
         let beside = self.model.as_ref().and_then(|m| m.doc.path()).map(|p| p.with_extension("psk"));
         if let Some(path) = self.anchors.path.clone().or(beside) {
             if let Some(folder) = path.parent() {

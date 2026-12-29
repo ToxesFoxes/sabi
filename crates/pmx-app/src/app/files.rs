@@ -3,8 +3,8 @@
 use super::*;
 
 impl App {
-    pub(super) fn dialog_here(&self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new();
+    pub(super) fn dialog_here(&self) -> sabi_ui::files::FileDialog {
+        let dialog = sabi_ui::files::FileDialog::new();
         match self.model.as_ref().map(OpenModel::base_dir) {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,
@@ -266,7 +266,7 @@ impl App {
             Pending::Open(path) => self.open(path, ctx),
             Pending::OldImport { module, class, file } => self.old_import(&module, &class, &file),
             Pending::OpenDialog => {
-                let mut dialog = rfd::FileDialog::new()
+                let mut dialog = sabi_ui::files::FileDialog::new()
                     .add_filter(t!("Модели"), &["pmx", "pmd", "x", "obj", "fbx", "glb", "gltf", "vrm", "zip"])
                     .add_filter(t!("Все файлы"), &["*"]);
                 if let Some(dir) = self.document().and_then(|d| d.path()).and_then(Path::parent) {
@@ -296,7 +296,7 @@ impl App {
 
     pub(super) fn save_as_dialog(&mut self) -> bool {
         let Some(model) = &self.model else { return false };
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Модели PMX"), &["pmx"]);
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Модели PMX"), &["pmx"]);
         // Модель, переведённую из PMD, предлагается сохранить рядом под тем же именем, но как .pmx.
         let suggested = model.doc.path().map_or_else(|| model.source.with_extension("pmx"), Path::to_owned);
         if let Some(dir) = suggested.parent() {
@@ -416,8 +416,8 @@ impl App {
         self.notice = Some((t!("Импорт {}: {}", file_name(&path), report), Instant::now()));
     }
 
-    pub(super) fn csv_dialog(&self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new().add_filter(t!("Текст CSV"), &["csv"]);
+    pub(super) fn csv_dialog(&self) -> sabi_ui::files::FileDialog {
+        let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Текст CSV"), &["csv"]);
         match self.model.as_ref().map(OpenModel::base_dir) {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,

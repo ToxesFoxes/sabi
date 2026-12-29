@@ -6,6 +6,7 @@ pub mod classic;
 pub mod color;
 pub mod crash;
 pub mod dock;
+pub mod files;
 pub mod icons;
 pub mod layouts;
 pub mod menu;

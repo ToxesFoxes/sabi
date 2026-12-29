@@ -227,7 +227,7 @@ impl App {
                 }
             }
             Some(Press::Open) => {
-                if let Some(path) = rfd::FileDialog::new().add_filter(t!("Все файлы"), &["*"]).pick_file() {
+                if let Some(path) = sabi_ui::files::FileDialog::new().add_filter(t!("Все файлы"), &["*"]).pick_file() {
                     viewer.other = Some(path);
                 }
             }

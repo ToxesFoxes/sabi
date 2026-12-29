@@ -651,7 +651,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(next.old_editor.as_ref().map_or_else(|| t!("папка не указана").to_owned(), |p| p.display().to_string()));
                 if ui.button(t!("Указать…")).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = sabi_ui::files::FileDialog::new().pick_folder()
                 {
                     next.old_editor = Some(folder);
                 }

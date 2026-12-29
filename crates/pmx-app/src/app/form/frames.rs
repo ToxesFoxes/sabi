@@ -389,7 +389,7 @@ impl App {
             }
             Deed::Create => {
                 let Some(sheet) = &s.sheet else { return };
-                let mut dialog = rfd::FileDialog::new()
+                let mut dialog = sabi_ui::files::FileDialog::new()
                     .add_filter(t!("Файлы BMP"), &["bmp"])
                     .add_filter(t!("Файлы PNG"), &["png"])
                     .add_filter(t!("Все файлы"), &["*"]);

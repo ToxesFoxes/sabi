@@ -135,7 +135,7 @@ impl App {
     }
 
     pub(super) fn open_motion_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Движения VMD"), &["vmd"]);
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Движения VMD"), &["vmd"]);
         if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
             dialog = dialog.set_directory(dir);
         }
@@ -347,7 +347,7 @@ impl App {
     }
 
     pub(super) fn motion_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(t!("Движения VMD"), &["vmd"]);
+        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Движения VMD"), &["vmd"]);
         if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
             dialog = dialog.set_directory(dir);
         }
