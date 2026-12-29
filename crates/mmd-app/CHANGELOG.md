@@ -2,64 +2,78 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
-## Unreleased
+## 0.1.1 — 2026-12-30
+
+### Picture and effects
 
 - Self shadow falls exactly where it does in MikuMikuDance: both modes, the shadow range and the camera now work as there. Before, a scene inside a closed room was completely in shadow.
 - Effects that share a shadow map, such as ExcellentShadow, get the right one. Before, everything under such an effect was dark.
 - A material hidden in one tab of MMEffect is hidden only there, and hiding it in a tab of an effect works. Before, such materials could glow white.
 - Models with edge thickness 0 have no outline.
 - Effects assigned by a full path are found.
+- AutoLuminous and other glow, blur and sketch effects (ikDiffusion, ikDryBrush, Stillness, p_GrayBlue) now give the same picture as in MikuMikuDance with MikuMikuEffect. Before, blurs were spread too wide and glow could be missing or wash out the model.
+- Shading matches MikuMikuDance when self shadow is on, including materials that do not receive shadows, and the ten standard toon ramps have exactly its shades.
+- While the grid is shown, an invisible floor hides whatever is below it, as in MikuMikuDance.
+- Fully transparent materials no longer cast shadows.
+- The self shadow switch of a model works without effects too.
+- Post effects such as AutoLuminous or ray can be switched off with their check box, as in MikuMikuEffect, and the choice is kept in the `.emm` file. A hidden object still shows which effect it has.
+- Physics is tuned to the version of the engine inside MikuMikuDance. Before, the chest of some models sank or rose enough for the skin to show through the clothes.
+- The grid and the axes are as bright as in MikuMikuDance.
+- Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
+- Pictures are saved with a transparent background, as in MikuMikuDance, with and without effects. Edges have no rim of the background color.
+- Mappings saved in `.emm` files are read by MikuMikuEffect.
+
+### Speed, memory and errors
+
 - Scenes with effects no longer copy every frame through main memory: a heavy one takes 5 ms per frame instead of 28.
-- In that look the bone marks, the corner icons, the axes caption and the frame rate grow and shrink with the picture, as in MMD.
-- Projects with PMD models or with models that have no morphs open in MikuMikuDance again after being saved by Sabi Dance.
-- Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
-- Legacy look: in Japanese the windows have the layout of the Japanese windows of MMD.
-- The MikuMikuDance look is being made an exact copy of the original. Menus are the classic ones, with the original rows and access keys. Dialogs are separate windows with the original titles and layouts, and questions and warnings are message boxes of Windows with MMD's wording.
-- Keyboard shortcuts of that look are those of MMD: view keys are on the numeric keypad only, `G` goes to the typed frame, `F` pastes to another bone, Enter in camera mode registers every selected row, Shift+G shows the shadow map.
-- Up and Down in that look walk the bones of unfolded groups, and in camera mode the camera, light, shadow, gravity and accessory rows. A held arrow repeats after 0.4 s and then at every frame; other keys do not repeat. Tab walks the numbers below the view and those of the accessory in a circle, as in MMD.
-- Handles for rotating and moving bones, the corner icons (also for accessories), double right click and Shift/Ctrl speeds work as in MMD in that look.
-- AVI-out of that look asks for the file first and then for frame rate, frames and codec, as in MMD. The list has the video codecs installed in Windows with their own settings windows, "AVI Raw" is chosen at first, and the size is only shown. MP4 is in the new look.
-- Motion capture with Kinect of that look works as in MMD, through the same `Data\DxOpenNI.dll` (versions 1.30 to 1.50): the sensor or an `.oni` file leads the selected model, and the capture is written as keys after a countdown. It has been tested with a stand-in library only, not with a real sensor.
-- A Windows codec that cannot be written to AVI, such as WMVideo, is refused after OK and nothing is recorded, as in MMD.
-- Esc stops recording and keeps what is already written.
-- When a project needs a model whose bones or morphs have changed, the program asks: fit the data to it, choose another file, skip it, or cancel.
-- Toon textures are checked and applied by OK and can be changed again later.
-- In that look the timeline stands still during playback, attaching the camera to a bone clears its numbers, and a project saved with no bone button pressed opens with the bones hidden, as in MMD.
-- File dialogs belong to the window they were opened from and block it, as system dialogs do.
-- In that look the caption of the window has the path of the project, as in MMD.
-- The window opens where it was closed, with the same size. `Data\color.txt` next to the program is read as MMD does.
-- The program has its own icon.
 - Help → make a debug archive: the scene as it is open now, its models, textures, effects, sound and motions, the log and a screenshot in one `.zip`. The scene opens from it on another computer. You choose what goes in, and the program only saves the file: nothing is sent anywhere. After a crash the program offers to pack the scene it was opening.
 - Scenes with effects take less video memory (a heavy one went from 1.6 GB to under 1 GB): the textures of the models are kept once instead of twice, memory is no longer reserved in advance, and buffers of effects are made only when they are used. On cards with little memory such scenes became blurry or crashed the driver.
 - A view that had to be drawn smaller returns to its full resolution as soon as there is memory for it.
 - Effects start by themselves once a full-screen game gives the video card back; before, they stayed off until they were reloaded. Errors of Direct3D 9 are no longer shown as an empty message.
 - When the video card runs out of memory, for example on opening a heavy project, the scene is drawn with smaller textures or at a lower resolution. Before, the frame failed and a new error window opened for every frame.
 - An error of the video card is shown once, with its first cause, and the log of such a run is kept in the `reports` folder.
-- As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.
-- The pressed bone button is saved in the project and restored from it.
-- AutoLuminous and other glow, blur and sketch effects (ikDiffusion, ikDryBrush, Stillness, p_GrayBlue) now give the same picture as in MikuMikuDance with MikuMikuEffect. Before, blurs were spread too wide and glow could be missing or wash out the model.
-- Shading matches MikuMikuDance when self shadow is on, including materials that do not receive shadows, and the ten standard toon ramps have exactly its shades.
-- While the grid is shown, an invisible floor hides whatever is below it, as in MikuMikuDance.
-- Fully transparent materials no longer cast shadows.
-- The self shadow switch of a model works without effects too.
-- Projects saved by Sabi Dance open in MikuMikuDance without the "Model structure is different from pmm" message: long and non-Japanese bone names, outside parents and models with more than 255 groups are written the way it expects.
 - Effects are compiled in the background on several cores, and compiled effects are kept on disk. Before, a scene with a heavy effect such as ray-mmd froze the window for up to half a minute, and Windows could close it as not responding; now the window keeps working, and the next time the effect opens at once.
 - When the program stops because of an error, a report stays next to its settings, and the next start says where it is. The report has the last steps, the opened files and the name of the video card; nothing is sent anywhere.
 - A failed video card command shows a message instead of closing the program, and a file that cannot be read never leaves the window loading forever.
 - Scenes with effects are two to three times faster. The processor and the video card now work at the same time instead of waiting for each other, vertices are computed on all cores and are kept in video memory.
-- The Effect Mapping window can be stretched and maximized, its tabs stay in one row, and the border between its columns can be dragged. The effect log and the terms of use of a model stretch too.
-- Post effects such as AutoLuminous or ray can be switched off with their check box, as in MikuMikuEffect, and the choice is kept in the `.emm` file. A hidden object still shows which effect it has.
+
+### MikuMikuDance look
+
+- The MikuMikuDance look is being made an exact copy of the original. Menus are the classic ones, with the original rows and access keys. Dialogs are separate windows with the original titles and layouts, and questions and warnings are message boxes of Windows with MMD's wording.
+- The bone marks, the corner icons, the axes caption and the frame rate grow and shrink with the picture, as in MMD.
+- Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
+- In Japanese the windows have the layout of the Japanese windows of MMD.
+- Keyboard shortcuts are those of MMD: view keys are on the numeric keypad only, `G` goes to the typed frame, `F` pastes to another bone, Enter in camera mode registers every selected row, Shift+G shows the shadow map.
+- Up and Down walk the bones of unfolded groups, and in camera mode the camera, light, shadow, gravity and accessory rows. A held arrow repeats after 0.4 s and then at every frame; other keys do not repeat. Tab walks the numbers below the view and those of the accessory in a circle, as in MMD.
+- Handles for rotating and moving bones, the corner icons (also for accessories), double right click and Shift/Ctrl speeds work as in MMD.
+- AVI-out asks for the file first and then for frame rate, frames and codec, as in MMD. The list has the video codecs installed in Windows with their own settings windows, "AVI Raw" is chosen at first, and the size is only shown. MP4 is in the new look.
+- Motion capture with Kinect works as in MMD, through the same `Data\DxOpenNI.dll` (versions 1.30 to 1.50): the sensor or an `.oni` file leads the selected model, and the capture is written as keys after a countdown. It has been tested with a stand-in library only, not with a real sensor.
+- A Windows codec that cannot be written to AVI, such as WMVideo, is refused after OK and nothing is recorded, as in MMD.
+- The timeline stands still during playback, attaching the camera to a bone clears its numbers, and a project saved with no bone button pressed opens with the bones hidden, as in MMD.
+- The caption of the window has the path of the project, as in MMD.
+- As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.
 - The track button and "camera & lighting tracking" are one switch, as in MMD: while a model is edited, the camera, light, shadow, gravity and accessories follow their registered frames. Without it they stay where they are. The switch is saved with the project.
 - The view of an edited model turns around the origin, and with "model" or "bone" checked it keeps following the model or the chosen bone. The front, back and other view buttons also bring the camera back to its place.
 - The mouse moves the camera at the speed of MMD: turning, sliding, the wheel (6 units a step), the corner icons, and Shift and Ctrl for ten times faster or slower. Ctrl with the right button no longer zooms the wrong way.
-- Physics is tuned to the version of the engine inside MikuMikuDance. Before, the chest of some models sank or rose enough for the skin to show through the clothes.
-- The grid and the axes are as bright as in MikuMikuDance.
 - The timeline shows a bone listed in several frames only once, and gathers all morphs in the "Facial" row, as MikuMikuDance does.
+
+### Projects and files
+
+- Projects with PMD models or with models that have no morphs open in MikuMikuDance again after being saved by Sabi Dance.
+- Esc stops recording and keeps what is already written.
+- When a project needs a model whose bones or morphs have changed, the program asks: fit the data to it, choose another file, skip it, or cancel.
+- Toon textures are checked and applied by OK and can be changed again later.
+- The pressed bone button is saved in the project and restored from it.
+- Projects saved by Sabi Dance open in MikuMikuDance without the "Model structure is different from pmm" message: long and non-Japanese bone names, outside parents and models with more than 255 groups are written the way it expects.
 - The camera of a project saved while a model was edited is read and written the way MMD does it.
-- Models no longer lose their textures under ray-mmd and other effects when self shadow is on.
 - Models in folders with simplified Chinese or Korean names are found again when a project is opened.
-- Pictures are saved with a transparent background, as in MikuMikuDance, with and without effects. Edges have no rim of the background color.
-- Mappings saved in `.emm` files are read by MikuMikuEffect.
+
+### Windows
+
+- File dialogs belong to the window they were opened from and block it, as system dialogs do.
+- The window opens where it was closed, with the same size. `Data\color.txt` next to the program is read as MMD does.
+- The program has its own icon.
+- The Effect Mapping window can be stretched and maximized, its tabs stay in one row, and the border between its columns can be dragged. The effect log and the terms of use of a model stretch too.
 
 ## 0.1.0 — 2026-12-28
 
