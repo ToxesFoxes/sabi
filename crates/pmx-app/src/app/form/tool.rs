@@ -465,3 +465,54 @@ impl Form<'_> {
         picked.filter(|_| self.on).map(|i| (i, self.c.pressed))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    /// Кадр отдельного окна с двумя вкладками и полем на каждой; возвращает открытую вкладку.
+    fn frame(ctx: &egui::Context, page: &mut usize, pressed: Option<(Modifiers, Key)>) {
+        let own = egui::ViewportId::from_hash_of("окно");
+        let mut input = egui::RawInput {
+            viewport_id: own,
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0))),
+            ..Default::default()
+        };
+        input.viewports.insert(own, egui::ViewportInfo::default());
+        if let Some((modifiers, key)) = pressed {
+            input.events.push(egui::Event::ModifiersChanged(modifiers));
+            input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        }
+        let mut out = ctx.run_ui(input, |ui| {
+            fields(ui, pos2(0.0, 0.0), |f| {
+                f.tabs(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 150.0)), &["А", "Б"], page);
+                f.press(20.0, 40.0, 50.0, 23.0, if *page == 0 { "первая" } else { "вторая" });
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn keys_turn_the_tabs_of_a_window_of_its_own() {
+        let ctx = egui::Context::default();
+        let mut page = 0;
+        frame(&ctx, &mut page, None);
+        let shift = Modifiers::CTRL | Modifiers::SHIFT;
+        for (keys, wanted) in [
+            ((Modifiers::CTRL, Key::Tab), 1),
+            ((Modifiers::CTRL, Key::Tab), 0),
+            ((shift, Key::Tab), 1),
+            ((Modifiers::CTRL, Key::PageUp), 0),
+            ((Modifiers::CTRL, Key::PageDown), 1),
+            // Клавиши остались на корешке: стрелка листает, а Tab уходит на кнопку, где стрелка уже не листает.
+            ((Modifiers::NONE, Key::ArrowLeft), 0),
+            ((Modifiers::NONE, Key::Tab), 0),
+            ((Modifiers::NONE, Key::ArrowRight), 0),
+        ] {
+            frame(&ctx, &mut page, Some(keys));
+            frame(&ctx, &mut page, None);
+            assert_eq!(page, wanted, "{keys:?}");
+        }
+    }
+}
