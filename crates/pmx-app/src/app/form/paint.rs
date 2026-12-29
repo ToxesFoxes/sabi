@@ -35,6 +35,8 @@ impl App {
         self.dialogs.paint = on;
         self.vertex_tools.brush = on;
         if on {
+            self.switch_builder(false);
+            (self.knife.on, self.knife.from) = (false, None);
             self.start_old_brush();
         }
     }

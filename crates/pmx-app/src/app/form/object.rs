@@ -7,9 +7,9 @@ use pmx_doc::transform::euler_matrix;
 use pmx_render::Shading;
 use pmx_render::glam::{Quat, Vec2, Vec3};
 
-use super::tool::{self, tool};
+use super::tool::{self, drop_menu, sub, tool};
 use super::*;
-use crate::app::legacy::{SUBMENU, menu_row};
+use crate::app::legacy::menu_row;
 use crate::sets::SelectionSet;
 use crate::settings::Display;
 
@@ -560,28 +560,10 @@ enum Wish {
     Uv,
 }
 
-/// Пункт, за которым открывается вложенное меню.
-fn sub(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut Ui)) {
-    let row = menu_row(ui, label, SUBMENU, None, true);
-    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        draw(ui);
-    });
-}
-
 fn object_menu(f: &mut Form<'_>, shape: &mut Object, undo: [bool; 2], wish: &mut Option<Wish>) {
-    // У отдельного окна свои клавиши; внутри главного их слышит оно само.
-    if f.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-        let key = |key| f.c.ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
-        for (key_down, made) in [
-            (key(egui::Key::Z) && undo[0], Wish::Run("Отменить")),
-            (key(egui::Key::Y) && undo[1], Wish::Run("Повторить")),
-            (key(egui::Key::E), Wish::View),
-        ] {
-            if key_down {
-                *wish = Some(made);
-            }
-        }
+    f.own_keys(undo, |title| *wish = Some(Wish::Run(title)));
+    if f.own_key(egui::Key::E) {
+        *wish = Some(Wish::View);
     }
     let mut ask = |ui: &mut Ui, text: &'static str, keys: &str, on: Option<bool>, live: bool, made: Wish| {
         if menu_row(ui, text, keys, on, live).clicked() {
@@ -590,8 +572,7 @@ fn object_menu(f: &mut Form<'_>, shape: &mut Object, undo: [bool; 2], wish: &mut
         }
     };
     f.menus(194.0, |ui| {
-        ui.menu_button(t!("Правка (E)"), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        drop_menu(ui, "Правка|E", |ui| {
             ask(ui, "Отменить|U", "Ctrl+Z", None, undo[0], Wish::Run("Отменить"));
             ask(ui, "Вернуть|R", "Ctrl+Y", None, undo[1], Wish::Run("Повторить"));
             ui.separator();

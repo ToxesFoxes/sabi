@@ -1,6 +1,7 @@
 mod anchors;
 mod asks;
 mod bridge;
+mod build;
 mod classic;
 mod commands;
 mod customize;
@@ -659,6 +660,7 @@ pub struct App {
     select_all: bool,
     gizmo: GizmoTools,
     view: ViewTools,
+    builder: build::Builder,
     old: old_view::OldView,
     keys: KeyMap,
     /// Последний щелчок был в 3D-виде, и сам этот вид целиком.
@@ -844,6 +846,7 @@ impl App {
             select_all: false,
             gizmo: GizmoTools::default(),
             view: ViewTools::default(),
+            builder: build::Builder::default(),
             old: Default::default(),
             keys: KeyMap::new(&settings),
             view_focus: false,

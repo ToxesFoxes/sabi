@@ -5011,7 +5011,7 @@ fn legacy_object_window_edits_both_sides_and_keeps_its_menu() {
     assert_eq!(value(&harness), "-2.00");
     clicks(&mut harness, button, 1, Modifiers::SHIFT, eframe::egui::PointerButton::Secondary);
     assert_eq!(value(&harness), "0.00");
-    press(&mut harness, Role::Button, "Правка (E)");
+    press(&mut harness, Role::Button, "Правка");
     press(&mut harness, Role::Button, "Зеркальное отображение");
     shot(&mut harness, "объект-меню");
 }
@@ -5024,26 +5024,72 @@ fn legacy_building_windows_make_vertices_bones_bodies_and_figures() {
     legacy(&mut harness);
     run(&mut harness, "Построение щелчками…");
     shot(&mut harness, "расширенное-1");
-    let count = pmx(&harness).vertices.len();
-    press(&mut harness, Role::RadioButton, "Вершины");
+    let start = pmx(&harness).clone();
+    let seen = |h: &Harness<'_, App>, p: [f32; 3], spot: eframe::egui::Pos2| at(h, p).distance(spot) < 2.0;
+    let left = eframe::egui::PointerButton::Primary;
+
+    // Угол ставится и тут же едет за мышью; третий делает грань, и всё это — один шаг.
     press(&mut harness, Role::Button, "Пуск");
-    let place = at(&harness, [3.0, 3.0, 0.0]);
-    clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
-    assert_eq!(pmx(&harness).vertices.len(), count + 1);
-    press(&mut harness, Role::Tab, "Физ-Прив");
-    shot(&mut harness, "расширенное-3");
-    press(&mut harness, Role::Button, "Пуск");
-    let (bodies, joints) = (pmx(&harness).rigid_bodies.len(), pmx(&harness).joints.len());
-    for bone in 0..2 {
-        let place = at(&harness, pmx(&harness).bones[bone].position);
-        clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
-    }
-    let p = pmx(&harness);
+    let spots = [[5.6, 3.0, 0.0], [7.0, 3.0, 0.0], [7.0, 5.0, 0.0]].map(|p| at(&harness, p));
+    let moved = at(&harness, [5.6, 1.5, 0.0]);
+    drag(&mut harness, spots[0], moved);
+    clicks(&mut harness, spots[1], 1, Modifiers::NONE, left);
+    let (count, faces) = (start.vertices.len(), start.faces.len());
+    assert_eq!((pmx(&harness).vertices.len(), pmx(&harness).faces.len()), (count + 2, faces));
+    assert!(seen(&harness, pmx(&harness).vertices[count].position, moved));
+    shot(&mut harness, "расширенное-грань");
+    clicks(&mut harness, spots[2], 1, Modifiers::NONE, left);
+    assert_eq!((pmx(&harness).vertices.len(), pmx(&harness).faces.len()), (count + 3, faces + 3));
+    undo(&mut harness);
+    assert_eq!((pmx(&harness).vertices.len(), pmx(&harness).faces.len()), (count + 2, faces));
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(pmx(&harness), &start);
+
+    // Цепочка тел: между новым и прежним — привязка посередине.
+    press(&mut harness, Role::Tab, "Физ - Прив");
+    clicks(&mut harness, spots[0], 1, Modifiers::NONE, left);
+    clicks(&mut harness, spots[1], 1, Modifiers::NONE, left);
+    let (bodies, joints) = (start.rigid_bodies.len(), start.joints.len());
+    let p = pmx(&harness).clone();
     assert_eq!((p.rigid_bodies.len(), p.joints.len()), (bodies + 2, joints + 1));
     let joint = p.joints.last().unwrap();
     assert_eq!((joint.body_a, joint.body_b), (bodies as i32, bodies as i32 + 1));
+    assert!(seen(&harness, joint.position, spots[0].lerp(spots[1], 0.5)), "{:?}", joint.position);
+    assert_eq!(p.rigid_bodies[bodies].mode, mmd_format::pmx::BodyMode::Dynamic);
+    shot(&mut harness, "расширенное-3");
+    // Тело — к кости: сперва тело, потом кость.
+    press(&mut harness, Role::RadioButton, "Объед. см. кост.");
+    let bone = at(&harness, start.bones[1].position);
+    clicks(&mut harness, spots[0], 1, Modifiers::NONE, left);
+    clicks(&mut harness, bone, 1, Modifiers::NONE, left);
+    assert_eq!(pmx(&harness).rigid_bodies[bodies].bone, 1);
+
+    // Цепочка костей и возврат последней.
     press(&mut harness, Role::Tab, "Кость");
+    clicks(&mut harness, spots[1], 1, Modifiers::NONE, left);
+    clicks(&mut harness, spots[2], 1, Modifiers::NONE, left);
+    let bones = start.bones.len();
+    let links = |h: &Harness<'_, App>| (pmx(h).bones[bones].tail_bone, pmx(h).bones[bones + 1].parent);
+    assert_eq!(links(&harness), (bones as i32 + 1, bones as i32));
     shot(&mut harness, "расширенное-2");
+    press(&mut harness, Role::Button, "Удал.");
+    assert_eq!(links(&harness).1, -1);
+    // Выключенный режим возвращает вид, каким он был.
+    press(&mut harness, Role::Button, "Пуск");
+    assert!(harness.state().selected_vertices().is_empty());
+
+    // Нож режет только рёбра, которые линия пересекла.
+    press(&mut harness, Role::Button, "Пуск: резать");
+    let before = pmx(&harness).vertices.len();
+    let (from, to) = (at(&harness, [-7.0, 4.0, 0.0]), at(&harness, [-4.5, 4.0, 0.0]));
+    drag(&mut harness, from, to);
+    assert_eq!(pmx(&harness).vertices.len(), before + 1, "задето одно крайнее ребро");
+    press(&mut harness, Role::Button, "Пуск: резать");
+    press(&mut harness, Role::Button, "Действие");
+    shot(&mut harness, "расширенное-меню");
+    harness.key_press(Key::Escape);
+    harness.run();
     run(&mut harness, "Построение щелчками…");
 
     run(&mut harness, "Создать фигуру…");

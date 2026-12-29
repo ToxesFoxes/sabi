@@ -800,13 +800,87 @@ impl App {
     }
 
     /// Нож: линия, проведённая левой кнопкой, режет грани под собой.
+    /// Конец линии ножа: в прежнем виде Shift держит её под углом, кратным 45°.
+    fn knife_end(&self, ui: &egui::Ui, from: egui::Pos2, to: egui::Pos2) -> egui::Pos2 {
+        if !(self.legacy() && ui.input(|i| i.modifiers.shift)) {
+            return to;
+        }
+        let path = to - from;
+        let step = std::f32::consts::FRAC_PI_4;
+        let turn = (path.angle() / step).round();
+        from + match turn as i32 % 4 {
+            0 => egui::vec2(path.x, 0.0),
+            2 | -2 => egui::vec2(0.0, path.y),
+            _ => egui::Vec2::angled(turn * step) * path.length(),
+        }
+    }
+
+    /// Нож прежнего вида: режутся рёбра, которые линия пересекла на экране.
+    fn old_cut(&mut self, view: &PickView, [from, to]: [pmx_render::glam::Vec2; 2], eye: Vec3, normal: Vec3) {
+        use pmx_doc::ops::shape::cut_edges;
+        let (faces_on, facing) = (self.view.kinds[1], self.knife.facing);
+        let Some(model) = &mut self.model else { return };
+        let pmx = model.doc.pmx();
+        let all = mesh::triangles(pmx);
+        let chosen = if faces_on { model.chosen_faces() } else { Vec::new() };
+        let corners = |n: usize| -> [u32; 3] { std::array::from_fn(|k| pmx.faces[all[n].start + k]) };
+        let seen = |v: u32| pmx.vertices.get(v as usize).and_then(|v| view.project(v.position));
+        let mut faces: Vec<usize> = if chosen.is_empty() { (0..all.len()).collect() } else { chosen.clone() };
+        faces.retain(|n| {
+            let vertices = corners(*n);
+            let shown = vertices.iter().all(|v| !model.masked.get(*v as usize).copied().unwrap_or(false));
+            let [Some(a), Some(b), Some(c)] = vertices.map(seen) else { return false };
+            shown && !(facing && (b - a).perp_dot(c - a) <= 0.0)
+        });
+        let own: std::collections::HashSet<u32> = chosen.iter().flat_map(|n| corners(*n)).collect();
+        let crossed = |a: [f32; 3], b: [f32; 3]| {
+            let (p, q) = (view.project(a)?, view.project(b)?);
+            let (edge, line) = (q - p, to - from);
+            let cross = edge.perp_dot(line);
+            if cross == 0.0 {
+                return None;
+            }
+            let (on_edge, on_line) = ((from - p).perp_dot(line) / cross, (from - p).perp_dot(edge) / cross);
+            if !((0.0..=1.0).contains(&on_edge) && (0.0..=1.0).contains(&on_line)) {
+                return None;
+            }
+            // Место — в пространстве, а не на экране: вблизи они расходятся.
+            let (a, b) = (normal.dot(Vec3::from(a) - eye), normal.dot(Vec3::from(b) - eye));
+            Some(a / (a - b)).filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 1.0))
+        };
+        // Пока ничего не задето, шага в истории нет.
+        let position = |v: u32| pmx.vertices[v as usize].position;
+        let touched = faces.iter().any(|n| {
+            let [a, b, c] = corners(*n);
+            [(a, b), (b, c), (c, a)].into_iter().any(|(a, b)| crossed(position(a), position(b)).is_some())
+        });
+        if !touched {
+            return;
+        }
+        let sections = Sections::VERTICES | Sections::FACES | Sections::MATERIALS | Sections::MORPHS;
+        let made = model.doc.edit("Разрезать сетку", sections, |p| cut_edges(p, &faces, crossed));
+        model.reconcile();
+        if !chosen.is_empty() {
+            let first = made.first().copied().unwrap_or(usize::MAX) as u32;
+            let pmx = model.doc.pmx();
+            let all = mesh::triangles(pmx);
+            let inside = |v: u32| v >= first || own.contains(&v);
+            let found = (0..all.len()).filter(|n| (0..3).all(|k| inside(pmx.faces[all[*n].start + k]))).collect();
+            model.choose_faces(found);
+        }
+    }
+
     fn knife_in_view(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect, view: &PickView) {
         let primary = egui::PointerButton::Primary;
         let (pointer, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
         if response.drag_started_by(primary) {
             self.knife.from = pressed.or(pointer);
         }
+        if self.legacy() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
+            self.knife.from = None;
+        }
         let (Some(from), Some(to)) = (self.knife.from, pointer) else { return };
+        let to = self.knife_end(ui, from, to);
         if !response.drag_stopped_by(primary) {
             return;
         }
@@ -818,6 +892,11 @@ impl App {
         }
         let (eye, first) = view.ray(a);
         let normal = first.cross(view.ray(b).1);
+        if self.legacy() {
+            self.old_cut(view, [a, b], eye, normal);
+            ui.ctx().request_repaint();
+            return;
+        }
         // Режутся только грани, которых линия касается на экране, а не всё, что лежит в плоскости разреза.
         let along = (b - a) / a.distance(b);
         let (length, view) = (a.distance(b), *view);
@@ -927,7 +1006,7 @@ impl App {
         let posed = self.playback.is_some();
         // С кистью весов левая кнопка красит: манипулятор ей мешал бы.
         let cutting = self.knife.on && self.model.is_some();
-        let building = self.view.build.is_some() && self.model.is_some() && !cutting;
+        let building = (self.view.build.is_some() || (legacy && self.builder.on)) && self.model.is_some() && !cutting;
         let brushing = (self.view_tab() == Tab::Vertices && self.vertex_tools.brush) || cutting || building;
         // В режиме позы манипулятор стоит на показанной кости и меняет позу, а не модель.
         let pose_origin = self.pose_origin();
@@ -1097,6 +1176,7 @@ impl App {
 
         // Линия ножа.
         if live && let (Some(from), Some(to)) = (self.knife.from, ui.input(|i| i.pointer.latest_pos())) {
+            let to = self.knife_end(ui, from, to);
             ui.painter().with_clip_rect(rect).line_segment([from, to], egui::Stroke::new(1.5, Color32::from_rgb(255, 90, 70)));
         }
         if legacy && !playing {

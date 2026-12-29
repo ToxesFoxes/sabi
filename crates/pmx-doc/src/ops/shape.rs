@@ -398,6 +398,46 @@ pub fn cut(pmx: &mut Pmx, numbers: &[usize], origin: Vec3, normal: Vec3) -> Vec<
     (first..pmx.vertices.len()).collect()
 }
 
+/// Разрезать рёбра граней там, где `crossed` даёт точку: доля пути от первой
+/// вершины ребра ко второй. Грань с одним таким ребром делится надвое, с двумя —
+/// натрое; нетронутые остаются. Возвращает новые вершины.
+pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f32; 3]) -> Option<f32>) -> Vec<usize> {
+    let first = pmx.vertices.len();
+    let mut on_edge: HashMap<(u32, u32), Option<u32>> = HashMap::new();
+    let mut result: HashMap<usize, Vec<u32>> = HashMap::new();
+    for (n, face) in sound_faces(pmx, numbers) {
+        let mut point = |a: u32, b: u32| {
+            let key = (a.min(b), a.max(b));
+            *on_edge.entry(key).or_insert_with(|| {
+                let t = crossed(pmx.vertices[key.0 as usize].position, pmx.vertices[key.1 as usize].position)?;
+                Some(between(pmx, key.0, key.1, t))
+            })
+        };
+        let points: [Option<u32>; 3] = std::array::from_fn(|k| point(face[k], face[(k + 1) % 3]));
+        // Обход начинается так, чтобы целое ребро шло первым.
+        let turn = |k: usize| (face[k], face[(k + 1) % 3], face[(k + 2) % 3], points[(k + 1) % 3], points[(k + 2) % 3]);
+        let pieces = match points {
+            [Some(_), None, None] | [None, Some(_), None] | [None, None, Some(_)] => {
+                let k = (points.iter().position(Option::is_some).unwrap_or(0) + 2) % 3;
+                let (a, b, c, Some(p), _) = turn(k) else { continue };
+                vec![a, b, p, p, c, a]
+            }
+            [None, Some(_), Some(_)] | [Some(_), None, Some(_)] | [Some(_), Some(_), None] => {
+                let k = points.iter().position(Option::is_none).unwrap_or(0);
+                let (a, b, c, Some(p), Some(q)) = turn(k) else { continue };
+                vec![a, b, p, p, q, a, p, c, q]
+            }
+            _ => continue,
+        };
+        result.insert(n, pieces);
+    }
+    rebuild(pmx, |n, face, out| match result.get(&n) {
+        Some(pieces) => out.extend(pieces),
+        None => out.extend(face),
+    });
+    (first..pmx.vertices.len()).collect()
+}
+
 /// Разделить каждую грань на четыре. Соседние невыбранные грани, у которых
 /// при этом разделилось ребро, тоже делятся, чтобы не осталось щелей.
 pub fn subdivide(pmx: &mut Pmx, numbers: &[usize]) -> usize {
@@ -511,6 +551,31 @@ pub fn set_qdef(pmx: &mut Pmx, vertices: &[usize], on: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edges_are_cut_only_where_the_line_crosses_them() {
+        let mut p = strip();
+        // Короткая линия задевает одно ребро 0–1, лежащее на краю.
+        let made = cut_edges(&mut p, &[0, 1, 2, 3], |a, b| (a[0] == 0.0 && b[0] == 0.0).then_some(0.25));
+        assert_eq!(made, [6]);
+        assert_eq!(p.vertices[6].position, [0.0, 0.25, 0.0]);
+        assert_eq!(p.faces.len(), 15);
+        let area = |p: &Pmx| -> f32 {
+            let at = |v: u32| Vec3::from(p.vertices[v as usize].position);
+            p.faces.chunks(3).map(|f| (at(f[1]) - at(f[0])).cross(at(f[2]) - at(f[0])).z).sum()
+        };
+        assert!((area(&p) - area(&strip())).abs() < 1e-5);
+        // Линия через всю полосу: каждая грань режется по двум рёбрам.
+        let mut p = strip();
+        let made = cut_edges(&mut p, &[0, 1, 2, 3], |a, b| {
+            let (x, y) = (a[1] - 0.4, b[1] - 0.4);
+            (x * y < 0.0).then(|| x / (x - y))
+        });
+        assert_eq!(made.len(), 5);
+        assert_eq!(p.faces.len(), 36);
+        assert!((area(&p) - area(&strip())).abs() < 1e-5);
+        assert_eq!(p.materials.iter().map(|m| m.index_count).sum::<i32>(), 36);
+    }
 
     /// Полоса 2×1 из четырёх треугольников, лицом к −Z.
     fn strip() -> Pmx {

@@ -1,19 +1,19 @@
-//! «Параметры объекта», «Расширенное редактирование» и «Создание примитивов» прежнего вида.
+//! «Расширенное редактирование» и «Создание примитивов» прежнего вида.
 
 use pmx_doc::primitive::Figure;
-use pmx_render::glam::{EulerRot, Quat, Vec2, Vec3};
+use pmx_render::glam::{EulerRot, Quat};
 
-use super::tool::tool;
+use super::tool::{drop_menu, sub, tool};
 use super::*;
-use crate::app::classic::BoneType;
-use crate::app::select::Build;
+use crate::app::build::{Builder, Work, fresh};
+use crate::app::legacy::menu_row;
 
 /// Что окна помнят между кадрами.
 pub(in crate::app) struct Shape {
     extra_page: usize,
-    pub bone_type: usize,
-    pub body: [usize; 3],
-    pub body_size: [f32; 3],
+    /// Режим, выбранный на каждой вкладке, и тот, что показан рядом с «Пуск».
+    works: [Work; 3],
+    told: Option<Work>,
     /// Плоскость, в которой ставят фигуру: XY, XZ, YZ.
     plane: usize,
     letters: bool,
@@ -21,271 +21,82 @@ pub(in crate::app) struct Shape {
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { extra_page: 0, bone_type: 0, body: [0; 3], body_size: [0.0; 3], plane: 0, letters: false }
+        Self { extra_page: 0, works: [Work::VertexFace, Work::BoneSeries, Work::BodyChain], told: None, plane: 0, letters: false }
     }
 }
 
-const BONE_TYPES: [BoneType; 5] = [BoneType::Turns, BoneType::Moves, BoneType::Ik, BoneType::Twist, BoneType::Hidden];
-
 impl App {
     pub(in crate::app) fn old_build(&mut self, ctx: &egui::Context) {
-        let (mut open, mut wish) = (true, None);
+        let (mut open, mut wish, mut work, mut start) = (true, None, None, false);
         let undo = [self.undo_name().is_some(), self.redo_name().is_some()];
-        let before = self.view.build;
         let Some(model) = &mut self.model else { return };
-        let (view, shape) = (&mut self.view, &mut self.form.shape);
-        let (mut knife, mut start) = (false, false);
-        let facing = &mut self.vertex_tools.facing_only;
+        let (shape, b, knife) = (&mut self.form.shape, &mut self.builder, &mut self.knife);
+        if b.on {
+            shape.told = Some(b.work);
+        }
+        let mut cut = false;
         tool(ctx, t!("Расширенное редактирование"), vec2(262.0, 428.0), &mut open, |f| {
-            f.menus(262.0, |ui| {
-                ui.menu_button(t!("Правка"), |ui| {
-                    for (title, on) in ["Отменить", "Повторить"].into_iter().zip(undo) {
-                        if ui.add_enabled(on, egui::Button::new(crate::i18n::tr(title))).clicked() {
-                            wish = Some(title);
-                        }
-                    }
-                });
-            });
+            extended_menu(f, undo, &mut wish);
+            let started = |f: &mut Form<'_>, y: f32, on: bool| {
+                let before = std::mem::replace(&mut f.c.ink, if on { Color32::BLUE } else { Color32::from_gray(109) });
+                let pressed = f.toggle(18.0, y, 65.0, 24.0, "", on);
+                let place = f.at(18.0, y, 65.0, 24.0);
+                f.c.ui.painter().text(place.center(), Align2::CENTER_CENTER, t!("Пуск"), font(11.5), f.c.ink);
+                f.c.ink = before;
+                pressed
+            };
             f.group(6.0, 29.0, 251.0, 53.0, t!("Резать"));
-            knife = f.toggle(18.0, 47.0, 65.0, 24.0, t!("Нож"), self.knife.on);
-            if f.check(95.0, 51.0, 158.0, t!("Только лицевая сторона"), *facing) {
-                *facing ^= true;
+            cut = started(f, 47.0, knife.on);
+            if let Some(button) = f.c.last.take() {
+                button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, knife.on, t!("Пуск: резать")));
             }
-            f.group(6.0, 88.0, 251.0, 257.0, t!("Добавление и применение"));
-            start = f.toggle(18.0, 106.0, 65.0, 24.0, t!("Пуск"), view.build.is_some());
-            let hint = match (view.build, view.corners.len()) {
-                (None, _) => "-".to_owned(),
-                (Some(Build::Faces | Build::OnlyFaces), n) => t!("Вершин: {} из 3", n),
-                (Some(_), _) => t!("Щёлкайте в 3D-виде").to_owned(),
-            };
-            f.label(92.0, 112.0, 160.0, &hint);
+            if f.check(95.0, 52.0, 140.0, t!("Спереди"), knife.facing) {
+                knife.facing ^= true;
+            }
+            f.group(6.0, 88.0, 251.0, 257.0, t!("Добавление/Применение"));
+            start = started(f, 106.0, b.on);
+            if let Some(button) = f.c.last.take() {
+                button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, b.on, t!("Пуск")));
+            }
+            let told = shape.told.map_or("-".to_owned(), |w| format!("- {} -", title(w)));
+            f.label(96.0, 112.0, 158.0, &told);
             let page = shape.extra_page;
-            let rect = f.at(12.0, 134.0, 240.0, 208.0);
-            f.tabs(rect, &[t!("Верш-Пол"), t!("Кость"), t!("Физ-Прив")], &mut shape.extra_page);
+            let rect = f.at(12.0, 137.0, 240.0, 208.0);
+            f.tabs(rect, &[t!("Верш-Пол"), t!("Кость"), t!("Физ - Прив")], &mut shape.extra_page);
             if page != shape.extra_page {
-                (view.wanted, view.build) = ([Build::Faces, Build::Bones, Build::BodyChain][shape.extra_page], None);
-            }
-            let radio = |f: &mut Form<'_>, x: f32, y: f32, w: f32, title: &str, what: Build, view: &mut crate::app::select::ViewTools| {
-                if f.radio(x, y, w, title, view.wanted == what) {
-                    view.wanted = what;
-                    view.build = view.build.and(Some(what));
-                    view.corners.clear();
-                }
-            };
-            let reset = f.at(190.0, 163.0, 53.0, 23.0);
-            if f.c.button(reset, t!("Сброс"), false, !view.corners.is_empty()).clicked() {
-                view.corners.clear();
+                work = Some(shape.works[shape.extra_page]);
             }
             match shape.extra_page {
-                0 => {
-                    radio(f, 24.0, 166.0, 164.0, t!("Вершины и полигоны"), Build::Faces, view);
-                    radio(f, 24.0, 190.0, 100.0, t!("Вершины"), Build::Vertices, view);
-                    radio(f, 24.0, 214.0, 66.0, t!("Полиг."), Build::OnlyFaces, view);
-                    if f.check(92.0, 213.0, 110.0, t!("Непрерывно"), view.strip) {
-                        view.strip ^= true;
-                    }
-                    if f.check(128.0, 189.0, 120.0, t!("К вершинам"), view.snap) {
-                        view.snap ^= true;
-                    }
-                    f.label(20.0, 245.0, 90.0, t!("Материалы:"));
-                    if f.press(166.0, 235.0, 78.0, 22.0, t!("Создать")) {
-                        let count = model.doc.pmx().materials.len();
-                        model.doc.edit("Добавить материал", Sections::MATERIALS, |p| {
-                            p.materials.push(pmx::Material { name: t!("материал{}", count), ..pmx::Material::default() });
-                        });
-                        model.reconcile();
-                        model.selection.material.set(Some(count));
-                    }
-                    let names = numbered(model.doc.pmx().materials.iter().map(|m| m.name.as_str()));
-                    let text = |i: usize| names[i].clone();
-                    let main = model.selection.material.primary();
-                    let chosen = |i: usize| main == Some(i);
-                    let rows = Rows {
-                        count: names.len(),
-                        text: &text,
-                        chosen: &chosen,
-                        main,
-                        reveal: false,
-                        marked: None,
-                        checks: None,
-                        colors: None,
-                        many: false,
-                    };
-                    let rect = f.at(22.0, 260.0, 220.0, 76.0);
-                    if let Some((i, _)) = f.c.list(t!("Материал новых граней"), rect, &rows, None) {
-                        model.selection.material.set(Some(i));
-                    }
-                }
-                1 => {
-                    radio(f, 24.0, 166.0, 160.0, t!("Серия костей"), Build::Bones, view);
-                    radio(f, 24.0, 190.0, 160.0, t!("Кость"), Build::Bone, view);
-                    radio(f, 24.0, 238.0, 76.0, t!("Тип:"), Build::BoneType, view);
-                    let types = [t!("Вращение"), t!("Вращение и движение"), "IK", t!("Кручение"), t!("Скрытая")].map(str::to_owned);
-                    if let Some(n) = f.combo(t!("Тип кости"), 101.0, 236.0, 134.0, &types, Some(shape.bone_type)) {
-                        shape.bone_type = n;
-                    }
-                    f.label(22.0, 262.0, 72.0, t!("Кость:"));
-                    let main = model.selection.bone.primary();
-                    f.name(96.0, 262.0, 149.0, or_dash(main.and_then(|b| model.doc.pmx().bones.get(b)).map(|b| b.name.as_str())));
-                    let names: Vec<String> = view
-                        .corners
-                        .iter()
-                        .filter(|_| view.build == Some(Build::Bones))
-                        .filter_map(|b| model.doc.pmx().bones.get(*b).map(|bone| format!("{b} : {}", bone.name)))
-                        .collect();
-                    let text = |i: usize| names[i].clone();
-                    let rows = Rows {
-                        count: names.len(),
-                        text: &text,
-                        chosen: &|_| false,
-                        main: None,
-                        reveal: false,
-                        marked: None,
-                        checks: None,
-                        colors: None,
-                        many: false,
-                    };
-                    let rect = f.at(22.0, 278.0, 171.0, 58.0);
-                    f.c.list(t!("Построенные кости"), rect, &rows, None);
-                }
-                _ => {
-                    radio(f, 24.0, 166.0, 162.0, t!("Цепочка каркас-привязка"), Build::BodyChain, view);
-                    radio(f, 24.0, 190.0, 104.0, t!("Каркас"), Build::Body, view);
-                    f.label(20.0, 213.0, 110.0, t!("Размер каркаса"));
-                    for (n, x) in [132.0, 170.0, 208.0].into_iter().enumerate() {
-                        let name = t!("Размер каркаса {}", ["X", "Y", "Z"][n]);
-                        if let Some(v) = f.num(&name, x, 210.0, 35.0, shape.body_size[n]) {
-                            shape.body_size[n] = v.max(0.0);
-                        }
-                    }
-                    let modes = [t!("Статич."), t!("Динамич."), t!("Оба типа")].map(str::to_owned);
-                    let kinds = [t!("Сфера"), t!("Куб"), t!("Капсула")].map(str::to_owned);
-                    let groups: Vec<String> = (1..=16).map(|g| g.to_string()).collect();
-                    for (n, title, what, items) in [
-                        (0, t!("Тип каркаса"), Build::BodyMode, &modes[..]),
-                        (1, t!("Форма каркаса"), Build::BodyShape, &kinds),
-                        (2, t!("Группа каркаса"), Build::BodyGroup, &groups),
-                    ] {
-                        let y = 238.0 + 24.0 * n as f32;
-                        radio(f, 24.0, y, 108.0, title, what, view);
-                        if let Some(i) = f.combo(&t!("Новое: {}", title), 133.0, y - 2.0, 104.0, items, Some(shape.body[n])) {
-                            shape.body[n] = i;
-                        }
-                    }
-                    radio(f, 24.0, 314.0, 84.0, t!("Привязки"), Build::Joint, view);
-                    radio(f, 109.0, 314.0, 138.0, t!("Связать каркасы"), Build::Link, view);
-                }
+                0 => corners_page(f, shape, b, model, &mut work),
+                1 => bones_page(f, shape, b, model, &mut work, &mut wish),
+                _ => bodies_page(f, shape, b, &mut work),
             }
-            f.group(6.0, 351.0, 251.0, 74.0, t!("Центр вращения камеры"));
-            f.label(15.0, 384.0, 60.0, t!("Центр:"));
-            let target: [f32; 3] = self.camera.target.into();
-            if let Some(typed) = f.row(t!("Центр камеры"), &[81.0, 135.0, 189.0], 381.0, 48.0, &target, 1.0) {
-                let mut at = target;
-                typed.put(&mut at);
-                self.camera.target = at.into();
-            }
+            f.group(6.0, 351.0, 251.0, 74.0, t!("Позиция курсора"));
+            f.label(15.0, 375.0, 59.0, t!("Текущая:"));
+            let place = b.cursor.map_or("( 0, 0, 0 )".to_owned(), |p| format!("( {:.2}, {:.2}, {:.2} )", p.x, p.y, p.z));
+            f.label(80.0, 375.0, 172.0, &place);
+            f.vector(15.0, 398.0, 60.0, t!("Центр:"));
+            let mut origin: [f32; 3] = b.origin.into();
+            wide_row(f, t!("Центр курсора"), ([81.0, 135.0, 189.0], 395.0, 48.0), &mut origin, 0.0);
+            b.origin = origin.into();
         });
-        if start {
-            view.build = if view.build.is_some() { None } else { Some(view.wanted) };
-        }
         self.dialogs.build = open;
-        if knife {
+        if cut {
             self.toggle_knife();
-            self.view.build = None;
         }
-        if !open {
-            self.view.build = None;
+        if start {
+            self.switch_builder(!self.builder.on);
         }
-        if self.view.build != before {
-            self.view.corners.clear();
-            if self.view.build.is_some() {
-                self.knife.on = false;
-            }
-            // То, по чему щёлкают, должно быть видно.
-            match self.view.build {
-                Some(Build::Faces | Build::Vertices | Build::OnlyFaces) => self.show_kind(Tab::Vertices),
-                Some(Build::BodyMode | Build::BodyShape | Build::BodyGroup | Build::Link) => self.show_kind(Tab::Bodies),
-                Some(_) => self.show_kind(Tab::Bones),
-                None => {}
-            }
+        if let Some(work) = work {
+            self.form.shape.works[self.form.shape.extra_page] = work;
+            self.set_work(work);
         }
-        if let Some(title) = wish {
-            self.run_command(title, ctx);
+        match wish {
+            Some(Wish::Run(command)) => drop(self.run_command(command, ctx)),
+            Some(Wish::Apply(work)) => self.apply_built(work),
+            Some(Wish::Unlink(whole)) => self.undo_series(whole),
+            None => {}
         }
-    }
-
-    /// Щелчок по кости или телу, пока включено «Расширенное редактирование».
-    pub(in crate::app) fn build_on(&mut self, build: Build, view: &PickView, at: Vec2) {
-        let bodies = matches!(build, Build::BodyMode | Build::BodyShape | Build::BodyGroup | Build::Link);
-        let (kind, list) = if bodies { (Tab::Bodies, List::Bodies) } else { (Tab::Bones, List::Bones) };
-        if !self.pick_object(kind, view, at, false) {
-            return;
-        }
-        let Some(target) = self.model.as_ref().and_then(|m| m.selection.get(list).primary()) else { return };
-        let previous = self.view.corners.last().copied();
-        let (body, size) = (self.form.shape.body, self.form.shape.body_size);
-        if build == Build::BoneType {
-            return self.set_bone_type(BONE_TYPES[self.form.shape.bone_type]);
-        }
-        let Some(model) = &mut self.model else { return };
-        use pmx_doc::ops::classic::{base_bodies, base_joints};
-        let sections = Sections::BODIES | Sections::JOINTS | Sections::FRAMES;
-        match build {
-            Build::Body | Build::BodyChain => {
-                let made = model.doc.edit("Построить тело", sections, |p| {
-                    let mode = if build == Build::BodyChain { pmx::BodyMode::Dynamic } else { pmx::BodyMode::Static };
-                    let made = base_bodies(p, &[target], mode).first().copied()?;
-                    if build == Build::Body && size.iter().any(|v| *v > 0.0) {
-                        p.rigid_bodies[made].size = size;
-                    }
-                    if let Some(previous) = previous.filter(|b| build == Build::BodyChain && *b < made) {
-                        let joint = base_joints(p, &[target]).first().copied()?;
-                        (p.joints[joint].body_a, p.joints[joint].body_b) = (previous as i32, made as i32);
-                    }
-                    Some(made)
-                });
-                self.view.corners = made.into_iter().collect();
-            }
-            Build::Joint => {
-                model.doc.edit("Построить соединение", sections, |p| base_joints(p, &[target]));
-            }
-            Build::Link => match previous.filter(|b| *b != target) {
-                Some(previous) => {
-                    model.doc.edit("Связать тела", sections, |p| {
-                        let (Some(a), Some(b)) = (p.rigid_bodies.get(previous), p.rigid_bodies.get(target)) else { return };
-                        let limit = 10f32.to_radians();
-                        let joint = pmx::Joint {
-                            name: b.name.clone(),
-                            name_en: b.name_en.clone(),
-                            body_a: previous as i32,
-                            body_b: target as i32,
-                            position: ((Vec3::from(a.position) + Vec3::from(b.position)) * 0.5).into(),
-                            angular_lower: [-limit; 3],
-                            angular_upper: [limit; 3],
-                            ..pmx::Joint::default()
-                        };
-                        p.joints.push(joint);
-                    });
-                    self.view.corners.clear();
-                }
-                None => self.view.corners = vec![target],
-            },
-            _ => {
-                model.doc.edit("Изменить тело", Sections::BODIES, |p| {
-                    let target = &mut p.rigid_bodies[target];
-                    match build {
-                        Build::BodyMode => {
-                            target.mode = [pmx::BodyMode::Static, pmx::BodyMode::Dynamic, pmx::BodyMode::DynamicWithBone][body[0]];
-                        }
-                        Build::BodyShape => {
-                            target.shape = [pmx::BodyShape::Sphere, pmx::BodyShape::Box, pmx::BodyShape::Capsule][body[1]];
-                        }
-                        _ => target.group = body[2] as u8,
-                    }
-                });
-            }
-        }
-        model.reconcile();
     }
 
     pub(in crate::app) fn old_figure(&mut self, ctx: &egui::Context) {
@@ -439,4 +250,204 @@ impl App {
             self.create_figure(turn);
         }
     }
+}
+
+enum Wish {
+    Run(&'static str),
+    Apply(Work),
+    /// Вернуть связи всей цепочки или одной последней кости.
+    Unlink(bool),
+}
+
+fn title(work: Work) -> &'static str {
+    match work {
+        Work::VertexFace => t!("Вершины и Полигоны"),
+        Work::Vertex => t!("Вершины"),
+        Work::Face => t!("Полиг."),
+        Work::BoneSeries => t!("Серия костей"),
+        Work::Bone => t!("Кость"),
+        Work::BoneRelation => t!("Серия (первичная-вторичная)"),
+        Work::BoneType => t!("Тип:"),
+        Work::BodyChain => t!("Цепочка каркас-привязка"),
+        Work::Body => t!("Добав. каркас"),
+        Work::BodyToBone => t!("Объед. см. кост."),
+        Work::BodyMode => t!("Тип каркаса"),
+        Work::BodyShape => t!("Форма каркаса"),
+        Work::BodyGroup => t!("Группа каркаса"),
+        Work::Joint => t!("Привязки"),
+        Work::JointToBodies => t!("Связь каркас-привязки"),
+    }
+}
+
+/// Переключатель режима; Shift+правая кнопка на нём возвращает список рядом к первой строке.
+fn choice(f: &mut Form<'_>, (x, y, w): (f32, f32, f32), what: Work, own: Work, work: &mut Option<Work>, list: Option<&mut usize>) {
+    if f.radio(x, y, w, title(what), own == what) {
+        *work = Some(what);
+    }
+    let back = f.c.last.as_ref().is_some_and(|r| r.secondary_clicked()) && f.c.ui.input(|i| i.modifiers.shift);
+    if let (true, Some(list)) = (back, list) {
+        *list = 0;
+    }
+}
+
+/// Три числа с меню копирования на подписи; Shift+правая кнопка на ней возвращает обычные.
+fn wide_row(f: &mut Form<'_>, name: &str, (xs, y, w): ([f32; 3], f32, f32), values: &mut [f32; 3], usual: f32) {
+    if f.tag.as_ref().is_some_and(|t| t.secondary_clicked()) && f.c.ui.input(|i| i.modifiers.shift) {
+        f.tag = None;
+        *values = [usual; 3];
+    }
+    let written = |v: f32| if (v * 10.0).round() / 10.0 == v { format!("{v:.1}") } else { number(v) };
+    if let Some(typed) = f.row_as(name, &xs, y, w, &*values, 1.0, &written) {
+        typed.put(values);
+    }
+}
+
+fn extended_menu(f: &mut Form<'_>, undo: [bool; 2], wish: &mut Option<Wish>) {
+    f.own_keys(undo, |title| *wish = Some(Wish::Run(title)));
+    f.menus(262.0, |ui| {
+        drop_menu(ui, "Действие|E", |ui| {
+            let mut ask = |ui: &mut Ui, text: &'static str, keys: &str, live: bool, made: Wish| {
+                if menu_row(ui, text, keys, None, live).clicked() {
+                    *wish = Some(made);
+                    ui.close();
+                }
+            };
+            ask(ui, "Отменить|U", "Ctrl+Z", undo[0], Wish::Run("Отменить"));
+            ask(ui, "Вернуть|R", "Ctrl+Y", undo[1], Wish::Run("Повторить"));
+            ui.separator();
+            sub(ui, "Кость|B", |ui| ask(ui, "Применить тип|M", "", true, Wish::Apply(Work::BoneType)));
+            sub(ui, "Каркас|D", |ui| {
+                ask(ui, "Применить режим|M", "", true, Wish::Apply(Work::BodyMode));
+                ask(ui, "Применить к схеме|K", "", true, Wish::Apply(Work::BodyShape));
+                ask(ui, "Применить к группе|G", "", true, Wish::Apply(Work::BodyGroup));
+            });
+        });
+    });
+}
+
+fn plain_rows<'a>(count: usize, text: &'a dyn Fn(usize) -> String, chosen: &'a dyn Fn(usize) -> bool, main: Option<usize>) -> Rows<'a> {
+    Rows { count, text, chosen, main, reveal: true, marked: None, checks: None, colors: None, many: false }
+}
+
+fn corners_page(f: &mut Form<'_>, shape: &mut Shape, b: &mut Builder, model: &mut OpenModel, work: &mut Option<Work>) {
+    let own = shape.works[0];
+    if f.press(189.0, 163.0, 46.0, 23.0, t!("Сброс")) {
+        b.vertices.clear();
+    }
+    choice(f, (24.0, 166.0, 160.0), Work::VertexFace, own, work, None);
+    choice(f, (24.0, 190.0, 118.0), Work::Vertex, own, work, None);
+    choice(f, (24.0, 214.0, 58.0), Work::Face, own, work, None);
+    if f.check(85.0, 214.0, 100.0, t!("Непрерывно"), b.strip) {
+        b.strip ^= true;
+    }
+    let text = |i: usize| b.vertices[i].to_string();
+    let rect = f.at(148.0, 189.0, 87.0, 27.0);
+    f.c.list(t!("Углы грани"), rect, &plain_rows(b.vertices.len(), &text, &|_| false, None), None);
+    f.label(20.0, 245.0, 90.0, t!("Материалы:"));
+    if f.press(179.0, 235.0, 63.0, 23.0, t!("Создать")) {
+        let count = model.doc.pmx().materials.len();
+        model.doc.edit("Добавить материал", Sections::MATERIALS, |p| {
+            let name = fresh(t!("Новый материал"), p.materials.iter().map(|m| m.name.as_str()));
+            p.materials.push(pmx::Material {
+                name,
+                diffuse: [1.0; 4],
+                ambient: [1.0; 3],
+                specular_power: 5.0,
+                flags: pmx::MaterialFlags::EDGE,
+                ..pmx::Material::default()
+            });
+        });
+        model.reconcile();
+        b.material = count;
+    }
+    let names = numbered(model.doc.pmx().materials.iter().map(|m| m.name.as_str()));
+    let text = |i: usize| names[i].clone();
+    let main = Some(b.material).filter(|m| *m < names.len()).or((!names.is_empty()).then_some(0));
+    let chosen = |i: usize| main == Some(i);
+    let rect = f.at(22.0, 260.0, 220.0, 76.0);
+    let rows = Rows { reveal: false, ..plain_rows(names.len(), &text, &chosen, main) };
+    if let Some((i, _)) = f.c.list(t!("Материал новых граней"), rect, &rows, None) {
+        b.material = i;
+    }
+}
+
+fn bones_page(f: &mut Form<'_>, shape: &mut Shape, b: &mut Builder, model: &OpenModel, work: &mut Option<Work>, wish: &mut Option<Wish>) {
+    let own = shape.works[1];
+    choice(f, (24.0, 166.0, 106.0), Work::BoneSeries, own, work, None);
+    let ink = std::mem::replace(&mut f.c.ink, Color32::BLUE);
+    f.label(132.0, 173.0, 13.0, "※");
+    f.label(145.0, 173.0, 100.0, t!("Порядок индексов"));
+    f.label(145.0, 185.0, 104.0, t!("может быть неверным"));
+    f.c.ink = ink;
+    choice(f, (24.0, 190.0, 97.0), Work::Bone, own, work, None);
+    choice(f, (24.0, 214.0, 220.0), Work::BoneRelation, own, work, None);
+    let types: Vec<String> = bone_types().iter().enumerate().map(|(n, name)| format!("{n} : {name}")).collect();
+    f.c.tints = super::kinds::bones();
+    if let Some(n) = f.combo(t!("Тип кости"), 101.0, 237.0, 134.0, &types, Some(b.bone_kind)) {
+        b.bone_kind = n;
+    }
+    f.c.tints.clear();
+    choice(f, (24.0, 238.0, 71.0), Work::BoneType, own, work, Some(&mut b.bone_kind));
+    f.label(22.0, 261.0, 72.0, t!("Кость:"));
+    let bones = &model.doc.pmx().bones;
+    f.name(96.0, 261.0, 149.0, or_dash(b.bone.and_then(|i| bones.get(i)).map(|b| b.name.as_str())));
+    let names: Vec<String> = b.bones.iter().filter_map(|i| bones.get(*i)).map(|b| b.name.clone()).collect();
+    let text = |i: usize| names[i].clone();
+    let last = names.len().checked_sub(1);
+    let rect = f.at(22.0, 276.0, 171.0, 64.0);
+    f.c.list(t!("Построенные кости"), rect, &plain_rows(names.len(), &text, &|i| Some(i) == last, last), None);
+    if f.press(197.0, 276.0, 46.0, 20.0, t!("Прим.")) {
+        b.clear();
+    }
+    if f.press(197.0, 298.0, 46.0, 20.0, t!("Сброс")) {
+        *wish = Some(Wish::Unlink(true));
+    }
+    if f.press(197.0, 320.0, 46.0, 20.0, t!("Удал.")) {
+        *wish = Some(Wish::Unlink(false));
+    }
+}
+
+fn bodies_page(f: &mut Form<'_>, shape: &mut Shape, b: &mut Builder, work: &mut Option<Work>) {
+    let own = shape.works[2];
+    if f.press(195.0, 163.0, 46.0, 25.0, t!("Сброс")) {
+        b.clear();
+    }
+    choice(f, (24.0, 166.0, 166.0), Work::BodyChain, own, work, None);
+    choice(f, (24.0, 190.0, 98.0), Work::Body, own, work, None);
+    f.vector(125.0, 192.0, 118.0, t!("Размер каркаса"));
+    wide_row(f, t!("Размер каркаса"), ([132.0, 170.0, 208.0], 206.0, 35.0), &mut b.size, 1.0);
+    choice(f, (24.0, 214.0, 106.0), Work::BodyToBone, own, work, None);
+    let counted = |names: [&str; 3]| -> Vec<String> { names.iter().enumerate().map(|(n, name)| format!("{n} : {name}")).collect() };
+    let groups: Vec<String> = (1..=16).map(|g| format!("G{g}")).collect();
+    for (n, what, (x, w), items, tints) in [
+        (0, Work::BodyMode, (121.0, 114.0), counted([t!("Статич."), t!("Динамич."), t!("Оба типа")]), super::kinds::modes()),
+        (1, Work::BodyShape, (121.0, 114.0), counted([t!("Сфера"), t!("Куб"), t!("Капсула")]), super::kinds::shapes()),
+        (2, Work::BodyGroup, (142.0, 93.0), groups, super::kinds::groups()),
+    ] {
+        let y = 238.0 + 24.0 * n as f32;
+        f.c.tints = tints;
+        if let Some(i) = f.combo(&t!("Новое: {}", title(what)), x, y - 1.0, w, &items, Some(b.body[n])) {
+            b.body[n] = i;
+        }
+        f.c.tints.clear();
+        choice(f, (24.0, y, x - 26.0), what, own, work, Some(&mut b.body[n]));
+    }
+    choice(f, (24.0, 316.0, 78.0), Work::Joint, own, work, None);
+    choice(f, (103.0, 316.0, 146.0), Work::JointToBodies, own, work, None);
+}
+
+/// Виды костей, как их называл PMD.
+fn bone_types() -> [&'static str; 10] {
+    [
+        t!("Вращение"),
+        t!("Перемещение / вращение"),
+        t!("ИК"),
+        t!("Неизвестно"),
+        t!("ИК под влиянием (вращ)"),
+        t!("Под влиянием вращения"),
+        t!("Присоединена к ИК"),
+        t!("Скрытая"),
+        t!("Кручения"),
+        t!("Вращение связи"),
+    ]
 }

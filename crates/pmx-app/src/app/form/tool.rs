@@ -2,6 +2,7 @@
 //! стоят по координатам PMX Editor.
 
 use super::*;
+use crate::app::legacy::{SUBMENU, menu_row, split, titled};
 
 /// Что сделали с ручкой, которую тянут.
 pub(super) enum Pull {
@@ -73,7 +74,45 @@ pub(super) fn fields(ui: &mut Ui, origin: egui::Pos2, draw: impl FnOnce(&mut For
     draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None });
 }
 
+/// Пункт, за которым открывается вложенное меню.
+pub(super) fn sub(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut Ui)) {
+    let row = menu_row(ui, label, SUBMENU, None, true);
+    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        draw(ui);
+    });
+}
+
+/// Меню окна: «Правка|E» — подпись с подчёркнутой буквой, которая открывает его с Alt.
+pub(super) fn drop_menu(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut Ui)) {
+    let (name, key) = split(label);
+    let shown = ui.menu_button(titled(name, key, Color32::BLACK), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        draw(ui);
+    });
+    shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let own = ui.ctx().viewport_id() != egui::ViewportId::ROOT;
+    if own && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
+        egui::Popup::toggle_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
+    }
+}
+
 impl Form<'_> {
+    /// Нажато ли сочетание с Ctrl в отдельном окне; внутри главного его слышит оно само.
+    pub(super) fn own_key(&mut self, key: egui::Key) -> bool {
+        self.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT && self.c.ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
+    }
+
+    /// Ctrl+Z и Ctrl+Y окна.
+    pub(super) fn own_keys(&mut self, [undo, redo]: [bool; 2], mut run: impl FnMut(&'static str)) {
+        if self.own_key(egui::Key::Z) && undo {
+            run("Отменить");
+        }
+        if self.own_key(egui::Key::Y) && redo {
+            run("Повторить");
+        }
+    }
+
     /// Полоса меню вверху окна.
     pub(super) fn menus(&mut self, width: f32, draw: impl FnOnce(&mut Ui)) {
         self.menus_at(4.0, width - 8.0, draw);

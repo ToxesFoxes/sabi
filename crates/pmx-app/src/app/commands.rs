@@ -534,7 +534,7 @@ impl App {
 
     fn choose_none(&mut self) {
         if self.knife.on {
-            self.knife = Knife::default();
+            (self.knife.on, self.knife.from) = (false, None);
             return;
         }
         let list = if self.on_mesh() { None } else { self.tab.list() };
@@ -585,9 +585,12 @@ impl App {
     }
 
     pub(super) fn toggle_knife(&mut self) {
-        self.knife = Knife { on: !self.knife.on, from: None };
+        (self.knife.on, self.knife.from) = (!self.knife.on, None);
         if self.knife.on {
-            self.show_vertices();
+            self.switch_builder(false);
+            if !self.legacy() {
+                self.show_vertices();
+            }
         }
     }
 
@@ -911,6 +914,8 @@ pub(super) struct Question {
 pub(super) struct Knife {
     pub on: bool,
     pub from: Option<egui::Pos2>,
+    /// Резать только грани, повёрнутые к зрителю (прежний вид).
+    pub facing: bool,
 }
 
 #[cfg(test)]

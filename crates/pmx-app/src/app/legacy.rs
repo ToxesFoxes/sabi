@@ -886,7 +886,7 @@ impl App {
         let Told::Button = told;
         // Пока красят веса, режут или строят, выбирать нечем.
         let painting = self.vertex_tools.brush;
-        let taken = (painting || self.knife.on || self.view.build.is_some())
+        let taken = (painting || self.knife.on || self.builder.on)
             && (TOOLS.contains(&title) || title == "Показывать манипулятор" || (painting && title.starts_with("Работать с")));
         let enabled = (command.ready)(self) && !taken;
         if flat_button(ui, face, &t!("Кнопка: {}", name), tip, on, enabled).clicked() {

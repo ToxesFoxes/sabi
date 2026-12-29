@@ -82,15 +82,6 @@ pub(super) enum NewBone {
     Link,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BoneType {
-    Turns,
-    Moves,
-    Ik,
-    Twist,
-    Hidden,
-}
-
 /// Дописать в морф строки с этими объектами.
 pub(super) fn add_targets(p: &mut Pmx, morph: usize, targets: &[usize]) {
     use pmx::MorphOffsets as M;
@@ -547,28 +538,6 @@ impl App {
         self.say(t!("{}: {}", crate::i18n::tr(label), count));
     }
 
-    /// Сделать выбранные кости такими, какими их различал формат PMD.
-    pub(super) fn set_bone_type(&mut self, kind: BoneType) {
-        use pmx::BoneFlags as F;
-        let chosen = self.selected_all(List::Bones);
-        self.edit("Тип кости", Sections::BONES, |p| {
-            for i in chosen {
-                let bone = &mut p.bones[i];
-                bone.flags.set(F::ROTATABLE | F::ENABLED, true);
-                bone.flags.set(F::VISIBLE, kind != BoneType::Hidden);
-                bone.flags.set(F::MOVABLE, matches!(kind, BoneType::Moves | BoneType::Ik));
-                bone.flags.set(F::IK, kind == BoneType::Ik);
-                bone.flags.set(F::FIXED_AXIS, kind == BoneType::Twist);
-                if kind == BoneType::Ik && bone.ik.links.is_empty() && bone.ik.loop_count == 0 {
-                    (bone.ik.loop_count, bone.ik.limit_angle) = (40, 2.0);
-                }
-                if kind == BoneType::Twist && bone.fixed_axis == [0.0; 3] {
-                    bone.fixed_axis = [1.0, 0.0, 0.0];
-                }
-            }
-        });
-    }
-
     /// Новый объект на месте выбранного или в конце списка.
     pub(super) fn add_at(&mut self, list: List, tail: bool) {
         let Some(model) = &mut self.model else { return };
@@ -750,6 +719,7 @@ impl App {
         }
         self.tag_rows = None;
         (d.build, self.view.build) = (false, None);
+        self.switch_builder(false);
         self.sculpt = None;
         self.windows = Default::default();
         (self.classic.archive_open, self.classic.clearing) = (false, false);

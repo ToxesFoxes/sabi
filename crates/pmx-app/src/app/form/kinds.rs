@@ -80,6 +80,22 @@ pub(super) fn panels() -> Vec<Color32> {
     PANELS[1..].iter().copied().map(rgb).collect()
 }
 
+pub(super) fn bones() -> Vec<Color32> {
+    BONES.map(rgb).into()
+}
+
+pub(super) fn modes() -> Vec<Color32> {
+    MODES.map(rgb).into()
+}
+
+pub(super) fn shapes() -> Vec<Color32> {
+    [[200, 255, 200], [255, 200, 200], [200, 200, 255]].map(rgb).into()
+}
+
+pub(super) fn groups() -> Vec<Color32> {
+    GROUPS.map(rgb).into()
+}
+
 pub(super) fn joints() -> Vec<Color32> {
     JOINTS.map(rgb).into()
 }

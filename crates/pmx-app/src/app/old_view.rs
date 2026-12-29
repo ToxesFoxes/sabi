@@ -550,6 +550,10 @@ impl App {
                 self.old_home(pane);
             }
         }
+        if self.builder.on && self.model.is_some() {
+            let press = (over && pressed[0], down[0], pressed[1]);
+            return self.build_mouse(ui, view, local, over, press);
+        }
         if !free || self.model.is_none() {
             return;
         }
@@ -815,13 +819,37 @@ impl App {
     }
 
     /// Щелчок: каждый включённый вид объектов выбирается сам по себе.
-    fn point_select(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
+    /// Ближайшее к мыши среди объектов этого вида, если она на нём стоит.
+    pub(super) fn old_under(&self, kind: usize, view: &PickView, at: Vec2) -> Option<usize> {
         let near = |list: &[(usize, Vec2)]| list.iter().min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at))).copied();
-        if self.view.kinds[0] {
+        if kind == 0 {
             let reach = (self.settings.show().dot_size * 0.5 + 1.0).max(3.0);
-            let found = near(&self.old_vertices(view)).filter(|(_, p)| p.distance(at) <= reach);
+            return near(&self.old_vertices(view)).filter(|(_, p)| p.distance(at) <= reach).map(|f| f.0);
+        }
+        let centres = self.old_centres(kind, view);
+        if kind == 2 {
+            return near(&centres).filter(|(_, p)| (*p - at).abs().max_element() <= 5.0).map(|f| f.0);
+        }
+        let (origin, direction) = view.ray(at);
+        let half = self.settings.show().old.joint_size * 0.5;
+        let (bodies, joints) = shown_physics(self.model.as_ref()?.doc.pmx(), self.playback.as_ref());
+        near(&centres).map(|f| f.0).filter(|i| {
+            if kind == 3 {
+                return shapes::body_hit(&bodies[*i], origin, direction).is_some();
+            }
+            let j = &joints[*i];
+            let size = [half; 3];
+            let cube =
+                pmx::RigidBody { shape: pmx::BodyShape::Box, size, position: j.position, rotation: j.rotation, ..Default::default() };
+            shapes::body_hit(&cube, origin, direction).is_some()
+        })
+    }
+
+    fn point_select(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
+        if self.view.kinds[0] {
+            let found = self.old_under(0, view, at);
             if let Some(model) = &mut self.model {
-                model.select_vertices(found.map(|f| f.0), mode);
+                model.select_vertices(found, mode);
             }
         }
         if self.view.kinds[2] {
@@ -834,25 +862,11 @@ impl App {
             self.old_pick(List::Bones, under.get(next).map(|f| f.0).into_iter().collect(), mode);
         }
         self.click_anchor(view, at, mode);
-        let (origin, direction) = view.ray(at);
         for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
-            if !self.view.kinds[kind] {
-                continue;
+            if self.view.kinds[kind] {
+                let hit = self.old_under(kind, view, at);
+                self.old_pick(list, hit.into_iter().collect(), mode);
             }
-            let half = self.settings.show().old.joint_size * 0.5;
-            let Some(model) = &self.model else { return };
-            let (bodies, joints) = shown_physics(model.doc.pmx(), self.playback.as_ref());
-            let hit = near(&self.old_centres(kind, view)).map(|f| f.0).filter(|i| {
-                if kind == 3 {
-                    return shapes::body_hit(&bodies[*i], origin, direction).is_some();
-                }
-                let j = &joints[*i];
-                let size = [half; 3];
-                let cube =
-                    pmx::RigidBody { shape: pmx::BodyShape::Box, size, position: j.position, rotation: j.rotation, ..Default::default() };
-                shapes::body_hit(&cube, origin, direction).is_some()
-            });
-            self.old_pick(list, hit.into_iter().collect(), mode);
         }
     }
 
@@ -944,7 +958,7 @@ impl App {
         let red = egui::Stroke::new(1.0, Color32::RED);
         let gray = egui::Stroke::new(1.0, Color32::from_gray(127));
         match (self.view.tool, &self.old.press, pointer) {
-            (SelectTool::Circle | SelectTool::Ring, _, Some(at)) if self.view.build.is_none() => {
+            (SelectTool::Circle | SelectTool::Ring, _, Some(at)) if !self.builder.on => {
                 painter.circle_stroke(at, self.view.radius, red);
                 painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], red);
                 painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], red);
