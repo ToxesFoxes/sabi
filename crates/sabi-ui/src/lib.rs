@@ -3,6 +3,7 @@
 #[macro_use]
 pub mod i18n;
 pub mod classic;
+pub mod color;
 pub mod crash;
 pub mod dock;
 pub mod icons;

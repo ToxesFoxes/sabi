@@ -8,7 +8,7 @@ use pmx_render::glam::Vec3;
 
 use super::super::legacy::menu_row;
 use super::super::stage::Act;
-use super::tool::{fields, tool};
+use super::tool::{self, Item, drop_rows, fields, tool};
 use super::*;
 
 pub(in crate::app) const WIDTH: f32 = 289.0;
@@ -77,7 +77,8 @@ pub(in crate::app) struct Fields {
     /// Ускорение, множитель и направление тяжести.
     pub gravity: (f32, f32, [f32; 3]),
     chosen: Option<usize>,
-    list_path: Option<PathBuf>,
+    /// Обычный список уже прочитан.
+    listed: bool,
 }
 
 impl Default for Fields {
@@ -103,7 +104,7 @@ impl Default for Fields {
             top: [0.0; 2],
             gravity: (9.81, 10.0, [0.0, -1.0, 0.0]),
             chosen: None,
-            list_path: None,
+            listed: false,
         }
     }
 }
@@ -693,41 +694,40 @@ impl App {
             Drop,
             DropAll,
         }
-        const FILE: [(&str, &str, Ask); 5] = [
-            ("Открыть движения VMD...|V", "Ctrl+V", Ask::Open),
-            ("Сохранить список|S", "Ctrl+S", Ask::Save),
-            ("Сохранить список как...|W", "Ctrl+W", Ask::SaveAs),
-            ("Обновить|L", "Ctrl+L", Ask::Reload),
-            ("Загрузить список...|O", "Ctrl+O", Ask::Load),
+        const FILE: [Item<Ask>; 7] = [
+            Item::Row("Открыть движения VMD…|A", "Ctrl+V", None, true, Ask::Open),
+            Item::Line,
+            Item::Row("Сохранить список|S", "Ctrl+S", None, true, Ask::Save),
+            Item::Row("Сохранить список как…|W", "Ctrl+W", None, true, Ask::SaveAs),
+            Item::Line,
+            Item::Row("Обновить|R", "Ctrl+L", None, true, Ask::Reload),
+            Item::Row("Загрузить список…|L", "Ctrl+O", None, true, Ask::Load),
         ];
-        const ROW_MENU: [(&str, &str, Ask); 6] = [
-            ("Выбрать", "", Ask::Run),
-            ("Поднять", "Ctrl+ArrowUp", Ask::Up),
-            ("Опустить", "Ctrl+ArrowDown", Ask::Down),
-            ("В начало", "Ctrl+T", Ask::First),
-            ("Удалить", "Delete", Ask::Drop),
-            ("Удалить всё", "Ctrl+Delete", Ask::DropAll),
-        ];
+        let standard = self.motion_list();
         let Some(mut stage) = self.stage.take() else { return };
         let mut open = stage.form.motions;
-        let mut ask = None;
+        let (mut ask, mut dropped) = (None, Vec::<PathBuf>::new());
+        let first = open && !std::mem::replace(&mut stage.form.listed, true);
         if open {
-            let names: Vec<String> = stage.clips.iter().map(|c| c.name.clone()).collect();
+            let names: Vec<String> = stage.clips.iter().enumerate().map(|(n, c)| format!("{n} : {}", c.name)).collect();
             let form = &mut stage.form;
             form.chosen = form.chosen.filter(|c| *c < names.len());
             let running = stage.clip.filter(|_| stage.motion);
             tool(ctx, t!("Список движений VMD"), vec2(445.0, 261.0), &mut open, |f| {
-                f.menus(445.0, |ui| {
-                    ui.menu_button(t!("Файл"), |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (label, keys, what) in FILE {
-                            if menu_row(ui, label, keys, None, true).clicked() {
-                                ask = Some(what);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
+                f.menus(445.0, |ui| drop_rows(ui, "Файл|F", &FILE, &mut ask));
+                f.hot(&FILE, &mut ask);
+                let (one, any) = (form.chosen, !names.is_empty());
+                let row_menu = [
+                    Item::Row("Выбрать|E", "", None, one.is_some(), Ask::Run),
+                    Item::Line,
+                    Item::Row("Поднять|U", "Ctrl+Up", None, one.is_some_and(|n| n > 0), Ask::Up),
+                    Item::Row("Опустить|D", "Ctrl+Down", None, one.is_some_and(|n| n + 1 < names.len()), Ask::Down),
+                    Item::Row("В начало|T", "Ctrl+T", None, one.is_some_and(|n| n > 0), Ask::First),
+                    Item::Line,
+                    Item::Row("Удалить|R", "Delete", None, one.is_some(), Ask::Drop),
+                    Item::Row("Удалить всё|G", "Ctrl+Delete", None, any, Ask::DropAll),
+                ];
+                f.hot(&row_menu, &mut ask);
                 let rect = f.at(12.0, 36.0, 196.0, 208.0);
                 let (text, now) = (|i: usize| names[i].clone(), form.chosen);
                 let chosen = |i: usize| now == Some(i);
@@ -743,29 +743,22 @@ impl App {
                     colors: None,
                     many: false,
                 };
-                let mut menu = |ui: &mut Ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (label, keys, what) in ROW_MENU {
-                        if menu_row(ui, label, keys, None, true).clicked() {
-                            ask = Some(what);
-                            ui.close();
-                        }
-                    }
-                };
+                let mut picked = None;
+                let mut menu = |ui: &mut Ui| tool::rows(ui, &row_menu, &mut picked);
                 if let Some((i, _)) = f.c.list(t!("Движения"), rect, &rows, Some(&mut menu)) {
                     form.chosen = Some(i);
                 }
                 if f.c.doubled.take().is_some() {
                     ask = Some(Ask::Run);
                 }
-                // Клавиши окна действуют, пока мышь над ним.
-                let over = f.c.ui.ui_contains_pointer() && !f.c.ui.ctx().text_edit_focused();
-                for (_, keys, what) in FILE.into_iter().chain(ROW_MENU) {
-                    let Some((modifiers, key)) = super::super::commands::parse_keys(keys).filter(|_| over) else { continue };
-                    if super::super::screen::pressed(ctx, modifiers, key) {
-                        ask = Some(what);
-                    }
+                ask = picked.or(ask);
+                if f.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT
+                    && one.is_some()
+                    && f.c.ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    ask = Some(Ask::Run);
                 }
+                dropped = f.c.ui.input(|i| i.raw.dropped_files.iter().map(|d| d.path().to_owned()).collect());
                 f.group(223.0, 36.0, 210.0, 213.0, t!("Информация VMD"));
                 let clip = form.chosen.and_then(|c| stage.clips.get(c));
                 f.label(228.0, 61.0, 60.0, t!("Имя:"));
@@ -788,25 +781,46 @@ impl App {
         stage.form.motions = open;
         let chosen = stage.form.chosen;
         self.stage = Some(stage);
-        let lists = || rfd::FileDialog::new().add_filter(t!("Список движений"), &["txt"]);
+        // Список, сохранённый как обычный, открывается вместе с окном.
+        if first && let Some(path) = standard.clone().filter(|p| p.is_file()) {
+            self.load_clips(path);
+        }
+        for path in dropped {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
+                self.load_clips(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vmd")) {
+                self.list_clip(path);
+            }
+        }
+        let folder = standard.as_deref().and_then(Path::parent).filter(|p| p.is_dir());
+        let lists = || {
+            let dialog = rfd::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+            folder.map_or(dialog.clone(), |folder| dialog.set_directory(folder))
+        };
         match ask {
             None => {}
             Some(Ask::Open) => {
-                let picked = self.dialog_here().add_filter(t!("Движения VMD"), &["vmd"]).pick_files();
-                picked.into_iter().flatten().for_each(|path| {
-                    self.add_clip(path);
-                });
+                if let Some(path) = self.dialog_here().add_filter(t!("Движения VMD"), &["vmd"]).pick_file() {
+                    self.list_clip(path);
+                }
             }
-            Some(what @ (Ask::Save | Ask::SaveAs)) => {
-                let known = self.stage.as_ref().and_then(|s| s.form.list_path.clone()).filter(|_| what == Ask::Save);
-                if let Some(path) = known.or_else(|| lists().set_file_name("vmdlist.txt").save_file()) {
+            Some(Ask::Save) => {
+                if let Some(path) = standard {
+                    self.confirm(t!("Сохранить в стандартном списке?"), ctx, move |a, _| a.save_clips(path));
+                }
+            }
+            Some(Ask::SaveAs) => {
+                if let Some(path) = lists().save_file() {
                     self.save_clips(path);
                 }
             }
             Some(Ask::Reload) => {
-                if let Some(path) = self.stage.as_ref().and_then(|s| s.form.list_path.clone()) {
-                    self.load_clips(path);
-                }
+                self.confirm(t!("Вернуть список в исходное состояние?"), ctx, move |a, _| {
+                    a.forget_clips();
+                    if let Some(path) = standard.filter(|p| p.is_file()) {
+                        a.load_clips(path);
+                    }
+                })
             }
             Some(Ask::Load) => {
                 if let Some(path) = lists().pick_file() {
@@ -818,10 +832,7 @@ impl App {
                     self.start_clip(at);
                 }
             }
-            Some(Ask::DropAll) => self.stage_mut(|s| {
-                s.clips.clear();
-                (s.clip, s.motion, s.form.chosen) = (None, false, None);
-            }),
+            Some(Ask::DropAll) => self.confirm(t!("Удалить всё?"), ctx, |a, _| a.forget_clips()),
             Some(what) => {
                 if let Some(at) = chosen {
                     self.stage_mut(|s| {
@@ -856,7 +867,7 @@ impl App {
         let Some(stage) = &self.stage else { return };
         let text: String = stage.clips.iter().map(|c| format!("{}\r\n", c.path.display())).collect();
         match std::fs::write(&path, mmd_format::text::encode_sjis(&text, usize::MAX)) {
-            Ok(()) => self.stage_mut(|s| s.form.list_path = Some(path)),
+            Ok(()) => {}
             Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
         }
     }
@@ -866,14 +877,32 @@ impl App {
             Ok(bytes) => bytes,
             Err(e) => return self.error = Some(format!("{}: {e}", file_name(&path))),
         };
+        let text = mmd_format::text::decode_any(&bytes);
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
+            // Пропавшие файлы редактор молча пропускал, а короткие имена считал от папки списка.
+            let file = path.parent().map_or_else(|| PathBuf::from(line), |folder| folder.join(line));
+            if file.is_file() {
+                self.list_clip(file);
+            }
+        }
+    }
+
+    /// Обычный список движений: лежит рядом с настройками.
+    fn motion_list(&self) -> Option<PathBuf> {
+        Some(self.data_folder.as_ref()?.join("VmdList.txt"))
+    }
+
+    /// Добавить движение в список, если его там ещё нет.
+    fn list_clip(&mut self, path: PathBuf) {
+        if !self.stage.as_ref().is_some_and(|s| s.clips.iter().any(|c| c.path == path)) {
+            self.add_clip(path);
+        }
+    }
+
+    fn forget_clips(&mut self) {
         self.stage_mut(|s| {
             s.clips.clear();
             (s.clip, s.motion, s.form.chosen) = (None, false, None);
         });
-        let text = mmd_format::text::decode_any(&bytes);
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
-            self.add_clip(PathBuf::from(line));
-        }
-        self.stage_mut(|s| s.form.list_path = Some(path));
     }
 }

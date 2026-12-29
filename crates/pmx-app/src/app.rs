@@ -1,6 +1,6 @@
 mod anchors;
 mod asks;
-mod bridge;
+pub(crate) mod bridge;
 mod build;
 mod classic;
 mod commands;
@@ -711,6 +711,8 @@ pub struct App {
     settings: Settings,
     /// Куда записывать настройки; `None` — никуда (проверочный запуск).
     settings_path: Option<PathBuf>,
+    /// Папка с данными программы: её знают и дочерние окна, которые настроек не пишут.
+    data_folder: Option<PathBuf>,
     timeline: timeline::Timeline,
     updates: updates::Updates,
     autosaved_at: Instant,
@@ -893,6 +895,7 @@ impl App {
             physics_enabled: true,
             floor_enabled: settings.floor,
             settings,
+            data_folder: launch.settings.as_deref().and_then(Path::parent).map(Path::to_owned),
             settings_path: launch.settings,
             pose_serial: 0,
             preview: None,

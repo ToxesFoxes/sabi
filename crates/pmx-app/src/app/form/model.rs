@@ -312,15 +312,12 @@ fn picture(
 /// Образец цвета: нажатие открывает выбор.
 fn swatch(form: &mut Form<'_>, name: &str, x: f32, y: f32, color: [f32; 3]) -> Option<[f32; 3]> {
     let rect = form.at(x, y, 37.0, 19.0);
-    let mut child = form.c.ui.new_child(egui::UiBuilder::new().id_salt(("образец", name)).max_rect(rect));
-    child.spacing_mut().interact_size = rect.size();
-    child.spacing_mut().button_padding = egui::Vec2::ZERO;
-    let mut next = color;
-    let response = child.add_enabled_ui(form.on, |ui| ui.color_edit_button_rgb(&mut next)).inner;
+    let id = form.c.ui.scope_id().with(("образец", name));
+    let mut next = sabi_ui::color::bytes(color);
+    let response = sabi_ui::color::swatch(form.c.ui, id, rect, form.on, &mut next);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    form.c.ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
     form.c.last = Some(response.clone());
-    (response.changed() && next != color).then_some(next)
+    response.changed().then(|| sabi_ui::color::shares(next))
 }
 
 pub(super) fn material(

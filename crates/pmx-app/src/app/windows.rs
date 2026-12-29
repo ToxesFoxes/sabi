@@ -118,6 +118,7 @@ impl App {
         self.welcome_ui(ctx);
         self.send_ui(ctx);
         self.bridge_ui(ctx);
+        self.old_launcher(ctx);
         crate::pane::owned(ctx, Some(screen::view_window_id()));
         if self.legacy() {
             self.old_effects(ctx);

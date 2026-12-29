@@ -5,6 +5,7 @@ use pmx_doc::merge::MergeOptions;
 
 use super::tool::tool;
 use super::*;
+use crate::app::bridge::OldPlugin;
 
 /// Что берут из файла.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +51,27 @@ impl Size {
 pub(in crate::app) struct Port {
     import: Option<Import>,
     export: Option<Export>,
+    /// Файл умеют несколько плагинов: выбирают один.
+    pick: Option<Pick>,
+    /// Файлы, которые читает плагин, и уже прочитанные модели.
+    reading: Option<(Import, OldPlugin, Vec<Pmx>)>,
+}
+
+struct Pick {
+    plugins: Vec<OldPlugin>,
+    chosen: usize,
+    then: After,
+}
+
+enum After {
+    Import(Import),
+    Export(Export),
+}
+
+impl Port {
+    pub(in crate::app) fn asks(&self) -> bool {
+        self.import.is_some() || self.export.is_some() || self.pick.is_some()
+    }
 }
 
 struct Import {
@@ -75,7 +97,11 @@ fn is(path: &Path, kinds: &[&str]) -> bool {
 
 impl App {
     pub(in crate::app) fn import_dialog(&mut self) {
-        let dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS).add_filter(t!("Все файлы"), &["*"]);
+        let mut dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS);
+        for (title, end) in self.plugin_formats("import") {
+            dialog = dialog.add_filter(title, &[end]);
+        }
+        dialog = dialog.add_filter(t!("Все файлы"), &["*"]);
         if let Some(paths) = dialog.pick_files() {
             self.import_files(paths, true);
         }
@@ -87,6 +113,9 @@ impl App {
         let mut dialog = self.dialog_here().set_file_name(name);
         for (title, extension) in [("X (*.x)", "x"), ("PMX (*.pmx)", "pmx"), ("PMD (*.pmd)", "pmd"), ("OBJ (*.obj)", "obj")] {
             dialog = dialog.add_filter(title, &[extension]);
+        }
+        for (title, end) in self.plugin_formats("export") {
+            dialog = dialog.add_filter(title, &[end]);
         }
         if let Some(path) = dialog.save_file() {
             self.export_file(path);
@@ -112,7 +141,7 @@ impl App {
             self.load_motion(paths.swap_remove(0));
         } else if is(first, &["vpd"]) {
             self.load_pose(paths.swap_remove(0));
-        } else if is(first, &mmd_format::MODEL_EXTENSIONS) || is(first, &["zip"]) {
+        } else if is(first, &mmd_format::MODEL_EXTENSIONS) || is(first, &["zip"]) || !self.plugins_for("import", first).is_empty() {
             let way = if add || paths.len() > 1 { Way::Add } else { Way::New };
             // Чтение .x уже увеличивает его вдесятеро, как это делало окно импорта.
             let size = Size::new(if is(first, &["x"]) { 1 } else { 0 });
@@ -121,6 +150,7 @@ impl App {
     }
 
     pub(in crate::app) fn port_ui(&mut self, ctx: &egui::Context) {
+        self.port_pick(ctx);
         if let Some(mut ask) = self.port.import.take() {
             let (mut open, mut done) = (true, None);
             tool(ctx, t!("Параметры импорта"), vec2(379.0, 230.0), &mut open, |f| {
@@ -180,14 +210,106 @@ impl App {
                 }
             });
             match done {
-                Some(true) => self.put_out(&ask),
+                Some(true) => self.put_out(ask),
                 None if open => self.port.export = Some(ask),
                 _ => {}
             }
         }
     }
 
-    fn put_out(&mut self, ask: &Export) {
+    /// Окно выбора плагина, когда формат умеют несколько.
+    pub(in crate::app) fn port_pick(&mut self, ctx: &egui::Context) {
+        let Some(mut pick) = self.port.pick.take() else { return };
+        let (mut open, mut done) = (true, false);
+        tool(ctx, t!("Импорт/Экспорт выделения"), vec2(297.0, 139.0), &mut open, |f| {
+            let rows = Rows {
+                count: pick.plugins.len(),
+                text: &|n| pick.plugins[n].menu.clone(),
+                chosen: &|n| n == pick.chosen,
+                main: Some(pick.chosen),
+                reveal: false,
+                marked: None,
+                checks: None,
+                colors: None,
+                many: false,
+            };
+            let rect = f.at(12.0, 12.0, 273.0, 88.0);
+            let picked = f.c.list(t!("Плагины формата"), rect, &rows, None);
+            if let Some((n, _)) = picked {
+                pick.chosen = n;
+            }
+            done = f.press(210.0, 106.0, 75.0, 23.0, "OK");
+        });
+        if !done && open {
+            self.port.pick = Some(pick);
+            return;
+        }
+        // Закрытое без ответа окно значит первый плагин.
+        let plugin = pick.plugins.swap_remove(if done { pick.chosen } else { 0 });
+        match pick.then {
+            After::Import(ask) => self.read_by_plugin(ask, plugin),
+            After::Export(ask) => self.write_by_plugin(&ask, &plugin),
+        }
+    }
+
+    fn read_by_plugin(&mut self, ask: Import, plugin: OldPlugin) {
+        let (path, class) = plugin.place();
+        let file = ask.paths[0].clone();
+        self.old_import(path, class, &file);
+        self.port.reading = Some((ask, plugin, Vec::new()));
+    }
+
+    pub(in crate::app) fn waits_import(&self) -> bool {
+        self.port.reading.is_some()
+    }
+
+    pub(in crate::app) fn drop_import(&mut self) {
+        self.port.reading = None;
+    }
+
+    /// Плагин прочитал очередной файл.
+    pub(in crate::app) fn import_read(&mut self, p: Pmx) {
+        let Some((ask, plugin, mut read)) = self.port.reading.take() else { return };
+        read.push(p);
+        if let Some(next) = ask.paths.get(read.len()).cloned() {
+            let (path, class) = plugin.place();
+            self.old_import(path, class, &next);
+            self.port.reading = Some((ask, plugin, read));
+            return;
+        }
+        if ask.way != Way::Uv {
+            read.iter_mut().for_each(|p| ask.size.apply(p));
+        }
+        let found = ask.paths.iter().cloned().zip(read).collect();
+        self.take_read(&ask, found);
+    }
+
+    fn write_by_plugin(&mut self, ask: &Export, plugin: &OldPlugin) {
+        let Some(model) = &self.model else { return };
+        let mut p = model.doc.pmx().clone();
+        ask.size.apply(&mut p);
+        let folder = match crate::app::bridge::temp_folder() {
+            Ok(folder) => folder,
+            Err(e) => return self.error = Some(e),
+        };
+        let source = folder.join(format!("export-{}.pmx", std::process::id()));
+        if let Err(e) = p.save(&source) {
+            return self.error = Some(e.to_string());
+        }
+        let (path, class) = plugin.place();
+        self.tell(&["export", path, class, &ask.path.display().to_string(), &source.display().to_string()]);
+    }
+
+    fn put_out(&mut self, ask: Export) {
+        if !["pmx", "pmd", "x", "obj"].iter().any(|k| is(&ask.path, &[k])) {
+            let mut plugins = self.plugins_for("export", &ask.path);
+            if plugins.len() > 1 {
+                self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Export(ask) });
+                return;
+            } else if let Some(plugin) = plugins.pop() {
+                return self.write_by_plugin(&ask, &plugin);
+            }
+        }
         let Some(model) = &self.model else { return };
         let mut p = model.doc.pmx().clone();
         ask.size.apply(&mut p);
@@ -195,6 +317,15 @@ impl App {
     }
 
     fn take_in(&mut self, ask: Import) {
+        if !is(&ask.paths[0], &mmd_format::MODEL_EXTENSIONS) && !is(&ask.paths[0], &["zip"]) {
+            let mut plugins = self.plugins_for("import", &ask.paths[0]);
+            if plugins.len() > 1 {
+                self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Import(ask) });
+                return;
+            } else if let Some(plugin) = plugins.pop() {
+                return self.read_by_plugin(ask, plugin);
+            }
+        }
         let mut found = Vec::new();
         for path in &ask.paths {
             match mmd_format::open_model(path) {
@@ -220,15 +351,19 @@ impl App {
                             p.bones[0].position = (sum / p.vertices.len() as f32).into();
                         }
                     }
-                    found.push((path, p));
+                    found.push((path.clone(), p));
                 }
                 Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
             }
         }
+        self.take_read(&ask, found);
+    }
+
+    fn take_read(&mut self, ask: &Import, found: Vec<(PathBuf, Pmx)>) {
         match ask.way {
             Way::New => {
                 let Some((path, p)) = found.into_iter().next() else { return };
-                self.touch(path);
+                self.touch(&path);
                 self.install_new(p, path.with_extension("pmx"));
                 self.tab = Tab::Info;
             }

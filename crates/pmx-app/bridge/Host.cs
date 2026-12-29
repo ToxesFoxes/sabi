@@ -285,9 +285,15 @@ static class Model
     public static IPXPmx Current()
     {
         var reply = Link.Ask("state");
-        var pmx = Figures.Pmx();
-        using (var file = File.OpenRead(reply[0])) pmx.FromStream(file);
+        var pmx = Read(reply[0]);
         pmx.FilePath = reply[1];
+        return pmx;
+    }
+
+    public static IPXPmx Read(string path)
+    {
+        var pmx = Figures.Pmx();
+        using (var file = File.OpenRead(path)) pmx.FromStream(file);
         return pmx;
     }
 
@@ -988,7 +994,7 @@ static class Program
         PEStaticBuilder.ShortBuilder = host.Builder.SC;
         PEStaticBuilder.Pmx = Maker.Whole;
         foreach (string place in places.Where(Directory.Exists))
-            foreach (string path in Directory.GetFiles(place, "*.dll", SearchOption.AllDirectories)) Load(path);
+            foreach (string path in Directory.GetFiles(place, "*.dll", SearchOption.AllDirectories)) Load(path, plugins, false);
         foreach (var p in plugins) Link.Send("plugin", p.Kind, p.AssemblyPath, p.ClassName, p.Menu, p.Version, p.Description, p.Ext);
         Link.Send("ready");
 
@@ -1021,13 +1027,22 @@ static class Program
         Environment.Exit(0);
     }
 
-    static void Load(string path)
+    /// Плагины, открытые из окна «Загрузка внешних плагинов».
+    static readonly List<Found> outside = new List<Found>();
+
+    /// Новые плагины грузят копией из памяти: файл остаётся свободным, и его можно пересобрать и загрузить снова.
+    static bool Renewed(string path)
+    {
+        return Encoding.ASCII.GetString(File.ReadAllBytes(path)).Contains("\0IPXCPlugin\0");
+    }
+
+    static void Load(string path, List<Found> into, bool renew)
     {
         try
         {
             string folder = Path.GetDirectoryName(path);
             if (!Entry.folders.Contains(folder)) Entry.folders.Add(folder);
-            var assembly = Assembly.LoadFrom(path);
+            var assembly = renew && Renewed(path) ? Assembly.Load(File.ReadAllBytes(path)) : Assembly.LoadFrom(path);
             foreach (Type type in assembly.GetTypes().Where(t => t.IsClass && !t.IsAbstract && t.IsPublic && t.GetConstructor(Type.EmptyTypes) != null))
             {
                 string kind = typeof(IPEPlugin).IsAssignableFrom(type) ? "plugin" : typeof(IPXCPlugin).IsAssignableFrom(type) ? "cplugin"
@@ -1051,7 +1066,7 @@ static class Program
                 }
                 if (kind == "import") { found.Menu = ((IPEImportPlugin)module).Caption; found.Ext = ((IPEImportPlugin)module).Ext; }
                 if (kind == "export") { found.Menu = ((IPEExportPlugin)module).Caption; found.Ext = ((IPEExportPlugin)module).Ext; }
-                plugins.Add(found);
+                into.Add(found);
             }
         }
         catch (BadImageFormatException) { } // библиотека рядом с плагином, не .NET
@@ -1078,12 +1093,34 @@ static class Program
         if (words[0] == "quit") { Application.ExitThread(); return; }
         if (words[0] == "event") { Guests.Event(words); return; }
         if (words[0] == "menus") { Keyboard.CloseMenus(); return; }
-        var found = plugins.FirstOrDefault(p => p.AssemblyPath == words[1] && p.ClassName == words[2]);
+        if (words[0] == "load" || words[0] == "release")
+        {
+            foreach (var p in outside)
+            {
+                var end = p.Kind == "cplugin" ? p.Module as IDisposable : null;
+                try { if (end != null) end.Dispose(); } catch (Exception) { }
+            }
+            outside.Clear();
+            if (words[0] == "release") return;
+            if (File.Exists(words[1])) Load(words[1], outside, true);
+            foreach (var p in outside.Where(p => p.Kind == "plugin" || p.Kind == "cplugin"))
+                Link.Send("outside", p.Kind, p.AssemblyPath, p.ClassName, p.Menu == "" ? p.Name : p.Menu, p.Version, p.Description, "");
+            Link.Send("loaded", words[1]);
+            return;
+        }
+        var found = outside.Concat(plugins).FirstOrDefault(p => p.AssemblyPath == words[1] && p.ClassName == words[2]);
         if (found == null) return;
         try
         {
             var args = new RunArgs { ModulePath = found.AssemblyPath, Host = host };
             if (words[0] == "run") Run(found);
+            if (words[0] == "start" && found.Kind == "cplugin") Run(found);
+            else if (words[0] == "start")
+            {
+                // Сначала часть, которую плагин выполняет при запуске редактора, потом сама работа.
+                if (found.Option != null && found.Option.Bootup) ((IPEPlugin)found.Module).Run(new RunArgs { ModulePath = found.AssemblyPath, Host = host, IsBootup = true });
+                if (found.Option != null && found.Option.RegisterMenu && words[3] == "1") Run(found);
+            }
             if (words[0] == "import")
             {
                 var pmx = ((IPEImportPlugin)found.Module).Import(words[3], args);
@@ -1096,7 +1133,7 @@ static class Program
                     Link.Send("imported", path, words[3]);
                 }
             }
-            if (words[0] == "export") ((IPEExportPlugin)found.Module).Export(Model.Current(), words[3], args);
+            if (words[0] == "export") ((IPEExportPlugin)found.Module).Export(words.Length > 4 ? Model.Read(words[4]) : Model.Current(), words[3], args);
             if (words[0] == "check")
                 foreach (var note in ((IPECheckerPlugin)found.Module).CheckPmx(Model.Current())) Link.Send("note", found.Menu, note.Text);
             Link.Send("done", found.Menu);

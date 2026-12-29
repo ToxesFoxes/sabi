@@ -10,6 +10,7 @@ mod effect;
 mod frames;
 mod guide;
 pub(super) mod kinds;
+mod launcher;
 mod little;
 mod look;
 mod mask;
@@ -126,6 +127,7 @@ pub(super) struct FormState {
     guide: guide::Guide,
     slides: slide::Slides,
     viewers: texture::Viewers,
+    launcher: launcher::Launcher,
     /// Окна объекта, расширенной правки и фигур.
     shape: shape::Shape,
     /// Окна веса, помощника и морфов.
@@ -275,6 +277,8 @@ pub(super) struct Form<'a> {
     blank: bool,
     /// Подпись, у которой меню следующего ряда чисел.
     tag: Option<egui::Response>,
+    /// Фон следующих полей с текстом вместо белого.
+    sheet: Option<Color32>,
 }
 
 /// Поле с числом в ряду: название, место, значение и можно ли его править.
@@ -560,7 +564,8 @@ impl Form<'_> {
     /// Поле с несколькими строками.
     fn area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
         let painter = self.c.ui.painter();
-        painter.rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
+        let sheet = self.sheet.unwrap_or(Color32::WHITE);
+        painter.rect(rect, 0.0, sheet, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.c.ui.clip_rect()));
@@ -904,7 +909,7 @@ impl App {
         let idle = index.is_none();
         // У тел, привязок и мягких тел без выбранного поля пустые.
         let blank = idle && matches!(tab, Tab::Bodies | Tab::Joints | Tab::SoftBodies);
-        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None };
+        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None, sheet: None };
         let focused = form.c.ui.memory(|m| m.focused());
         let state = &mut self.form;
         state.english = state.names.get(&tab).copied().unwrap_or(false);

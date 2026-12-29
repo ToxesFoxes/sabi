@@ -34,6 +34,29 @@ pub struct OldPlugin {
     extension: String,
 }
 
+impl OldPlugin {
+    /// Плагин нового вида: его можно выгрузить и загрузить заново.
+    pub(super) fn renewed(&self) -> bool {
+        self.kind == "cplugin"
+    }
+
+    pub(super) fn place(&self) -> (&str, &str) {
+        (&self.path, &self.class)
+    }
+
+    fn new(words: &[&str]) -> Self {
+        let word = |i: usize| words.get(i).copied().unwrap_or_default().to_owned();
+        Self {
+            kind: word(0),
+            path: word(1),
+            class: word(2),
+            menu: word(3),
+            hint: format!("{} {}", word(5), word(4)).trim().to_owned(),
+            extension: word(6).trim_start_matches(['*', '.']).to_owned(),
+        }
+    }
+}
+
 enum Event {
     Started(ChildStdin),
     Line(Vec<String>),
@@ -46,6 +69,8 @@ pub(super) struct Bridge {
     events: Option<Receiver<Event>>,
     input: Option<ChildStdin>,
     pub plugins: Vec<OldPlugin>,
+    /// Плагины библиотеки, которую читают для окна «Загрузка внешних плагинов».
+    outside: Vec<OldPlugin>,
     ready: bool,
     /// Что пошло не так: показывается в окне плагинов.
     notes: Vec<String>,
@@ -202,6 +227,22 @@ impl App {
     }
 
     /// Остановить хозяина: его окна закрываются вместе с ним.
+    pub(super) fn bridge_ready(&self) -> bool {
+        self.bridge.ready
+    }
+
+    /// Плагины импорта или экспорта для этого расширения.
+    pub(super) fn plugins_for(&self, kind: &str, path: &Path) -> Vec<OldPlugin> {
+        let end = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let fits = |p: &&OldPlugin| p.kind == kind && !end.is_empty() && p.extension.to_lowercase() == end;
+        self.bridge.plugins.iter().filter(fits).cloned().collect()
+    }
+
+    /// Форматы, которые умеют плагины: название и расширение.
+    pub(super) fn plugin_formats(&self, kind: &str) -> Vec<(String, String)> {
+        self.bridge.plugins.iter().filter(|p| p.kind == kind).map(|p| (p.menu.clone(), p.extension.clone())).collect()
+    }
+
     pub(super) fn stop_bridge(&mut self) {
         self.tell(&["quit"]);
         self.bridge = Bridge { shown: self.bridge.shown, ..Bridge::default() };
@@ -217,6 +258,11 @@ impl App {
     }
 
     pub(super) fn poll_bridge(&mut self, ctx: &egui::Context) {
+        // Прежний редактор загружал плагины при запуске.
+        let idle = self.bridge.events.is_none() && self.bridge.notes.is_empty() && !self.bridge.blocked;
+        if idle && self.legacy() && self.model.is_some() {
+            self.start_bridge(ctx);
+        }
         // Открытые меню плагинов закрываются щелчком мимо них, но наших щелчков хозяин не видит.
         if self.guests.listening() && ctx.input(|i| i.pointer.any_pressed()) {
             self.tell(&["menus"]);
@@ -272,14 +318,12 @@ impl App {
                 }
                 Err(message) => self.tell(&["err", &message]),
             },
-            "plugin" => self.bridge.plugins.push(OldPlugin {
-                kind: word(1).to_owned(),
-                path: word(2).to_owned(),
-                class: word(3).to_owned(),
-                menu: word(4).to_owned(),
-                hint: format!("{} {}", word(6), word(5)).trim().to_owned(),
-                extension: word(7).trim_start_matches(['*', '.']).to_owned(),
-            }),
+            "plugin" => self.bridge.plugins.push(OldPlugin::new(&words[1..])),
+            "outside" => self.bridge.outside.push(OldPlugin::new(&words[1..])),
+            "loaded" => {
+                let found = std::mem::take(&mut self.bridge.outside);
+                self.plugin_file_read(found);
+            }
             "handled" => self.guest_answered(),
             "ready" => self.bridge.ready = true,
             "blocked" => {
@@ -289,12 +333,17 @@ impl App {
             "bad" => self.bridge.notes.push(format!("{}: {}", file_name(Path::new(word(1))), word(2))),
             "missing" => self.bridge.notes.push(t!("плагин попросил то, чего здесь нет: {}", word(1))),
             "note" => self.bridge.notes.push(format!("{}: {}", word(1), word(2))),
+            "error" | "empty" if self.waits_import() => {
+                self.drop_import();
+                self.error = Some(t!("Не удалось прочитать {}: {}", file_name(Path::new(word(2))), word(1)));
+            }
             "error" => self.error = Some(if word(1).is_empty() { word(2).to_owned() } else { format!("{}: {}", word(1), word(2)) }),
             "empty" => self.error = Some(t!("{}: плагин не смог прочитать файл {}", word(1), file_name(Path::new(word(2))))),
             "fatal" => self.bridge.notes.push(word(1).to_owned()),
             "done" => self.say(t!("Плагин «{}» запущен", word(1))),
             "imported" => {
                 match std::fs::read(word(1)).map_err(|e| e.to_string()).and_then(|b| Pmx::from_bytes(&b).map_err(|e| e.to_string())) {
+                    Ok(pmx) if self.waits_import() => self.import_read(pmx),
                     Ok(pmx) => self.install_new(pmx, PathBuf::from(word(2))),
                     Err(message) => self.error = Some(message),
                 }

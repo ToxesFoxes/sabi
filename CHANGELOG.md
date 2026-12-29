@@ -24,6 +24,8 @@ Your version is shown in Help → About.
 - Legacy look: masking hides only vertex points and keeps them from being selected; the model itself stays visible, as in PMX Editor.
 - Legacy look: the icons of the 3D view strips look like the original ones.
 - Legacy look: the archive window shows the chosen copy of the model in its own 3D view; copies can be reordered, removed, swapped with the open model or added to it, and `.pmx` files can be dropped into the list.
+- Legacy look: Edit → Open plugin… is the original window that loads a plugin `.dll` from any folder and runs it; new-style plugins can be released and loaded again. The folder of PMX Editor is found around the plugin by itself. File formats of import and export plugins work in Import, Export and when files are dropped.
+- Legacy look: the VMD motion list has the menus, keys and standard list file of the original.
 - PMX check is a window with a text list and three filters.
 - The working windows of the PMX Editor look are laid out as in PMX Editor: masking (by vertex range, bones, morphs or materials), display settings, selection, object settings, extended editing and primitives. In the object window you drag a button to move, rotate, scale, turn normals or edit UV; there are five selection slots and mirrored editing.
 - Extended editing works as in PMX Editor: a click puts an object on the plane of the cursor and it is dragged until the button is released; chains of bones can be taken back; bodies are joined in a chain, linked to a bone, joints to two bodies; type, shape and group are set by a click or from the menu. The knife cuts only the edges the line crosses, Shift keeps it at 45°, and it can be limited to faces turned to you.

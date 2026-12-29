@@ -476,6 +476,7 @@ impl App {
             (show.points, show.marks, show.old.faces) = (false, false, false);
             (show.ground_shadow, show.self_shadow) = (true, false);
             child.stage = Some(Box::default());
+            child.data_folder = self.data_folder.clone();
             child.copy_model(model);
             self.transform = Some(Box::new(child));
         }
@@ -1443,7 +1444,7 @@ impl App {
             Ok(vmd) => {
                 let count = |n: Option<usize>| n.unwrap_or(0).to_string();
                 let about = [
-                    if vmd.model_name.len() < 20 { "1" } else { "2" }.to_owned(),
+                    if vmd.model_name.len() < 20 { "1.0 (MMD2)" } else { "2.0 (MMD3)" }.to_owned(),
                     vmd.bones.len().to_string(),
                     vmd.morphs.len().to_string(),
                     count(vmd.cameras.as_ref().map(Vec::len)),

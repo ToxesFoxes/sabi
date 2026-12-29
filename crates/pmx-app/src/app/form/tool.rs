@@ -86,7 +86,7 @@ pub(super) fn plain_frame(ctx: &egui::Context) -> egui::Frame {
 pub(super) fn fields(ui: &mut Ui, origin: egui::Pos2, draw: impl FnOnce(&mut Form<'_>)) {
     let mut classic = Classic::new(ui, origin, Color32::BLACK, label_font, ());
     classic.boxed = true;
-    draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None });
+    draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None, sheet: None });
 }
 
 /// Пункт, за которым открывается вложенное меню.
@@ -278,11 +278,13 @@ impl Form<'_> {
     /// Прямоугольник цвета; щелчок открывает выбор.
     pub(super) fn paint(&mut self, name: &str, x: f32, y: f32, w: f32, h: f32, color: &mut [f32; 3]) -> bool {
         let rect = self.at(x, y, w, h);
-        let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
-        child.spacing_mut().interact_size = rect.size();
-        let on = self.on;
-        let response = child.add_enabled_ui(on, |ui| ui.color_edit_button_rgb(color)).inner;
+        let (on, id) = (self.on, sabi_ui::classic::own(self.c.ui.ctx(), ("цвет", name)));
+        let mut next = sabi_ui::color::bytes(*color);
+        let response = sabi_ui::color::swatch(self.c.ui, id, rect, on, &mut next);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, on, name));
+        if response.changed() {
+            *color = sabi_ui::color::shares(next);
+        }
         response.changed()
     }
 

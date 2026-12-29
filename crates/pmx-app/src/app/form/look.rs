@@ -1,6 +1,6 @@
 //! «Параметры отображения» и «Управление выделением» прежнего вида.
 
-use super::tool::tool;
+use super::tool::{drop_menu, tool};
 use super::*;
 use crate::app::handle::HandleMode;
 use crate::app::legacy::menu_row;
@@ -25,7 +25,7 @@ impl App {
         let mut wish = None;
         tool(ctx, t!("Параметры отображения"), vec2(239.0, 371.0), &mut open, |f| {
             f.menus(239.0, |ui| {
-                ui.menu_button(t!("Файл"), |ui| {
+                drop_menu(ui, "Файл|F", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (n, label) in ["Открыть|O", "Сохранить как…|A", "Сохранить|S", "", "Сбросить всё|I", "", "Изменить Mip-текстуру|M"]
                         .into_iter()

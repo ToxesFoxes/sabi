@@ -246,11 +246,11 @@ impl App {
                 Item::Line,
             ];
             let values = [
-                Item::Row("0|0", "Ctrl+ArrowLeft", None, true, Set(0.0)),
+                Item::Row("0|0", "Ctrl+Left", None, true, Set(0.0)),
                 Item::Row("0.25|2", "", None, true, Set(0.25)),
-                Item::Row("0.5|5", "Ctrl+ArrowUp", None, true, Set(0.5)),
+                Item::Row("0.5|5", "Ctrl+Up", None, true, Set(0.5)),
                 Item::Row("0.75|7", "", None, true, Set(0.75)),
-                Item::Row("1|1", "Ctrl+ArrowRight", None, true, Set(1.0)),
+                Item::Row("1|1", "Ctrl+Right", None, true, Set(1.0)),
             ];
             f.menus(size.x, |ui| {
                 drop_menu(ui, "Правка|E", |ui| {

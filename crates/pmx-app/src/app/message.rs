@@ -43,6 +43,7 @@ impl App {
                     || self.pending.is_some()
                     || self.form.mirror.open
                     || self.names.open
+                    || self.port.asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()
                     || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())

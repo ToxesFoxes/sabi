@@ -4,9 +4,8 @@
 use image::RgbaImage;
 use image::imageops::{FilterType, overlay, resize};
 
-use super::super::legacy::menu_row;
 use super::morph::{PANELS, add_morph};
-use super::tool::{stretch, tool};
+use super::tool::{self, Item, stretch, tool};
 use super::*;
 
 /// Картинка, прочитанная для окна, и она же для показа.
@@ -324,27 +323,21 @@ impl App {
                 colors: None,
                 many: false,
             };
-            let mut menu = |ui: &mut Ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let any = chosen.is_some();
-                for (label, on, deed) in [
-                    ("Поднять|U", chosen.is_some_and(|n| n > 0), Deed::Up),
-                    ("Опустить|D", chosen.is_some_and(|n| n + 1 < count), Deed::Down),
-                    ("", true, Deed::Clear),
-                    ("Удалить|D", any, Deed::Remove),
-                    ("", true, Deed::Clear),
-                    ("Сброс|I", any, Deed::Clear),
-                ] {
-                    if label.is_empty() {
-                        ui.separator();
-                    } else if menu_row(ui, label, "", None, on).clicked() {
-                        ui.close();
-                        deeds.push(deed);
-                    }
-                }
-            };
+            let any = chosen.is_some();
+            let items = [
+                Item::Row("Поднять|U", "Ctrl+Up", None, chosen.is_some_and(|n| n > 0), Deed::Up),
+                Item::Row("Опустить|D", "Ctrl+Down", None, chosen.is_some_and(|n| n + 1 < count), Deed::Down),
+                Item::Line,
+                Item::Row("Удалить|D", "Delete", None, any, Deed::Remove),
+                Item::Line,
+                Item::Row("Сброс|I", "", None, any, Deed::Clear),
+            ];
+            let mut wish = None;
+            f.hot(&items, &mut wish);
+            let mut menu = |ui: &mut Ui| tool::rows(ui, &items, &mut wish);
             let list = f.at(12.0, 26.0, 124.0, 136.0 + grown.y);
             let picked = f.c.list(t!("Изображения"), list, &rows, Some(&mut menu));
+            deeds.extend(wish);
             let view = f.at(151.0, 26.0, 148.0 + grown.x, 140.0 + grown.y);
             if let Some(sheet) = &s.sheet {
                 egui::Image::new(&sheet.shown).paint_at(f.c.ui, view);

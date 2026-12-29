@@ -4019,6 +4019,38 @@ fn real_old_plugins_run_in_their_host() {
     eprintln!("замечания в конце: {:?}", harness.state().old_plugin_notes());
 }
 
+/// Окна прежнего вида, где работают плагины: библиотека из любой папки и картинка, которую читает плагин.
+#[test]
+#[cfg(windows)]
+fn a_plugin_file_runs_from_its_window() {
+    let (Some(editor), Some(quiet)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("plugin-file");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    run_command(&mut harness, "Загрузка внешних плагинов…");
+    harness.run_steps(3);
+    let file = fixture.dir.join("Проба.dll");
+    fs::copy(Path::new(&quiet).join("Quiet.dll"), &file).unwrap();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_plugin_file(&file, &ctx);
+    wait_plugin(&mut harness, "библиотека", &|a| a.plugin_file().is_some());
+    eprintln!("{:?}", harness.state().plugin_file());
+    shot(&mut harness, "внешний-плагин");
+    harness.state_mut().run_plugin_file();
+    wait_plugin(&mut harness, "модель плагина", &|a| a.plugin_models().iter().any(|(name, ..)| name == "QuietGuest"));
+    // Файл нового плагина не занят: его можно пересобрать и загрузить снова.
+    fs::remove_file(&file).unwrap();
+
+    let picture = fixture.dir.join("картинка.png");
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).save(&picture).unwrap();
+    harness.state_mut().import_files(vec![picture], true);
+    harness.run_steps(3);
+    let count = pmx(&harness).materials.len();
+    harness.get_all_by_label("OK").last().unwrap().click();
+    wait_plugin(&mut harness, "картинка", &|a| a.document().unwrap().pmx().materials.len() > count);
+}
+
 /// Настоящая «Линейка» из прежнего редактора: точки и линия PMX 2.1, конец тянется мышью.
 #[test]
 #[cfg(windows)]
@@ -5769,8 +5801,11 @@ fn legacy_transform_window_plays_motions_and_drags_bones() {
     harness.state_mut().transform_mut().unwrap().load_clips(list);
     press(&mut harness, Role::Button, "Трансформации: Режим");
     press(&mut harness, Role::Button, "Загрузка движений VMD...");
-    press(&mut harness, Role::ListBoxOption, "шаг.vmd");
+    press(&mut harness, Role::ListBoxOption, "0 : шаг.vmd");
+    right_click(&mut harness, "0 : шаг.vmd");
     shot(&mut harness, "трансформации-движения");
+    harness.key_press(Key::Escape);
+    harness.run();
     press(&mut harness, Role::Button, "Трансформации: Режим");
     press(&mut harness, Role::Button, "Параметры физики...");
     shot(&mut harness, "трансформации-физика");
@@ -6088,4 +6123,19 @@ fn legacy_archive_shows_copies_and_swaps_them() {
     assert_eq!(*pmx(&harness), first);
     undo(&mut harness);
     assert_eq!(*pmx(&harness), second);
+}
+
+/// Фон текста в окне «Состояние» выбирают из меню правой кнопки.
+#[test]
+fn legacy_check_window_has_its_background_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("старая-проверка");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    run(&mut harness, "Проверка модели");
+    let text = harness.get_by_role_and_label(Role::TextInput, "Замечания").rect().center();
+    clicks(&mut harness, text, 1, Modifiers::NONE, eframe::egui::PointerButton::Secondary);
+    shot(&mut harness, "проверка-меню");
+    press(&mut harness, Role::Button, "Цвет фона…");
+    shot(&mut harness, "проверка-цвет");
 }

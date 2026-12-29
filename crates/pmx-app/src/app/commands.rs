@@ -321,6 +321,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Batch, P::Batch, "Найти потерянные текстуры", "Если файла по записанному пути нет, найти его по имени в папке модели и исправить путь", "", when::model, |a, _| a.clean_up(CleanUp::LostTextures)),
 
     // ── Плагины ──
+    c(M::Plugins, P::Plugins, "Загрузка внешних плагинов…", "Плагин .dll старого PMX Editor из любой папки", "", when::always, |a, _| a.launcher_shown()),
     c(M::Plugins, P::Plugins, "Плагины старого редактора…", "Папка старого PMX Editor и его плагины .dll", "", when::always, |a, ctx| a.show_bridge(ctx)),
     c(M::Plugins, P::Plugins, "Обновить список", "Перечитать папки с плагинами", "", when::always, |a, _| a.reload_plugins()),
     c(M::Plugins, P::Plugins, "Открыть папку плагинов", "Там лежат готовые плагины и описание, как писать свои", "", when::always, |a, _| a.open_plugin_folder()),
