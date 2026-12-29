@@ -24,7 +24,7 @@ struct Globals {
     ambient: vec4<f32>,
     // Тень PMX Editor: x — сила, y — запас глубины, z — включена, w — с размытием.
     shade: vec4<f32>,
-    // xy — половина точки карты теней, растянутая размытием.
+    // xy — половина точки карты теней, растянутая размытием; z — вид собственной тени MMD, 0 — ровная карта.
     soft: vec4<f32>,
 };
 
@@ -74,11 +74,17 @@ fn lit(world: vec3<f32>) -> f32 {
     if g.extra.x < 0.5 || m.ambient.a < 0.5 || m.more.z < 0.5 {
         return 1.0;
     }
-    let p = (g.shadow_view * vec4<f32>(world, 1.0)).xyz;
-    if any(abs(p.xy) >= vec2<f32>(1.0)) || p.z >= 1.0 {
+    let seen = g.shadow_view * vec4<f32>(world, 1.0);
+    let p = seen.xyz / seen.w;
+    if any(abs(p.xy) >= vec2<f32>(1.0)) || (p.z >= 1.0 && g.soft.z < 0.5) {
         return 1.0;
     }
     let at = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    if g.soft.z > 0.5 {
+        let steep = select(1500.0, 8000.0 * at.y, g.soft.z > 1.5);
+        let map = textureLoad(t_shadow, vec2<i32>(at * vec2<f32>(textureDimensions(t_shadow))), 0);
+        return 1.0 - clamp(max(p.z - map, 0.0) * steep - 0.3, 0.0, 1.0);
+    }
     var sum = 0.0;
     for (var x = -1; x <= 1; x++) {
         for (var y = -1; y <= 1; y++) {

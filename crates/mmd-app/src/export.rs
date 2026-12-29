@@ -36,7 +36,7 @@ pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<
         app.cast.render(device, queue, &app.renderer, encoder, target, project, lens, shown, &app.backs, None);
     })?;
     if transparent {
-        clean(&mut pixels, app.cast.light(project, shown).background);
+        clean(&mut pixels, crate::cast::Cast::light(project, shown, &lens).background);
     }
     whole_image(pixels)
 }

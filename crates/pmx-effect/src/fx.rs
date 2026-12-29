@@ -170,6 +170,8 @@ pub struct TargetPlan {
     /// Сглаживать края (`AntiAlias`). Без указания сглаживаются цели, в которые рисуется сама сцена.
     pub smooth: Option<bool>,
     pub offscreen: Option<OffscreenPlan>,
+    /// `shared texture Map : OFFSCREENRENDERTARGET;` — без единой пометки: это не своя цель, а картинка другого эффекта.
+    pub link: bool,
 }
 
 /// Цели, в которые сценарии просят нарисовать сцену.
@@ -325,10 +327,11 @@ impl<'a> Notes<'a> {
     }
 }
 
-const FIXED: [&str; 14] = [
+const FIXED: [&str; 15] = [
     "sabi_accessory",
     "sabi_receives",
     "parthf",
+    "sabi_sun",
     "spadd",
     "transp",
     "use_texture",
@@ -494,7 +497,8 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
         _ => Size::Ratio(1.0, 1.0),
     };
     let fallback = if depth { D3DFMT_D24S8 } else { D3DFMT_A8R8G8B8 };
-    let offscreen = aside.then(|| OffscreenPlan {
+    let link = parameter.shared && notes.list.is_empty();
+    let offscreen = (aside && !link).then(|| OffscreenPlan {
         about: notes.text("Description").unwrap_or_default(),
         clear: notes.numbers("ClearColor").and_then(|c| c.get(..4)?.try_into().ok()).unwrap_or([0.0, 0.0, 0.0, 1.0]),
         depth: notes.number("ClearDepth").unwrap_or(1.0),
@@ -518,6 +522,7 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
         format: notes.text("Format").and_then(|f| format(&f)).unwrap_or(fallback),
         smooth: notes.flag("AntiAlias").or(aside.then_some(false)),
         offscreen,
+        link,
     })
 }
 

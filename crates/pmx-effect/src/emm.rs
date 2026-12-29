@@ -62,7 +62,9 @@ pub struct Emm {
 }
 
 fn path(value: &str) -> Option<PathBuf> {
-    (!value.is_empty() && !value.eq_ignore_ascii_case("none")).then(|| value.split(['\\', '/']).collect())
+    // Не по частям: из «C:» и «Temp» вышел бы путь «C:Temp».
+    let own = || PathBuf::from(value.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR));
+    (!value.is_empty() && !value.eq_ignore_ascii_case("none")).then(own)
 }
 
 /// `Pmd4[2].show` — объект, материал и о видимости ли речь.
@@ -172,6 +174,10 @@ mod tests {
         assert_eq!(emm.main.row(&"Pmd4".into(), None), Some(&Entry { effect: Some(None), shown: Some(false) }));
         assert_eq!((emm.asides[1].target.as_str(), emm.asides[1].owner.as_str()), ("AL(x)Rt", "Pmd4"));
         assert_eq!(decode_sjis(&write_emm(&emm)), source);
+        // Полный путь остаётся полным.
+        let whole = read_emm(b"[Effect]\r\nPmd1 = C:\\fx\\a.fx\r\n");
+        let own = whole.main.row(&"Pmd1".into(), None).unwrap().effect.clone().flatten().unwrap();
+        assert_eq!(own.to_string_lossy(), ["C:", "fx", "a.fx"].join(std::path::MAIN_SEPARATOR_STR));
         assert_eq!(read_emm("[Effect]\nмусор\nPmd = a.fx\nObj1=b\nPmd1[x]=c".as_bytes()), Emm::default());
     }
 }

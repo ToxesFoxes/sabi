@@ -5,7 +5,7 @@ mod peek;
 mod soft;
 mod stage;
 
-pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame};
+pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame, Sun};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -303,7 +303,8 @@ struct MaterialGpu {
     index_count: u32,
     double_sided: bool,
     strokes: StrokesGpu,
-    edge: bool,
+    /// Меняется вместе с толщиной: контур нулевой толщины лёг бы на саму поверхность.
+    edge: AtomicBool,
     ground_shadow: bool,
     cast_shadow: bool,
     /// Непрозрачность не нулевая: невидимый материал и тени не бросает. Меняется морфами.
@@ -1270,7 +1271,7 @@ impl Renderer {
                         }
                         Strokes::Points(runs) => StrokesGpu::Points(runs.clone()),
                     },
-                    edge: m.edge && m.edge_size > 0.0,
+                    edge: AtomicBool::new(m.edge && m.edge_size > 0.0),
                     ground_shadow: m.ground_shadow,
                     cast_shadow: m.cast_shadow,
                     seen: AtomicBool::new(m.diffuse[3] > 0.0),
@@ -1384,6 +1385,7 @@ impl Renderer {
     pub fn write_material_colors(&self, queue: &wgpu::Queue, model: &ModelGpu, materials: &[MaterialDesc]) {
         for (gpu, m) in model.materials.iter().zip(materials) {
             gpu.seen.store(m.diffuse[3] > 0.0, Relaxed);
+            gpu.edge.store(m.edge && m.edge_size > 0.0, Relaxed);
             let uniform = MaterialUniform {
                 diffuse: m.diffuse,
                 specular: [m.specular[0], m.specular[1], m.specular[2], m.specular_power],
@@ -1547,7 +1549,7 @@ impl Renderer {
                 }
                 // Без глубины контур закрыл бы саму модель.
                 pass.set_pipeline(&self.edge);
-                for m in model.materials.iter().filter(|m| !flat && m.edge && m.index_count > 0) {
+                for m in model.materials.iter().filter(|m| !flat && m.edge.load(Relaxed) && m.index_count > 0) {
                     pass.set_bind_group(1, &m.bind_group, &[]);
                     pass.draw_indexed(m.index_start..m.index_start + m.index_count, 0, 0..1);
                 }
@@ -1714,7 +1716,7 @@ impl Renderer {
 
         if own_surface && settings.show_edges && settings.shading == Shading::Mmd && !settings.hide_surface {
             pass.set_pipeline(&self.edge);
-            for (_, m, range) in parts.iter().filter(|(_, m, _)| m.edge) {
+            for (_, m, range) in parts.iter().filter(|(_, m, _)| m.edge.load(Relaxed)) {
                 pass.set_bind_group(1, &m.bind_group, &[]);
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
@@ -1952,14 +1954,6 @@ fn globals_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> (wgp
     (buffer, bind_group)
 }
 
-/// Вид из света без перспективы: круг радиуса `reach` вокруг середины.
-fn light_view(light: Vec3, middle: Vec3, reach: f32) -> Mat4 {
-    let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
-    let up = right.cross(light);
-    let row = |axis: Vec3, scale: f32, shift: f32| (axis * scale).extend(shift - axis.dot(middle) * scale);
-    Mat4::from_cols(row(right, 1.0 / reach, 0.0), row(up, 1.0 / reach, 0.0), row(light, 0.5 / reach, 0.5), glam::Vec4::W).transpose()
-}
-
 /// Глубина пола в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
 fn floor_depth(view_projection: Mat4) -> Vec3 {
     let floor = view_projection.inverse().transpose() * Vec4::Y;
@@ -2007,8 +2001,9 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
     let view_proj = if settings.classic.is_some() { Mat4::from_translation(nudge) * view_proj } else { view_proj };
     let light = settings.light_direction.normalize_or(Vec3::NEG_Y);
     // Вид из света охватывает модель с запасом: в позе она выходит за исходные границы.
-    let mut shadow_view = model
-        .map_or(Mat4::IDENTITY, |m| light_view(light, (m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65));
+    let mut shadow_view = model.map_or(Mat4::IDENTITY, |m| {
+        Sun::around(light, (m.bounds.0 + m.bounds.1) * 0.5, m.bounds.0.distance(m.bounds.1).max(0.1) * 0.65).matrix()
+    });
     let mut shadowed = settings.self_shadow && settings.shading == Shading::Mmd;
     // Тень на полу одноцветная: иначе перекрытия граней накладывались бы пятнами.
     let mut ground_color = [settings.background[0] * 0.6, settings.background[1] * 0.6, settings.background[2] * 0.6, 1.0];

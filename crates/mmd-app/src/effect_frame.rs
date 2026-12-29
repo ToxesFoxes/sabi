@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
-use pmx_effect::{Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Object, Order, Paint, Pointer};
+use pmx_effect::{Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
 
@@ -44,6 +44,14 @@ struct Build {
     old: HashSet<PathBuf>,
 }
 
+/// Что видно на текстурах `screen.bmp`.
+enum Screen {
+    /// Прошлый кадр: он остаётся в видеокарте.
+    Frame,
+    /// Видео с фона.
+    Film(TextureImage),
+}
+
 type Image = (Id, Arc<Asset>, TextureKey, Option<TextureImage>);
 
 pub struct Live {
@@ -65,8 +73,7 @@ pub struct Live {
     /// Сколько картинок ещё читается.
     pub pending: usize,
     cloths: HashMap<usize, u64>,
-    /// Прошлый кадр для текстур `screen.bmp`.
-    screen: Option<TextureImage>,
+    screen: Option<Screen>,
     started: Instant,
     /// Когда и для какого окна рисовался прошлый кадр.
     drawn: Option<(Instant, Option<usize>)>,
@@ -243,8 +250,10 @@ impl Live {
             }
             engine.set_materials(id, &materials);
         }
-        if let Some(image) = self.screen.as_ref().filter(|_| !figure.screens.is_empty()) {
-            engine.set_texture(id, TextureKey::Given(0), image)?;
+        match self.screen.as_ref().filter(|_| !figure.screens.is_empty()) {
+            Some(Screen::Frame) => engine.show_shot(id, TextureKey::Given(0)),
+            Some(Screen::Film(image)) => engine.set_texture(id, TextureKey::Given(0), image)?,
+            None => {}
         }
         self.sent.insert(id, Sent { asset: figure.asset.clone(), vertices: figure.vertices, paint });
         Ok(())
@@ -425,7 +434,8 @@ impl Effects {
                     shown: false,
                     world: Mat4::IDENTITY,
                     away: !hidden.is_empty() && hidden.iter().all(|h| *h),
-                    hidden: if hidden.iter().all(|h| *h) { &[] } else { hidden },
+                    hidden: &[],
+                    masked: hidden,
                     additive: false,
                     ground_shadow: project.settings.ground_shadow,
                     cast_shadow: true,
@@ -451,14 +461,14 @@ impl Effects {
             .collect();
 
         // Что человек назначил в сторонних кадрах.
-        let mut told: HashMap<(usize, &str, usize), Option<Paint>> = HashMap::new();
+        let mut told: HashMap<(usize, &str, usize), Option<Look>> = HashMap::new();
         for (owner, target) in self.asides.keys() {
             let Some(from) = all.iter().position(|(id, _)| id == owner) else { continue };
             let tab = Tab::Aside(*owner, target.clone());
             for (i, (id, asset)) in all.iter().enumerate() {
                 if let Some((paint, hidden)) = self.paint(&tab, *id, asset) {
                     let gone = !hidden.is_empty() && hidden.iter().all(|h| *h);
-                    told.insert((from, target.as_str(), i), (!gone).then_some(paint));
+                    told.insert((from, target.as_str(), i), (!gone).then_some(Look { paint, hidden }));
                 }
             }
         }
@@ -468,7 +478,7 @@ impl Effects {
         if late {
             ctx.request_repaint_after(STREAM * 2);
         }
-        let light = scene.cast.light(project, scene.shown);
+        let light = Cast::light(project, scene.shown, &scene.lens);
         let lines = crate::cast::grid();
         let split = project.settings.accessories_after.min(project.accessories.len());
         let frame = Frame {
@@ -480,7 +490,7 @@ impl Effects {
             lines: if scene.shown.axes { &lines } else { &[] },
             light_direction: project.light_now.direction,
             light_color: light.color,
-            shadow: light.reach,
+            shadow: light.sun,
             ground_shadow: light.ground,
             smooth: scene.smooth,
             late,
@@ -504,25 +514,29 @@ impl Effects {
         }
         let moves = list.iter().filter(|o| o.shown).any(|o| o.scene.iter().chain(o.paint.effects()).any(|e| e.moves()));
         self.live.moves = moves;
-        self.keep_screen(scene, &pixels);
+        self.keep_screen(scene)?;
         Ok(pixels)
     }
 
     /// Запомнить кадр для текстур `screen.bmp`.
-    fn keep_screen(&mut self, scene: &Scene, pixels: &[u8]) {
-        let turned = |p: &[u8]| p.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]).collect::<Vec<u8>>();
+    fn keep_screen(&mut self, scene: &Scene) -> Result<(), Failure> {
         self.live.screen = match scene.project.settings.capture {
             _ if !scene.cast.has_screens() => None,
             way @ (1 | 2) => {
                 let [w, h] = scene.size;
                 let narrow = if way == 2 { (h * 4 / 3).clamp(1, w) } else { w };
-                let from = ((w - narrow) / 2 * 4) as usize;
-                let rows = pixels.chunks_exact(w as usize * 4).flat_map(|row| turned(&row[from..from + narrow as usize * 4]));
-                Some(TextureImage { width: narrow, height: h, mips: vec![rows.collect()] })
+                if let Some(engine) = &mut self.live.engine {
+                    engine.keep_shot(narrow)?;
+                }
+                Some(Screen::Frame)
             }
-            3 => scene.backs.film_pixels().map(|i| TextureImage { width: i.width(), height: i.height(), mips: vec![i.as_raw().clone()] }),
+            3 => scene
+                .backs
+                .film_pixels()
+                .map(|i| Screen::Film(TextureImage { width: i.width(), height: i.height(), mips: vec![i.as_raw().clone()] })),
             _ => None,
         };
+        Ok(())
     }
 }
 

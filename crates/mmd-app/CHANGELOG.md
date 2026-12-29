@@ -4,6 +4,12 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- Self shadow falls exactly where it does in MikuMikuDance: both modes, the shadow range and the camera now work as there. Before, a scene inside a closed room was completely in shadow.
+- Effects that share a shadow map, such as ExcellentShadow, get the right one. Before, everything under such an effect was dark.
+- A material hidden in one tab of MMEffect is hidden only there, and hiding it in a tab of an effect works. Before, such materials could glow white.
+- Models with edge thickness 0 have no outline.
+- Effects assigned by a full path are found.
+- Scenes with effects no longer copy every frame through main memory: a heavy one takes 5 ms per frame instead of 28.
 - In that look the bone marks, the corner icons, the axes caption and the frame rate grow and shrink with the picture, as in MMD.
 - Projects with PMD models or with models that have no morphs open in MikuMikuDance again after being saved by Sabi Dance.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.

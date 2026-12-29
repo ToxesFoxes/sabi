@@ -420,6 +420,67 @@ fn materials_are_drawn_with_points_lines_and_vertex_colors() {
     assert_eq!(centre(&shot(&painted)), [0, 255, 0, 255]);
 }
 
+/// Камера света MMD: числа сняты с самой программы пробным эффектом.
+#[test]
+fn the_light_looks_like_in_mmd() {
+    use pmx_render::glam::{Mat4, Quat, Vec3};
+    use pmx_render::{Lens, Sun};
+    let near = |a: Mat4, b: [[f32; 4]; 4], slack: f32| a.abs_diff_eq(Mat4::from_cols_array_2d(&b), slack);
+    let lens = Lens::new(Vec3::new(-0.25, 27.25, 45.0), Quat::IDENTITY, 45.0, 30.0, false, 1.0);
+    let view = [[0.894427, 0.182574, -0.408248, 0.0], [-0.447214, 0.365148, -0.816497, 0.0], [0.0, 0.912871, 0.408248, 0.0]];
+    let view = [view[0], view[1], view[2], [12.410193, -9.904663, 83.38474, 1.0]];
+    let slant = Vec3::new(-0.5, -1.0, 0.5);
+    for (mode, distance, scale, bend, tilt, depth) in [
+        (1, 0.01125, 0.0225, 0.005625, 0.01125, 0.0016875),
+        (2, 0.01125, 0.03375, 0.016875, 0.03375, 0.0016875),
+        (1, 0.05, 0.1, 0.025, 0.05, 0.0075),
+    ] {
+        let sun = Sun::mmd(slant, &lens, mode, distance);
+        assert!(near(sun.view, view, 2e-3), "{:?}", sun.view);
+        let projection = [[scale, 0.0, 0.0, 0.0], [0.0, scale, bend, tilt], [0.0, 0.0, depth, 0.0], [0.0, -1.0, 0.0, 1.0]];
+        assert!(near(sun.projection, projection, 1e-5), "{:?}", sun.projection);
+    }
+    // Свет почти вдоль взгляда: карта растянута меньше.
+    for (mode, along, scale, bend, tilt, shift) in [
+        (2, 0.82f32, 0.13, 0.0533, 0.1066, 0.82),
+        (1, 0.9, 0.05, 0.0025, 0.005, 0.1),
+        (2, 0.97, 0.05, 0.00075, 0.0015, 0.03),
+        (1, -0.9, 0.05, 0.0025, 0.005, 0.1),
+    ] {
+        let sun = Sun::mmd(Vec3::new(0.0, -(1.0 - along * along).sqrt(), along), &lens, mode, 0.05);
+        let projection = [[scale, 0.0, 0.0, 0.0], [0.0, scale, bend, tilt], [0.0, 0.0, 0.0075, 0.0], [0.0, -shift, 0.0, 1.0]];
+        assert!(near(sun.projection, projection, 1e-4), "{along}: {:?}", sun.projection);
+    }
+}
+
+/// Контур материала можно выключить, не загружая модель заново.
+#[test]
+fn an_outline_is_switched_off_with_the_colors() {
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = quad([1.0; 3]);
+    pmx.materials[0].flags |= MaterialFlags::EDGE;
+    pmx.materials[0].edge_color = [0.0, 1.0, 0.0, 1.0];
+    pmx.materials[0].edge_size = 3.0;
+    // Контур рисуется изнанкой: у плоского листа её надо добавить.
+    let back: Vec<u32> = pmx.faces.iter().rev().copied().collect();
+    pmx.faces.extend(back);
+    pmx.materials[0].index_count *= 2;
+    pmx.vertices.iter_mut().for_each(|v| v.normal = [v.position[0].signum(), v.position[1].signum(), 0.0]);
+    let prepared = prepare(&pmx, Path::new("."), &PrepareOptions::default());
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepared);
+    let green = |edge: bool| {
+        let mut materials = prepared.materials.clone();
+        materials[0].edge = edge;
+        gpu.renderer.write_material_colors(&gpu.queue, &model, &materials);
+        let settings = FrameSettings { show_edges: true, ..settings() };
+        let pixels = gpu.render(SIZE, SIZE, &camera(), Some(&model), &settings).unwrap();
+        pixels.chunks(4).filter(|p| p[1] > 150 && p[0] < 90 && p[2] < 90).count()
+    };
+    assert!(green(true) > 0);
+    assert_eq!(green(false), 0);
+    assert!(green(true) > 0, "и вернуть обратно");
+}
+
 /// Вместе с сеткой MMD ставит невидимый пол: он закрывает то, что ниже нуля, но только если смотреть сверху.
 #[test]
 fn the_grid_brings_an_invisible_floor() {
@@ -448,7 +509,7 @@ fn the_grid_brings_an_invisible_floor() {
             light_direction: Vec3::NEG_Y,
             light_color: [1.0; 3],
             ground_shadow: None,
-            shadow_reach: None,
+            sun: None,
             edges: false,
             wireframe: false,
         };

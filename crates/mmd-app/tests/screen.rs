@@ -41,6 +41,13 @@ fn shot() {
         let frame = frame.parse().unwrap();
         harness.state_mut().go(frame);
     }
+    // Спрятать аксессуары и модели по номерам: так ищется то, что рисуется неверно.
+    for i in get("SABI_HIDE").unwrap_or_default().split(',').filter_map(|i| i.parse::<usize>().ok()) {
+        harness.state_mut().studio_mut().project.accessories[i].now.visible = false;
+    }
+    for i in get("SABI_HIDE_MODELS").unwrap_or_default().split(',').filter_map(|i| i.parse::<usize>().ok()) {
+        harness.state_mut().studio_mut().project.models[i].now.show.visible = false;
+    }
     for name in get("SABI_RUN").unwrap_or_default().split(',') {
         if let Some(command) = Command::ALL.iter().find(|c| format!("{c:?}") == name) {
             let ctx: egui::Context = harness.ctx.clone();

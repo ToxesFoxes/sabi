@@ -27,6 +27,9 @@ bool subtex;
 bool sabi_accessory;
 // Падает ли на материал чужая тень.
 bool sabi_receives;
+// Собственная тень MMD; `parthf` — её второй вид.
+bool sabi_sun;
+bool parthf;
 float4 ToonColor : TOONCOLOR;
 
 texture Picture : MATERIALTEXTURE;
@@ -74,6 +77,10 @@ float3 Tint(float3 color, float4 multiply, float4 add, float empty) {
 float Lit(float4 at) {
     float3 p = at.xyz / at.w;
     float2 uv = p.xy * float2(0.5, -0.5) + 0.5;
+    if (sabi_sun) {
+        float over = max(p.z - tex2Dlod(Shadow, float4(uv, 0, 0)).r, 0);
+        return any(saturate(uv) != uv) ? 1 : 1 - saturate(over * (parthf ? 8000 * uv.y : 1500) - 0.3);
+    }
     float sum = 0;
     for (int x = -1; x <= 1; x++)
         for (int y = -1; y <= 1; y++)
@@ -135,7 +142,8 @@ void DepthVS(float4 position : POSITION, out float4 clip : POSITION, out float4 
 float4 DepthPS(float4 at : TEXCOORD0) : COLOR {
     float z = at.z / at.w;
     // Чем круче поверхность к свету, тем больше отступ: иначе она затеняла бы сама себя полосами.
-    return float4(z + 2 * max(abs(ddx(z)), abs(ddy(z))), 0, 0, 1);
+    // MMD пишет глубину как есть.
+    return float4(z + (sabi_sun ? 0 : 2 * max(abs(ddx(z)), abs(ddy(z)))), 0, 0, 1);
 }
 
 technique Object < string MMDPass = "object"; > {

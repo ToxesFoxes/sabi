@@ -22,7 +22,7 @@ pub use gpu::ShadowLook;
 pub use gpu::floor_corners;
 pub use gpu::{
     Actor, Backcloth, COLOR_FORMAT, FrameSettings, Guest, GuestView, Layer, Lens, LineSet, ModelGpu, Picture, PointInstance, Quality,
-    RenderTarget, Renderer, Shading, StageFrame,
+    RenderTarget, Renderer, Shading, StageFrame, Sun,
 };
 pub use headless::{Headless, read_back};
 pub use pick::PickView;

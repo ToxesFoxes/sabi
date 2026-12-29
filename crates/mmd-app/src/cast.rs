@@ -11,7 +11,7 @@ use pmx_anim::{Pose, deform_into, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
     Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, Picture, PrepareOptions, PreparedModel, RenderTarget,
-    Renderer, StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
+    Renderer, StageFrame, Sun, TextureKey, describe_materials, geometry, prepare, wgpu,
 };
 
 /// До такой стороны уменьшаются картинки моделей, пока сцену рисуют эффекты: крупные нужны только им.
@@ -95,8 +95,8 @@ pub(crate) struct Light {
     pub color: [f32; 3],
     /// Цвет тени на полу.
     pub ground: Option<[f32; 4]>,
-    /// Что охватывает карта теней: середина и радиус.
-    pub reach: Option<(Vec3, f32)>,
+    /// Камера карты теней.
+    pub sun: Option<Sun>,
 }
 
 /// Чем кадр в окне отличается от готовой картинки.
@@ -248,18 +248,18 @@ impl Cast {
         })
     }
 
-    pub(crate) fn light(&self, project: &Project, shown: Shown) -> Light {
+    pub(crate) fn light(project: &Project, shown: Shown, lens: &Lens) -> Light {
         let settings = &project.settings;
         let light = &project.light_now;
         let ground = if settings.ground_shadow_clear { 0.65 } else { 1.0 };
         let tint = (light.color * settings.ground_shadow_brightness).clamp(Vec3::ZERO, Vec3::ONE);
         let shadow = project.shadow_now;
-        let bounds = (settings.self_shadow && shadow.mode > 0 && shown.finish).then(|| self.bounds(project)).flatten();
         Light {
             background: if settings.black_background { [0.0; 3] } else { [1.0; 3] },
             color: (light.color * (256.0 / 255.0)).into(),
             ground: (settings.ground_shadow && shown.finish).then_some([tint.x, tint.y, tint.z, ground]),
-            reach: bounds.map(|(min, max)| ((min + max) * 0.5, (min.distance(max) * 0.52).clamp(0.5, 20.0 + shadow.distance * 8000.0))),
+            sun: (settings.self_shadow && shadow.mode > 0 && shown.finish)
+                .then(|| Sun::mmd(light.direction, lens, shadow.mode, shadow.distance)),
         }
     }
 
@@ -308,7 +308,7 @@ impl Cast {
             project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow, true)).collect();
         actors.extend(project.accessories[split..].iter().filter(on).filter_map(place));
 
-        let light = self.light(project, shown);
+        let light = Self::light(project, shown, &lens);
         let full = whole.map(|picture| [Backcloth { picture, at: [0.0; 2], size: [target.width as f32, target.height as f32] }]);
         let ready = full.is_some();
         let frame = StageFrame {
@@ -322,12 +322,12 @@ impl Cast {
             light_direction: project.light_now.direction,
             light_color: light.color,
             ground_shadow: light.ground.filter(|_| !ready),
-            shadow_reach: light.reach.filter(|_| !ready),
+            sun: light.sun.filter(|_| !ready),
             edges: shown.finish,
             wireframe: shown.wireframe,
         };
         renderer.render_stage(queue, encoder, target, &frame);
-        if shown.map && frame.shadow_reach.is_some() {
+        if shown.map && frame.sun.is_some() {
             renderer.show_shadow_map(device, encoder, target);
         }
         if matches!(settings.capture, 1 | 2) && self.has_screens() {
@@ -425,6 +425,8 @@ impl Figure {
         }
         for desc in &mut materials {
             desc.diffuse[3] *= look.opacity;
+            // Моделям с нулевой толщиной контура MMD его не рисует вовсе.
+            desc.edge &= look.edge > 0.0;
             desc.edge_size *= look.edge;
             desc.edge_color[3] *= look.opacity;
             // Цвет контура из меню прибавляется к цвету материала: у чёрного он его и задаёт.

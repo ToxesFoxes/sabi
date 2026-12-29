@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use mmd_format::pmx::Pmx;
-use pmx_effect::{Cloth, Control, Effect, Engine, Frame, Object, Order, Paint, Pointer};
+use pmx_effect::{Cloth, Control, Effect, Engine, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
-use pmx_render::{Camera, FrameSettings, Headless, Lens, LineVertex, PrepareOptions, PreparedModel, prepare};
+use pmx_render::{Camera, FrameSettings, Headless, Lens, LineVertex, PrepareOptions, PreparedModel, Sun, prepare};
 
 const SIZE: u32 = 200;
 
@@ -78,6 +78,7 @@ fn object(mesh: u32, name: &str) -> Object<'_> {
         world: Mat4::IDENTITY,
         away: false,
         hidden: &[],
+        masked: &[],
         additive: false,
         ground_shadow: false,
         cast_shadow: true,
@@ -137,7 +138,7 @@ fn without_effects_the_picture_matches_the_usual_view() {
     for shadow in [false, true] {
         let (min, max) = stand.model.bounds;
         let ours = stand.draw(Paint::Plain, None, |f| {
-            f.shadow = shadow.then(|| ((min + max) * 0.5, min.distance(max) * 0.65));
+            f.shadow = shadow.then(|| Sun::around(f.light_direction, (min + max) * 0.5, min.distance(max) * 0.65));
             f.edges = true;
         });
         let usual = Headless::new().unwrap();
@@ -225,6 +226,38 @@ float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
 float4 PS() : COLOR { return float4(1, 0, 0, 1); }
 technique A { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
 "#;
+
+/// Хозяин карты и эффект, который на неё только ссылается: без единой пометки о размере.
+const OWNER: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+shared texture LinkedMap : OFFSCREENRENDERTARGET < int Width = 32; int Height = 32; float4 ClearColor = {1, 0.5, 0, 1}; string DefaultEffect = "* = hide;"; >;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR { return float4(0, 0, 1, 1); }
+technique A { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
+"#;
+const GUEST: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+shared texture LinkedMap : OFFSCREENRENDERTARGET;
+sampler S = sampler_state { texture = <LinkedMap>; MINFILTER = POINT; MAGFILTER = POINT; };
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR { return tex2D(S, float2(0.5, 0.5)); }
+technique A { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
+"#;
+
+#[test]
+fn a_shared_map_belongs_to_the_effect_that_describes_it() {
+    let Some(mut stand) = Stand::new("linked") else { return };
+    let owner = stand.engine.load(&stand.write("owner.fx", OWNER)).unwrap();
+    let guest = stand.engine.load(&stand.write("guest.fx", GUEST)).unwrap();
+    let place = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.5));
+    let ball = |x: f32, effect: &Rc<Effect>| Object { world: place(x), paint: Paint::One(effect.clone()), ..object(0, "шар.pmx") };
+    // Порядок объектов не важен.
+    for objects in [[ball(-5.0, &guest), ball(5.0, &owner)], [ball(5.0, &owner), ball(-5.0, &guest)]] {
+        let picture = stand.stage(&objects, |_| ());
+        assert!(close(at(&picture, 38, 100), [255, 128, 0], 3), "{:?}", at(&picture, 38, 100));
+        assert!(close(at(&picture, 162, 100), [0, 0, 255], 3));
+    }
+}
 
 #[test]
 fn a_scene_effect_processes_the_picture() {
@@ -341,6 +374,15 @@ fn a_stage_of_objects_shares_effects() {
     let (usual, hidden) = (at(&usual, 100, 100), at(&hidden, 100, 100));
     assert!(usual[0] > hidden[0] + 80 && hidden[1] > usual[1].saturating_add(40), "{usual:?} {hidden:?}");
 
+    // Один скрытый материал: в стороннем кадре его нет, а в самом он остаётся. И наоборот.
+    let look = |_: usize, name: &str, i: usize| (name == "Side" && i == 0).then(|| Some(Look { paint: Paint::Plain, hidden: vec![true] }));
+    let covered = stand.stage(&objects, |f| f.aside = &look);
+    assert_eq!(at(&covered, 100, 100), hidden);
+    let mut masked = objects;
+    masked[0].masked = &[true];
+    let masked = at(&stand.stage(&masked, |_| ()), 100, 100);
+    assert!(masked != usual && masked[0] > hidden[0], "{masked:?}");
+
     // Подложка и линии лежат позади объектов.
     stand.engine.set_cloth(0, (1, 1), &[255, 0, 0, 255]).unwrap();
     let cloth = [Cloth { slot: 0, at: [0.0, 0.0], size: [100.0, 200.0] }];
@@ -367,7 +409,7 @@ technique B < string MMDPass = "object_ss"; > { pass P { VertexShader = compile 
 fn passes_and_hidden_materials_are_chosen_like_in_mmd() {
     let Some(mut stand) = Stand::new("passes") else { return };
     let effect = stand.engine.load(&stand.write("passes.fx", PASSES)).unwrap();
-    let shadow = |f: &mut Frame| f.shadow = Some((Vec3::ZERO, 8.0));
+    let shadow = |f: &mut Frame| f.shadow = Some(Sun::around(f.light_direction, Vec3::ZERO, 8.0));
     let mut materials = stand.model.materials.clone();
     materials[0].receive_shadow = false;
     stand.engine.set_materials(0, &materials);
@@ -483,7 +525,7 @@ fn the_shadow_map_does_not_replace_the_picture_of_an_effect() {
     );
     for (path, wanted) in [(own, [0, 255, 0]), (theirs, [255, 0, 0])] {
         let effect = stand.engine.load(&path).unwrap();
-        let picture = stand.draw(Paint::One(effect), None, |f| f.shadow = Some((Vec3::ZERO, 20.0)));
+        let picture = stand.draw(Paint::One(effect), None, |f| f.shadow = Some(Sun::around(f.light_direction, Vec3::ZERO, 20.0)));
         assert_eq!(at(&picture, SIZE / 2, SIZE / 2), wanted, "{}", path.display());
     }
 }

@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use glam::{Mat4, Vec3, Vec4};
 use rayon::prelude::*;
 
-use pmx_render::{Lens, LineVertex, MaterialDesc, MeshVertex, TextureImage, TextureKey};
+use pmx_render::{Lens, LineVertex, MaterialDesc, MeshVertex, Sun, TextureImage, TextureKey};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows::core::{HRESULT, Interface};
@@ -119,8 +120,10 @@ pub struct Object<'a> {
     pub world: Mat4,
     /// В самом кадре объекта нет, а в сторонних кадрах эффектов он остаётся.
     pub away: bool,
-    /// Скрытые материалы.
+    /// Материалы, скрытые везде.
     pub hidden: &'a [bool],
+    /// Материалы, скрытые только в самом кадре.
+    pub masked: &'a [bool],
     pub additive: bool,
     pub ground_shadow: bool,
     pub cast_shadow: bool,
@@ -138,9 +141,16 @@ pub struct Cloth {
     pub size: [f32; 2],
 }
 
+/// Чем рисовать объект в одном кадре и каких материалов там нет: у каждого кадра эффекта список свой.
+#[derive(Clone, Default)]
+pub struct Look {
+    pub paint: Paint,
+    pub hidden: Vec<bool>,
+}
+
 /// Чем рисовать объект в сторонний кадр: владелец кадра, имя цели, объект.
 /// `None` — как велит сам эффект, `Some(None)` — не рисовать.
-pub type Aside<'a> = dyn Fn(usize, &str, usize) -> Option<Option<Paint>> + 'a;
+pub type Aside<'a> = dyn Fn(usize, &str, usize) -> Option<Option<Look>> + 'a;
 
 /// Чем рисуется контур материалов с эффектом.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,8 +174,8 @@ pub struct Frame<'a> {
     pub lines: &'a [LineVertex],
     pub light_direction: Vec3,
     pub light_color: [f32; 3],
-    /// Что охватывает карта теней: середина и радиус. `None` — собственных теней нет.
-    pub shadow: Option<(Vec3, f32)>,
+    /// Камера карты теней. `None` — собственных теней нет.
+    pub shadow: Option<Sun>,
     /// Цвет тени на полу.
     pub ground_shadow: Option<[f32; 4]>,
     /// Сглаживать края.
@@ -225,11 +235,12 @@ impl Mesh {
         self.textures.get(&key?)
     }
 
-    fn shown(&self, object: &Object) -> Vec<usize> {
+    fn shown(&self, object: &Object, masked: &[bool]) -> Vec<usize> {
+        let covered = |list: &[bool], i: usize| list.get(i).copied().unwrap_or(false);
         let seen = |i: &usize| {
             let m = &self.materials[*i];
             // Аксессуары эффектов часто сами прозрачны: их точки красит эффект.
-            m.index_count > 0 && (m.diffuse[3] > 0.0 || object.accessory) && !object.hidden.get(*i).copied().unwrap_or(false)
+            m.index_count > 0 && (m.diffuse[3] > 0.0 || object.accessory) && !covered(object.hidden, *i) && !covered(masked, *i)
         };
         (0..self.materials.len()).filter(seen).collect()
     }
@@ -260,6 +271,8 @@ pub struct Engine {
     depths: RefCell<HashMap<(u32, u32), Target>>,
     /// Цели, общие для нескольких эффектов (`shared`).
     shared: RefCell<HashMap<String, Target>>,
+    /// Копия готового кадра для текстур, на которых он виден.
+    shot: Option<(IDirect3DTexture9, (u32, u32))>,
     shadow: Target,
     shadow_depth: Target,
     /// Куда рисовать следующему проходу. Устройству это сообщается перед самим рисованием.
@@ -396,6 +409,7 @@ impl Engine {
                 main: None,
                 depths: RefCell::default(),
                 shared: RefCell::default(),
+                shot: None,
                 shadow,
                 shadow_depth,
                 place: RefCell::default(),
@@ -495,6 +509,37 @@ impl Engine {
         Ok(())
     }
 
+    /// Запомнить середину нарисованного кадра. Копия не покидает видеокарту: через обычную память она стоила бы
+    /// дороже самого кадра.
+    pub fn keep_shot(&mut self, width: u32) -> Result<(), Failure> {
+        let Some(main) = &self.main else { return Ok(()) };
+        let size = (width.clamp(1, main.size.0), main.size.1);
+        if self.shot.as_ref().is_none_or(|s| s.1 != size) {
+            let none = std::ptr::null_mut();
+            let usage = D3DUSAGE_RENDERTARGET as u32;
+            // Без прозрачности: эффекты оставляют в кадре свою.
+            let texture =
+                made(|out| unsafe { self.device.CreateTexture(size.0, size.1, 1, usage, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, out, none) })?;
+            self.shot = Some((texture, size));
+        }
+        let Some((texture, _)) = &self.shot else { return Ok(()) };
+        let left = ((main.size.0 - size.0) / 2) as i32;
+        let part = RECT { left, top: 0, right: left + size.0 as i32, bottom: size.1 as i32 };
+        // SAFETY: обе поверхности живы, а кусок не выходит за кадр.
+        unsafe {
+            let to = texture.GetSurfaceLevel(0)?;
+            self.device.StretchRect(&main.color.surface, &part, &to, std::ptr::null(), D3DTEXF_NONE)?;
+        }
+        Ok(())
+    }
+
+    /// Дать фигуре текстуру с запомненным кадром.
+    pub fn show_shot(&mut self, id: u32, key: TextureKey) {
+        if let Some((texture, _)) = &self.shot {
+            self.meshes.entry(id).or_default().textures.insert(key, (texture.clone(), [1.0; 3]));
+        }
+    }
+
     /// Картинка позади сцены: точки RGBA. Без точек место освобождается.
     pub fn set_cloth(&mut self, slot: usize, size: (u32, u32), pixels: &[u8]) -> Result<(), Failure> {
         if pixels.is_empty() {
@@ -530,7 +575,8 @@ impl Engine {
             }
         }
         let Some(main) = &self.main else { return Err(Failure::Lost) };
-        let (light_view, light_projection) = light(frame);
+        let sun = frame.shadow.unwrap_or_else(|| Sun::around(frame.light_direction, Vec3::ZERO, 50.0));
+        let (light_view, light_projection) = (sun.view, sun.projection);
         let scene = Scene { world: Mat4::IDENTITY, view: frame.lens.view, projection: frame.lens.projection, light_view, light_projection };
 
         unsafe { self.device.BeginScene()? };
@@ -614,14 +660,18 @@ impl Engine {
     fn draw_frame(&self, main: &Main, frame: &Frame, used: &[(usize, Rc<Effect>)], scene: &Scene) -> Result<(), Failure> {
         self.usual_states()?;
         self.set_frame(&self.basic, frame, scene)?;
+        // Сначала цели с описанием, потом ссылки на них: эффекты стоят в любом порядке.
         for (_, effect) in used {
             self.prepare_targets(effect, main.size)?;
+        }
+        for (_, effect) in used {
+            self.prepare_links(effect, main.size)?;
             self.set_frame(effect, frame, scene)?;
         }
-        let paints: Vec<Option<Paint>> =
-            frame.objects.iter().map(|o| (o.shown && o.scene.is_none() && !o.away).then(|| o.paint.clone())).collect();
+        let look = |o: &Object| Look { paint: o.paint.clone(), hidden: o.masked.to_vec() };
+        let looks: Vec<Option<Look>> = frame.objects.iter().map(|o| (o.shown && o.scene.is_none() && !o.away).then(|| look(o))).collect();
         if frame.shadow.is_some() {
-            self.draw_shadow_map(frame, &paints, scene)?;
+            self.draw_shadow_map(frame, &looks, scene)?;
         }
         for (owner, effect) in used {
             for plan in effect.plans.iter().filter(|p| p.offscreen.is_some()) {
@@ -636,7 +686,7 @@ impl Engine {
             all.filter_map(|(i, o)| Some((i, o.scene.as_ref().filter(|e| e.order == order)?))).collect()
         };
         let (first, after) = (of(Order::Before), of(Order::After));
-        self.draw_stage(&after, &first, frame, &paints, scene)
+        self.draw_stage(&after, &first, frame, &looks, scene)
     }
 
     /// Сторонний кадр эффекта: в нём объекты рисуют другие эффекты.
@@ -644,19 +694,21 @@ impl Engine {
         let Some(aside) = &plan.offscreen else { return Ok(()) };
         let name = &plan.parameter.name;
         let Some(target) = effect.targets.borrow().get(name).cloned() else { return Ok(()) };
-        let mut paints = Vec::with_capacity(frame.objects.len());
+        let mut looks = Vec::with_capacity(frame.objects.len());
         for (i, object) in frame.objects.iter().enumerate() {
             if !object.shown || object.scene.is_some() {
-                paints.push(None);
+                looks.push(None);
                 continue;
             }
             let own = object.paint.effects().iter().any(|e| Rc::ptr_eq(e, effect));
-            let paint = (frame.aside)(owner, name, i).unwrap_or_else(|| aside.pick(object.name, own));
-            for inner in paint.iter().flat_map(Paint::effects) {
+            let ruled = || aside.pick(object.name, own).map(|paint| Look { paint, hidden: Vec::new() });
+            let look = (frame.aside)(owner, name, i).unwrap_or_else(ruled);
+            for inner in look.iter().flat_map(|l| l.paint.effects()) {
                 self.prepare_targets(inner, target.size)?;
+                self.prepare_links(inner, target.size)?;
                 self.set_frame(inner, frame, scene)?;
             }
-            paints.push(paint);
+            looks.push(look);
         }
         let known = self.depths.borrow().get(&target.size).cloned();
         let depth = match known {
@@ -666,7 +718,7 @@ impl Engine {
         self.depths.borrow_mut().insert(target.size, depth.clone());
         self.aim(&target, &depth);
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, aside.clear, aside.depth)?;
-        self.draw_objects(frame, Some(owner), &paints, scene)
+        self.draw_objects(frame, Some(owner), &looks, scene)
     }
 
     /// Последний эффект списка обрабатывает то, что нарисовали предыдущие.
@@ -675,7 +727,7 @@ impl Engine {
         after: &[(usize, &Rc<Effect>)],
         first: &[(usize, &Rc<Effect>)],
         frame: &Frame,
-        paints: &[Option<Paint>],
+        looks: &[Option<Look>],
         scene: &Scene,
     ) -> Result<(), Failure> {
         let Some(((owner, effect), inner)) = after.split_last() else {
@@ -684,9 +736,9 @@ impl Engine {
                 self.run_scene(frame, *owner, effect, scene, &|| Ok(()))?;
             }
             self.draw_lines(frame, scene)?;
-            return self.draw_objects(frame, None, paints, scene);
+            return self.draw_objects(frame, None, looks, scene);
         };
-        self.run_scene(frame, *owner, effect, scene, &|| self.draw_stage(inner, first, frame, paints, scene))
+        self.run_scene(frame, *owner, effect, scene, &|| self.draw_stage(inner, first, frame, looks, scene))
     }
 
     fn run_scene(
@@ -714,7 +766,7 @@ impl Engine {
         };
         self.run(effect, technique, &outside, &|_| {
             let Some(mesh) = self.meshes.get(&object.mesh) else { return Ok(()) };
-            for i in mesh.shown(object) {
+            for i in mesh.shown(object, &[]) {
                 self.set_material(effect, mesh, object, i)?;
                 self.draw_mesh(mesh, i, false)?;
             }
@@ -814,14 +866,14 @@ impl Engine {
         Ok(())
     }
 
-    fn draw_shadow_map(&self, frame: &Frame, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
+    fn draw_shadow_map(&self, frame: &Frame, looks: &[Option<Look>], scene: &Scene) -> Result<(), Failure> {
         self.aim(&self.shadow, &self.shadow_depth);
         self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [1.0; 4], 1.0)?;
         self.cull(D3DCULL_NONE)?;
         for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.cast_shadow) {
-            let (Some(paint), Some(mesh)) = (&paints[i], self.meshes.get(&object.mesh)) else { continue };
+            let (Some(Look { paint, hidden }), Some(mesh)) = (&looks[i], self.meshes.get(&object.mesh)) else { continue };
             self.set_objects(paint, frame, i, None, &Scene { world: object.world, ..*scene });
-            for m in mesh.shown(object) {
+            for m in mesh.shown(object, hidden) {
                 if mesh.materials[m].cast_shadow {
                     self.draw_part(object, mesh, paint, m, Stage::Depth)?;
                 }
@@ -831,20 +883,20 @@ impl Engine {
     }
 
     /// Всё, что стоит в сцене, по порядку. Тень на полу ложится между объектами.
-    fn draw_objects(&self, frame: &Frame, owner: Option<usize>, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
+    fn draw_objects(&self, frame: &Frame, owner: Option<usize>, looks: &[Option<Look>], scene: &Scene) -> Result<(), Failure> {
         self.usual_states()?;
-        let split = frame.before_ground.min(paints.len());
-        for (i, paint) in paints.iter().enumerate().take(split) {
-            self.draw_object(frame, i, owner, paint.as_ref(), scene)?;
+        let split = frame.before_ground.min(looks.len());
+        for (i, look) in looks.iter().enumerate().take(split) {
+            self.draw_object(frame, i, owner, look.as_ref(), scene)?;
         }
-        self.draw_ground(frame, owner, paints, scene)?;
-        for (i, paint) in paints.iter().enumerate().skip(split) {
-            self.draw_object(frame, i, owner, paint.as_ref(), scene)?;
+        self.draw_ground(frame, owner, looks, scene)?;
+        for (i, look) in looks.iter().enumerate().skip(split) {
+            self.draw_object(frame, i, owner, look.as_ref(), scene)?;
         }
         Ok(())
     }
 
-    fn draw_ground(&self, frame: &Frame, owner: Option<usize>, paints: &[Option<Paint>], scene: &Scene) -> Result<(), Failure> {
+    fn draw_ground(&self, frame: &Frame, owner: Option<usize>, looks: &[Option<Look>], scene: &Scene) -> Result<(), Failure> {
         let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
         if frame.ground_shadow.is_none() || direction.y > -0.05 {
             return Ok(());
@@ -867,9 +919,9 @@ impl Engine {
         ];
         states.into_iter().try_for_each(|(state, value)| self.state(state, value))?;
         for (i, object) in frame.objects.iter().enumerate().filter(|(_, o)| o.ground_shadow) {
-            let (Some(paint), Some(mesh)) = (&paints[i], self.meshes.get(&object.mesh)) else { continue };
+            let (Some(Look { paint, hidden }), Some(mesh)) = (&looks[i], self.meshes.get(&object.mesh)) else { continue };
             self.set_objects(paint, frame, i, owner, &Scene { world: flat * object.world, ..*scene });
-            for m in mesh.shown(object) {
+            for m in mesh.shown(object, hidden) {
                 if mesh.materials[m].ground_shadow {
                     self.draw_part(object, mesh, paint, m, Stage::GroundShadow)?;
                 }
@@ -879,13 +931,13 @@ impl Engine {
     }
 
     /// Объект целиком: поверхность и контур.
-    fn draw_object(&self, frame: &Frame, i: usize, owner: Option<usize>, paint: Option<&Paint>, scene: &Scene) -> Result<(), Failure> {
+    fn draw_object(&self, frame: &Frame, i: usize, owner: Option<usize>, look: Option<&Look>, scene: &Scene) -> Result<(), Failure> {
         let object = &frame.objects[i];
-        let (Some(paint), Some(mesh)) = (paint, self.meshes.get(&object.mesh)) else { return Ok(()) };
+        let (Some(Look { paint, hidden }), Some(mesh)) = (look, self.meshes.get(&object.mesh)) else { return Ok(()) };
         self.set_objects(paint, frame, i, owner, &Scene { world: object.world, ..*scene });
         let mix = if object.additive { D3DBLEND_ONE } else { D3DBLEND_INVSRCALPHA };
         self.state(D3DRS_DESTBLEND, mix.0 as u32)?;
-        let shown = mesh.shown(object);
+        let shown = mesh.shown(object, hidden);
         for m in &shown {
             let material = &mesh.materials[*m];
             self.cull(if material.double_sided { D3DCULL_NONE } else { D3DCULL_CCW })?;
@@ -1108,7 +1160,7 @@ impl Engine {
 
     /// Создать цели эффекта под размер кадра и раздать их параметрам.
     fn prepare_targets(&self, effect: &Effect, frame: (u32, u32)) -> Result<(), Failure> {
-        for plan in &effect.plans {
+        for plan in effect.plans.iter().filter(|p| !p.link) {
             let (name, size) = (&plan.parameter.name, plan.size.of(frame));
             if effect.targets.borrow().get(name).is_some_and(|t| t.size == size) {
                 continue;
@@ -1124,6 +1176,29 @@ impl Engine {
             if let Some(texture) = &target.texture {
                 effect.raw.set_texture(&plan.parameter, Some(&base(texture)?));
             }
+            effect.targets.borrow_mut().insert(name.clone(), target);
+        }
+        Ok(())
+    }
+
+    /// Картинки других эффектов, на которые этот только ссылается.
+    fn prepare_links(&self, effect: &Effect, frame: (u32, u32)) -> Result<(), Failure> {
+        for plan in effect.plans.iter().filter(|p| p.link) {
+            let name = &plan.parameter.name;
+            let common = self.shared.borrow().get(name).cloned();
+            let target = match common {
+                Some(target) => target,
+                // Хозяина нет: побочную картинку рисовать некому, а обычную эффект может завести и так.
+                None if plan.parameter.semantic == "OFFSCREENRENDERTARGET" => continue,
+                None => self.make_target(plan, plan.size.of(frame))?,
+            };
+            if effect.targets.borrow().get(name).is_some_and(|t| t.surface == target.surface) {
+                continue;
+            }
+            if let Some(texture) = &target.texture {
+                effect.raw.set_texture(&plan.parameter, Some(&base(texture)?));
+            }
+            self.shared.borrow_mut().insert(name.clone(), target.clone());
             effect.targets.borrow_mut().insert(name.clone(), target);
         }
         Ok(())
@@ -1191,8 +1266,11 @@ impl Engine {
                     control(effect, parameter, frame.objects.iter().find(|o| o.name.eq_ignore_ascii_case(object)), item);
                 }
                 Role::Texture(Slot::Shadow) => raw.set_texture(parameter, self.shadow.texture.as_ref().map(base).transpose()?.as_ref()),
-                // `parthf` — собственная тень вида 2: у нас карта теней всегда ровная. `transp` — полупрозрачный показ при правке.
-                Role::Fixed(name) if ["parthf", "transp", "vcol"].contains(&name.as_str()) => raw.set_flag(parameter, false),
+                // Собственная тень MMD и её вид 2.
+                Role::Fixed(name) if name == "sabi_sun" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind > 0)),
+                Role::Fixed(name) if name == "parthf" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind == 2)),
+                // `transp` — полупрозрачный показ при правке.
+                Role::Fixed(name) if ["transp", "vcol"].contains(&name.as_str()) => raw.set_flag(parameter, false),
                 Role::TextureValue(name) => {
                     if let Some(values) = self.texture_value(effect, name) {
                         raw.set(parameter, &values);
@@ -1403,18 +1481,6 @@ fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[impl AsRef
         }
     }
     Ok(texture)
-}
-
-/// Камера света: охватывает то же, что карта теней обычного вида.
-fn light(frame: &Frame) -> (Mat4, Mat4) {
-    let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
-    let (middle, reach) = frame.shadow.unwrap_or((Vec3::ZERO, 50.0));
-    let right = direction.cross(if direction.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
-    let up = right.cross(direction);
-    let row = |axis: Vec3| axis.extend(-axis.dot(middle));
-    let view = Mat4::from_cols(row(right), row(up), row(direction), Vec4::W).transpose();
-    let scale = Mat4::from_scale(Vec3::new(1.0 / reach, 1.0 / reach, 0.5 / reach));
-    (view, Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * scale)
 }
 
 /// Значение объекта сцены. Для того, чего нет, — те же числа, что даёт MME.

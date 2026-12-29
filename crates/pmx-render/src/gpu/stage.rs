@@ -4,9 +4,61 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use glam::{Mat4, Vec3, Vec4};
 
-use super::{Globals, Lines, MaterialGpu, ModelGpu, Picture, RenderTarget, Renderer, bytemuck_bytes, floor_depth, light_view};
+use super::{Globals, Lines, MaterialGpu, ModelGpu, Picture, RenderTarget, Renderer, bytemuck_bytes, floor_depth};
 use crate::camera::Camera;
 use crate::prepare::LineVertex;
+
+/// Камера света, из которой рисуется карта теней.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sun {
+    pub view: Mat4,
+    pub projection: Mat4,
+    /// 0 — ровная карта вокруг модели; 1 и 2 — виды собственной тени MMD.
+    pub kind: u8,
+}
+
+impl Sun {
+    pub fn matrix(&self) -> Mat4 {
+        self.projection * self.view
+    }
+
+    /// Ровная карта, которая охватывает шар.
+    pub fn around(light: Vec3, middle: Vec3, reach: f32) -> Self {
+        let light = light.normalize_or(Vec3::NEG_Y);
+        let right = light.cross(if light.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }).normalize();
+        let row = |axis: Vec3| axis.extend(-axis.dot(middle));
+        let view = Mat4::from_cols(row(right), row(right.cross(light)), row(light), Vec4::W).transpose();
+        let scale = Mat4::from_scale(Vec3::new(1.0 / reach, 1.0 / reach, 0.5 / reach));
+        Self { view, projection: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)) * scale, kind: 0 }
+    }
+
+    /// Камера света MMD: снята с оригинала пробным эффектом. Свет стоит в 50 длинах своего вектора позади глаза,
+    /// и всё, что дальше него, тени не бросает. `distance` — как в файле: (10000 − число на панели) / 100000.
+    pub fn mmd(light: Vec3, lens: &Lens, mode: u8, distance: f32) -> Self {
+        let (forward, ahead) = (lens.forward(), light.normalize_or(Vec3::NEG_Y));
+        // Вдоль света MMD карту построить не может: осей нет, и теней тоже.
+        let right = forward.cross(ahead).normalize_or_zero();
+        let place = lens.eye - light * 50.0;
+        let row = |axis: Vec3, from: Vec3| axis.extend(-axis.dot(from));
+        let up = ahead.cross(right);
+        let view = Mat4::from_cols(row(right, lens.eye), row(up, lens.eye), row(ahead, place), Vec4::W).transpose();
+        // Чем ближе взгляд к направлению света, тем меньше карта растянута к глазу.
+        let along = forward.dot(ahead).abs();
+        let apart = 1.0 - along;
+        let (wide, near) = if mode == 2 { (3.0, 1.0) } else { (2.0, 0.5) };
+        let t = ((along - 0.8) * 10.0).clamp(0.0, 1.0);
+        let end = apart.min(0.1);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let (scale, pull, shift) = (mix(wide, 1.0) * distance, mix(near, end), mix(1.0, end));
+        let projection = Mat4::from_cols(
+            Vec4::new(scale, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, scale, scale * pull * 0.5, scale * pull),
+            Vec4::new(0.0, 0.0, distance * 0.15, 0.0),
+            Vec4::new(0.0, -shift, 0.0, 1.0),
+        );
+        Self { view, projection, kind: mode.clamp(1, 2) }
+    }
+}
 
 /// Откуда смотрит кадр.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,8 +169,8 @@ pub struct StageFrame<'a> {
     pub light_color: [f32; 3],
     /// Цвет тени на полу; `None` — тени нет.
     pub ground_shadow: Option<[f32; 4]>,
-    /// Что должна охватить карта теней: середина и радиус. `None` — теней друг на друге нет.
-    pub shadow_reach: Option<(Vec3, f32)>,
+    /// Откуда смотрит карта теней. `None` — теней друг на друге нет.
+    pub sun: Option<Sun>,
     pub edges: bool,
     /// Рёбра граней вместо поверхности.
     pub wireframe: bool,
@@ -132,7 +184,7 @@ impl Renderer {
     pub fn render_stage(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &RenderTarget, frame: &StageFrame) {
         let (width, height) = (target.width as f32, target.height as f32);
         let light = frame.light_direction.normalize_or(Vec3::NEG_Y);
-        let shadow_view = frame.shadow_reach.map_or(Mat4::IDENTITY, |(middle, reach)| light_view(light, middle, reach));
+        let shadow_view = frame.sun.map_or(Mat4::IDENTITY, |s| s.matrix());
         let globals = |backdrop: [f32; 4]| Globals {
             view_proj: frame.lens.view_projection().to_cols_array_2d(),
             view: frame.lens.view.to_cols_array_2d(),
@@ -141,14 +193,14 @@ impl Renderer {
             camera_pos: frame.lens.eye.extend(1.0).into(),
             viewport: [width, height, (height / 900.0).max(0.5), 0.0],
             shadow_view: shadow_view.to_cols_array_2d(),
-            extra: [f32::from(u8::from(frame.shadow_reach.is_some())), 0.0, 12.0, 0.0],
+            extra: [f32::from(u8::from(frame.sun.is_some())), 0.0, 12.0, 0.0],
             ground_color: frame.ground_shadow.unwrap_or([0.0; 4]),
             wire_color: [0.0, 0.0, 0.0, 1.0],
             backdrop,
             normal_color: [0.0; 4],
             ambient: [1.0; 4],
             shade: [0.0; 4],
-            soft: [0.0; 4],
+            soft: [0.0, 0.0, frame.sun.map_or(0.0, |s| f32::from(s.kind)), 0.0],
         };
         let floor = floor_depth(frame.lens.view_projection());
         queue.write_buffer(&self.globals_buffer, 0, bytemuck_bytes(&globals(floor.extend(0.0).into())));
@@ -169,7 +221,7 @@ impl Renderer {
         };
         let everyone = || frame.before.iter().chain(frame.actors);
 
-        if frame.shadow_reach.is_some() {
+        if frame.sun.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("карта теней"),
                 color_attachments: &[],
@@ -250,7 +302,7 @@ impl Renderer {
                 pass.set_pipeline(&self.edge);
                 for (i, range) in parts(actor) {
                     let m = &model.materials[i];
-                    if m.edge {
+                    if m.edge.load(Relaxed) {
                         pass.set_bind_group(1, &m.bind_group, &[]);
                         pass.draw_indexed(range, 0, 0..1);
                     }

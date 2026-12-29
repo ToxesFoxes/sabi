@@ -7,7 +7,7 @@ use std::rc::Rc;
 use pmx_render::Picture;
 #[cfg(windows)]
 use pmx_render::{
-    Lens, TextureImage, TextureKey,
+    Lens, Sun, TextureImage, TextureKey,
     glam::{Mat4, Vec3},
     wgpu,
 };
@@ -657,6 +657,7 @@ impl App {
             world: Mat4::IDENTITY,
             away: false,
             hidden: &model.hidden,
+            masked: &[],
             additive: false,
             ground_shadow: true,
             cast_shadow: true,
@@ -672,6 +673,7 @@ impl App {
             world: Mat4::from_scale(Vec3::splat(10.0)),
             away: false,
             hidden: &[],
+            masked: &[],
             additive: false,
             ground_shadow: false,
             cast_shadow: false,
@@ -691,7 +693,7 @@ impl App {
             lines: &[],
             light_direction: show.light.into(),
             light_color: show.light_color,
-            shadow: show.self_shadow.then(|| ((min + max) * 0.5, min.distance(max).max(0.1) * 0.65)),
+            shadow: show.self_shadow.then(|| Sun::around(show.light.into(), (min + max) * 0.5, min.distance(max).max(0.1) * 0.65)),
             ground_shadow: (show.ground_shadow && self.camera.eye().y > 0.0).then_some([r, g, b, 1.0]),
             smooth: true,
             late: false,
