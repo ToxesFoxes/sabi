@@ -86,6 +86,8 @@ pub struct View {
     pub ghost: bool,
     pub hide_models: bool,
     pub bodies: bool,
+    /// Галочки меню «motion capture»: отразить, терять кости, показывать красного человека.
+    pub kinect: [bool; 3],
     pub full_screen: bool,
     pub separate: bool,
     pub on_top: bool,
@@ -101,7 +103,7 @@ pub struct View {
 
 impl View {
     pub fn new() -> Self {
-        Self { local: true, ..Self::default() }
+        Self { local: true, kinect: [true, false, true], ..Self::default() }
     }
 
     pub fn drop_target(&mut self) {

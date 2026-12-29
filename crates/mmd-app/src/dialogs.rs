@@ -44,6 +44,13 @@ pub struct Stretch {
 #[allow(clippy::large_enum_variant)] // окон открыто одно-два, коробка тут ничего не бережёт
 pub enum Dialog {
     Message(String),
+    /// Окно сообщения прежнего вида: `ask` — с кнопкой «отмена».
+    Box {
+        title: String,
+        text: String,
+        ask: Option<crate::ask::Ask>,
+    },
+    About,
     /// Условия автора модели.
     Terms {
         name: String,
@@ -86,11 +93,28 @@ pub enum Dialog {
 }
 
 impl Dialog {
-    /// Пока открыто такое окно, клавиши программы молчат.
-    pub fn is_modal(&self) -> bool {
+    /// Пока открыто такое окно, клавиши программы молчат, а у прежнего вида молчит и мышь.
+    pub fn waits(&self, legacy: bool) -> bool {
+        if legacy {
+            return !matches!(
+                self,
+                Dialog::Gravity
+                    | Dialog::GroundShadow
+                    | Dialog::EdgeWidth
+                    | Dialog::EdgeColor
+                    | Dialog::Names(_)
+                    | Dialog::Rig(_)
+                    | Dialog::Effects(_)
+                    | Dialog::EffectLog
+                    | Dialog::Backdrop(_)
+                    | Dialog::Settings
+            );
+        }
         matches!(
             self,
             Dialog::Message(_)
+                | Dialog::Box { .. }
+                | Dialog::About
                 | Dialog::Terms { .. }
                 | Dialog::Missing(_)
                 | Dialog::Unsaved(_)
@@ -116,10 +140,29 @@ impl Dialog {
         Dialog::Video(crate::export::Plan::new(app))
     }
 
+    /// Названия окон MMD: они не всегда те же, что у пунктов меню.
+    fn legacy_title(&self, app: &App) -> String {
+        match self {
+            Dialog::Numeric if app.studio.target == Target::Stage => t!("числа (камера)").into(),
+            Dialog::Numeric => t!("числа (кость)").into(),
+            Dialog::Accessories => t!("окно аксессуаров").into(),
+            Dialog::Order(false) => t!("окно порядка рисования").into(),
+            Dialog::Names(_) => t!("английские имена (латиницей, Enter — принять)").into(),
+            Dialog::Blink(..) => t!("моргание").into(),
+            Dialog::ShiftLips(_) => t!("на сколько кадров сдвинуть").into(),
+            Dialog::Video(_) => t!("вывод AVI").into(),
+            Dialog::Stretch(_) => t!("растянуть или сжать").into(),
+            Dialog::Missing(_) => t!("загрузка pmm").into(),
+            _ => self.title(),
+        }
+    }
+
     fn title(&self) -> String {
         use Command as C;
         match self {
             Dialog::Message(_) => crate::app::APP_NAME.into(),
+            Dialog::Box { title, .. } => title.clone(),
+            Dialog::About => C::About.label().into(),
             Dialog::Terms { name, .. } => name.clone(),
             Dialog::Missing(_) => t!("файл не найден").into(),
             Dialog::Unsaved(_) => t!("проект не сохранён").into(),
@@ -168,14 +211,21 @@ fn number(ui: &mut Ui, value: &mut f32, speed: f32) -> egui::Response {
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut open = std::mem::take(&mut app.dialogs);
     let mut index = 0;
+    let legacy = app.is_legacy();
+    let mut busy = false;
     open.retain_mut(|dialog| {
         index += 1;
+        // В прежнем виде ответа ждёт одно окно: остальные выходят следом.
+        if legacy && dialog.waits(true) && std::mem::replace(&mut busy, true) {
+            return true;
+        }
         one(app, ctx, dialog, index)
     });
+    sabi_ui::pane::hold(ctx, busy);
     // Второе такое же окно не нужно: остаётся открытое, но с новым содержимым.
     for new in std::mem::take(&mut app.dialogs) {
         let same = |d: &Dialog| std::mem::discriminant(d) == std::mem::discriminant(&new);
-        if !matches!(new, Dialog::Message(_) | Dialog::Terms { .. } | Dialog::Missing(_)) {
+        if !matches!(new, Dialog::Message(_) | Dialog::Box { .. } | Dialog::Terms { .. } | Dialog::Missing(_)) {
             open.retain(|d| !same(d));
         }
         open.push(new);
@@ -197,7 +247,25 @@ fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
 fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) -> bool {
     let mut stay = true;
     let mut keep = true;
-    let title = dialog.title();
+    let legacy = app.is_legacy();
+    let title = if legacy { dialog.legacy_title(app) } else { dialog.title() };
+    // У Windows такие окна уже есть.
+    let shown = match dialog {
+        Dialog::Message(text) if legacy => sabi_ui::native::message(&title, text, false),
+        Dialog::Box { text, ask, .. } => sabi_ui::native::message(&title, text, ask.is_some()),
+        _ => None,
+    };
+    if let Some(yes) = shown {
+        if let Dialog::Box { ask, .. } = dialog
+            && let Some(ask) = ask.take()
+        {
+            app.answered(ask, yes, ctx);
+        }
+        return false;
+    }
+    if sabi_ui::pane::is_apart(ctx) {
+        return apart(app, ctx, dialog, &title);
+    }
     let mut window = egui::Window::new(&title)
         .id(egui::Id::unique(("окно", if stretches(dialog).is_some() { 0 } else { index }, std::mem::discriminant(dialog))))
         .collapsible(false)
@@ -247,6 +315,37 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     keep && stay
 }
 
+/// То же отдельным окном Windows.
+fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -> bool {
+    let (mut stay, mut keep) = (true, true);
+    let id = egui::Id::unique(("окно", std::mem::discriminant(dialog)));
+    let fill = egui::Frame::NONE.fill(egui::Color32::from_gray(240));
+    let mut window = sabi_ui::pane::Window::new(title).id(id).open(&mut stay).dialog().frame(fill).resizable(false);
+    if let Some(size) = stretches(dialog) {
+        window = window.resizable(true).default_size(size);
+    }
+    window.show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        keep = crate::sheets::show(app, ui, dialog)
+            .unwrap_or_else(|| egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| body(app, ui, dialog)).inner);
+        keep &= !ui.input(|i| i.key_pressed(egui::Key::Escape));
+    });
+    if !(keep && stay) {
+        // Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
+        if let Dialog::Box { ask, .. } = dialog
+            && let Some(ask) = ask.take()
+        {
+            app.answered(ask, false, ctx);
+        }
+        crate::sheets::forget(ctx, dialog);
+        if stretches(dialog).is_none() {
+            sabi_ui::pane::forget(ctx, id);
+        }
+        ctx.request_repaint();
+    }
+    keep && stay
+}
+
 /// Содержимое окна. `false` — пора закрыть.
 fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
     let ctx = ui.ctx().clone();
@@ -263,6 +362,17 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             ui.label(text.as_str());
             buttons(ui, &[t!("ОК")]).is_none() && !ui.input(|i| i.key_pressed(egui::Key::Enter))
         }
+        Dialog::Box { text, ask, .. } => {
+            ui.set_max_width(460.0);
+            egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| ui.label(text.as_str()));
+            let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let answer = if ask.is_some() { buttons(ui, &done) } else { buttons(ui, &[t!("ОК")]) }.or(entered.then_some(0));
+            if let (Some(answer), Some(ask)) = (answer, if answer.is_some() { ask.take() } else { None }) {
+                app.answered(ask, answer == 0, &ctx);
+            }
+            answer.is_none()
+        }
+        Dialog::About => about(app, ui),
         Dialog::Terms { text, .. } => {
             ui.label(t!("Автор модели просит прочитать это перед использованием:"));
             let height = (ui.available_height() - 40.0).max(60.0);
@@ -739,8 +849,11 @@ pub fn register_attached(app: &mut App) {
 
 pub fn blink(app: &mut App, from: u32, to: u32) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-    if !app.studio.edit(|s| s.random_blinks(from, to, seed)) {
-        app.fail(t!("у модели нет морфа «まばたき»"));
+    let count = app.studio.edit(|s| s.random_blinks(from, to, seed));
+    match count {
+        Some(count) if app.is_legacy() => app.inform(t!("моргание"), t!("Морганий поставлено: {}", count)),
+        Some(_) => {}
+        None => app.fail(t!("у модели нет морфа «まばたき»")),
     }
 }
 
@@ -859,12 +972,44 @@ fn settings(app: &mut App, ui: &mut Ui) -> bool {
     buttons(ui, &[t!("закрыть")]).is_none()
 }
 
+/// О программе. В меню прежнего вида только то, что было в MMD: всё своё программа держит здесь.
+fn about(app: &mut App, ui: &mut Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    ui.set_max_width(430.0);
+    ui.label(format!("{} Ver.{}", crate::app::APP_NAME, crate::app::version()));
+    ui.label(t!("Переписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0."));
+    ui.separator();
+    let mut asked = None;
+    ui.horizontal_wrapped(|ui| {
+        for command in [Command::ModernView, Command::Settings, Command::Colors, Command::DebugArchive] {
+            if ui.button(command.label()).clicked() {
+                asked = Some(command);
+            }
+        }
+    });
+    let recent = app.settings.recent.clone();
+    if !recent.is_empty() {
+        ui.add_space(4.0);
+        ui.label(t!("недавние проекты"));
+        for path in &recent {
+            if ui.link(files::name(path)).on_hover_text(path.display().to_string()).clicked() {
+                app.ask_then(After::Open(path.clone()), &ctx);
+                return false;
+            }
+        }
+    }
+    if let Some(command) = asked {
+        app.run(command, &ctx);
+        return false;
+    }
+    buttons(ui, &[t!("ОК")]).is_none()
+}
+
 /// Кнопки языков: общие для меню и окна настроек.
 pub fn languages(app: &mut App, ui: &mut Ui) {
     for (code, name) in crate::i18n::languages() {
         if ui.selectable_label(app.settings.language == code, name).clicked() {
-            crate::i18n::set_language(&code);
-            app.settings.language = code;
+            app.choose_language(code);
         }
     }
 }

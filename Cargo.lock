@@ -1982,6 +1982,7 @@ dependencies = [
  "pmx-anim",
  "pmx-effect",
  "pmx-render",
+ "raw-window-handle",
  "rayon",
  "rfd",
  "sabi-avi",

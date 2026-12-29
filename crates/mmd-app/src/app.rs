@@ -106,6 +106,8 @@ pub struct App {
     pub(crate) fps: f32,
     /// Окно закрывается после вопроса о несохранённом.
     pub(crate) leaving: bool,
+    /// Модель доработали, но в файл не записали.
+    pub(crate) enhanced: bool,
     /// Идущая запись видео.
     pub(crate) export: Option<crate::export::Export>,
     /// Что показывают текстуры-экраны: строка меню «background».
@@ -162,6 +164,7 @@ impl App {
             jump: true,
             fps: 0.0,
             leaving: false,
+            enhanced: false,
             export: None,
             ik: 0,
             held: None,
@@ -171,6 +174,10 @@ impl App {
             pressed_outside: false,
         };
         if !launch.headless {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(own)) = cc.window_handle().map(|h| h.as_raw()) {
+                sabi_ui::native::set_main(own.hwnd.get());
+            }
             app.watch();
         }
         for file in launch.files {
@@ -347,7 +354,10 @@ impl App {
                     (&info.name, &info.comment)
                 };
                 // MMD при загрузке показывает условия автора модели.
-                if !comment.trim().is_empty() {
+                if !comment.trim().is_empty() && self.is_legacy() {
+                    let text = comment.clone();
+                    self.question(t!("о модели"), text, crate::ask::Ask::Terms(id));
+                } else if !comment.trim().is_empty() {
                     self.dialogs.push(Dialog::Terms { name: name.clone(), text: comment.clone() });
                 }
             }
@@ -401,7 +411,7 @@ impl App {
         }
         self.studio.project.settings = settings;
         self.studio.mark_saved();
-        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. }));
+        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. } | Dialog::Box { ask: Some(crate::ask::Ask::Terms(_)), .. }));
         if !notes.is_empty() {
             self.fail(notes.iter().map(|n| crate::i18n::dynamic(n)).collect::<Vec<_>>().join("\n"));
         }
@@ -447,6 +457,13 @@ impl App {
             Ok(vmd) => vmd,
             Err(e) => return self.fail(e),
         };
+        if self.is_legacy() {
+            if self.motion_suits(&vmd, path) {
+                self.studio.edit(|s| s.load_vmd(&vmd));
+                self.jump = true;
+            }
+            return;
+        }
         if vmd.is_camera_motion() && self.studio.target != Target::Stage {
             self.studio.set_target(Target::Stage);
         } else if !vmd.is_camera_motion() && self.studio.target == Target::Stage {
@@ -455,6 +472,23 @@ impl App {
         let (used, all) = self.studio.edit(|s| s.load_vmd(&vmd));
         self.say(t!("движение загружено: костей {}, морфов {}", used, all));
         self.jump = true;
+    }
+
+    /// Загрузить движение, про которое уже спросили.
+    pub(crate) fn take_motion(&mut self, path: &Path) {
+        let vmd = std::fs::read(path).ok().and_then(|d| mmd_format::vmd::Vmd::from_bytes(&d).ok());
+        if let Some(vmd) = vmd {
+            self.studio.edit(|s| s.load_vmd(&vmd));
+            self.jump = true;
+        }
+    }
+
+    pub(crate) fn choose_language(&mut self, code: String) {
+        if code == "en" && self.settings.language != "en" {
+            self.settings.other_language = std::mem::take(&mut self.settings.language);
+        }
+        crate::i18n::set_language(&code);
+        self.settings.language = code;
     }
 
     pub(crate) fn load_pose(&mut self, path: &Path) {
@@ -832,19 +866,33 @@ impl App {
 
     pub(crate) fn keys(&mut self, ctx: &egui::Context) {
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
-        if ctx.text_edit_focused() || self.export.is_some() || self.desk.is_open() || self.dialogs.iter().any(Dialog::is_modal) {
+        if ctx.text_edit_focused() || self.export.is_some() || self.desk.is_open() || self.dialogs.iter().any(|d| d.waits(self.is_legacy()))
+        {
             return;
         }
         let mut pressed: Vec<Command> = Vec::new();
+        let legacy = self.is_legacy();
+        let digit = |key: egui::Key| key.name().parse::<u8>().ok();
         ctx.input_mut(|input| {
             // Сначала сочетания с Ctrl, Shift и Alt: простая клавиша подошла бы и к ним.
-            let mut keys: Vec<_> = crate::command::KEYS.iter().collect();
+            let mut keys = crate::command::keys(legacy);
+            // Клавиша между левым Shift и Z на европейских клавиатурах — ещё один Tab.
+            input.events.retain(|event| {
+                let extra = matches!(event, egui::Event::Key { physical_key: Some(egui::Key::IntlBackslash), pressed: true, .. });
+                if legacy && extra {
+                    pressed.push(Command::NextTarget);
+                }
+                !(legacy && extra)
+            });
             keys.sort_by_key(|(_, m, _)| *m == egui::Modifiers::NONE);
             for (command, modifiers, key) in keys {
                 let plain =
-                    *modifiers != egui::Modifiers::NONE || !(input.modifiers.command || input.modifiers.alt || input.modifiers.shift);
-                if plain && input.consume_key(*modifiers, *key) {
-                    pressed.push(*command);
+                    modifiers != egui::Modifiers::NONE || !(input.modifiers.command || input.modifiers.alt || input.modifiers.shift);
+                // Стороны MMD переключает только цифровой блок.
+                let elsewhere =
+                    legacy && crate::command::is_side(command) && digit(key).is_some_and(|d| sabi_ui::native::numpad(d) == Some(false));
+                if plain && !elsewhere && input.consume_key(modifiers, key) {
+                    pressed.push(command);
                 }
             }
             // egui сам превращает Ctrl+C, Ctrl+V и Ctrl+X в отдельные события.
@@ -927,7 +975,8 @@ impl eframe::App for App {
         if !pressed {
             self.studio.end_edit();
         }
-        self.studio.classic = self.settings.look == Look::Legacy;
+        self.studio.classic = self.is_legacy();
+        sabi_ui::pane::begin(&ctx, self.is_legacy());
         self.poll(&ctx);
         for text in sabi_ui::crash::troubles() {
             let memory = if text.contains("Memory") { t!("Ей не хватило памяти.") } else { "" };
@@ -971,7 +1020,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.is_dirty() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && (self.is_dirty() || self.enhanced && self.is_legacy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_then(crate::dialogs::After::Exit, &ctx);
         }

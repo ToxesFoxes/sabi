@@ -18,6 +18,8 @@ pub enum Look {
 #[serde(default)]
 pub struct Settings {
     pub language: String,
+    /// На каком языке программа была до английского: туда возвращает пункт меню.
+    pub other_language: String,
     pub look: Look,
     pub recent: Vec<PathBuf>,
     /// Последняя папка каждого рода файлов.
@@ -56,6 +58,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: "ru".into(),
+            other_language: "ru".into(),
             look: Look::Legacy,
             recent: Vec::new(),
             folders: BTreeMap::new(),

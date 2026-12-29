@@ -8,6 +8,7 @@ use mmd_app::settings::Settings;
 use mmd_app::{APP_NAME, App, Launch, version};
 
 fn main() -> eframe::Result {
+    sabi_ui::color::use_system_window();
     let launch =
         Launch { settings: Settings::default_path(), files: std::env::args_os().skip(1).map(PathBuf::from).collect(), headless: false };
     if let Some(folder) = Settings::default_path().as_deref().and_then(std::path::Path::parent) {

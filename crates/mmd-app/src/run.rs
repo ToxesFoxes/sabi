@@ -80,7 +80,9 @@ impl App {
 
     /// Сделать что-то, что закрывает проект: сначала спросить о несохранённом.
     pub(crate) fn ask_then(&mut self, after: After, ctx: &egui::Context) {
-        if self.is_dirty() {
+        if self.is_legacy() {
+            self.ask_to_leave(after, ctx);
+        } else if self.is_dirty() {
             self.dialogs.push(Dialog::Unsaved(after));
         } else {
             self.after(after, ctx);
@@ -90,6 +92,7 @@ impl App {
     pub(crate) fn after(&mut self, after: After, ctx: &egui::Context) {
         match after {
             After::New => {
+                self.enhanced = false;
                 self.reset(Project::default(), 0, Target::Stage);
             }
             After::Ask => {
@@ -133,6 +136,29 @@ impl App {
             // У MMD эти кнопки доступны всегда, а «растянуть» — только у модели.
             C::CopyKeys | C::DeleteKeys | C::DeleteAccessory if legacy => true,
             C::Stretch if legacy => model,
+            C::DeleteUnused | C::EdgeWidth if legacy => model,
+            C::GroundShadowColor
+            | C::GroundShadowClear
+            | C::ShowBackVideo
+            | C::ShowBackPicture
+            | C::OnTop
+            | C::SoundWithFrame
+            | C::SoundOff
+            | C::Kinect
+            | C::CaptureMirror
+            | C::CaptureLost
+            | C::CaptureMan
+            | C::CaptureFile
+            | C::EnglishNames
+            | C::ToonTextures
+            | C::PhysicsModel
+            | C::SaveModel
+                if legacy =>
+            {
+                true
+            }
+            C::SelectAccessory if legacy => stage,
+            C::PasteElsewhere if legacy => self.studio.can_paste_onto_chosen(),
             C::Undo => self.studio.can_undo(),
             C::Redo => self.studio.can_redo(),
             C::LoadPose | C::SavePose => model,
@@ -233,6 +259,9 @@ impl App {
             C::PhysicsTrace => set.physics == PhysicsMode::Trace,
             C::PhysicsNever => set.physics == PhysicsMode::Never,
             C::PhysicsPlay => own.physics_play,
+            C::CaptureMirror => self.view.kinect[0],
+            C::CaptureLost => self.view.kinect[1],
+            C::CaptureMan => self.view.kinect[2],
             C::Bodies => self.view.bodies,
             C::Floor => set.floor,
             C::ToolSelect => self.view.tool == Tool::Select,
@@ -311,6 +340,7 @@ fn flip(value: &mut bool) {
 pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
     sabi_ui::crash::note(format!("команда {command:?}"));
     let stage = app.studio.target == Target::Stage;
+    let legacy = app.is_legacy();
     let kind = |model, other| if stage { RangeKind::One(other) } else { model };
     macro_rules! set {
         ($field:ident) => {{ flip(&mut app.studio.project.settings.$field) }};
@@ -324,7 +354,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::New => app.ask_then(After::New, ctx),
         C::Open => app.ask_then(After::Ask, ctx),
         C::Save => {
-            app.save(false);
+            if app.save(false) && legacy {
+                sabi_ui::native::beep();
+            }
         }
         C::SaveAs => {
             app.save(true);
@@ -344,7 +376,11 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::SavePose => {
-            let Some(vpd) = app.studio.save_vpd() else { return app.fail(t!("выберите кости, поза которых нужна")) };
+            let vpd = app.studio.save_vpd();
+            if vpd.is_none() && legacy {
+                return app.inform(t!("сохранить позу"), t!("Поза сохраняется только у выбранных костей.\nВыберите кости."));
+            }
+            let Some(vpd) = vpd else { return app.fail(t!("выберите кости, поза которых нужна")) };
             if let Some(path) = app.pick_new("vpd", t!("сохранить позу"), "pose.vpd", &["vpd"])
                 && let Err(e) = mmd_format::write_file(&path, &vpd.to_bytes())
             {
@@ -357,6 +393,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::SaveMotion => {
+            if !app.studio.has_selected_keys() && legacy {
+                return app.inform(t!("сохранить движение"), t!("Движение сохраняется только из выбранных ключей.\nВыберите ключи."));
+            }
             if !app.studio.has_selected_keys() {
                 return app.fail(t!("выберите ключи, которые надо сохранить"));
             }
@@ -386,7 +425,11 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ZeroAngles => app.studio.edit(|s| s.change_bones(|b| b.rotation = Default::default())),
         C::DeleteUnused => {
             let gone = app.studio.edit(|s| s.delete_unused_keys());
-            app.say(t!("удалено лишних ключей: {}", gone));
+            if legacy {
+                app.inform(C::DeleteUnused.label(), t!("удалено лишних ключей: {}", gone));
+            } else {
+                app.say(t!("удалено лишних ключей: {}", gone));
+            }
         }
         C::SelectCamera => select(app, RangeKind::One(Channel::Camera)),
         C::SelectLight => select(app, RangeKind::One(Channel::Light)),
@@ -399,6 +442,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ScaleCamera => app.dialogs.push(Dialog::ScaleCamera([(1.0, 0.0); 8])),
         C::ScaleBones => app.dialogs.push(Dialog::ScaleBones([(1.0, 0.0); 6])),
         C::ScaleMorphs => app.dialogs.push(Dialog::ScaleMorphs((1.0, 0.0))),
+        C::PasteElsewhere if legacy => app.ask_about_elsewhere(),
         C::PasteElsewhere => app.dialogs.push(Dialog::PasteAt(app.studio.at())),
         C::InsertMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), 1)),
         C::DeleteMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), -1)),
@@ -430,6 +474,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Ghost => flip(&mut app.view.ghost),
         C::HideModels => flip(&mut app.view.hide_models),
         C::EdgeWidth => app.dialogs.push(Dialog::EdgeWidth),
+        C::EdgeColor if legacy && sabi_ui::color::system_window() => {
+            let color = &mut app.studio.project.settings.edge_color;
+            *color = sabi_ui::color::ask(*color).unwrap_or(*color);
+        }
         C::EdgeColor => app.dialogs.push(Dialog::EdgeColor),
         C::Antialias => {
             flip(&mut app.settings.antialias);
@@ -461,13 +509,17 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::LoadBackVideo => {
             if let Some(path) = app.pick("video", t!("загрузить видео на фон"), VIDEOS) {
                 app.load_back_video(&path);
-                app.dialogs.push(Dialog::Backdrop(true));
+                if !legacy {
+                    app.dialogs.push(Dialog::Backdrop(true));
+                }
             }
         }
         C::LoadBackPicture => {
             if let Some(path) = app.pick("back", t!("загрузить картинку на фон"), PICTURES) {
                 app.load_back_picture(&path);
-                app.dialogs.push(Dialog::Backdrop(false));
+                if !legacy {
+                    app.dialogs.push(Dialog::Backdrop(false));
+                }
             }
         }
         C::ShowBackVideo => flip(&mut app.studio.project.settings.video.shown),
@@ -477,6 +529,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Capture43 => app.studio.project.settings.capture = 2,
         C::CaptureVideo => app.studio.project.settings.capture = 3,
 
+        C::DeleteLips if legacy => app.ask_about_face(Panel::Mouth),
+        C::DeleteEyes if legacy => app.ask_about_face(Panel::Eye),
+        C::DeleteBrows if legacy => app.ask_about_face(Panel::Brow),
         C::DeleteLips => app.studio.edit(|s| s.delete_panel_keys(Panel::Mouth)),
         C::DeleteEyes => app.studio.edit(|s| s.delete_panel_keys(Panel::Eye)),
         C::DeleteBrows => app.studio.edit(|s| s.delete_panel_keys(Panel::Brow)),
@@ -517,11 +572,23 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::SelectPhysical => app.studio.select_physical_bones(),
         C::SelectPhysicsKeys => app.studio.select_physics_keys(),
         C::ChangePhysicsKeys => app.dialogs.push(Dialog::PhysicsKeys),
+        C::AboutPhysics if legacy => {
+            app.inform(C::AboutPhysics.label(), "Bullet Physics Library Ver.3.26\n\nhttp://www.bulletphysics.com/");
+        }
         C::AboutPhysics => app.dialogs.push(Dialog::Message(
             t!("Физику считает Bullet Physics — та же библиотека, что в MMD.\nРасчёт идёт 65 раз в секунду сцены, все модели стоят в одном мире и задевают друг друга.").into(),
         )),
 
-        C::Kinect | C::CaptureMotion | C::CaptureMirror | C::CaptureLost | C::CaptureMan | C::CaptureFile => {}
+        C::CaptureFile if stage => app.inform(t!("открыть файл oni"), t!("Выберите модель!")),
+        // Датчику Kinect нужна сторонняя библиотека, которой, как и у MMD, в поставке нет.
+        C::Kinect | C::CaptureFile => app.inform("Kinect", t!("В папке Data нет файла DxOpenNI.dll.\n\nБез него датчик Kinect не работает.")),
+        C::CaptureMirror => flip(&mut app.view.kinect[0]),
+        C::CaptureLost => flip(&mut app.view.kinect[1]),
+        C::CaptureMan => flip(&mut app.view.kinect[2]),
+        C::CaptureMotion => {}
+
+        // Без модели эти окна не открываются.
+        C::EnglishNames | C::ToonTextures | C::SaveModel if app.studio.model().is_none() => {}
 
         C::EnglishNames => app.dialogs.push(Dialog::Names(String::new())),
         C::ToonTextures => app.dialogs.push(Dialog::Toons),
@@ -534,9 +601,11 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             let name = app.studio.model().map_or_else(String::new, |m| files::name(&m.asset.path.with_extension("pmx")));
             if let Some(path) = app.pick_new("model", t!("сохранить модель как"), &name, &["pmx"])
                 && let Some(m) = app.studio.model()
-                && let Err(e) = m.asset.pmx.save(&path)
             {
-                app.fail(t!("не удалось сохранить: {}", e));
+                match m.asset.pmx.save(&path) {
+                    Ok(()) => app.enhanced = false,
+                    Err(e) => app.fail(t!("не удалось сохранить: {}", e)),
+                }
             }
         }
         C::ReloadTextures => app.reload_textures(),
@@ -550,6 +619,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::AboutEffects => app.dialogs.push(Dialog::Message(
             t!("Эффекты MikuMikuEffect рисует Direct3D 9, как в MMD: подходят те же файлы .fx.\nАксессуар или модель с одноимённым .fx рядом получает его сразу. Назначения хранятся в файле .emm рядом с проектом, для одной модели — в .emd рядом с ней.").into(),
         )),
+        C::About if legacy => app.dialogs.push(Dialog::About),
+        C::Language => app.choose_language(crate::i18n::other(&app.settings)),
         C::About => app.dialogs.push(Dialog::Message(t!(
             "{} {}\nПереписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0.",
             APP_NAME,
@@ -611,6 +682,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::FirstFrame => app.go(0.0),
+        C::ToMark => app.go(app.view.mark as f32),
+        C::FineShadowNote => app.inform(t!("подробные тени"), t!("Вместо этой клавиши теперь кнопка «Fshadow».")),
         C::LastFrame => app.go(app.studio.project.last_frame() as f32),
         C::NextTarget => app.step_target(1),
         C::PreviousTarget => app.step_target(-1),
@@ -638,6 +711,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                 app.load(&path, true, ctx);
             }
         }
+        C::DeleteModel | C::DeleteAccessory if legacy => app.ask_to_delete(command == C::DeleteModel),
         C::DeleteModel => app.dialogs.push(Dialog::Delete(true)),
         C::DeleteAccessory if app.studio.accessory.is_none() => {}
         C::DeleteAccessory => app.dialogs.push(Dialog::Delete(false)),

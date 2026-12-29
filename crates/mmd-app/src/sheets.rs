@@ -146,6 +146,10 @@ pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
             d.remove::<usize>(memory("строка"));
         }
         Dialog::Accessories => d.remove::<Vec<Id>>(memory("порядок аксессуаров")),
+        Dialog::Blink(..) => {
+            d.remove::<String>(memory(t!("с кадра")));
+            d.remove::<String>(memory(t!("по кадр")));
+        }
         Dialog::Names(_) => d.remove::<[usize; 3]>(memory("имена")),
         Dialog::PhysicsKeys => d.remove::<usize>(memory("физика ключей")),
         _ => {}
@@ -247,8 +251,11 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             let mut s = Sheet::new(ui, 100.0, 50.0);
             for (x, text, value) in [(10.0, t!("с кадра"), &mut *from), (55.0, t!("по кадр"), &mut *to)] {
                 s.text(x + 1.0, 5.0, 36.0, text);
-                if let Some(v) = s.number(text, x, 15.0, 36.0, *value as f32, 0) {
-                    *value = v.max(0.0) as u32;
+                // Поля открываются пустыми, как у MMD.
+                let kept = s.keep(text, String::new);
+                if let Some(typed) = s.field(text, x, 15.0, 36.0, &kept) {
+                    *value = typed.trim().parse().unwrap_or(0);
+                    s.put(text, typed);
                 }
             }
             let (from, to) = (*from, *to);

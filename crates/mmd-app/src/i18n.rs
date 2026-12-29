@@ -16,6 +16,24 @@ pub fn languages() -> Vec<(String, String)> {
     all(&BUILT_IN)
 }
 
+/// Пункт меню MMD «Japanese Mode» и «English Mode»: переключает английский и тот язык, что был до него.
+/// Возвращает название пункта и букву.
+pub fn next_language(settings: &crate::settings::Settings) -> (String, &'static str) {
+    let next = other(settings);
+    match next.as_str() {
+        "en" => ("English Mode".to_owned(), "E"),
+        "ja" => ("Japanese Mode".to_owned(), "J"),
+        "zh" => ("Chinese Mode".to_owned(), "C"),
+        "ru" => ("Russian Mode".to_owned(), "R"),
+        _ => (languages().into_iter().find(|l| l.0 == next).map_or(next, |l| l.1), ""),
+    }
+}
+
+/// Язык, на который переключает этот пункт.
+pub fn other(settings: &crate::settings::Settings) -> String {
+    if settings.language == "en" { settings.other_language.clone() } else { "en".to_owned() }
+}
+
 /// Выбрать язык по коду. Неизвестный код включает русский.
 pub fn set_language(code: &str) {
     choose(code, &BUILT_IN);

@@ -1,0 +1,166 @@
+//! Вопросы и сообщения прежнего вида: те же окна и слова, что у MMD.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use mmd_scene::{Id, Panel, Target};
+
+use crate::app::App;
+use crate::dialogs::{After, Dialog};
+use crate::settings::Look;
+
+/// Что сделать после ответа «ОК».
+#[derive(Clone, Debug)]
+pub enum Ask {
+    /// Закрыть проект, ничего больше не спрашивая.
+    Go(After),
+    /// Выйти: про несохранённую модель уже спросили, про проект ещё нет.
+    Leave,
+    /// Удалить модель (или аксессуар).
+    Delete(bool),
+    /// Удалить ключи морфов одной части лица.
+    Face(Panel),
+    /// Вставить ключи на выбранную сейчас кость или аксессуар.
+    Elsewhere,
+    /// Условия автора модели: «отмена» убирает её обратно.
+    Terms(Id),
+    /// Взять движение другой модели.
+    Motion(PathBuf),
+}
+
+impl App {
+    pub(crate) fn is_legacy(&self) -> bool {
+        self.settings.look == Look::Legacy
+    }
+
+    /// Окно MMD с одной кнопкой.
+    pub(crate) fn inform(&mut self, title: impl Into<String>, text: impl Into<String>) {
+        self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: None });
+    }
+
+    /// Окно MMD с кнопками «ОК» и «отмена».
+    pub(crate) fn question(&mut self, title: impl Into<String>, text: impl Into<String>, ask: Ask) {
+        self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: Some(ask) });
+    }
+
+    /// Спросить, как MMD, прежде чем закрыть проект.
+    pub(crate) fn ask_to_leave(&mut self, after: After, ctx: &egui::Context) {
+        let dirty = self.is_dirty();
+        match after {
+            After::New => self.question(t!("новый"), t!("Нынешняя сцена пропадёт.\n\nПродолжить?"), Ask::Go(after)),
+            After::Exit if self.enhanced => {
+                let text = t!("Доработанная модель не сохранена через «сохранить модель как».\n\nВсё равно выйти?");
+                self.question(t!("выход"), text, Ask::Leave);
+            }
+            After::Exit if dirty => {
+                self.question(t!("выход"), t!("В проекте есть несохранённые изменения.\n\nВсё равно выйти?"), Ask::Go(after));
+            }
+            After::Ask | After::Open(_) if dirty => {
+                self.question(t!("открыть файл"), t!("В проекте есть несохранённые изменения.\n\nПродолжить?"), Ask::Go(after));
+            }
+            _ => self.after(after, ctx),
+        }
+    }
+
+    pub(crate) fn ask_to_delete(&mut self, model: bool) {
+        let name = if model {
+            self.studio.model().map(|m| crate::i18n::shown(&m.name, &m.name_en).to_owned())
+        } else {
+            self.studio.accessory.and_then(|id| self.studio.project.accessory(id)).map(|a| a.name.clone())
+        };
+        let Some(name) = name else { return };
+        let (title, text) = if model {
+            let text =
+                t!("Модель «{}» будет удалена.\nВместе с ней пропадут все её ключи.\n(Вернуть их будет нельзя!)\n\nПродолжить?", name);
+            (t!("удалить модель"), text)
+        } else {
+            let text =
+                t!("Аксессуар «{}» будет удалён.\nВместе с ним пропадут все его ключи.\n(Вернуть их будет нельзя!)\n\nПродолжить?", name);
+            (t!("удалить аксессуар"), text)
+        };
+        self.question(title, text, Ask::Delete(model));
+    }
+
+    pub(crate) fn ask_about_face(&mut self, panel: Panel) {
+        let text = match panel {
+            Panel::Eye => t!("Все ключи глаз будут удалены.\nВернуть их будет нельзя.\n\nПродолжить?"),
+            Panel::Brow => t!("Все ключи бровей будут удалены.\nВернуть их будет нельзя.\n\nПродолжить?"),
+            _ => t!("Все ключи рта будут удалены.\nВернуть их будет нельзя.\n\nПродолжить?"),
+        };
+        self.question(t!("удаление ключей лица"), text, Ask::Face(panel));
+    }
+
+    pub(crate) fn ask_about_elsewhere(&mut self) {
+        let text = if self.studio.target == Target::Stage {
+            t!("Ключи будут вставлены другому аксессуару — тому,\nкоторый выбран сейчас.\n\nПродолжить?")
+        } else {
+            t!("Ключи будут вставлены другой кости — той,\nкоторая выбрана сейчас.\n\nПродолжить?")
+        };
+        self.question(t!("вставка другой кости"), text, Ask::Elsewhere);
+    }
+
+    pub(crate) fn answered(&mut self, ask: Ask, yes: bool, ctx: &egui::Context) {
+        if !yes {
+            if let Ask::Terms(id) = ask {
+                self.studio.remove_model(id);
+                self.jump = true;
+            }
+            return;
+        }
+        match ask {
+            Ask::Go(after) => self.after(after, ctx),
+            Ask::Leave => {
+                self.enhanced = false;
+                self.ask_to_leave(After::Exit, ctx);
+            }
+            Ask::Delete(model) => {
+                match (model, self.studio.target, self.studio.accessory) {
+                    (true, Target::Model(id), _) => self.studio.remove_model(id),
+                    (false, _, Some(id)) => self.studio.remove_accessory(id),
+                    _ => {}
+                }
+                self.jump = true;
+            }
+            Ask::Face(panel) => self.studio.change(|s| s.delete_panel_keys(panel)),
+            Ask::Elsewhere => self.paste_elsewhere(),
+            Ask::Terms(_) => {}
+            Ask::Motion(path) => self.take_motion(&path),
+        }
+    }
+
+    fn paste_elsewhere(&mut self) {
+        let (chosen, text) = if self.studio.target == Target::Stage {
+            (self.studio.accessory.is_some(), t!("Выберите аксессуар."))
+        } else {
+            (self.studio.model().is_some_and(|m| m.selected.iter().any(|on| *on)), t!("Выберите кость."))
+        };
+        if chosen {
+            self.studio.edit(|s| s.paste_keys_onto_chosen());
+        } else {
+            self.inform(t!("вставка другой кости"), text);
+        }
+    }
+
+    /// То, что MMD говорит о файле движения перед загрузкой. `false` — загружать пока нельзя.
+    pub(crate) fn motion_suits(&mut self, vmd: &mmd_format::vmd::Vmd, path: &Path) -> bool {
+        let title = t!("загрузить движение");
+        let Some(model) = self.studio.model().filter(|_| self.studio.target != Target::Stage) else {
+            if !vmd.is_camera_motion() {
+                self.inform(title, t!("В этом движении нет ключей камеры и света!"));
+            }
+            return vmd.is_camera_motion();
+        };
+        if vmd.is_camera_motion() {
+            self.inform(title, t!("Это движение камеры и света!"));
+            return false;
+        }
+        // В файле помещаются только первые буквы имени.
+        let (name, own) = (vmd.model_name(), &model.asset.pmx.info.name);
+        if own.starts_with(name.trim_end_matches('\u{FFFD}')) {
+            return true;
+        }
+        let text = t!("Это движение сделано для «{}».\nИз него возьмутся только кости с теми же именами.\nПродолжить?", name);
+        self.question(title, text, Ask::Motion(path.to_owned()));
+        false
+    }
+}

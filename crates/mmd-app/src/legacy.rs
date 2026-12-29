@@ -22,12 +22,82 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 18.0;
             ui.spacing_mut().button_padding = vec2(4.0, 0.0);
-            menu(app, ui);
+            menu_bar(app, ui);
         });
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| window(app, ui));
 }
 
-/// Меню программы: одно и то же в обоих видах.
+/// Полоса меню Windows, как у MMD: буква под чертой, меню открывается и с Alt.
+fn menu_bar(app: &mut App, ui: &mut Ui) {
+    egui::MenuBar::new().ui(ui, |ui| {
+        for menu in &MENUS {
+            drop_down(app, ui, menu);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| drop_down(app, ui, &EFFECTS));
+    });
+}
+
+fn drop_down(app: &mut App, ui: &mut Ui, menu: &crate::command::Menu) {
+    let (name, key) = (sabi_ui::i18n::tr(menu.key), egui::Key::from_name(menu.letter));
+    let shown = ui.menu_button(sabi_ui::menu::lettered(name, "", key, Color32::BLACK), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let height = ui.ctx().content_rect().height() - 40.0;
+        egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| rows(app, ui, menu.items));
+    });
+    shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
+    }
+}
+
+fn rows(app: &mut App, ui: &mut Ui, list: &[Item]) {
+    use sabi_ui::menu::{Row, SUBMENU, row};
+    for item in list {
+        match *item {
+            Item::Line => drop(ui.separator()),
+            Item::Sub(name, letter, list) => {
+                let line = Row {
+                    name: sabi_ui::i18n::tr(name),
+                    key: egui::Key::from_name(letter),
+                    keys: SUBMENU,
+                    enabled: true,
+                    ..Row::default()
+                };
+                let response = row(ui, line);
+                egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    rows(app, ui, list);
+                });
+            }
+            Item::Old(list) => rows(app, ui, list),
+            Item::New(_) | Item::Languages | Item::Recent => {}
+            Item::Do(command) => {
+                let (own, letter) = crate::i18n::next_language(&app.settings);
+                let (label, letter) = if command == C::Language { (own.as_str(), letter) } else { (command.label(), command.letter()) };
+                let name = match command.written_key() {
+                    Some(key) => format!("{label}({})", t!("клавиша {}", key)),
+                    None if command == C::FullScreen => format!("{label}(Alt+Enter)"),
+                    None => label.to_owned(),
+                };
+                let line = Row {
+                    name: &name,
+                    // Где клавиша уже написана, буквы в меню нет.
+                    key: egui::Key::from_name(letter).filter(|_| command.written_key().is_none()),
+                    keys: if command == C::EffectsOn { "Ctrl+Shift+E" } else { "" },
+                    on: app.checked(command),
+                    enabled: app.enabled(command),
+                    gap: "",
+                };
+                if row(ui, line).clicked() {
+                    ui.close();
+                    app.run(command, &ui.ctx().clone());
+                }
+            }
+        }
+    }
+}
+
+/// Меню нового вида.
 pub fn menu(app: &mut App, ui: &mut Ui) {
     egui::MenuBar::new().ui(ui, |ui| {
         for menu in &MENUS {
@@ -55,6 +125,8 @@ fn items(app: &mut App, ui: &mut Ui, list: &[Item]) {
             Item::Sub(key, letter, list) => {
                 ui.menu_button(format!("{}({letter})", sabi_ui::i18n::tr(key)), |ui| items(app, ui, list));
             }
+            Item::New(list) => items(app, ui, list),
+            Item::Old(_) => {}
             Item::Languages => crate::dialogs::languages(app, ui),
             Item::Recent => {
                 if !app.settings.recent.is_empty() {

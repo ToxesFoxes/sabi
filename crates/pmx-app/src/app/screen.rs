@@ -5,14 +5,7 @@ use pmx_doc::assist;
 use super::commands::{COMMANDS, Command, Menu};
 use super::*;
 
-/// Закрыть отдельное окно от мыши, пока `on`.
-pub(super) fn hold(ctx: &egui::Context, on: bool) {
-    if on && crate::pane::is_apart(ctx) {
-        let whole = ctx.content_rect();
-        let area = egui::Area::new(egui::Id::unique("ждёт ответа")).order(egui::Order::Foreground).fixed_pos(whole.min);
-        area.show(ctx, |ui| ui.allocate_rect(whole, egui::Sense::click_and_drag()));
-    }
-}
+pub(super) use crate::pane::hold;
 
 /// Забрать нажатие. Ctrl+X и Ctrl+V система отдаёт готовыми событиями «вырезать» и «вставить».
 pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {

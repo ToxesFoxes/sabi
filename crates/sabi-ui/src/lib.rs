@@ -8,4 +8,7 @@ pub mod crash;
 pub mod dock;
 pub mod icons;
 pub mod layouts;
+pub mod menu;
+pub mod native;
+pub mod pane;
 pub mod theme;

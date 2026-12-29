@@ -17,7 +17,7 @@ pub fn system_window() -> bool {
 
 /// Спросить цвет в окне системы. `None` — выбор отменён.
 #[cfg(windows)]
-fn ask(now: [u8; 3]) -> Option<[u8; 3]> {
+pub fn ask(now: [u8; 3]) -> Option<[u8; 3]> {
     use std::sync::Mutex;
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
@@ -46,7 +46,7 @@ fn ask(now: [u8; 3]) -> Option<[u8; 3]> {
 }
 
 #[cfg(not(windows))]
-fn ask(_: [u8; 3]) -> Option<[u8; 3]> {
+pub fn ask(_: [u8; 3]) -> Option<[u8; 3]> {
     None
 }
 

@@ -1,7 +1,7 @@
 //! Окно программы. В новом виде оно плавает внутри главного, а в прежнем это
 //! отдельное окно системы, как у PMX Editor: главное там слишком мало для других.
 
-use eframe::egui::{self, Id, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
+use egui::{self, Id, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 use std::collections::HashMap;
 
 /// Отдельные окна этого кадра.
@@ -36,7 +36,7 @@ struct Leaders(HashMap<ViewportId, Leader>);
 
 /// Меню «Управление дочерним окном».
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Rules {
+pub struct Rules {
     pub follow: bool,
     /// Не выпускать за край экрана.
     pub inside: bool,
@@ -57,7 +57,7 @@ fn key(what: &str) -> Id {
 }
 
 /// Сказать окнам этого кадра, отдельные ли они. Не показанные в прошлом кадре считаются закрытыми.
-pub(crate) fn begin(ctx: &egui::Context, apart: bool) {
+pub fn begin(ctx: &egui::Context, apart: bool) {
     ctx.data_mut(|d| {
         d.insert_temp(key("режим"), apart);
         let shown = std::mem::take(d.get_temp_mut_or_default::<Shown>(key("список"))).0;
@@ -69,12 +69,12 @@ pub(crate) fn begin(ctx: &egui::Context, apart: bool) {
 }
 
 /// За каким окном едут окна, показанные дальше: `None` — ни за каким.
-pub(crate) fn owned(ctx: &egui::Context, by: Option<ViewportId>) {
+pub fn owned(ctx: &egui::Context, by: Option<ViewportId>) {
     ctx.data_mut(|d| d.insert_temp(key("хозяин"), by));
 }
 
 /// Окно ведёт за собой свои дочерние. Зовётся изнутри этого окна.
-pub(crate) fn lead(ctx: &egui::Context, rules: Rules) {
+pub fn lead(ctx: &egui::Context, rules: Rules) {
     if !is_apart(ctx) {
         return;
     }
@@ -114,7 +114,7 @@ fn point(ctx: &egui::Context) {
 }
 
 /// Место отдельного окна для `ViewportBuilder`. `first` — где ему встать в первый раз.
-pub(crate) fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() -> Pos2) -> Pos2 {
+pub fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() -> Pos2) -> Pos2 {
     ctx.data_mut(|d| {
         let owner: Option<ViewportId> = d.get_temp(key("хозяин")).flatten();
         let hand: Hand = d.get_temp(key("мышь")).unwrap_or_default();
@@ -140,7 +140,7 @@ pub(crate) fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() ->
 }
 
 /// Запомнить настоящее место окна. Зовётся изнутри него каждый кадр.
-pub(crate) fn settle(ctx: &egui::Context) {
+pub fn settle(ctx: &egui::Context) {
     point(ctx);
     let id = ctx.viewport_id();
     let at = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
@@ -159,7 +159,21 @@ pub(crate) fn settle(ctx: &egui::Context) {
     }
 }
 
-pub(crate) fn is_apart(ctx: &egui::Context) -> bool {
+/// Закрыть это окно от мыши, пока `on`: ответа ждёт другое.
+pub fn hold(ctx: &egui::Context, on: bool) {
+    if on && is_apart(ctx) {
+        let whole = ctx.content_rect();
+        let area = egui::Area::new(Id::unique("ждёт ответа")).order(egui::Order::Foreground).fixed_pos(whole.min);
+        area.show(ctx, |ui| ui.allocate_rect(whole, egui::Sense::click_and_drag()));
+    }
+}
+
+/// Окно закрыли, не показав ему этого: в следующий раз его размер измеряется заново.
+pub fn forget(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Memory>(id.with("отдельное окно")));
+}
+
+pub fn is_apart(ctx: &egui::Context) -> bool {
     !ctx.embed_viewports() && ctx.data(|d| d.get_temp(key("режим"))).unwrap_or(false)
 }
 
@@ -170,10 +184,12 @@ struct Memory {
     size: Option<Vec2>,
     /// Размер, до которого окно растянули.
     real: Option<Vec2>,
+    /// Главное окно уже стало его хозяином.
+    adopted: bool,
 }
 
 #[must_use]
-pub(crate) struct Window<'a> {
+pub struct Window<'a> {
     title: String,
     id: Option<Id>,
     open: Option<&'a mut bool>,
@@ -185,6 +201,7 @@ pub(crate) struct Window<'a> {
     fixed: Option<Vec2>,
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
+    dialog: bool,
 }
 
 impl<'a> Window<'a> {
@@ -201,7 +218,14 @@ impl<'a> Window<'a> {
             fixed: None,
             frame: None,
             wanted: None,
+            dialog: false,
         }
+    }
+
+    /// Диалог Windows: встаёт посередине экрана и всегда выше главного окна.
+    pub fn dialog(mut self) -> Self {
+        self.dialog = true;
+        self
     }
 
     pub fn id(mut self, id: Id) -> Self {
@@ -262,7 +286,7 @@ impl<'a> Window<'a> {
     }
 
     fn show_inside<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        let id = self.id.unwrap_or_else(|| sabi_ui::classic::own(ctx, &self.title));
+        let id = self.id.unwrap_or_else(|| crate::classic::own(ctx, &self.title));
         let mut window =
             egui::Window::new(self.title).id(id).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
         if let Some(open) = self.open {
@@ -284,12 +308,14 @@ impl<'a> Window<'a> {
     }
 
     fn show_apart<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        let id = self.id.unwrap_or_else(|| sabi_ui::classic::own(ctx, &self.title));
+        let id = self.id.unwrap_or_else(|| crate::classic::own(ctx, &self.title));
         let memory = id.with("отдельное окно");
         let put_away = |ctx: &egui::Context| {
             ctx.data_mut(|d| match d.get_temp::<Memory>(memory) {
                 // Размер остаётся только у окон, которые растягивают.
-                Some(kept) if self.resizable => drop(d.insert_temp(memory, Memory { size: kept.real.or(kept.size), ..kept })),
+                Some(kept) if self.resizable => {
+                    d.insert_temp(memory, Memory { size: kept.real.or(kept.size), adopted: false, ..kept });
+                }
                 Some(_) => d.remove::<Memory>(memory),
                 None => {}
             });
@@ -298,7 +324,7 @@ impl<'a> Window<'a> {
             put_away(ctx);
             return None;
         }
-        let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None });
+        let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None, adopted: false });
         // В окне со своей рамкой содержимое стоит от самого края.
         let bare = self.fixed.is_some() || self.frame.is_some();
         let edge = if bare { Vec2::ZERO } else { vec2(24.0, 16.0) };
@@ -310,12 +336,24 @@ impl<'a> Window<'a> {
             }
             kept.size = Some(size);
         }
-        let place = place(ctx, viewport, || {
+        let mut place = place(ctx, viewport, || {
             // Окна встают над главным, со сдвигом, чтобы не закрывать друг друга целиком.
             let parent = ctx.input(|i| i.viewport().outer_rect).map_or(pos2(60.0, 60.0), |r| r.min);
             let shift = (self.title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
             parent + vec2(60.0 + shift * 24.0, 60.0 + shift * 24.0)
         });
+        if self.dialog
+            && !kept.adopted
+            && let (Some(size), Some(middle)) = (kept.size, crate::native::middle())
+        {
+            // Полоса с названием и кромки занимают ещё немного.
+            place = Pos2::from(middle.map(|v| v / ctx.pixels_per_point())) - (size + vec2(6.0, 29.0)) * 0.5;
+            ctx.data_mut(|d| {
+                if let Some(known) = d.get_temp_mut_or_default::<Places>(key("места")).0.get_mut(&viewport) {
+                    (known.asked, known.seen) = (place, place);
+                }
+            });
+        }
         let builder = ViewportBuilder::default()
             .with_title(self.title.as_str())
             .with_position(place)
@@ -328,7 +366,7 @@ impl<'a> Window<'a> {
         let (inner, size, real, closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             let ctx = ui.ctx().clone();
             settle(&ctx);
-            let fill = ctx.style_of(ctx.theme()).visuals.panel_fill;
+            let fill = self.frame.filter(|_| self.dialog).map_or(ctx.style_of(ctx.theme()).visuals.panel_fill, |f| f.fill);
             let margin = if bare { 0.0 } else { 8.0 };
             let frame = egui::Frame::new().fill(fill).inner_margin(margin);
             let shown = egui::CentralPanel::no_frame().frame(frame).show(ui, |ui| {
@@ -342,12 +380,13 @@ impl<'a> Window<'a> {
             let closed = ctx.input(|i| i.viewport().close_requested());
             (inner, size.ceil(), ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()), closed)
         });
+        let adopted = kept.adopted || self.dialog && kept.size.is_some() && crate::native::adopt(&self.title);
         // Окно, размер которого не меняют, держится своего содержимого.
         let size = if self.fixed.is_some() || (self.resizable && kept.size.is_some()) { kept.size } else { Some(size) };
         if size != kept.size {
             ctx.request_repaint();
         }
-        ctx.data_mut(|d| d.insert_temp(memory, Memory { size, real }));
+        ctx.data_mut(|d| d.insert_temp(memory, Memory { size, real, adopted }));
         if closed {
             put_away(ctx);
             if let Some(open) = self.open {

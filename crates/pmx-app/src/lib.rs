@@ -16,7 +16,7 @@ mod icons;
 pub mod layouts;
 mod loader;
 mod morphs;
-mod pane;
+pub(crate) use sabi_ui::pane;
 mod panels;
 mod props;
 mod selection;

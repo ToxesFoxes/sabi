@@ -196,6 +196,36 @@ impl Studio {
         self.paste_keys_at(at, reversed);
     }
 
+    /// Есть ли что вставить другой кости или другому аксессуару.
+    pub fn can_paste_onto_chosen(&self) -> bool {
+        self.clipboard().is_some_and(|c| c.keys.iter().any(|(_, v)| matches!(v, Value::Bone(..) | Value::Place(..))))
+    }
+
+    /// Вставить скопированные ключи костей выбранной кости, а ключи аксессуаров — выбранному аксессуару.
+    pub fn paste_keys_onto_chosen(&mut self) {
+        let Some(clipboard) = self.clipboard().cloned() else { return };
+        self.clear_key_selection();
+        let (at, target, accessory) = (self.at(), self.target, self.accessory);
+        for (offset, value) in clipboard.keys {
+            let frame = at + offset;
+            match value {
+                Value::Place(_, value) if target == Target::Stage => {
+                    if let Some(a) = accessory.and_then(|id| self.project.accessory_mut(id)) {
+                        a.track.insert(frame, Key { value, selected: true });
+                    }
+                }
+                Value::Bone(_, value) => {
+                    if let Some(m) = self.model_mut() {
+                        let bone = m.active;
+                        m.bones[bone].insert(frame, Key { value, selected: true });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.refresh();
+    }
+
     pub fn paste_keys_at(&mut self, at: u32, reversed: bool) {
         let Some(clipboard) = self.clipboard().cloned() else { return };
         self.clear_key_selection();
@@ -711,9 +741,11 @@ impl Studio {
     }
 
     /// Поставить моргания в случайных местах отрезка: закрыть и открыть глаза за шесть кадров.
-    pub fn random_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> bool {
-        let Some(m) = self.model_mut() else { return false };
-        let Some(morph) = m.asset.morph("まばたき") else { return false };
+    /// Возвращает, сколько раз модель моргнёт; `None` — моргать ей нечем.
+    pub fn random_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> Option<usize> {
+        let m = self.model_mut()?;
+        let morph = m.asset.morph("まばたき")?;
+        let mut count = 0;
         let mut next = |low: u32, high: u32| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             low + (seed >> 8) % (high - low)
@@ -724,9 +756,10 @@ impl Studio {
                 m.morphs[morph].set(frame + offset, weight);
             }
             frame += 6 + next(30, 180);
+            count += 1;
         }
         self.refresh();
-        true
+        Some(count)
     }
 
     pub fn reset_morphs(&mut self) {

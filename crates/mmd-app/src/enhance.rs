@@ -21,6 +21,7 @@ pub fn change(app: &mut App, change: impl FnOnce(&mut Pmx)) {
             m.asset = changed;
         }
     });
+    app.enhanced = true;
     app.stage.reset();
     app.jump = true;
 }

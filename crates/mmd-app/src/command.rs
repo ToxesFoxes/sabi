@@ -135,7 +135,8 @@ commands! {
     SaveModel "P" "сохранить модель как",
     ReloadTextures "R" "перечитать текстуры",
     DebugArchive "D" "собрать архив для отладки",
-    About "I" "о программе",
+    Language "" "сменить язык",
+    About "A" "о программе",
     FineShadow "" "чёткие тени",
 
     EffectMapping "M" "назначение эффектов",
@@ -169,6 +170,8 @@ commands! {
     NextFrame "" "на кадр вперёд",
     PreviousKey "" "к прошлому ключу",
     NextKey "" "к следующему ключу",
+    ToMark "" "к кадру-метке",
+    FineShadowNote "" "про чёткие тени",
     FirstFrame "" "к первому кадру",
     LastFrame "" "к последнему кадру",
     NextTarget "" "следующая модель",
@@ -206,6 +209,10 @@ pub enum Item {
     Languages,
     /// Недавние проекты.
     Recent,
+    /// Только в новом виде: в меню MMD такого нет.
+    New(&'static [Item]),
+    /// Только в прежнем виде.
+    Old(&'static [Item]),
 }
 
 pub struct Menu {
@@ -215,7 +222,10 @@ pub struct Menu {
 }
 
 use Command as C;
-use Item::{Do, Languages, Line, Recent, Sub};
+use Item::{Do, Languages, Line, Old, Recent, Sub};
+
+/// Черта, которой в новом виде нет.
+const OLD_LINE: Item = Old(&[Line]);
 
 pub const MENUS: [Menu; 8] = [
     Menu {
@@ -224,7 +234,7 @@ pub const MENUS: [Menu; 8] = [
         items: &[
             Do(C::New),
             Do(C::Open),
-            Recent,
+            Item::New(&[Recent]),
             Do(C::Save),
             Do(C::SaveAs),
             Line,
@@ -284,9 +294,7 @@ pub const MENUS: [Menu; 8] = [
         key: "вид",
         letter: "V",
         items: &[
-            Do(C::LegacyView),
-            Do(C::ModernView),
-            Line,
+            Item::New(&[Do(C::LegacyView), Do(C::ModernView), Line]),
             Do(C::ScreenSize),
             Line,
             Do(C::SeparateWindow),
@@ -308,8 +316,11 @@ pub const MENUS: [Menu; 8] = [
             Do(C::EdgeColor),
             Line,
             Do(C::Antialias),
+            OLD_LINE,
             Do(C::Mipmap),
+            OLD_LINE,
             Do(C::SelfShadow),
+            OLD_LINE,
             Do(C::Wireframe),
             Line,
             Do(C::FullScreen),
@@ -405,15 +416,14 @@ pub const MENUS: [Menu; 8] = [
         key: "справка",
         letter: "H",
         items: &[
-            Sub("язык", "L", &[Languages]),
+            Item::New(&[Sub("язык", "L", &[Languages])]),
+            Old(&[Do(C::Language)]),
             Line,
             Sub("доработка модели", "M", &[Do(C::EnglishNames), Do(C::ToonTextures), Do(C::PhysicsModel), Line, Do(C::SaveModel)]),
             Line,
             Do(C::ReloadTextures),
             Line,
-            Do(C::Settings),
-            Line,
-            Do(C::DebugArchive),
+            Item::New(&[Do(C::Settings), Line, Do(C::DebugArchive)]),
             Do(C::About),
         ],
     },
@@ -497,7 +507,48 @@ pub const KEYS: &[(Command, Modifiers, Key)] = &[
     (C::ViewBottom, NONE, Key::Num1),
 ];
 
+/// Этих сочетаний у MMD нет.
+const ONLY_NEW: &[(Modifiers, Key)] = &[
+    (CTRL, Key::Y),
+    (CTRL, Key::O),
+    (CTRL, Key::N),
+    (NONE, Key::Space),
+    (NONE, Key::Q),
+    (NONE, Key::Home),
+    (NONE, Key::End),
+    (NONE, Key::G),
+];
+
+/// А этих нет в новом виде.
+const ONLY_OLD: &[(Command, Modifiers, Key)] = &[(C::ToMark, NONE, Key::G), (C::FineShadowNote, CTRL, Key::G)];
+
+/// Клавиши вида.
+pub fn keys(legacy: bool) -> Vec<(Command, Modifiers, Key)> {
+    let ours = |(_, m, k): &(Command, Modifiers, Key)| !legacy || !ONLY_NEW.contains(&(*m, *k));
+    KEYS.iter().copied().filter(ours).chain(ONLY_OLD.iter().copied().filter(|_| legacy)).collect()
+}
+
+/// Вид с какой-нибудь стороны: в MMD его переключает только цифровой блок.
+pub fn is_side(command: Command) -> bool {
+    matches!(command, C::ViewCamera | C::ViewFront | C::ViewBack | C::ViewLeft | C::ViewRight | C::ViewTop | C::ViewBottom)
+}
+
 impl Command {
+    /// Клавиша, которую MMD пишет прямо в названии пункта.
+    pub fn written_key(self) -> Option<&'static str> {
+        Some(match self {
+            C::PasteElsewhere => "F",
+            C::InsertMain => "I",
+            C::DeleteMain => "K",
+            C::InsertSecond => "U",
+            C::DeleteSecond => "J",
+            C::ScaleBones => "R",
+            C::Ghost => "V",
+            C::RegisterMorphs => "H",
+            _ => return None,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         sabi_ui::i18n::tr(self.key())
     }
@@ -518,7 +569,7 @@ mod tests {
             for item in items {
                 match item {
                     Do(c) => seen.push(*c),
-                    Sub(_, _, items) => walk(items, seen),
+                    Sub(_, _, items) | Item::New(items) => walk(items, seen),
                     _ => {}
                 }
             }

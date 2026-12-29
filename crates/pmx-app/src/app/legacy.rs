@@ -1052,8 +1052,7 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
     }
 }
 
-/// Правый край пункта, за которым открывается вложенное меню.
-pub(super) const SUBMENU: &str = "▸";
+pub(super) use sabi_ui::menu::{SUBMENU, titled};
 
 /// Название пункта и клавиша доступа к нему.
 pub(super) fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {
@@ -1061,56 +1060,8 @@ pub(super) fn split(label: &'static str) -> (&'static str, Option<egui::Key>) {
     (crate::i18n::tr(name), egui::Key::from_name(key))
 }
 
-/// Подпись как в меню Windows: «Файл (F)» с подчёркнутой буквой.
-pub(super) fn titled(name: &str, key: Option<egui::Key>, color: egui::Color32) -> egui::text::LayoutJob {
-    let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
-    let plain = egui::TextFormat { font_id: font, color, ..Default::default() };
-    let mut job = egui::text::LayoutJob::default();
-    job.append(name, 0.0, plain.clone());
-    if let Some(key) = key {
-        job.append(" (", 0.0, plain.clone());
-        job.append(key.name(), 0.0, egui::TextFormat { underline: egui::Stroke::new(1.0, color), ..plain.clone() });
-        job.append(")", 0.0, plain);
-    }
-    job
-}
-
 /// Строка меню Windows: место для галочки, название и клавиши у правого края.
-/// Нажатая клавиша доступа — то же, что щелчок.
 pub(super) fn menu_row(ui: &mut egui::Ui, label: &'static str, keys: &str, on: Option<bool>, enabled: bool) -> egui::Response {
-    const GUTTER: f32 = 26.0;
     let (name, key) = split(label);
-    let ink = if enabled { egui::Color32::BLACK } else { egui::Color32::from_gray(150) };
-    let text = ui.painter().layout_job(titled(name, key, ink));
-    let font = egui::FontId::new(12.0, egui::FontFamily::Name("classic".into()));
-    let shortcut = ui.painter().layout_no_wrap(if keys == SUBMENU { String::new() } else { keys.to_owned() }, font, ink);
-    let size = egui::vec2(GUTTER + text.size().x + 24.0 + shortcut.size().x + 18.0, 22.0);
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, mut response) = ui.allocate_at_least(size, sense);
-    response.widget_info(|| match on {
-        Some(on) => egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, name),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, name),
-    });
-    let painter = ui.painter();
-    if enabled && (response.hovered() || response.has_focus()) {
-        let (fill, line) = (egui::Color32::from_rgb(181, 215, 243), egui::Color32::from_rgb(0, 120, 215));
-        painter.rect(rect.shrink2(egui::vec2(2.0, 0.0)), 0.0, fill, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
-    }
-    if on == Some(true) {
-        let at = egui::pos2(rect.left() + 13.0, rect.center().y);
-        let mark = vec![at + egui::vec2(-4.0, 0.0), at + egui::vec2(-1.0, 3.5), at + egui::vec2(4.5, -4.0)];
-        painter.line(mark, egui::Stroke::new(1.6, ink));
-    }
-    let middle = |galley: &egui::Galley| rect.center().y - galley.size().y * 0.5;
-    painter.galley(egui::pos2(rect.left() + GUTTER, middle(&text)), text.clone(), ink);
-    painter.galley(egui::pos2(rect.right() - 18.0 - shortcut.size().x, middle(&shortcut)), shortcut.clone(), ink);
-    if keys == SUBMENU {
-        let at = egui::pos2(rect.right() - 9.0, rect.center().y);
-        let arrow = vec![at + egui::vec2(-2.0, -4.0), at + egui::vec2(2.0, 0.0), at + egui::vec2(-2.0, 4.0)];
-        painter.add(egui::Shape::convex_polygon(arrow, ink, egui::Stroke::NONE));
-    }
-    if enabled && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k))) {
-        response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
-    }
-    response
+    sabi_ui::menu::row(ui, sabi_ui::menu::Row { name, key, keys, on, enabled, gap: " " })
 }
