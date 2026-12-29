@@ -291,7 +291,9 @@ fn a_project_survives_saving() {
     enter(&mut h, "место Y", "3");
     run(&mut h, Command::Register);
     let path = folder.file("проект.pmm");
+    assert_eq!(h.state().title(), "Sabi Dance");
     assert!(h.state_mut().save_project(&path));
+    assert_eq!(h.state().title(), format!("Sabi Dance [{}]", path.display()));
     let mut again = window(&folder, vec![path], &Settings { language: "ru".into(), ..Settings::default() });
     let studio = again.state_mut().studio_mut();
     studio.seek(20.0);

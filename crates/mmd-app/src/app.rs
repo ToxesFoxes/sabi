@@ -978,9 +978,11 @@ impl App {
         self.studio.is_dirty() || self.effects.changed && self.settings.effects_save
     }
 
-    fn title(&self) -> String {
+    /// Заголовок окна; в виде MMD — с полным путём проекта в скобках.
+    pub fn title(&self) -> String {
         if self.settings.look == Look::Legacy {
-            return APP_NAME.to_owned();
+            let place = self.path.as_deref().map(|p| format!(" [{}]", p.display()));
+            return format!("{APP_NAME}{}", place.unwrap_or_default());
         }
         let name = self.path.as_deref().map_or_else(|| t!("новый проект").to_owned(), files::name);
         format!("{}{name} — {APP_NAME}", if self.is_dirty() { "* " } else { "" })
