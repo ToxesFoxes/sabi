@@ -318,7 +318,8 @@ impl App {
             return;
         }
         let next = match self.studio.target {
-            Target::Stage => 0,
+            // Кнопка «к модели» возвращает к той, что правили последней.
+            Target::Stage => ids.iter().position(|id| Some(*id) == self.view.edited).unwrap_or(0),
             Target::Model(id) => (ids.iter().position(|i| *i == id).unwrap_or(0) as i64 + by).rem_euclid(ids.len() as i64) as usize,
         };
         self.studio.set_target(Target::Model(ids[next]));
@@ -668,7 +669,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ToolBox => app.view.tool = Tool::Box,
         C::ToolRotate => app.view.tool = Tool::Rotate,
         C::ToolMove => app.view.tool = Tool::Move,
-        C::LocalAxes => flip(&mut app.view.local),
+        C::LocalAxes => view::next_axes(app),
         C::PreviousFrame => app.go(app.studio.frame() - 1.0),
         C::NextFrame => app.go(app.studio.frame() + 1.0),
         C::PreviousKey => {
@@ -700,6 +701,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ViewRight => view::side(app, [0.0, 90.0]),
         C::ViewTop => view::side(app, [90.0, 0.0]),
         C::ViewBottom => view::side(app, [-90.0, 0.0]),
+        // У сцены цифра 0 — тоже вид снизу.
+        C::ViewCamera if app.is_legacy() && app.studio.target == Target::Stage => view::side(app, [-90.0, 0.0]),
         C::ViewCamera => app.studio.project.seek_stage(app.studio.frame()),
         C::LoadModel => {
             if let Some(path) = app.pick("model", t!("загрузить модель"), MODELS) {

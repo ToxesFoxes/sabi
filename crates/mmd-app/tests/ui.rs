@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
+use eframe::egui::{self, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::Vec3;
@@ -845,6 +845,100 @@ fn the_camera_follows_its_keys_while_a_model_is_edited() {
     // Вид спереди возвращает камеру на место.
     run(&mut h, Command::ViewFront);
     near(place(&h), Vec3::new(0.0, 10.0, 0.0));
+}
+
+/// Рукоятки, значки в углу, правый двойной щелчок и колесо прежнего вида.
+#[test]
+fn the_old_view_is_handled_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("рукоятки");
+    let mut h = with_model(&folder, Look::Legacy);
+    let on = |h: &Harness<App>, c: Command| h.state().checked(c) == Some(true);
+    let picture = h.state().picture().unwrap();
+    let double = |h: &mut Harness<App>, at: Pos2| {
+        h.hover_at(at);
+        for pressed in [true, false, true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        (0..60).for_each(|_| h.step());
+    };
+    // Двойной щелчок правой: из любой кнопки — «выбор», ещё раз — без костей, по панелям снизу — к камере.
+    run(&mut h, Command::ToolRotate);
+    let free = picture.left_top() + egui::vec2(60.0, 60.0);
+    double(&mut h, free);
+    assert!(on(&h, Command::ToolSelect));
+    double(&mut h, free);
+    assert!(![Command::ToolSelect, Command::ToolRotate, Command::ToolMove, Command::ToolBox].iter().any(|c| on(&h, *c)));
+    let below = egui::pos2(picture.right() - 20.0, picture.bottom() + 120.0);
+    double(&mut h, below);
+    assert_eq!(h.state().studio().target, Target::Stage);
+    double(&mut h, free);
+    assert!(matches!(h.state().studio().target, Target::Model(_)));
+    // Колесо слушают и панели.
+    let far = |h: &Harness<App>| h.state().studio().project.camera_now.distance;
+    let before = far(&h);
+    h.hover_at(below);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    assert!((far(&h) - before - 6.0).abs() < 1e-3, "{} после {before}", far(&h));
+    // Обод рукоятки ведёт кость за мышью, рука двигает её в плоскости экрана.
+    run(&mut h, Command::ViewFront);
+    let bone = h.state().studio().model().unwrap().active;
+    let now = |h: &Harness<App>| h.state().studio().model().unwrap().now.bones[bone];
+    let centre = h.state().bone_place(bone).unwrap();
+    run(&mut h, Command::ToolRotate);
+    pull(&mut h, centre + egui::vec2(40.0, 0.0), centre + egui::vec2(0.0, 40.0));
+    let angle = now(&h).rotation.to_axis_angle();
+    assert!((angle.1.to_degrees() - 90.0).abs() < 3.0, "поворот {angle:?}");
+    assert!(angle.0.z.abs() > 0.99, "ось {angle:?}");
+    run(&mut h, Command::ToolMove);
+    pull(&mut h, centre, centre + egui::vec2(30.0, -20.0));
+    let moved = now(&h).position;
+    assert!(moved.x > 0.5 && moved.y > 0.3 && moved.z.abs() < 0.05, "сдвиг {moved}");
+    let place = h.state().bone_place(bone).unwrap();
+    assert!((place - centre - egui::vec2(30.0, -20.0)).length() < 2.0, "кость под мышью: {place:?} от {centre:?}");
+    // Цифра 1 у модели ближе, у камеры дальше.
+    run(&mut h, Command::ViewBottom);
+    assert_eq!(far(&h), -30.0);
+    run(&mut h, Command::ToStage);
+    run(&mut h, Command::ViewCamera);
+    assert_eq!(far(&h), -45.0);
+}
+
+/// У камеры третье положение осей двигает и крутит выбранный аксессуар.
+#[test]
+fn corner_signs_drive_the_accessory() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("значки");
+    let mut h = with_model(&folder, Look::Legacy);
+    let ctx = h.ctx.clone();
+    let path = shield(&folder);
+    h.state_mut().open_file(&path, &ctx);
+    wait(&mut h);
+    run(&mut h, Command::ToStage);
+    let picture = h.state().picture().unwrap();
+    let camera = h.state().studio().project.camera_now;
+    (0..2).for_each(|_| run(&mut h, Command::LocalAxes));
+    let sign = |x: f32, y: f32| picture.right_bottom() - egui::vec2(x, y);
+    pull(&mut h, sign(115.0, 26.0), sign(115.0, 46.0));
+    pull(&mut h, sign(73.0, 68.0), sign(73.0, 58.0));
+    let project = &h.state().studio().project;
+    let now = project.accessories[0].now;
+    assert!((now.position.x - 1.0).abs() < 0.01, "место {}", now.position);
+    assert!((now.rotation.y - 0.2).abs() < 0.01, "поворот {}", now.rotation);
+    assert_eq!(project.camera_now, camera, "камера не тронута");
+    // Третье нажатие возвращает оси камеры.
+    run(&mut h, Command::LocalAxes);
+    pull(&mut h, sign(115.0, 26.0), sign(115.0, 46.0));
+    assert_eq!(h.state().studio().project.accessories[0].now, now);
+    assert_ne!(h.state().studio().project.camera_now, camera);
 }
 
 /// Место вкладки панели на экране.

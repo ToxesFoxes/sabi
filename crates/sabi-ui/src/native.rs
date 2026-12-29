@@ -46,6 +46,31 @@ pub fn beep() {
     }
 }
 
+/// Насколько мышь ушла от места `anchor`: указатель тут же ставится обратно, поэтому тянуть можно без конца.
+/// Без `anchor` место берётся нынешнее. Возвращает место и путь; `None` — без главного окна.
+#[cfg(windows)]
+pub fn tug(anchor: Option<(i32, i32)>) -> Option<((i32, i32), (f32, f32))> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+    if !has_main() {
+        return None;
+    }
+    let mut now = POINT::default();
+    // SAFETY: `now` живёт до конца вызова.
+    unsafe { GetCursorPos(&raw mut now) }.ok()?;
+    let Some((x, y)) = anchor else { return Some(((now.x, now.y), (0.0, 0.0))) };
+    if (now.x, now.y) != (x, y) {
+        // SAFETY: у вызова нет условий.
+        let _ = unsafe { SetCursorPos(x, y) };
+    }
+    Some(((x, y), ((now.x - x) as f32, (now.y - y) as f32)))
+}
+
+#[cfg(not(windows))]
+pub fn tug(_: Option<(i32, i32)>) -> Option<((i32, i32), (f32, f32))> {
+    None
+}
+
 /// Нажата ли клавиша цифрового блока с этой цифрой: обычная строка цифр ему не ровня.
 /// `None` — спросить некого, и подойдёт любая.
 #[cfg(windows)]

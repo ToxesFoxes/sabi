@@ -212,10 +212,30 @@ fn window(app: &mut App, ui: &mut Ui) {
     view_panel(app, &mut c, x, h);
     c.origin = start;
 
+    pointer(app, c.ui, l + 11.0, h);
+
     // Строки состояния у MMD нет: пока что-то читается, ждёт указатель мыши.
     if app.busy().is_some() {
         c.ui.ctx().set_cursor_icon(CursorIcon::Wait);
         c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Колесо справа от разделителя приближает камеру над любой панелью, а правый двойной щелчок
+/// по панелям снизу переводит от модели к камере и обратно.
+fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
+    let origin = ui.max_rect().min;
+    let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
+    let ctx = ui.ctx().clone();
+    if ctx.layer_id_at(at).is_some_and(|l| l != ui.layer_id()) {
+        return;
+    }
+    if at.x > origin.x + x {
+        crate::view::wheel(app, ui);
+    }
+    let twice = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Secondary));
+    if twice && at.y > origin.y + h - 158.0 && app.play.is_none() {
+        app.run(if app.studio.target == Target::Stage { C::NextTarget } else { C::ToStage }, &ctx);
     }
 }
 
@@ -354,6 +374,16 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     }
     let y = top.top() - c.origin.y + 2.0;
     let mark = app.view.mark;
+    if app.play.is_none() && crate::view::is_led(app) {
+        let shift = c.ui.painter().layout_no_wrap(title.clone(), font.clone(), Color32::WHITE).size().x + 20.0;
+        let text = if app.view.refused_turn {
+            t!("следит за костью камеры (отпустите «следить»)")
+        } else {
+            t!("следит за костью камеры")
+        };
+        let font = crate::widgets::fit(c.ui, text, theme::title(text, 20.0), (room - shift).max(40.0));
+        c.ui.painter().text(at + vec2(shift, 0.0), Align2::LEFT_CENTER, text, font, Color32::from_rgb(255, 170, 170));
+    }
     let locked = std::mem::take(&mut c.locked);
     if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
         app.view.mark = app.studio.at();
@@ -424,7 +454,7 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
     for (i, centre) in [at, m].into_iter().enumerate() {
         let id = egui::Id::unique(("значок камеры", i));
         let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
-        if response.dragged() {
+        if response.dragged() && !crate::view::refuses(app) {
             let (delta, keys) = c.ui.input(|i| (i.pointer.delta(), i.modifiers));
             let pace = crate::view::pace(keys);
             if i == 0 {

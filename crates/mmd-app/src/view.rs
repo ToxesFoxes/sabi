@@ -15,6 +15,7 @@ use pmx_render::glam::{Mat3, Quat, Vec3};
 use pmx_render::{Lens, RenderTarget};
 
 use crate::app::App;
+use crate::hand::{self, Part};
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +63,8 @@ enum Drag {
     Arrow(usize, Vec2),
     /// Сдвиг в плоскости экрана.
     Slide,
+    /// Рукоятка прежнего вида.
+    Hand(Part),
     /// Значок в углу: поворот или сдвиг вокруг оси.
     Corner(bool, usize),
     Box(Pos2),
@@ -94,6 +97,14 @@ pub struct View {
     pub tool: Tool,
     /// Оси кости вместо осей сцены.
     pub local: bool,
+    /// Прежний вид, камера: значки в углу двигают выбранный аксессуар.
+    pub accessory: bool,
+    /// Какую модель правили последней.
+    pub edited: Option<mmd_scene::Id>,
+    /// Вид ведёт кость камеры, а его пытаются повернуть мышью.
+    pub refused_turn: bool,
+    /// Где держится указатель, пока тянут значок в углу.
+    anchor: Option<(i32, i32)>,
     drag: Option<Drag>,
     /// Кадр, запомненный кнопкой «set».
     pub mark: u32,
@@ -197,7 +208,7 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     if rect.width() < 2.0 || rect.height() < 2.0 {
         return;
     }
-    let response = ui.interact(area, egui::Id::unique(("3D-вид", slot)), Sense::click_and_drag());
+    let response = ui.interact(area, view_id(slot), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("3D-вид")));
     let lens = crate::cast::lens(&app.stage, &app.studio.project, rect.width() / rect.height());
     if app.play.is_none() || app.studio.target != Target::Stage {
@@ -222,6 +233,24 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
         }
     }
     overlay(app, ui, rect, &lens, target);
+}
+
+impl App {
+    /// Где на экране нарисована сцена.
+    pub fn picture(&self) -> Option<Rect> {
+        self.view.last.as_ref().map(|(rect, _)| *rect)
+    }
+
+    /// Где на экране кость правимой модели.
+    pub fn bone_place(&self, bone: usize) -> Option<Pos2> {
+        let Target::Model(id) = self.studio.target else { return None };
+        let (rect, lens) = self.view.last.as_ref()?;
+        spot(lens, *rect, self.stage.pose(id)?.global.get(bone)?.w_axis.truncate())
+    }
+}
+
+fn view_id(slot: usize) -> egui::Id {
+    egui::Id::unique(("3D-вид", slot))
 }
 
 /// Активная кость: её место, оси в сцене и те же оси в самой кости.
@@ -305,6 +334,11 @@ fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
         }
     }
     let gizmo = handle(app);
+    if let Some(h) = gizmo.as_ref().filter(|_| app.is_legacy())
+        && matches!(app.view.tool, Tool::Rotate | Tool::Move)
+    {
+        return part_at(app, h, lens, rect, at).map(Drag::Hand);
+    }
     match (app.view.tool, gizmo) {
         (Tool::Rotate, Some(h)) if h.turns => {
             let rings = (0..3).filter_map(|axis| {
@@ -333,6 +367,41 @@ fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
         (Tool::Box, _) => Some(Drag::Box(at)),
         _ => None,
     }
+}
+
+/// Часть рукоятки прежнего вида под указателем.
+fn part_at(app: &App, h: &Handle, lens: &Lens, rect: Rect, at: Pos2) -> Option<Part> {
+    let d = at - spot(lens, rect, h.at)?;
+    match app.view.tool {
+        Tool::Rotate if h.turns => hand::turn_part(d),
+        Tool::Move if h.moves => hand::move_part(d),
+        _ => None,
+    }
+}
+
+/// Вид ведёт кость правимой модели, за которой следит камера.
+pub fn is_led(app: &App) -> bool {
+    let Target::Model(id) = app.studio.target else { return false };
+    let project = &app.studio.project;
+    app.is_legacy() && project.settings.tracking && project.camera_now.follow.is_some_and(|f| f.model == id)
+}
+
+/// Не дать повернуть вид, который ведёт кость: об этом скажет надпись над картинкой.
+pub fn refuses(app: &mut App) -> bool {
+    let led = is_led(app);
+    app.view.refused_turn |= led;
+    led
+}
+
+/// Клавиша L и щелчок по слову в углу: оси кости, оси сцены, а у камеры ещё и аксессуар.
+pub fn next_axes(app: &mut App) {
+    let view = &mut app.view;
+    let third = app.settings.look == crate::settings::Look::Legacy && app.studio.target == Target::Stage;
+    (view.local, view.accessory) = match (view.local, view.accessory) {
+        (true, _) => (false, false),
+        (false, false) if third => (false, true),
+        _ => (true, false),
+    };
 }
 
 /// Повернуть кости вокруг оси рукоятки.
@@ -380,10 +449,15 @@ pub fn orbit(camera: &mut CameraValue, by: Vec2) {
 }
 
 fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens: &Lens) {
-    let (modifiers, delta, pointer) = ui.input(|i| (i.modifiers, i.pointer.delta(), i.pointer.latest_pos()));
+    let (modifiers, mut delta, pointer) = ui.input(|i| (i.modifiers, i.pointer.delta(), i.pointer.latest_pos()));
     let camera = |app: &mut App, change: &dyn Fn(&mut CameraValue)| change(&mut app.studio.project.camera_now);
+    if !ui.input(|i| i.pointer.any_down()) {
+        (app.view.refused_turn, app.view.anchor) = (false, None);
+    }
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
+        // Пока egui отличал щелчок от движения, мышь уже ушла: этот путь не теряется.
+        delta = pointer.map_or(delta, |p| p - origin);
         let drag = if response.dragged_by(PointerButton::Secondary) {
             Some(if modifiers.command {
                 Drag::Zoom
@@ -397,15 +471,32 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         } else {
             grab(app, rect, lens, origin)
         };
-        if matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Corner(..))) {
+        if matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
             app.studio.checkpoint();
         }
+        if matches!(drag, Some(Drag::Corner(..))) {
+            app.view.anchor = sabi_ui::native::tug(None).map(|t| t.0);
+        }
         app.view.drag = drag;
+    }
+    if response.dragged()
+        && let Some(Drag::Corner(turns, axis)) = app.view.drag
+    {
+        // Указатель прячется и стоит на значке: край экрана тянуть не мешает.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        let by = match sabi_ui::native::tug(app.view.anchor) {
+            Some((_, by)) if !response.drag_started() => by.1 / ui.ctx().pixels_per_point(),
+            _ => delta.y,
+        };
+        if by != 0.0 {
+            corner_drag(app, turns, axis, by, pace(modifiers));
+        }
     }
     let camera_units = lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height());
     let wide = |by: Vec2| lens.right() * by.x - lens.up() * by.y;
     if response.dragged() && delta != Vec2::ZERO {
-        match app.view.drag {
+        let held = matches!(app.view.drag, Some(Drag::Turn | Drag::Pan | Drag::Zoom)) && refuses(app);
+        match app.view.drag.filter(|_| !held) {
             Some(Drag::Turn) => swing(app, delta),
             // Правая кнопка с Shift сдвигает вид вдвое быстрее средней.
             Some(Drag::Pan) if response.dragged_by(PointerButton::Secondary) => slide(app, delta, 0.1, camera_units),
@@ -435,7 +526,20 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
                     shift(app, wide(delta) * lens.units_per_pixel(h.at, rect.height()), false);
                 }
             }
-            Some(Drag::Corner(turns, axis)) => corner_drag(app, turns, axis, delta.y * pace(modifiers)),
+            Some(Drag::Hand(part)) => {
+                if let (Some(h), Some(at), Target::Model(id)) = (handle(app), pointer, app.studio.target)
+                    && let Some(c) = spot(lens, rect, h.at)
+                    && let Some(pose) = app.stage.pose(id)
+                {
+                    let turn = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));
+                    let by = hand::shift(part, lens, delta * pace(modifiers), lens.units_per_pixel(h.at, rect.height()));
+                    if by == Vec3::ZERO {
+                        app.studio.turn_bones(pose, turn, false);
+                    } else {
+                        app.studio.move_bones(pose, by, false);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -455,17 +559,32 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         && let Some(at) = response.interact_pointer_pos()
     {
         if corner_words(rect).contains(at) {
-            app.view.local = !app.view.local;
+            next_axes(app);
         } else {
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
         }
     }
     if response.double_clicked_by(PointerButton::Secondary) {
-        let command =
-            if app.studio.target == Target::Stage { crate::command::Command::NextTarget } else { crate::command::Command::ToStage };
-        app.run(command, &ui.ctx().clone());
+        use crate::command::Command;
+        // В прежнем виде у модели так включают «выбор» и прячут кости, а к камере ведёт щелчок по панелям снизу.
+        let command = match app.studio.target {
+            Target::Stage => Command::NextTarget,
+            Target::Model(_) if app.is_legacy() => Command::ToolSelect,
+            Target::Model(_) => Command::ToStage,
+        };
+        if app.play.is_none() {
+            app.run(command, &ui.ctx().clone());
+        }
     }
-    if response.hovered() {
+    // В окне прежнего вида колесо слушают все панели справа от разделителя.
+    if response.hovered() && !(app.is_legacy() && response.id == view_id(0) && !app.view.full_screen) {
+        wheel(app, ui);
+    }
+}
+
+/// Колесо мыши приближает и отдаляет камеру.
+pub fn wheel(app: &mut App, ui: &Ui) {
+    {
         let steps: f32 = ui.input(|i| {
             let step = |e: &Event| {
                 if let Event::MouseWheel { delta, unit, .. } = e {
@@ -478,14 +597,27 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         });
         if steps != 0.0 {
             let modern = app.settings.look == crate::settings::Look::Modern;
-            camera(app, &|c| c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 });
+            let c = &mut app.studio.project.camera_now;
+            c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 };
         }
     }
 }
 
 /// Тянуть значок в углу вниз (`by` > 0) или вверх: крутит или двигает кость, а без модели — камеру.
 /// Скорости и направления — как в MMD.
-fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32) {
+fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, pace: f32) {
+    let turned = by * hand::turn_pace(pace);
+    let by = by * pace;
+    if app.studio.target == Target::Stage && app.view.accessory {
+        if let Some(a) = app.studio.accessory.and_then(|id| app.studio.project.accessory_mut(id)) {
+            if turns {
+                a.now.rotation[axis] += by * 0.02;
+            } else {
+                a.now.position[axis] -= by * 0.05;
+            }
+        }
+        return;
+    }
     if app.studio.target == Target::Stage {
         let local = app.view.local;
         let camera = &mut app.studio.project.camera_now;
@@ -503,7 +635,7 @@ fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32) {
         return;
     }
     if turns {
-        turn(app, axis, -by * 0.01);
+        turn(app, axis, -turned * 0.01);
     } else if let Some(h) = handle(app) {
         shift(app, h.axes.col(axis) * by * if axis == 2 { 0.05 } else { -0.05 }, false);
     }
@@ -584,7 +716,7 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         }
     } else {
         skeleton(app, &painter, rect, lens);
-        gizmo(app, &painter, rect, lens);
+        gizmo(app, &painter, rect, lens, ui.input(|i| i.pointer.latest_pos()));
     }
     if let (Some(Drag::Box(from)), Some(to)) = (app.view.drag, ui.input(|i| i.pointer.latest_pos())) {
         let zone = Rect::from_two_pos(from, to);
@@ -643,8 +775,19 @@ fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     }
 }
 
-fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: Option<Pos2>) {
     let Some(h) = handle(app) else { return };
+    if app.is_legacy() {
+        // Пока за рукоятку держатся, её не видно.
+        let (Some(c), None) = (spot(lens, rect, h.at), app.view.drag) else { return };
+        let hot = pointer.and_then(|at| part_at(app, &h, lens, rect, at));
+        match app.view.tool {
+            Tool::Rotate if h.turns => hand::draw_turn(painter, c, hot),
+            Tool::Move if h.moves => hand::draw_move(painter, c, hot),
+            _ => {}
+        }
+        return;
+    }
     let held = |axis: usize| matches!(app.view.drag, Some(Drag::Ring(a, _) | Drag::Arrow(a, _)) if a == axis);
     // У колец MMD свои цвета: X красное, Y синее, Z зелёное.
     match app.view.tool {
@@ -677,7 +820,11 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let font = theme::serif;
     let modern = app.settings.look == crate::settings::Look::Modern;
-    let words = if app.view.local { t!("оси кости") } else { t!("оси сцены") };
+    let words = match (app.view.local, app.view.accessory) {
+        (true, _) => t!("оси кости"),
+        (_, true) => t!("оси аксессуара"),
+        _ => t!("оси сцены"),
+    };
     let zone = corner_words(rect);
     painter.text(
         zone.center(),
@@ -687,6 +834,18 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
         Color32::from_rgb(68, 78, 214),
     );
     let bone = handle(app);
+    let stage = app.studio.target == Target::Stage;
+    for turns in [true, false].into_iter().filter(|_| !modern) {
+        let able = stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
+        for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
+            let place = corner(rect, turns, axis);
+            let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
+            hand::draw_sign(painter, place.center(), &hand::Sign { turns, letter, color, hot, able, camera: stage });
+        }
+    }
+    if !modern {
+        return;
+    }
     for turns in [true, false] {
         let able = app.studio.target == Target::Stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
@@ -758,11 +917,13 @@ fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
 
 /// Поставить камеру с одной из сторон. При правке модели вид ещё и возвращается на место.
 pub fn side(app: &mut App, degrees: [f32; 2]) {
+    // Вид снизу у модели MMD ставит ближе прочих.
+    let near = degrees[0] < 0.0 && app.is_legacy() && app.studio.target != Target::Stage;
     let level = degrees[0] == 0.0;
     let project = &mut app.studio.project;
     let camera = &mut project.camera_now;
     camera.set_angles([degrees[0], degrees[1], 0.0]);
-    camera.distance = -45.0;
+    camera.distance = if near { -30.0 } else { -45.0 };
     if app.studio.target != Target::Stage {
         let up = if level && project.settings.pivot != Pivot::Bone { 10.0 } else { 0.0 };
         camera.follow = None;
@@ -792,6 +953,10 @@ pub fn hold(app: &mut App) {
         app.held = None;
         return;
     };
+    if app.view.edited.replace(id) != Some(id) || app.held.is_none() {
+        (app.view.local, app.view.accessory) = (true, false);
+    }
+    app.view.accessory = false;
     let Some(pose) = app.stage.pose(id) else { return };
     let held = Held::of(app);
     let bone = match held.pivot {

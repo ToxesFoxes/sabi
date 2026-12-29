@@ -604,3 +604,6 @@ AVI без сжатия = AVI, uncompressed
 Переписанный на Rust MikuMikuDance: те же проекты .pmm, движения .vmd, позы .vpd и модели .pmx/.pmd.\nСвободная программа, лицензия GPL-3.0. = MikuMikuDance rewritten in Rust: the same .pmm projects, .vmd motions, .vpd poses and .pmx/.pmd models.\nFree software under GPL-3.0.
 окно аксессуаров = accessory
 окно порядка рисования = model display order
+оси аксессуара = accessory
+следит за костью камеры = camera bone trace mode
+следит за костью камеры (отпустите «следить») = camera bone trace mode (release trace button)
