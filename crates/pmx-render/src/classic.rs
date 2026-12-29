@@ -31,10 +31,10 @@ pub struct Classic {
     pub body_lines: bool,
     pub body_solids: bool,
     pub joints: bool,
-    /// Выбранные грани, выбранные вершины и их нормали.
+    /// Выбранные грани.
     pub faces: bool,
-    pub marks: bool,
-    pub chosen_normals: bool,
+    /// Закраска поверхности (`Renderer::set_heat`) — развёртка: цвет считается в каждой точке.
+    pub uv: bool,
     /// Анкеры (задаются `Renderer::set_volumes`).
     pub volumes: bool,
     /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`).
@@ -100,6 +100,10 @@ pub struct Shapes {
     pub(crate) solids: Vec<LineVertex>,
     pub(crate) boxes: Vec<LineVertex>,
     pub(crate) edges: Vec<LineVertex>,
+    /// Где в `solids` кончаются выбранные тела: сразу после тела рисуются его оси.
+    pub(crate) solid_ends: Vec<u32>,
+    /// Где в `boxes` и `edges` кончается каждое соединение; выбранные — последние.
+    pub(crate) joint_ends: Vec<[u32; 2]>,
 }
 
 struct Pen<'a> {
@@ -327,16 +331,22 @@ impl Shapes {
             body_solid(&mut Pen { out: &mut out.solids, origin, basis, color }, body);
             if chosen {
                 axes(&mut out.axes, origin, basis, [[0.0, style.body_axes]; 3]);
+                out.solid_ends.push(out.solids.len() as u32);
             }
         }
-        for (i, joint) in joints.iter().enumerate().filter(|(_, j)| finite(j.position) && finite(j.rotation)) {
-            let chosen = chosen_joints.contains(&i);
+        let mut order: Vec<(bool, &Joint)> = joints
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| finite(j.position) && finite(j.rotation))
+            .map(|(i, joint)| (chosen_joints.contains(&i), joint))
+            .collect();
+        order.sort_by_key(|(chosen, _)| *chosen);
+        for (chosen, joint) in order {
             let (origin, basis) = (joint.position.into(), rotation(joint.rotation));
             let color =
                 if chosen { Vec3::from(style.joint).extend(1.0).to_array() } else { paint(kinds, usize::from(joint.kind.to_byte()), 1.0) };
             let half = Vec3::splat(box_size * 0.5);
             box_sides(&mut Pen { out: &mut out.boxes, origin, basis, color }, half);
-            box_edges(&mut Pen { out: &mut out.edges, origin, basis, color: [0.0, 0.0, 0.0, 1.0] }, half * 1.01);
             if chosen {
                 let size = box_size * 2.0;
                 let ends = match joint.kind {
@@ -346,6 +356,8 @@ impl Shapes {
                 };
                 axes(&mut out.edges, origin, basis, ends);
             }
+            box_edges(&mut Pen { out: &mut out.edges, origin, basis, color: [0.0, 0.0, 0.0, 1.0] }, half);
+            out.joint_ends.push([out.boxes.len() as u32, out.edges.len() as u32]);
         }
         out
     }
@@ -399,8 +411,11 @@ mod tests {
         let shapes = Shapes::new(&bodies, &[Joint::default(), Joint::default()], (&[1], &[0]), &STYLE);
         assert!(shapes.chosen.iter().all(|v| v.color == RED));
         assert_eq!((shapes.axes.len(), shapes.boxes.len()), (6, 72));
-        assert_eq!(shapes.boxes[0].color, [0.5, 0.0, 1.0, 1.0]);
-        assert_ne!(shapes.boxes[36].color, [0.5, 0.0, 1.0, 1.0]);
+        // Выбранное соединение рисуется последним, поверх остальных.
+        assert_ne!(shapes.boxes[0].color, [0.5, 0.0, 1.0, 1.0]);
+        assert_eq!(shapes.boxes[36].color, [0.5, 0.0, 1.0, 1.0]);
+        assert_eq!(shapes.joint_ends, [[36, 24], [72, 24 + 6 + 24]]);
+        assert_eq!(shapes.solid_ends, [shapes.solids.len() as u32]);
     }
 
     #[test]

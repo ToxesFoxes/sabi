@@ -7,6 +7,7 @@
 pub mod bones;
 mod camera;
 pub mod classic;
+mod front;
 pub mod gizmo;
 mod gpu;
 mod headless;
@@ -24,6 +25,7 @@ pub use gpu::{
     RenderTarget, Renderer, Shading, StageFrame,
 };
 pub use headless::{Headless, read_back};
+pub use pick::PickView;
 pub use prepare::{
     LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, Strokes, TextureImage, TextureKey, describe_materials,
     geometry, load_texture, prepare, read_picture, visible_faces,

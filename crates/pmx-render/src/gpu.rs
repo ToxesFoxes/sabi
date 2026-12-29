@@ -422,6 +422,8 @@ struct Old {
     boxes: Lines,
     edges: Lines,
     faces: Lines,
+    solid_ends: Vec<u32>,
+    joint_ends: Vec<[u32; 2]>,
     normals: Lines,
     volumes: (Lines, Lines, Points),
 }
@@ -438,6 +440,8 @@ pub struct Renderer {
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
     heat: wgpu::RenderPipeline,
+    old_heat: wgpu::RenderPipeline,
+    old_uv: wgpu::RenderPipeline,
     points: wgpu::RenderPipeline,
     points_overlay: wgpu::RenderPipeline,
     bone_beams: wgpu::RenderPipeline,
@@ -596,6 +600,8 @@ impl Renderer {
             additive: bool,
             /// Второй раз тот же пиксель не красится.
             once: bool,
+            /// Глубина пишется поверх любой прежней.
+            wipe: bool,
         }
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -628,6 +634,7 @@ impl Renderer {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(spec.depth_test),
                     depth_compare: Some(match (spec.depth_test, spec.once) {
+                        _ if spec.wipe => wgpu::CompareFunction::Always,
                         (_, true) => wgpu::CompareFunction::Less,
                         (true, _) => wgpu::CompareFunction::LessEqual,
                         _ => wgpu::CompareFunction::Always,
@@ -667,6 +674,7 @@ impl Renderer {
                     depth_test,
                     additive,
                     once: false,
+                    wipe: false,
                 })
             };
             Surface {
@@ -689,6 +697,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: false,
         });
         let line = |label, depth_test| {
             pipeline(Spec {
@@ -702,6 +711,7 @@ impl Renderer {
                 depth_test,
                 additive: false,
                 once: false,
+                wipe: false,
             })
         };
         let point_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
@@ -723,6 +733,7 @@ impl Renderer {
                 depth_test,
                 additive: false,
                 once: false,
+                wipe: false,
             })
         };
         let bone_attributes =
@@ -744,6 +755,7 @@ impl Renderer {
                 depth_test: false,
                 additive: false,
                 once: false,
+                wipe: false,
             })
         };
         let bone_beams = bone("лучи костей", "vs_bone_beam", "fs_bone_beam");
@@ -752,18 +764,24 @@ impl Renderer {
         let points_overlay = point("точки поверх", false);
         let lines = line("линии", true);
         let lines_overlay = line("линии поверх", false);
-        let heat = pipeline(Spec {
-            label: "закраска весом",
-            layout: &line_layout,
-            vertex: "vs_line",
-            fragment: "fs_line",
-            buffers: &line_buffers,
-            topology: triangles,
-            cull: None,
-            depth_test: true,
-            additive: false,
-            once: false,
-        });
+        let heat = |label, fragment, cull| {
+            pipeline(Spec {
+                label,
+                layout: &line_layout,
+                vertex: "vs_line",
+                fragment,
+                buffers: &line_buffers,
+                topology: triangles,
+                cull,
+                depth_test: true,
+                additive: false,
+                once: false,
+                wipe: false,
+            })
+        };
+        let old_heat = heat("закраска прежнего вида", "fs_line", Some(wgpu::Face::Back));
+        let old_uv = heat("закраска развёрткой", "fs_uv", Some(wgpu::Face::Back));
+        let heat = heat("закраска весом", "fs_line", None);
 
         let solid = |label, depth_test| {
             pipeline(Spec {
@@ -777,6 +795,7 @@ impl Renderer {
                 depth_test,
                 additive: false,
                 once: false,
+                wipe: false,
             })
         };
         let (solid, solid_overlay) = (solid("сплошные фигуры", true), solid("сплошные фигуры поверх", false));
@@ -791,6 +810,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: true,
         });
         let wire = pipeline(Spec {
             label: "рёбра граней",
@@ -803,6 +823,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: false,
         });
         let normals = pipeline(Spec {
             label: "нормали",
@@ -815,6 +836,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: false,
         });
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("картинка"),
@@ -836,6 +858,7 @@ impl Renderer {
             depth_test: false,
             additive: false,
             once: false,
+            wipe: false,
         });
         // Цвет с нулевой непрозрачностью ничего не меняет, а глубина пишется.
         let depth_only = pipeline(Spec {
@@ -849,6 +872,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: false,
         });
         let floor = pipeline(Spec {
             label: "невидимый пол",
@@ -861,6 +885,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: false,
+            wipe: false,
         });
         let floor_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("невидимый пол"),
@@ -878,6 +903,7 @@ impl Renderer {
             depth_test: false,
             additive: false,
             once: false,
+            wipe: false,
         });
         let ground_once = pipeline(Spec {
             label: "тень на полу сцены",
@@ -890,6 +916,7 @@ impl Renderer {
             depth_test: true,
             additive: false,
             once: true,
+            wipe: false,
         });
         let backdrop = pipeline(Spec {
             label: "картинка позади сцены",
@@ -902,6 +929,7 @@ impl Renderer {
             depth_test: false,
             additive: false,
             once: false,
+            wipe: false,
         });
         let backdrops = (0..2).map(|_| new_globals()).collect();
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -971,6 +999,7 @@ impl Renderer {
                     depth_test: true,
                     additive: false,
                     once: false,
+                    wipe: false,
                 }),
             },
         );
@@ -989,6 +1018,8 @@ impl Renderer {
             lines,
             lines_overlay,
             heat,
+            old_heat,
+            old_uv,
             points,
             points_overlay,
             bone_beams,
@@ -1352,6 +1383,8 @@ impl Renderer {
             boxes: lines(&shapes.boxes),
             edges: lines(&shapes.edges),
             faces: lines(faces),
+            solid_ends: shapes.solid_ends.clone(),
+            joint_ends: shapes.joint_ends.clone(),
             normals: std::mem::take(&mut model.old.normals),
             volumes: std::mem::take(&mut model.old.volumes),
         };
@@ -1363,8 +1396,8 @@ impl Renderer {
         model.old.volumes = (lines(&volumes.solids), lines(&volumes.lines), Points::new(device, &volumes.points));
     }
 
-    /// Нормали выбранных вершин: по две точки на отрезок.
-    pub fn set_chosen_normals(&self, device: &wgpu::Device, model: &mut ModelGpu, lines: &[LineVertex]) {
+    /// Нормали вершин прежнего вида: по две точки на отрезок.
+    pub fn set_normal_lines(&self, device: &wgpu::Device, model: &mut ModelGpu, lines: &[LineVertex]) {
         model.old.normals = Lines::new(device, lines);
     }
 
@@ -1613,7 +1646,11 @@ impl Renderer {
         if settings.show_heat
             && let Some(buffer) = &model.heat.buffer
         {
-            pass.set_pipeline(&self.heat);
+            pass.set_pipeline(match settings.classic {
+                Some(c) if c.uv => &self.old_uv,
+                Some(_) => &self.old_heat,
+                None => &self.heat,
+            });
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..model.heat.count, 0..1);
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
@@ -1635,6 +1672,10 @@ impl Renderer {
             pass.draw_indexed(0..*count, 0, 0..1);
         }
 
+        if let Some(classic) = settings.classic {
+            return self.render_classic(&mut pass, model, settings, classic);
+        }
+
         if settings.normal_length > 0.0 && model.vertex_count > 0 {
             pass.set_pipeline(&self.normals);
             pass.draw(0..2, 0..model.vertex_count as u32);
@@ -1646,10 +1687,6 @@ impl Renderer {
             pass.set_pipeline(&self.points);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..model.dots.count);
-        }
-
-        if let Some(classic) = settings.classic {
-            return self.render_classic(&mut pass, model, settings, classic);
         }
 
         // Служебные линии рисуются поверх модели, без проверки глубины.
@@ -1683,11 +1720,51 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// Кости, грани, тела, соединения и точки в порядке PMX Editor.
+    /// Тела, соединения, анкеры, кости, грани и точки в порядке PMX Editor: всё это лежит поверх модели.
     fn render_classic(&self, pass: &mut wgpu::RenderPass<'_>, model: &ModelGpu, settings: &FrameSettings, classic: Classic) {
-        if classic.chosen_normals {
-            pass.set_pipeline(&self.lines);
-            model.old.normals.draw(pass);
+        let old = &model.old;
+        let wipe = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_pipeline(&self.wipe);
+            pass.draw(0..3, 0..1);
+        };
+        if classic.body_solids {
+            let mut from = 0;
+            for (n, end) in (0..).zip(&old.solid_ends) {
+                pass.set_pipeline(&self.solid_overlay);
+                old.solids.part(pass, from..*end);
+                pass.set_pipeline(&self.lines_overlay);
+                old.axes.part(pass, n * 6..n * 6 + 6);
+                from = *end;
+            }
+            pass.set_pipeline(&self.solid_overlay);
+            old.solids.part(pass, from..old.solids.count);
+        }
+        pass.set_pipeline(&self.lines_overlay);
+        if classic.body_lines {
+            old.wires.draw(pass);
+            old.chosen.draw(pass);
+        }
+        // Выделенные мягкие тела.
+        model.highlight.draw(pass);
+        if classic.joints && old.boxes.count > 0 {
+            wipe(pass);
+            let mut from = [0; 2];
+            for end in &old.joint_ends {
+                pass.set_pipeline(&self.solid);
+                old.boxes.part(pass, from[0]..end[0]);
+                pass.set_pipeline(&self.lines_overlay);
+                old.edges.part(pass, from[1]..end[1]);
+                from = *end;
+            }
+        }
+        if classic.volumes {
+            let (solids, lines, points) = &old.volumes;
+            pass.set_pipeline(&self.solid_overlay);
+            solids.draw(pass);
+            pass.set_pipeline(&self.lines_overlay);
+            lines.draw(pass);
+            pass.set_pipeline(&self.points_overlay);
+            points.draw(pass);
         }
         if settings.show_bones
             && let Some(buffer) = &model.bones.buffer
@@ -1698,59 +1775,16 @@ impl Renderer {
                 pass.draw(0..6, 0..model.bones.list.len() as u32);
             }
         }
-        let wipe = |pass: &mut wgpu::RenderPass<'_>| {
-            pass.set_pipeline(&self.wipe);
-            pass.draw(0..3, 0..1);
-        };
-        if classic.faces && model.old.faces.count > 0 {
+        if classic.faces && old.faces.count > 0 {
             wipe(pass);
             pass.set_pipeline(&self.heat);
-            model.old.faces.draw(pass);
+            old.faces.draw(pass);
         }
-        if classic.body_solids {
-            pass.set_pipeline(&self.solid_overlay);
-            model.old.solids.draw(pass);
-        }
-        if classic.body_lines {
-            pass.set_pipeline(&self.lines);
-            model.old.wires.draw(pass);
-        }
+        pass.set_pipeline(&self.points_overlay);
+        model.dots.draw(pass);
+        model.marks.draw(pass);
         pass.set_pipeline(&self.lines_overlay);
-        if classic.body_lines {
-            model.old.chosen.draw(pass);
-        }
-        if classic.body_lines || classic.body_solids {
-            model.old.axes.draw(pass);
-        }
-        if classic.joints && model.old.boxes.count > 0 {
-            wipe(pass);
-            pass.set_pipeline(&self.solid);
-            model.old.boxes.draw(pass);
-            pass.set_pipeline(&self.lines);
-            model.old.edges.draw(pass);
-        }
-        // Прочее выделение: мягкие тела.
-        pass.set_pipeline(&self.lines_overlay);
-        model.highlight.draw(pass);
-        if classic.marks
-            && let Some(buffer) = &model.marks.buffer
-        {
-            pass.set_pipeline(&self.points_overlay);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..6, 0..model.marks.count);
-        }
-        if classic.volumes {
-            let (solids, lines, points) = &model.old.volumes;
-            pass.set_pipeline(&self.solid_overlay);
-            solids.draw(pass);
-            pass.set_pipeline(&self.lines);
-            lines.draw(pass);
-            if let Some(buffer) = &points.buffer {
-                pass.set_pipeline(&self.points_overlay);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..points.count);
-            }
-        }
+        old.normals.draw(pass);
     }
 }
 
@@ -1791,6 +1825,13 @@ impl Points {
         });
         Self { buffer, count: points.len() as u32 }
     }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(buffer) = &self.buffer {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..self.count);
+        }
+    }
 }
 
 /// Буфер отрезков в видеопамяти. Пустой набор буфера не имеет.
@@ -1813,9 +1854,13 @@ impl Lines {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some(buffer) = &self.buffer {
+        self.part(pass, 0..self.count);
+    }
+
+    fn part(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        if let Some(buffer) = self.buffer.as_ref().filter(|_| range.start < range.end) {
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..self.count, 0..1);
+            pass.draw(range, 0..1);
         }
     }
 }

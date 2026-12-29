@@ -274,7 +274,7 @@ impl App {
         let (positions, normals) = self.shown_vertices();
         let facing_only = self.vertex_tools.facing_only;
         let pickable = model.pickable();
-        let allowed = |i: usize| pickable[i] && (!facing_only || view.faces_camera(positions[i], normals[i]));
+        let allowed = |i: usize| pickable[i] && (!facing_only || self.in_front(i, view, positions[i], normals[i]));
         let by_face = self.view.tool == SelectTool::Face || (self.kind_on(Tab::Faces) && !self.kind_on(Tab::Vertices));
         match region {
             Region::Click(at) if by_face => {

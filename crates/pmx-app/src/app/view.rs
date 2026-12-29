@@ -193,6 +193,7 @@ impl App {
         let (positions, normals) = self.shown_vertices();
         let view = PickView::new(&self.camera, rect.width(), rect.height());
         let tools = &self.vertex_tools;
+        let (legacy, front) = (self.legacy(), &self.front_seen);
         let (bone, mode, strength, target, facing_only) =
             (tools.bone, tools.brush_mode, tools.brush_strength, tools.weight, tools.facing_only);
         let key = 0x6272_7573_6800_0000 | tools.stroke;
@@ -204,7 +205,8 @@ impl App {
             return;
         }
         let pickable = model.pickable();
-        let allowed = |i: usize| pickable[i] && (!facing_only || view.faces_camera(positions[i], normals[i]));
+        let faces = |i: usize| if legacy { front.get(i).copied().unwrap_or(true) } else { view.faces_camera(positions[i], normals[i]) };
+        let allowed = |i: usize| pickable[i] && (!facing_only || faces(i));
         let centre = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
         let reach = pmx_render::glam::Vec2::splat(radius);
         // Сила спадает от середины кисти к краю.
@@ -403,7 +405,11 @@ impl App {
             hidden: model.hidden.clone(),
             heat: self.heat_shown(),
             bones: if legacy { model.selection.bone.all() } else { Vec::new() },
-            eye: (legacy && self.vertex_tools.facing_only).then(|| self.camera.eye()),
+            painting: legacy && self.vertex_tools.brush,
+            front: (legacy && self.vertex_tools.facing_only).then(|| {
+                let size = self.view_rect.size() * self.pixels;
+                (PickView::new(&self.camera, size.x.round(), size.y.round()), self.settings.show().old.front_by_face)
+            }),
         };
         if self.points_key.as_ref() == Some(&key) {
             return;
@@ -411,8 +417,22 @@ impl App {
         let (positions, normals) = self.shown_vertices();
         let pmx = model.doc.pmx();
         let pickable = self.old_visible_vertices();
-        let facing = |i: usize| key.eye.is_none_or(|eye| (eye - Vec3::from(positions[i])).dot(normals[i].into()) > 0.0);
         let show = *self.settings.show();
+        let front =
+            key.front.as_ref().map(|(view, by_face)| view.front_vertices(&positions, &model.solid_triangles(), *by_face, show.old.depth));
+        if legacy && morph.is_none() {
+            let shown = |i: usize| pickable[i] && front.as_ref().is_none_or(|f| f[i]);
+            let (dots, normals) = self.old_points(&key, &positions, &normals, shown);
+            let heat = if self.heat_shown() { self.old_heat(&positions) } else { Vec::new() };
+            let Some(model) = &mut self.model else { return };
+            self.renderer.set_points(&self.gpu.device, &mut model.gpu, &dots, &[]);
+            self.renderer.set_normal_lines(&self.gpu.device, &mut model.gpu, &normals);
+            self.renderer.set_heat(&self.gpu.device, &mut model.gpu, &heat);
+            self.front_seen = front.unwrap_or_default();
+            self.points_key = Some(key);
+            return;
+        }
+        let facing = |i: usize| front.as_ref().is_none_or(|f| f[i]);
         let (dot_size, mark_size) = (show.dot_size, show.mark_size);
         let ([r, g, b], [mr, mg, mb]) = (show.dot_color, show.mark_color);
         let (plain, chosen) = ([r, g, b, if legacy { 1.0 } else { 0.5 }], [mr, mg, mb, 1.0]);
@@ -450,11 +470,7 @@ impl App {
             if !pickable[i] || !facing(i) {
                 continue;
             }
-            let lit = if legacy && show.old.weight_colors && morph.is_none() {
-                let weight: f32 = key.bones.iter().map(|b| pmx_doc::weights::weight_of(&pmx.vertices[i].skinning, *b as i32)).sum();
-                let [r, g, b] = if weight > 0.0 { heat_color(weight.min(1.0)) } else { show.old.none_color };
-                Some([r, g, b, 1.0])
-            } else if morph.is_some() {
+            let lit = if morph.is_some() {
                 in_morph[i].then_some([0.35, 1.0, 0.5, 1.0])
             } else {
                 // Вес выбранной кости показан цветом: от синего через зелёный к красному.
@@ -476,6 +492,7 @@ impl App {
         let Some(model) = &mut self.model else { return };
         self.renderer.set_points(&self.gpu.device, &mut model.gpu, &dots, &marks);
         self.renderer.set_heat(&self.gpu.device, &mut model.gpu, &heat);
+        self.front_seen = front.unwrap_or_default();
         self.points_key = Some(key);
     }
 
@@ -814,7 +831,7 @@ impl App {
         use crate::settings::OldMode as M;
         let mode = show.old.mode;
         FrameSettings {
-            normal_color: if legacy { show.old.normal_color } else { FrameSettings::default().normal_color },
+            normal_color: FrameSettings::default().normal_color,
             classic: legacy.then(|| self.old_graphics(pane)),
             guests,
             show_grid: self.show_grid,
@@ -832,8 +849,14 @@ impl App {
             edge_scale: show.edge_scale,
             show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
             hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) } else { show.wire && show.wire_only },
-            wire_color: [r, g, b, if legacy { 1.0 } else { 0.7 }],
-            normal_length: if show.normals { show.normal_length } else { 0.0 },
+            // PMX Editor рисует рёбра материалом такого цвета: свет падает и на них.
+            wire_color: if legacy {
+                let lit = |c: f32, k: usize| (c * (show.old.ambient[k] + show.light_color[k]) + 18.0 / 255.0).min(1.0);
+                [lit(r, 0), lit(g, 1), lit(b, 2), 1.0]
+            } else {
+                [r, g, b, 0.7]
+            },
+            normal_length: if show.normals && !legacy { show.normal_length } else { 0.0 },
             ground_shadow: show.ground_shadow && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire)),
             self_shadow: show.self_shadow,
             light_direction: show.light.into(),
@@ -868,6 +891,7 @@ impl App {
 
         if pane == 0 {
             self.view_rect = rect;
+            self.pixels = scale;
             if !self.legacy() {
                 self.camera.set_fov(self.settings.show().fov.to_radians());
             } else if !self.camera.is_flat() {

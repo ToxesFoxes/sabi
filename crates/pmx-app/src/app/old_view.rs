@@ -788,9 +788,73 @@ impl App {
         let front = self.vertex_tools.facing_only;
         debug_assert_eq!(positions.len(), model.doc.pmx().vertices.len());
         (0..positions.len())
-            .filter(|&i| pickable[i] && (!front || view.faces_camera(positions[i], normals[i])))
+            .filter(|&i| pickable[i] && (!front || self.in_front(i, view, positions[i], normals[i])))
             .filter_map(|i| Some((i, view.project(positions[i])?)))
             .collect()
+    }
+
+    /// Видна ли вершина при включённом «Спереди». В прежнем виде её прячут грани перед ней,
+    /// в новом — направление нормали.
+    pub(super) fn in_front(&self, vertex: usize, view: &PickView, position: [f32; 3], normal: [f32; 3]) -> bool {
+        if self.legacy() { self.front_seen.get(vertex).copied().unwrap_or(true) } else { view.faces_camera(position, normal) }
+    }
+
+    /// Точки вершин и отрезки нормалей в порядке номеров вершин.
+    pub(super) fn old_points(
+        &self,
+        key: &PointsKey,
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        shown: impl Fn(usize) -> bool,
+    ) -> (Vec<PointInstance>, Vec<LineVertex>) {
+        let (mut dots, mut lines) = (Vec::new(), Vec::new());
+        let Some(model) = &self.model else { return (dots, lines) };
+        let (show, vertices) = (self.settings.show(), &model.doc.pmx().vertices);
+        let paint = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
+        let bone = key.bones.first().map_or(-1, |b| *b as i32);
+        let weight = |i: usize| match pmx_doc::weights::bound(&vertices[i].skinning, bone) {
+            // От синего к красному; вершина может быть привязана к кости и с нулевым весом.
+            Some(weight) => [weight.clamp(0.0, 1.0), 0.0, 1.0 - weight.clamp(0.0, 1.0)],
+            None => show.old.none_color,
+        };
+        let seen: Vec<usize> = (0..positions.len()).filter(|i| shown(*i)).collect();
+        let chosen = |i: usize| model.vertex_selection.get(i).copied().unwrap_or(false);
+        let painting = key.painting && show.old.weight_colors;
+        if painting && show.marks {
+            // Под кистью весов выбор виден каймой вокруг цвета веса.
+            let size = show.dot_size + 2.0;
+            dots.extend(seen.iter().filter(|i| chosen(**i)).map(|i| PointInstance {
+                position: positions[*i],
+                size,
+                color: paint(show.mark_color),
+            }));
+        }
+        for &i in &seen {
+            let color = if show.marks && chosen(i) && !painting {
+                show.mark_color
+            } else if show.old.weight_colors && (show.points || show.marks) {
+                weight(i)
+            } else if show.points {
+                show.dot_color
+            } else {
+                continue;
+            };
+            dots.push(PointInstance { position: positions[i], size: show.dot_size, color: paint(color) });
+        }
+        if show.normals || show.old.chosen_normals {
+            for i in seen {
+                let color = if show.old.chosen_normals && chosen(i) {
+                    show.old.chosen_normal_color
+                } else if show.normals {
+                    show.old.normal_color
+                } else {
+                    continue;
+                };
+                let (at, along) = (Vec3::from(positions[i]), Vec3::from(normals[i]) * show.normal_length);
+                lines.extend([at, at + along].map(|p| LineVertex { position: p.into(), color: paint(color) }));
+            }
+        }
+        (dots, lines)
     }
 
     /// Видимые вершины с учётом кнопки «Вес».
@@ -980,35 +1044,51 @@ impl App {
         let Some(model) = &self.model else { return Vec::new() };
         let (pmx, show) = (model.doc.pmx(), self.settings.show().old);
         let bones: Vec<i32> = model.selection.bone.all().into_iter().take(3).map(|b| b as i32).collect();
-        let color = |v: &pmx::Vertex| match show.mode {
+        let mut soft = vec![false; pmx.vertices.len()];
+        if show.mode == OldMode::WeightType {
+            let of = |t: &&mesh::Triangle| pmx.soft_bodies.iter().any(|s| usize::try_from(s.material).ok() == t.material);
+            for t in mesh::triangles(pmx).iter().filter(of) {
+                for v in &pmx.faces[t.start..t.start + 3] {
+                    soft.get_mut(*v as usize).into_iter().for_each(|s| *s = true);
+                }
+            }
+        }
+        let color = |(i, v): (usize, &pmx::Vertex)| match show.mode {
+            OldMode::WeightType if soft[i] => [1.0, 0.784_313_7, 0.392_156_9, 1.0],
             OldMode::WeightType => match v.skinning {
-                pmx::Skinning::Bdef1 { .. } => [0.2, 0.2, 1.0],
-                pmx::Skinning::Bdef2 { .. } => [0.2, 0.8, 0.2],
-                pmx::Skinning::Bdef4 { .. } => [1.0, 0.9, 0.2],
-                pmx::Skinning::Sdef { .. } => [1.0, 0.2, 0.2],
-                pmx::Skinning::Qdef { .. } => [0.8, 0.2, 1.0],
+                pmx::Skinning::Bdef1 { .. } => [0.784_313_7, 1.0, 0.392_156_9, 1.0],
+                pmx::Skinning::Bdef2 { .. } => [0.149_019_6, 0.6, 1.0, 1.0],
+                pmx::Skinning::Bdef4 { .. } => [0.196_078_4, 0.509_804, 0.478_431_4, 1.0],
+                pmx::Skinning::Sdef { .. } => [0.615_686_3, 0.478_431_4, 1.0, 1.0],
+                pmx::Skinning::Qdef { .. } => [1.0, 0.501_960_8, 0.501_960_8, 1.0],
             },
-            OldMode::Uv => [v.uv[0].rem_euclid(1.0), v.uv[1].rem_euclid(1.0), 0.0],
+            OldMode::Uv => [v.uv[0].abs(), 0.0, v.uv[1].abs(), 1.0],
             OldMode::Uva => {
                 let [x, y, z, w] = v.additional_uv.get(show.uva).copied().unwrap_or_default();
-                let w = if show.fixed_w { 1.0 } else { w.clamp(0.0, 1.0) };
-                [x, y, z].map(|c| c.clamp(0.0, 1.0) * w)
+                [x, y, z, if show.fixed_w { 1.0 } else { w }].map(|c| c.clamp(0.0, 1.0))
             }
             _ => {
-                let weight: f32 = bones.iter().map(|b| weight_of(&v.skinning, *b)).sum();
-                if weight > 0.0 { view::heat_color(weight.min(1.0)) } else { show.none_color }
+                // Первые три выбранные кости: красная, зелёная и синяя.
+                let mut color = Vec3::splat(0.7);
+                for (bone, own) in bones.iter().zip([Vec3::X, Vec3::Y, Vec3::Z]) {
+                    color = color.lerp(own, weight_of(&v.skinning, *bone));
+                }
+                color.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0).to_array()
             }
         };
-        let colors: Vec<[f32; 3]> = pmx.vertices.iter().map(color).collect();
+        let colors: Vec<[f32; 4]> = pmx.vertices.iter().enumerate().map(color).collect();
         let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
         let mut out = Vec::with_capacity(pmx.faces.len());
         for t in mesh::triangles(pmx).iter().filter(|t| !hidden(t.material)) {
             let corners = [0, 1, 2].map(|k| pmx.faces[t.start + k] as usize);
             if corners.iter().all(|v| *v < positions.len()) {
-                out.extend(corners.map(|v| {
-                    let [r, g, b] = colors[v];
-                    LineVertex { position: positions[v], color: [r, g, b, 1.0] }
-                }));
+                let point = |v: usize| LineVertex { position: positions[v], color: colors[v] };
+                let [a, b, c] = corners;
+                out.extend([a, b, c].map(point));
+                let both = |m: usize| pmx.materials[m].flags.contains(pmx::MaterialFlags::DOUBLE_SIDED);
+                if t.material.is_some_and(both) {
+                    out.extend([a, c, b].map(point));
+                }
             }
         }
         out
@@ -1043,7 +1123,7 @@ impl App {
             joint_size: show.old.joint_size,
         };
         let shapes = Shapes::new(bodies, joints, (&key.3[0], &key.3[1]), &style);
-        let (positions, normals) = self.shown_vertices();
+        let (positions, _) = self.shown_vertices();
         let mut faces = Vec::new();
         if show.old.faces {
             let all = mesh::triangles(pmx);
@@ -1055,17 +1135,8 @@ impl App {
                 }
             }
         }
-        let mut lines = Vec::new();
-        if show.old.chosen_normals {
-            let [r, g, b] = show.old.chosen_normal_color;
-            for v in model.selected_vertices() {
-                let (at, along) = (Vec3::from(positions[v]), Vec3::from(normals[v]) * show.normal_length);
-                lines.extend([at, at + along].map(|p| LineVertex { position: p.into(), color: [r, g, b, 1.0] }));
-            }
-        }
         let Some(model) = &mut self.model else { return };
         self.renderer.set_classic(&self.gpu.device, &mut model.gpu, &shapes, &faces);
-        self.renderer.set_chosen_normals(&self.gpu.device, &mut model.gpu, &lines);
         model.old_drawn = Some(key);
     }
 
@@ -1078,8 +1149,7 @@ impl App {
             body_solids: show.old.solids,
             joints: self.show_joints,
             faces: show.old.faces,
-            marks: show.marks,
-            chosen_normals: show.old.chosen_normals,
+            uv: show.old.mode == OldMode::Uv,
             colored_wire: show.old.mode == OldMode::Wire,
             no_toon: !show.old.shaded || show.old.toon == 0,
             no_sphere: !show.old.sphere,

@@ -6,7 +6,6 @@ use pmx_render::glam::Vec2;
 
 use super::tool::{Item, rows, tool};
 use super::*;
-use crate::settings::OldMode;
 use crate::vertices::SelectMode;
 
 /// Чем красят.
@@ -80,7 +79,7 @@ pub(in crate::app) struct Weigher {
     stroke: Option<Stroke>,
     strokes: u64,
     /// Что было включено до начала рисования.
-    before: Option<([bool; 5], OldMode)>,
+    before: Option<([bool; 5], bool, bool)>,
 }
 
 impl Default for Weigher {
@@ -172,9 +171,10 @@ impl App {
         self.form.weigher.stroke = None;
         if !on {
             self.vertex_tools.brush = false;
-            if let Some((kinds, mode)) = self.form.weigher.before.take() {
+            if let Some((kinds, points, colors)) = self.form.weigher.before.take() {
                 self.view.kinds = kinds;
-                self.settings.show_mut().old.mode = mode;
+                let show = self.settings.show_mut();
+                (show.points, show.old.weight_colors) = (show.points && points, show.old.weight_colors && colors);
             }
             return;
         }
@@ -182,11 +182,12 @@ impl App {
         (self.knife.on, self.knife.from) = (false, None);
         self.vertex_tools.brush = true;
         let weigher = &mut self.form.weigher;
-        weigher.before = Some((self.view.kinds, self.settings.show().old.mode));
+        weigher.before = Some((self.view.kinds, self.settings.show().points, self.settings.show().old.weight_colors));
         (self.view.kinds[0], self.view.kinds[2]) = (true, true);
-        if weigher.way != Way::Uv {
-            self.settings.show_mut().old.mode = OldMode::Weight;
-        }
+        // Вершины видны и окрашены весом; сама поверхность остаётся как была.
+        let show = self.settings.show_mut();
+        show.points = true;
+        show.old.weight_colors |= weigher.way != Way::Uv;
         let Some(model) = &mut self.model else { return };
         let bones = &mut model.selection.bone;
         let first = bones.primary_first().first().copied().or((!model.doc.pmx().bones.is_empty()).then_some(0));

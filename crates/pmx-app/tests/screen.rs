@@ -16,6 +16,12 @@ fn shot() {
     let theme = if get("SABI_THEME").as_deref() == Some("light") { Theme::Light } else { Theme::Dark };
     let language = get("SABI_LANG").unwrap_or_else(|| "ru".into());
     Settings { language, layout, theme, welcomed: true, check_updates: false, ..Settings::default() }.save(&settings).unwrap();
+    if let Some(show) = get("SABI_SHOW") {
+        let mut all: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        let show: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&show).unwrap();
+        all["old_display"].as_object_mut().unwrap().extend(show);
+        std::fs::write(&settings, serde_json::to_vec(&all).unwrap()).unwrap();
+    }
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));
     let launch = Launch {
         model: get("SABI_MODEL").map(Into::into),
@@ -30,6 +36,8 @@ fn shot() {
         .with_context_setup(|ctx| ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new())))
         .wgpu_setup(eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().into())
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
+    // Прежний вид одним окном: `SABI_ONE`; его 3D-вид настраивает `SABI_SHOW` — запись настроек в виде JSON.
+    harness.state_mut().join_windows(get("SABI_ONE").is_some());
     for _ in 0..3000 {
         harness.step();
         if !harness.state().is_loading() {

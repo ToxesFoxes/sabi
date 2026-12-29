@@ -412,6 +412,21 @@ impl OpenModel {
         edges
     }
 
+    /// Грани видимых материалов, которые рисуются сплошными, и двусторонние ли они.
+    pub(crate) fn solid_triangles(&self) -> Vec<([u32; 3], bool)> {
+        use mmd_format::pmx::MaterialFlags as F;
+        let pmx = self.doc.pmx();
+        let solid = |t: &mesh::Triangle| {
+            let at = t.material.filter(|m| !self.hidden.get(*m).copied().unwrap_or(false))?;
+            let flags = pmx.materials[at].flags;
+            if flags.contains(F::POINTS) || flags.contains(F::LINES) {
+                return None;
+            }
+            Some(([0, 1, 2].map(|k| pmx.faces[t.start + k]), flags.contains(F::DOUBLE_SIDED)))
+        };
+        mesh::triangles(pmx).iter().filter_map(solid).collect()
+    }
+
     fn shown_edges(&self, legacy: bool) -> Vec<[u32; 2]> {
         let (pmx, masked) = (self.doc.pmx(), self.hidden_faces(legacy));
         let hidden = |m: Option<usize>| m.is_some_and(|m| self.hidden.get(m).copied().unwrap_or(false));
@@ -465,9 +480,10 @@ struct PointsKey {
     hidden: Vec<bool>,
     mask: u64,
     display: crate::settings::Display,
-    /// Прежний вид: выбранные кости и откуда смотрит камера, если видны только лицевые вершины.
+    /// Прежний вид: выбранные кости, кисть весов и место камеры, если видны только передние вершины.
     bones: Vec<usize>,
-    eye: Option<Vec3>,
+    painting: bool,
+    front: Option<(pmx_render::PickView, bool)>,
 }
 
 /// Морфы, показанные в 3D-виде ползунками предпросмотра.
@@ -647,6 +663,10 @@ pub struct App {
     vertex_tools: VertexTools,
     /// По каким данным построены точки вершин в 3D-виде.
     points_key: Option<PointsKey>,
+    /// Точек экрана в единице размера 3D-окна.
+    pixels: f32,
+    /// Прежний вид, «Спереди»: какие вершины не заслонены гранями.
+    front_seen: Vec<bool>,
     /// Кости, как они сейчас нарисованы: по ним же их выбирают.
     bones: Vec<BoneHandle>,
     /// Рамка выбора, которую надо нарисовать поверх 3D-вида.
@@ -846,6 +866,8 @@ impl App {
             playback: None,
             vertex_tools: VertexTools::default(),
             points_key: None,
+            pixels: 1.0,
+            front_seen: Vec::new(),
             bones: Vec::new(),
             selection_rect: None,
             object_box: None,

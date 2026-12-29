@@ -6,7 +6,7 @@ use crate::camera::Camera;
 
 /// Вид, через который смотрят на модель: всё нужное, чтобы узнать, где
 /// точка модели окажется на экране.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickView {
     view_proj: Mat4,
     inverse: Mat4,
@@ -33,6 +33,19 @@ impl PickView {
         }
         let ndc = clip.truncate() / clip.w;
         Some(Vec2::new((ndc.x * 0.5 + 0.5) * self.size.x, (0.5 - ndc.y * 0.5) * self.size.y))
+    }
+
+    pub(crate) fn size(&self) -> Vec2 {
+        self.size
+    }
+
+    pub(crate) fn clip(&self, point: [f32; 3]) -> glam::Vec4 {
+        self.view_proj * Vec3::from(point).extend(1.0)
+    }
+
+    /// Нет ли у вида перспективы.
+    pub(crate) fn is_flat(&self) -> bool {
+        self.view_proj.row(3).truncate().length_squared() < 1e-12
     }
 
     /// Обращена ли поверхность с такой нормалью к камере.

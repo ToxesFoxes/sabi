@@ -286,6 +286,13 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     return in.color;
 }
 
+// Развёртка: в красном и синем каналах лежат её координаты.
+@fragment
+fn fs_uv(in: LineOut) -> @location(0) vec4<f32> {
+    let at = in.color.rb;
+    return vec4<f32>(at.x, (1.0 - at.x) * (1.0 - at.y), at.y, 1.0);
+}
+
 // Точка вершины: квадрат постоянного размера в пикселях.
 struct PointIn {
     @location(0) position: vec3<f32>,
@@ -595,10 +602,41 @@ fn vs_bone_icon(in: BoneIn, @builtin(vertex_index) corner: u32) -> BoneOut {
     let c = bone_corner(corner);
     let at = vec2<f32>(c.x * 2.0 - 1.0, c.y) * (g.extra.z * 0.5 + 2.0);
     // Точка за камерой так и остаётся отсечённой: поправка умножена на её же w.
-    out.clip = vec4<f32>(clip.xy + at / (g.viewport.xy * 0.5) * clip.w, clip.zw);
+    // Рисунок прежнего вида ложится точка в точку, без сдвига кадра на полточки.
+    let moved = at + vec2<f32>(-0.5, 0.5) * g.extra.w;
+    out.clip = vec4<f32>(clip.xy + moved / (g.viewport.xy * 0.5) * clip.w, clip.zw);
     out.at = at;
     out.shape = vec4<f32>(in.kind, 0.0, 0.0, in.fill);
     return out;
+}
+
+// Клетка значка прежнего вида: место от 0 до 9, счёт сверху слева.
+fn old_icon(cell: vec2<f32>, kind: u32, in: BoneOut) -> vec4<f32> {
+    let p = cell - 4.5;
+    let far = max(abs(p.x), abs(p.y));
+    let own = vec4<f32>(in.color.rgb, 1.0);
+    let rim = vec4<f32>(in.rim.rgb, 1.0);
+    if kind == 1u || kind == 2u {
+        // Квадрат в рамке, сдвинутый на полклетки к верхнему левому углу.
+        let core = max(abs(p.x + 0.5), abs(p.y + 0.5)) < 2.5;
+        if far > 4.0 || core {
+            return own;
+        }
+        return select(vec4<f32>(0.0), rim, kind == 2u);
+    }
+    let d = length(p);
+    if d > 4.2 && d < 4.8 {
+        return rim;
+    }
+    var core = far < 2.0;
+    if kind == 4u {
+        core = abs(p.x) == abs(p.y) && far < 4.0;
+    } else if kind == 5u {
+        // Кружок внутри чуть вытянут вправо и вниз.
+        let corner = p.x > 1.0 && p.y > 1.0;
+        core = select((d > 2.0) && (d < 2.6), (d > 2.8) && (d < 3.0), corner);
+    }
+    return select(vec4<f32>(0.0), own, core);
 }
 
 @fragment
@@ -617,22 +655,20 @@ fn fs_bone_icon(in: BoneOut) -> @location(0) vec4<f32> {
         core = core * (1.0 - clamp(r * 0.52 - thick + 0.5 - d, 0.0, 1.0));
     }
     if g.extra.w > 0.5 {
-        // Значки PMX Editor: рисунок 10×10 без подложки, вписан в свой размер целиком.
-        let line_width = max(g.extra.z * 0.1, 1.0);
-        let rim = body * (1.0 - clamp(r - line_width + 0.5 - d, 0.0, 1.0));
-        let inner = clamp(r * 0.5 + 0.5 - d, 0.0, 1.0);
-        if kind == 2u {
-            let fill = mix(in.rim.rgb, in.color.rgb, max(rim, inner));
-            return vec4<f32>(fill, body);
+        // Значки PMX Editor: рисунок из 10×10 клеток, сглаженный между клетками. Прозрачные клетки чёрные,
+        // поэтому край значка, попавшего между точками экрана, темнеет.
+        let unit = g.extra.z * 0.1;
+        let place = vec2<f32>(5.0 + in.at.x / unit, 5.0 - in.at.y / unit);
+        if any(place < vec2<f32>(0.0)) || any(place > vec2<f32>(10.0)) {
+            discard;
         }
-        var shape = inner;
-        if kind == 4u {
-            shape = clamp(line_width * 0.5 + 0.5 - abs(p.x - p.y) * 0.7071, 0.0, 1.0) * body;
-        } else if kind == 5u {
-            shape = inner * (1.0 - clamp(r * 0.5 - line_width + 0.5 - d, 0.0, 1.0));
-        }
-        let mixed = mix(in.color.rgb, in.rim.rgb, step(shape, rim));
-        return vec4<f32>(mixed, max(rim, shape));
+        let cell = clamp(place - 0.5, vec2<f32>(0.0), vec2<f32>(9.0));
+        let low = floor(cell);
+        let high = min(low + 1.0, vec2<f32>(9.0));
+        let part = cell - low;
+        let top = mix(old_icon(low, kind, in), old_icon(vec2<f32>(high.x, low.y), kind, in), part.x);
+        let bottom = mix(old_icon(vec2<f32>(low.x, high.y), kind, in), old_icon(high, kind, in), part.x);
+        return mix(top, bottom, part.y);
     }
     // Тёмная подложка отделяет значок от светлой и пёстрой модели.
     var ground = vec4<f32>(0.05, 0.06, 0.09, 0.6);

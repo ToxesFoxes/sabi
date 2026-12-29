@@ -27,6 +27,14 @@ pub fn weight_of(skinning: &Skinning, bone: i32) -> f32 {
     influences(skinning).into_iter().find(|(b, _)| *b == bone).map_or(0.0, |(_, w)| w)
 }
 
+/// Вес кости у вершины, привязанной к ней хотя бы с нулевым весом.
+pub fn bound(skinning: &Skinning, bone: i32) -> Option<f32> {
+    let (bones, weights, count) = skinning.influences();
+    let mut own = bones.iter().zip(&weights).take(count).filter(|(b, _)| bone >= 0 && **b == bone).map(|(_, w)| *w).peekable();
+    own.peek()?;
+    Some(own.sum())
+}
+
 /// Собрать привязку из списка «кость, вес». Вид привязки выбирается по
 /// числу костей; сферическая и кватернионная привязки исходной вершины
 /// сохраняются, если число костей это позволяет.
