@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the "Sending" window of the transform window has the fields of PMX Editor — all bones or only the moved ones, bones and morphs together or apart, the pause between files, and chains sent without IK.
+- Sending to MMD: a file waits until MMD has closed its own message about the previous one; before, a pose sent together with the model came too early and was refused. The tilt of the camera is sent too.
 - Legacy look: questions, warnings and results are message boxes of Windows. Tool windows always stay above the window they belong to, are minimized with it and take no place in the taskbar, as in PMX Editor; windows without a fixed size fit their contents.
 - Legacy look: bodies, joints, bones, faces, vertices and normals lie over the model in the order of PMX Editor. "Front" hides vertices covered by faces instead of those whose normal looks away. The Weight mode paints the first three selected bones red, green and blue; Weight type, UV and additional UV have the original colors. Weight painting no longer replaces the drawing mode.
 - Legacy look: the 3D handle and the bone icons have the shape and colors of PMX Editor, and additional UV is shown without the usual surface below it.

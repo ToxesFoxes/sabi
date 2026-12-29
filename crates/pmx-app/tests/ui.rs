@@ -3640,7 +3640,7 @@ fn the_pose_and_camera_become_motion_keys_for_mmd() {
     harness.state_mut().set_pose(0, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0, 0.0]);
     harness.run_steps(3);
     let app = harness.state();
-    let bytes = app.pose_motion(true, true, false).unwrap().to_bytes();
+    let bytes = app.pose_motion(true, true, &Default::default()).unwrap().to_bytes();
     let read = mmd_format::vmd::Vmd::from_bytes(&bytes).unwrap();
     assert_eq!(read.bones.len(), 1);
     assert_eq!(read.bones[0].name.text(), pmx(&harness).bones[0].name);
@@ -6220,4 +6220,44 @@ fn tab_walks_the_old_tool_windows_too() {
     harness.run();
     let back = here(&harness).unwrap() - start;
     assert_eq!((back.x.round() as i32, back.y.round() as i32), (56, 50));
+}
+
+/// «Передача» прежнего вида: поля и доступность как в PMX Editor, без MMD — сообщение об ошибке.
+#[test]
+fn legacy_sending_window_offers_what_pmx_editor_does() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("передача", |p| {
+        let link = mmd_format::pmx::IkLink { bone: 1, limit: None };
+        let mut head = p.bones[0].clone();
+        head.name = "нога IK".into();
+        head.flags |= mmd_format::pmx::BoneFlags::IK;
+        head.ik.links = vec![link];
+        p.bones.push(head);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    run(&mut harness, "Трансформации");
+    press(&mut harness, Role::Button, "Трансформации: Отправить в MMD (F5)");
+    assert!(harness.query_all_by_label("Передача").next().is_some());
+    let on = |harness: &Harness<'_, App>, name: &str| {
+        harness
+            .get_all_by_role_and_label(Role::CheckBox, name)
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .toggled()
+            .is_some_and(|t| format!("{t:?}") == "True")
+    };
+    assert!(on(&harness, "Кости (деформ.)") && !on(&harness, "Все кости"));
+    press(&mut harness, Role::CheckBox, "Все кости");
+    assert!(!on(&harness, "Кости (деформ.)") && on(&harness, "Все кости"), "поза одна из двух");
+    press(&mut harness, Role::CheckBox, "Все кости");
+    assert!(!on(&harness, "Кости (деформ.)") && !on(&harness, "Все кости"), "но можно и без неё");
+    press(&mut harness, Role::CheckBox, "Кости + Морф");
+    press(&mut harness, Role::CheckBox, "Морф");
+    assert!(on(&harness, "Кости + Морф") && !on(&harness, "Морф"), "«Кости + Морф» выключает оба отдельных флажка");
+    press(&mut harness, Role::CheckBox, "Без IK");
+    press(&mut harness, Role::CheckBox, "0 : нога IK");
+    assert!(on(&harness, "0 : нога IK"), "щелчок по строке ставит галочку");
+    shot(&mut harness, "legacy_sending");
 }

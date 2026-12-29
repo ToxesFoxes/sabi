@@ -23,6 +23,7 @@ mod physics;
 pub(super) mod player;
 pub(super) mod port;
 mod record;
+mod send;
 mod shape;
 mod skeleton;
 mod slide;
@@ -136,6 +137,7 @@ pub(super) struct FormState {
     little: little::Little,
     pub frames: frames::Frames,
     pub mirror: mirror::Mirror,
+    pub send: send::Send,
     pub object: object::Object,
     /// Обход полей клавишей Tab.
     pub order: order::Order,

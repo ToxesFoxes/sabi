@@ -2,6 +2,8 @@
 //! мышь. Так же работал старый редактор: MMD сам решает, что это — модель,
 //! поза или движение.
 
+use std::collections::HashMap;
+
 use mmd_format::text::FixedText;
 use mmd_format::vmd::{BoneKey, CameraKey, MorphKey, Vmd};
 
@@ -42,27 +44,50 @@ fn straight() -> [u8; 64] {
     curve
 }
 
+/// Что отправить в MMD.
+#[derive(Default)]
+pub(super) struct Parcel {
+    pub model: bool,
+    /// Поза файлом VPD: `true` — все кости, `false` — только сдвинутые.
+    pub pose: Option<bool>,
+    pub bones: bool,
+    pub morphs: bool,
+    pub camera: bool,
+    /// Кости IK, чьи цепочки записываются уже повёрнутыми.
+    pub chains: Vec<usize>,
+    /// Наименьшая пауза после каждого файла, миллисекунды.
+    pub wait: u64,
+}
+
 impl App {
-    /// Нынешняя поза одним кадром движения.
-    pub fn pose_motion(&self, bones: bool, morphs: bool, solved: bool) -> Option<Vmd> {
+    /// Повороты звеньев этих костей IK вместе с тем, что добавил IK.
+    fn solved_turns(&self, chains: &[usize]) -> HashMap<usize, Quat> {
+        let (Some(model), Some(pose)) = (&self.model, self.playback.as_ref().and_then(|p| p.pose.as_ref())) else {
+            return HashMap::new();
+        };
+        let bones = &model.doc.pmx().bones;
+        let links = chains.iter().filter_map(|b| bones.get(*b)).flat_map(|b| b.ik.links.iter());
+        links
+            .filter_map(|link| {
+                let index = usize::try_from(link.bone).ok()?;
+                let own = pose.global.get(index)?;
+                let parent = usize::try_from(bones.get(index)?.parent).ok().and_then(|p| pose.global.get(p));
+                let parent = parent.map_or(Quat::IDENTITY, |m| Quat::from_mat4(m).normalize());
+                Some((index, (parent.inverse() * Quat::from_mat4(own).normalize()).normalize()))
+            })
+            .collect()
+    }
+
+    /// Нынешняя поза одним кадром движения; у костей из `turns` поворот берётся оттуда.
+    pub fn pose_motion(&self, bones: bool, morphs: bool, turns: &HashMap<usize, Quat>) -> Option<Vmd> {
         let model = self.model.as_ref()?;
         let pmx = model.doc.pmx();
         let mut vmd = Vmd { model_name: FixedText::<20>::new(&pmx.info.name).0.to_vec(), ..Vmd::default() };
         if bones && let Some(playback) = &self.playback {
-            let chains: Vec<i32> =
-                pmx.bones.iter().filter(|b| b.flags.contains(pmx::BoneFlags::IK)).flat_map(|b| b.ik.links.iter().map(|l| l.bone)).collect();
             for (index, bone) in pmx.bones.iter().enumerate() {
                 let sample = playback.sample(index, &bone.name);
-                let (shift, mut turn) = sample.map_or((Vec3::ZERO, Quat::IDENTITY), |s| (s.translation, s.rotation));
-                if solved
-                    && chains.contains(&(index as i32))
-                    && let Some(pose) = &playback.pose
-                    && let Some(own) = pose.global.get(index)
-                {
-                    let parent = usize::try_from(bone.parent).ok().and_then(|p| pose.global.get(p));
-                    let parent = parent.map_or(Quat::IDENTITY, |m| Quat::from_mat4(m).normalize());
-                    turn = (parent.inverse() * Quat::from_mat4(own).normalize()).normalize();
-                }
+                let (shift, turn) = sample.map_or((Vec3::ZERO, Quat::IDENTITY), |s| (s.translation, s.rotation));
+                let turn = turns.get(&index).copied().unwrap_or(turn);
                 if shift.length_squared() < 1e-12 && turn.w.abs() > 1.0 - 1e-7 {
                     continue;
                 }
@@ -88,10 +113,10 @@ impl App {
         let camera = &self.camera;
         let key = CameraKey {
             frame: 0,
-            // У MMD расстояние отрицательное, а вращение камеры — это вращение сцены.
+            // У MMD расстояние отрицательное, а вращение камеры — это вращение сцены. Наклон кадра у него в другую сторону.
             distance: -camera.distance,
             position: camera.target.into(),
-            rotation: [-camera.pitch, camera.yaw, 0.0],
+            rotation: [-camera.pitch, camera.yaw, -camera.roll],
             interpolation: std::array::from_fn(|i| [20, 107, 20, 107][i % 4]),
             fov: camera.fov_y.to_degrees().round().max(1.0) as u32,
             orthographic: u8::from(camera.is_flat()),
@@ -100,11 +125,11 @@ impl App {
     }
 
     /// Подготовить файлы и бросить их в окно MMD.
-    fn send_to_mmd(&mut self) -> Result<usize, String> {
-        let window = find_window().ok_or_else(|| t!("MikuMikuDance не запущен").to_owned())?;
-        let tools = &self.send;
+    pub(super) fn send_to_mmd(&self, parcel: &Parcel) -> Result<usize, String> {
+        let window = find_window().ok_or_else(|| t!("Программа MMD не запущена.").to_owned())?;
+        let turns = self.solved_turns(&parcel.chains);
         let mut files = Vec::new();
-        if tools.model {
+        if parcel.model {
             if self.is_dirty() {
                 return Err(t!("Сначала сохраните модель: MMD читает её с диска").to_owned());
             }
@@ -117,25 +142,26 @@ impl App {
             let path = folder.join(name);
             std::fs::write(&path, bytes).map_err(|e| t!("не удалось записать {}: {}", path.display(), e)).map(|()| path)
         };
-        if tools.pose
-            && let Some(vpd) = self.current_vpd()
+        if let Some(all) = parcel.pose
+            && let Some(vpd) = self.vpd_with(all, &turns)
         {
             files.push(write("pose.vpd", vpd.to_bytes())?);
         }
-        if (tools.bones || tools.morphs)
-            && let Some(vmd) = self.pose_motion(tools.bones, tools.morphs, tools.solved)
+        if (parcel.bones || parcel.morphs)
+            && let Some(vmd) = self.pose_motion(parcel.bones, parcel.morphs, &turns)
         {
             files.push(write("pose.vmd", vmd.to_bytes())?);
         }
-        if tools.camera {
+        if parcel.camera {
             files.push(write("camera.vmd", self.camera_motion().to_bytes())?);
         }
         let count = files.len();
-        // MMD разбирает файл прямо в обработчике: следующий ждёт, пока он закончит. Окно редактора при этом живёт.
+        let pause = Duration::from_millis(parcel.wait);
+        // Окно редактора живёт, пока MMD разбирает файлы.
         std::thread::spawn(move || {
             for (at, path) in files.iter().enumerate() {
-                if at > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                if at > 0 && !settle(window, pause) {
+                    return;
                 }
                 drop_file(window, path);
             }
@@ -144,6 +170,9 @@ impl App {
     }
 
     pub(super) fn send_ui(&mut self, ctx: &egui::Context) {
+        if self.legacy() {
+            return self.send_window(ctx);
+        }
         let mut open = self.send.shown;
         if !open {
             return;
@@ -163,6 +192,9 @@ impl App {
                 });
                 ui.checkbox(&mut tools.morphs, t!("Морфы кадром движения (VMD)"));
                 ui.checkbox(&mut tools.camera, t!("Камера"));
+                if tools.camera {
+                    ui.weak(t!("Камеру MMD примет, только если в нём выбрана камера, а не модель."));
+                }
                 if !posing {
                     ui.weak(t!("Позы сейчас нет: включите режим позы или откройте движение."));
                 }
@@ -173,7 +205,21 @@ impl App {
         );
         self.send.shown = open;
         if go {
-            match self.send_to_mmd() {
+            let tools = &self.send;
+            let heads = |model: &OpenModel| {
+                let bones = model.doc.pmx().bones.iter().enumerate();
+                bones.filter(|(_, b)| b.flags.contains(pmx::BoneFlags::IK)).map(|(i, _)| i).collect()
+            };
+            let parcel = Parcel {
+                model: tools.model,
+                pose: (posing && tools.pose).then_some(false),
+                bones: posing && tools.bones,
+                morphs: tools.morphs,
+                camera: tools.camera,
+                chains: self.model.as_ref().filter(|_| tools.solved).map(heads).unwrap_or_default(),
+                wait: 500,
+            };
+            match self.send_to_mmd(&parcel) {
                 Ok(count) => self.say(t!("Отправлено в MMD файлов: {}", count)),
                 Err(message) => self.error = Some(message),
             }
@@ -218,6 +264,43 @@ fn find_window() -> Option<isize> {
     // SAFETY: `visit` пишет только в `found`, перебор заканчивается до выхода из функции.
     unsafe { EnumWindows(Some(visit), &raw mut found as LPARAM) };
     (found != 0).then_some(found)
+}
+
+/// Дождаться, пока MMD разберёт файл. На модель, а иногда и на позу он отвечает окном с кнопкой «OK»:
+/// пока его не закроют, главное окно выключено и следующий файл пришёл бы раньше времени.
+/// `false` — MMD закрыли или ответа нет слишком долго.
+#[cfg(windows)]
+fn settle(window: isize, pause: Duration) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
+
+    const PATIENCE: Duration = Duration::from_secs(600);
+    std::thread::sleep(pause);
+    let start = Instant::now();
+    let mut quiet = 0;
+    while start.elapsed() < PATIENCE {
+        // SAFETY: все вызовы принимают и окно, которого уже нет.
+        let (alive, free) = unsafe {
+            let mut answer = 0;
+            let heard = SendMessageTimeoutW(window as _, WM_NULL, 0, 0, SMTO_NORMAL, 1000, &mut answer) != 0;
+            (IsWindow(window as _) != 0, heard && IsWindowEnabled(window as _) != 0)
+        };
+        if !alive {
+            return false;
+        }
+        // Между загрузкой и её окном главное окно на миг свободно.
+        quiet = if free { quiet + 1 } else { 0 };
+        if quiet == 3 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn settle(_: isize, _: Duration) -> bool {
+    false
 }
 
 /// Бросить файл в окно — сообщением `WM_DROPFILES`.

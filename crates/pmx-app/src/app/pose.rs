@@ -1,5 +1,7 @@
 //! Режим позы: ручная поза, файлы VPD, запись позы в модель.
 
+use std::collections::HashMap;
+
 use super::*;
 
 impl App {
@@ -229,6 +231,11 @@ impl App {
 
     /// Показанная сейчас поза: ручная или кадр движения.
     pub(super) fn current_vpd(&self) -> Option<Vpd> {
+        self.vpd_with(false, &HashMap::new())
+    }
+
+    /// Поза с поворотами `turns` вместо своих; с `all` — и кости с морфами, которые стоят на месте.
+    pub(super) fn vpd_with(&self, all: bool, turns: &HashMap<usize, Quat>) -> Option<Vpd> {
         let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
         let pmx = model.doc.pmx();
         let bones = pmx
@@ -236,17 +243,16 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(index, bone)| {
-                let sample = playback.sample(index, &bone.name)?;
+                let sample = playback.sample(index, &bone.name);
+                let translation = sample.map_or(Vec3::ZERO, |s| s.translation);
+                let rotation = turns.get(&index).copied().or(sample.map(|s| s.rotation)).unwrap_or(Quat::IDENTITY);
                 // Кости, оставшиеся на месте, в файл не пишутся — как это делает MMD.
-                let still = sample.translation.length_squared() < 1e-12 && sample.rotation.w.abs() > 1.0 - 1e-7;
-                (!still).then(|| VpdBone {
-                    name: bone.name.clone(),
-                    translation: sample.translation.into(),
-                    rotation: sample.rotation.into(),
-                })
+                let still = translation.length_squared() < 1e-12 && rotation.w.abs() > 1.0 - 1e-7;
+                (all || !still).then(|| VpdBone { name: bone.name.clone(), translation: translation.into(), rotation: rotation.into() })
             })
             .collect();
-        let morphs = pmx.morphs.iter().zip(&model.morph_weights).filter(|(_, w)| **w != 0.0).map(|(m, w)| (m.name.clone(), *w)).collect();
+        let morphs =
+            pmx.morphs.iter().zip(&model.morph_weights).filter(|(_, w)| all || **w != 0.0).map(|(m, w)| (m.name.clone(), *w)).collect();
         Some(Vpd { model: format!("{}.osm", pmx.info.name), bones, morphs })
     }
 

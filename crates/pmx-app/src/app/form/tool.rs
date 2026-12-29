@@ -202,6 +202,12 @@ impl Form<'_> {
         self.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT && self.c.ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
     }
 
+    /// Нажато ли Ctrl+V: от системы оно приходит вставкой, а при пустом буфере — просто клавишей.
+    pub(super) fn pasted(&mut self) -> bool {
+        let own = self.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT;
+        self.own_key(egui::Key::V) || own && self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+    }
+
     /// Ctrl+Z и Ctrl+Y окна.
     pub(super) fn own_keys(&mut self, [undo, redo]: [bool; 2], mut run: impl FnMut(&'static str)) {
         if self.own_key(egui::Key::Z) && undo {
