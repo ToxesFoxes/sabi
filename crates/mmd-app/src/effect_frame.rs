@@ -167,6 +167,11 @@ impl Live {
     }
 
     /// Всё, что не удалось: сам движок и каждый эффект.
+    /// Движок работает или ещё не пробовал.
+    pub fn is_well(&self) -> bool {
+        self.failed.is_none() && self.problem.is_none()
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let mut out: Vec<String> = self.failed.iter().chain(&self.problem).cloned().collect();
         let mut files: Vec<_> = self.loaded.iter().filter(|((_, id), _)| id.is_none()).collect();

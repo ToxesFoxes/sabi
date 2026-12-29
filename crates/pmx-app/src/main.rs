@@ -30,7 +30,7 @@ fn main() -> eframe::Result {
     // Прежний вид открывается сразу окном PMX Editor, а не ужимается на глазах.
     let legacy = launch.settings.as_deref().is_some_and(|p| Settings::load(p).layout == pmx_app::settings::Layout::Legacy);
     let (size, least) = if legacy { (pmx_app::LEGACY_WINDOW, pmx_app::LEGACY_WINDOW) } else { ([1360.0, 860.0], [720.0, 480.0]) };
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_inner_size(size)
@@ -42,6 +42,9 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.device_descriptor = pmx_render::frugal(setup.device_descriptor.clone());
+    }
     let end = eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))));
     if end.is_ok() {
         sabi_ui::crash::finish();

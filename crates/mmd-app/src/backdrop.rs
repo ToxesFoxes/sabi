@@ -215,21 +215,50 @@ fn spot((w, h): (u32, u32), back: &Backdrop, wide: f32) -> ([f32; 2], [f32; 2]) 
     ([back.x as f32 * scale, back.y as f32 * scale], [w as f32 * fit, h as f32 * fit])
 }
 
-/// Готовый кадр движка эффектов, точки BGRA, — картинкой для обычного вида.
+/// Готовый кадр движка эффектов картинкой для обычного вида. Место под неё одно на все кадры.
+#[derive(Default)]
+pub struct Painted {
+    size: [u32; 2],
+    made: Option<(wgpu::Texture, Picture)>,
+    /// Когда видеокарта отказалась дать место.
+    refused: Option<std::time::Instant>,
+}
+
 #[cfg(windows)]
-pub fn upload(pixels: &[u8], [width, height]: [u32; 2], gpu: &egui_wgpu::RenderState, renderer: &Renderer) -> Picture {
-    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("кадр с эффектами"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
-    gpu.queue.write_texture(texture.as_image_copy(), pixels, layout, size);
-    renderer.picture(&gpu.device, &texture.create_view(&wgpu::TextureViewDescriptor::default()))
+impl Painted {
+    /// Показать точки BGRA. Пусто — видеокарте не хватило памяти.
+    pub fn show(&mut self, pixels: &[u8], size: [u32; 2], gpu: &egui_wgpu::RenderState, renderer: &Renderer) -> Option<Picture> {
+        let [width, height] = size;
+        let whole = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        if self.size != size || self.made.is_none() {
+            // Просить каждый кадр незачем: память освобождается не так быстро.
+            if self.refused.is_some_and(|at| at.elapsed().as_secs_f32() < 1.0) {
+                return None;
+            }
+            self.made = None;
+            let make = || {
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("кадр с эффектами"),
+                    size: whole,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            };
+            let Ok(texture) = pmx_render::caught(&gpu.device, make) else {
+                sabi_ui::crash::note(format!("видеопамяти не хватило на кадр с эффектами {width}×{height}"));
+                self.refused = Some(std::time::Instant::now());
+                return None;
+            };
+            let picture = renderer.picture(&gpu.device, &texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            (self.size, self.made, self.refused) = (size, Some((texture, picture)), None);
+        }
+        let (texture, picture) = self.made.as_ref()?;
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+        gpu.queue.write_texture(texture.as_image_copy(), pixels, layout, whole);
+        Some(picture.clone())
+    }
 }

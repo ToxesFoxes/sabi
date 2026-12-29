@@ -839,6 +839,45 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
 }
 
 /// Эффект всего кадра приходит с аксессуаром. Сменить его нельзя, а выключить, как в MME, можно.
+/// Пока сцену рисуют эффекты, крупные картинки моделей лежат только у них: на слабой видеокарте на две копии
+/// места нет. Без эффектов обычный вид получает их обратно.
+#[test]
+#[cfg(windows)]
+fn big_pictures_are_kept_once() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("крупные картинки");
+    let mut h = with_model(&folder, Look::Legacy);
+    let ctx = h.ctx.clone();
+    image::RgbImage::from_pixel(1024, 512, image::Rgb([200, 30, 30])).save(folder.file("ткань.png")).unwrap();
+    let mut pmx = h.state().studio().model().unwrap().asset.pmx.clone();
+    pmx.textures.push("ткань.png".into());
+    pmx.materials[0].texture = 0;
+    std::fs::write(folder.file("ткань.pmx"), pmx.to_bytes().unwrap()).unwrap();
+    let green = "float4x4 M : WORLDVIEWPROJECTION; float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }\n\
+        float4 PS() : COLOR { return float4(0, 1, 0, 1); }\n\
+        technique T { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n";
+    std::fs::write(folder.file("ткань.fx"), green).unwrap();
+    let until = |h: &mut Harness<App>, side: u32| {
+        for _ in 0..500 {
+            h.step();
+            if !h.state().is_loading() && h.state().largest_picture() == side {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(h.state().largest_picture(), side, "{:?}", h.state().effect_problems());
+    };
+    // Эффект лежит рядом с моделью под тем же именем и назначается сам.
+    h.state_mut().open_file(&folder.file("ткань.pmx"), &ctx);
+    wait(&mut h);
+    click_if(&mut h, "ОК");
+    until(&mut h, 256);
+    run(&mut h, Command::EffectsOn);
+    until(&mut h, 1024);
+    run(&mut h, Command::EffectsOn);
+    until(&mut h, 256);
+}
+
 #[test]
 #[cfg(windows)]
 fn a_post_effect_is_switched_off_and_the_window_stretches() {

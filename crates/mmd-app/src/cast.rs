@@ -14,6 +14,9 @@ use pmx_render::{
     Renderer, StageFrame, TextureKey, describe_materials, geometry, prepare, wgpu,
 };
 
+/// До такой стороны уменьшаются картинки моделей, пока сцену рисуют эффекты: крупные нужны только им.
+const LIGHT: u32 = 256;
+
 /// Меньшие куски работы дороже раздавать ядрам, чем считать.
 const PIECE: usize = 2048;
 
@@ -41,6 +44,8 @@ fn as_in_mmd(asset: &Asset, materials: &mut [MaterialDesc]) {
 struct Figure {
     asset: Arc<Asset>,
     gpu: ModelGpu,
+    /// Картинки уменьшены: модель рисует движок эффектов, и у него они свои.
+    light: bool,
     /// Описания материалов без морфов.
     plain: Vec<MaterialDesc>,
     /// Что уже лежит в видеопамяти: цвета материалов записываются, только когда изменились.
@@ -125,15 +130,18 @@ impl Cast {
         self.figures.get(&id).is_some_and(|f| Arc::ptr_eq(&f.asset, asset))
     }
 
-    /// Показать файл под этим номером.
-    pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, id: Id, ready: &Ready) {
-        let gpu = renderer.upload(device, queue, &ready.prepared);
+    /// Показать файл под этим номером. `light` — с уменьшенными картинками.
+    pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer, id: Id, ready: &Ready, light: bool) {
+        let gpu = renderer.upload_sized(device, queue, &ready.prepared, if light { LIGHT } else { u32::MAX });
+        // Счёт записей идёт дальше: по нему движок эффектов узнаёт о новой позе.
+        let (vertices, paint) = self.figures.get(&id).map_or((0, 0), |f| (f.vertices + 1, f.paint + 1));
         let mut plain = describe_materials(&ready.asset.pmx);
         as_in_mmd(&ready.asset, &mut plain);
         let screens = plain.iter().enumerate().filter(|(_, m)| is_screen(&ready.asset.pmx, m.texture)).map(|(i, _)| i).collect();
         let figure = Figure {
             asset: ready.asset.clone(),
             gpu,
+            light,
             painted: plain.clone(),
             plain,
             screens,
@@ -143,8 +151,8 @@ impl Cast {
             bounds: ready.prepared.bounds,
             rest: geometry(&ready.asset.pmx).0,
             posed: Vec::new(),
-            vertices: 0,
-            paint: 0,
+            vertices,
+            paint,
             wired: false,
         };
         self.figures.insert(id, figure);
@@ -155,11 +163,24 @@ impl Cast {
         self.figures.clear();
     }
 
-    /// Каких фигур не хватает для показа сцены.
-    pub fn missing(&self, project: &Project) -> Vec<(Id, Arc<Asset>)> {
+    /// Уменьшить картинки всех фигур: сцену рисуют эффекты.
+    pub fn lighten(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, renderer: &Renderer) {
+        for figure in self.figures.values_mut().filter(|f| !f.light) {
+            renderer.lighten(device, queue, &mut figure.gpu, &figure.painted, LIGHT);
+            (figure.light, figure.seen) = (true, None);
+        }
+    }
+
+    pub fn largest_picture(&self) -> u32 {
+        self.figures.values().map(|f| f.gpu.largest_picture()).max().unwrap_or(0)
+    }
+
+    /// Каких фигур не хватает для показа сцены. `full` — и тех, чьи картинки уменьшены.
+    pub fn missing(&self, project: &Project, full: bool) -> Vec<(Id, Arc<Asset>)> {
         let models = project.models.iter().map(|m| (m.id, &m.asset));
         let all = models.chain(project.accessories.iter().map(|a| (a.id, &a.asset)));
-        all.filter(|(id, asset)| !self.has(*id, asset)).map(|(id, asset)| (id, asset.clone())).collect()
+        let fits = |id: Id, asset| self.has(id, asset) && !(full && self.figures.get(&id).is_some_and(|f| f.light));
+        all.filter(|(id, asset)| !fits(*id, asset)).map(|(id, asset)| (id, asset.clone())).collect()
     }
 
     /// Поставить вершины и цвета всех фигур по нынешнему состоянию сцены.

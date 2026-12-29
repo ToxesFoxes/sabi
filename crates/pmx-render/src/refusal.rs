@@ -20,6 +20,14 @@ pub fn caught<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, S
     }
 }
 
+type Describe = std::sync::Arc<dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> + Send + Sync>;
+
+/// То же устройство, но память берётся мелкими кусками: иначе Vulkan сразу просит по четверти гигабайта про запас,
+/// а на старой видеокарте рядом ещё живут эффекты.
+pub fn frugal(usual: Describe) -> Describe {
+    std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..usual(adapter) })
+}
+
 /// Дождаться, пока видеокарта закончит прошлые кадры и отпустит их память.
 fn settle(device: &wgpu::Device) {
     let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(5)) });

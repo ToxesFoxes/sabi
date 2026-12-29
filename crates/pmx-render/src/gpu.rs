@@ -291,7 +291,7 @@ impl RenderTarget {
 }
 
 /// Картинка, готовая к показу в кадре (см. `Renderer::picture`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Picture(wgpu::BindGroup);
 
 struct MaterialGpu {
@@ -358,6 +358,11 @@ impl Surface {
 }
 
 impl ModelGpu {
+    /// Наибольшая сторона картинок в видеопамяти.
+    pub fn largest_picture(&self) -> u32 {
+        self.textures.values().flatten().map(|v| v.texture().width().max(v.texture().height())).max().unwrap_or(0)
+    }
+
     pub fn vertex_count(&self) -> usize {
         self.vertex_count
     }
@@ -1070,6 +1075,11 @@ impl Renderer {
 
     /// Перенести подготовленную модель в видеопамять.
     pub fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue, model: &PreparedModel) -> ModelGpu {
+        self.upload_sized(device, queue, model, u32::MAX)
+    }
+
+    /// То же, но картинки не крупнее `side`: для модели, которую рисует кто-то другой.
+    pub fn upload_sized(&self, device: &wgpu::Device, queue: &wgpu::Queue, model: &PreparedModel, side: u32) -> ModelGpu {
         let vertex_buffer = mesh_buffer(
             device,
             "вершины",
@@ -1081,7 +1091,13 @@ impl Renderer {
         let textures: HashMap<TextureKey, Option<wgpu::TextureView>> = model
             .textures
             .iter()
-            .map(|(key, image)| (*key, image.as_ref().map(|t| upload_texture(device, queue, t.width, t.height, &t.mips))))
+            .map(|(key, image)| {
+                let view = image.as_ref().map(|t| {
+                    let skip = level_within(t.width, t.height, t.mips.len(), side);
+                    upload_texture(device, queue, (t.width >> skip).max(1), (t.height >> skip).max(1), &t.mips[skip..])
+                });
+                (*key, view)
+            })
             .collect();
         let materials = self.build_materials(device, &model.materials, &textures);
 
@@ -1106,6 +1122,38 @@ impl Renderer {
             around: model.spheres.iter().flatten().copied().collect(),
             spheres: model.spheres.clone(),
         }
+    }
+
+    /// Оставить от картинок модели только уровни не крупнее `side`: остальное место в видеопамяти освободится.
+    pub fn lighten(&self, device: &wgpu::Device, queue: &wgpu::Queue, model: &mut ModelGpu, materials: &[MaterialDesc], side: u32) {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (key, view) in &mut model.textures {
+            let Some(view) = view.as_mut().filter(|_| !matches!(key, TextureKey::Given(_))) else { continue };
+            let old = view.texture().clone();
+            let levels = old.mip_level_count();
+            let skip = level_within(old.width(), old.height(), levels as usize, side) as u32;
+            if skip == 0 {
+                continue;
+            }
+            let sized = |level: u32| wgpu::Extent3d {
+                width: (old.width() >> level).max(1),
+                height: (old.height() >> level).max(1),
+                depth_or_array_layers: 1,
+            };
+            let new = empty_texture(device, sized(skip), (levels - skip) as usize);
+            for level in skip..levels {
+                let at = |texture, mip_level| wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                };
+                encoder.copy_texture_to_texture(at(&old, level), at(&new, level - skip), sized(level));
+            }
+            *view = new.create_view(&wgpu::TextureViewDescriptor::default());
+        }
+        queue.submit([encoder.finish()]);
+        self.set_materials(device, model, materials);
     }
 
     /// Второй показ той же модели: сетка своя, а картинки общие — с диска ничего не читается.
@@ -2005,6 +2053,11 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
     }
 }
 
+/// С какого уровня картинка не крупнее `side`.
+fn level_within(width: u32, height: u32, levels: usize, side: u32) -> usize {
+    (0..levels).find(|level| (width.max(height) >> level) <= side).unwrap_or(levels.saturating_sub(1))
+}
+
 fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, mips: &[impl AsRef<[u8]>]) -> wgpu::TextureView {
     let create = |level: usize| {
         let size = wgpu::Extent3d { width: (width >> level).max(1), height: (height >> level).max(1), depth_or_array_layers: 1 };
@@ -2025,7 +2078,7 @@ fn empty_texture(device: &wgpu::Device, size: wgpu::Extent3d, levels: usize) -> 
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }

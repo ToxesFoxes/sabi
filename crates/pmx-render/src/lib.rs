@@ -30,5 +30,5 @@ pub use prepare::{
     LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, Strokes, TextureImage, TextureKey, describe_materials,
     geometry, load_texture, prepare, read_picture, visible_faces,
 };
-pub use refusal::{caught, shrunk};
+pub use refusal::{caught, frugal, shrunk};
 pub use wgpu;

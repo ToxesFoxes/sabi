@@ -336,13 +336,18 @@ impl App {
     }
 
     fn put(&mut self, id: Id, ready: &Ready) {
-        self.cast.put(&self.gpu.device, &self.gpu.queue, &self.renderer, id, ready);
+        let light = self.effects.draw_all(self.view.wireframe);
+        self.cast.put(&self.gpu.device, &self.gpu.queue, &self.renderer, id, ready, light);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else {
             // Отмена удаления возвращает модель, а её фигуры в видеопамяти уже может не быть.
-            let missing = self.cast.missing(&self.studio.project);
+            let light = self.effects.draw_all(self.view.wireframe);
+            if light {
+                self.cast.lighten(&self.gpu.device, &self.gpu.queue, &self.renderer);
+            }
+            let missing = self.cast.missing(&self.studio.project, !light);
             if !missing.is_empty() {
                 self.job = Some(files::prepare(missing, self.options(), ctx));
             } else {
@@ -401,7 +406,6 @@ impl App {
             Ok(Done::Project(done)) => {
                 let (path, opened, ready) = *done;
                 self.set_project(opened, ctx);
-                ready.iter().for_each(|(id, ready)| self.put(*id, ready));
                 self.settings.remember(&path);
                 for (id, asset) in crate::effects::objects(&self.studio.project) {
                     self.effects.adopt(id, asset);
@@ -410,6 +414,8 @@ impl App {
                 if emm.is_file() {
                     self.read_effects(&emm);
                 }
+                // После эффектов: с ними крупные картинки обычному виду не нужны.
+                ready.iter().for_each(|(id, ready)| self.put(*id, ready));
                 self.path = Some(path);
             }
         }
@@ -606,7 +612,7 @@ impl App {
         ctx: &egui::Context,
     ) -> Option<pmx_render::Picture> {
         let pixels = self.effect_pixels(Some(slot), lens, size, shown, ctx)?;
-        Some(backdrop::upload(&pixels, size, &self.gpu, &self.renderer))
+        self.view.sheets[slot].show(&pixels, size, &self.gpu, &self.renderer)
     }
 
     /// То же точками BGRA. `slot` — номер окна, а у картинок и видео его нет.
@@ -677,6 +683,11 @@ impl App {
     }
 
     /// Что не удалось в эффектах.
+    /// Наибольшая сторона картинок моделей у обычного вида.
+    pub fn largest_picture(&self) -> u32 {
+        self.cast.largest_picture()
+    }
+
     pub fn effect_problems(&self) -> Vec<String> {
         self.effects.live.problems()
     }
@@ -1139,7 +1150,8 @@ impl eframe::App for App {
         }
         let shrunk = pmx_render::shrunk();
         if shrunk > 0 {
-            sabi_ui::crash::note(format!("видеопамяти не хватило: уменьшено текстур {shrunk}"));
+            let taken = self.gpu.device.generate_allocator_report().map_or(0, |r| r.total_reserved_bytes >> 20);
+            sabi_ui::crash::note(format!("видеопамяти не хватило: уменьшено текстур {shrunk}, Vulkan взял {taken} МБ"));
             self.say(t!("Видеопамяти не хватает: уменьшено текстур — {}", shrunk));
         }
         self.drops(&ctx);

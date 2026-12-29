@@ -195,6 +195,8 @@ pub struct Target {
     pub surface: IDirect3DSurface9,
     /// Сглаженная пара: рисуют в неё, потом она сводится в `surface`.
     pub smooth: Option<IDirect3DSurface9>,
+    /// Сглаженная пара глубины: вид точек и сама поверхность, если она уже понадобилась.
+    pub deep: Option<(D3DFORMAT, std::rc::Rc<std::cell::OnceCell<Option<IDirect3DSurface9>>>)>,
     /// Уменьшенные копии картинки считаются заново после рисования.
     pub mips: bool,
     pub size: (u32, u32),

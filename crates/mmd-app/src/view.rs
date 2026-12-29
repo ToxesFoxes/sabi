@@ -75,6 +75,8 @@ struct Viewport {
     stale: bool,
     /// Какой размер просили: при нехватке видеопамяти кадр бывает мельче.
     asked: (u32, u32),
+    /// Когда мелкий кадр в последний раз пробовали вернуть к полному размеру.
+    tried: Instant,
     target: RenderTarget,
     texture: egui::TextureId,
 }
@@ -83,6 +85,8 @@ struct Viewport {
 pub struct View {
     pub ctx: Option<egui::Context>,
     targets: [Option<Viewport>; 2],
+    /// Кадры движка эффектов по окнам.
+    pub(crate) sheets: [crate::backdrop::Painted; 2],
     /// Когда видеокарта отказалась дать место под кадр.
     refused: Option<Instant>,
     pub wireframe: bool,
@@ -124,6 +128,7 @@ impl View {
         for view in self.targets.iter_mut().flatten() {
             view.stale = true;
         }
+        self.sheets = Default::default();
     }
 }
 
@@ -149,13 +154,23 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
     let limit = app.gpu.device.limits().max_texture_dimension_2d;
     let [w, h] = [rect.width(), rect.height()].map(|v| ((v * scale).round() as u32).clamp(1, limit));
     let device = &app.gpu.device;
-    if app.view.targets[slot].as_ref().is_none_or(|v| v.stale || v.asked != (w, h)) {
+    // Мелкий кадр — временная мера: память могла освободиться.
+    let mut grown = None;
+    if let Some(v) = app.view.targets[slot].as_mut().filter(|v| !v.stale && v.asked == (w, h) && v.target.width < w) {
+        if v.tried.elapsed().as_secs_f32() > 2.0 {
+            v.tried = Instant::now();
+            grown = pmx_render::caught(device, || RenderTarget::with(device, w, h, app.quality)).ok();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+    }
+    if grown.is_some() || app.view.targets[slot].as_ref().is_none_or(|v| v.stale || v.asked != (w, h)) {
         // Просить каждый кадр незачем: память освобождается не так быстро.
         if app.view.refused.is_some_and(|at| at.elapsed().as_secs_f32() < 1.0) {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             return None;
         }
-        let target = match RenderTarget::fitting(device, w, h, app.quality) {
+        let target = match grown.map_or_else(|| RenderTarget::fitting(device, w, h, app.quality), Ok) {
             Ok(target) => target,
             Err(e) => {
                 sabi_ui::crash::trouble(format!("3D-вид {w}×{h}: {e}"));
@@ -174,7 +189,7 @@ fn draw(app: &mut App, ctx: &egui::Context, slot: usize, rect: Rect, lens: Lens)
             }
             None => egui.register_native_texture(device, &target.color_view, wgpu::FilterMode::Linear),
         };
-        app.view.targets[slot] = Some(Viewport { stale: false, asked: (w, h), target, texture });
+        app.view.targets[slot] = Some(Viewport { stale: false, asked: (w, h), tried: Instant::now(), target, texture });
         drop(egui);
         if smaller {
             app.say(t!("Видеопамяти не хватает: сцена рисуется мельче"));

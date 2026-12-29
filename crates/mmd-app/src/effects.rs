@@ -82,6 +82,19 @@ impl Effects {
         self.on && (self.main.default.is_some() || self.main.rows.values().any(|e| matches!(e.effect, Some(Some(_)))))
     }
 
+    /// Рисуют ли сцену эффекты; без них её рисует обычный вид.
+    pub fn draw_all(&self, wireframe: bool) -> bool {
+        #[cfg(windows)]
+        {
+            self.any() && !wireframe && self.live.is_well()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = wireframe;
+            false
+        }
+    }
+
     pub fn table(&self, tab: &Tab) -> Option<&Table<Id>> {
         match tab {
             Tab::Main => Some(&self.main),

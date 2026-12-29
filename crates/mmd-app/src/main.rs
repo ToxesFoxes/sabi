@@ -31,7 +31,10 @@ fn main() -> eframe::Result {
             viewport = viewport.with_position(place.at);
         }
     }
-    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.device_descriptor = pmx_render::frugal(setup.device_descriptor.clone());
+    }
     let end = eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))));
     if end.is_ok() {
         sabi_ui::crash::finish();

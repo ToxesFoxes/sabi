@@ -21,6 +21,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The window opens where it was closed, with the same size. `Data\color.txt` next to the program is read as MMD does.
 - The program has its own icon.
 - Help → make a debug archive: the scene as it is open now, its models, textures, effects, sound and motions, the log and a screenshot in one `.zip`. The scene opens from it on another computer. You choose what goes in, and the program only saves the file: nothing is sent anywhere. After a crash the program offers to pack the scene it was opening.
+- Scenes with effects take about half as much video memory as before: the textures of the models are kept once instead of twice, memory is no longer reserved in advance, and buffers of effects are made only when they are used. On cards with little memory such scenes became blurry or crashed the driver.
+- A view that had to be drawn smaller returns to its full resolution as soon as there is memory for it.
 - When the video card runs out of memory, for example on opening a heavy project, the scene is drawn with smaller textures or at a lower resolution. Before, the frame failed and a new error window opened for every frame.
 - An error of the video card is shown once, with its first cause, and the log of such a run is kept in the `reports` folder.
 - As in MikuMikuDance, clicking a pressed bone button ("select", "box", "rotate", "move") releases it. With no button pressed the bones and handles are hidden, so a double click on "select" hides them and one more click brings them back. The `C` key does the same.

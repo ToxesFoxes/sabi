@@ -374,13 +374,14 @@ impl Engine {
             let shadow = Target {
                 surface: shadow_texture.GetSurfaceLevel(0)?,
                 texture: Some(shadow_texture),
+                deep: None,
                 smooth: None,
                 mips: false,
                 size: (SHADOW, SHADOW),
             };
             let raw = d3dx.effect_from_source(&device, include_str!("basic.fx")).map_err(Failure::Problem)?;
             let surface = depth_surface(&device, (SHADOW, SHADOW), D3DFMT_D24X8, D3DMULTISAMPLE_NONE)?;
-            let shadow_depth = Target { texture: None, surface, smooth: None, mips: false, size: (SHADOW, SHADOW) };
+            let shadow_depth = Target { texture: None, surface, smooth: None, deep: None, mips: false, size: (SHADOW, SHADOW) };
             let engine = Self {
                 compiler,
                 mesh_layout: device.CreateVertexDeclaration(mesh.as_ptr())?,
@@ -553,6 +554,7 @@ impl Engine {
             texture: None,
             surface: target(D3DMULTISAMPLE_NONE)?,
             smooth: smooth.then(|| target(D3DMULTISAMPLE_4_SAMPLES).ok()).flatten(),
+            deep: None,
             mips: false,
             size,
         };
@@ -568,8 +570,7 @@ impl Engine {
 
     fn make_depth(&self, size: (u32, u32), format: D3DFORMAT) -> Result<Target, Failure> {
         let surface = depth_surface(&self.device, size, format, D3DMULTISAMPLE_NONE)?;
-        let smooth = depth_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok();
-        Ok(Target { texture: None, surface, smooth, mips: false, size })
+        Ok(Target { texture: None, surface, smooth: None, deep: Some((format, Rc::default())), mips: false, size })
     }
 
     /// Контур MMD — оболочка, раздутая на постоянную толщину в точках экрана.
@@ -775,7 +776,11 @@ impl Engine {
         self.settle()?;
         let place = self.place.borrow();
         let Some(Place { colors, depth }) = place.as_ref() else { return Ok(()) };
-        let smooth = depth.smooth.as_ref().filter(|_| self.smooth.get() && colors.iter().flatten().all(|c| c.smooth.is_some()));
+        // Сглаженная глубина вчетверо тяжелее обычной, а нужна немногим целям: создаётся, когда до неё дошло дело.
+        let wanted = self.smooth.get() && colors.iter().flatten().all(|c| c.smooth.is_some());
+        let smooth = depth.deep.as_ref().filter(|_| wanted).and_then(|(format, made)| {
+            made.get_or_init(|| depth_surface(&self.device, depth.size, *format, D3DMULTISAMPLE_4_SAMPLES).ok()).as_ref()
+        });
         unsafe {
             for i in 1..4 {
                 self.device.SetRenderTarget(i, None)?;
@@ -1143,7 +1148,7 @@ impl Engine {
         unsafe { self.device.ColorFill(&surface, std::ptr::null(), 0)? };
         let smooth =
             plan.smooth.unwrap_or(false).then(|| color_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok()).flatten();
-        Ok(Target { texture: Some(texture), surface, smooth, mips: plan.levels != 1, size })
+        Ok(Target { texture: Some(texture), surface, smooth, deep: None, mips: plan.levels != 1, size })
     }
 
     fn set_matrices(&self, effect: &Effect, scene: &Scene) {

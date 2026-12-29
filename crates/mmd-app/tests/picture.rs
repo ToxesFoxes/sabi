@@ -20,8 +20,8 @@ fn a_frame_of_a_real_project() {
     let mut stage = Stage::new();
     stage.update(&project, PhysicsMode::OnOff, Staging::Jump);
     let mut cast = Cast::default();
-    for (id, asset) in cast.missing(&project) {
-        cast.put(&gpu.device, &gpu.queue, &gpu.renderer, id, &Ready::new(asset, &PrepareOptions::default()));
+    for (id, asset) in cast.missing(&project, false) {
+        cast.put(&gpu.device, &gpu.queue, &gpu.renderer, id, &Ready::new(asset, &PrepareOptions::default()), false);
     }
     let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false, finish: true, transparent: false, map: false };
     cast.update(&gpu.device, &gpu.queue, &gpu.renderer, &project, &stage, shown);
