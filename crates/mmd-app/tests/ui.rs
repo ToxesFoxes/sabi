@@ -1264,3 +1264,20 @@ fn keys_of_the_old_look_walk_as_in_mmd() {
     assert_eq!(here(&h), None);
     assert!(matches!(h.state().studio().target, Target::Model(_)));
 }
+
+/// У японских окон MMD своя раскладка: проверяется окно притяжения.
+#[test]
+fn japanese_windows_have_their_own_layout() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("японский");
+    let field = |language: &str, name: &str, side: &str| {
+        let settings = Settings { language: language.into(), look: Look::Legacy, ..Settings::default() };
+        let mut h = window(&folder, vec![], &settings);
+        run(&mut h, Command::Gravity);
+        let left = |name: &str| h.get_by_role_and_label(Role::TextInput, name).rect().min.x;
+        left(side) - left(name)
+    };
+    let (english, japanese) = (field("en", "acceleration", "direction X"), field("ja", "加速度", "方向 X"));
+    // 53 и 33 четверти ширины буквы.
+    assert_eq!((japanese - english).round(), 35.0);
+}

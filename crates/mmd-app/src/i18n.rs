@@ -12,6 +12,9 @@ const BUILT_IN: [(&str, &str, &[&str]); 3] = [
 /// Какие имена костей и морфов показывать: японские, пока язык не английский и не русский.
 static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// Язык японский: у окон MMD на нём своя раскладка.
+static JAPANESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn languages() -> Vec<(String, String)> {
     all(&BUILT_IN)
 }
@@ -38,6 +41,11 @@ pub fn other(settings: &crate::settings::Settings) -> String {
 pub fn set_language(code: &str) {
     choose(code, &BUILT_IN);
     ENGLISH.store(!matches!(code, "ja" | "zh"), std::sync::atomic::Ordering::Relaxed);
+    JAPANESE.store(code == "ja", std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn japanese() -> bool {
+    JAPANESE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn prefers_english() -> bool {

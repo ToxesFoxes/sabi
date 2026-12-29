@@ -13,7 +13,7 @@ use pmx_render::{RenderTarget, read_back};
 use crate::app::App;
 use crate::cast::Shown;
 use crate::media::Mp4;
-use crate::sheets::Sheet;
+use crate::sheets::{Moved, Sheet};
 use crate::sound::{FPS, Wave};
 use sabi_avi::{Avi, Coding};
 
@@ -156,6 +156,27 @@ impl App {
     }
 }
 
+/// Японское окно просторнее английского.
+const JAPANESE: &[Moved] = &[
+    ([8.0, 19.0], [8.0, 24.0, 0.0, 0.0]),
+    ([81.0, 18.0], [81.0, 23.0, 0.0, 0.0]),
+    ([55.0, 16.0], [55.0, 21.0, 0.0, 0.0]),
+    ([8.0, 32.0], [8.0, 42.0, 0.0, 0.0]),
+    ([87.0, 32.0], [87.0, 46.0, 0.0, 0.0]),
+    ([55.0, 30.0], [55.0, 40.0, 0.0, 0.0]),
+    ([95.0, 30.0], [95.0, 40.0, 0.0, 0.0]),
+    ([8.0, 46.0], [8.0, 61.0, 0.0, 0.0]),
+    ([56.0, 46.0], [56.0, 62.0, 0.0, 0.0]),
+    ([8.0, 60.0], [8.0, 80.0, 0.0, 0.0]),
+    ([56.0, 60.0], [56.0, 81.0, 0.0, 0.0]),
+    ([68.0, 72.0], [68.0, 93.0, 0.0, 0.0]),
+    ([8.0, 88.0], [8.0, 108.0, 0.0, 0.0]),
+    ([9.0, 96.0], [9.0, 119.0, 0.0, 0.0]),
+    ([134.0, 111.0], [134.0, 134.0, 0.0, 0.0]),
+    ([40.0, 132.0], [40.0, 152.0, 0.0, 0.0]),
+    ([105.0, 132.0], [105.0, 152.0, 0.0, 0.0]),
+];
+
 /// Окно «AVI-out» прежнего вида.
 pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
     if plan.details {
@@ -167,7 +188,7 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
         plan.details = !s.button([36.0, 30.0, 38.0, 14.0], t!("ОК"), true);
         return true;
     }
-    let mut s = Sheet::new(ui, 184.0, 150.0);
+    let mut s = Sheet::new(ui, 184.0, if crate::i18n::japanese() { 170.0 } else { 150.0 }).japanese(JAPANESE);
     s.text(8.0, 5.0, 45.0, t!("размер AVI"));
     s.text(84.0, 5.0, 6.0, "x");
     s.text(122.0, 5.0, 40.0, t!("точек"));
@@ -189,13 +210,14 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
             *value = v.max(0.0) as u32;
         }
     }
-    s.text(8.0, 46.0, 45.0, "WAVE");
+    let (wave, solid) = if crate::i18n::japanese() { ("WAVE出力", "3D出力") } else { ("WAVE", "3D-AVI") };
+    s.text(8.0, 46.0, 45.0, wave);
     let heard = app.player.is_some();
     if s.check_if(56.0, 46.0, 100.0, t!("писать WAVE"), plan.sound && heard, heard) {
         plan.sound = !plan.sound;
     }
     // Очков NVIDIA 3D Vision больше не делают, и драйверы их не знают.
-    s.text(8.0, 60.0, 45.0, "3D-AVI");
+    s.text(8.0, 60.0, 45.0, solid);
     s.check_if(56.0, 60.0, 120.0, "NVIDIA 3D Vision", false, false);
     s.check_if(68.0, 72.0, 112.0, t!("только левая половина (для Discover)"), false, false);
     s.text(8.0, 88.0, 100.0, t!("чем сжимать видео"));

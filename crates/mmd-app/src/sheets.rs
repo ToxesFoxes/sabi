@@ -8,15 +8,20 @@ use crate::app::App;
 use crate::colors::Colors;
 use crate::dialogs::{Dialog, Outside};
 use crate::files;
-use crate::i18n::shown;
+use crate::i18n::{japanese, shown};
 use crate::theme;
 use crate::widgets::{Classic, classic, fit};
 
 const UNIT: egui::Vec2 = vec2(1.75, 1.875);
 const LINE: Color32 = Color32::from_rgb(220, 220, 220);
 
+/// Место в английской раскладке, место в японской и размер там; ноль оставляет прежний размер.
+pub type Moved = ([f32; 2], [f32; 4]);
+
 pub struct Sheet<'a> {
     c: Classic<'a>,
+    /// Что в японском окне MMD стоит не там, где в английском.
+    moved: &'static [Moved],
 }
 
 impl<'a> Sheet<'a> {
@@ -24,10 +29,20 @@ impl<'a> Sheet<'a> {
         let (rect, _) = ui.allocate_exact_size(vec2(w, h) * UNIT, Sense::hover());
         let mut c = classic(ui, rect.min, Colors::default());
         (c.ink, c.framed) = (Color32::BLACK, true);
-        Self { c }
+        Self { c, moved: &[] }
+    }
+
+    /// Раскладка японского окна: чем она отличается от английской.
+    pub fn japanese(mut self, moved: &'static [Moved]) -> Self {
+        if japanese() {
+            self.moved = moved;
+        }
+        self
     }
 
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        let there = self.moved.iter().find(|(from, _)| *from == [x, y]).map(|(_, to)| *to);
+        let [x, y, w, h] = there.map_or([x, y, w, h], |[x, y, a, b]| [x, y, if a > 0.0 { a } else { w }, if b > 0.0 { b } else { h }]);
         Rect::from_min_size(self.c.origin + vec2(x, y) * UNIT, vec2(w, h) * UNIT)
     }
 
@@ -55,7 +70,8 @@ impl<'a> Sheet<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn combo(&mut self, name: &str, x: f32, y: f32, w: f32, items: &[String], chosen: Option<usize>, enabled: bool) -> Option<usize> {
-        let place = Rect::from_min_size(self.at(x, y, w, 0.0).min, vec2(w * UNIT.x, 22.0));
+        let place = self.at(x, y, w, 0.0);
+        let place = Rect::from_min_size(place.min, vec2(place.width(), 22.0));
         self.c.combo(name, place, items, chosen, enabled)
     }
 
@@ -204,7 +220,8 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             done(s.finish([6.0, 55.0], [40.0, 55.0], 30.0), || app.studio.edit(|s| s.bias_center(by)))
         }
         Dialog::Stretch(o) => {
-            let mut s = Sheet::new(ui, 150.0, 80.0);
+            let mut s =
+                Sheet::new(ui, 150.0, 80.0).japanese(&[([8.0, 24.0], [8.0, 24.0, 31.0, 0.0]), ([55.0, 22.0], [40.0, 22.0, 0.0, 0.0])]);
             s.text(8.0, 7.0, 30.0, t!("кадры"));
             s.text(79.0, 7.0, 5.0, "-");
             s.text(8.0, 24.0, 45.0, t!("во сколько раз"));
@@ -267,7 +284,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             done(s.finish([16.0, 32.0], [55.0, 32.0], 30.0), || crate::dialogs::blink(app, from, to))
         }
         Dialog::ScaleCamera(parts) => {
-            let mut s = Sheet::new(ui, 120.0, 190.0);
+            let mut s = Sheet::new(ui, 120.0, 190.0).japanese(&[([8.0, 127.0], [15.0, 127.0, 24.0, 0.0])]);
             multiply(&mut s, &mut parts[..6], t!("камера"));
             for (i, (y, text)) in [(125.0, t!("даль")), (150.0, t!("обзор"))].into_iter().enumerate() {
                 pair(&mut s, text, y, 8.0, &mut parts[6 + i]);
@@ -286,7 +303,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             })
         }
         Dialog::ScaleMorphs(part) => {
-            let mut s = Sheet::new(ui, 120.0, 45.0);
+            let mut s = Sheet::new(ui, 120.0, 45.0).japanese(&[([6.0, 7.0], [10.0, 7.0, 29.0, 0.0])]);
             pair(&mut s, t!("сила"), 5.0, 6.0, part);
             let (by, plus) = *part;
             done(s.finish([26.0, 25.0], [65.0, 25.0], 30.0), || app.studio.edit(|s| s.scale_morph_keys(by, plus)))
@@ -305,10 +322,16 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         Dialog::Order(calc) => order(app, ui, *calc),
         Dialog::Gravity => gravity(app, ui),
         Dialog::PhysicsKeys => {
-            let mut s = Sheet::new(ui, 170.0, 70.0);
+            const JAPANESE: &[Moved] = &[
+                ([5.0, 15.0], [10.0, 15.0, 158.0, 0.0]),
+                ([40.0, 27.0], [65.0, 26.0, 45.0, 0.0]),
+                ([101.0, 28.0], [115.0, 28.0, 0.0, 0.0]),
+            ];
+            let mut s = Sheet::new(ui, 170.0, 70.0).japanese(JAPANESE);
             s.text(5.0, 15.0, 160.0, t!("Поменять все выбранные ключи (под физикой):"));
-            s.text(5.0, 28.0, 34.0, t!("физику"));
-            s.text(101.0, 28.0, 60.0, ".");
+            let (what, end) = if japanese() { ("フレームを全て物理", "の状態にします") } else { (t!("физику"), ".") };
+            s.text(5.0, 28.0, if japanese() { 58.0 } else { 34.0 }, what);
+            s.text(101.0, 28.0, if japanese() { 50.0 } else { 60.0 }, end);
             let now = s.keep("физика ключей", || 0);
             if let Some(i) =
                 s.combo(t!("физика ключей"), 40.0, 27.0, 60.0, &[t!("включить").into(), t!("выключить").into()], Some(now), true)
@@ -338,6 +361,11 @@ pub fn done<R>(answer: Option<bool>, work: impl FnOnce() -> R) -> bool {
 }
 
 /// Строка «имя * [ ] + [ ]».
+/// Подпись углов: в японских окнах MMD она не та, что на панели.
+pub fn angle() -> &'static str {
+    if japanese() { "角度" } else { t!("угол") }
+}
+
 fn pair(s: &mut Sheet, name: &str, y: f32, x: f32, part: &mut (f32, f32)) {
     s.text(x, y + 2.0, 40.0 - x - 1.0, &format!("{name} *"));
     s.text(74.0, y + 2.0, 6.0, "+");
@@ -351,7 +379,7 @@ fn pair(s: &mut Sheet, name: &str, y: f32, x: f32, part: &mut (f32, f32)) {
 
 fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
     s.text(8.0, 5.0, 100.0, place);
-    s.text(8.0, 60.0, 100.0, t!("угол"));
+    s.text(8.0, 60.0, 100.0, angle());
     for (i, part) in parts.iter_mut().enumerate() {
         let (y, axis) = ([15.0, 30.0, 45.0, 70.0, 85.0, 100.0][i], ["X", "Y", "Z"][i % 3]);
         // Имена полей не должны совпасть: у места и угла одни и те же оси.
@@ -369,7 +397,7 @@ fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
 
 /// Окно с одним ползунком от 0 до 2.
 fn level(ui: &mut Ui, name: &str, value: &mut f32) {
-    let mut s = Sheet::new(ui, 135.0, 40.0);
+    let mut s = Sheet::new(ui, 135.0, 40.0).japanese(&[([112.0, 14.0], [112.0, 14.0, 18.0, 0.0])]);
     s.text(3.0, 3.0, 100.0, name);
     if let Some(v) = s.slider(&format!("{name}, {}", t!("ползунок")), [0.0, 14.0, 110.0], *value, (0.0, 2.0)) {
         *value = (v * 20.0).round() / 20.0;
@@ -393,15 +421,18 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
         let (p, a) = (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation));
         [p[0], p[1], p[2], a[0], a[1], a[2], 0.0]
     };
-    let mut s = Sheet::new(ui, 82.0, if stage { 166.0 } else { 138.0 });
+    const TURN: &[Moved] =
+        &[([14.0, 72.0], [21.0, 72.0, 18.0, 0.0]), ([14.0, 87.0], [21.0, 87.0, 18.0, 0.0]), ([14.0, 102.0], [21.0, 102.0, 18.0, 0.0])];
+    let mut s = Sheet::new(ui, 82.0, if stage { 166.0 } else { 138.0 }).japanese(TURN);
     let mut wanted: [f32; 7] = s.keep("числа", || now);
     let before = wanted;
     s.text(8.0, 5.0, 70.0, if stage { t!("точка, куда смотрит камера") } else { t!("место") });
-    s.text(8.0, 60.0, 70.0, t!("угол"));
+    s.text(8.0, 60.0, 70.0, if japanese() { "角度(°)" } else { t!("угол") });
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         for (first, y, name) in [(0, 15.0, t!("место")), (3, 70.0, t!("угол"))] {
             let (y, name) = (y + 15.0 * i as f32, format!("{name} {axis}"));
-            s.text(14.0, y + 2.0, 25.0, &name);
+            let label = if first == 3 && japanese() { format!("{axis}軸") } else { name.clone() };
+            s.text(14.0, y + 2.0, 25.0, &label);
             if let Some(v) = s.number(&format!("{name}…"), 40.0, y, 35.0, wanted[first + i], 3) {
                 wanted[first + i] = v;
             }
@@ -436,7 +467,14 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
 }
 
 fn gravity(app: &mut App, ui: &mut Ui) -> bool {
-    let mut s = Sheet::new(ui, 160.0, 102.0);
+    const JAPANESE: &[Moved] = &[
+        ([11.0, 6.0], [7.0, 6.0, 25.0, 0.0]),
+        ([53.0, 4.0], [33.0, 4.0, 0.0, 0.0]),
+        ([100.0, 6.0], [80.0, 6.0, 42.0, 0.0]),
+        ([128.0, 4.0], [124.0, 4.0, 0.0, 0.0]),
+        ([5.0, 27.0], [8.0, 27.0, 22.0, 0.0]),
+    ];
+    let mut s = Sheet::new(ui, 160.0, 102.0).japanese(JAPANESE);
     let g = &mut app.studio.project.gravity_now;
     s.text(11.0, 6.0, 41.0, t!("ускорение"));
     if let Some(v) = s.number(t!("ускорение"), 53.0, 4.0, 20.0, g.acceleration, 2) {
@@ -451,7 +489,8 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
     }
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let (y, name) = (25.0 + 14.0 * i as f32, t!("направление {}", axis));
-        s.text(if i == 0 { 5.0 } else { 23.0 }, y + 2.0, if i == 0 { 25.0 } else { 8.0 }, if i == 0 { &name } else { axis });
+        let label = if japanese() { ["向き x", "y", "z"][i] } else { [name.as_str(), "Y", "Z"][i] };
+        s.text(if i == 0 { 5.0 } else { 23.0 }, y + 2.0, if i == 0 { 25.0 } else { 8.0 }, label);
         if let Some(v) = s.slider(&format!("{name}…"), [31.0, y + 0.5, 97.0], g.direction[i], (-1.0, 1.0)) {
             g.direction[i] = (v * 100.0).round() / 100.0;
         }
@@ -468,14 +507,23 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
     !s.button([90.0, 81.0, 40.0, 15.0], t!("закрыть"), true)
 }
 
+/// Справа от списка в японских окнах порядка.
+const ORDERED: &[Moved] = &[
+    ([117.0, 35.0], [122.0, 35.0, 51.0, 0.0]),
+    ([115.0, 50.0], [115.0, 50.0, 15.0, 0.0]),
+    ([145.0, 50.0], [145.0, 50.0, 15.0, 0.0]),
+    ([120.0, 78.0], [105.0, 78.0, 0.0, 0.0]),
+];
+
 /// Список слева и кнопки «выше» и «ниже» справа. Возвращает новую строку и сдвиг.
 fn ordered(s: &mut Sheet, title: &str, items: &[String], chosen: usize) -> (usize, bool) {
     let mut row = s.list(title, [3.0, 3.0, 95.0, 140.0], items, chosen).unwrap_or(chosen);
     s.text(117.0, 35.0, 56.0, title);
     let mut moved = false;
-    if s.button([115.0, 50.0, 18.0, 15.0], t!("выше"), row > 0) {
+    let (up, down) = if japanese() { ("上", "下") } else { (t!("выше"), t!("ниже")) };
+    if s.button([115.0, 50.0, 18.0, 15.0], up, row > 0) {
         (row, moved) = (row - 1, true);
-    } else if s.button([145.0, 50.0, 18.0, 15.0], t!("ниже"), row + 1 < items.len()) {
+    } else if s.button([145.0, 50.0, 18.0, 15.0], down, row + 1 < items.len()) {
         (row, moved) = (row + 1, true);
     }
     (row, moved)
@@ -485,7 +533,7 @@ fn order(app: &mut App, ui: &mut Ui, calc: bool) -> bool {
     let ids: Vec<Id> = if calc { app.studio.project.order.clone() } else { app.studio.project.models.iter().map(|m| m.id).collect() };
     let names: Vec<String> =
         ids.iter().map(|id| app.studio.project.model(*id).map_or("", |m| shown(&m.name, &m.name_en)).to_owned()).collect();
-    let mut s = Sheet::new(ui, 175.0, 145.0);
+    let mut s = Sheet::new(ui, 175.0, 145.0).japanese(ORDERED);
     let before: Vec<Id> = s.keep("порядок", || ids.clone());
     let chosen = s.keep("строка", || 0usize).min(ids.len().saturating_sub(1));
     let (row, moved) = ordered(&mut s, if calc { t!("порядок расчёта") } else { t!("порядок рисования") }, &names, chosen);
@@ -519,7 +567,7 @@ fn accessories(app: &mut App, ui: &mut Ui) -> bool {
     let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
     let ids: Vec<Id> = list.iter().map(|a| a.id).collect();
     let chosen = app.studio.accessory.and_then(|id| ids.iter().position(|i| *i == id)).unwrap_or(0);
-    let mut s = Sheet::new(ui, 175.0, 145.0);
+    let mut s = Sheet::new(ui, 175.0, 145.0).japanese(ORDERED);
     let before: Vec<Id> = s.keep("порядок аксессуаров", || ids.clone());
     let (row, moved) = ordered(&mut s, t!("порядок рисования"), &names, chosen);
     if moved {
@@ -534,12 +582,19 @@ fn accessories(app: &mut App, ui: &mut Ui) -> bool {
     {
         app.studio.edit(|s| s.project.accessories[chosen].name = text);
     }
-    s.text(102.0, 82.0, 17.0, t!("после"));
+    if japanese() {
+        for (x, y, text) in [(130.0, 80.0, "番目より後の"), (105.0, 92.0, "ｱｸｾｻﾘはﾓﾃﾞﾙ描写後"), (105.0, 104.0, "に描写する")]
+        {
+            s.text(x, y, 173.0 - x, text);
+        }
+    } else {
+        s.text(102.0, 82.0, 17.0, t!("после"));
+        s.text(102.0, 94.0, 71.0, t!("-го — уже поверх моделей"));
+    }
     let after = app.studio.project.settings.accessories_after;
     if let Some(v) = s.number(t!("после какого"), 120.0, 78.0, 25.0, after as f32, 0) {
         app.studio.project.settings.accessories_after = (v.max(0.0) as usize).min(ids.len());
     }
-    s.text(102.0, 94.0, 71.0, t!("-го — уже поверх моделей"));
     match s.finish([105.0, 117.0], [140.0, 117.0], 30.0) {
         Some(false) => {
             let now: Vec<Id> = app.studio.project.accessories.iter().map(|a| a.id).collect();
@@ -564,8 +619,8 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     targets.extend(others.iter().map(|m| m.1.clone()));
     let target_bones = o.model.and_then(|id| project.model(id)).map(|m| bones(&m.asset)).unwrap_or_default();
 
-    let mut s = Sheet::new(ui, 210.0, 175.0);
-    s.group(5.0, 5.0, 200.0, 90.0, t!("привязка к чужой кости"));
+    let mut s = Sheet::new(ui, 210.0, 175.0).japanese(&[([20.0, 25.0], [20.0, 25.0, 0.0, 13.0]), ([94.0, 25.0], [94.0, 25.0, 0.0, 13.0])]);
+    s.group(5.0, 5.0, 200.0, 90.0, if japanese() { "外部親設定" } else { t!("привязка к чужой кости") });
     s.text(15.0, 15.0, 90.0, t!("кость этой модели"));
     let last = subjects.len().saturating_sub(1);
     if s.button([20.0, 25.0, 10.0, 12.0], "<", o.slot > 0) {
@@ -591,7 +646,7 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     let bone = asset.parentable.get(o.slot).copied();
     let now = bone.and_then(|b| app.studio.model()?.now.bones.get(b).copied());
     let (place, turn) = now.map_or(([0.0; 3], [0.0; 3]), |b| (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation)));
-    for (values, y, name) in [(place, 120.0, t!("место")), (turn, 135.0, t!("угол"))] {
+    for (values, y, name) in [(place, 120.0, t!("место")), (turn, 135.0, if japanese() { "回転" } else { t!("угол") })] {
         for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
             let x = 35.0 + 55.0 * i as f32;
             s.text(
@@ -604,7 +659,7 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
             s.c.number(&format!("{name} {axis}, {}", t!("относительно")), rect, values[i], 6, false);
         }
     }
-    let write = s.button([80.0, 155.0, 50.0, 15.0], t!("записать"), true);
+    let write = s.button([80.0, 155.0, 50.0, 15.0], if japanese() { "ﾌﾚｰﾑ登録" } else { t!("записать") }, true);
     if attach {
         crate::dialogs::attach(app, o);
     }

@@ -5,7 +5,7 @@ use mmd_format::pmx::{BodyMode, BodyShape, Bone, Joint, RigidBody};
 
 use crate::app::App;
 use crate::i18n::shown;
-use crate::sheets::Sheet;
+use crate::sheets::{Moved, Sheet, angle};
 
 pub struct Rig {
     pub bodies: Vec<RigidBody>,
@@ -74,12 +74,37 @@ fn triple(s: &mut Sheet, name: &str, y: f32, values: &mut [f32; 3], scale: f32) 
     }
 }
 
+/// Чем японское окно отличается от английского.
+const JAPANESE: &[Moved] = &[
+    ([43.0, 6.0], [53.0, 6.0, 30.0, 0.0]),
+    ([102.0, 6.0], [92.0, 6.0, 48.0, 0.0]),
+    ([90.0, 82.0], [95.0, 82.0, 30.0, 0.0]),
+    ([18.0, 101.0], [20.0, 101.0, 50.0, 0.0]),
+    ([77.0, 101.0], [75.0, 101.0, 44.0, 0.0]),
+    ([45.0, 117.0], [43.0, 117.0, 0.0, 0.0]),
+    ([80.0, 119.0], [76.0, 119.0, 23.0, 0.0]),
+    ([106.0, 117.0], [100.0, 117.0, 30.0, 0.0]),
+    ([23.0, 133.0], [23.0, 133.0, 32.0, 0.0]),
+    ([23.0, 147.0], [23.0, 147.0, 32.0, 0.0]),
+    ([100.0, 133.0], [103.0, 133.0, 33.0, 0.0]),
+    ([100.0, 147.0], [103.0, 147.0, 33.0, 0.0]),
+    ([65.0, 131.0], [56.0, 131.0, 0.0, 0.0]),
+    ([65.0, 145.0], [56.0, 145.0, 0.0, 0.0]),
+    ([142.0, 131.0], [137.0, 131.0, 0.0, 0.0]),
+    ([142.0, 145.0], [137.0, 145.0, 0.0, 0.0]),
+    ([34.0, 174.0], [34.0, 174.0, 24.0, 0.0]),
+    ([9.0, 190.0], [16.0, 190.0, 15.0, 0.0]),
+    ([61.0, 190.0], [68.0, 190.0, 15.0, 0.0]),
+    ([119.0, 190.0], [123.0, 190.0, 18.0, 0.0]),
+    ([44.0, 97.0], [45.0, 97.0, 0.0, 0.0]),
+];
+
 pub fn show(app: &mut App, ui: &mut Ui, rig: &mut Rig) -> bool {
     let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
     let bones = &asset.pmx.bones;
     let bone_names: Vec<String> = bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect();
     let legacy = app.is_legacy();
-    let mut s = Sheet::new(ui, 190.0, 280.0);
+    let mut s = Sheet::new(ui, 190.0, 280.0).japanese(JAPANESE);
     for (x, w, text, joints) in [(43.0, 55.0, t!("тела"), false), (102.0, 50.0, t!("соединения"), true)] {
         if s.radio(x, 6.0, w, text, rig.joints_shown == joints) {
             rig.joints_shown = joints;
@@ -215,7 +240,7 @@ fn bodies(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String]) {
     if place != before {
         b.position = std::array::from_fn(|i| from[i] + place[i]);
     }
-    triple(s, t!("угол"), 236.0, &mut b.rotation, 1f32.to_degrees());
+    triple(s, angle(), 236.0, &mut b.rotation, 1f32.to_degrees());
 }
 
 fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String]) {
@@ -252,7 +277,7 @@ fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String]) {
         }
     }
     triple(s, t!("место"), 127.0, &mut j.position, 1.0);
-    triple(s, t!("угол"), 143.0, &mut j.rotation, 1f32.to_degrees());
+    triple(s, angle(), 143.0, &mut j.rotation, 1f32.to_degrees());
     s.text(136.0, 130.0, 44.0, t!("на место кости"));
     if let Some(i) = s.combo(t!("на место кости"), 134.0, 139.0, 47.0, bone_names, None, true) {
         j.position = bones[i].position;
@@ -260,7 +285,7 @@ fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String]) {
     let degree = 1f32.to_degrees();
     for (y, name, low, high, scale) in [
         (174.0, t!("сдвиг"), &mut j.linear_lower, &mut j.linear_upper, 1.0),
-        (189.0, t!("угол"), &mut j.angular_lower, &mut j.angular_upper, degree),
+        (189.0, angle(), &mut j.angular_lower, &mut j.angular_upper, degree),
     ] {
         for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
             let x = 28.0 + 53.0 * i as f32;
@@ -279,7 +304,7 @@ fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String]) {
         }
     }
     triple(s, t!("сдвиг"), 222.0, &mut j.linear_spring, 1.0);
-    triple(s, t!("угол"), 237.0, &mut j.angular_spring, 1.0);
+    triple(s, angle(), 237.0, &mut j.angular_spring, 1.0);
 }
 
 #[cfg(test)]
