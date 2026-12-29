@@ -2,6 +2,7 @@
 //! открыто, остальная программа ждёт ответа.
 
 use super::*;
+use sabi_ui::native::{self, Buttons, Sign};
 
 type Agreed = dyn FnOnce(&mut App, &egui::Context);
 type Answered = dyn FnOnce(&mut App, bool);
@@ -29,6 +30,22 @@ pub(super) struct Message {
 impl Message {
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    fn buttons(&self) -> Buttons {
+        match self.no {
+            None => Buttons::Ok,
+            Some(_) if self.yes == "OK" => Buttons::OkCancel,
+            Some(_) => Buttons::YesNo,
+        }
+    }
+
+    fn sign(&self) -> Sign {
+        match (self.no, &self.then) {
+            (Some(_), _) => Sign::Question,
+            (None, Some(_)) => Sign::Warning,
+            (None, None) => Sign::None,
+        }
     }
 }
 
@@ -133,6 +150,10 @@ impl App {
             && let Some(error) = &self.error
         {
             let text = crate::i18n::dynamic(error).to_owned();
+            if native::ask(t!("Ошибка"), &text, Buttons::Ok, Sign::Warning).is_some() {
+                self.error = None;
+                return;
+            }
             if show(ctx, t!("Ошибка"), &text, "OK", None, None, false).is_some() {
                 self.error = None;
             }
@@ -140,7 +161,10 @@ impl App {
         }
         let Some(message) = self.messages.front_mut() else { return };
         let fresh = std::mem::take(&mut message.fresh);
-        let Some(answer) = show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh) else { return };
+        // Поля ввода у окна сообщения Windows нет.
+        let shown = message.typed.is_none().then(|| native::ask(message.title, &message.text, message.buttons(), message.sign())).flatten();
+        let shown = shown.or_else(|| show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh));
+        let Some(answer) = shown else { return };
         let Some(message) = self.messages.pop_front() else { return };
         self.entered_text = message.typed.unwrap_or_default();
         match message.then {

@@ -36,6 +36,7 @@ pub fn ask(now: [u8; 3]) -> Option<[u8; 3]> {
         Flags: CC_RGBINIT | CC_FULLOPEN,
         ..Default::default()
     };
+    let _hush = crate::native::Hush::new();
     // SAFETY: все указатели ведут в переменные, которые живут до конца вызова, размер указан верно.
     let chosen = unsafe { ChooseColorW(&mut question) }.as_bool();
     if let Ok(mut kept) = OWN.lock() {

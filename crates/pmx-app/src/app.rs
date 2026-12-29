@@ -777,6 +777,12 @@ impl App {
             app.check_updates(false, &cc.egui_ctx);
         }
         if app.settings_path.is_some() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if app.screenshot.is_none()
+                && let Ok(RawWindowHandle::Win32(own)) = cc.window_handle().map(|h| h.as_raw())
+            {
+                sabi_ui::native::set_main(own.hwnd.get());
+            }
             let info = app.gpu.adapter.get_info();
             sabi_ui::crash::note(format!("видеокарта: {} ({}, {:?})", info.name, info.driver_info, info.backend));
             // Обычно такая ошибка закрывает программу. Лучше неверный кадр, чем потерянная модель.

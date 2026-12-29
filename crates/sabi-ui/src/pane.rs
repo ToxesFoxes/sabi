@@ -34,6 +34,18 @@ struct Leader {
 #[derive(Clone, Default)]
 struct Leaders(HashMap<ViewportId, Leader>);
 
+/// Номера открытых окон у Windows.
+#[derive(Clone, Default)]
+struct Handles(HashMap<ViewportId, isize>);
+
+/// Номер окна у Windows, если она его уже показала.
+fn handle(ctx: &egui::Context, id: ViewportId) -> Option<isize> {
+    if id == ViewportId::ROOT {
+        return crate::native::main();
+    }
+    ctx.data(|d| d.get_temp::<Handles>(key("номера"))?.0.get(&id).copied()).filter(|w| crate::native::is_open(*w))
+}
+
 /// Меню «Управление дочерним окном».
 #[derive(Clone, Copy, Default)]
 pub struct Rules {
@@ -115,17 +127,16 @@ fn point(ctx: &egui::Context) {
 
 /// Место отдельного окна для `ViewportBuilder`. `first` — где ему встать в первый раз.
 pub fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() -> Pos2) -> Pos2 {
+    // Своё место окно узнаёт у того же `ctx`: под его замком программа ждала бы саму себя.
+    let known = ctx.data(|d| d.get_temp::<Places>(key("места"))).and_then(|p| p.0.get(&id).copied());
+    let at = known.map_or_else(first, |k| k.asked);
     ctx.data_mut(|d| {
         let owner: Option<ViewportId> = d.get_temp(key("хозяин")).flatten();
         let hand: Hand = d.get_temp(key("мышь")).unwrap_or_default();
         let rules = owner.and_then(|o| d.get_temp::<Leaders>(key("ведущие"))?.0.get(&o).map(|l| l.rules)).unwrap_or_default();
         d.get_temp_mut_or_default::<Shown>(key("список")).0.push(id);
         let places = &mut d.get_temp_mut_or_default::<Places>(key("места")).0;
-        let known = places.get(&id).copied();
-        let mut place = known.unwrap_or_else(|| {
-            let at = first();
-            Place { asked: at, seen: at, owner, closed: true, fresh: true }
-        });
+        let mut place = known.unwrap_or(Place { asked: at, seen: at, owner, closed: true, fresh: true });
         place.owner = owner;
         place.fresh = place.closed;
         if std::mem::take(&mut place.closed) {
@@ -143,6 +154,12 @@ pub fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() -> Pos2) 
 pub fn settle(ctx: &egui::Context) {
     point(ctx);
     let id = ctx.viewport_id();
+    if is_apart(ctx)
+        && handle(ctx, id).is_none()
+        && let Some(window) = ctx.input(|i| i.viewport().title.clone()).and_then(|title| crate::native::meet(&title))
+    {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Handles>(key("номера")).0.insert(id, window));
+    }
     let at = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
     let pull = ctx.data_mut(|d| {
         let hand: Hand = d.get_temp(key("мышь")).unwrap_or_default();
@@ -154,6 +171,11 @@ pub fn settle(ctx: &egui::Context) {
         let rules = leaders.get(&place.owner?)?.rules;
         (place.fresh && rules.cursor && hand.right).then_some(())
     });
+    // Окно, которое показывают без `Window`, забирает хозяина здесь.
+    let owner = ctx.data(|d| d.get_temp::<Places>(key("места"))).and_then(|p| p.0.get(&id)?.owner);
+    if let (Some(window), Some(owner)) = (handle(ctx, id), owner.and_then(|o| handle(ctx, o))) {
+        crate::native::belong(window, Some(owner));
+    }
     if pull.is_some() {
         ctx.send_viewport_cmd(ViewportCommand::CursorPosition(pos2(12.0, -20.0)));
     }
@@ -184,8 +206,8 @@ struct Memory {
     size: Option<Vec2>,
     /// Размер, до которого окно растянули.
     real: Option<Vec2>,
-    /// Главное окно уже стало его хозяином.
-    adopted: bool,
+    /// Окно уже встало на своё место.
+    settled: bool,
 }
 
 #[must_use]
@@ -314,7 +336,7 @@ impl<'a> Window<'a> {
             ctx.data_mut(|d| match d.get_temp::<Memory>(memory) {
                 // Размер остаётся только у окон, которые растягивают.
                 Some(kept) if self.resizable => {
-                    d.insert_temp(memory, Memory { size: kept.real.or(kept.size), adopted: false, ..kept });
+                    d.insert_temp(memory, Memory { size: kept.real.or(kept.size), settled: false, ..kept });
                 }
                 Some(_) => d.remove::<Memory>(memory),
                 None => {}
@@ -324,7 +346,7 @@ impl<'a> Window<'a> {
             put_away(ctx);
             return None;
         }
-        let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None, adopted: false });
+        let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None, settled: false });
         // В окне со своей рамкой содержимое стоит от самого края.
         let bare = self.fixed.is_some() || self.frame.is_some();
         let edge = if bare { Vec2::ZERO } else { vec2(24.0, 16.0) };
@@ -343,7 +365,7 @@ impl<'a> Window<'a> {
             parent + vec2(60.0 + shift * 24.0, 60.0 + shift * 24.0)
         });
         if self.dialog
-            && !kept.adopted
+            && !kept.settled
             && let (Some(size), Some(middle)) = (kept.size, crate::native::middle())
         {
             // Полоса с названием и кромки занимают ещё немного.
@@ -373,20 +395,27 @@ impl<'a> Window<'a> {
                 if kept.size.is_none() && self.fixed.is_none() {
                     ui.set_max_width(self.width.unwrap_or(360.0));
                 }
-                let inner = draw.take().map(|draw| draw(ui));
-                (inner, ui.min_rect().size() + egui::Vec2::splat(margin * 2.0))
+                // Сама панель всегда во всё окно, поэтому меряется вложенная в неё область.
+                let inner = ui.scope(|ui| draw.take().map(|draw| draw(ui)));
+                (inner.inner, inner.response.rect.size() + egui::Vec2::splat(margin * 2.0))
             });
             let (inner, size) = shown.inner;
             let closed = ctx.input(|i| i.viewport().close_requested());
             (inner, size.ceil(), ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()), closed)
         });
-        let adopted = kept.adopted || self.dialog && kept.size.is_some() && crate::native::adopt(&self.title);
+        if let Some(window) = handle(ctx, viewport) {
+            let owner = ctx.data(|d| d.get_temp::<Option<ViewportId>>(key("хозяин"))).flatten();
+            let owner = if self.dialog { Some(ViewportId::ROOT) } else { owner };
+            crate::native::belong(window, owner.and_then(|o| handle(ctx, o)));
+            crate::native::plain(window);
+        }
+        let settled = kept.settled || kept.size.is_some();
         // Окно, размер которого не меняют, держится своего содержимого.
         let size = if self.fixed.is_some() || (self.resizable && kept.size.is_some()) { kept.size } else { Some(size) };
         if size != kept.size {
             ctx.request_repaint();
         }
-        ctx.data_mut(|d| d.insert_temp(memory, Memory { size, real, adopted }));
+        ctx.data_mut(|d| d.insert_temp(memory, Memory { size, real, settled }));
         if closed {
             put_away(ctx);
             if let Some(open) = self.open {
@@ -407,4 +436,16 @@ fn shift_window(ctx: &egui::Context, window: ViewportId, by: Vec2, screen: Optio
         at = pos2(at.x.clamp(0.0, screen.x - half.x), at.y.clamp(0.0, screen.y - half.y));
     }
     ctx.send_viewport_cmd_to(window, ViewportCommand::OuterPosition(at));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_window_may_ask_where_its_parent_is() {
+        let ctx = egui::Context::default();
+        let at = place(&ctx, ViewportId::from_hash_of("проба"), || ctx.input(|i| i.content_rect().min) + vec2(7.0, 9.0));
+        assert_eq!(place(&ctx, ViewportId::from_hash_of("проба"), || unreachable!()), at);
+    }
 }

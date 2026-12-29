@@ -30,24 +30,166 @@ pub fn is_on_screen(_: [f32; 2], _: f32) -> bool {
     true
 }
 
-/// Окно сообщения Windows. `question` — с кнопкой «Отмена». `None` — главного окна нет, спросить некому.
+/// Пока это живо, окна программы не просят перерисовки. Windows показывает окно с вопросом, только когда в очереди
+/// пусто, а winit, занятый кадром, повторяет просьбу без конца: вопрос так и остался бы невидимым.
 #[cfg(windows)]
-pub fn message(title: &str, text: &str, question: bool) -> Option<bool> {
+pub(crate) struct Hush(Vec<windows::Win32::Foundation::HWND>);
+
+#[cfg(windows)]
+impl Hush {
+    const ID: usize = 0x5ab1;
+
+    pub(crate) fn new() -> Self {
+        use windows::Win32::UI::Shell::SetWindowSubclass;
+        let mut own = own_windows();
+        // SAFETY: это окна этого же потока, обработчик живёт всё время работы программы.
+        own.retain(|w| unsafe { SetWindowSubclass(*w, Some(hushed), Self::ID, 0) }.as_bool());
+        Self(own)
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn hushed(
+    window: windows::Win32::Foundation::HWND,
+    message: u32,
+    w: windows::Win32::Foundation::WPARAM,
+    l: windows::Win32::Foundation::LPARAM,
+    _: usize,
+    _: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Graphics::Gdi::ValidateRect;
+    use windows::Win32::UI::{Shell::DefSubclassProc, WindowsAndMessaging::WM_PAINT};
+    // SAFETY: окно и параметры сообщения прислала сама Windows.
+    unsafe {
+        if message == WM_PAINT {
+            let _ = ValidateRect(Some(window), None);
+            return Default::default();
+        }
+        DefSubclassProc(window, message, w, l)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Hush {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Gdi::InvalidateRect;
+        use windows::Win32::UI::Shell::RemoveWindowSubclass;
+        for window in &self.0 {
+            // SAFETY: номера окон этого потока; у закрывшегося вызовы просто не удадутся.
+            unsafe {
+                let _ = RemoveWindowSubclass(*window, Some(hushed), Self::ID);
+                let _ = InvalidateRect(Some(*window), None, false);
+            }
+        }
+    }
+}
+
+/// Кнопки окна сообщения. Подписывает их сама Windows, на своём языке.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Buttons {
+    Ok,
+    OkCancel,
+    YesNo,
+}
+
+/// Значок слева от текста.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sign {
+    None,
+    Question,
+    Warning,
+}
+
+/// Окно сообщения Windows над тем окном, где сейчас работают. `None` — главного окна нет, спросить некому.
+#[cfg(windows)]
+pub fn ask(title: &str, text: &str, buttons: Buttons, sign: Sign) -> Option<bool> {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_OK, MB_OKCANCEL, MessageBoxW};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDOK, IDYES, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MessageBoxW,
+    };
     use windows::core::HSTRING;
     if !has_main() {
         return None;
     }
-    let owner = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
-    let kind = if question { MB_OKCANCEL } else { MB_OK };
-    // SAFETY: строки живут до конца вызова, а главное окно — до конца программы.
-    Some(unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), &HSTRING::from(title), kind) } == IDOK)
+    // SAFETY: у вызова нет условий, он только называет окно этого потока.
+    let active = unsafe { GetActiveWindow() };
+    let owner = if active.is_invalid() { HWND(MAIN.load(Ordering::Relaxed) as *mut _) } else { active };
+    let buttons = match buttons {
+        Buttons::Ok => MB_OK,
+        Buttons::OkCancel => MB_OKCANCEL,
+        Buttons::YesNo => MB_YESNO,
+    };
+    let sign = match sign {
+        Sign::None => MB_OK,
+        Sign::Question => MB_ICONQUESTION,
+        Sign::Warning => MB_ICONWARNING,
+    };
+    let _hush = Hush::new();
+    let _wait = Wait::new(owner);
+    // SAFETY: строки живут до конца вызова, окно-хозяин принадлежит этому же потоку и само за это время не закроется.
+    let answer = unsafe { MessageBoxW(Some(owner), &HSTRING::from(text), &HSTRING::from(title), buttons | sign) };
+    Some(answer == IDOK || answer == IDYES)
 }
 
 #[cfg(not(windows))]
-pub fn message(_: &str, _: &str, _: bool) -> Option<bool> {
+pub fn ask(_: &str, _: &str, _: Buttons, _: Sign) -> Option<bool> {
     None
+}
+
+/// Простое сообщение; `question` — с кнопкой «Отмена».
+pub fn message(title: &str, text: &str, question: bool) -> Option<bool> {
+    ask(title, text, if question { Buttons::OkCancel } else { Buttons::Ok }, Sign::None)
+}
+
+/// Пока это живо, остальные окна программы не принимают щелчков. Хозяина вопроса закрывает и открывает сама Windows.
+#[cfg(windows)]
+struct Wait(Vec<windows::Win32::Foundation::HWND>);
+
+#[cfg(windows)]
+impl Wait {
+    fn new(owner: windows::Win32::Foundation::HWND) -> Self {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let mut others = own_windows();
+        // SAFETY: номера окон этого потока только что получены.
+        others.retain(|w| *w != owner && unsafe { IsWindowVisible(*w).as_bool() && IsWindowEnabled(*w).as_bool() });
+        for window in &others {
+            // SAFETY: то же самое.
+            let _ = unsafe { EnableWindow(*window, false) };
+        }
+        Self(others)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Wait {
+    fn drop(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        for window in &self.0 {
+            // SAFETY: у закрывшегося окна вызов просто не удастся.
+            let _ = unsafe { EnableWindow(*window, true) };
+        }
+    }
+}
+
+/// Все окна верхнего уровня этого потока, и невидимые тоже.
+#[cfg(windows)]
+fn own_windows() -> Vec<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn gather(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: сюда приходит список, переданный ниже, и перебор кончается раньше, чем он исчезнет.
+        unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(window);
+        true.into()
+    }
+    let mut own: Vec<HWND> = Vec::new();
+    // SAFETY: перебор идёт сейчас же, пока список жив.
+    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(gather), LPARAM(&raw mut own as isize)) };
+    own
 }
 
 /// Звук Windows, как после Ctrl+S в MMD.
@@ -100,55 +242,152 @@ pub fn numpad(_: u8) -> Option<bool> {
     None
 }
 
-/// Сделать главное окно хозяином отдельного окна с таким заголовком: оно всегда выше главного,
-/// и на панели задач его нет. Возвращает, нашлось ли окно.
+/// Окна, которые программа уже узнала: у двух видов бывают окна с одним названием.
 #[cfg(windows)]
-pub fn adopt(title: &str) -> bool {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumThreadWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowTextW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_DLGMODALFRAME,
-    };
-    use windows::core::BOOL;
+static KNOWN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
-    struct Search {
-        title: Vec<u16>,
-        found: Option<HWND>,
-    }
-    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
-        // SAFETY: сюда приходит ссылка на `Search`, живущая до конца перебора.
-        let search = unsafe { &mut *(search.0 as *mut Search) };
-        let mut text = [0u16; 512];
-        // SAFETY: размер буфера известен вызову.
-        let length = unsafe { GetWindowTextW(window, &mut text) } as usize;
-        if window.0 as isize != MAIN.load(Ordering::Relaxed) && text[..length] == search.title[..] {
-            search.found = Some(window);
-            return BOOL(0);
-        }
-        BOOL(1)
-    }
-    if !has_main() {
-        return true;
-    }
-    let mut search = Search { title: title.encode_utf16().take(511).collect(), found: None };
-    // SAFETY: перебор идёт сейчас же, пока `search` жив; хозяин — окно этого же потока.
-    unsafe {
-        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(look), LPARAM(&raw mut search as isize));
-        if let Some(window) = search.found {
-            SetWindowLongPtrW(window, GWLP_HWNDPARENT, MAIN.load(Ordering::Relaxed));
-            // У окон-диалогов нет значка слева от названия.
-            SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_DLGMODALFRAME.0 as isize);
-            let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
-            let _ = SetWindowPos(window, None, 0, 0, 0, 0, still);
-        }
-    }
-    search.found.is_some()
+/// Номер главного окна.
+pub fn main() -> Option<isize> {
+    has_main().then(|| MAIN.load(Ordering::Relaxed))
+}
+
+/// Окно ещё не закрыто.
+#[cfg(windows)]
+pub fn is_open(window: isize) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsWindow};
+    // SAFETY: вызов принимает любой номер.
+    unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool()
 }
 
 #[cfg(not(windows))]
-pub fn adopt(_: &str) -> bool {
-    true
+pub fn is_open(_: isize) -> bool {
+    false
+}
+
+/// Найти только что открытое окно по названию. Во второй раз то же окно не находится.
+#[cfg(windows)]
+pub fn meet(title: &str) -> Option<isize> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON, WM_SETICON};
+    let main = main()?;
+    let wanted: Vec<u16> = title.encode_utf16().take(511).collect();
+    let mut known = KNOWN.lock().ok()?;
+    known.retain(|w| is_open(*w));
+    let found = own_windows().into_iter().find(|w| {
+        let mut text = [0u16; 512];
+        let number = w.0 as isize;
+        // SAFETY: размер буфера известен вызову.
+        let length = unsafe { GetWindowTextW(*w, &mut text) } as usize;
+        number != main && !known.contains(&number) && text[..length] == wanted[..]
+    })?;
+    let owner = windows::Win32::Foundation::HWND(main as *mut _);
+    // SAFETY: оба окна принадлежат этому потоку; значок живёт, пока открыто главное окно, то есть дольше остальных.
+    unsafe {
+        let _ = SetWindowSubclass(found, Some(parting), 0x5ab2, 0);
+        for size in [ICON_SMALL, ICON_BIG] {
+            let icon = SendMessageW(owner, WM_GETICON, Some(WPARAM(size as usize)), None);
+            if icon.0 != 0 {
+                SendMessageW(found, WM_SETICON, Some(WPARAM(size as usize)), Some(LPARAM(icon.0)));
+            }
+        }
+    }
+    known.push(found.0 as isize);
+    Some(found.0 as isize)
+}
+
+#[cfg(not(windows))]
+pub fn meet(_: &str) -> Option<isize> {
+    None
+}
+
+/// Windows закрывает вместе с окном всё, что ему принадлежит, а winit об этом не знает. Поэтому перед самым закрытием
+/// окно отпускает свои дочерние.
+#[cfg(windows)]
+unsafe extern "system" fn parting(
+    window: windows::Win32::Foundation::HWND,
+    message: u32,
+    w: windows::Win32::Foundation::WPARAM,
+    l: windows::Win32::Foundation::LPARAM,
+    _: usize,
+    _: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use std::sync::LazyLock;
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWLP_HWNDPARENT, GetWindow, RegisterWindowMessageW, SetWindowLongPtrW};
+    use windows::core::w;
+    // SAFETY: имя сообщения — постоянная строка. Этим сообщением winit просит окно закрыться.
+    static LAST: LazyLock<u32> = LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("Winit::DestroyMsg")) });
+    // SAFETY: окно и параметры сообщения прислала сама Windows, остальные окна — этого же потока.
+    unsafe {
+        if message == *LAST {
+            for child in own_windows() {
+                if GetWindow(child, GW_OWNER).is_ok_and(|o| o == window) && !is_service(child) {
+                    SetWindowLongPtrW(child, GWLP_HWNDPARENT, 0);
+                }
+            }
+        }
+        DefSubclassProc(window, message, w, l)
+    }
+}
+
+/// Окно самой Windows при нашем: ввод иероглифов, подсказки.
+#[cfg(windows)]
+fn is_service(window: windows::Win32::Foundation::HWND) -> bool {
+    KNOWN.lock().is_ok_and(|known| !known.contains(&(window.0 as isize)))
+}
+
+/// Отдать окно хозяину: оно всегда выше него, сворачивается вместе с ним и не занимает панель задач.
+#[cfg(windows)]
+pub fn belong(window: isize, owner: Option<isize>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWLP_HWNDPARENT, GetWindow, SetWindowLongPtrW};
+    let window = HWND(window as *mut _);
+    let owner = owner.unwrap_or(0);
+    // SAFETY: окна принадлежат этому потоку, а у закрытого вызовы просто не удадутся.
+    unsafe {
+        if GetWindow(window, GW_OWNER).map_or(0, |o| o.0 as isize) != owner {
+            SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner);
+            refresh(window);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn belong(_: isize, _: Option<isize>) {}
+
+/// Убрать значок слева от названия, как у диалогов.
+#[cfg(windows)]
+pub fn plain(window: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, SendMessageW, SetWindowLongPtrW, WM_SETICON, WS_EX_DLGMODALFRAME,
+    };
+    let window = HWND(window as *mut _);
+    // SAFETY: то же, что у `belong`.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        let wanted = style | WS_EX_DLGMODALFRAME.0 as isize;
+        if style != wanted {
+            for size in [ICON_SMALL, ICON_BIG] {
+                SendMessageW(window, WM_SETICON, Some(WPARAM(size as usize)), Some(LPARAM(0)));
+            }
+            SetWindowLongPtrW(window, GWL_EXSTYLE, wanted);
+            refresh(window);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn plain(_: isize) {}
+
+/// Windows замечает новый стиль окна только после такой просьбы.
+#[cfg(windows)]
+fn refresh(window: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+    let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    // SAFETY: место и размер не меняются, а у закрытого окна вызов просто не удастся.
+    let _ = unsafe { SetWindowPos(window, None, 0, 0, 0, 0, still) };
 }
 
 /// Середина рабочей части экрана, на котором стоит главное окно, в точках экрана.

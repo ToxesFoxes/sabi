@@ -20,6 +20,7 @@ pmx-effect = { path = "../pmx-effect" }
 pmx-physics = { path = "../pmx-physics" }
 pmx-script = { path = "../pmx-script" }
 pmx-render = { path = "../pmx-render" }
+raw-window-handle = "0.6"
 rfd = "0.17.2"
 sabi-report = { path = "../sabi-report" }
 sabi-avi = { path = "../sabi-avi" }
