@@ -1,5 +1,7 @@
 //! Отрисовка без окна: в память, чтобы сохранить картинку в файл.
 
+use std::sync::Mutex;
+
 use crate::camera::Camera;
 use crate::gpu::{COLOR_FORMAT, FrameSettings, ModelGpu, RenderTarget, Renderer};
 
@@ -10,22 +12,36 @@ pub struct Headless {
     pub adapter_name: String,
 }
 
-impl Headless {
-    pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+/// Открытая видеокарта, одна на программу: драйвер NVIDIA порой зависает, если одно устройство закрывают,
+/// пока открывают другое.
+static OPENED: Mutex<Option<(wgpu::Device, wgpu::Queue, String)>> = Mutex::new(None);
+
+fn open() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+    let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ready) = &*opened {
+        return Ok(ready.clone());
+    }
+    let instance = wgpu::Instance::default();
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
         .map_err(|e| format!("не найдена видеокарта: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("pmx-render"),
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("не удалось открыть видеокарту: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("pmx-render"),
+        required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("не удалось открыть видеокарту: {e}"))?;
+    Ok(opened.insert((device, queue, adapter.get_info().name)).clone())
+}
+
+impl Headless {
+    pub fn new() -> Result<Self, String> {
+        let (device, queue, adapter_name) = open()?;
         let renderer = Renderer::new(&device, &queue);
-        Ok(Self { adapter_name: adapter.get_info().name, device, queue, renderer })
+        Ok(Self { adapter_name, device, queue, renderer })
     }
 
     /// Наибольшая сторона текстуры, которую примет видеокарта.

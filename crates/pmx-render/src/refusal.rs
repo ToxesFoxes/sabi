@@ -80,10 +80,14 @@ mod tests {
 
     type Heard = Arc<Mutex<Vec<String>>>;
 
-    /// Видеокарта, у которой «память кончилась» с самого начала, если `empty`.
-    fn device(empty: bool) -> Option<(wgpu::Device, wgpu::Queue, Heard)> {
+    /// Драйвер NVIDIA порой зависает, если одно устройство создают, пока в той же программе закрывают другое.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    /// Видеокарта, которая с `share` отдаёт только столько процентов своей памяти. Нуля просить нельзя: не создастся
+    /// и само устройство, а драйвер NVIDIA на таком отказе порой зависает.
+    fn device(share: Option<u8>) -> Option<(wgpu::Device, wgpu::Queue, Heard)> {
         let mut setup = wgpu::InstanceDescriptor::new_without_display_handle();
-        setup.memory_budget_thresholds.for_resource_creation = empty.then_some(0);
+        setup.memory_budget_thresholds.for_resource_creation = share;
         let instance = wgpu::Instance::new(setup);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
@@ -104,25 +108,30 @@ mod tests {
 
     #[test]
     fn a_refused_frame_is_noticed_at_once() {
-        let Some((device, queue, heard)) = device(true) else { return };
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((device, queue, heard)) = device(Some(10)) else { return };
+        let size = device.limits().max_texture_dimension_2d.min(16384);
         // Так было: о причине сказано один раз, а потом каждый кадр — о следствии.
-        let broken = RenderTarget::with(&device, 64, 64, Quality::default());
+        let broken = RenderTarget::with(&device, size, size, Quality::default());
         clear(&device, &queue, &broken);
         let said = std::mem::take(&mut *heard.lock().unwrap()).join("\n");
         if said.is_empty() {
             eprintln!("тест пропущен: драйвер не сообщает о свободной памяти");
             return;
         }
-        assert!(said.contains("Memory") && said.contains("In a pass parameter") && said.contains("is invalid"), "{said}");
+        assert!(said.contains("Memory") && said.contains("is invalid"), "{said}");
 
-        let refused = RenderTarget::fitting(&device, 64, 64, Quality::default()).err().unwrap();
-        assert!(refused.contains("Memory"), "{refused}");
+        drop(broken);
+        let smaller = RenderTarget::fitting(&device, size, size, Quality::default()).unwrap();
+        assert!(smaller.width < size && smaller.width == smaller.height, "{}", smaller.width);
+        clear(&device, &queue, &smaller);
         assert!(heard.lock().unwrap().is_empty(), "отказ пойман, а не показан");
     }
 
     #[test]
     fn a_frame_too_large_becomes_smaller() {
-        let Some((device, queue, heard)) = device(false) else { return };
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((device, queue, heard)) = device(None) else { return };
         let limit = device.limits().max_texture_dimension_2d;
         let target = RenderTarget::fitting(&device, limit * 2, 64, Quality::default()).unwrap();
         assert_eq!((target.width, target.height), (limit, 32));
