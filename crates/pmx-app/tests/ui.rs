@@ -4808,16 +4808,32 @@ fn legacy_windows_mask_show_and_select_like_pmx_editor() {
     let masked = |h: &Harness<'_, App>| h.state().hidden().1.iter().filter(|m| **m).count();
     assert_eq!(masked(&harness), total);
     shot(&mut harness, "маскировка");
-    click(&mut harness, "+");
-    assert_eq!(masked(&harness), 0);
+    press(&mut harness, Role::CheckBox, "0: центр");
+    let held = |bone: i32, p: &mmd_format::pmx::Pmx| {
+        let strong = |v: &&mmd_format::pmx::Vertex| pmx_doc::weights::influences(&v.skinning).iter().any(|(b, w)| *b == bone && *w >= 0.5);
+        p.vertices.iter().filter(strong).count()
+    };
+    assert_eq!(masked(&harness), total - held(0, pmx(&harness)), "слабее половины — не в счёт");
     press(&mut harness, Role::RadioButton, "Матер");
+    shot(&mut harness, "маскировка-2");
+    // Материал прячет и свои вершины; «±» убирает материалы выбранных граней, «−» обращает отметки.
+    press(&mut harness, Role::CheckBox, "1: кожа");
+    assert_eq!(harness.state().hidden().0, [false, true]);
+    assert_eq!(masked(&harness), 1);
     click(&mut harness, "-");
+    assert_eq!(harness.state().hidden().0, [true, false]);
+    click(&mut harness, "+");
+    assert_eq!(harness.state().hidden().0, [false, false]);
+    harness.get_by_role_and_label(Role::CheckBox, "1: кожа").click_secondary();
+    harness.run();
+    shot(&mut harness, "маскировка-меню");
+    press(&mut harness, Role::Button, "Отменить выбор");
     assert!(harness.state().hidden().0.iter().all(|h| *h));
     click(&mut harness, "Показ");
     assert!(harness.state().hidden().0.iter().all(|h| !h), "отжатый «Показ» показывает всё");
     click(&mut harness, "Показ");
     assert!(harness.state().hidden().0.iter().all(|h| *h), "и помнит отметки");
-    press(&mut harness, Role::RadioButton, "Без маски");
+    press(&mut harness, Role::RadioButton, "Нормально");
     assert!(harness.state().hidden().0.iter().all(|h| !h));
     run(&mut harness, "Маскировка…");
 
@@ -5112,14 +5128,12 @@ fn legacy_weight_window_paints_picks_and_draws_a_transition() {
     legacy(&mut harness);
     harness.state_mut().pick_vertices([]);
     run(&mut harness, "Кисть весов");
-    shot(&mut harness, "вес-1");
+    press(&mut harness, Role::Button, "Пуск");
     press(&mut harness, Role::Button, "50");
+    shot(&mut harness, "вес-1");
     // Shift+щелчок берёт кость.
     let place = at(&harness, pmx(&harness).bones[1].position);
     clicks(&mut harness, place, 1, Modifiers::SHIFT, eframe::egui::PointerButton::Primary);
-    fill(&mut harness, "Радиус кисти", "12");
-    harness.key_press(Key::Enter);
-    harness.run();
     let spot = pmx(&harness).vertices[0].position;
     let place = at(&harness, spot);
     let before = harness.state().document().unwrap().revision();
@@ -5128,18 +5142,29 @@ fn legacy_weight_window_paints_picks_and_draws_a_transition() {
     assert_eq!(harness.state().document().unwrap().undo_label(), Some("Кисть весов"));
     let near: Vec<f32> = pmx(&harness).vertices.iter().filter(|v| v.position == spot).map(|v| weight_of(&v.skinning, 1)).collect();
     assert!(near.iter().any(|w| (w - 0.5).abs() < 1e-3), "{near:?}");
-    // Четыре кости и переход.
+    assert!(near.iter().all(|w| (w - 0.5).abs() < 1e-3), "{near:?}");
+    // Пипетка берёт вес вершины под курсором.
+    press(&mut harness, Role::Button, "100");
+    clicks(&mut harness, place, 1, Modifiers::COMMAND, eframe::egui::PointerButton::Primary);
+    clicks(&mut harness, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    let near: Vec<f32> = pmx(&harness).vertices.iter().filter(|v| v.position == spot).map(|v| weight_of(&v.skinning, 1)).collect();
+    assert!(near.iter().all(|w| (w - 0.5).abs() < 1e-3), "{near:?}");
+    // Четыре кости и переход. На UV переходят, только остановив рисование.
     press(&mut harness, Role::Button, "Четыре кости сразу");
+    press(&mut harness, Role::Button, "50");
     shot(&mut harness, "вес-4");
+    press(&mut harness, Role::Button, "Пуск");
     press(&mut harness, Role::Button, "Дополнительные UV");
     shot(&mut harness, "вес-uv");
     press(&mut harness, Role::Button, "Переход вдоль линии");
+    press(&mut harness, Role::Button, "Пуск");
     shot(&mut harness, "вес-переход");
     let all = pmx(&harness).vertices.len();
     harness.state_mut().pick_vertices(0..all);
     let heights: Vec<f32> = pmx(&harness).vertices.iter().map(|v| v.position[1]).collect();
     let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
-    let (from, to) = (at(&harness, [0.0, low, 0.0]), at(&harness, [0.0, high, 0.0]));
+    // «↑»: полный вес там, откуда ведут.
+    let (from, to) = (at(&harness, [0.0, high, 0.0]) - vec2(0.0, 6.0), at(&harness, [0.0, low, 0.0]) + vec2(0.0, 6.0));
     drag(&mut harness, from, to);
     let p = pmx(&harness);
     let own = |edge: f32| p.vertices.iter().filter(move |v| (v.position[1] - edge).abs() < 1e-4);
@@ -5162,15 +5187,45 @@ fn legacy_selection_helper_and_morph_sliders_work() {
     harness.run();
     press(&mut harness, Role::Button, "Выбр");
     assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
+    // Набор: имя спрашивают, а выбранный в списке набор сразу выбирается в 3D-виде.
+    press(&mut harness, Role::Button, " + ");
+    press(&mut harness, Role::Button, "OK");
+    harness.state_mut().pick_vertices([3]);
+    harness.run();
+    press(&mut harness, Role::Button, "Загрузить");
+    press(&mut harness, Role::Button, " + ");
+    press(&mut harness, Role::Button, "OK");
+    press(&mut harness, Role::ComboBox, "Готовый набор");
+    press(&mut harness, Role::Button, "0 : Шаблон 1");
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
+    // Строка списка выбирает вершину и даёт позицию, на которую встаёт выбранное.
+    let row = harness.get_all_by_role(Role::ListBoxOption).last().unwrap().rect().center();
+    clicks(&mut harness, row, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    assert_eq!(harness.state().selected_vertices(), [2]);
+    shot(&mut harness, "помощник-набор");
+    let place = pmx(&harness).vertices[2].position;
+    harness.state_mut().pick_vertices([0]);
+    harness.run();
+    run(&mut harness, "Поставить на позицию помощника: X");
+    let own = pmx(&harness).vertices[0].position;
+    assert_eq!((own[0], own[1]), (place[0], 0.0));
+    run(&mut harness, "Поставить как главный");
+    assert_eq!(pmx(&harness).vertices[0].position, own, "первая из собранных — она сама");
+    undo(&mut harness);
     run(&mut harness, "Наборы выбора…");
 
+    harness.state_mut().set_physics(false);
     run(&mut harness, "Регулятор морфа…");
+    let count = pmx(&harness).morphs.len();
+    press(&mut harness, Role::Button, "Правка");
+    press(&mut harness, Role::Button, "Выбрать всё");
     shot(&mut harness, "регулятор-морфа");
     let name = format!("Сила: {}", pmx(&harness).morphs[0].name);
     fill(&mut harness, &name, "0.5");
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(harness.state().morph_weight(0), 0.5);
+    // Отмеченные ходят вместе.
+    assert!((0..count).all(|m| harness.state().morph_weight(m) == 0.5));
 }
 
 #[test]
@@ -5264,13 +5319,48 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     let mut harness = open(&fixture.path, "vertices");
     legacy(&mut harness);
     run(&mut harness, "Имена…");
-    press(&mut harness, Role::Button, "Словарь");
-    shot(&mut harness, "коррекция-имён");
-    press(&mut harness, Role::RadioButton, "Послед.");
+    shot(&mut harness, "имена-1");
+    let first = pmx(&harness).clone();
+    let area = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "Имена по строкам").value().unwrap();
+    let steps = |h: &Harness<'_, App>| h.state().document().unwrap().undo_steps();
+    let before = steps(&harness);
+    // Замена: пары в кавычках; пустое и незнакомое не трогается.
     press(&mut harness, Role::Button, "Имена");
-    fill(&mut harness, "Имена по строкам", " новая");
+    assert_eq!(area(&harness), "\"центр\", \"центр\"\n\"голова\", \"голова\"\n");
+    fill(&mut harness, "Имена по строкам", "\"центр\", \"ось, главная\"");
+    // Первая пара для имени главнее следующих, так что новая строка ничего не меняет.
     press(&mut harness, Role::Button, "Пуск");
-    assert!(pmx(&harness).bones.last().unwrap().name.ends_with(" новая"), "{:?}", pmx(&harness).bones.last().unwrap().name);
+    press(&mut harness, Role::Button, "Да");
+    press(&mut harness, Role::Button, "OK");
+    assert_eq!(pmx(&harness).bones[0].name, "центр");
+    // Подряд: имена с новой строки.
+    press(&mut harness, Role::RadioButton, "Послед.");
+    press(&mut harness, Role::RadioButton, "EN");
+    press(&mut harness, Role::Button, "Словарь");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(area(&harness).lines().count(), 2);
+    shot(&mut harness, "имена-2");
+    for list in ["Кости", "Мат."] {
+        press(&mut harness, Role::RadioButton, list);
+        press(&mut harness, Role::Button, "Словарь");
+        press(&mut harness, Role::Button, "Да");
+        press(&mut harness, Role::Button, "Пуск");
+        press(&mut harness, Role::Button, "Да");
+        press(&mut harness, Role::Button, "OK");
+    }
+    assert_eq!(pmx(&harness).materials[1].name_en, "кожа");
+    assert!(!pmx(&harness).bones[1].name_en.is_empty());
+    assert_eq!(steps(&harness), before + 1, "всё, что сделало окно, — один шаг");
+    // Имена привязок — из каркасов; «Сброс» возвращает модель целиком.
+    press(&mut harness, Role::RadioButton, "Каркс");
+    press(&mut harness, Role::Button, "Правка");
+    shot(&mut harness, "имена-меню");
+    press(&mut harness, Role::Button, "Имя кости из каркаса");
+    assert_eq!(area(&harness).lines().count(), first.rigid_bodies.len());
+    press(&mut harness, Role::Button, "Правка");
+    press(&mut harness, Role::Button, "Сброс");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(pmx(&harness), &first);
     run(&mut harness, "Закрыть дополнительные окна");
     harness.run();
 
@@ -5333,8 +5423,12 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     harness.state_mut().run_command("Закрыть дополнительные окна", &ctx);
     harness.run();
     run(&mut harness, "Закрыть дополнительные окна");
+    harness.state_mut().select_many(pmx_doc::ops::List::Materials, &[0]);
     run(&mut harness, "Просмотр текстуры…");
     shot(&mut harness, "просмотр-текстур");
+    press(&mut harness, Role::Button, "Вид");
+    press(&mut harness, Role::Button, "Размер");
+    shot(&mut harness, "просмотр-меню");
 }
 
 #[test]
@@ -5401,15 +5495,21 @@ fn legacy_pose_slider_walks_between_two_poses() {
     legacy(&mut harness);
     harness.state_mut().set_physics(false);
     run(&mut harness, "Регулятор поз…");
-    press(&mut harness, Role::Button, "Поза А");
+    harness.state_mut().enter_pose();
     harness.state_mut().set_pose(1, [2.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
     harness.run();
+    press(&mut harness, Role::Button, "Правка");
+    press(&mut harness, Role::Button, "Применить позу Б");
+    press(&mut harness, Role::Button, "Да");
+    let shift = |h: &Harness<'_, App>| h.state().pose_of(1).unwrap().0[0];
+    press(&mut harness, Role::Button, "Поза А");
+    assert_eq!(shift(&harness), 0.0);
     press(&mut harness, Role::Button, "Поза Б");
+    assert_eq!(shift(&harness), 2.0);
     shot(&mut harness, "регулятор-поз");
     let slider = harness.get_by_role_and_label(Role::Slider, "От А до Б").rect();
     clicks(&mut harness, slider.center(), 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
-    let (shift, _) = harness.state().pose_of(1).unwrap();
-    assert!((shift[0] - 1.0).abs() < 0.1, "{shift:?}");
+    assert!((shift(&harness) - 1.0).abs() < 0.1, "{}", shift(&harness));
 }
 
 /// Списки прежнего вида живут своей жизнью: 3D-вид меняет в них строку, только когда выбран один объект.

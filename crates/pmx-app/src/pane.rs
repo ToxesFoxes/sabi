@@ -184,6 +184,7 @@ pub(crate) struct Window<'a> {
     height: Option<f32>,
     fixed: Option<Vec2>,
     frame: Option<egui::Frame>,
+    wanted: Option<Vec2>,
 }
 
 impl<'a> Window<'a> {
@@ -199,6 +200,7 @@ impl<'a> Window<'a> {
             height: None,
             fixed: None,
             frame: None,
+            wanted: None,
         }
     }
 
@@ -244,6 +246,12 @@ impl<'a> Window<'a> {
         self
     }
 
+    /// Размер, который растягиваемое окно принимает сейчас же.
+    pub fn wanted(mut self, size: Option<Vec2>) -> Self {
+        self.wanted = size;
+        self
+    }
+
     pub fn frame(mut self, frame: egui::Frame) -> Self {
         self.frame = Some(frame);
         self
@@ -266,7 +274,7 @@ impl<'a> Window<'a> {
         if let Some(height) = self.height {
             window = window.default_height(height);
         }
-        if let Some(size) = self.fixed {
+        if let Some(size) = self.fixed.or(self.wanted) {
             window = window.fixed_size(size);
         }
         if let Some(frame) = self.frame {
@@ -290,9 +298,18 @@ impl<'a> Window<'a> {
             put_away(ctx);
             return None;
         }
-        let kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None });
-        let first = vec2(self.width.unwrap_or(360.0) + 24.0, self.height.map_or(700.0, |h| h + 16.0));
+        let mut kept = ctx.data(|d| d.get_temp::<Memory>(memory)).unwrap_or(Memory { size: self.fixed, real: None });
+        // В окне со своей рамкой содержимое стоит от самого края.
+        let bare = self.fixed.is_some() || self.frame.is_some();
+        let edge = if bare { Vec2::ZERO } else { vec2(24.0, 16.0) };
+        let first = vec2(self.width.unwrap_or(360.0), self.height.unwrap_or(684.0)) + edge;
         let viewport = ViewportId(id);
+        if let Some(size) = self.wanted {
+            if kept.size.is_some() {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(size));
+            }
+            kept.size = Some(size);
+        }
         let place = place(ctx, viewport, || {
             // Окна встают над главным, со сдвигом, чтобы не закрывать друг друга целиком.
             let parent = ctx.input(|i| i.viewport().outer_rect).map_or(pos2(60.0, 60.0), |r| r.min);
@@ -312,7 +329,7 @@ impl<'a> Window<'a> {
             let ctx = ui.ctx().clone();
             settle(&ctx);
             let fill = ctx.style_of(ctx.theme()).visuals.panel_fill;
-            let margin = if self.fixed.is_some() { 0.0 } else { 8.0 };
+            let margin = if bare { 0.0 } else { 8.0 };
             let frame = egui::Frame::new().fill(fill).inner_margin(margin);
             let shown = egui::CentralPanel::no_frame().frame(frame).show(ui, |ui| {
                 if kept.size.is_none() && self.fixed.is_none() {

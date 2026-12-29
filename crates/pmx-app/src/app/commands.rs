@@ -8,6 +8,7 @@ use pmx_doc::{assist, tags};
 use pmx_render::Shading;
 
 use super::classic::OnBones;
+use super::form::texture::Role;
 use super::select::{Build, SelectTool};
 use super::*;
 use crate::settings::Module;
@@ -270,10 +271,10 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Skeleton, P::Skeleton, "Убрать локальные оси", "Кость вращается по осям модели", "", when::bones, |a, _| a.on_bones("Убрать локальные оси", |p, b| { bones::clear_local_axes(p, b); b.to_vec() })),
     c(M::Skeleton, P::Skeleton, "Закрепить ось вращения", "Кость вращается только вокруг себя — для костей скручивания", "", when::bones, |a, _| a.on_bones("Закрепить ось вращения", |p, b| { bones::fix_axis(p, b); b.to_vec() })),
     c(M::Skeleton, P::Skeleton, "Зеркальная пара", "Создать или поправить кости, тела и соединения с другой стороны", "", |a| when::bones(a) || when::bodies(a) || when::some(a, List::Joints), |a, _| a.mirror_objects()).below(),
-    c(M::Skeleton, P::Skeleton, "Поставить как главный", "Выбранные кости, тела или соединения встают на место главного из них", "", when::model, |a, _| a.align_objects([true; 3])).below(),
-    c(M::Skeleton, P::Skeleton, "Поставить как главный: X", "То же, но только по оси X", "", when::model, |a, _| a.align_objects([true,false,false])),
-    c(M::Skeleton, P::Skeleton, "Поставить как главный: Y", "То же, но только по оси Y", "", when::model, |a, _| a.align_objects([false,true,false])),
-    c(M::Skeleton, P::Skeleton, "Поставить как главный: Z", "То же, но только по оси Z", "", when::model, |a, _| a.align_objects([false,false,true])),
+    c(M::Skeleton, P::Skeleton, "Поставить как главный", "Выбранные кости, тела или соединения встают на место главного из них", "", when::model, |a, _| if a.legacy() { a.put_by_guide([true; 3], true) } else { a.align_objects([true; 3]) }).below(),
+    c(M::Skeleton, P::Skeleton, "Поставить как главный: X", "То же, но только по оси X", "", when::model, |a, _| if a.legacy() { a.put_by_guide([true,false,false], true) } else { a.align_objects([true,false,false]) }),
+    c(M::Skeleton, P::Skeleton, "Поставить как главный: Y", "То же, но только по оси Y", "", when::model, |a, _| if a.legacy() { a.put_by_guide([false,true,false], true) } else { a.align_objects([false,true,false]) }),
+    c(M::Skeleton, P::Skeleton, "Поставить как главный: Z", "То же, но только по оси Z", "", when::model, |a, _| if a.legacy() { a.put_by_guide([false,false,true], true) } else { a.align_objects([false,false,true]) }),
 
     // ── Морф ──
     c(M::Morphs, P::Morphs, "Объединить, складывая", "Выбранные морфы одного вида становятся одним: смещения складываются", "", when::morphs, |a, _| a.join_morphs(true)),
@@ -327,9 +328,9 @@ pub(crate) const COMMANDS: &[Command] = &[
 
     // ── Вид ──
     c(M::View, P::Uv, "Развёртка UV…", "Окно с текстурными координатами материала поверх его текстуры: точки можно выбирать, двигать, вращать и растягивать", "U", when::model, |a, _| a.open_uv()),
-    c(M::View, P::Uv, "Просмотр текстуры…", "Картинка выбранной текстуры или материала крупно", "", when::model, |a, _| a.view_texture(|m| m.texture)),
-    c(M::View, P::Uv, "Просмотр сферы…", "Картинка сферы выбранного материала", "", when::model, |a, _| a.view_texture(|m| m.sphere)),
-    c(M::View, P::Uv, "Просмотр toon…", "Картинка toon выбранного материала", "", when::model, |a, _| a.view_texture(|m| match m.toon { pmx::Toon::Texture(i) => i, _ => pmx::NONE })),
+    c(M::View, P::Uv, "Просмотр текстуры…", "Картинка выбранной текстуры или материала крупно", "", when::model, |a, _| if a.legacy() { a.toggle_viewer(Role::Texture) } else { a.view_texture(|m| m.texture) }).switch(|a| a.viewer_shown(Role::Texture)),
+    c(M::View, P::Uv, "Просмотр сферы…", "Картинка сферы выбранного материала", "", when::model, |a, _| if a.legacy() { a.toggle_viewer(Role::Sphere) } else { a.view_texture(|m| m.sphere) }).switch(|a| a.viewer_shown(Role::Sphere)),
+    c(M::View, P::Uv, "Просмотр toon…", "Картинка toon выбранного материала", "", when::model, |a, _| if a.legacy() { a.toggle_viewer(Role::Toon) } else { a.view_texture(|m| match m.toon { pmx::Toon::Texture(i) => i, _ => pmx::NONE }) }).switch(|a| a.viewer_shown(Role::Toon)),
     c(M::View, P::Core, "Следить за текстурами", "Перечитывать картинки, когда меняются их файлы", "", when::always, |a, _| { a.settings.watch_textures ^= true; a.store_settings(); }).switch(|a| a.settings.watch_textures),
     c(M::View, P::Core, "Измерения", "Размеры выбранного и расстояния между точками", "", when::model, |a, _| a.windows.measure ^= true).switch(|a| a.windows.measure),
     c(M::View, P::Core, "Четыре вида", "Спереди, сбоку, сверху и в перспективе сразу", "F4", when::always, |a, _| { a.quad ^= true; a.frame_sides = true; }).switch(|a| a.quad).below(),
@@ -407,6 +408,10 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Core, "Поставить в скопированное место: X", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true, false, false])),
     c(M::Classic, P::Core, "Поставить в скопированное место: Y", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([false, true, false])),
     c(M::Classic, P::Core, "Поставить в скопированное место: Z", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([false, false, true])),
+    c(M::Classic, P::Core, "Поставить на позицию помощника", "Всё выбранное в 3D-виде встаёт на позицию из «Помощника выделения»", "", |a| a.legacy() && when::model(a), |a, _| a.put_by_guide([true; 3], false)),
+    c(M::Classic, P::Core, "Поставить на позицию помощника: X", "Всё выбранное в 3D-виде встаёт на позицию из «Помощника выделения»", "", |a| a.legacy() && when::model(a), |a, _| a.put_by_guide([true, false, false], false)),
+    c(M::Classic, P::Core, "Поставить на позицию помощника: Y", "Всё выбранное в 3D-виде встаёт на позицию из «Помощника выделения»", "", |a| a.legacy() && when::model(a), |a, _| a.put_by_guide([false, true, false], false)),
+    c(M::Classic, P::Core, "Поставить на позицию помощника: Z", "Всё выбранное в 3D-виде встаёт на позицию из «Помощника выделения»", "", |a| a.legacy() && when::model(a), |a, _| a.put_by_guide([false, false, true], false)),
     c(M::Classic, P::Core, "Поставить в место из буфера", "Три числа из буфера обмена — место для выбранного", "", when::model, |a, x| a.put_at_clipboard(x)),
     c(M::Classic, P::Core, "Оставить самое близкое", "Из выбранного остаётся только ближайшее к камере", "", when::model, |a, _| a.keep_nearest(true)),
     c(M::Classic, P::Core, "Оставить ближние к камере", "Из выбранного остаётся ближняя к камере половина", "", when::model, |a, _| a.keep_nearest(false)),

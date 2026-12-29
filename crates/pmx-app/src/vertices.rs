@@ -20,25 +20,6 @@ pub enum BrushMode {
     Blend,
     /// Сглаживает веса всех костей по соседям сетки.
     Smooth,
-    /// Сразу ставит вес поля «Вес», одинаково по всему кругу.
-    Fill,
-    /// Привязывает к четырём заданным костям с заданными долями.
-    Four,
-    /// Вес плавно меняется вдоль проведённой линии.
-    Line,
-    /// Красит не вес, а дополнительные UV.
-    Uv,
-}
-
-/// Как кисть накладывает значение на дополнительные UV.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UvBlend {
-    #[default]
-    Replace,
-    Add,
-    Multiply,
-    /// Четвёртое число — непрозрачность.
-    Mix,
 }
 
 const BRUSH_MODES: [(BrushMode, &str); 4] = [
@@ -74,20 +55,6 @@ pub struct VertexTools {
     pub brush_radius: f32,
     /// Сила одного мазка в середине кисти.
     pub brush_strength: f32,
-    /// Кисть трогает только вершины, у которых уже есть вес кости, или только выбранные.
-    pub only_weighted: bool,
-    pub only_chosen: bool,
-    /// Закрашенное становится QDEF.
-    pub qdef: bool,
-    /// Кости и доли кисти «четыре кости».
-    pub four: [(i32, f32); 4],
-    pub only_two: bool,
-    /// Вес в начале и в конце линии.
-    pub range: [f32; 2],
-    pub uv_channel: usize,
-    pub uv_value: [f32; 4],
-    pub uv_blend: UvBlend,
-    pub uv_limit: bool,
     /// Средние веса выбранных вершин и то, для чего они посчитаны.
     shares: Option<((u64, u64), Shares)>,
     /// Где поставлен последний мазок и номер прохода кисти: проход — один шаг отмены.
@@ -116,47 +83,12 @@ impl Default for VertexTools {
             brush_mode: BrushMode::Add,
             brush_radius: 40.0,
             brush_strength: 0.2,
-            only_weighted: false,
-            only_chosen: false,
-            qdef: false,
-            four: [(-1, 1.0), (-1, 0.0), (-1, 0.0), (-1, 0.0)],
-            only_two: false,
-            range: [0.0, 1.0],
-            uv_channel: 0,
-            uv_value: [1.0, 1.0, 1.0, 1.0],
-            uv_blend: UvBlend::Replace,
-            uv_limit: true,
             shares: None,
             last_dab: None,
             stroke: 0,
             mirror_tolerance: 0.01,
         }
     }
-}
-
-impl VertexTools {
-    /// Наложить значение кисти на набор UV.
-    pub fn blend_uv(&self, uv: &mut [f32; 4]) {
-        let own = self.uv_value;
-        for (n, place) in uv.iter_mut().enumerate() {
-            *place = match self.uv_blend {
-                UvBlend::Replace => own[n],
-                UvBlend::Add => *place + own[n],
-                UvBlend::Multiply => *place * own[n],
-                UvBlend::Mix => *place + (own[n] - *place) * own[3].clamp(0.0, 1.0),
-            };
-            if self.uv_limit {
-                *place = place.clamp(0.0, 1.0);
-            }
-        }
-    }
-}
-
-/// Какие вершины разрешено трогать кистью.
-pub(crate) fn suitable(model: &OpenModel, tools: &VertexTools) -> Vec<bool> {
-    let picked = |i: usize| !tools.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
-    let vertices = model.doc.pmx().vertices.iter().enumerate();
-    vertices.map(|(i, v)| picked(i) && (!tools.only_weighted || weights::weight_of(&v.skinning, tools.bone) > 0.0)).collect()
 }
 
 /// Как новый выбор сочетается с прежним.
@@ -446,9 +378,7 @@ pub fn panel(ui: &mut egui::Ui, model: &mut OpenModel, tools: &mut VertexTools) 
             });
             match tools.brush_mode {
                 BrushMode::Smooth => ui.weak(t!("Сглаживаются веса всех костей: вершина сдвигается к среднему своих соседей по сетке.")),
-                _ if !has_bone && tools.brush_mode != BrushMode::Uv => {
-                    ui.colored_label(WARNING_COLOR, t!("Выберите кость выше: кисть красит её вес."))
-                }
+                _ if !has_bone => ui.colored_label(WARNING_COLOR, t!("Выберите кость выше: кисть красит её вес.")),
                 BrushMode::Blend => ui.weak(t!("Вес доводится до значения поля «Вес» выше.")),
                 _ => ui.weak(t!("К краю кисти сила спадает до нуля.")),
             };

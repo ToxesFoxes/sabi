@@ -50,6 +50,8 @@ pub struct Classic<'a, C = ()> {
     pub by_enter: bool,
     /// Строка списка, по которой только что щёлкнули дважды.
     pub doubled: Option<usize>,
+    /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
+    pub pressed: bool,
     /// Цветные квадратики у строк следующего выпадающего списка.
     pub tints: Vec<Color32>,
 }
@@ -152,6 +154,7 @@ impl<'a, C> Classic<'a, C> {
             live: false,
             by_enter: false,
             doubled: None,
+            pressed: false,
             tints: Vec::new(),
         }
     }
@@ -200,12 +203,11 @@ impl<'a, C> Classic<'a, C> {
         let marked = on && !self.boxed;
         let font = if marked { strong(11.0) } else { plain(if self.boxed { 11.5 } else { 11.0 }) };
         let font = fit(self.ui, text, font, rect.width() - 4.0);
-        let color = if !enabled {
-            GREY
-        } else if marked {
-            BLUE
-        } else {
-            Color32::BLACK
+        let color = match (enabled, marked) {
+            (false, _) => GREY,
+            (_, true) => BLUE,
+            _ if self.boxed => self.ink,
+            _ => Color32::BLACK,
         };
         self.ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font, color);
         response
@@ -456,6 +458,11 @@ impl<'a, C> Classic<'a, C> {
         painter.galley(at, text, self.ink);
     }
 
+    /// В этот список щёлкали последним.
+    pub fn in_list(&self, name: &str) -> bool {
+        self.ui.data(|d| d.get_temp::<Id>(under_keys())) == Some(own(self.ui.ctx(), ("перечень", name)))
+    }
+
     /// Список строк. Возвращает строку, которую выбрали мышью или стрелками, и зажатые клавиши.
     pub fn list(
         &mut self,
@@ -506,7 +513,7 @@ impl<'a, C> Classic<'a, C> {
             (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
         }
         let mut asked = None;
-        let mut doubled = None;
+        let (mut doubled, mut pressed) = (None, false);
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {
             for i in range {
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -545,6 +552,7 @@ impl<'a, C> Classic<'a, C> {
                         _ => egui::Modifiers::NONE,
                     };
                     picked = Some((i, modifiers));
+                    pressed = response.clicked();
                     ui.data_mut(|d| d.insert_temp(active, id));
                 }
                 if response.double_clicked() {
@@ -555,7 +563,7 @@ impl<'a, C> Classic<'a, C> {
                 }
             }
         });
-        self.doubled = doubled;
+        (self.doubled, self.pressed) = (doubled, pressed);
         self.ui.data_mut(|d| d.insert_temp(place, shown.state.clamped_offset().y));
         if let (Some(menu), Some(response)) = (menu, asked) {
             egui::Popup::context_menu(&response).show(menu);

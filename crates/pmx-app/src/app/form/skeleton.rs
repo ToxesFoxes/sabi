@@ -290,6 +290,13 @@ fn copied(state: &FormState, lists: &[List]) -> Option<(List, Vec<usize>)> {
     state.copied.clone().filter(|(list, all)| lists.contains(list) && !all.is_empty())
 }
 
+impl FormState {
+    /// Скопированные номера костей.
+    pub(super) fn copied_bones(&self) -> Vec<usize> {
+        copied(self, &[List::Bones]).map(|(_, all)| all).unwrap_or_default()
+    }
+}
+
 /// Что сейчас можно сделать со вторым списком; `some` — в нём что-то выбрано.
 fn able(extra: &[ListAction], paste: bool, some: bool) -> Vec<RowAct> {
     let mut can: Vec<RowAct> = extra.iter().filter(|a| some || **a == ListAction::Add).map(|a| RowAct::Do(*a)).collect();

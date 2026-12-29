@@ -1,8 +1,6 @@
-//! «Операция морфа», «Редактор материала морфа» и «Регулятор поз» прежнего вида.
+//! «Операция морфа» и «Редактор материала морфа» прежнего вида.
 
 use mmd_format::pmx::{MaterialOffset, MaterialOp, MorphPanel};
-use mmd_format::vpd::{Vpd, VpdBone};
-use pmx_render::glam::{Quat, Vec3};
 
 use super::super::sculpt::{Act, Sculpt, rows};
 use super::tool::tool;
@@ -43,93 +41,10 @@ pub(in crate::app) struct Tint {
     now: (MaterialOp, [f32; 28]),
 }
 
-/// Две позы, между которыми ходят ползунки: общий и свой у каждой кости.
-#[derive(Default)]
-pub(in crate::app) struct Between {
-    a: Vpd,
-    b: Vpd,
-    /// Имя, морф ли это, доля от А до Б, отмечено ли.
-    parts: Vec<(String, bool, f32, bool)>,
-    master: f32,
-    sync: bool,
-    top: f32,
-}
-
-impl Between {
-    /// Перечислить то, чем позы различаются. Чего в позе нет, стоит на месте.
-    fn refresh(&mut self) {
-        let mut names: Vec<(String, bool)> = Vec::new();
-        for pose in [&self.a, &self.b] {
-            let own = pose.bones.iter().map(|b| (b.name.clone(), false)).chain(pose.morphs.iter().map(|m| (m.0.clone(), true)));
-            own.for_each(|one| {
-                if !names.contains(&one) {
-                    names.push(one)
-                }
-            });
-        }
-        names.retain(|(name, morph)| match morph {
-            true => weight(&self.a, name) != weight(&self.b, name),
-            false => bone(&self.a, name) != bone(&self.b, name),
-        });
-        self.parts = names.into_iter().map(|(name, morph)| (name, morph, self.master, false)).collect();
-        self.top = 0.0;
-    }
-
-    /// Текст файла `.spd`: сначала кости, затем морфы, по две строки на каждое имя.
-    fn to_text(&self) -> String {
-        let join = |all: &[f32]| all.iter().map(f32::to_string).collect::<Vec<_>>().join(",");
-        let mut text = String::from("[SPD2]\r\n");
-        for morphs in [false, true] {
-            for (name, ..) in self.parts.iter().filter(|p| p.1 == morphs) {
-                let row = if morphs {
-                    join(&[weight(&self.a, name), weight(&self.b, name)])
-                } else {
-                    let ((ta, ra), (tb, rb)) = (bone(&self.a, name), bone(&self.b, name));
-                    join(&[ta.as_slice(), &tb, &ra, &rb].concat())
-                };
-                text += &format!("\"{name}\"\r\n{row}\r\n");
-            }
-        }
-        text
-    }
-
-    fn from_text(text: &str) -> Option<Self> {
-        let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty());
-        lines.next().filter(|l| ["[SPD]", "[SPD2]"].contains(l))?;
-        let mut made = Self::default();
-        while let (Some(name), Some(row)) = (lines.next(), lines.next()) {
-            let name = name.trim_matches('"').to_owned();
-            let v: Vec<f32> = row.split(',').filter_map(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite()).collect();
-            match v[..] {
-                [a, b] => {
-                    made.a.morphs.push((name.clone(), a));
-                    made.b.morphs.push((name, b));
-                }
-                [ax, ay, az, bx, by, bz, a0, a1, a2, a3, b0, b1, b2, b3] => {
-                    made.a.bones.push(VpdBone { name: name.clone(), translation: [ax, ay, az], rotation: [a0, a1, a2, a3] });
-                    made.b.bones.push(VpdBone { name, translation: [bx, by, bz], rotation: [b0, b1, b2, b3] });
-                }
-                _ => {}
-            }
-        }
-        made.refresh();
-        Some(made)
-    }
-}
-
-fn bone(pose: &Vpd, name: &str) -> ([f32; 3], [f32; 4]) {
-    pose.bones.iter().find(|b| b.name == name).map_or(([0.0; 3], [0.0, 0.0, 0.0, 1.0]), |b| (b.translation, b.rotation))
-}
-
-fn weight(pose: &Vpd, name: &str) -> f32 {
-    pose.morphs.iter().find(|m| m.0 == name).map_or(0.0, |m| m.1)
-}
-
-/// Окна морфов и поз: что в них помнится.
+/// Окна морфов: что в них помнится.
 #[derive(Default)]
 pub(in crate::app) struct Shaping {
     tint: Option<Tint>,
-    poses: Between,
 }
 
 impl App {
@@ -296,164 +211,6 @@ impl App {
             self.form.shaping.tint = Some(tint);
         }
     }
-
-    fn old_poses(&mut self, ctx: &egui::Context) {
-        if !self.dialogs.poses || self.model.is_none() {
-            return;
-        }
-        #[derive(PartialEq)]
-        enum Ask {
-            Take(bool),
-            Load(bool),
-            Open,
-            Save,
-        }
-        let mut poses = std::mem::take(&mut self.form.shaping.poses);
-        let (mut open, mut ask, mut moved) = (true, None, false);
-        tool(ctx, t!("Регулятор поз"), vec2(284.0, 378.0), &mut open, |f| {
-            f.menus(284.0, |ui| {
-                ui.menu_button(t!("Файл"), |ui| {
-                    for (title, what, on) in [
-                        (t!("Открыть…"), Ask::Open, true),
-                        (t!("Сохранить…"), Ask::Save, !poses.parts.is_empty()),
-                        (t!("Загрузить позу А…"), Ask::Load(false), true),
-                        (t!("Загрузить позу Б…"), Ask::Load(true), true),
-                    ] {
-                        if ui.add_enabled(on, egui::Button::new(title)).clicked() {
-                            ask = Some(what);
-                        }
-                    }
-                });
-                ui.menu_button(t!("Правка"), |ui| {
-                    if ui.button(t!("Сброс")).clicked() {
-                        poses = Between::default();
-                    }
-                    for (title, to) in [(t!("Применить позу А"), 0.0), (t!("Применить позу Б"), 1.0)] {
-                        if ui.button(title).clicked() {
-                            poses.master = to;
-                            poses.parts.iter_mut().for_each(|p| p.2 = to);
-                            moved = true;
-                        }
-                    }
-                    if ui.button(t!("Снять отметки")).clicked() {
-                        poses.parts.iter_mut().for_each(|p| p.3 = false);
-                    }
-                    if ui.button(t!("Поменять местами А и Б")).clicked() {
-                        let Between { a, b, .. } = &mut poses;
-                        std::mem::swap(a, b);
-                        moved = true;
-                    }
-                    ui.checkbox(&mut poses.sync, t!("Отмеченные — вместе"));
-                });
-            });
-            for (x, title, second) in [(8.0, t!("Поза А"), false), (222.0, t!("Поза Б"), true)] {
-                if f.press(x, 36.0, 54.0, 30.0, title) {
-                    ask = Some(Ask::Take(second));
-                }
-            }
-            if let Some(v) = f.track(t!("От А до Б"), (67.0, 41.0, 150.0, 22.0), poses.master, (0.0, 1.0)) {
-                poses.master = v;
-                let some = poses.parts.iter().any(|p| p.3);
-                poses.parts.iter_mut().filter(|p| !some || p.3).for_each(|p| p.2 = v);
-                moved = true;
-            }
-            f.group(12.0, 78.0, 260.0, 292.0, t!("Кости и морфы"));
-            if poses.parts.is_empty() {
-                f.label(20.0, 100.0, 244.0, t!("Поставьте позу и нажмите «Поза А»,"));
-                f.label(20.0, 116.0, 244.0, t!("затем другую — и «Поза Б»."));
-            }
-            const FIT: usize = 9;
-            let rect = f.at(256.0, 94.0, 12.0, 270.0);
-            if let Some(v) = f.c.scrollbar("ползунки поз", rect, poses.top, FIT as f32, poses.parts.len() as f32) {
-                poses.top = v;
-            }
-            let wheel = f.at(14.0, 92.0, 256.0, 276.0);
-            if f.c.ui.rect_contains_pointer(wheel) {
-                poses.top -= f.c.ui.input(|i| i.smooth_scroll_delta().y) / 30.0;
-            }
-            poses.top = poses.top.clamp(0.0, poses.parts.len().saturating_sub(FIT) as f32);
-            let first = poses.top.round() as usize;
-            for n in first..poses.parts.len().min(first + FIT) {
-                let y = 96.0 + 30.0 * (n - first) as f32;
-                let (name, _, value, checked) = poses.parts[n].clone();
-                if f.check(18.0, y + 4.0, 92.0, &name, checked) {
-                    poses.parts[n].3 ^= true;
-                }
-                if let Some(v) = f.track(&t!("Доля: {}", name), (112.0, y, 140.0, 22.0), value, (0.0, 1.0)) {
-                    let together = poses.sync && checked;
-                    poses.parts.iter_mut().enumerate().filter(|(k, p)| *k == n || together && p.3).for_each(|(_, p)| p.2 = v);
-                    moved = true;
-                }
-            }
-        });
-        let dialog = |title: &str, end: &str| rfd::FileDialog::new().add_filter(title, &[end]);
-        match ask {
-            Some(Ask::Take(second)) => {
-                self.enter_pose();
-                let now = self.current_vpd().unwrap_or_default();
-                *(if second { &mut poses.b } else { &mut poses.a }) = now;
-                poses.master = f32::from(second);
-                poses.refresh();
-            }
-            Some(Ask::Load(second)) => {
-                if let Some(path) = dialog(t!("Позы"), "vpd").pick_file() {
-                    let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Vpd::from_bytes(&b));
-                    match read {
-                        Ok(vpd) => {
-                            *(if second { &mut poses.b } else { &mut poses.a }) = vpd;
-                            poses.refresh();
-                            moved = true;
-                        }
-                        Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
-                    }
-                }
-            }
-            Some(Ask::Open) => {
-                if let Some(path) = dialog(t!("Две позы"), "spd").pick_file() {
-                    let read = std::fs::read(&path).ok().and_then(|b| Between::from_text(&String::from_utf8_lossy(&b)));
-                    match read {
-                        Some(made) => (poses, moved) = (made, true),
-                        None => self.error = Some(t!("{}: это не файл с двумя позами", file_name(&path))),
-                    }
-                }
-            }
-            Some(Ask::Save) => {
-                if let Some(path) = dialog(t!("Две позы"), "spd").set_file_name("pose.spd").save_file() {
-                    match std::fs::write(&path, poses.to_text()) {
-                        Ok(()) => self.say(t!("Сохранено: {}", file_name(&path))),
-                        Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
-                    }
-                }
-            }
-            None => {}
-        }
-        if moved {
-            self.apply_between(&poses);
-        }
-        self.form.shaping.poses = poses;
-        self.dialogs.poses = open;
-    }
-
-    /// Поставить модель в позу между А и Б.
-    fn apply_between(&mut self, poses: &Between) {
-        self.enter_pose();
-        let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return };
-        let find = |name: &str, morph: bool| match morph {
-            true => p.morphs.iter().position(|m| m.name == name),
-            false => p.bones.iter().position(|b| b.name == name),
-        };
-        let found: Vec<_> = poses.parts.iter().filter_map(|part| Some((find(&part.0, part.1)?, part))).collect();
-        for (index, (name, morph, t, _)) in found {
-            if *morph {
-                let (a, b) = (weight(&poses.a, name), weight(&poses.b, name));
-                self.set_morph_weight(index, a + (b - a) * t);
-                continue;
-            }
-            let ((ta, ra), (tb, rb)) = (bone(&poses.a, name), bone(&poses.b, name));
-            let turn = Quat::from_array(ra).normalize().slerp(Quat::from_array(rb).normalize(), *t);
-            self.set_pose(index, Vec3::from(ta).lerp(tb.into(), *t).into(), turn.to_array());
-        }
-    }
 }
 
 /// Добавить морф и показать его в рамке «表情», как это делает прежний редактор.
@@ -469,20 +226,6 @@ pub(in crate::app) fn add_morph(p: &mut Pmx, morph: pmx::Morph) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn two_poses_survive_the_file() {
-        let mut poses = Between::default();
-        let bone = |x: f32| VpdBone { name: "頭".into(), translation: [x, 0.0, 0.5], rotation: [0.0, 0.0, 0.0, 1.0] };
-        (poses.a.bones, poses.b.bones) = (vec![bone(0.0)], vec![bone(2.0)]);
-        poses.b.morphs = vec![("あ".into(), 0.75)];
-        poses.refresh();
-        assert_eq!(poses.parts.len(), 2);
-        let read = Between::from_text(&poses.to_text()).unwrap();
-        assert_eq!((&read.a.bones, &read.b.bones), (&poses.a.bones, &poses.b.bones));
-        assert_eq!((weight(&read.a, "あ"), weight(&read.b, "あ")), (0.0, 0.75));
-        assert!(Between::from_text("мусор").is_none());
-    }
 
     #[test]
     fn material_numbers_go_there_and_back() {

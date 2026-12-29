@@ -8,23 +8,27 @@ mod archive;
 mod check;
 mod effect;
 mod frames;
+mod guide;
 pub(super) mod kinds;
 mod little;
 mod look;
+mod mask;
 mod mirror;
 mod model;
 pub(super) mod morph;
 mod object;
-mod paint;
 mod physics;
 pub(super) mod player;
 pub(super) mod port;
 mod record;
 mod shape;
 mod skeleton;
+mod slide;
 mod soft;
 pub(super) mod stage;
+pub(super) mod texture;
 mod tool;
+mod weigh;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
@@ -117,10 +121,14 @@ pub(super) struct FormState {
     full: Option<egui::Vec2>,
     /// Окна маскировки и отображения.
     look: look::Look,
+    mask: mask::Mask,
+    weigher: weigh::Weigher,
+    guide: guide::Guide,
+    slides: slide::Slides,
+    viewers: texture::Viewers,
     /// Окна объекта, расширенной правки и фигур.
     shape: shape::Shape,
     /// Окна веса, помощника и морфов.
-    paint: paint::Paint,
     shaping: morph::Shaping,
     little: little::Little,
     pub frames: frames::Frames,
@@ -300,14 +308,14 @@ impl Form<'_> {
 
     fn write(&self, rect: Rect, text: &str, align: Align2, size: f32) {
         let font = fit(self.c.ui, text, font(size), rect.width());
-        let color = if self.live() { Color32::BLACK } else { Color32::from_gray(130) };
+        let color = if self.live() { self.c.ink } else { Color32::from_gray(130) };
         self.c.ui.painter().text(align.pos_in_rect(&rect), align, text, font, color);
     }
 
     /// Жирная буква над столбцом чисел.
     fn bold(&self, x: f32, y: f32, letter: &str) {
-        self.label(x, y, 15.0, letter);
-        self.label(x + 0.6, y, 15.0, letter);
+        self.label(x, y, 145.0, letter);
+        self.label(x + 0.6, y, 145.0, letter);
     }
 
     /// Имя из модели рядом с её номером: длинное обрезается.
@@ -921,7 +929,7 @@ impl App {
             Tab::Info => model::info(&mut form, model, state, &mut wishes),
             Tab::Vertices => model::vertices(&mut form, model, state, index),
             Tab::Faces => model::faces(&mut form, model, state, index, &mut wishes),
-            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited),
+            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited, &mut wishes),
             Tab::Bones => skeleton::bone(&mut form, model, state, index, marks, &mut wishes),
             Tab::Morphs => skeleton::morph(&mut form, model, state, index, &mut wishes),
             Tab::Frames => skeleton::frame(&mut form, model, state, index, &mut wishes),

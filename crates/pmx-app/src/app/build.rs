@@ -201,7 +201,7 @@ impl App {
         if on {
             (self.knife.on, self.knife.from) = (false, None);
             if self.vertex_tools.brush {
-                self.toggle_old_brush();
+                self.switch_weigher(false);
             }
             self.old.handle.at = None;
             self.builder.before = Some(Before {

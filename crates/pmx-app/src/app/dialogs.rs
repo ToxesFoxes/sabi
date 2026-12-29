@@ -176,6 +176,7 @@ impl App {
         self.old_paint(ctx);
         owned(ctx, Some(egui::ViewportId::ROOT));
         self.texture_ui(ctx);
+        self.old_textures(ctx);
         owned(ctx, None);
         self.text_ui(ctx);
         self.take_ui(ctx);
@@ -685,13 +686,8 @@ impl App {
             return;
         }
         let (mut open, mut edit) = (true, false);
-        let legacy = self.legacy();
         let (Some(model), d) = (&self.model, &mut self.dialogs) else { return };
         window(t!("Просмотр текстуры"), &mut open).default_size(egui::vec2(560.0, 560.0)).show(ctx, |ui| {
-            if legacy {
-                edit = d.old_texture(ui, model);
-                return;
-            }
             let names: Vec<&str> = model.doc.pmx().textures.iter().map(String::as_str).collect();
             if names.is_empty() {
                 ui.weak(t!("У модели нет текстур."));
@@ -743,14 +739,22 @@ impl App {
         let Some(model) = &self.model else { return };
         let Some(name) = model.doc.pmx().textures.get(self.dialogs.shown) else { return };
         let path = model.base_dir().join(name);
+        self.edit_picture(&path);
+    }
+
+    /// Открыть картинку в редакторе: в прежнем виде это Paint, в новом — программа, назначенная в системе.
+    pub(super) fn edit_picture(&mut self, path: &Path) {
         // Открываются только настоящие картинки: путь в модели может вести куда угодно.
         let picture = path.extension().is_some_and(|e| {
             ["png", "bmp", "jpg", "jpeg", "tga", "dds", "psd", "gif", "tif", "tiff", "webp"].iter().any(|k| e.eq_ignore_ascii_case(k))
         });
         if !picture || !path.is_file() {
-            self.say(t!("Такого файла картинки нет: {}", name));
+            self.say(t!("Такого файла картинки нет: {}", path.display()));
         } else if self.settings_path.is_some() {
-            self.open_outside(&path);
+            let paint = self.legacy() && cfg!(windows) && std::process::Command::new("mspaint.exe").arg(path).spawn().is_ok();
+            if !paint {
+                self.open_outside(path);
+            }
         }
     }
 

@@ -165,12 +165,6 @@ impl App {
     pub(super) fn brush_in_view(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
         let primary = egui::PointerButton::Primary;
         let (pointer, pressed) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
-        if self.dialogs.paint && self.legacy() && self.pipette(ui, response, rect) {
-            return;
-        }
-        if self.vertex_tools.brush_mode == BrushMode::Line {
-            return self.weight_line(response, rect, pointer, pressed);
-        }
         if response.drag_started_by(primary) {
             self.vertex_tools.stroke += 1;
             self.vertex_tools.last_dab = None;
@@ -204,14 +198,13 @@ impl App {
         let key = 0x6272_7573_6800_0000 | tools.stroke;
         let Some(model) = &mut self.model else { return };
         let pmx = model.doc.pmx();
-        let boneless = matches!(mode, BrushMode::Smooth | BrushMode::Four | BrushMode::Uv);
+        let boneless = mode == BrushMode::Smooth;
         if !boneless && usize::try_from(bone).ok().is_none_or(|b| b >= pmx.bones.len()) {
             self.notice = Some((t!("Кисть красит вес кости: выберите кость на вкладке вершин").to_owned(), Instant::now()));
             return;
         }
         let pickable = model.pickable();
-        let suits = crate::vertices::suitable(model, tools);
-        let allowed = |i: usize| pickable[i] && suits[i] && (!facing_only || view.faces_camera(positions[i], normals[i]));
+        let allowed = |i: usize| pickable[i] && (!facing_only || view.faces_camera(positions[i], normals[i]));
         let centre = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
         let reach = pmx_render::glam::Vec2::splat(radius);
         // Сила спадает от середины кисти к краю.
@@ -225,9 +218,8 @@ impl App {
         if touched.is_empty() {
             return;
         }
-        let label = if mode == BrushMode::Uv { "Кисть UV" } else { "Кисть весов" };
-        model.doc.edit_held(label, Sections::VERTICES, key, |p| {
-            use pmx_doc::weights::{Brush, paint, rebuild, set_weight, smooth};
+        model.doc.edit_held("Кисть весов", Sections::VERTICES, key, |p| {
+            use pmx_doc::weights::{Brush, paint, smooth};
             match mode {
                 BrushMode::Add => drop(paint(p, bone, &touched, Brush::Add, strength)),
                 BrushMode::Subtract => drop(paint(p, bone, &touched, Brush::Subtract, strength)),
@@ -236,111 +228,9 @@ impl App {
                     let scaled: Vec<(usize, f32)> = touched.iter().map(|&(i, force)| (i, force * strength)).collect();
                     smooth(p, &scaled);
                 }
-                BrushMode::Fill | BrushMode::Line => {
-                    for (i, _) in &touched {
-                        p.vertices[*i].skinning = set_weight(&p.vertices[*i].skinning, bone, target);
-                    }
-                }
-                BrushMode::Four => {
-                    let count = p.bones.len();
-                    let shares: Vec<(i32, f32)> =
-                        tools.four.into_iter().filter(|(b, w)| *w > 0.0 && usize::try_from(*b).is_ok_and(|b| b < count)).collect();
-                    for (i, _) in touched.iter().filter(|_| !shares.is_empty()) {
-                        p.vertices[*i].skinning = rebuild(&p.vertices[*i].skinning, &shares);
-                    }
-                }
-                BrushMode::Uv => {
-                    if tools.uv_channel < usize::from(p.header.additional_uv_count) {
-                        for (i, _) in &touched {
-                            tools.blend_uv(&mut p.vertices[*i].additional_uv[tools.uv_channel]);
-                        }
-                    }
-                }
-            }
-            if tools.qdef && mode != BrushMode::Uv {
-                p.header.version = 2.1;
-                ops::shape::set_qdef(p, &touched.iter().map(|t| t.0).collect::<Vec<_>>(), true);
             }
         });
         ui.ctx().request_repaint();
-    }
-
-    /// Щелчок с Shift берёт кость, с Ctrl — вес или UV вершины под указателем.
-    fn pipette(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) -> bool {
-        let keys = ui.input(|i| i.modifiers);
-        if !(keys.shift || keys.command) {
-            return false;
-        }
-        let primary = egui::PointerButton::Primary;
-        let Some(at) = response.interact_pointer_pos().filter(|_| response.clicked_by(primary)) else { return true };
-        let view = PickView::new(&self.camera, rect.width(), rect.height());
-        let at = pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
-        let (positions, _) = self.shown_vertices();
-        let Some(model) = &self.model else { return true };
-        let p = model.doc.pmx();
-        let tools = &mut self.vertex_tools;
-        if keys.shift {
-            let bones: Vec<[f32; 3]> = p.bones.iter().map(|b| b.position).collect();
-            if let Some(bone) = pick::nearest(&view, &bones, at, 30.0, |_| true) {
-                tools.bone = bone as i32;
-            }
-            return true;
-        }
-        let pickable = model.pickable();
-        let Some(vertex) = pick::nearest(&view, &positions, at, 30.0, |i| pickable[i]).and_then(|i| p.vertices.get(i)) else { return true };
-        match tools.brush_mode {
-            BrushMode::Uv => tools.uv_value = vertex.additional_uv.get(tools.uv_channel).copied().unwrap_or(tools.uv_value),
-            BrushMode::Four => {
-                tools.four = [(-1, 0.0); 4];
-                tools.four.iter_mut().zip(pmx_doc::weights::influences(&vertex.skinning)).for_each(|(place, own)| *place = own);
-            }
-            _ => tools.weight = pmx_doc::weights::weight_of(&vertex.skinning, tools.bone),
-        }
-        true
-    }
-
-    /// Линия, вдоль которой вес меняется от начального до конечного.
-    fn weight_line(&mut self, response: &egui::Response, rect: egui::Rect, pointer: Option<egui::Pos2>, pressed: Option<egui::Pos2>) {
-        let primary = egui::PointerButton::Primary;
-        if response.drag_started_by(primary) {
-            self.vertex_tools.drag_start = pressed;
-        }
-        if !response.drag_stopped_by(primary) {
-            return;
-        }
-        let (Some(from), Some(to)) = (self.vertex_tools.drag_start.take(), pointer) else { return };
-        let local = |at: egui::Pos2| pmx_render::glam::Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
-        let (from, to) = (local(from), local(to));
-        let along = to - from;
-        let (positions, normals) = self.shown_vertices();
-        let view = PickView::new(&self.camera, rect.width(), rect.height());
-        let tools = &self.vertex_tools;
-        let (bone, [first, last], facing_only) = (tools.bone, tools.range, tools.facing_only);
-        let Some(model) = &mut self.model else { return };
-        if along.length() < 2.0 || usize::try_from(bone).ok().is_none_or(|b| b >= model.doc.pmx().bones.len()) {
-            return;
-        }
-        let pickable = model.pickable();
-        let suits = crate::vertices::suitable(model, tools);
-        let some = model.vertex_selection.contains(&true);
-        let touched: Vec<(usize, f32)> = (0..positions.len())
-            .filter(|i| pickable[*i] && suits[*i] && (!facing_only || view.faces_camera(positions[*i], normals[*i])))
-            .filter_map(|i| {
-                let at = view.project(positions[i])? - from;
-                let part = at.dot(along) / along.length_squared();
-                let aside = (at - along * part).length();
-                // С выбором меняются все выбранные: за концами линии — крайним весом.
-                let near = if some { model.vertex_selection[i] } else { (0.0..=1.0).contains(&part) && aside <= tools.brush_radius };
-                near.then(|| (i, first + (last - first) * part.clamp(0.0, 1.0)))
-            })
-            .collect();
-        if !touched.is_empty() {
-            model.doc.edit("Переход веса", Sections::VERTICES, |p| {
-                for (i, weight) in &touched {
-                    p.vertices[*i].skinning = pmx_doc::weights::set_weight(&p.vertices[*i].skinning, bone, *weight);
-                }
-            });
-        }
     }
 
     /// Где точка развёртки находится в окне. `None`, пока окно развёртки не открыто.
@@ -537,7 +427,7 @@ impl App {
             }
         }
         let mut heat = Vec::new();
-        if legacy && self.heat_shown() && !self.vertex_tools.brush {
+        if legacy && self.heat_shown() {
             heat = self.old_heat(&positions);
         } else if let Some(bone) = weight_bone.filter(|_| self.heat_shown()) {
             let hidden = |m: Option<usize>| m.is_some_and(|m| model.hidden.get(m).copied().unwrap_or(false));
@@ -1007,7 +897,7 @@ impl App {
         // С кистью весов левая кнопка красит: манипулятор ей мешал бы.
         let cutting = self.knife.on && self.model.is_some();
         let building = (self.view.build.is_some() || (legacy && self.builder.on)) && self.model.is_some() && !cutting;
-        let brushing = (self.view_tab() == Tab::Vertices && self.vertex_tools.brush) || cutting || building;
+        let brushing = ((legacy || self.view_tab() == Tab::Vertices) && self.vertex_tools.brush) || cutting || building;
         // В режиме позы манипулятор стоит на показанной кости и меняет позу, а не модель.
         let pose_origin = self.pose_origin();
         let mut busy = !live;
@@ -1099,6 +989,8 @@ impl App {
             if response.clicked_by(primary) || held_still {
                 self.build_in_view(ui, rect, &view);
             }
+        } else if live && legacy && brushing && !busy {
+            self.weigh_mouse(ui, &response, rect, &view);
         } else if selecting && !busy && brushing {
             self.brush_in_view(ui, &response, rect);
         } else if selecting && !busy && !free {
@@ -1194,11 +1086,11 @@ impl App {
             && !cutting
             && let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|at| rect.contains(*at))
         {
-            let stroke = egui::Stroke::new(1.5, Color32::from_rgb(255, 160, 40));
             let painter = ui.painter().with_clip_rect(rect);
-            painter.circle_stroke(at, self.vertex_tools.brush_radius, stroke);
-            if let Some(from) = self.vertex_tools.drag_start.filter(|_| self.vertex_tools.brush_mode == BrushMode::Line) {
-                painter.line_segment([from, at], stroke);
+            if legacy {
+                self.weigh_marks(&painter, rect, at);
+            } else {
+                painter.circle_stroke(at, self.vertex_tools.brush_radius, egui::Stroke::new(1.5, Color32::from_rgb(255, 160, 40)));
             }
         }
 

@@ -47,9 +47,24 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
 
 /// Окно, которое тянется: `draw` получает ещё и нынешний размер, не меньше `size`.
 pub(super) fn stretch(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>, egui::Vec2)) {
-    let frame = plain_frame(ctx);
-    crate::pane::Window::new(title).frame(frame).open(open).collapsible(false).resizable(true).default_size(size).show(ctx, |ui| {
-        let now = ui.available_rect_before_wrap().size().max(size);
+    stretch_as(ctx, title, title, (size, size), None, open, draw);
+}
+
+/// То же с постоянным именем `name`, когда название окна меняется. Окно открывается
+/// размером `first`, не бывает меньше `least`, а с `wanted` сразу принимает этот размер.
+pub(super) fn stretch_as(
+    ctx: &egui::Context,
+    name: &str,
+    title: &str,
+    (first, least): (egui::Vec2, egui::Vec2),
+    wanted: Option<egui::Vec2>,
+    open: &mut bool,
+    draw: impl FnOnce(&mut Form<'_>, egui::Vec2),
+) {
+    let id = sabi_ui::classic::own(ctx, name);
+    let window = crate::pane::Window::new(title).id(id).frame(plain_frame(ctx)).open(open).collapsible(false);
+    window.resizable(true).default_size(first).wanted(wanted).show(ctx, |ui| {
+        let now = ui.available_rect_before_wrap().size().max(least);
         let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
         fields(ui, rect.min, |f| draw(f, now));
     });
@@ -97,7 +112,81 @@ pub(super) fn drop_menu(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut
     }
 }
 
+/// Строка меню: название, клавиши, галочка, доступность и что она делает.
+pub(super) enum Item<W> {
+    Line,
+    Row(&'static str, &'static str, Option<bool>, bool, W),
+}
+
+pub(super) fn rows<W: Copy>(ui: &mut Ui, items: &[Item<W>], wish: &mut Option<W>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for item in items {
+        match item {
+            Item::Line => drop(ui.separator()),
+            Item::Row(label, keys, on, live, what) => {
+                if menu_row(ui, label, keys, *on, *live).clicked() {
+                    *wish = Some(*what);
+                    ui.close();
+                }
+            }
+        }
+    }
+}
+
+/// Меню окна из одних строк.
+pub(super) fn drop_rows<W: Copy>(ui: &mut Ui, label: &'static str, items: &[Item<W>], wish: &mut Option<W>) {
+    drop_menu(ui, label, |ui| rows(ui, items, wish));
+}
+
+/// «Ctrl+Up» — клавиша вместе с тем, что при ней держат.
+fn chord(keys: &str) -> Option<(egui::Modifiers, egui::Key)> {
+    let mut held = egui::Modifiers::NONE;
+    let (rest, key) = keys.rsplit_once('+').unwrap_or(("", keys));
+    for part in rest.split('+').filter(|p| !p.is_empty()) {
+        held |= match part {
+            "Ctrl" => egui::Modifiers::COMMAND,
+            "Shift" => egui::Modifiers::SHIFT,
+            _ => egui::Modifiers::ALT,
+        };
+    }
+    let key = if key == "Del" { egui::Key::Delete } else { egui::Key::from_name(key)? };
+    Some((held, key))
+}
+
 impl Form<'_> {
+    /// Клавиши строк меню. Работают в отдельном окне; внутри главного свои клавиши у него самого.
+    pub(super) fn hot<W: Copy>(&mut self, items: &[Item<W>], wish: &mut Option<W>) {
+        if self.c.ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            return;
+        }
+        let typing = self.c.ui.memory(|m| m.focused().is_some());
+        for item in items {
+            let Item::Row(_, keys, _, live, what) = item else { continue };
+            let Some((held, key)) = chord(keys) else { continue };
+            // Пока печатают, буквы и правка текста принадлежат полю.
+            let text = matches!(key, egui::Key::A | egui::Key::C | egui::Key::V | egui::Key::X | egui::Key::Delete);
+            if typing && (held.is_none() || text) {
+                continue;
+            }
+            // Копирование и вырезание приходят от системы не клавишей, а отдельным событием.
+            let event = match (held == egui::Modifiers::COMMAND, key) {
+                (true, egui::Key::C) => Some(egui::Event::Copy),
+                (true, egui::Key::X) => Some(egui::Event::Cut),
+                _ => None,
+            };
+            let hit = self.c.ui.input_mut(|i| {
+                let count = i.events.len();
+                if let Some(event) = &event {
+                    i.events.retain(|e| e != event);
+                }
+                i.events.len() < count || i.consume_key(held, key)
+            });
+            if hit && *live {
+                *wish = Some(*what);
+            }
+        }
+    }
+
     /// Нажато ли сочетание с Ctrl в отдельном окне; внутри главного его слышит оно само.
     pub(super) fn own_key(&mut self, key: egui::Key) -> bool {
         self.c.ui.ctx().viewport_id() != egui::ViewportId::ROOT && self.c.ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
@@ -303,15 +392,16 @@ impl Form<'_> {
         rect: Rect,
         names: &[String],
         checked: &dyn Fn(usize) -> bool,
-        chosen: &dyn Fn(usize) -> bool,
+        row: Option<usize>,
         menu: Option<&mut dyn FnMut(&mut Ui)>,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         let text = |i: usize| names[i].clone();
+        let chosen = |i: usize| row == Some(i);
         let rows = Rows {
             count: names.len(),
             text: &text,
-            chosen,
-            main: None,
+            chosen: &chosen,
+            main: row,
             reveal: false,
             marked: None,
             checks: Some(checked),
@@ -319,6 +409,6 @@ impl Form<'_> {
             many: false,
         };
         let picked = self.c.list(name, rect, &rows, menu).map(|(i, _)| i);
-        picked.filter(|_| self.on)
+        picked.filter(|_| self.on).map(|i| (i, self.c.pressed))
     }
 }

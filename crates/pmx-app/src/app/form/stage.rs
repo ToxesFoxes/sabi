@@ -484,9 +484,8 @@ impl App {
                 }
             };
             let on = |i: usize| !off.get(chains[i]).copied().unwrap_or(false);
-            let hit = f.checks(t!("Включённые IK"), rect, &names, &on, &|_| false, Some(&mut menu));
-            let right = f.c.ui.input(|i| i.pointer.secondary_released());
-            if let Some(state) = hit.filter(|_| !right).and_then(|i| off.get_mut(chains[i])) {
+            let hit = f.checks(t!("Включённые IK"), rect, &names, &on, None, Some(&mut menu));
+            if let Some(state) = hit.filter(|h| h.1).and_then(|h| off.get_mut(chains[h.0])) {
                 *state ^= true;
             }
             if let Some(on) = all {

@@ -504,7 +504,7 @@ impl App {
             let ask = |f: &dyn Fn(egui::PointerButton) -> bool| [LEFT, RIGHT, MIDDLE].map(f);
             (ask(&|b| i.pointer.button_pressed(b)), ask(&|b| i.pointer.button_down(b)), wheel)
         });
-        let round = matches!(self.view.tool, SelectTool::Circle | SelectTool::Ring);
+        let round = matches!(self.view.tool, SelectTool::Circle | SelectTool::Ring) || self.vertex_tools.brush;
 
         // Ручка подсвечивает часть под мышью, пока ничего не тянут.
         let fov = self.settings.show().fov;
@@ -781,7 +781,7 @@ impl App {
     }
 
     /// Вершины, которые видны и доступны выбору.
-    fn old_vertices(&self, view: &PickView) -> Vec<(usize, Vec2)> {
+    pub(super) fn old_vertices(&self, view: &PickView) -> Vec<(usize, Vec2)> {
         let Some(model) = &self.model else { return Vec::new() };
         let (positions, normals) = self.shown_vertices();
         let pickable = self.old_visible_vertices();
@@ -807,7 +807,7 @@ impl App {
     }
 
     /// Середины костей, тел или соединений на экране.
-    fn old_centres(&self, at: usize, view: &PickView) -> Vec<(usize, Vec2)> {
+    pub(super) fn old_centres(&self, at: usize, view: &PickView) -> Vec<(usize, Vec2)> {
         let Some(model) = &self.model else { return Vec::new() };
         let place = |(i, p): (usize, [f32; 3])| Some((i, view.project(p)?));
         let (bodies, joints) = shown_physics(model.doc.pmx(), self.playback.as_ref());

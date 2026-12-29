@@ -67,6 +67,64 @@ pub fn rebuild(original: &Skinning, list: &[(i32, f32)]) -> Skinning {
     }
 }
 
+/// Четыре места «кость, вес», как у вершины прежнего редактора: от большего веса к меньшему.
+/// Пустое место — кость −1.
+pub type Slots = [(i32, f32); 4];
+
+pub fn slots(skinning: &Skinning) -> Slots {
+    let mut list = influences(skinning);
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut slots = [(-1, 0.0); 4];
+    slots.iter_mut().zip(list).for_each(|(slot, own)| *slot = own);
+    slots
+}
+
+/// Положить вес кости так, как это делает кисть прежнего редактора: она знает только два первых
+/// места. Новая кость садится на свободное или на слабое, второе получает остаток до единицы.
+pub fn lay(slots: &mut Slots, bone: i32, new: impl Fn(f32) -> f32) {
+    let at = match slots.iter().take(2).position(|s| s.0 == bone) {
+        Some(at) => at,
+        None if slots[0].0 < 0 => 0,
+        None if slots[1].0 < 0 => 1,
+        None => usize::from(slots[0].1 >= slots[1].1),
+    };
+    let weight = new(slots[at].1).clamp(0.0, 1.0);
+    slots[at] = (bone, weight);
+    if slots[1 - at].0 >= 0 {
+        slots[1 - at].1 = 1.0 - weight;
+    }
+}
+
+/// Веса между весами двух вершин; остаются `most` самых сильных костей.
+pub fn between(a: &Slots, b: &Slots, t: f32, most: usize) -> Slots {
+    let mut list: Vec<(i32, f32)> = Vec::new();
+    for ((bone, weight), share) in a.iter().map(|w| (*w, 1.0 - t)).chain(b.iter().map(|w| (*w, t))) {
+        match list.iter_mut().find(|w| w.0 == bone) {
+            Some(own) => own.1 += weight * share,
+            None => list.push((bone, weight * share)),
+        }
+    }
+    list.retain(|w| w.0 >= 0 && w.1 > 0.0);
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut slots = [(-1, 0.0); 4];
+    slots[..most.min(4)].iter_mut().zip(list).for_each(|(slot, own)| *slot = own);
+    slots
+}
+
+/// Привязка по этим местам. Вид выбирается по числу костей или всегда кватернионный.
+pub fn settle(slots: &Slots, qdef: bool) -> Skinning {
+    let list: Vec<(i32, f32)> = slots.iter().copied().filter(|s| s.0 >= 0).collect();
+    let plain = Skinning::Bdef1 { bone: list.first().map_or(0, |s| s.0) };
+    let made = rebuild(&plain, &list);
+    if !qdef {
+        return made;
+    }
+    let own = influences(&made);
+    let (mut bones, mut weights) = ([own.first().map_or(0, |w| w.0); 4], [0.0; 4]);
+    own.iter().enumerate().for_each(|(k, (b, w))| (bones[k], weights[k]) = (*b, *w));
+    Skinning::Qdef { bones, weights }
+}
+
 /// Привести веса к сумме 1 и убрать повторы костей.
 pub fn normalize(skinning: &Skinning) -> Skinning {
     rebuild(skinning, &influences(skinning))

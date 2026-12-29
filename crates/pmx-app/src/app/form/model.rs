@@ -268,7 +268,7 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
 }
 
 /// Номер текстуры с таким путём; новая дописывается в таблицу.
-fn texture_number(p: &mut Pmx, path: &str) -> i32 {
+pub(super) fn texture_number(p: &mut Pmx, path: &str) -> i32 {
     let path = path.trim();
     if path.is_empty() {
         return -1;
@@ -281,39 +281,32 @@ fn texture_number(p: &mut Pmx, path: &str) -> i32 {
     found as i32
 }
 
-fn shared_toon(path: &str) -> Option<u8> {
+pub(super) fn shared_toon(path: &str) -> Option<u8> {
     let number = path.trim().to_lowercase().strip_prefix("toon")?.strip_suffix(".bmp")?.parse::<u8>().ok()?;
     (1..=10).contains(&number).then(|| number - 1)
 }
 
-/// Квадратик с картинкой; по нажатию — выбор из текстур модели.
-fn picture(form: &mut Form<'_>, model: &OpenModel, thumbs: &mut Thumbs, name: &str, x: f32, y: f32, index: i32) -> Option<i32> {
+/// Квадратик с картинкой; по нажатию она открывается в своём окне.
+#[allow(clippy::too_many_arguments)]
+fn picture(
+    form: &mut Form<'_>,
+    model: &OpenModel,
+    thumbs: &mut Thumbs,
+    (name, empty): (&str, Color32),
+    (x, y): (f32, f32),
+    index: i32,
+) -> bool {
     let rect = form.at(x, y, 22.0, 22.0);
-    let response = form.c.button(rect, "", false, form.live());
     let on = form.on;
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, t!("{}: выбрать", name)));
+    let id = form.c.ui.scope_id().with(("картинка", x as i32, y as i32));
+    let response = form.c.ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("{}: показать", name)));
+    form.c.ui.painter().rect(rect, 0.0, empty, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
     let shown = usize::try_from(index).ok().filter(|_| on);
     if let Some((image, _)) = shown.and_then(|i| thumbs.picture(form.c.ui.ctx(), model, i)) {
-        egui::Image::new(&image).fit_to_exact_size(rect.shrink(2.0).size()).paint_at(form.c.ui, rect.shrink(2.0));
+        egui::Image::new(&image).fit_to_exact_size(rect.shrink(1.0).size()).paint_at(form.c.ui, rect.shrink(1.0));
     }
-    let mut picked = None;
-    egui::Popup::menu(&response).show(|ui| {
-        ui.set_min_width(260.0);
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            if ui.selectable_label(index < 0, "-").clicked() {
-                picked = Some(-1);
-            }
-            for (i, path) in model.doc.pmx().textures.iter().enumerate() {
-                if ui.selectable_label(index == i as i32, format!("{i} : {path}")).clicked() {
-                    picked = Some(i as i32);
-                }
-            }
-        });
-        if picked.is_some() {
-            ui.close();
-        }
-    });
-    picked
+    response.clicked()
 }
 
 /// Образец цвета: нажатие открывает выбор.
@@ -337,6 +330,7 @@ pub(super) fn material(
     state: &mut FormState,
     index: Option<usize>,
     limited: bool,
+    wishes: &mut Vec<Wish>,
 ) {
     let limit = |v: f32| if limited { v.clamp(0.0, 1.0) } else { v };
     let blank =
@@ -462,16 +456,18 @@ pub(super) fn material(
     if let Some(v) = form.slow(|f| f.line(t!("Текстура"), 225.0, 222.0, 161.0, &old)) {
         model.doc.edit("Текстура материала", both, |p| p.materials[i].texture = texture_number(p, &v));
     }
-    if let Some(v) = picture(form, model, thumbs, t!("Текстура"), 391.0, 221.0, m.texture) {
-        model.doc.edit("Текстура материала", s, |p| p.materials[i].texture = v);
+    let blue = Color32::from_rgb(192, 255, 255);
+    if picture(form, model, thumbs, (t!("Текстура"), blue), (391.0, 221.0), m.texture) {
+        wishes.push(Wish::Command("Просмотр текстуры…"));
     }
     form.label(181.0, 251.0, 43.0, t!("Сфера:"));
     let old = path(model, m.sphere);
     if let Some(v) = form.slow(|f| f.line(t!("Сфера"), 225.0, 249.0, 161.0, &old)) {
         model.doc.edit("Сфера материала", both, |p| p.materials[i].sphere = texture_number(p, &v));
     }
-    if let Some(v) = picture(form, model, thumbs, t!("Сфера"), 391.0, 248.0, m.sphere) {
-        model.doc.edit("Сфера материала", s, |p| p.materials[i].sphere = v);
+    let blue = Color32::from_rgb(192, 192, 255);
+    if picture(form, model, thumbs, (t!("Сфера"), blue), (391.0, 248.0), m.sphere) {
+        wishes.push(Wish::Command("Просмотр сферы…"));
     }
     let modes = [t!("Откл. Сферу"), t!("Умножить"), t!("Добавить"), t!("Вычесть")].map(str::to_owned);
     if let Some(v) = form.combo(t!("Режим сферы"), 419.0, 248.0, 87.0, &modes, Some(m.sphere_mode.to_byte().min(3).into())) {
@@ -489,8 +485,8 @@ pub(super) fn material(
             p.materials[i].toon = shared_toon(&v).map_or_else(|| Toon::Texture(texture_number(p, &v)), Toon::Shared);
         });
     }
-    if let Some(v) = picture(form, model, thumbs, "Toon", 598.0, 221.0, own) {
-        model.doc.edit("Toon материала", s, |p| p.materials[i].toon = Toon::Texture(v));
+    if picture(form, model, thumbs, ("Toon", Color32::from_gray(224)), (598.0, 221.0), own) {
+        wishes.push(Wish::Command("Просмотр toon…"));
     }
     if let Some(v) = form.combo(t!("Обычный toon"), 512.0, 248.0, 110.0, &names, Some(shared)) {
         model.doc.edit("Toon материала", s, |p| {

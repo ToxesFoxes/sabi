@@ -183,10 +183,10 @@ impl App {
             f.label(14.0, 10.0, 150.0, t!("ИК - Вкл/Выкл"));
             let rect = f.at(12.0, 25.0, 155.0, 186.0);
             let on = |n: usize| !stage.ik_off.get(bones[n]).copied().unwrap_or(false);
-            picked = f.checks(t!("Кости ИК"), rect, &names, &on, &|n| row == Some(n), None);
+            picked = f.checks(t!("Кости ИК"), rect, &names, &on, row, None);
         });
-        if let Some(n) = picked {
-            if let Some(off) = stage.ik_off.get_mut(bones[n]) {
+        if let Some((n, tick)) = picked {
+            if let Some(off) = stage.ik_off.get_mut(bones[n]).filter(|_| tick) {
                 *off ^= true;
             }
             self.pl().windows.ik_row = Some(n);

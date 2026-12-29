@@ -707,6 +707,7 @@ impl App {
 
     /// Закрыть все вспомогательные окна.
     pub(super) fn close_windows(&mut self) {
+        self.close_viewers();
         let d = &mut self.dialogs;
         for open in [&mut d.display, &mut d.select, &mut d.mask, &mut d.object, &mut d.sets, &mut d.text, &mut d.texture] {
             *open = false;
@@ -714,11 +715,11 @@ impl App {
         for open in [&mut d.morphs, &mut d.poses, &mut d.frames, &mut d.copy_uv, &mut d.decal, &mut self.names.open] {
             *open = false;
         }
-        if std::mem::take(&mut d.paint) {
-            self.vertex_tools.brush = false;
-        }
+        d.paint = false;
+
         self.tag_rows = None;
         (d.build, self.view.build) = (false, None);
+        self.switch_weigher(false);
         self.switch_builder(false);
         self.sculpt = None;
         self.windows = Default::default();

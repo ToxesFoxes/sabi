@@ -467,6 +467,22 @@ pub struct Settings {
     pub old_display: Display,
     /// Ускорение свободного падения в единицах MMD.
     pub gravity: [f32; 3],
+    /// Наборы «Помощника выделения» прежнего вида — общие для всех моделей.
+    pub guide_sets: Vec<GuideSet>,
+    /// Не сохранять их между запусками.
+    pub guide_forget: bool,
+}
+
+/// Набор «Помощника выделения»: вершины и грани по номерам, остальное по именам.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuideSet {
+    pub name: String,
+    pub vertices: Vec<usize>,
+    pub faces: Vec<usize>,
+    pub bones: Vec<String>,
+    pub bodies: Vec<String>,
+    pub joints: Vec<String>,
 }
 
 impl Default for Settings {
@@ -512,6 +528,8 @@ impl Default for Settings {
             display: Display::default(),
             old_display: Display::classic(),
             gravity: [0.0, -98.0, 0.0],
+            guide_sets: Vec::new(),
+            guide_forget: false,
         }
     }
 }
@@ -554,7 +572,8 @@ impl Settings {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(path, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
+        let less = self.guide_forget.then(|| Self { guide_sets: Vec::new(), ..self.clone() });
+        std::fs::write(path, serde_json::to_vec_pretty(less.as_ref().unwrap_or(self)).map_err(std::io::Error::other)?)
     }
 
     /// Показаны ли морфы группами: в виде старого редактора списки идут только по номерам.

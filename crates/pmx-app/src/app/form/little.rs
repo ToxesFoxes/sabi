@@ -4,7 +4,7 @@ use pmx_doc::names::{self, Language};
 use pmx_doc::ops::classic;
 use pmx_doc::tags;
 
-use super::tool::tool;
+use super::tool::{Item, drop_rows, tool};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub(in crate::app) struct Little {
     text: String,
     copy_name: bool,
     standard: bool,
+    /// Модель, какой она была до первой правки имён из открытого окна.
+    changed: bool,
+    before: u64,
     // Теги.
     tag: String,
     value: String,
@@ -45,6 +48,8 @@ impl Default for Little {
             text: String::new(),
             copy_name: true,
             standard: true,
+            changed: false,
+            before: 0,
             tag: "readme".to_owned(),
             value: String::new(),
             place: 1,
@@ -66,32 +71,83 @@ const LISTS: [(List, &str, f32, f32); 7] = [
     (List::SoftBodies, "Мягкие тела", 134.0, 160.0),
 ];
 
-/// Строки «было, стало». Пустое и повторное не в счёт.
-fn pairs(text: &str) -> Vec<(&str, &str)> {
-    let mut all: Vec<(&str, &str)> = Vec::new();
-    for (from, to) in text.lines().filter_map(|l| l.split_once(',')).map(|(a, b)| (a.trim(), b.trim())) {
-        if !from.is_empty() && !to.is_empty() && !all.iter().any(|(own, _)| *own == from) {
-            all.push((from, to));
+/// Строка CSV: половины могут стоять в кавычках. С точки с запятой начинается пояснение.
+fn split(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = line.trim();
+    if rest.is_empty() || rest.starts_with(';') {
+        return parts;
+    }
+    loop {
+        rest = rest.trim_start();
+        let mut part = String::new();
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let mut left = quoted.chars();
+            while let Some(c) = left.next() {
+                match c {
+                    // Две кавычки подряд внутри — одна в имени.
+                    '"' if left.as_str().starts_with('"') => {
+                        left.next();
+                        part.push('"');
+                    }
+                    '"' => break,
+                    _ => part.push(c),
+                }
+            }
+            rest = left.as_str();
+        }
+        let (tail, next) = rest.split_once(',').map_or((rest, None), |(tail, next)| (tail, Some(next)));
+        part += tail.trim_end();
+        parts.push(part.trim().to_owned());
+        match next {
+            Some(next) => rest = next,
+            None => return parts,
         }
     }
-    all
 }
 
-/// Записать имена списка: по парам «было, стало» или подряд, строка за строкой.
-fn rename(p: &mut Pmx, list: List, text: &str, in_order: bool, find: Language, put: Language) -> usize {
-    let own = names::names(p, list, find);
-    let mut new = names::names(p, list, put);
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Новые имена списка: по парам «было, стало» или строка за строкой. Пустое — «оставить как есть».
+fn renamed(own: &[String], text: &str, in_order: bool) -> Vec<String> {
     if in_order {
-        new.iter_mut().zip(text.lines().map(str::trim)).filter(|(_, l)| !l.is_empty()).for_each(|(n, l)| *n = l.to_owned());
-    } else {
-        let table: std::collections::HashMap<&str, &str> = pairs(text).into_iter().collect();
-        for (n, own) in new.iter_mut().zip(&own) {
-            if let Some(to) = table.get(own.trim()) {
-                *n = (*to).to_owned();
-            }
+        return text.lines().map(str::to_owned).collect();
+    }
+    let mut table = std::collections::HashMap::new();
+    for parts in text.lines().map(split) {
+        if let [from, to] = &parts[..]
+            && !from.is_empty()
+            && !to.is_empty()
+        {
+            table.entry(from.clone()).or_insert_with(|| to.clone());
         }
     }
-    names::set_names(p, list, put, &new).unwrap_or(0)
+    own.iter().map(|name| table.get(name).cloned().unwrap_or_default()).collect()
+}
+
+fn rename(p: &mut Pmx, list: List, new: &[String], put: Language) {
+    let mut names = names::names(p, list, put);
+    for (i, (name, new)) in names.iter_mut().zip(new).enumerate() {
+        // Имена «Root» и «表情» зашиты в программы, их не трогают.
+        let fixed = list == List::Frames && p.display_frames[i].special;
+        if !new.is_empty() && !fixed {
+            name.clone_from(new);
+        }
+    }
+    let _ = names::set_names(p, list, put, &names);
+}
+
+#[derive(Clone, Copy)]
+enum NameWish {
+    Reset,
+    Bones,
+    /// Имена привязок по каркасу А или Б.
+    Bodies(bool),
+    List,
+    Table,
+    Run,
 }
 
 impl App {
@@ -99,6 +155,7 @@ impl App {
         if !self.legacy() || self.model.is_none() {
             return;
         }
+        self.follow_mask(ctx);
         self.old_names(ctx);
         self.old_tags(ctx);
         self.frames_ui(ctx);
@@ -108,116 +165,187 @@ impl App {
 
     fn old_names(&mut self, ctx: &egui::Context) {
         if !self.names.open {
+            self.form.little.changed = false;
             return;
         }
-        let Some(model) = &mut self.model else { return };
-        let (s, dictionary) = (&mut self.form.little, self.names.dictionary());
-        let (mut open, mut said) = (true, None);
-        tool(ctx, t!("Коррекция имён"), vec2(372.0, 521.0), &mut open, |f| {
-            f.menus(372.0, |ui| {
-                ui.menu_button(t!("Правка"), |ui| {
-                    if ui.button(t!("Сброс")).clicked() {
-                        s.text.clear();
-                    }
-                    ui.separator();
-                    let english = if s.set_english { Language::English } else { Language::Japanese };
-                    let count =
-                        if ui.button(t!("Имена каркасов из костей")).clicked() {
-                            Some(model.doc.edit("Имена тел по костям", List::Bodies.sections(), |p| {
-                                names::bodies_from_bones(p, english)
-                            }))
-                        } else if ui.button(t!("Имена привязок из каркаса А")).clicked() {
-                            let s = List::Joints.sections();
-                            Some(model.doc.edit("Имена соединений по телам", s, |p| {
-                                names::joints_from_bodies(p, english, false)
-                            }))
-                        } else if ui.button(t!("Имена привязок из каркаса Б")).clicked() {
-                            let s = List::Joints.sections();
-                            Some(model.doc.edit("Имена соединений по телам", s, |p| {
-                                names::joints_from_bodies(p, english, true)
-                            }))
-                        } else {
-                            None
-                        };
-                    said = count.map(|n| t!("Изменено имён: {}", n));
-                });
-            });
-            let about = match (s.in_order, s.swap) {
-                (true, _) => [t!("Имена подряд, по одному на строку:"), t!("[имя 0]"), t!("[имя 1]")],
-                (_, Swap::ToEnglish) => {
-                    [t!("Английские имена по японским:"), t!("[японское 0], [английское 0]"), t!("[японское 1], [английское 1]")]
-                }
-                _ => [t!("Замена имён целиком:"), t!("[было 0], [стало 0]"), t!("[было 1], [стало 1]")],
+        let Some(model) = &self.model else { return };
+        let s = &mut self.form.little;
+        if s.before != model.serial {
+            (s.before, s.changed) = (model.serial, false);
+        }
+        let (mut open, mut wish) = (true, None);
+        let edit = [
+            Item::Row("Сброс|I", "", None, true, NameWish::Reset),
+            Item::Line,
+            Item::Row("Имя кости из каркаса|R", "", None, s.list == List::Bodies, NameWish::Bones),
+            Item::Row("Имя привязки из каркаса А|A", "", None, s.list == List::Joints, NameWish::Bodies(false)),
+            Item::Row("Имя привязки из каркаса Б|B", "", None, s.list == List::Joints, NameWish::Bodies(true)),
+        ];
+        tool(ctx, t!("Восстановление имён"), vec2(362.0, 555.0), &mut open, |f| {
+            f.menus(362.0, |ui| drop_rows(ui, "Правка|E", &edit, &mut wish));
+            let target = match s.list {
+                List::Materials => t!("Материалы"),
+                List::Bones => t!("Кости"),
+                List::Morphs => t!("Морф"),
+                List::Frames => t!("Контроллеры"),
+                List::Bodies => t!("Каркасы"),
+                List::Joints => t!("Привязки"),
+                _ => t!("Мягкие тела"),
             };
-            for (n, line) in about.into_iter().enumerate() {
-                f.label(13.0, 38.0 + 17.0 * n as f32, 350.0, line);
+            let about = match (s.in_order, s.swap) {
+                (true, _) => [t!("■ Изменить всё..."), t!("[Цель0]   ※Пустые символы не допускаются"), t!("[Цель1]")],
+                (_, Swap::ToEnglish) => {
+                    [t!("■ Изменение имени..."), t!("[ЯпИмя0], [АнгИмя0]   ※Пустые строки не допускаются"), t!("[ЯпИмя1], [АнгИмя1]")]
+                }
+                _ => [t!("■ Замена в указанном формате..."), t!("[До0], [После0]   ※Пустые символы не допускаются"), t!("[До1], [После1]")],
+            };
+            f.label(10.0, 34.0, 350.0, &t!("○ Цель коррекции: {}", target));
+            for (n, line) in about.into_iter().chain(["..."]).enumerate() {
+                f.label(10.0, 60.0 + 13.0 * n as f32, 350.0, line);
             }
-            f.label(13.0, 92.0, 350.0, t!("Пустые строки пропускаются."));
-            f.group(7.0, 117.0, 261.0, 64.0, t!("Цель"));
+            f.group(2.0, 121.0, 261.0, 64.0, t!("Цель"));
             for (list, title, x, y) in LISTS {
-                if f.radio(x, y, 56.0 + if x == 134.0 && y > 150.0 { 40.0 } else { 0.0 }, crate::i18n::tr(title), s.list == list) {
+                if f.radio(
+                    x - 5.0,
+                    y + 8.0,
+                    56.0 + if x == 134.0 && y > 150.0 { 40.0 } else { 0.0 },
+                    crate::i18n::tr(title),
+                    s.list == list,
+                ) {
                     s.list = list;
                 }
             }
-            let (find, put) = match (s.in_order, s.swap, s.set_english) {
-                (true, _, false) | (false, Swap::Japanese, _) => (Language::Japanese, Language::Japanese),
-                (false, Swap::ToEnglish, _) => (Language::Japanese, Language::English),
-                _ => (Language::English, Language::English),
-            };
-            if f.press(288.0, 135.0, 75.0, 23.0, t!("Имена")) {
-                s.text = names::names(model.doc.pmx(), s.list, find).join("\n");
+            if f.press(283.0, 142.0, 75.0, 23.0, t!("Имена")) {
+                wish = Some(NameWish::List);
             }
-            f.group(7.0, 187.0, 94.0, 71.0, t!("Метод"));
-            for (y, title, on) in [(208.0, t!("Замена"), false), (231.0, t!("Послед."), true)] {
-                if f.radio(23.0, y, 72.0, title, s.in_order == on) {
+            f.group(2.0, 197.0, 94.0, 71.0, t!("Метод"));
+            for (y, title, on) in [(222.0, t!("Замена"), false), (247.0, t!("Послед."), true)] {
+                if f.radio(18.0, y, 72.0, title, s.in_order == on) {
                     s.in_order = on;
                 }
             }
-            f.group(107.0, 187.0, 150.0, 71.0, t!("Замена"));
+            f.group(102.0, 197.0, 150.0, 71.0, t!("Замена"));
             f.when(!s.in_order, |f| {
                 for (y, title, on) in
-                    [(200.0, "JP → JP", Swap::Japanese), (219.0, "JP → EN", Swap::ToEnglish), (237.0, "EN → EN", Swap::English)]
+                    [(215.0, "JP → JP", Swap::Japanese), (236.0, "JP → EN", Swap::ToEnglish), (254.0, "EN → EN", Swap::English)]
                 {
-                    if f.radio(118.0, y, 128.0, title, s.swap == on) {
+                    if f.radio(113.0, y, 128.0, title, s.swap == on) {
                         s.swap = on;
                     }
                 }
             });
-            f.group(263.0, 187.0, 100.0, 71.0, t!("Порядок"));
+            f.group(258.0, 197.0, 100.0, 71.0, t!("Порядок"));
             f.when(s.in_order, |f| {
-                for (y, title, on) in [(208.0, "JP", false), (231.0, "EN", true)] {
-                    if f.radio(272.0, y, 70.0, title, s.set_english == on) {
+                for (y, title, on) in [(222.0, "JP", false), (247.0, "EN", true)] {
+                    if f.radio(267.0, y, 70.0, title, s.set_english == on) {
                         s.set_english = on;
                     }
                 }
             });
-            let rect = f.at(7.0, 264.0, 356.0, 178.0);
+            let rect = f.at(2.0, 274.0, 356.0, 193.0);
             if let Some(v) = f.area(t!("Имена по строкам"), rect, &s.text) {
                 s.text = v;
             }
-            if f.press(15.0, 448.0, 106.0, 23.0, t!("Словарь")) {
-                (s.in_order, s.swap) = (false, Swap::ToEnglish);
-                let own = names::names(model.doc.pmx(), s.list, Language::Japanese);
-                let to = |name: &String| dictionary.translate(name).filter(|_| s.standard).or_else(|| s.copy_name.then(|| name.clone()));
-                s.text = own.iter().filter_map(|n| Some(format!("{n}, {}", to(n)?))).collect::<Vec<_>>().join("\n");
-            }
-            for (y, title, on) in [
-                (475.0, t!("Копировать яп. имя, если нет в словаре"), &mut s.copy_name),
-                (493.0, t!("Имена костей и морфов MMD"), &mut s.standard),
-            ] {
-                if f.check(15.0, y, 268.0, title, *on) {
-                    *on ^= true;
+            f.when(if s.in_order { s.set_english } else { s.swap == Swap::ToEnglish }, |f| {
+                if f.press(11.0, 474.0, 104.0, 23.0, t!("Словарь")) {
+                    wish = Some(NameWish::Table);
                 }
-            }
-            if f.press(288.0, 457.0, 75.0, 23.0, t!("Пуск")) {
-                let count =
-                    model.doc.edit("Имена списком", s.list.sections(), |p| rename(p, s.list, &s.text, s.in_order, find, put));
-                said = Some(t!("Изменено имён: {}", count));
+                for (y, title, on) in [
+                    (509.0, t!("Копир. яп. имя, если нет в словаре"), &mut s.copy_name),
+                    (529.0, t!("Стандартное преобразование"), &mut s.standard),
+                ] {
+                    if f.check(10.0, y, 260.0, title, *on) {
+                        *on ^= true;
+                    }
+                }
+            });
+            if f.press(284.0, 484.0, 73.0, 23.0, t!("Пуск")) {
+                wish = Some(NameWish::Run);
             }
         });
         self.names.open = open;
-        if let Some(text) = said {
-            self.say(text);
+        if let Some(wish) = wish {
+            self.name_wish(wish, ctx);
+        }
+    }
+
+    fn name_wish(&mut self, wish: NameWish, ctx: &egui::Context) {
+        let Some(model) = &mut self.model else { return };
+        let (p, s) = (model.doc.pmx(), &mut self.form.little);
+        let (find, put) = match (s.in_order, s.swap, s.set_english) {
+            (true, _, false) | (false, Swap::Japanese, _) => (Language::Japanese, Language::Japanese),
+            (false, Swap::ToEnglish, _) => (Language::Japanese, Language::English),
+            _ => (Language::English, Language::English),
+        };
+        let pairs = !s.in_order;
+        let together = |own: Vec<String>, new: Vec<String>, pair: &dyn Fn(&str, &str) -> String| -> String {
+            own.iter().zip(&new).map(|(own, new)| (if pairs { pair(own, new) } else { new.clone() }) + "\n").collect()
+        };
+        let plain = |own: &str, new: &str| format!("{own}, {new}");
+        let japanese = |list| names::names(p, list, Language::Japanese);
+        match wish {
+            NameWish::Reset => self.confirm(t!("Вернуть в исходное состояние?"), ctx, |a, _| {
+                let s = &mut a.form.little;
+                s.text.clear();
+                if std::mem::take(&mut s.changed) {
+                    a.undo_model();
+                }
+            }),
+            NameWish::Bones => {
+                let new = p.rigid_bodies.iter().map(|b| item(&p.bones, b.bone).map(|b| b.name.clone()).unwrap_or_default());
+                s.text = together(japanese(List::Bodies), new.collect(), &plain);
+            }
+            NameWish::Bodies(second) => {
+                let of = |j: &pmx::Joint| if second { j.body_b } else { j.body_a };
+                let new = p.joints.iter().map(|j| item(&p.rigid_bodies, of(j)).map(|b| b.name.clone()).unwrap_or_default());
+                s.text = together(japanese(List::Joints), new.collect(), &plain);
+            }
+            NameWish::List => {
+                let own = names::names(p, s.list, find);
+                s.text = together(own, names::names(p, s.list, put), &|own, new| format!("{}, {}", quoted(own), quoted(new)));
+            }
+            NameWish::Table if s.standard => {
+                self.confirm(t!("Автоматическая замена из японских названий. Продолжить?"), ctx, |a, _| a.fill_from_table(None));
+            }
+            NameWish::Table => {
+                let dialog = self.dialog_here().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+                let Some(path) = dialog.pick_file() else { return };
+                match std::fs::read(path) {
+                    Ok(bytes) => {
+                        // Словарь старого редактора — в Shift-JIS, свой может быть и в UTF-8.
+                        let text = String::from_utf8(bytes).unwrap_or_else(|e| mmd_format::text::decode_sjis(e.as_bytes()));
+                        self.fill_from_table(Some(names::Dictionary::parse(&text)));
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            NameWish::Run => self.confirm(t!("Изменить текущие настройки?"), ctx, move |a, _| {
+                let Some(model) = &mut a.model else { return };
+                let s = &mut a.form.little;
+                let new = renamed(&names::names(model.doc.pmx(), s.list, find), &s.text, s.in_order);
+                let (list, before) = (s.list, model.doc.revision());
+                // Всё, что сделано в открытом окне, отменяется одним шагом.
+                if s.changed {
+                    model.doc.extend("Имена списком", list.sections(), |p| rename(p, list, &new, put));
+                } else {
+                    model.doc.edit("Имена списком", list.sections(), |p| rename(p, list, &new, put));
+                    s.changed = model.doc.revision() != before;
+                }
+                a.result(t!("Выполнено."));
+            }),
+        }
+    }
+
+    /// Английские имена из словаря: файла или встроенного.
+    fn fill_from_table(&mut self, table: Option<names::Dictionary>) {
+        let Some(model) = &self.model else { return };
+        let s = &mut self.form.little;
+        let table = table.as_ref().unwrap_or_else(|| self.names.dictionary());
+        s.text.clear();
+        for own in names::names(model.doc.pmx(), s.list, Language::Japanese) {
+            let new = table.translate(&own).or_else(|| s.copy_name.then(|| own.clone())).unwrap_or_default();
+            s.text += &if s.in_order { new } else { format!("{own}, {new}") };
+            s.text.push('\n');
         }
     }
 
@@ -371,52 +499,6 @@ impl App {
     }
 }
 
-impl Dialogs {
-    /// Просмотр текстур: полоса размеров сверху, картинка и её размер снизу.
-    /// Возвращает, просят ли открыть файл в редакторе.
-    pub(in crate::app) fn old_texture(&mut self, ui: &mut Ui, model: &OpenModel) -> bool {
-        let names = &model.doc.pmx().textures;
-        let mut edit = false;
-        let shown = self.pictures.picture(ui.ctx(), model, self.shown);
-        let full = shown.as_ref().map(|(_, [w, h])| vec2(*w as f32, *h as f32));
-        ui.horizontal(|ui| {
-            for (title, zoom) in [(t!("По окну"), 0.0), ("100%", 1.0), ("50%", 0.5), ("200%", 2.0)] {
-                if ui.selectable_label(self.zoom == zoom, title).clicked() {
-                    self.zoom = zoom;
-                }
-            }
-            ui.separator();
-            if ui.button(t!("Обновить")).clicked() {
-                self.pictures = Default::default();
-            }
-            edit = ui.button(t!("Открыть в редакторе")).clicked();
-        });
-        egui::ComboBox::from_id_salt("текстура для просмотра")
-            .width(ui.available_width())
-            .selected_text(names.get(self.shown).map_or("—", String::as_str))
-            .show_ui(ui, |ui| {
-                for (n, name) in names.iter().enumerate() {
-                    ui.selectable_value(&mut self.shown, n, format!("{n} : {name}"));
-                }
-            })
-            .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("Текстура")));
-        egui::Panel::bottom("размер текстуры").show(ui, |ui| {
-            ui.label(full.map_or_else(|| "—".to_owned(), |s| format!("{} × {}", s.x, s.y)));
-        });
-        if let (Some((picture, _)), Some(full)) = (shown, full) {
-            let room = ui.available_size().max(vec2(16.0, 16.0));
-            let size = if self.zoom > 0.0 { full * self.zoom / ui.pixels_per_point() } else { full * (room / full).min_elem() };
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                ui.add(egui::Image::new(&picture).fit_to_exact_size(size).alt_text(t!("Картинка текстуры")));
-            });
-        } else {
-            ui.weak(t!("Картинка не читается: файла нет или формат неизвестен."));
-        }
-        edit
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,9 +508,13 @@ mod tests {
         let bones = ["頭", "首", "腰"].map(|n| pmx::Bone { name: n.into(), ..pmx::Bone::default() }).into();
         let mut p = Pmx { bones, ..Pmx::default() };
         let (jp, en) = (Language::Japanese, Language::English);
-        assert_eq!(rename(&mut p, List::Bones, "首, neck\n頭,head\n首, other\nпусто,", false, jp, en), 2);
+        let own = |p: &Pmx| p.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+        let new = renamed(&own(&p), "首, neck\n頭,head\n首, other\nпусто,", false);
+        rename(&mut p, List::Bones, &new, en);
         assert_eq!(p.bones.iter().map(|b| b.name_en.as_str()).collect::<Vec<_>>(), ["head", "neck", ""]);
-        assert_eq!(rename(&mut p, List::Bones, "a\n\nc\nd", true, jp, jp), 2);
+        let new = renamed(&own(&p), "a\n\nc\nd", true);
+        rename(&mut p, List::Bones, &new, jp);
+        assert_eq!(split("\"a, \"\"b\"\"\" , c"), ["a, \"b\"", "c"]);
         assert_eq!(p.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["a", "首", "c"]);
     }
 }
