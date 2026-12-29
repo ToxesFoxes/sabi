@@ -680,7 +680,9 @@ fn figures(f: &mut Form<'_>, d: &mut super::super::dialogs::Dialogs, wish: &mut 
     ] {
         let names = ["X", "Y", "Z"].map(|axis| format!("{name} {axis}"));
         let places = [62.0, 87.0, 112.0].map(|y| (x, y, 50.0));
-        if f.block(&Block { button: (x, 33.0, 50.0, title), names: &names, places: &places, usual }, values, &[]) {
+        // Кнопка размера в PMX Editor на точку левее и на две шире соседних.
+        let button = if matches!(made, Wish::Scale) { (126.0, 33.0, 52.0, title) } else { (x, 33.0, 50.0, title) };
+        if f.block(&Block { button, names: &names, places: &places, usual }, values, &[]) {
             *wish = Some(made);
         }
     }

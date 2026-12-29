@@ -6181,3 +6181,35 @@ fn tab_walks_the_old_form_in_the_order_of_the_original() {
     tap(&mut harness, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
     assert_eq!(here(&harness).as_deref(), Some("Кости"));
 }
+
+#[test]
+fn tab_walks_the_old_tool_windows_too() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("tab-tools");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    run(&mut harness, "Параметры объекта…");
+    run(&mut harness, "Выбрать всё");
+    press(&mut harness, Role::Tab, "Цифр");
+    let here = |h: &Harness<'_, App>| {
+        let found = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next();
+        found.map(|n| n.rect().min)
+    };
+    let first = harness.get_by_role_and_label(Role::TextInput, "Поворот X");
+    first.focus();
+    harness.run();
+    let start = here(&harness).unwrap();
+    let mut path = Vec::new();
+    for _ in 0..7 {
+        harness.key_press(Key::Tab);
+        harness.run();
+        let at = here(&harness).expect("фокус не теряется") - start;
+        path.push((at.x.round() as i32, at.y.round() as i32));
+    }
+    // Вниз по столбцу поворота, кнопка размера и его столбец, потом кнопки начала.
+    assert_eq!(path, [(0, 25), (0, 50), (55, -29), (56, 0), (56, 25), (56, 50), (0, 78)]);
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    harness.run();
+    let back = here(&harness).unwrap() - start;
+    assert_eq!((back.x.round() as i32, back.y.round() as i32), (56, 50));
+}

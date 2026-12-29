@@ -41,7 +41,7 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
         .frame(frame)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            fields(ui, rect.min, draw);
+            sized(ui, rect.min, size, size, draw);
         });
 }
 
@@ -66,7 +66,7 @@ pub(super) fn stretch_as(
     window.resizable(true).default_size(first).wanted(wanted).show(ctx, |ui| {
         let now = ui.available_rect_before_wrap().size().max(least);
         let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
-        fields(ui, rect.min, |f| draw(f, now));
+        sized(ui, rect.min, least, now, |f| draw(f, now));
     });
 }
 
@@ -84,9 +84,19 @@ pub(super) fn plain_frame(ctx: &egui::Context) -> egui::Frame {
 
 /// Поля по координатам с началом в точке `origin`.
 pub(super) fn fields(ui: &mut Ui, origin: egui::Pos2, draw: impl FnOnce(&mut Form<'_>)) {
+    sized(ui, origin, egui::Vec2::ZERO, egui::Vec2::ZERO, draw);
+}
+
+/// То же для окна, у которого в PMX Editor размер `size`, а сейчас `now`: по нему узнаётся порядок Tab.
+fn sized(ui: &mut Ui, origin: egui::Pos2, size: egui::Vec2, now: egui::Vec2, draw: impl FnOnce(&mut Form<'_>)) {
+    let id = ui.scope_id().with("обход окна");
+    let step = order::take_tool(ui, id);
     let mut classic = Classic::new(ui, origin, Color32::BLACK, label_font, ());
     classic.boxed = true;
-    draw(&mut Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None, sheet: None });
+    let mut form = Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None, sheet: None };
+    draw(&mut form);
+    let stops = std::mem::take(&mut form.c.stops);
+    order::walk_tool(ui, id, step, stops, origin, (size, now - size));
 }
 
 /// Пункт, за которым открывается вложенное меню.
@@ -225,8 +235,46 @@ impl Form<'_> {
         self.on = before;
     }
 
+    /// Стрелки на корешке меняют вкладку, и клавиши остаются на нём.
+    fn turn_tabs(&mut self, rect: Rect, count: usize, chosen: &mut usize) {
+        let scope = self.c.ui.scope_id();
+        let id = |n: usize| scope.with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
+        let ctx = self.c.ui.ctx();
+        // Ctrl+Tab и Ctrl+PageDown листают вкладки из любого поля отдельного окна, по кругу.
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            use egui::{Key, Modifiers};
+            let back = [(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab), (Modifiers::CTRL, Key::PageUp)];
+            let on = [(Modifiers::CTRL, Key::Tab), (Modifiers::CTRL, Key::PageDown)];
+            let hit = |i: &mut egui::InputState, keys: [(Modifiers, Key); 2]| keys.into_iter().any(|(held, key)| i.consume_key(held, key));
+            let by = ctx.input_mut(|i| if hit(i, back) { count - 1 } else { usize::from(hit(i, on)) });
+            if by != 0 {
+                *chosen = (*chosen + by) % count;
+                ctx.memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    m.request_focus(id(*chosen));
+                });
+            }
+        }
+        if ctx.memory(|m| m.focused()) != Some(id(*chosen)) {
+            return;
+        }
+        let hit = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
+        let by = ctx.input_mut(|i| {
+            i64::from(hit(i, egui::Key::ArrowRight) || hit(i, egui::Key::ArrowDown))
+                - i64::from(hit(i, egui::Key::ArrowLeft) || hit(i, egui::Key::ArrowUp))
+        });
+        if by != 0 {
+            *chosen = (*chosen as i64 + by).clamp(0, count as i64 - 1) as usize;
+            ctx.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                m.request_focus(id(*chosen));
+            });
+        }
+    }
+
     /// Вкладки внутри окна: рамка `rect` вокруг страницы и корешки над ней.
     pub(super) fn tabs(&mut self, rect: Rect, titles: &[&str], chosen: &mut usize) {
+        self.turn_tabs(rect, titles.len(), chosen);
         let line = Stroke::new(1.0, Color32::from_gray(218));
         let page = Rect::from_min_max(rect.min + vec2(0.0, TABS), rect.max);
         self.c.ui.painter().rect_stroke(page, 0.0, line, StrokeKind::Inside);
@@ -244,6 +292,7 @@ impl Form<'_> {
             let place = Rect::from_min_max(pos2(x, top), pos2(x + width, page.top() + if on { 1.0 } else { 0.0 }));
             let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
             let response = self.c.ui.interact(place, id, if on { egui::Sense::click() } else { egui::Sense::CLICK });
+            self.c.stop(on, place, id, sabi_ui::classic::Take::Header);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
@@ -353,6 +402,7 @@ impl Form<'_> {
 
     /// Вкладки с корешками снизу.
     pub(super) fn low_tabs(&mut self, rect: Rect, titles: &[&str], chosen: &mut usize) {
+        self.turn_tabs(rect, titles.len(), chosen);
         let line = Stroke::new(1.0, Color32::from_gray(218));
         let page = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TABS));
         self.c.ui.painter().rect_stroke(page, 0.0, line, StrokeKind::Inside);
@@ -368,6 +418,7 @@ impl Form<'_> {
             let place = Rect::from_min_max(pos2(x, top), pos2(x + width, bottom));
             let id = self.c.ui.scope_id().with(("корешок", rect.min.x as i32, rect.min.y as i32, n));
             let response = self.c.ui.interact(place, id, if on { egui::Sense::click() } else { egui::Sense::CLICK });
+            self.c.stop(on, place, id, sabi_ui::classic::Take::Header);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *title));
             let fill = match (on, response.hovered()) {
                 (true, _) => Color32::from_gray(252),
