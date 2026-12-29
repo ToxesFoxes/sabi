@@ -10,6 +10,9 @@ fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let build = std::env::var("PMX_BUILD").unwrap_or_else(|_| "сборка разработчика".to_owned());
     let mut resource = winresource::WindowsResource::new();
+    let icon = if std::env::var("CARGO_PKG_NAME").as_deref() == Ok("mmd-app") { "sabi-dance" } else { "sabi" };
+    println!("cargo:rerun-if-changed=../../assets/{icon}.ico");
+    resource.set_icon(&format!("../../assets/{icon}.ico"));
     resource
         .set("ProductName", "Sabi")
         .set(

@@ -14,6 +14,14 @@ pub enum Look {
     Modern,
 }
 
+/// Где стояло окно программы, в точках экрана.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+    pub maximized: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -49,7 +57,7 @@ pub struct Settings {
     /// Расположение панелей нового вида.
     #[serde(deserialize_with = "crate::layouts::Layouts::read")]
     pub layouts: crate::layouts::Layouts,
-    pub window: Option<[f32; 2]>,
+    pub window: Option<Place>,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
 }

@@ -140,6 +140,12 @@ fn lyrics(text: &str, seconds: &dyn Fn(u32) -> f32) -> Vec<Note> {
 }
 
 /// Поставить ключи рта, начиная с текущего кадра. Возвращает, сколько их поставлено.
+/// Какого звука нет среди морфов модели. Без «э» MMD обходится.
+pub fn lacks(studio: &Studio) -> Option<&'static str> {
+    let asset = &studio.model()?.asset;
+    [(0, "a"), (1, "i"), (2, "u"), (4, "o")].into_iter().find(|(i, _)| asset.morph(MOUTHS[*i]).is_none()).map(|(_, name)| name)
+}
+
 pub fn apply(studio: &mut Studio, notes: &[Note]) -> usize {
     let start = studio.at();
     let Some(m) = studio.model_mut() else { return 0 };

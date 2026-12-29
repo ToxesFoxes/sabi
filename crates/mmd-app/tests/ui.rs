@@ -480,6 +480,77 @@ fn windows_of_the_old_look_change_the_project() {
     assert_eq!(h.state().studio().model().unwrap().asset.pmx.rigid_bodies.len(), 1);
 }
 
+/// Проект встречает модель с другими костями: MMD предлагает подогнать его под неё.
+#[test]
+fn a_changed_model_is_fitted_to_the_project() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("подгонка");
+    let mut h = with_model(&folder, Look::Legacy);
+    enter(&mut h, "место Y", "3");
+    run(&mut h, Command::Register);
+    let path = folder.file("проект.pmm");
+    assert!(h.state_mut().save_project(&path));
+    drop(h);
+    let model = folder.file("образец.pmx");
+    let mut pmx = mmd_format::open_model(&model).unwrap().pmx;
+    pmx.bones.push(Bone { name: "новая".into(), ..Bone::default() });
+    pmx.save(&model).unwrap();
+
+    let mut h = window(&folder, vec![], &Settings { language: "ru".into(), ..Settings::default() });
+    let ctx = h.ctx.clone();
+    for (answer, models) in [("Пропустить эту модель и продолжить", 0), ("Подогнать данные pmm под эту модель и продолжить", 1)]
+    {
+        h.state_mut().open_file(&path, &ctx);
+        until(&mut h, answer);
+        click(&mut h, answer);
+        wait(&mut h);
+        let project = &h.state().studio().project;
+        assert_eq!(project.models.len(), models, "{answer}");
+        assert!(project.models.iter().all(|m| !m.bones[0].is_empty() && m.asset.pmx.bones.len() == 4));
+    }
+}
+
+/// «AVI-out» не пускает запись, у которой конец раньше начала; правка модели напоминает о сохранении.
+#[test]
+fn old_windows_warn_as_mmd_does() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("предупреждения");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ExportVideo);
+    // Enter в поле — то же, что «ОК».
+    enter(&mut h, "с кадра", "50");
+    let seen = |h: &Harness<App>, text: &str| h.query_by_label_contains(text).is_some();
+    if !seen(&h, "Последний кадр раньше первого!") {
+        click(&mut h, "ОК");
+    }
+    assert!(seen(&h, "Последний кадр раньше первого!"));
+    click(&mut h, "ОК");
+    assert!(!seen(&h, "Последний кадр раньше первого!"));
+    click(&mut h, "отмена");
+
+    // Картинка теней меняется по «ОК», а без файла окно остаётся.
+    let toon = |h: &Harness<App>| h.state().studio().model().unwrap().asset.pmx.materials[0].toon;
+    h.state_mut().studio_mut().model_mut().unwrap().asset = {
+        let old = h.state().studio().model().unwrap().asset.clone();
+        let mut pmx = old.pmx.clone();
+        pmx.materials[0].toon = Toon::Shared(0);
+        mmd_scene::Asset::new(old.path.clone(), pmx)
+    };
+    run(&mut h, Command::ToonTextures);
+    enter(&mut h, "toon01.bmp", "свой.bmp");
+    if !seen(&h, "Нет файла «свой.bmp»") {
+        click(&mut h, "ОК");
+    }
+    assert!(seen(&h, "Нет файла «свой.bmp»"));
+    click(&mut h, "ОК");
+    assert_eq!(toon(&h), Toon::Shared(0));
+    image::RgbImage::new(2, 32).save(folder.file("свой.bmp")).unwrap();
+    click(&mut h, "ОК");
+    assert!(matches!(toon(&h), Toon::Texture(_)));
+    wait(&mut h);
+    assert!(seen(&h, "Сохраните итог правки как новую модель"));
+}
+
 /// Нажать кнопку, если окно с ней ещё открыто: Enter в поле мог его уже закрыть.
 fn click_if(harness: &mut Harness<App>, label: &str) {
     if harness.query_by_role_and_label(Role::Button, label).is_some() {

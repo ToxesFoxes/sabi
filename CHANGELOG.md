@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- The program has its own icon.
 - The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too, and the 3D window follows the main one (hold Shift to move it alone). The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
 - The ten tabs work like the original ones: fields change the model at every letter (one undo step per field), rows have the colour boxes of materials, bones, morphs, bodies and joints, and the menus have the original rows, access keys and greyed-out items. The menu for copying three numbers is on the caption of the row.
 - Lists keep their own selection. A single object picked in the 3D view is always shown in the list, several only for the kinds chosen in Edit → Lists.

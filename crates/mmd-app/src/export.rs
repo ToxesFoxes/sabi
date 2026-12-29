@@ -13,13 +13,14 @@ use pmx_render::{RenderTarget, read_back};
 use crate::app::App;
 use crate::cast::Shown;
 use crate::media::Mp4;
+use crate::sheets::Sheet;
 use crate::sound::{FPS, Wave};
 use sabi_avi::{Avi, Coding};
 
 /// Нарисовать нынешнюю сцену без сетки и значков. `transparent` — пустое место остаётся прозрачным.
 pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<image::RgbaImage, String> {
     let lens = crate::cast::lens(&app.stage, &app.studio.project, target.width as f32 / target.height as f32);
-    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true, transparent };
+    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true, transparent, map: false };
     let ctx = app.view.ctx.clone().unwrap_or_default();
     app.writing = true;
     let whole = app.effect_pixels(None, lens, [target.width, target.height], shown, &ctx);
@@ -110,6 +111,10 @@ pub struct Plan {
     pub sound: bool,
     /// Мегабит в секунду для MP4.
     pub rate: u32,
+    /// Куда писать, если место уже выбрано.
+    path: Option<PathBuf>,
+    /// Открыты настройки сжатия.
+    details: bool,
 }
 
 impl Plan {
@@ -119,7 +124,112 @@ impl Plan {
         // Столько, чтобы мелкие узоры ткани не рассыпались на квадраты.
         let rate = (u64::from(w) * u64::from(h) * 60 / 10_000_000).clamp(8, 160) as u32;
         let to = if set.to > 0 { set.to } else { app.studio.project.last_frame() };
-        Self { from: set.from, to, fps: 60, format: Format::Mp4, sound: app.player.is_some(), rate }
+        // MMD каждый раз предлагает 30 кадров в секунду.
+        let fps = if app.is_legacy() { 30 } else { 60 };
+        Self { from: set.from, to, fps, format: Format::Mp4, sound: app.player.is_some(), rate, path: None, details: false }
+    }
+
+    /// Писать в этот файл; чем сжимать, говорит расширение.
+    pub fn aim(&mut self, path: PathBuf) {
+        self.format = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) { Format::Jpeg } else { Format::Mp4 };
+        self.path = Some(path);
+    }
+}
+
+/// Помещается ли картинка в MP4.
+fn fits(app: &App, format: Format) -> bool {
+    format != Format::Mp4 || app.studio.project.settings.size.iter().all(|s| *s <= 4096 && s % 2 == 0)
+}
+
+fn begin(app: &mut App, path: &Path, plan: &Plan) {
+    match Export::start(app, path, plan) {
+        Ok(export) => app.export = Some(export),
+        Err(e) => app.fail(e),
+    }
+}
+
+impl App {
+    /// Спросить, куда записать видео.
+    pub(crate) fn pick_video(&mut self, extensions: &[&str]) -> Option<PathBuf> {
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "video".into(), |n| n.to_string_lossy().into_owned());
+        self.pick_new("видео", t!("записать видео"), &format!("{name}.{}", extensions[0]), extensions)
+    }
+}
+
+/// Окно «AVI-out» прежнего вида.
+pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
+    if plan.details {
+        let mut s = Sheet::new(ui, 110.0, 50.0);
+        s.text(10.0, 12.0, 55.0, t!("мегабит в секунду"));
+        if let Some(v) = s.number(t!("мегабит в секунду"), 68.0, 10.0, 32.0, plan.rate as f32, 0) {
+            plan.rate = v.clamp(1.0, 400.0) as u32;
+        }
+        plan.details = !s.button([36.0, 30.0, 38.0, 14.0], t!("ОК"), true);
+        return true;
+    }
+    let mut s = Sheet::new(ui, 184.0, 150.0);
+    s.text(8.0, 5.0, 45.0, t!("размер AVI"));
+    s.text(84.0, 5.0, 6.0, "x");
+    s.text(122.0, 5.0, 40.0, t!("точек"));
+    let size = &mut app.studio.project.settings.size;
+    for (x, name, side) in [(55.0, t!("ширина"), 0), (92.0, t!("высота"), 1)] {
+        if let Some(v) = s.number(name, x, 2.0, 25.0, size[side] as f32, 0) {
+            size[side] = v.clamp(16.0, 16384.0) as u32;
+        }
+    }
+    s.text(8.0, 19.0, 45.0, t!("частота кадров"));
+    s.text(81.0, 18.0, 15.0, "fps");
+    if let Some(v) = s.number(t!("частота кадров"), 55.0, 16.0, 20.0, plan.fps as f32, 0) {
+        plan.fps = v.clamp(1.0, 240.0) as u32;
+    }
+    s.text(8.0, 32.0, 45.0, t!("какие кадры"));
+    s.text(87.0, 32.0, 8.0, "~");
+    for (x, name, value) in [(55.0, t!("с кадра"), &mut plan.from), (95.0, t!("по кадр"), &mut plan.to)] {
+        if let Some(v) = s.number(name, x, 30.0, 30.0, *value as f32, 0) {
+            *value = v.max(0.0) as u32;
+        }
+    }
+    s.text(8.0, 46.0, 45.0, "WAVE");
+    let heard = app.player.is_some();
+    if s.check_if(56.0, 46.0, 100.0, t!("писать WAVE"), plan.sound && heard, heard) {
+        plan.sound = !plan.sound;
+    }
+    // Очков NVIDIA 3D Vision больше не делают, и драйверы их не знают.
+    s.text(8.0, 60.0, 45.0, "3D-AVI");
+    s.check_if(56.0, 60.0, 120.0, "NVIDIA 3D Vision", false, false);
+    s.check_if(68.0, 72.0, 112.0, t!("только левая половина (для Discover)"), false, false);
+    s.text(8.0, 88.0, 100.0, t!("чем сжимать видео"));
+    let avi = plan.format != Format::Mp4;
+    let formats: &[Format] = if plan.path.is_none() {
+        &Format::ALL
+    } else if avi {
+        &[Format::Jpeg, Format::Raw]
+    } else {
+        &[Format::Mp4]
+    };
+    let names: Vec<String> = formats.iter().map(|f| f.name().to_owned()).collect();
+    let chosen = formats.iter().position(|f| *f == plan.format);
+    if let Some(i) = s.combo(t!("чем сжимать видео"), 9.0, 96.0, 168.0, &names, chosen, true) {
+        plan.format = formats[i];
+    }
+    plan.details = s.button([134.0, 111.0, 37.0, 12.0], t!("настроить"), plan.format == Format::Mp4);
+    match s.finish([40.0, 132.0], [105.0, 132.0], 38.0) {
+        None => true,
+        Some(false) => false,
+        Some(true) if plan.to < plan.from => {
+            app.inform(t!("ВНИМАНИЕ"), t!("Последний кадр раньше первого!"));
+            true
+        }
+        Some(true) if !fits(app, plan.format) => {
+            app.inform(t!("слишком большой размер"), t!("Для MP4 стороны картинки должны быть чётными и не больше 4096."));
+            true
+        }
+        Some(true) => {
+            if let Some(path) = plan.path.take().or_else(|| app.pick_video(&[plan.format.extension()])) {
+                begin(app, &path, plan);
+            }
+            false
+        }
     }
 }
 
@@ -165,23 +275,17 @@ pub fn dialog(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
     ui.add_enabled(app.player.is_some(), egui::Checkbox::new(&mut plan.sound, t!("со звуком")));
     let seconds = (plan.to - plan.from) as f32 / FPS;
     ui.weak(t!("длина: {} с", format!("{seconds:.1}")));
-    let too_big = plan.format == Format::Mp4 && app.studio.project.settings.size.iter().any(|s| *s > 4096 || s % 2 == 1);
+    let too_big = !fits(app, plan.format);
     if too_big {
         ui.label(t!("Для MP4 стороны картинки должны быть чётными и не больше 4096."));
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(!too_big, egui::Button::new(t!("записать…"))).clicked() {
-            let name = app.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "video".into(), |n| n.to_string_lossy().into_owned());
-            let extension = plan.format.extension();
-            if let Some(path) = app.pick_new("видео", t!("записать видео"), &format!("{name}.{extension}"), &[extension])
-            {
-                match Export::start(app, &path, plan) {
-                    Ok(export) => app.export = Some(export),
-                    Err(e) => app.fail(e),
-                }
-                open = false;
-            }
+        if ui.add_enabled(!too_big, egui::Button::new(t!("записать…"))).clicked()
+            && let Some(path) = app.pick_video(&[plan.format.extension()])
+        {
+            begin(app, &path, plan);
+            open = false;
         }
         open &= !ui.button(t!("отмена")).clicked();
     });
@@ -287,13 +391,27 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let Some(mut export) = app.export.take() else { return };
     let began = Instant::now();
     let mut cancelled = false;
+    let legacy = app.is_legacy();
     egui::Modal::new(egui::Id::unique("идёт запись")).show(ctx, |ui| {
         ui.set_width(320.0);
+        if legacy {
+            ui.label(t!("Идёт запись (Esc — остановить)"));
+            ui.label(t!("кадр {} из {}", export.done, export.count));
+            return;
+        }
         ui.label(t!("Записывается видео: {}", crate::files::name(&export.path)));
         ui.add(egui::ProgressBar::new(export.progress()).show_percentage());
         ui.weak(t!("кадр {} из {}", export.done, export.count));
         cancelled = ui.button(t!("прервать")).clicked();
     });
+    // MMD останавливает запись по Esc, спросив; то, что успело записаться, остаётся.
+    if legacy
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        && export.done < export.count
+        && sabi_ui::native::message(t!("запись"), t!("Остановить запись?"), true).unwrap_or(true)
+    {
+        export.count = export.done;
+    }
     let mut failed = None;
     while !cancelled && failed.is_none() && export.done < export.count && began.elapsed().as_millis() < 60 {
         let frame = export.from as f32 + export.done as f32 * FPS / export.fps as f32;
@@ -336,6 +454,10 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         let _ = std::fs::remove_file(&export.path);
         app.say(t!("запись видео прервана"));
     } else if let Err(e) = failed.map_or(written, Err) {
+        if legacy {
+            return app
+                .inform(t!("AVI не сохранён"), t!("Не удалось записать файл: {}\nПроверьте, не открыт ли он в другой программе.", e));
+        }
         app.fail(t!("не удалось записать видео: {}", e));
     } else {
         app.say(t!("видео записано: {}", crate::files::name(&export.path)));

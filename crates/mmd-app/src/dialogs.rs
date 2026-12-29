@@ -152,6 +152,7 @@ impl Dialog {
             Dialog::ShiftLips(_) => t!("на сколько кадров сдвинуть").into(),
             Dialog::Video(_) => t!("вывод AVI").into(),
             Dialog::Stretch(_) => t!("растянуть или сжать").into(),
+            Dialog::Missing(q) if q.missing.accessory => t!("открыть файл").into(),
             Dialog::Missing(_) => t!("загрузка pmm").into(),
             _ => self.title(),
         }
@@ -213,6 +214,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut index = 0;
     let legacy = app.is_legacy();
     let mut busy = false;
+    // Сообщение стоит поверх окна, которое его вызвало.
+    if legacy {
+        open.retain_mut(|dialog| {
+            index += 1;
+            if busy || !matches!(dialog, Dialog::Message(_) | Dialog::Box { .. }) {
+                return true;
+            }
+            busy = one(app, ctx, dialog, index);
+            busy
+        });
+    }
     open.retain_mut(|dialog| {
         index += 1;
         // В прежнем виде ответа ждёт одно окно: остальные выходят следом.
@@ -255,6 +267,19 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         Dialog::Box { text, ask, .. } => sabi_ui::native::message(&title, text, ask.is_some()),
         _ => None,
     };
+    // Об аксессуаре MMD предупреждает и сразу открывает выбор файла.
+    if let Dialog::Missing(question) = dialog
+        && question.missing.accessory
+        && legacy
+    {
+        let name = files::name(&question.missing.path);
+        let text = t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", question.missing.path.display(), name);
+        if sabi_ui::native::message(&title, &text, false).is_some() {
+            let answer = app.pick_missing(true, &name).map_or(Resolution::Skip, Resolution::Use);
+            let _ = question.answer.send(answer);
+            return false;
+        }
+    }
     if let Some(yes) = shown {
         if let Dialog::Box { ask, .. } = dialog
             && let Some(ask) = ask.take()
@@ -374,7 +399,9 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         }
         Dialog::About => about(app, ui),
         Dialog::Terms { text, .. } => {
-            ui.label(t!("Автор модели просит прочитать это перед использованием:"));
+            if !app.is_legacy() {
+                ui.label(t!("Автор модели просит прочитать это перед использованием:"));
+            }
             let height = (ui.available_height() - 40.0).max(60.0);
             egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
                 ui.label(text.as_str());
@@ -385,21 +412,23 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             ui.set_max_width(520.0);
             let missing = &question.missing;
             ui.label(match (&missing.reason, missing.accessory) {
+                _ if missing.differs => t!("В модели не те кости или морфы, с которыми сохранён проект:").to_owned(),
                 (Some(reason), _) => t!("Файл не подошёл: {}", crate::i18n::dynamic(reason)),
                 (None, true) => t!("Проекту нужен аксессуар, которого нет на прежнем месте:").to_owned(),
                 (None, false) => t!("Проекту нужна модель, которой нет на прежнем месте:").to_owned(),
             });
             ui.label(egui::RichText::new(missing.path.display().to_string()).strong());
             let (accessory, name) = (missing.accessory, files::name(&missing.path));
-            let answer = match buttons(ui, &[t!("указать место"), t!("пропустить"), t!("отмена")]) {
-                Some(0) => {
-                    let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
-                    match app.pick(if accessory { "accessory" } else { "model" }, &name, kinds) {
-                        Some(path) => Resolution::Use(path),
-                        None => return true,
-                    }
-                }
+            let choices = [t!("указать место"), t!("взять как есть"), t!("пропустить"), t!("отмена")];
+            let choices = if missing.differs { &choices[..] } else { &[choices[0], choices[2], choices[3]] };
+            let answer = match buttons(ui, choices) {
+                Some(0) => match app.pick_missing(accessory, &name) {
+                    Some(path) => Resolution::Use(path),
+                    None => return true,
+                },
+                Some(1) if missing.differs => Resolution::Fit,
                 Some(1) => Resolution::Skip,
+                Some(2) if missing.differs => Resolution::Skip,
                 Some(_) => Resolution::Cancel,
                 None => return true,
             };
@@ -853,6 +882,7 @@ pub fn blink(app: &mut App, from: u32, to: u32) {
     match count {
         Some(count) if app.is_legacy() => app.inform(t!("моргание"), t!("Морганий поставлено: {}", count)),
         Some(_) => {}
+        None if app.is_legacy() => app.inform(t!("моргание"), t!("Моргания не поставить: в модели нет морфа «まばたき».")),
         None => app.fail(t!("у модели нет морфа «まばたき»")),
     }
 }
@@ -923,7 +953,7 @@ fn toons(app: &mut App, ui: &mut Ui) -> bool {
     if let Some(number) = change
         && let Some(path) = app.pick("toon", t!("картинки теней (toon)"), &["bmp", "png", "tga", "jpg"])
     {
-        crate::enhance::set_toon(app, number, &path);
+        crate::enhance::set_toons(app, &[(number, path.clone())]);
     }
     buttons(ui, &[t!("закрыть")]).is_none()
 }

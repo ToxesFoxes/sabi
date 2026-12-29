@@ -1,7 +1,7 @@
 //! «Доработка модели»: английские имена, картинки теней и физика из другой модели. Меняется копия в проекте, не файл.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::Pmx;
 use mmd_scene::Asset;
@@ -44,17 +44,34 @@ pub fn take_physics(app: &mut App, path: &Path) {
     app.say(t!("тел взято из модели: {}", count));
 }
 
-/// Заменить общую картинку теней с этим номером своим файлом.
-pub fn set_toon(app: &mut App, number: u8, file: &Path) {
-    let path = file.display().to_string();
+/// Напоминание MMD после «ОК»: файл модели от правки не изменился.
+pub fn remind(app: &mut App) {
+    if app.is_legacy() {
+        app.inform(t!("доработка модели"), t!("Сохраните итог правки как новую модель: «сохранить доработанную модель»."));
+    }
+}
+
+/// Заменить общие картинки теней с этими номерами своими файлами.
+pub fn set_toons(app: &mut App, files: &[(u8, PathBuf)]) {
+    use mmd_format::pmx::Toon;
+    let Some(own) = app.studio.model().map(|m| m.id) else { return };
+    // Уже заменённую картинку меняют снова: общей её больше не называет ни один материал.
+    let before: Vec<Option<PathBuf>> = files.iter().map(|(n, path)| app.toons.insert((own, *n), path.clone())).collect();
     change(app, |pmx| {
-        let index = pmx.textures.iter().position(|t| *t == path).unwrap_or_else(|| {
-            pmx.textures.push(path);
-            pmx.textures.len() - 1
-        });
+        let mut moves = Vec::new();
+        for ((number, path), before) in files.iter().zip(before) {
+            let path = path.display().to_string();
+            let old = before.and_then(|b| pmx.textures.iter().position(|t| Path::new(t) == b));
+            let new = pmx.textures.iter().position(|t| *t == path).unwrap_or_else(|| {
+                pmx.textures.push(path);
+                pmx.textures.len() - 1
+            });
+            moves.push((Toon::Shared(*number), new));
+            moves.extend(old.map(|old| (Toon::Texture(old as i32), new)));
+        }
         for material in &mut pmx.materials {
-            if material.toon == mmd_format::pmx::Toon::Shared(number) {
-                material.toon = mmd_format::pmx::Toon::Texture(index as i32);
+            if let Some((_, new)) = moves.iter().find(|(from, _)| *from == material.toon) {
+                material.toon = Toon::Texture(*new as i32);
             }
         }
     });

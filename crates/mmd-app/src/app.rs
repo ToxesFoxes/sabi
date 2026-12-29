@@ -108,6 +108,10 @@ pub struct App {
     pub(crate) leaving: bool,
     /// Модель доработали, но в файл не записали.
     pub(crate) enhanced: bool,
+    /// Чем заменены общие картинки теней: модель и номер → файл.
+    pub(crate) toons: std::collections::HashMap<(mmd_scene::Id, u8), PathBuf>,
+    /// Цвета из `Data\color.txt` рядом с программой, как у MMD.
+    pub(crate) colors: Vec<[u8; 3]>,
     /// Идущая запись видео.
     pub(crate) export: Option<crate::export::Export>,
     /// Что показывают текстуры-экраны: строка меню «background».
@@ -165,6 +169,8 @@ impl App {
             fps: 0.0,
             leaving: false,
             enhanced: false,
+            toons: Default::default(),
+            colors: Vec::new(),
             export: None,
             ik: 0,
             held: None,
@@ -179,6 +185,8 @@ impl App {
                 sabi_ui::native::set_main(own.hwnd.get());
             }
             app.watch();
+            let near = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("Data").join("color.txt")));
+            app.colors = near.filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
         }
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
@@ -733,7 +741,10 @@ impl App {
         let was = self.studio.frame();
         if frame < to {
             self.studio.play_to(frame);
-            self.timeline.follow(frame);
+            // У MMD шкала во время проигрывания стоит.
+            if !self.is_legacy() {
+                self.timeline.follow(frame);
+            }
             return ((frame - was) / FPS).max(0.0);
         }
         if self.studio.project.settings.repeat {
@@ -760,6 +771,10 @@ impl App {
         if camera.follow.is_some() != to.is_some() {
             if to.is_some() {
                 camera.target = Default::default();
+                if self.is_legacy() {
+                    // MMD обнуляет всё: камера встаёт прямо в кость.
+                    (camera.rotation, camera.distance) = Default::default();
+                }
             } else {
                 camera.target = self.stage.camera_target(&self.studio.project);
                 camera.set_turn(self.stage.camera_turn(&self.studio.project));
@@ -781,6 +796,7 @@ impl App {
             hidden: self.view.hide_models,
             finish: self.studio.target == Target::Stage || self.play.is_some(),
             transparent: false,
+            map: self.view.shadow_map && self.is_legacy(),
         }
     }
 
@@ -929,6 +945,23 @@ impl App {
         }
     }
 
+    /// Запомнить, где стоит окно: развёрнутое и свёрнутое своих размеров не меняют.
+    fn keep_place(&mut self, ctx: &egui::Context) {
+        let (outer, inner, maximized, small, full) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized == Some(true), v.minimized == Some(true), v.fullscreen == Some(true))
+        });
+        let (Some(outer), Some(inner)) = (outer, inner) else { return };
+        if self.headless || small || full {
+            return;
+        }
+        let now = crate::settings::Place { at: outer.min.into(), size: inner.size().into(), maximized };
+        self.settings.window = match self.settings.window {
+            Some(old) if maximized => Some(crate::settings::Place { maximized, ..old }),
+            _ => Some(now),
+        };
+    }
+
     pub(crate) fn save_settings(&mut self) {
         if self.settings != self.written {
             self.written = self.settings.clone();
@@ -1026,6 +1059,10 @@ impl eframe::App for App {
         }
         // Пока тянут границу или ползунок, настройки меняются каждый кадр: в файл уходит итог.
         if !pressed || ctx.input(|i| i.viewport().close_requested()) {
+            // Место окна — только перед закрытием: пока его тащат, писать в файл незачем.
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.keep_place(&ctx);
+            }
             self.save_settings();
         }
 

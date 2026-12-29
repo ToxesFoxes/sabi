@@ -171,7 +171,7 @@ fn press(app: &mut App, c: &mut Classic, rect: Rect, text: &str, command: C) {
 fn window(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     let (w, h) = (area.width(), area.height());
-    let colors = Colors::from_list(&app.settings.colors);
+    let colors = Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors });
     let most = (w - 260.0).max(280.0);
     let l = app.settings.split.clamp(270.0, most).round();
     let mut c = classic(ui, area.min, colors);

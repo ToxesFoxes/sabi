@@ -23,12 +23,18 @@ pub struct Missing {
     pub accessory: bool,
     /// Почему файл не подошёл, если он есть.
     pub reason: Option<String>,
+    /// Файл прочитан, но кости или морфы в нём не те, с которыми сохранён проект.
+    pub differs: bool,
+    /// Файл уже указан вместо прежнего.
+    pub again: bool,
 }
 
 /// Что делать с ненайденным файлом.
 #[derive(Clone, Debug)]
 pub enum Resolution {
     Use(PathBuf),
+    /// Взять модель, какая есть: ключи лягут по именам костей.
+    Fit,
     Skip,
     Cancel,
 }
@@ -112,19 +118,25 @@ fn load(
     saved: &str,
     accessory: bool,
     project: Option<&Path>,
+    fits: &dyn Fn(&Asset) -> bool,
     resolve: &mut dyn FnMut(&Missing) -> Resolution,
 ) -> Result<Option<std::sync::Arc<Asset>>, String> {
     let mut found = find_file(saved, project);
-    let mut reason = None;
+    let (mut reason, mut again) = (None, false);
     loop {
+        let mut other = None;
         if let Some(path) = &found {
             match Asset::load(path) {
-                Ok(asset) => return Ok(Some(asset)),
+                Ok(asset) if fits(&asset) => return Ok(Some(asset)),
+                Ok(asset) => other = Some(asset),
                 Err(e) => reason = Some(e),
             }
         }
-        match resolve(&Missing { path: found.take().unwrap_or_else(|| saved.into()), accessory, reason: reason.take() }) {
-            Resolution::Use(path) => found = Some(path),
+        let path = found.take().unwrap_or_else(|| saved.into());
+        match resolve(&Missing { path, accessory, reason: reason.take(), differs: other.is_some(), again }) {
+            Resolution::Use(path) => (found, again) = (Some(path), true),
+            Resolution::Fit if other.is_some() => return Ok(other),
+            Resolution::Fit => {}
             Resolution::Skip => return Ok(None),
             Resolution::Cancel => return Err("открытие проекта отменено".to_owned()),
         }
@@ -138,6 +150,20 @@ fn track<T: Blend, K: Clone>(rest: T, keys: &[(u32, K)], convert: impl Fn(&K) ->
         track.insert(*frame, Key { value, selected });
     }
     track
+}
+
+/// Те же ли в модели кости и морфы, что при сохранении: MMD сверяет число и имена по порядку.
+fn same(source: &pmm::Model, asset: &Asset) -> bool {
+    let equal = |saved: &[pmm::ShortText], names: Vec<&str>| {
+        saved.len() == names.len() && saved.iter().zip(names).all(|(s, n)| *s == pmm::ShortText::part(n) || s.text() == n)
+    };
+    // У PMD первым в списке морфов стоит «base», которого в PMX нет.
+    let morphs = match source.morphs.split_first() {
+        Some((first, rest)) if first.text() == "base" => rest,
+        _ => &source.morphs[..],
+    };
+    equal(&source.bones, asset.pmx.bones.iter().map(|b| b.name.as_str()).collect())
+        && equal(morphs, asset.pmx.morphs.iter().map(|m| m.name.as_str()).collect())
 }
 
 /// Где в модели лежат кости или морфы с именами из проекта. В проекте имена обрезаны, поэтому сперва сверяется
@@ -183,7 +209,7 @@ impl Project {
         }
         // Модели нужны уже при чтении. Ответ о каждой помнится, чтобы не спрашивать дважды.
         let mut known: HashMap<PathBuf, PathBuf> = HashMap::new();
-        let pmm = Pmm::from_old(data, &mut |saved| match load(saved, false, place, resolve)? {
+        let pmm = Pmm::from_old(data, &mut |saved| match load(saved, false, place, &|_| true, resolve)? {
             Some(asset) => {
                 known.insert(saved.into(), asset.path.clone());
                 skeleton(&asset.path)
@@ -192,6 +218,8 @@ impl Project {
         })
         .map_err(|e| e.to_string())?;
         Self::from_pmm(&pmm, place, &mut |missing| match known.get(&missing.path) {
+            // Проект прежнего вида читается прямо по модели.
+            _ if missing.differs => Resolution::Fit,
             Some(path) if missing.reason.is_none() => Resolution::Use(path.clone()),
             _ => resolve(missing),
         })
@@ -207,7 +235,7 @@ impl Project {
         let mut sorted: Vec<&pmm::Model> = pmm.models.iter().collect();
         sorted.sort_by_key(|m| m.draw_order);
         for source in sorted {
-            if let Some(asset) = load(&source.path.text(), false, place, resolve)? {
+            if let Some(asset) = load(&source.path.text(), false, place, &|asset| same(source, asset), resolve)? {
                 let id = project.add_model(asset);
                 ids.insert(source.index.into(), id);
                 loaded.push((id, source));
@@ -353,7 +381,7 @@ impl Project {
         let mut drawn = Vec::new();
         let mut nows = Vec::new();
         for source in accessories {
-            let Some(asset) = load(&source.path.text(), true, place, resolve)? else { continue };
+            let Some(asset) = load(&source.path.text(), true, place, &|_| true, resolve)? else { continue };
             let id = project.add_accessory(asset);
             drawn.push((source.draw_order, id));
             let target = project.accessory_mut(id).expect("только что добавлен");

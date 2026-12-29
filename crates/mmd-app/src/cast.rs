@@ -108,6 +108,8 @@ pub struct Shown {
     pub finish: bool,
     /// Пустое место остаётся прозрачным.
     pub transparent: bool,
+    /// Показать в углу карту теней.
+    pub map: bool,
 }
 
 #[derive(Default)]
@@ -300,6 +302,9 @@ impl Cast {
             wireframe: shown.wireframe,
         };
         renderer.render_stage(queue, encoder, target, &frame);
+        if shown.map && frame.shadow_reach.is_some() {
+            renderer.show_shadow_map(device, encoder, target);
+        }
         if matches!(settings.capture, 1 | 2) && self.has_screens() {
             self.keep_screen(device, encoder, target, settings.capture == 2);
         }

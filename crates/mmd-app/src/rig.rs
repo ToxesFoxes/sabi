@@ -78,7 +78,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rig: &mut Rig) -> bool {
     let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
     let bones = &asset.pmx.bones;
     let bone_names: Vec<String> = bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect();
-    let mut s = Sheet::new(ui, 190.0, 282.0);
+    let legacy = app.is_legacy();
+    let mut s = Sheet::new(ui, 190.0, 280.0);
     for (x, w, text, joints) in [(43.0, 55.0, t!("тела"), false), (102.0, 50.0, t!("соединения"), true)] {
         if s.radio(x, 6.0, w, text, rig.joints_shown == joints) {
             rig.joints_shown = joints;
@@ -91,7 +92,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rig: &mut Rig) -> bool {
     } else {
         bodies(&mut s, rig, bones, &bone_names);
     }
-    let take = s.button([73.0, 262.0, 37.0, 14.0], t!("из файла…"), true);
+    let take = !legacy && s.button([73.0, 262.0, 37.0, 14.0], t!("из файла…"), true);
     let answer = s.finish([25.0, 262.0], [115.0, 262.0], 43.0);
     if take && let Some(path) = app.pick("model", t!("физика модели"), &["pmx", "pmd"]) {
         crate::enhance::take_physics(app, &path);
@@ -102,6 +103,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rig: &mut Rig) -> bool {
         if (&bodies, &joints) != (&asset.pmx.rigid_bodies, &asset.pmx.joints) {
             crate::enhance::change(app, |p| (p.rigid_bodies, p.joints) = (bodies, joints));
         }
+        crate::enhance::remind(app);
     }
     answer.is_none()
 }

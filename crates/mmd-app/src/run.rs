@@ -61,6 +61,12 @@ impl App {
         Some(path)
     }
 
+    /// Указать файл вместо того, которого не нашёл проект.
+    pub(crate) fn pick_missing(&mut self, accessory: bool, name: &str) -> Option<PathBuf> {
+        let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
+        self.pick(if accessory { "accessory" } else { "model" }, name, kinds)
+    }
+
     fn keep_folder(&mut self, kind: &str, path: &std::path::Path) {
         if let Some(folder) = path.parent() {
             self.settings.folders.insert(kind.to_owned(), folder.to_owned());
@@ -362,6 +368,14 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::SaveAs => {
             app.save(true);
         }
+        // MMD сперва спрашивает файл, а уже потом — что в него писать.
+        C::ExportVideo if legacy && !app.headless => {
+            if let Some(path) = app.pick_video(&["avi", "mp4"]) {
+                let mut plan = crate::export::Plan::new(app);
+                plan.aim(path);
+                app.dialogs.push(Dialog::Video(plan));
+            }
+        }
         C::ExportVideo => app.dialogs.push(Dialog::video(app)),
         C::ExportPicture => {
             if let Some(path) = app.pick_new("picture", t!("сохранить картинку"), "picture.png", &["png", "bmp", "jpg"]) {
@@ -539,6 +553,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::LipSync => {
             if let Some(path) = app.pick("vsq", t!("движения губ по файлу VSQ"), &["vsq", "mid"]) {
                 match crate::lips::load(&path) {
+                    Ok(_) if legacy && crate::lips::lacks(&app.studio).is_some() => {
+                        let sound = crate::lips::lacks(&app.studio).unwrap_or_default();
+                        app.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
+                    }
                     Ok(notes) => {
                         let count = app.studio.edit(|s| crate::lips::apply(s, &notes));
                         app.say(t!("поставлено ключей рта: {}", count));
@@ -684,6 +702,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::FirstFrame => app.go(0.0),
         C::ToMark => app.go(app.view.mark as f32),
+        C::ShadowMap => flip(&mut app.view.shadow_map),
         C::FineShadowNote => app.inform(t!("подробные тени"), t!("Вместо этой клавиши теперь кнопка «Fshadow».")),
         C::LastFrame => app.go(app.studio.project.last_frame() as f32),
         C::NextTarget => app.step_target(1),

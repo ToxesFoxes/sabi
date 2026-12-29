@@ -15,6 +15,21 @@ pub fn has_main() -> bool {
     cfg!(windows) && MAIN.load(Ordering::Relaxed) != 0
 }
 
+/// Видна ли на каком-нибудь экране полоса с названием у окна, стоящего здесь: монитор могли отключить.
+#[cfg(windows)]
+pub fn is_on_screen([x, y]: [f32; 2], width: f32) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let strip = RECT { left: x as i32 + 60, top: y as i32 + 4, right: (x + width) as i32 - 60, bottom: y as i32 + 24 };
+    // SAFETY: прямоугольник живёт до конца вызова.
+    !unsafe { MonitorFromRect(&strip, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+#[cfg(not(windows))]
+pub fn is_on_screen(_: [f32; 2], _: f32) -> bool {
+    true
+}
+
 /// Окно сообщения Windows. `question` — с кнопкой «Отмена». `None` — главного окна нет, спросить некому.
 #[cfg(windows)]
 pub fn message(title: &str, text: &str, question: bool) -> Option<bool> {

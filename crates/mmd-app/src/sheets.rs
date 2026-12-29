@@ -2,7 +2,7 @@
 //! ширины и восьмая часть высоты буквы.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use mmd_scene::{Id, Target};
+use mmd_scene::{Id, Resolution, Target};
 
 use crate::app::App;
 use crate::colors::Colors;
@@ -60,9 +60,13 @@ impl<'a> Sheet<'a> {
     }
 
     pub fn check(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
+        self.check_if(x, y, w, text, on, true)
+    }
+
+    pub fn check_if(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool, enabled: bool) -> bool {
         let place = self.at(x, y, w, 8.0);
         let at = place.min - self.c.origin;
-        self.c.check(at.x, at.y, place.width(), text, on, true)
+        self.c.check(at.x, at.y, place.width(), text, on, enabled)
     }
 
     pub fn radio(&mut self, x: f32, y: f32, w: f32, text: &str, on: bool) -> bool {
@@ -152,6 +156,7 @@ pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
         }
         Dialog::Names(_) => d.remove::<[usize; 3]>(memory("имена")),
         Dialog::PhysicsKeys => d.remove::<usize>(memory("физика ключей")),
+        Dialog::Toons => d.remove::<Vec<String>>(memory("картинки теней")),
         _ => {}
     });
 }
@@ -301,7 +306,9 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         Dialog::Gravity => gravity(app, ui),
         Dialog::PhysicsKeys => {
             let mut s = Sheet::new(ui, 170.0, 70.0);
-            s.text(5.0, 13.0, 160.0, t!("Физика костей в выбранных ключах:"));
+            s.text(5.0, 15.0, 160.0, t!("Поменять все выбранные ключи (под физикой):"));
+            s.text(5.0, 28.0, 34.0, t!("физику"));
+            s.text(101.0, 28.0, 60.0, ".");
             let now = s.keep("физика ключей", || 0);
             if let Some(i) =
                 s.combo(t!("физика ключей"), 40.0, 27.0, 60.0, &[t!("включить").into(), t!("выключить").into()], Some(now), true)
@@ -316,12 +323,14 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         Dialog::Outside(o) => outside(app, ui, o),
         Dialog::Names(_) => names(app, ui),
         Dialog::Toons => toons(app, ui),
+        Dialog::Missing(question) if app.is_legacy() && !question.missing.accessory => missing(app, ui, question),
+        Dialog::Video(plan) if app.is_legacy() => crate::export::sheet(app, ui, plan),
         Dialog::Rig(rig) => crate::rig::show(app, ui, rig),
         _ => return None,
     })
 }
 
-fn done<R>(answer: Option<bool>, work: impl FnOnce() -> R) -> bool {
+pub fn done<R>(answer: Option<bool>, work: impl FnOnce() -> R) -> bool {
     if answer == Some(true) {
         work();
     }
@@ -462,7 +471,7 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
 /// Список слева и кнопки «выше» и «ниже» справа. Возвращает новую строку и сдвиг.
 fn ordered(s: &mut Sheet, title: &str, items: &[String], chosen: usize) -> (usize, bool) {
     let mut row = s.list(title, [3.0, 3.0, 95.0, 140.0], items, chosen).unwrap_or(chosen);
-    s.text(108.0, 35.0, 60.0, title);
+    s.text(117.0, 35.0, 56.0, title);
     let mut moved = false;
     if s.button([115.0, 50.0, 18.0, 15.0], t!("выше"), row > 0) {
         (row, moved) = (row - 1, true);
@@ -555,7 +564,7 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     targets.extend(others.iter().map(|m| m.1.clone()));
     let target_bones = o.model.and_then(|id| project.model(id)).map(|m| bones(&m.asset)).unwrap_or_default();
 
-    let mut s = Sheet::new(ui, 210.0, 180.0);
+    let mut s = Sheet::new(ui, 210.0, 175.0);
     s.group(5.0, 5.0, 200.0, 90.0, t!("привязка к чужой кости"));
     s.text(15.0, 15.0, 90.0, t!("кость этой модели"));
     let last = subjects.len().saturating_sub(1);
@@ -671,35 +680,108 @@ fn names(app: &mut App, ui: &mut Ui) -> bool {
         }
     }
     s.put("имена", chosen);
-    !s.button([90.0, 207.0, 37.0, 14.0], t!("ОК"), true)
+    let done = s.button([90.0, 207.0, 37.0, 14.0], t!("ОК"), true);
+    if done {
+        crate::enhance::remind(app);
+    }
+    !done
+}
+
+/// Окна «pmm ver.2.0 load»: модели нет на месте или она не та.
+fn missing(app: &mut App, ui: &mut Ui, question: &crate::files::Question) -> bool {
+    let m = &question.missing;
+    let path = m.path.display();
+    let text = match (m.differs, m.again) {
+        (true, false) => t!("Строение модели не такое, как в pmm. Файл: {}", path),
+        (true, true) => t!("Строение и этой модели не такое, как в pmm. Файл: {}", path),
+        _ => t!("Не открывается файл модели: {}", path),
+    };
+    let choices: &[&str] = if m.differs {
+        &[
+            t!("Подогнать данные pmm под эту модель и продолжить"),
+            t!("Указать другой файл модели"),
+            t!("Пропустить эту модель и продолжить"),
+            t!("Не загружать этот проект"),
+        ]
+    } else {
+        &[t!("Указать, где лежит файл модели, и загрузить"), t!("Пропустить эту модель и продолжить"), t!("Не загружать этот проект")]
+    };
+    let mut s = Sheet::new(ui, 220.0, 40.0 + 20.0 * choices.len() as f32);
+    s.text(10.0, 15.0, 200.0, &text);
+    let entered = s.c.ui.input(|i| i.key_pressed(egui::Key::Enter)).then_some(0);
+    let mut pressed = None;
+    for (i, choice) in choices.iter().enumerate() {
+        if s.button([10.0, 40.0 + 20.0 * i as f32, 200.0, 14.0], choice, true) {
+            pressed = Some(i);
+        }
+    }
+    let answer = match (pressed.or(entered), m.differs) {
+        (Some(0), true) => Resolution::Fit,
+        (Some(1), true) | (Some(0), false) => match app.pick_missing(false, &files::name(&m.path)) {
+            Some(path) => Resolution::Use(path),
+            None => return true,
+        },
+        (Some(2), true) | (Some(1), false) => Resolution::Skip,
+        (Some(_), _) => Resolution::Cancel,
+        (None, _) => return true,
+    };
+    let _ = question.answer.send(answer);
+    false
 }
 
 fn toons(app: &mut App, ui: &mut Ui) -> bool {
     let Some(asset) = app.studio.model().map(|m| m.asset.clone()) else { return false };
+    let legacy = app.is_legacy();
+    let own = app.studio.model().map_or(0, |m| m.id);
+    let plain = |number: u8| format!("toon{:02}.bmp", number + 1);
+    let now: Vec<String> = (0..10).map(|n| app.toons.get(&(own, n)).map_or_else(|| plain(n), |p| files::name(p))).collect();
     let mut s = Sheet::new(ui, 193.0, 103.0);
+    let mut names = s.keep("картинки теней", || now.clone());
     let mut change = None;
     for number in 0..10u8 {
         let (x, y) = (f32::from(number / 5) * 97.0, 8.0 + 14.0 * f32::from(number % 5));
-        let used = asset.pmx.materials.iter().any(|m| m.toon == mmd_format::pmx::Toon::Shared(number));
         s.text(3.0 + x, y + 2.0, 24.0, &format!("tex{:02}", number + 1));
-        let place = s.at(28.0 + x, y, 47.0, 12.0);
-        let name = format!("toon{:02}.bmp", number + 1);
-        if let Some(text) = s.c.field(&name, place, &name, used) {
-            let path = asset.path.parent().map(|p| p.join(text.trim())).filter(|p| p.is_file());
-            match path {
-                Some(path) => change = Some((number, path)),
-                None => app.fail(t!("файл не найден: {}", text)),
-            }
+        let place = s.at(28.0 + x, y, if legacy { 59.0 } else { 47.0 }, 12.0);
+        let i = usize::from(number);
+        if let Some(text) = s.c.field(&plain(number), place, &names[i], true) {
+            names[i] = text.trim().to_owned();
         }
-        if s.button([76.0 + x, y, 11.0, 12.0], "…", used)
+        if !legacy
+            && s.button([76.0 + x, y, 11.0, 12.0], "…", true)
             && let Some(path) = app.pick("toon", t!("картинки теней (toon)"), &["bmp", "png", "tga", "jpg"])
         {
             change = Some((number, path));
         }
     }
     if let Some((number, path)) = change {
-        crate::enhance::set_toon(app, number, &path);
-        app.say(files::name(&path));
+        names[usize::from(number)] = files::name(&path);
+        crate::enhance::set_toons(app, &[(number, path)]);
     }
-    s.finish([42.0, 84.0], [107.0, 84.0], 43.0).is_none()
+    s.put("картинки теней", names.clone());
+    let answer = s.finish([42.0, 84.0], [107.0, 84.0], 43.0);
+    if answer != Some(true) {
+        return answer.is_none();
+    }
+    // Имена проверяются по «ОК»; пока хоть одного файла нет, окно остаётся.
+    let (mut found, mut all) = (Vec::new(), true);
+    for number in 0..10u8 {
+        let name = &names[usize::from(number)];
+        if *name == plain(number) || app.toons.get(&(own, number)).is_some_and(|p| files::name(p) == *name) {
+            continue;
+        }
+        match asset.path.parent().map(|p| p.join(name)).filter(|p| p.is_file()) {
+            Some(path) => found.push((number, path)),
+            None => {
+                all = false;
+                app.inform(t!("картинки теней (toon)"), t!("Нет файла «{}».\n\nПоложите его в папку с файлом модели.", name));
+            }
+        }
+    }
+    if !found.is_empty() {
+        crate::enhance::set_toons(app, &found);
+    }
+    if all {
+        crate::enhance::remind(app);
+    }
+    !all
 }

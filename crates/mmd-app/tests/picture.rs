@@ -10,7 +10,8 @@ fn a_frame_of_a_real_project() {
     let (Some(path), Some(out)) = (std::env::var_os("SABI_PMM"), std::env::var_os("SABI_OUT")) else { return };
     let path = std::path::PathBuf::from(path);
     let pmm = mmd_format::pmm::Pmm::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
-    let mut project = Project::from_pmm(&pmm, Some(&path), &mut |_| Resolution::Skip).unwrap().project;
+    let mut project =
+        Project::from_pmm(&pmm, Some(&path), &mut |m| if m.differs { Resolution::Fit } else { Resolution::Skip }).unwrap().project;
     let frame: f32 = std::env::var("SABI_FRAME").map_or(0.0, |f| f.parse().unwrap());
     project.seek(frame);
     let size = std::env::var("SABI_SIZE").unwrap_or("1142x630".into());
@@ -22,7 +23,7 @@ fn a_frame_of_a_real_project() {
     for (id, asset) in cast.missing(&project) {
         cast.put(&gpu.device, &gpu.queue, &gpu.renderer, id, &Ready::new(asset, &PrepareOptions::default()));
     }
-    let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false, finish: true, transparent: false };
+    let shown = Shown { axes: true, wireframe: false, ghost: false, hidden: false, finish: true, transparent: false, map: false };
     cast.update(&gpu.device, &gpu.queue, &gpu.renderer, &project, &stage, shown);
     let target = RenderTarget::new(&gpu.device, w, h);
     let lens = lens(&stage, &project, w as f32 / h as f32);

@@ -172,6 +172,7 @@ commands! {
     NextKey "" "к следующему ключу",
     ToMark "" "к кадру-метке",
     FineShadowNote "" "про чёткие тени",
+    ShadowMap "" "показать карту теней",
     FirstFrame "" "к первому кадру",
     LastFrame "" "к последнему кадру",
     NextTarget "" "следующая модель",
@@ -520,7 +521,8 @@ const ONLY_NEW: &[(Modifiers, Key)] = &[
 ];
 
 /// А этих нет в новом виде.
-const ONLY_OLD: &[(Command, Modifiers, Key)] = &[(C::ToMark, NONE, Key::G), (C::FineShadowNote, CTRL, Key::G)];
+const ONLY_OLD: &[(Command, Modifiers, Key)] =
+    &[(C::ToMark, NONE, Key::G), (C::FineShadowNote, CTRL, Key::G), (C::ShadowMap, SHIFT, Key::G)];
 
 /// Клавиши вида.
 pub fn keys(legacy: bool) -> Vec<(Command, Modifiers, Key)> {

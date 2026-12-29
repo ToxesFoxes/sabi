@@ -40,10 +40,10 @@ impl Tool {
             Tool::Move => 4,
         }
     }
-    /// Проекты Sabi Dance 0.1.0 всегда хранили 2, поэтому кости из-за этого числа не прячутся.
     pub fn from_number(number: i32) -> Self {
         match number {
             1 => Tool::Box,
+            2 => Tool::Off,
             3 => Tool::Rotate,
             4 => Tool::Move,
             _ => Tool::Select,
@@ -91,6 +91,8 @@ pub struct View {
     pub bodies: bool,
     /// Галочки меню «motion capture»: отразить, терять кости, показывать красного человека.
     pub kinect: [bool; 3],
+    /// Shift+G: карта теней в углу картинки.
+    pub shadow_map: bool,
     pub full_screen: bool,
     pub separate: bool,
     pub on_top: bool,
@@ -1005,7 +1007,7 @@ pub fn separate(app: &mut App, ctx: &egui::Context) {
     let level = if app.view.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
     let size = app.studio.project.settings.size.map(|v| v as f32);
     let builder = egui::ViewportBuilder::default()
-        .with_title(t!("{}: картинка", crate::app::APP_NAME))
+        .with_title(if app.is_legacy() { crate::app::APP_NAME.to_owned() } else { t!("{}: картинка", crate::app::APP_NAME) })
         .with_inner_size(size)
         .with_window_level(level);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("отдельное окно"), builder, |ui, _| {

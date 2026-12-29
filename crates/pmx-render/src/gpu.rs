@@ -1,6 +1,7 @@
 //! Отрисовка на видеокарте. Модуль не знает про окно: он рисует в текстуру,
 //! которую потом показывает интерфейс или сохраняет в файл проверочный запуск.
 
+mod peek;
 mod soft;
 mod stage;
 
@@ -459,6 +460,7 @@ pub struct Renderer {
     shadow_size: u32,
     shadow_layout: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
+    peek: peek::Peek,
     soft: soft::Soft,
     shadow_bind_group: wgpu::BindGroup,
     sampler_repeat: wgpu::Sampler,
@@ -1007,6 +1009,7 @@ impl Renderer {
             shadow_size,
             shadow_layout,
             shadow_sampler,
+            peek: Default::default(),
             soft,
             shadow_bind_group,
             sampler_repeat,

@@ -308,6 +308,10 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
                 item(ui, one, t!("показать по материалам"), Act::Parts);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Отдельное окно разворачивает сама Windows.
+                if sabi_ui::pane::is_apart(ui.ctx()) {
+                    return;
+                }
                 let text = if m.wide { t!("вернуть размер") } else { t!("развернуть") };
                 m.wide ^= ui.button(text).clicked();
             });

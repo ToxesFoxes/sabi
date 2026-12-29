@@ -4,6 +4,15 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- The MikuMikuDance look is being made an exact copy of the original. Menus are the classic ones, with the original rows and access keys. Dialogs are separate windows with the original titles and layouts, and questions and warnings are message boxes of Windows with MMD's wording.
+- Keyboard shortcuts of that look are those of MMD: view keys are on the numeric keypad only, `G` goes to the typed frame, `F` pastes to another bone, Enter in camera mode registers every selected row, Shift+G shows the shadow map.
+- Handles for rotating and moving bones, the corner icons (also for accessories), double right click and Shift/Ctrl speeds work as in MMD in that look.
+- AVI-out asks for the file first and then for size, frame rate, frames and codec, as in MMD. Esc stops recording and keeps what is already written.
+- When a project needs a model whose bones or morphs have changed, the program asks: fit the data to it, choose another file, skip it, or cancel.
+- Toon textures are checked and applied by OK and can be changed again later.
+- In that look the timeline stands still during playback, attaching the camera to a bone clears its numbers, and a project saved with no bone button pressed opens with the bones hidden, as in MMD.
+- The window opens where it was closed, with the same size. `Data\color.txt` next to the program is read as MMD does.
+- The program has its own icon.
 - Help → make a debug archive: the scene as it is open now, its models, textures, effects, sound and motions, the log and a screenshot in one `.zip`. The scene opens from it on another computer. You choose what goes in, and the program only saves the file: nothing is sent anywhere. After a crash the program offers to pack the scene it was opening.
 - When the video card runs out of memory, for example on opening a heavy project, the scene is drawn with smaller textures or at a lower resolution. Before, the frame failed and a new error window opened for every frame.
 - An error of the video card is shown once, with its first cause, and the log of such a run is kept in the `reports` folder.
