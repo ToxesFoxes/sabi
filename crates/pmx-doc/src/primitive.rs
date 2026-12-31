@@ -8,6 +8,7 @@ use mmd_format::pmx::*;
 
 use crate::Sections;
 
+pub mod old;
 pub mod text;
 
 /// Разделы, которые меняет создание фигуры.
@@ -231,6 +232,25 @@ pub fn create(pmx: &mut Pmx, figure: &Figure, options: &FigureOptions) -> Create
     build(pmx, &shape(figure), Outline::of(figure), options)
 }
 
+/// Вершины фигуры в конец модели; без своей кости их держит нулевая.
+fn add_vertices(pmx: &mut Pmx, shape: &Shape, offset: Vec3, bone: Option<usize>) {
+    let bone = bone.map_or(0, |b| b as i32);
+    pmx.vertices.extend(shape.points.iter().map(|(point, normal, uv)| Vertex {
+        position: (*point + offset).into(),
+        normal: (*normal).into(),
+        uv: *uv,
+        skinning: Skinning::Bdef1 { bone },
+        ..Vertex::default()
+    }));
+}
+
+/// Грани фигуры, чьи вершины начинаются с `first`, — в конец материала.
+fn add_faces(pmx: &mut Pmx, shape: &Shape, first: usize, material: usize) {
+    let end = super::ops::material_ranges(pmx)[material].end;
+    pmx.materials[material].index_count += shape.faces.len() as i32;
+    pmx.faces.splice(end..end, shape.faces.iter().map(|v| v + first as u32));
+}
+
 fn build(pmx: &mut Pmx, shape: &Shape, outline: Outline, options: &FigureOptions) -> Created {
     let offset = Vec3::from(options.position);
     let first = pmx.vertices.len();
@@ -253,15 +273,7 @@ fn build(pmx: &mut Pmx, shape: &Shape, outline: Outline, options: &FigureOptions
             ..DisplayFrame::default()
         });
     }
-    let bone = own.map_or(0, |b| b as i32);
-    pmx.vertices.extend(shape.points.iter().map(|(point, normal, uv)| Vertex {
-        position: (*point + offset).into(),
-        normal: (*normal).into(),
-        uv: *uv,
-        skinning: Skinning::Bdef1 { bone },
-        ..Vertex::default()
-    }));
-    let faces: Vec<u32> = shape.faces.iter().map(|v| v + first as u32).collect();
+    add_vertices(pmx, shape, offset, own);
     let target = options.material.filter(|m| *m < pmx.materials.len());
     let material = target.unwrap_or_else(|| {
         pmx.materials.push(Material {
@@ -275,9 +287,7 @@ fn build(pmx: &mut Pmx, shape: &Shape, outline: Outline, options: &FigureOptions
         });
         pmx.materials.len() - 1
     });
-    let end = super::ops::material_ranges(pmx)[material].end;
-    pmx.materials[material].index_count += faces.len() as i32;
-    pmx.faces.splice(end..end, faces);
+    add_faces(pmx, shape, first, material);
 
     let body = options.body.then(|| {
         let middle = offset + outline.middle;

@@ -7,6 +7,7 @@ pub mod color;
 pub mod crash;
 pub mod dock;
 pub mod files;
+pub mod fonts;
 pub mod icons;
 pub mod layouts;
 pub mod menu;

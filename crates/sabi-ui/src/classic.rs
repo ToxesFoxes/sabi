@@ -93,10 +93,21 @@ pub struct Classic<'a, C = ()> {
     pub doubled: Option<usize>,
     /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
     pub pressed: bool,
+    /// Следующий список строк серый и не отвечает.
+    pub dim: bool,
     /// Цветные квадратики у строк следующего выпадающего списка.
     pub tints: Vec<Color32>,
     /// Всё, на чём может остановиться Tab, в порядке рисования.
     pub stops: Vec<Stop>,
+}
+
+/// Как считает поле со стрелками.
+#[derive(Clone, Copy, Debug)]
+pub struct Spin {
+    /// Знаков после точки.
+    pub digits: usize,
+    pub step: f32,
+    pub min: f32,
 }
 
 /// Метка окна, которое сейчас рисуется: у одинаковых окон двух 3D-видов она разная.
@@ -155,6 +166,13 @@ fn under_keys() -> Id {
     Id::unique("перечень под стрелками")
 }
 
+/// На сколько строк повернули колесо; вверх — больше нуля.
+fn turned(event: &egui::Event) -> i32 {
+    let egui::Event::MouseWheel { unit, delta, .. } = event else { return 0 };
+    let lines = if *unit == egui::MouseWheelUnit::Point { delta.y / 16.0 } else { delta.y * 3.0 };
+    lines.round() as i32
+}
+
 /// Высота строки списка.
 const ROW: f32 = 14.0;
 
@@ -198,6 +216,7 @@ impl<'a, C> Classic<'a, C> {
             by_enter: false,
             doubled: None,
             pressed: false,
+            dim: false,
             tints: Vec::new(),
             stops: Vec::new(),
         }
@@ -280,6 +299,82 @@ impl<'a, C> Classic<'a, C> {
     pub fn number(&mut self, name: &str, rect: Rect, value: f32, digits: usize, enabled: bool) -> Option<f32> {
         let text = format!("{:.digits$}", value + 0.0);
         self.field(name, rect, &text, enabled).and_then(|t| t.trim().replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
+    }
+
+    /// Поле Windows с двумя стрелками. Число меняют они, клавиши вверх и вниз и колесо: по три шага на щелчок.
+    pub fn spin(&mut self, name: &str, rect: Rect, value: f32, rule: Spin, enabled: bool) -> Option<f32> {
+        let enabled = enabled && !self.locked;
+        let id = own(self.ui.ctx(), ("поле", name));
+        let mut steps = 0;
+        if enabled && self.ui.memory(|m| m.has_focus(id)) {
+            steps += self.ui.input_mut(|i| {
+                let hit = |i: &mut egui::InputState, key| i.count_and_consume_key(egui::Modifiers::NONE, key) as i32;
+                hit(i, egui::Key::ArrowUp) - hit(i, egui::Key::ArrowDown)
+            });
+        }
+        if enabled && self.ui.rect_contains_pointer(rect) {
+            steps += self.ui.input(|i| i.events.iter().map(turned).sum::<i32>());
+        }
+        let edit = Rect::from_min_max(rect.min, rect.max - vec2(17.0, 0.0));
+        let mut touched = false;
+        for (by, sign) in [(1, "+"), (-1, "-")] {
+            let half = rect.height() * 0.5;
+            let top = if by > 0 { rect.top() } else { rect.top() + half };
+            let place = Rect::from_min_size(pos2(edit.right() - 1.0, top), vec2(18.0, half));
+            let (pushed, held) = self.arrow(&format!("{name} {sign}"), place, by, enabled);
+            steps += pushed * by;
+            touched |= held;
+        }
+        let read = |text: &str| text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.max(rule.min));
+        let mut now = value;
+        if steps != 0 {
+            // Шагают от того, что уже набрано.
+            let typed: Option<String> = self.ui.data_mut(|d| d.remove_temp(id));
+            let from = typed.and_then(|t| read(&t)).unwrap_or(value);
+            let exact = f64::from(from) + f64::from(steps) * f64::from(rule.step);
+            now = ((exact * 1e4).round() / 1e4).max(f64::from(rule.min)) as f32;
+        }
+        let shown = format!("{now:.*}", rule.digits);
+        let typed = self.field_aligned(name, edit, &shown, enabled, Align2::RIGHT_CENTER).and_then(|t| read(&t));
+        if touched {
+            self.ui.memory_mut(|m| m.request_focus(id));
+        }
+        Some(typed.unwrap_or(now)).filter(|v| *v != value)
+    }
+
+    /// Стрелка у поля: сколько раз она сработала и держат ли её. Удержанная повторяется всё быстрее.
+    fn arrow(&mut self, name: &str, rect: Rect, by: i32, enabled: bool) -> (i32, bool) {
+        let id = own(self.ui.ctx(), ("стрелка", name));
+        let response = self.ui.interact(rect, id, if enabled { Sense::CLICK } else { Sense::hover() });
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+        let held = enabled && response.is_pointer_button_down_on();
+        // Когда сработает снова и через сколько ещё раз.
+        let next: Option<(f64, f64)> = self.ui.data(|d| d.get_temp(id));
+        let now = self.ui.input(|i| i.time);
+        let (pushed, next) = match next {
+            None => (i32::from(held || response.clicked()), (now + 0.5, 0.35)),
+            Some((at, pause)) if held && now >= at => (1, (now + pause, (pause * 0.7).max(0.02))),
+            Some(wait) => (0, wait),
+        };
+        if held {
+            self.ui.data_mut(|d| d.insert_temp(id, next));
+            self.ui.ctx().request_repaint_after_secs((next.0 - now) as f32);
+        } else {
+            self.ui.data_mut(|d| d.remove::<(f64, f64)>(id));
+        }
+        let (fill, line) = match (enabled, held, response.hovered()) {
+            (true, true, _) => (Color32::from_rgb(204, 228, 247), BLUE),
+            (true, _, true) => (Color32::from_rgb(229, 241, 251), BLUE),
+            _ => (Color32::from_gray(240), Color32::from_gray(171)),
+        };
+        let (c, up) = (rect.center(), by as f32);
+        let painter = self.ui.painter();
+        painter.rect(rect, 0.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+        let ink = if enabled { Color32::from_gray(64) } else { GREY };
+        let points = vec![c + vec2(-3.0, 1.5 * up), c + vec2(0.0, -1.5 * up), c + vec2(3.0, 1.5 * up)];
+        painter.add(Shape::convex_polygon(points, ink, Stroke::NONE));
+        // Отпущенная кнопка отбирает фокус у поля ещё раз.
+        (pushed, held || enabled && response.clicked())
     }
 
     /// Число со знаком: «+0.5».
@@ -547,13 +642,14 @@ impl<'a, C> Classic<'a, C> {
     ) -> Option<(usize, egui::Modifiers)> {
         let id = own(self.ui.ctx(), ("перечень", name));
         let active = under_keys();
-        self.stop(true, rect, id, Take::Keys);
+        let live = !std::mem::take(&mut self.dim);
+        self.stop(live, rect, id, Take::Keys);
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
         let mut picked = None;
         // Стрелки ходят по тому списку, в который щёлкнули последним, пока не печатают в поле.
         let free = self.ui.memory(|m| m.focused().is_none());
-        if free && rows.count > 0 && self.ui.data(|d| d.get_temp::<Id>(active)) == Some(id) {
+        if live && free && rows.count > 0 && self.ui.data(|d| d.get_temp::<Id>(active)) == Some(id) {
             let page = (inner.height() / ROW).floor().max(2.0) as i64 - 1;
             // С Shift стрелки тянут выбор за собой.
             let held = self.ui.input(|i| i.modifiers);
@@ -579,6 +675,9 @@ impl<'a, C> Classic<'a, C> {
         let mut child = self.ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.ui.clip_rect()));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        if !live {
+            child.disable();
+        }
         // Полоса прокрутки Windows: серая ручка на светлом.
         child.spacing_mut().scroll =
             egui::style::ScrollStyle { bar_width: 13.0, bar_inner_margin: 0.0, ..egui::style::ScrollStyle::solid() };
@@ -595,7 +694,7 @@ impl<'a, C> Classic<'a, C> {
                 let (text, on) = ((rows.text)(i), (rows.chosen)(i));
                 let ticked = rows.checks.map(|c| c(i));
                 let (role, state) = ticked.map_or((Role::ListBoxOption, on), |ticked| (Role::CheckBox, ticked));
-                response.widget_info(|| WidgetInfo::selected(role, true, state, &text));
+                response.widget_info(|| WidgetInfo::selected(role, live, state, &text));
                 if on {
                     ui.painter().rect_filled(row, 0.0, Color32::from_rgb(0, 120, 215));
                 }

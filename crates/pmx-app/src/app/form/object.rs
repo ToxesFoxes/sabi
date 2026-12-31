@@ -121,22 +121,24 @@ fn two(v: f32) -> String {
     if (v * 100.0).round() / 100.0 == v { format!("{v:.2}") } else { number(v) }
 }
 
-fn one(v: f32) -> String {
+pub(super) fn one(v: f32) -> String {
     if (v * 10.0).round() / 10.0 == v { format!("{v:.1}") } else { number(v) }
 }
 
-const RED: Color32 = Color32::RED;
-const GREEN: Color32 = Color32::from_rgb(0, 128, 0);
-const BLUE: Color32 = Color32::BLUE;
-const INKS: [Color32; 3] = [RED, GREEN, BLUE];
+pub(super) const RED: Color32 = Color32::RED;
+pub(super) const GREEN: Color32 = Color32::from_rgb(0, 128, 0);
+pub(super) const BLUE: Color32 = Color32::BLUE;
+pub(super) const INKS: [Color32; 3] = [RED, GREEN, BLUE];
 
 /// Поля чисел и кнопка, у которой их меню: правая кнопка копирует и вставляет ряд,
-/// с Shift — возвращает обычные числа, с Ctrl — меняет знак.
+/// с Shift — возвращает обычные числа, с Ctrl — меняет знак или повторяет первое число.
 struct Block<'a> {
     button: (f32, f32, f32, &'a str),
     names: &'a [String],
     places: &'a [(f32, f32, f32)],
     usual: f32,
+    /// С Ctrl второе число становится первым при любом действии, и оба округляются до сотых.
+    twin: bool,
 }
 
 impl Form<'_> {
@@ -166,7 +168,11 @@ impl Form<'_> {
         if right && keys.shift {
             values.fill(block.usual);
         } else if right && keys.command {
-            if block.usual == 1.0 {
+            if block.twin {
+                let first = (values[0] * 100.0).round() / 100.0;
+                // Поле, в которое писать нельзя, остаётся прежним.
+                values.iter_mut().enumerate().filter(|(n, _)| live.get(*n) != Some(&false)).for_each(|(_, v)| *v = first);
+            } else if block.usual == 1.0 {
                 values.fill(values[0]);
             } else {
                 values.iter_mut().for_each(|v| *v = 0.0 - *v);
@@ -682,14 +688,14 @@ fn figures(f: &mut Form<'_>, d: &mut super::super::dialogs::Dialogs, wish: &mut 
         let places = [62.0, 87.0, 112.0].map(|y| (x, y, 50.0));
         // Кнопка размера в PMX Editor на точку левее и на две шире соседних.
         let button = if matches!(made, Wish::Scale) { (126.0, 33.0, 52.0, title) } else { (x, 33.0, 50.0, title) };
-        if f.block(&Block { button, names: &names, places: &places, usual }, values, &[]) {
+        if f.block(&Block { button, names: &names, places: &places, usual, twin: false }, values, &[]) {
             *wish = Some(made);
         }
     }
     let names = ["X", "Y", "Z"].map(|axis| format!("{} {axis}", t!("Отсчёт")));
     let places = [27.0, 77.0, 127.0].map(|x| (x, 166.0, 50.0));
     f.vector(15.0, 151.0, 53.0, t!("Отсчёт"));
-    f.numbers(&Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0 }, &mut d.custom, &[]);
+    f.numbers(&Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0, twin: false }, &mut d.custom, &[]);
     for (n, (x, title, hint)) in [
         (71.0, t!("Т0"), t!("Отсчёт от нуля")),
         (107.0, t!("Т1"), t!("Отсчёт от середины выбранного")),
@@ -715,12 +721,17 @@ fn normals(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut
     head(f, 127.0, t!("Ось Н"), t!("Тянуть: вдоль нормалей"), yellow_green, Act::Along, pulled);
     let names = ["X", "Y", "Z"].map(|axis| t!("Поворот нормали {}", axis));
     let places = [63.0, 88.0, 113.0].map(|y| (69.0, y, 50.0));
-    if f.block(&Block { button: (69.0, 34.0, 50.0, t!("Норм")), names: &names, places: &places, usual: 0.0 }, &mut shape.normal, &[]) {
+    if f.block(
+        &Block { button: (69.0, 34.0, 50.0, t!("Норм")), names: &names, places: &places, usual: 0.0, twin: false },
+        &mut shape.normal,
+        &[],
+    ) {
         *wish = Some(Wish::Normal);
     }
     step(f, t!("Шаг вдоль нормалей"), 127.0, 62.0, &mut shape.steps[4]);
     let names = [t!("Сдвиг вдоль нормалей").to_owned()];
-    let block = Block { button: (127.0, 89.0, 50.0, t!("Ось Н")), names: &names, places: &[(129.0, 114.0, 50.0)], usual: 0.0 };
+    let block =
+        Block { button: (127.0, 89.0, 50.0, t!("Ось Н")), names: &names, places: &[(129.0, 114.0, 50.0)], usual: 0.0, twin: false };
     if f.block(&block, std::slice::from_mut(&mut shape.along), &[]) {
         *wish = Some(Wish::Along);
     }
@@ -755,7 +766,7 @@ fn sheet(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut O
     let names = ["U", "V"].map(|axis| t!("Значение {}", axis));
     let usual = if shape.uv_act == 2 { 1.0 } else { 0.0 };
     let places = [(127.0, 90.0, 53.0), (127.0, 112.0, 53.0)];
-    let block = Block { button: (127.0, 63.0, 53.0, t!("Прим")), names: &names, places: &places, usual };
+    let block = Block { button: (127.0, 63.0, 53.0, t!("Прим")), names: &names, places: &places, usual, twin: true };
     if f.block(&block, &mut shape.uv_value, &[true, shape.uv_act != 1]) {
         *wish = Some(Wish::Uv);
     }
@@ -767,7 +778,7 @@ fn sheet(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut O
     f.vector(65.0, 173.0, 36.0, t!("Начал"));
     let names = ["U", "V"].map(|axis| t!("Начало {}", axis));
     let places = [(102.0, 169.0, 38.0), (142.0, 169.0, 38.0)];
-    let block = Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0 };
+    let block = Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0, twin: false };
     f.numbers(&block, &mut shape.uv_origin, &[!shape.uv_auto; 2]);
 }
 

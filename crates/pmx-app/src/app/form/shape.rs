@@ -1,7 +1,4 @@
-//! «Расширенное редактирование» и «Создание примитивов» прежнего вида.
-
-use pmx_doc::primitive::Figure;
-use pmx_render::glam::{EulerRot, Quat};
+//! «Расширенное редактирование» прежнего вида.
 
 use super::tool::{drop_menu, sub, tool};
 use super::*;
@@ -14,14 +11,11 @@ pub(in crate::app) struct Shape {
     /// Режим, выбранный на каждой вкладке, и тот, что показан рядом с «Пуск».
     works: [Work; 3],
     told: Option<Work>,
-    /// Плоскость, в которой ставят фигуру: XY, XZ, YZ.
-    plane: usize,
-    letters: bool,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { extra_page: 0, works: [Work::VertexFace, Work::BoneSeries, Work::BodyChain], told: None, plane: 0, letters: false }
+        Self { extra_page: 0, works: [Work::VertexFace, Work::BoneSeries, Work::BodyChain], told: None }
     }
 }
 
@@ -96,158 +90,6 @@ impl App {
             Some(Wish::Apply(work)) => self.apply_built(work),
             Some(Wish::Unlink(whole)) => self.undo_series(whole),
             None => {}
-        }
-    }
-
-    pub(in crate::app) fn old_figure(&mut self, ctx: &egui::Context) {
-        let (mut open, mut create) = (true, false);
-        let Some(model) = &mut self.model else {
-            self.windows.figure = false;
-            return;
-        };
-        let (tools, shape, d) = (&mut self.figures, &mut self.form.shape, &mut self.dialogs);
-        tool(ctx, t!("Создание примитивов"), vec2(493.0, 248.0), &mut open, |f| {
-            create = f.press(173.0, 7.0, 72.0, 25.0, t!("Создать"));
-            for (x, y, w, title, flag) in [
-                (12.0, 9.0, 160.0, t!("В выбранный материал"), &mut tools.into_selected),
-                (12.0, 28.0, 77.0, t!("Кость"), &mut tools.bone),
-                (90.0, 28.0, 80.0, t!("Каркас"), &mut tools.body),
-            ] {
-                if f.check(x, y, w, title, *flag) {
-                    *flag ^= true;
-                }
-            }
-            f.label(250.0, 16.0, 54.0, t!("Позиция:"));
-            if let Some(typed) = f.row(t!("Место фигуры"), &[304.0, 360.0, 416.0], 13.0, 50.0, &tools.position, 1.0) {
-                typed.put(&mut tools.position);
-                d.place = tools.position;
-            }
-            f.label(12.0, 52.0, 40.0, t!("Имя:"));
-            if let Some(name) = f.line(t!("Имя фигуры"), 52.0, 48.0, 110.0, &tools.name) {
-                tools.name = name;
-            }
-            let names = numbered(model.doc.pmx().materials.iter().map(|m| m.name.as_str()));
-            let text = |i: usize| names[i].clone();
-            let main = model.selection.material.primary();
-            let chosen = |i: usize| main == Some(i);
-            let rows = Rows {
-                count: names.len(),
-                text: &text,
-                chosen: &chosen,
-                main,
-                reveal: false,
-                marked: None,
-                checks: None,
-                colors: None,
-                many: false,
-            };
-            let rect = f.at(12.0, 73.0, 150.0, 160.0);
-            if let Some((i, _)) = f.c.list(t!("Материал фигуры"), rect, &rows, None) {
-                model.selection.material.set(Some(i));
-            }
-            let usual = [
-                Figure::Plane { width: 10.0, height: 10.0, columns: 10, rows: 10 },
-                Figure::Cube { size: [10.0; 3] },
-                Figure::Sphere { radius: 5.0, slices: 12, stacks: 8 },
-                Figure::Cylinder { bottom: 5.0, top: 5.0, height: 10.0, slices: 12, stacks: 8 },
-                Figure::Torus { inner: 1.0, outer: 5.0, sides: 8, rings: 12 },
-                Figure::Rope { length: 10.0, segments: 5 },
-            ];
-            let same = |a: &Figure, b: &Figure| std::mem::discriminant(a) == std::mem::discriminant(b);
-            let mut page = if shape.letters { 6 } else { usual.iter().position(|f| same(f, &tools.figure)).unwrap_or(0) };
-            let before = page;
-            let rect = f.at(174.0, 43.0, 307.0, 193.0);
-            let titles = [t!("Плоскость"), t!("Куб"), t!("Сфера"), t!("Цилиндр"), t!("Тор"), t!("Верёвка"), t!("Текст")];
-            f.tabs(rect, &titles, &mut page);
-            if page != before {
-                shape.letters = page == 6;
-                if let Some(figure) = usual.into_iter().nth(page) {
-                    tools.figure = figure;
-                }
-                tools.soft = page == 5;
-            }
-            if shape.letters {
-                if f.press(195.0, 85.0, 56.0, 23.0, t!("Шрифт")) {
-                    d.choose_font();
-                }
-                let font = d.font.as_deref().map_or_else(|| "-".to_owned(), file_name);
-                f.name(260.0, 90.0, 210.0, &font);
-                if let Some(letters) = f.line(t!("Буквы"), 195.0, 114.0, 256.0, &d.letters) {
-                    d.letters = letters;
-                }
-                for (y, title, value) in [(151.0, t!("Высота:"), &mut d.height), (179.0, t!("Толщина:"), &mut d.depth)] {
-                    f.label(183.0, y + 3.0, 78.0, title);
-                    if let Some(v) = f.num(&t!("Текст, {}", title), 264.0, y, 86.0, *value) {
-                        *value = v.max(0.0);
-                    }
-                }
-                return;
-            }
-            let mut y = 86.0;
-            let mut field = |f: &mut Form<'_>, title: &str, value: f32| {
-                f.label(183.0, y + 3.0, 80.0, title);
-                let typed = f.num(&t!("Фигура, {}", title), 264.0, y, 86.0, value);
-                y += 27.0;
-                typed.map(|v| v.max(0.0))
-            };
-            let mut sizes: Vec<(&str, &mut f32)> = Vec::new();
-            let mut counts: Vec<(&str, &mut usize)> = Vec::new();
-            match &mut tools.figure {
-                Figure::Plane { width, height, columns, rows } => {
-                    sizes.extend([(t!("Ширина:"), width), (t!("Высота:"), height)]);
-                    counts.extend([(t!("Делений u:"), columns), (t!("Делений v:"), rows)]);
-                }
-                Figure::Cube { size: [x, y, z] } => sizes.extend([(t!("Ширина:"), x), (t!("Высота:"), y), (t!("Глубина:"), z)]),
-                Figure::Sphere { radius, slices, stacks } => {
-                    sizes.push((t!("Радиус:"), radius));
-                    counts.extend([(t!("Делений ↔:"), slices), (t!("Делений ↕:"), stacks)]);
-                }
-                Figure::Cylinder { bottom, top, height, slices, stacks } => {
-                    sizes.extend([(t!("Снизу:"), bottom), (t!("Сверху:"), top), (t!("Высота:"), height)]);
-                    counts.extend([(t!("Делений ↔:"), slices), (t!("Делений ↕:"), stacks)]);
-                }
-                Figure::Torus { inner, outer, sides, rings } => {
-                    sizes.extend([(t!("Толщина:"), inner), (t!("Радиус:"), outer)]);
-                    counts.extend([(t!("Делений ↔:"), sides), (t!("Делений ↕:"), rings)]);
-                }
-                Figure::Rope { length, segments } => {
-                    sizes.push((t!("Длина:"), length));
-                    counts.push((t!("Делений:"), segments));
-                }
-            }
-            for (title, value) in sizes {
-                *value = field(f, title, *value).unwrap_or(*value);
-            }
-            for (title, value) in counts {
-                *value = field(f, title, *value as f32).map_or(*value, |v| (v.round() as usize).clamp(1, 512));
-            }
-            match page {
-                0 => {
-                    f.group(366.0, 82.0, 100.0, 92.0, t!("Направление"));
-                    for (n, title) in ["X - Y", "X - Z", "Y - Z"].into_iter().enumerate() {
-                        if f.radio(380.0, 102.0 + 22.0 * n as f32, 80.0, title, shape.plane == n) {
-                            shape.plane = n;
-                        }
-                    }
-                }
-                5 if f.check(183.0, 150.0, 280.0, t!("Добавить мягкое тело"), tools.soft) => tools.soft ^= true,
-                _ => {}
-            }
-        });
-        let (letters, plane) = (shape.letters, shape.plane);
-        self.windows.figure = open;
-        if create && letters {
-            if let Some(font) = self.dialogs.usual_font() {
-                self.create_text(&font);
-            }
-        } else if create {
-            let quarter = std::f32::consts::FRAC_PI_2;
-            let turn = match (&self.figures.figure, plane) {
-                (Figure::Plane { .. }, 1) => Quat::from_euler(EulerRot::XYZ, quarter, 0.0, 0.0),
-                (Figure::Plane { .. }, 2) => Quat::from_euler(EulerRot::XYZ, 0.0, quarter, 0.0),
-                _ => Quat::IDENTITY,
-            };
-            self.create_figure(turn);
         }
     }
 }

@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the "Create Primitive" window works as in PMX Editor: "New", "Edge" and "Name (auto)" boxes, its own material list, number fields with arrows, and values kept on every tab. Boxes, spheres, cylinders, tori and planes have the original vertices, the rope is a line with a soft body, and a new primitive is selected at once.
+- Legacy look: text is built from a font chosen in the Windows font dialog, with the size, deviation and thickness of PMX Editor.
+- Legacy look: Ctrl+right-click on the UV "Apply" button of the object window copies U to V in every mode.
 - Legacy look: in the 3D window Delete removes the selected bones, bodies, joints and anchors, and Shift+Delete the selected vertices; both ask first, as in PMX Editor. Before, Delete worked on one kind only and without a question. Deleting faces from the menu asks too.
 - Legacy look: plugins of PMX Editor stand in Edit → Plugins in their own folders, with their own names and access keys, as in the original. The 3D window has a light title and opens right next to the main one.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.

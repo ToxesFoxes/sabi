@@ -16,6 +16,69 @@ pub struct Text<'a> {
     pub depth: f32,
 }
 
+/// Контур буквы: откуда начинается и куда идёт. У кривой есть опорная точка.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Loop {
+    pub start: [f32; 2],
+    pub steps: Vec<(Option<[f32; 2]>, [f32; 2])>,
+}
+
+/// Буква в долях высоты строки, начиная от точки, где стоит перо.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glyph {
+    pub loops: Vec<Loop>,
+    /// На сколько сдвигается перо.
+    pub advance: f32,
+}
+
+/// Собирает контур буквы, не трогая кривых.
+struct Tracer {
+    glyph: Glyph,
+    scale: f32,
+}
+
+impl Tracer {
+    fn step(&mut self, control: Option<(f32, f32)>, x: f32, y: f32) {
+        let scale = self.scale;
+        if let Some(last) = self.glyph.loops.last_mut() {
+            last.steps.push((control.map(|(x, y)| [x * scale, y * scale]), [x * scale, y * scale]));
+        }
+    }
+}
+
+impl OutlineBuilder for Tracer {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.glyph.loops.push(Loop { start: [x * self.scale, y * self.scale], steps: Vec::new() });
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.step(None, x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.step(Some((x1, y1)), x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        // Двух кривых с одной опорной точкой хватает: разница мельче самого грубого отклонения.
+        let middle = ((x1 + x2) * 0.5, (y1 + y2) * 0.5);
+        self.step(Some((x1, y1)), middle.0, middle.1);
+        self.step(Some((x2, y2)), x, y);
+    }
+    fn close(&mut self) {}
+}
+
+/// Буквы одной строки из файла шрифта. Чего в нём нет, рисуется его же пустым местом.
+pub fn glyphs(font: &[u8], text: &str) -> Result<Vec<Glyph>, String> {
+    let face = Face::parse(font, 0).map_err(|e| format!("файл шрифта не читается: {e}"))?;
+    let scale = 1.0 / f32::from(face.height()).max(1.0);
+    let glyph = |c: char| {
+        let id = face.glyph_index(c).unwrap_or_default();
+        let advance = f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
+        let mut tracer = Tracer { glyph: Glyph { advance, ..Glyph::default() }, scale };
+        face.outline_glyph(id, &mut tracer);
+        tracer.glyph
+    };
+    Ok(text.chars().map(glyph).collect())
+}
+
 /// Собирает контуры букв, разбивая кривые на отрезки.
 #[derive(Default)]
 struct Pen {
@@ -76,6 +139,47 @@ fn inside(point: Vec2, contour: &[Vec2]) -> bool {
     odd
 }
 
+/// Контуры, разобранные на закрашенное и отверстия.
+pub(super) struct Fill {
+    contours: Vec<Vec<Vec2>>,
+    /// Внутри каких контуров лежит каждый: нечётное число — это отверстие ближайшего из них.
+    nests: Vec<Vec<usize>>,
+}
+
+type Piece = (Vec<Vec2>, Vec<[u32; 3]>);
+
+impl Fill {
+    pub fn new(contours: Vec<Vec<Vec2>>) -> Self {
+        let around = |i: usize| (0..contours.len()).filter(|&j| j != i && inside(contours[i][0], &contours[j])).collect();
+        let nests = (0..contours.len()).map(around).collect();
+        Self { contours, nests }
+    }
+
+    /// Куда смотрит стенка от хода контура — всегда от закрашенного, у отверстия внутрь него:
+    /// единица — влево, минус единица — вправо.
+    pub fn side(&self, n: usize) -> f32 {
+        let hole = self.nests[n].len() % 2 == 1;
+        if (area(&self.contours[n]) > 0.0) == hole { 1.0 } else { -1.0 }
+    }
+
+    /// Точки и треугольники закрашенного контура с его отверстиями; у отверстия своих нет.
+    pub fn piece(&self, n: usize) -> Option<Result<Piece, String>> {
+        let nests = &self.nests;
+        if !nests[n].len().is_multiple_of(2) {
+            return None;
+        }
+        let holes = (0..nests.len()).filter(|&h| nests[h].len() == nests[n].len() + 1 && nests[h].contains(&n));
+        let (mut flat, mut starts) = (self.contours[n].clone(), Vec::new());
+        for hole in holes {
+            starts.push(flat.len());
+            flat.extend(&self.contours[hole]);
+        }
+        let numbers: Vec<f64> = flat.iter().flat_map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
+        let cut = earcutr::earcut(&numbers, &starts, 2).map_err(|_| "контур буквы не заливается".to_owned());
+        Some(cut.map(|t| (flat, t.as_chunks::<3>().0.iter().map(|t| t.map(|v| v as u32)).collect())))
+    }
+}
+
 fn shape(text: &Text<'_>) -> Result<Shape, String> {
     let face = Face::parse(text.font, 0).map_err(|e| format!("файл шрифта не читается: {e}"))?;
     let mut pen = Pen::default();
@@ -103,9 +207,6 @@ fn shape(text: &Text<'_>) -> Result<Shape, String> {
     if contours.is_empty() {
         return Err(if missing > 0 { "в этом шрифте нет таких букв" } else { "текст пустой" }.to_owned());
     }
-    // Контур внутри нечётного числа других — отверстие ближайшего из них.
-    let around = |i: usize| (0..contours.len()).filter(|&j| j != i && inside(contours[i][0], &contours[j])).collect::<Vec<_>>();
-    let nests: Vec<Vec<usize>> = (0..contours.len()).map(around).collect();
     let scale = text.height / line;
     let points = || contours.iter().flatten();
     let (low, high) = points().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -114,32 +215,21 @@ fn shape(text: &Text<'_>) -> Result<Shape, String> {
     let uv = |p: Vec2| [(p.x - low.x) / size.x, (high.y - p.y) / size.y];
     let half = text.depth.max(0.0) * 0.5;
 
+    let fill = Fill::new(contours.clone());
     let mut s = Shape::default();
-    for (i, outer) in contours.iter().enumerate().filter(|(i, _)| nests[*i].len().is_multiple_of(2)) {
-        let holes = (0..contours.len()).filter(|&h| nests[h].len() == nests[i].len() + 1 && nests[h].contains(&i));
-        let (mut flat, mut starts) = (outer.clone(), Vec::new());
-        for hole in holes {
-            starts.push(flat.len());
-            flat.extend(&contours[hole]);
-        }
-        let numbers: Vec<f64> = flat.iter().flat_map(|p| [f64::from(p.x), f64::from(p.y)]).collect();
-        let triangles = earcutr::earcut(&numbers, &starts, 2).map_err(|_| "контур буквы не заливается".to_owned())?;
+    for piece in (0..contours.len()).filter_map(|n| fill.piece(n)) {
+        let (flat, triangles) = piece?;
         for (z, normal) in [(-half, Vec3::NEG_Z), (half, Vec3::Z)].into_iter().take(if half > 0.0 { 2 } else { 1 }) {
             let base = s.points.len() as u32;
             s.points.extend(flat.iter().map(|p| (place(*p, z), normal, uv(*p))));
-            for t in triangles.as_chunks::<3>().0 {
-                s.face(t.map(|v| base + v as u32));
-            }
+            triangles.iter().for_each(|t| s.face(t.map(|v| base + v)));
         }
     }
     if half > 0.0 {
         for (i, contour) in contours.iter().enumerate() {
-            // Стенка смотрит от закрашенного: у отверстия — внутрь него.
-            let hole = nests[i].len() % 2 == 1;
-            let sign = if (area(contour) > 0.0) == hole { -1.0 } else { 1.0 };
             for (a, b) in contour.iter().zip(contour.iter().cycle().skip(1)) {
                 let along = (*b - *a).normalize_or_zero();
-                let normal = (Vec2::new(along.y, -along.x) * sign).extend(0.0);
+                let normal = (along.perp() * fill.side(i)).extend(0.0);
                 let base = s.points.len() as u32;
                 for (p, z) in [(*a, -half), (*b, -half), (*a, half), (*b, half)] {
                     s.points.push((place(p, z), normal, uv(p)));

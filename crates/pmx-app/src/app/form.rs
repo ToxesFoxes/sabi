@@ -22,6 +22,7 @@ mod order;
 mod physics;
 pub(super) mod player;
 pub(super) mod port;
+mod primitives;
 mod record;
 mod send;
 mod shape;
@@ -130,8 +131,9 @@ pub(super) struct FormState {
     slides: slide::Slides,
     viewers: texture::Viewers,
     launcher: launcher::Launcher,
-    /// Окна объекта, расширенной правки и фигур.
+    /// Окна расширенной правки и фигур.
     shape: shape::Shape,
+    primitives: primitives::Primitives,
     /// Окна веса, помощника и морфов.
     shaping: morph::Shaping,
     little: little::Little,

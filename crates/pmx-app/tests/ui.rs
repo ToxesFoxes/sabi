@@ -5254,7 +5254,7 @@ fn legacy_building_windows_make_vertices_bones_bodies_and_figures() {
     press(&mut harness, Role::Button, "Создать");
     let p = pmx(&harness);
     assert_eq!(p.vertices.len(), first + 11 * 11);
-    assert!(p.vertices[first..].iter().all(|v| (v.position[1] - 5.0).abs() < 1e-3), "плоскость лежит");
+    assert!(p.vertices[first..].iter().all(|v| v.position[1] == 0.0), "плоскость лежит");
 }
 
 #[test]

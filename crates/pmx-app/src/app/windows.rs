@@ -410,12 +410,12 @@ impl App {
         });
         self.windows.figure = open;
         if create {
-            self.create_figure(Quat::IDENTITY);
+            self.create_figure();
         }
     }
 
-    /// Поставить фигуру в модель, повернув её на `turn` вокруг своего места.
-    pub(super) fn create_figure(&mut self, turn: Quat) {
+    /// Поставить фигуру в модель.
+    fn create_figure(&mut self) {
         let tools = &self.figures;
         if let Some(model) = &mut self.model {
             let target = model.selection.material.primary();
@@ -432,15 +432,7 @@ impl App {
                 if options.soft_body {
                     p.header.version = 2.1;
                 }
-                let made = primitive::create(p, &figure, &options);
-                if turn != Quat::IDENTITY {
-                    for vertex in &mut p.vertices[made.vertices.clone()] {
-                        let pivot = Vec3::from(options.position);
-                        vertex.position = (pivot + turn * (Vec3::from(vertex.position) - pivot)).into();
-                        vertex.normal = (turn * Vec3::from(vertex.normal)).into();
-                    }
-                }
-                made
+                primitive::create(p, &figure, &options)
             });
             model.reconcile();
             model.select_vertices(made.vertices.clone(), SelectMode::Replace);
