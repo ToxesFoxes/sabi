@@ -13,6 +13,11 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A `.vsq` file dropped on the window starts lip sync. Dropped files are opened one by one, and "Cancel" on the question about the project skips the rest.
 - The separate window and "to the fore" come back after a restart.
 - Random blinking for a model without the blink morph says so at once instead of opening its window.
+- The old look asks about a model's terms before adding it: the model appears only after "OK". Files that cannot be read or saved are reported in MikuMikuDance's own words.
+- The windows for the drawing order, calculation order and accessories change the scene only on "OK"; accessories are renamed with Enter.
+- Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
+- While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
+- At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
 
 ## 0.1.1 — 2026-12-30
 

@@ -139,6 +139,10 @@ fn window(folder: &Folder, files: Vec<PathBuf>, settings: &Settings) -> Harness<
 fn wait(harness: &mut Harness<App>) {
     for _ in 0..2000 {
         harness.step();
+        // О модели без описания прежний вид говорит «нет сведений» и ждёт согласия.
+        if ["нет сведений", "NoInfo", "情報なし", "无信息"].iter().any(|t| harness.query_by_label(t).is_some()) {
+            harness.state_mut().accept_terms();
+        }
         if !harness.state().is_loading() {
             break;
         }

@@ -1,6 +1,8 @@
 //! Окна прежнего вида. Места взяты из ресурсов MMD и записаны в тех же единицах: четверть
 //! ширины и восьмая часть высоты буквы.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_scene::{Id, Resolution, Target};
 
@@ -116,7 +118,7 @@ impl<'a> Sheet<'a> {
     }
 
     /// Список с одной выбранной строкой.
-    pub fn list(&mut self, name: &str, [x, y, w, h]: [f32; 4], items: &[String], chosen: usize) -> Option<usize> {
+    pub fn list(&mut self, name: &str, [x, y, w, h]: [f32; 4], items: &[String], chosen: Option<usize>) -> Option<usize> {
         let place = self.at(x, y, w, h);
         self.c.ui.painter().rect(place, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(place.shrink(2.0)));
@@ -124,7 +126,7 @@ impl<'a> Sheet<'a> {
         let mut picked = None;
         egui::ScrollArea::vertical().id_salt(name).auto_shrink(false).show(&mut child, |ui| {
             for (i, item) in items.iter().enumerate() {
-                let row = egui::Button::selectable(i == chosen, item).corner_radius(0.0).min_size(vec2(ui.available_width(), 16.0));
+                let row = egui::Button::selectable(Some(i) == chosen, item).corner_radius(0.0).min_size(vec2(ui.available_width(), 16.0));
                 if ui.add(row.truncate()).clicked() {
                     picked = Some(i);
                 }
@@ -136,10 +138,40 @@ impl<'a> Sheet<'a> {
     /// «ОК» и «отмена». Enter — то же, что «ОК».
     pub fn finish(&mut self, ok: [f32; 2], cancel: [f32; 2], w: f32) -> Option<bool> {
         let entered = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.c.ui.ctx().text_edit_focused();
-        if self.button([ok[0], ok[1], w, 14.0], t!("ОК"), true) || entered {
+        self.answer(ok, cancel, w).or(entered.then_some(true))
+    }
+
+    /// «ОК» и «отмена» там, где Enter окна не закрывает.
+    fn answer(&mut self, ok: [f32; 2], cancel: [f32; 2], w: f32) -> Option<bool> {
+        if self.button([ok[0], ok[1], w, 14.0], t!("ОК"), true) {
             return Some(true);
         }
         self.button([cancel[0], cancel[1], w, 14.0], t!("отмена"), true).then_some(false)
+    }
+
+    /// Поле, в котором остаётся ровно то, что набрали; открывается с `first`. Возвращает его текст.
+    fn typed(&mut self, name: &str, [x, y, w]: [f32; 3], first: &str) -> String {
+        let mut texts: BTreeMap<String, String> = self.keep(TEXTS, BTreeMap::new);
+        let kept = texts.get(name).cloned().unwrap_or_else(|| first.to_owned());
+        let Some(typed) = self.field(name, x, y, w, &kept) else { return kept };
+        texts.insert(name.to_owned(), typed.clone());
+        self.put(TEXTS, texts);
+        typed
+    }
+
+    /// Такое же поле с дробным числом: `first` — число и его текст при открытии окна.
+    fn typed_number(&mut self, name: &str, place: [f32; 3], first: &str) -> f32 {
+        leading::<f32>(&self.typed(name, place, first).replace(',', ".")).filter(|v| v.is_finite()).unwrap_or(0.0)
+    }
+
+    /// Окно только что открылось: курсор встаёт в последнее нарисованное поле, и всё в нём выделено.
+    pub fn start(&mut self, name: &str, text: &str) {
+        if self.keep(name, || true) {
+            self.put(name, false);
+            if let Some(field) = self.c.last.clone() {
+                self.c.enter_field(&field, text);
+            }
+        }
     }
 
     /// Значение, которое живёт, пока окно открыто.
@@ -158,6 +190,18 @@ impl<'a> Sheet<'a> {
     }
 }
 
+/// Что помнят окна с полями: набранный текст и что курсор уже поставлен.
+const TEXTS: &str = "тексты";
+pub const OPENED: &str = "открыто";
+/// Множитель окна «растянуть», как его набрали.
+const FACTOR: &str = "множитель";
+
+/// Число, с которого начинается текст, как его читают `atoi` и `atof`.
+pub fn leading<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let text = text.trim_start();
+    text.char_indices().map(|(at, c)| at + c.len_utf8()).rev().find_map(|end| text[..end].parse().ok())
+}
+
 fn memory(name: &str) -> egui::Id {
     egui::Id::unique(("окно MMD", name))
 }
@@ -165,15 +209,33 @@ fn memory(name: &str) -> egui::Id {
 /// Забыть всё, что окно помнило: следующее откроется заново.
 pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
     ctx.data_mut(|d| match dialog {
-        Dialog::Numeric => d.remove::<[f32; 7]>(memory("числа")),
-        Dialog::Order(_) => {
-            d.remove::<Vec<Id>>(memory("порядок"));
-            d.remove::<usize>(memory("строка"));
+        Dialog::Numeric => {
+            d.remove::<[f32; 7]>(memory("числа"));
+            d.remove::<bool>(memory(OPENED));
         }
-        Dialog::Accessories => d.remove::<Vec<Id>>(memory("порядок аксессуаров")),
+        Dialog::Video(_)
+        | Dialog::Bias(_)
+        | Dialog::ScreenSize(_)
+        | Dialog::ShiftLips(_)
+        | Dialog::ScaleCamera(_)
+        | Dialog::ScaleBones(_)
+        | Dialog::ScaleMorphs(_) => {
+            d.remove::<BTreeMap<String, String>>(memory(TEXTS));
+            d.remove::<bool>(memory(OPENED));
+        }
+        Dialog::Order(_) => d.remove::<Line>(memory("порядок")),
+        Dialog::Accessories => {
+            d.remove::<Line>(memory("порядок аксессуаров"));
+            d.remove::<[String; 2]>(memory("имя и номер"));
+        }
         Dialog::Blink(..) => {
             d.remove::<String>(memory(t!("с кадра")));
             d.remove::<String>(memory(t!("по кадр")));
+            d.remove::<bool>(memory(OPENED));
+        }
+        Dialog::Stretch(_) => {
+            d.remove::<String>(memory(FACTOR));
+            d.remove::<bool>(memory(OPENED));
         }
         Dialog::Names(_) => d.remove::<[usize; 3]>(memory("имена")),
         Dialog::PhysicsKeys => d.remove::<usize>(memory("физика ключей")),
@@ -217,9 +279,8 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             for (i, axis) in ["X:", "Y:", "Z:"].into_iter().enumerate() {
                 let y = 5.0 + 15.0 * i as f32;
                 s.text(7.0, y + 2.0, 9.0, axis);
-                if let Some(v) = s.number(axis, 16.0, y, 45.0, by[i], 3) {
-                    by[i] = v;
-                }
+                by[i] = s.typed_number(axis, [16.0, y, 45.0], "0.0");
+                s.start(OPENED, "0.0");
             }
             let by = (*by).into();
             done(s.finish([6.0, 55.0], [40.0, 55.0], 30.0), || app.studio.edit(|s| s.bias_center(by)))
@@ -230,14 +291,18 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             s.text(8.0, 7.0, 30.0, t!("кадры"));
             s.text(79.0, 7.0, 5.0, "-");
             s.text(8.0, 24.0, 45.0, t!("во сколько раз"));
-            if let Some(v) = s.number(t!("от кадра…"), 40.0, 5.0, 35.0, o.from as f32, 0) {
-                o.from = v.max(0.0) as u32;
+            if let Some(typed) = s.field(t!("от кадра…"), 40.0, 5.0, 35.0, &o.from.to_string()) {
+                o.from = typed.trim().parse().unwrap_or(0);
             }
-            if let Some(v) = s.number(t!("до кадра…"), 85.0, 5.0, 35.0, o.to as f32, 0) {
-                o.to = v.max(0.0) as u32;
+            s.start(OPENED, &o.from.to_string());
+            if let Some(typed) = s.field(t!("до кадра…"), 85.0, 5.0, 35.0, &o.to.to_string()) {
+                o.to = typed.trim().parse().unwrap_or(0);
             }
-            if let Some(v) = s.number(t!("во сколько раз"), 55.0, 22.0, 30.0, o.by, 2) {
-                o.by = v.clamp(0.01, 100.0);
+            // Множитель остаётся таким, каким его набрали.
+            let kept = s.keep(FACTOR, || "1.0".to_owned());
+            if let Some(typed) = s.field(t!("во сколько раз"), 55.0, 22.0, 30.0, &kept) {
+                o.by = typed.trim().replace(',', ".").parse().unwrap_or(0.0);
+                s.put(FACTOR, typed);
             }
             if app.studio.target != Target::Stage {
                 for (i, (x, w, text)) in
@@ -249,7 +314,9 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
                 }
             }
             let (from, to, by, k) = (o.from, o.to, o.by, o.kinds);
-            done(s.finish([40.0, 60.0], [80.0, 60.0], 30.0), || {
+            // Пустой отрезок и негодный множитель MMD молча пропускает.
+            let answer = s.finish([40.0, 60.0], [80.0, 60.0], 30.0);
+            done(answer.map(|ok| ok && to > from && by > 0.0), || {
                 app.studio.edit(|s| s.stretch(from, to, by, k[0], k[1], k[2]));
             })
         }
@@ -260,6 +327,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
                 if let Some(v) = s.number(text, x, 15.0, 36.0, size[i] as f32, 0) {
                     size[i] = v.max(1.0) as u32;
                 }
+                s.start(OPENED, &size[i].to_string());
             }
             let size = *size;
             let answer = s.finish([16.0, 32.0], [55.0, 32.0], 30.0);
@@ -272,9 +340,8 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         }
         Dialog::ShiftLips(by) => {
             let mut s = Sheet::new(ui, 75.0, 45.0);
-            if let Some(v) = s.number(t!("на сколько кадров"), 16.0, 5.0, 45.0, *by as f32, 0) {
-                *by = v as i32;
-            }
+            *by = leading(&s.typed(t!("на сколько кадров"), [16.0, 5.0, 45.0], "")).unwrap_or(0);
+            s.start(OPENED, "");
             let by = *by;
             done(s.finish([6.0, 25.0], [40.0, 25.0], 30.0), || {
                 app.studio.edit(|s| s.shift_panel_keys(mmd_scene::Panel::Mouth, by));
@@ -290,6 +357,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
                     *value = typed.trim().parse().unwrap_or(0);
                     s.put(text, typed);
                 }
+                s.start(OPENED, "");
             }
             let (from, to) = (*from, *to);
             done(s.finish([16.0, 32.0], [55.0, 32.0], 30.0), || crate::dialogs::blink(app, from, to))
@@ -384,12 +452,14 @@ pub fn angle() -> &'static str {
 fn pair(s: &mut Sheet, name: &str, y: f32, x: f32, part: &mut (f32, f32)) {
     s.text(x, y + 2.0, 40.0 - x - 1.0, &format!("{name} *"));
     s.text(74.0, y + 2.0, 6.0, "+");
-    if let Some(v) = s.number(&format!("{name} *"), 40.0, y, 30.0, part.0, 3) {
-        part.0 = v;
-    }
-    if let Some(v) = s.number(&format!("{name} +"), 82.0, y, 30.0, part.1, 3) {
-        part.1 = v;
-    }
+    factors(s, name, y, part);
+}
+
+/// Два поля строки: на что умножить и что прибавить.
+fn factors(s: &mut Sheet, name: &str, y: f32, part: &mut (f32, f32)) {
+    part.0 = s.typed_number(&format!("{name} *"), [40.0, y, 30.0], "1.0");
+    s.start(OPENED, "1.0");
+    part.1 = s.typed_number(&format!("{name} +"), [82.0, y, 30.0], "0.0");
 }
 
 fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
@@ -401,12 +471,7 @@ fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
         s.text(26.0, y + 2.0, 13.0, &format!("{axis} *"));
         s.text(74.0, y + 2.0, 6.0, "+");
         let what = if i < 3 { t!("место") } else { t!("угол") };
-        if let Some(v) = s.number(&format!("{what} {axis} *"), 40.0, y, 30.0, part.0, 3) {
-            part.0 = v;
-        }
-        if let Some(v) = s.number(&format!("{what} {axis} +"), 82.0, y, 30.0, part.1, 3) {
-            part.1 = v;
-        }
+        factors(s, &format!("{what} {axis}"), y, part);
     }
 }
 
@@ -415,10 +480,11 @@ fn level(ui: &mut Ui, name: &str, value: &mut f32) {
     let mut s = Sheet::new(ui, 135.0, 40.0).japanese(&[([112.0, 14.0], [112.0, 14.0, 18.0, 0.0])]);
     s.text(3.0, 3.0, 100.0, name);
     if let Some(v) = s.slider(&format!("{name}, {}", t!("ползунок")), [0.0, 14.0, 110.0], *value, (0.0, 2.0)) {
-        *value = (v * 20.0).round() / 20.0;
+        *value = (v * 100.0).round() / 100.0;
     }
+    // Ползунок кончается на двух, а набрать MMD даёт любое число.
     if let Some(v) = s.number(name, 112.0, 14.0, 20.0, *value, 2) {
-        *value = v.clamp(0.0, 2.0);
+        *value = v;
     }
     for (x, text) in [(4.5, "0"), (53.5, "1"), (102.5, "2")] {
         s.text(x, 29.0, 6.0, text);
@@ -451,6 +517,7 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
             if let Some(v) = s.number(&format!("{name}…"), 40.0, y, 35.0, wanted[first + i], 3) {
                 wanted[first + i] = v;
             }
+            s.start(OPENED, &format!("{:.3}", wanted[first + i]));
         }
     }
     if stage {
@@ -530,72 +597,85 @@ const ORDERED: &[Moved] = &[
     ([120.0, 78.0], [105.0, 78.0, 0.0, 0.0]),
 ];
 
-/// Список слева и кнопки «выше» и «ниже» справа. Возвращает новую строку и сдвиг.
-fn ordered(s: &mut Sheet, title: &str, items: &[String], chosen: usize) -> (usize, bool) {
-    let mut row = s.list(title, [3.0, 3.0, 95.0, 140.0], items, chosen).unwrap_or(chosen);
-    s.text(117.0, 35.0, 56.0, title);
-    let mut moved = false;
-    let (up, down) = if japanese() { ("上", "下") } else { (t!("выше"), t!("ниже")) };
-    if s.button([115.0, 50.0, 18.0, 15.0], up, row > 0) {
-        (row, moved) = (row - 1, true);
-    } else if s.button([145.0, 50.0, 18.0, 15.0], down, row + 1 < items.len()) {
-        (row, moved) = (row + 1, true);
+/// Список окна порядка: что в каком порядке стоит и какая строка выбрана. Сцена узнаёт о нём только по «ОК».
+#[derive(Clone)]
+struct Line {
+    items: Vec<(Id, String)>,
+    chosen: Option<usize>,
+}
+
+impl Line {
+    /// При открытии ни одна строка не выбрана.
+    fn new(items: impl Iterator<Item = (Id, String)>) -> Self {
+        Self { items: items.collect(), chosen: None }
     }
-    (row, moved)
+
+    /// Список слева и кнопки «выше» и «ниже» справа. Истина — щёлкнули по строке.
+    fn show(&mut self, s: &mut Sheet, title: &str) -> bool {
+        let names: Vec<String> = self.items.iter().map(|i| i.1.clone()).collect();
+        let picked = s.list(title, [3.0, 3.0, 95.0, 140.0], &names, self.chosen);
+        self.chosen = picked.or(self.chosen);
+        s.text(117.0, 35.0, 56.0, title);
+        let (up, down) = if japanese() { ("上", "下") } else { (t!("выше"), t!("ниже")) };
+        // Кнопки никогда не серые: без выбранной строки и на краю они просто ничего не делают.
+        let (up, down) = (s.button([115.0, 50.0, 18.0, 15.0], up, true), s.button([145.0, 50.0, 18.0, 15.0], down, true));
+        if let Some(row) = self.chosen {
+            let to = if up { row.checked_sub(1) } else { Some(row + 1).filter(|to| down && *to < names.len()) };
+            if let Some(to) = to {
+                self.items.swap(row, to);
+                self.chosen = Some(to);
+            }
+        }
+        picked.is_some()
+    }
+
+    fn place(&self, id: Id) -> Option<usize> {
+        self.items.iter().position(|i| i.0 == id)
+    }
 }
 
 fn order(app: &mut App, ui: &mut Ui, calc: bool) -> bool {
-    let ids: Vec<Id> = if calc { app.studio.project.order.clone() } else { app.studio.project.models.iter().map(|m| m.id).collect() };
-    let names: Vec<String> =
-        ids.iter().map(|id| app.studio.project.model(*id).map_or("", |m| shown(&m.name, &m.name_en)).to_owned()).collect();
+    let project = &app.studio.project;
+    let ids: Vec<Id> = if calc { project.order.clone() } else { project.models.iter().map(|m| m.id).collect() };
+    let name = |id: &Id| project.model(*id).map_or("", |m| shown(&m.name, &m.name_en)).to_owned();
     let mut s = Sheet::new(ui, 175.0, 145.0).japanese(ORDERED);
-    let before: Vec<Id> = s.keep("порядок", || ids.clone());
-    let chosen = s.keep("строка", || 0usize).min(ids.len().saturating_sub(1));
-    let (row, moved) = ordered(&mut s, if calc { t!("порядок расчёта") } else { t!("порядок рисования") }, &names, chosen);
-    s.put("строка", row);
-    let answer = s.finish([105.0, 117.0], [140.0, 117.0], 30.0);
-    let wanted = match answer {
-        Some(false) => before,
-        _ if moved => {
-            let mut ids = ids.clone();
-            let from = if row > chosen { row - 1 } else { row + 1 };
-            ids.swap(from, row);
-            ids
-        }
-        _ => return answer.is_none(),
-    };
-    if wanted != ids {
-        app.studio.edit(|s| {
+    let mut line = s.keep("порядок", || Line::new(ids.iter().map(|id| (*id, name(id)))));
+    line.show(&mut s, if calc { t!("порядок расчёта") } else { t!("порядок рисования") });
+    s.put("порядок", line.clone());
+    let answer = s.answer([105.0, 117.0], [140.0, 117.0], 30.0);
+    done(answer, || {
+        app.studio.change(|s| {
             if calc {
-                s.project.order = wanted;
+                s.project.order.sort_by_key(|id| line.place(*id));
             } else {
-                s.project.models.sort_by_key(|m| wanted.iter().position(|id| *id == m.id));
+                s.project.models.sort_by_key(|m| line.place(m.id));
             }
         });
+        if !calc {
+            // MMD заполняет список моделей заново и остаётся на его первой строке.
+            app.studio.set_target(Target::Stage);
+            app.timeline.home();
+        }
         app.jump = true;
-    }
-    answer.is_none()
+    })
 }
 
 fn accessories(app: &mut App, ui: &mut Ui) -> bool {
-    let list = &app.studio.project.accessories;
-    let names: Vec<String> = list.iter().map(|a| a.name.clone()).collect();
-    let ids: Vec<Id> = list.iter().map(|a| a.id).collect();
-    let chosen = app.studio.accessory.and_then(|id| ids.iter().position(|i| *i == id)).unwrap_or(0);
     let mut s = Sheet::new(ui, 175.0, 145.0).japanese(ORDERED);
-    let before: Vec<Id> = s.keep("порядок аксессуаров", || ids.clone());
-    let (row, moved) = ordered(&mut s, t!("порядок рисования"), &names, chosen);
-    if moved {
-        let from = if row > chosen { row - 1 } else { row + 1 };
-        app.studio.edit(|s| s.project.accessories.swap(from, row));
-    }
-    app.studio.accessory = app.studio.project.accessories.get(row).map(|a| a.id);
-    s.text(104.0, 4.0, 68.0, t!("имя (Enter — принять)"));
-    if let Some(name) = names.get(chosen)
-        && let Some(text) = s.field(t!("имя аксессуара"), 106.0, 15.0, 65.0, name)
-        && !text.trim().is_empty()
+    let mut line = s
+        .keep("порядок аксессуаров", || Line::new(app.studio.project.accessories.iter().map(|a| (a.id, a.name.clone()))));
+    let after = app.studio.project.settings.accessories_after;
+    let [mut name, mut after]: [String; 2] = s.keep("имя и номер", || [String::new(), after.to_string()]);
+    if line.show(&mut s, t!("порядок рисования"))
+        && let Some((_, chosen)) = line.chosen.and_then(|i| line.items.get(i))
     {
-        app.studio.edit(|s| s.project.accessories[chosen].name = text);
+        name = chosen.clone();
+    }
+    s.text(104.0, 4.0, 68.0, t!("имя (Enter — принять)"));
+    // Оба поля живут с каждой буквой: имя ждёт Enter, а число тут же правится и показывает своё место в списке.
+    s.c.live = true;
+    if let Some(typed) = s.field(t!("имя аксессуара"), 106.0, 15.0, 65.0, &name) {
+        name = typed;
     }
     if japanese() {
         for (x, y, text) in [(130.0, 80.0, "番目より後の"), (105.0, 92.0, "ｱｸｾｻﾘはﾓﾃﾞﾙ描写後"), (105.0, 104.0, "に描写する")]
@@ -606,20 +686,38 @@ fn accessories(app: &mut App, ui: &mut Ui) -> bool {
         s.text(102.0, 82.0, 17.0, t!("после"));
         s.text(102.0, 94.0, 71.0, t!("-го — уже поверх моделей"));
     }
-    let after = app.studio.project.settings.accessories_after;
-    if let Some(v) = s.number(t!("после какого"), 120.0, 78.0, 25.0, after as f32, 0) {
-        app.studio.project.settings.accessories_after = (v.max(0.0) as usize).min(ids.len());
-    }
-    match s.finish([105.0, 117.0], [140.0, 117.0], 30.0) {
-        Some(false) => {
-            let now: Vec<Id> = app.studio.project.accessories.iter().map(|a| a.id).collect();
-            if now != before {
-                app.studio.edit(|s| s.project.accessories.sort_by_key(|a| before.iter().position(|id| *id == a.id)));
-            }
-            false
+    if let Some(typed) = s.field(t!("после какого"), 120.0, 78.0, 25.0, &after) {
+        let wanted = leading::<i64>(&typed).unwrap_or(0);
+        let number = wanted.clamp(0, line.items.len() as i64);
+        after = if number == wanted && number > 0 { typed } else { number.to_string() };
+        line.chosen = Some(number as usize).filter(|i| *i < line.items.len());
+        if let Some(field) = s.c.last.as_ref().filter(|f| f.has_focus()) {
+            s.c.ui.data_mut(|d| d.insert_temp(field.id, after.clone()));
         }
-        answer => answer.is_none(),
     }
+    s.c.live = false;
+    let in_number = s.c.last.as_ref().is_some_and(|f| f.has_focus() || f.lost_focus());
+    if s.c.ui.input(|i| i.key_pressed(egui::Key::Enter))
+        && !in_number
+        && !name.is_empty()
+        && let Some((_, own)) = line.chosen.and_then(|i| line.items.get_mut(i))
+    {
+        *own = name.clone();
+    }
+    s.put("порядок аксессуаров", line.clone());
+    s.put("имя и номер", [name, after.clone()]);
+    let answer = s.answer([105.0, 117.0], [140.0, 117.0], 30.0);
+    done(answer, || {
+        app.studio.change(|s| {
+            s.project.settings.accessories_after = leading(&after).unwrap_or(0);
+            s.project.accessories.sort_by_key(|a| line.place(a.id));
+            for (a, (_, name)) in s.project.accessories.iter_mut().zip(line.items) {
+                a.name = name;
+            }
+        });
+        // Список аксессуаров MMD тоже остаётся на первой строке.
+        app.studio.accessory = app.studio.project.accessories.first().map(|a| a.id);
+    })
 }
 
 fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {

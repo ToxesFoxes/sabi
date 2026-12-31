@@ -95,6 +95,9 @@ impl App {
         match after {
             After::New => {
                 self.enhanced = false;
+                if self.is_legacy() {
+                    self.view.ghost = false;
+                }
                 self.reset(Project::default(), 0, Target::Stage);
                 self.recall_size();
             }
@@ -390,10 +393,23 @@ impl App {
     }
 }
 
+/// Почему не записалась модель: диск не дал или в файл она не укладывается.
+enum Unsaved {
+    Io(std::io::Error),
+    Format(String),
+}
+
+fn save_pmx(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, Unsaved> {
+    pmx.save(path).map(|()| Vec::new()).map_err(|e| match e {
+        mmd_format::pmx::SaveError::Io(e) => Unsaved::Io(e),
+        e => Unsaved::Format(e.to_string()),
+    })
+}
+
 /// Записать модель как PMD. Возвращает, что в него не поместилось.
-fn save_pmd(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, String> {
-    let (pmd, lost) = mmd_format::pmd::from_pmx(pmx)?;
-    mmd_format::write_file(path, &pmd.to_bytes()).map_err(|e| e.to_string())?;
+fn save_pmd(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, Unsaved> {
+    let (pmd, lost) = mmd_format::pmd::from_pmx(pmx).map_err(Unsaved::Format)?;
+    mmd_format::write_file(path, &pmd.to_bytes()).map_err(Unsaved::Io)?;
     Ok(lost)
 }
 
@@ -418,13 +434,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
     match command {
         C::New => app.ask_then(After::New, ctx),
         C::Open => app.ask_then(After::Ask, ctx),
-        C::Save => {
-            if app.save(false) && legacy {
+        C::Save | C::SaveAs => {
+            if app.save(command == C::SaveAs) && legacy {
                 sabi_ui::native::beep();
             }
-        }
-        C::SaveAs => {
-            app.save(true);
         }
         // MMD сперва спрашивает файл, а уже потом — что в него писать.
         C::ExportVideo if legacy && !app.headless => {
@@ -457,7 +470,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("vpd", t!("сохранить позу"), "pose.vpd", &["vpd"])
                 && let Err(e) = mmd_format::write_file(&path, &vpd.to_bytes())
             {
-                app.fail(t!("не удалось сохранить: {}", e));
+                app.unwritten(false, &e);
             }
         }
         C::LoadMotion => {
@@ -480,7 +493,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("vmd", t!("сохранить движение"), "motion.vmd", &["vmd"])
                 && let Err(e) = mmd_format::write_file(&path, &vmd.to_bytes())
             {
-                app.fail(t!("не удалось сохранить: {}", e));
+                app.unwritten(false, &e);
             }
         }
         C::LoadSound => {
@@ -681,7 +694,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                 let pmx = &m.asset.pmx;
                 // Прежний вид пишет PMD, как MMD, если не выбран PMX.
                 let whole = !legacy || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx"));
-                let written = if whole { pmx.save(&path).map(|()| Vec::new()).map_err(|e| e.to_string()) } else { save_pmd(pmx, &path) };
+                let written = if whole { save_pmx(pmx, &path) } else { save_pmd(pmx, &path) };
                 match written {
                     Ok(lost) => {
                         app.enhanced = false;
@@ -690,7 +703,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                             app.inform(C::SaveModel.label(), format!("{}\n{lost}", t!("В этот формат поместилось не всё:")));
                         }
                     }
-                    Err(e) => app.fail(t!("не удалось сохранить: {}", crate::i18n::dynamic(&e))),
+                    Err(Unsaved::Io(e)) => app.unwritten(false, &e),
+                    Err(Unsaved::Format(e)) => app.fail(t!("не удалось сохранить: {}", crate::i18n::dynamic(&e))),
                 }
             }
         }

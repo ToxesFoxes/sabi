@@ -102,7 +102,9 @@ impl Format {
 pub struct Plan {
     pub from: u32,
     pub to: u32,
-    pub fps: u32,
+    pub fps: f32,
+    /// Частота, как её набрали в прежнем виде.
+    typed: String,
     pub format: Format,
     pub sound: bool,
     /// Мегабит в секунду для MP4.
@@ -125,7 +127,7 @@ impl Plan {
         let rate = (u64::from(w) * u64::from(h) * 60 / 10_000_000).clamp(8, 160) as u32;
         let to = if set.to > 0 { set.to } else { app.studio.project.last_frame() };
         // MMD каждый раз предлагает 30 кадров в секунду.
-        let fps = if app.is_legacy() { 30 } else { 60 };
+        let fps = if app.is_legacy() { 30.0 } else { 60.0 };
         let mut codecs = Vec::new();
         if app.is_legacy() {
             #[cfg(windows)]
@@ -135,7 +137,8 @@ impl Plan {
         let format = if app.is_legacy() { Format::Raw } else { Format::Mp4 };
         let chosen = codecs.len().saturating_sub(1);
         let sound = app.player.is_some();
-        Self { from: set.from, to, fps, format, sound, rate, path: None, codecs, chosen, codec: None, settings: false }
+        let typed = fps.to_string();
+        Self { from: set.from, to, fps, typed, format, sound, rate, path: None, codecs, chosen, codec: None, settings: false }
     }
 
     /// Писать в этот файл.
@@ -227,9 +230,13 @@ pub fn sheet(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
     }
     s.text(8.0, 19.0, 45.0, t!("частота кадров"));
     s.text(81.0, 18.0, 15.0, "fps");
-    if let Some(v) = s.number(t!("частота кадров"), 55.0, 16.0, 20.0, plan.fps as f32, 0) {
-        plan.fps = v.clamp(1.0, 240.0) as u32;
+    // Частота в MMD дробная и сверху ничем не ограничена. Снизу граница наша: звук одного кадра должен помещаться в память.
+    if let Some(typed) = s.field(t!("частота кадров"), 55.0, 16.0, 20.0, &plan.typed)
+        && let Some(fps) = crate::sheets::leading::<f32>(&typed.replace(',', ".")).filter(|v| v.is_finite() && *v > 0.0)
+    {
+        (plan.fps, plan.typed) = (fps.max(0.1), typed);
     }
+    s.start(crate::sheets::OPENED, &plan.typed);
     s.text(8.0, 32.0, 45.0, t!("какие кадры"));
     s.text(87.0, 32.0, 8.0, "~");
     for (x, name, value) in [(55.0, t!("с кадра"), &mut plan.from), (95.0, t!("по кадр"), &mut plan.to)] {
@@ -305,7 +312,7 @@ pub fn dialog(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
         ui.end_row();
         ui.label(t!("кадров в секунде"));
         ui.horizontal(|ui| {
-            for fps in [24, 30, 60] {
+            for fps in [24.0, 30.0, 60.0] {
                 ui.selectable_value(&mut plan.fps, fps, fps.to_string());
             }
         });
@@ -347,9 +354,11 @@ pub struct Export {
     writer: Option<JoinHandle<Result<(), String>>>,
     sound: Option<(Arc<Wave>, u32)>,
     from: u32,
-    fps: u32,
+    fps: f32,
     done: u32,
     count: u32,
+    /// Прежний вид показывает в отдельном окне готовые кадры: последний из них и когда он показан.
+    shown: Option<(egui::TextureHandle, Instant)>,
     /// Проект и кадр до записи: незаписанные правки возвращаются на место.
     before: Option<(Project, f32)>,
 }
@@ -379,7 +388,8 @@ impl Export {
             from: plan.from,
             fps: plan.fps,
             done: 0,
-            count: (u64::from(frames) * u64::from(plan.fps) / 30) as u32 + 1,
+            count: ((f64::from(frames) * f64::from(plan.fps) / f64::from(FPS)) as u32).saturating_add(1),
+            shown: None,
             before: Some((app.studio.project.clone(), app.studio.frame())),
         })
     }
@@ -388,10 +398,67 @@ impl Export {
         self.done as f32 / self.count.max(1) as f32
     }
 
+    /// Запомнить кадр, который покажет окно записи.
+    fn show(&mut self, ctx: &egui::Context, image: &image::RgbaImage) {
+        let side = ctx.input(|i| i.max_texture_side) as u32;
+        let (w, h) = image.dimensions();
+        let small;
+        // Кадр больше, чем берёт видеокарта: показывается уменьшенным.
+        let image = if w.max(h) > side {
+            let by = f64::from(side) / f64::from(w.max(h));
+            let fit = |v: u32| ((f64::from(v) * by) as u32).clamp(1, side);
+            small = image::imageops::thumbnail(image, fit(w), fit(h));
+            &small
+        } else {
+            image
+        };
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+        let options = egui::TextureOptions::LINEAR;
+        match &mut self.shown {
+            Some((shown, at)) => {
+                shown.set(pixels, options);
+                *at = Instant::now();
+            }
+            None => self.shown = Some((ctx.load_texture("кадр записи", pixels, options), Instant::now())),
+        }
+    }
+
+    /// Название окна записи: какой кадр шкалы уже записан и который будет последним.
+    fn title(&self) -> String {
+        if self.done == 0 {
+            return t!("Запись…").to_owned();
+        }
+        let at = |done: u32| self.from + (f64::from(done) * f64::from(FPS) / f64::from(self.fps)) as u32;
+        // Пробел впереди — тоже от MMD.
+        format!(" {}", t!("записывается кадр {} (до кадра {})", at(self.done), at(self.count - 1)))
+    }
+
+    /// Окно записи MMD: в нём ровно тот кадр, что пишется, точка в точку. Истина — просят остановить.
+    /// Своё главное окно MMD на это время прячет, а у нас оно остаётся: кадры рисует именно оно.
+    fn watch(&self, ctx: &egui::Context) -> bool {
+        let scale = ctx.pixels_per_point();
+        let size = egui::vec2(self.target.width as f32, self.target.height as f32) / scale;
+        let id = egui::Id::unique("окно записи");
+        if sabi_ui::pane::is_apart(ctx) {
+            sabi_ui::pane::place(ctx, egui::ViewportId(id), || egui::pos2(100.0, 100.0) / scale);
+        }
+        let mut open = true;
+        let frame = egui::Frame::NONE.fill(egui::Color32::BLACK);
+        let window = sabi_ui::pane::Window::new(self.title()).id(id).open(&mut open).fixed_size(size).frame(frame);
+        let escaped = window.show(ctx, |ui| {
+            let place = ui.allocate_exact_size(size, egui::Sense::hover()).0;
+            if let Some((shown, _)) = &self.shown {
+                egui::Image::new(shown).paint_at(ui, place);
+            }
+            ui.input(|i| i.key_pressed(egui::Key::Escape))
+        });
+        !open || escaped == Some(true) || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    }
+
     /// Звук одного кадра видео.
     fn heard(&self) -> Vec<i16> {
         let Some((wave, rate)) = &self.sound else { return Vec::new() };
-        let place = |frame: u32| u64::from(frame) * u64::from(*rate) / u64::from(self.fps);
+        let place = |frame: u32| (f64::from(frame) * f64::from(*rate) / f64::from(self.fps)) as u64;
         let start = f64::from(self.from) / f64::from(FPS);
         (place(self.done)..place(self.done + 1))
             .flat_map(|i| {
@@ -404,13 +471,19 @@ impl Export {
     }
 }
 
+/// Спросить, остановить ли запись.
+fn stops() -> bool {
+    use sabi_ui::native::{Buttons, Sign, ask};
+    ask(t!("запись"), t!("Остановить запись?"), Buttons::YesNo, Sign::Question).unwrap_or(true)
+}
+
 /// Записать AVI, отдавая кадры кодеку Windows.
 #[cfg(windows)]
 fn squeeze(
     path: &Path,
     size: [u32; 2],
     codec: &Codec,
-    fps: u32,
+    fps: f32,
     sound: Option<(u32, u16)>,
     receive: &Receiver<Piece>,
 ) -> Result<(), String> {
@@ -430,7 +503,7 @@ fn squeeze(
 }
 
 #[cfg(not(windows))]
-fn squeeze(_: &Path, _: [u32; 2], codec: &Codec, _: u32, _: Option<(u32, u16)>, _: &Receiver<Piece>) -> Result<(), String> {
+fn squeeze(_: &Path, _: [u32; 2], codec: &Codec, _: f32, _: Option<(u32, u16)>, _: &Receiver<Piece>) -> Result<(), String> {
     Err(codec.name.clone())
 }
 
@@ -438,7 +511,7 @@ fn write(
     path: &Path,
     size: [u32; 2],
     format: Format,
-    fps: u32,
+    fps: f32,
     bits: u32,
     sound: Option<(u32, u16)>,
     receive: &Receiver<Piece>,
@@ -470,35 +543,36 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let began = Instant::now();
     let mut cancelled = false;
     let legacy = app.is_legacy();
-    egui::Modal::new(egui::Id::unique("идёт запись")).show(ctx, |ui| {
-        ui.set_width(320.0);
-        if legacy {
-            ui.label(t!("Идёт запись (Esc — остановить)"));
-            ui.label(t!("кадр {} из {}", export.done, export.count));
-            return;
+    if legacy {
+        // Окно стоит поверх главного; пока ответа ждёт другое окно, главное закрыло уже оно.
+        sabi_ui::pane::hold(ctx, !app.dialogs.iter().any(|d| d.waits(true)));
+        // MMD останавливает запись по Esc, спросив; то, что успело записаться, остаётся.
+        if export.watch(ctx) && export.done < export.count && stops() {
+            export.count = export.done;
         }
-        ui.label(t!("Записывается видео: {}", crate::files::name(&export.path)));
-        ui.add(egui::ProgressBar::new(export.progress()).show_percentage());
-        ui.weak(t!("кадр {} из {}", export.done, export.count));
-        cancelled = ui.button(t!("прервать")).clicked();
-    });
-    // MMD останавливает запись по Esc, спросив; то, что успело записаться, остаётся.
-    if legacy
-        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        && export.done < export.count
-        && sabi_ui::native::message(t!("запись"), t!("Остановить запись?"), true).unwrap_or(true)
-    {
-        export.count = export.done;
+    } else {
+        egui::Modal::new(egui::Id::unique("идёт запись")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.label(t!("Записывается видео: {}", crate::files::name(&export.path)));
+            ui.add(egui::ProgressBar::new(export.progress()).show_percentage());
+            ui.weak(t!("кадр {} из {}", export.done, export.count));
+            cancelled = ui.button(t!("прервать")).clicked();
+        });
     }
     let mut failed = None;
     while !cancelled && failed.is_none() && export.done < export.count && began.elapsed().as_millis() < 60 {
-        let frame = export.from as f32 + export.done as f32 * FPS / export.fps as f32;
-        let staging = if export.done == 0 { Staging::Jump } else { Staging::Advance(1.0 / export.fps as f32) };
+        let frame = export.from as f32 + export.done as f32 * FPS / export.fps;
+        let staging = if export.done == 0 { Staging::Jump } else { Staging::Advance(1.0 / export.fps) };
         app.stand(frame, staging);
         app.film(true);
         let heard = export.heard();
         match self::frame(app, &export.target, false) {
             Ok(image) => {
+                // Чаще, чем обновляется окно, кадры показывать незачем.
+                let fresh = export.shown.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() < 40);
+                if legacy && (!fresh || export.done + 1 >= export.count) {
+                    export.show(ctx, &image);
+                }
                 // Поток записи закрылся раньше времени — причина придёт от него.
                 if export.send.as_ref().is_none_or(|s| s.send((image, heard)).is_err()) {
                     export.done = export.count;
@@ -560,7 +634,7 @@ mod tests {
             send.send((image, vec![0; 3200])).unwrap();
         }
         drop(send);
-        squeeze(&path, [64, 48], &Codec { name, state: Vec::new() }, 30, Some((48_000, 2)), &receive).unwrap();
+        squeeze(&path, [64, 48], &Codec { name, state: Vec::new() }, 30.0, Some((48_000, 2)), &receive).unwrap();
         let mut film = crate::media::Movie::open(&path).unwrap();
         assert_eq!(film.size(), (64, 48));
         let [r, _, b, _] = film.frame(0.0).unwrap().get_pixel(30, 20).0;

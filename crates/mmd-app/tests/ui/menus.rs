@@ -406,3 +406,399 @@ fn the_separate_window_comes_back() {
     run(&mut again, Command::SeparateWindow);
     assert_eq!((written(&folder).separate, written(&folder).on_top), (false, true));
 }
+
+fn has(h: &Harness<App>, button: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, button).is_some()
+}
+
+/// Набрать в поле, не выходя из него.
+fn put(h: &mut Harness<App>, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, name).focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, name).type_text(text);
+    (0..2).for_each(|_| h.step());
+}
+
+fn value(h: &Harness<App>, name: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
+}
+
+/// Первый запуск и каждый следующий: что MMD помнит, а что ставит заново.
+#[test]
+fn the_old_look_starts_with_the_switches_of_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let fresh = Settings::default();
+    assert_eq!((fresh.volume, fresh.auto_curve), (1.0, true));
+    let folder = Folder::new("запуск");
+    for look in [Look::Legacy, Look::Modern] {
+        let kept = Settings { language: "ru".into(), look, sound_off: true, antialias: false, mipmap: !fresh.mipmap, ..fresh.clone() };
+        let h = window(&folder, Vec::new(), &kept);
+        let now = h.state().settings();
+        let reset = look == Look::Legacy;
+        assert_eq!(
+            (now.sound_off, now.antialias, now.mipmap),
+            (!reset, reset, if reset { fresh.mipmap } else { !fresh.mipmap }),
+            "{look:?}"
+        );
+    }
+}
+
+/// «новый» выключает и показ прозрачных моделей.
+#[test]
+fn a_new_project_shows_solid_models() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("прозрачные");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::Ghost);
+    assert_eq!(h.state().checked(Command::Ghost), Some(true));
+    run(&mut h, Command::New);
+    click(&mut h, "ОК");
+    assert_eq!(h.state().checked(Command::Ghost), Some(false));
+}
+
+/// Окно порядка правит свой список, а сцена узнаёт о нём только по «ОК».
+#[test]
+fn the_order_changes_only_after_ok() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("порядок");
+    let mut h = with_model(&folder, Look::Legacy);
+    open(&mut h, &folder.file("образец.pmx"));
+    let ids = |h: &Harness<App>| h.state().studio().project.models.iter().map(|m| m.id).collect::<Vec<_>>();
+    let before = ids(&h);
+    assert_eq!(before.len(), 2);
+    for ok in [false, true] {
+        run(&mut h, Command::DrawOrder);
+        // Пока строка не выбрана, кнопки живы, но ничего не двигают.
+        click(&mut h, "ниже");
+        h.query_all_by_role_and_label(Role::Button, "sample").next().expect("строка").click();
+        (0..2).for_each(|_| h.step());
+        click(&mut h, "ниже");
+        #[cfg(windows)]
+        shot_of(&mut h, "порядок рисования");
+        assert_eq!(ids(&h), before, "до «ОК» сцена прежняя");
+        h.key_press(Key::Enter);
+        h.step();
+        assert!(has(&h, "ниже"), "Enter окна не закрывает");
+        click(&mut h, if ok { "ОК" } else { "отмена" });
+        assert!(!has(&h, "ниже"));
+        assert_eq!(ids(&h), if ok { vec![before[1], before[0]] } else { before.clone() });
+    }
+    assert_eq!(h.state().studio().target, Target::Stage, "MMD остаётся на первой строке списка моделей");
+    // У порядка расчёта выбор модели не меняется.
+    let first = Target::Model(before[0]);
+    h.state_mut().studio_mut().set_target(first);
+    run(&mut h, Command::CalcOrder);
+    click(&mut h, "ОК");
+    assert_eq!(h.state().studio().target, first);
+}
+
+/// Самый простой файл X.
+fn crate_x(folder: &Folder, name: &str) -> PathBuf {
+    let path = folder.file(name);
+    let mesh = "xof 0303txt 0032\nMesh {\n3;\n0;0;0;,\n0;1;0;,\n1;0;0;;\n1;\n3;0,1,2;;\n}\n";
+    std::fs::write(&path, mesh).unwrap();
+    path
+}
+
+/// Окно аксессуаров: Enter переименовывает строку, число ведёт по списку, сцену меняет «ОК».
+#[test]
+fn accessories_are_renamed_and_ordered_by_ok() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("аксессуары");
+    let mut h = with_model(&folder, Look::Legacy);
+    for name in ["а.x", "б.x"] {
+        open(&mut h, &crate_x(&folder, name));
+    }
+    let names = |h: &Harness<App>| h.state().studio().project.accessories.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    let before = names(&h);
+    assert_eq!(before.len(), 2);
+    for ok in [false, true] {
+        run(&mut h, Command::Accessories);
+        put(&mut h, "после какого", "0");
+        put(&mut h, "после какого", "1");
+        // Подсвечена строка с этим номером: её и двигаем.
+        click(&mut h, "выше");
+        put(&mut h, "после какого", "7");
+        assert_eq!(value(&h, "после какого"), "2", "больше, чем аксессуаров, не бывает");
+        h.query_all_by_role_and_label(Role::Button, &before[1]).next().expect("строка").click();
+        (0..2).for_each(|_| h.step());
+        assert_eq!(value(&h, "имя аксессуара"), before[1]);
+        enter(&mut h, "имя аксессуара", "стул");
+        #[cfg(windows)]
+        shot_of(&mut h, "окно аксессуаров");
+        assert_eq!(names(&h), before, "до «ОК» сцена прежняя");
+        click(&mut h, if ok { "ОК" } else { "отмена" });
+        if ok {
+            assert_eq!(names(&h), ["стул".to_owned(), before[0].clone()]);
+            assert_eq!(h.state().studio().project.settings.accessories_after, 2);
+            assert_eq!(h.state().studio().accessory, Some(h.state().studio().project.accessories[0].id));
+        } else {
+            assert_eq!(names(&h), before);
+        }
+    }
+}
+
+/// Ползунок толщины контура ходит по сотым, а в поле годится любое число.
+#[test]
+fn edge_width_takes_any_number() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("толщина");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::EdgeWidth);
+    enter(&mut h, "толщина", "3.5");
+    assert_eq!(h.state().studio().model().unwrap().edge_width, 3.5);
+}
+
+/// Поля окон MMD открываются с готовым текстом, выделенным целиком, и хранят ровно набранное.
+#[test]
+fn number_windows_open_ready_for_typing() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("поля");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::Register);
+    run(&mut h, Command::BiasCenter);
+    h.step();
+    assert_eq!(value(&h, "Y:"), "0.0");
+    // Щёлкать по полю не нужно: курсор уже в первом, и набранное заменяет прежнее.
+    h.get_by_role_and_label(Role::TextInput, "X:").type_text("1.50");
+    (0..2).for_each(|_| h.step());
+    assert_eq!(value(&h, "X:"), "1.50");
+    put(&mut h, "Y:", "");
+    assert_eq!(value(&h, "X:"), "1.50", "нули в конце не пропали");
+    #[cfg(windows)]
+    shot_of(&mut h, "смещение");
+    click(&mut h, "отмена");
+    run(&mut h, Command::BiasCenter);
+    assert_eq!(value(&h, "X:"), "0.0", "окно открывается заново");
+    click(&mut h, "отмена");
+    run(&mut h, Command::ShiftLips);
+    assert_eq!(value(&h, "на сколько кадров"), "");
+}
+
+/// Модель с условиями автора в сцену не входит, пока с ними не согласились.
+#[test]
+fn a_model_waits_for_its_terms() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("условия");
+    let mut h = with_model(&folder, Look::Legacy);
+    let path = folder.file("с условиями.pmx");
+    let mut pmx = mmd_format::open_model(folder.file("образец.pmx")).unwrap().pmx;
+    pmx.info.comment = "не продавать".into();
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let models = |h: &Harness<App>| h.state().studio().project.models.len();
+    for close in ["отмена", "Esc", "ОК"] {
+        open(&mut h, &path);
+        assert!(seen(&h, "не продавать") && models(&h) == 1, "{close}: модель ждёт");
+        if close == "Esc" {
+            h.key_press(Key::Escape);
+            (0..2).for_each(|_| h.step());
+        } else {
+            click(&mut h, close);
+        }
+        assert!(!seen(&h, "не продавать"));
+        assert_eq!(models(&h), if close == "ОК" { 2 } else { 1 }, "{close}");
+    }
+    // Открытый проект ждущую модель забывает вместе с вопросом.
+    let project = folder.file("проект.pmm");
+    assert!(h.state_mut().save_project(&project));
+    open(&mut h, &path);
+    assert!(seen(&h, "не продавать"));
+    open(&mut h, &project);
+    assert!(!seen(&h, "не продавать") && !has(&h, "ОК"));
+    assert_eq!(models(&h), 2);
+}
+
+/// Без описания MMD всё равно показывает своё окно, а новый вид — нет.
+#[test]
+fn a_model_without_words_is_still_announced() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("без условий");
+    for look in [Look::Legacy, Look::Modern] {
+        let mut h = with_model(&folder, look);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_file(&folder.file("образец.pmx"), &ctx);
+        while h.state().is_loading() {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.step();
+        assert_eq!(seen(&h, "нет сведений"), look == Look::Legacy);
+    }
+}
+
+/// Модель PMD без английских имён в английском окне.
+#[test]
+fn a_japanese_pmd_warns_the_english_window() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("pmd без английского");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let (mut pmd, _) = mmd_format::pmd::from_pmx(&mmd_format::open_model(&path).unwrap().pmx).unwrap();
+    pmd.comment = Default::default();
+    if let Some(extensions) = &mut pmd.extensions {
+        extensions.english = None;
+    }
+    let path = folder.file("образец.pmd");
+    std::fs::write(&path, pmd.to_bytes()).unwrap();
+    for (language, warned) in [("en", true), ("ja", false)] {
+        let settings = Settings { language: language.into(), look: Look::Legacy, ..Settings::default() };
+        let h = window(&folder, vec![path.clone()], &settings);
+        assert_eq!(seen(&h, "there is no English data") || seen(&h, "英語データがありません"), warned, "{language}");
+        assert_eq!(h.state().studio().project.models.len(), 1);
+    }
+}
+
+/// О негодном файле говорится окном MMD с его словами, а в новом виде — причиной.
+#[test]
+fn unreadable_files_are_reported_in_the_words_of_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("негодные");
+    let mut h = with_model(&folder, Look::Legacy);
+    for (name, words) in [
+        ("нет.pmx", "Файл модели не открывается: 2"),
+        ("мусор.pmx", "Это не модель MikuMikuDance!"),
+        ("мусор.pmm", "Это не проект MikuMikuDance!"),
+        ("нет.pmm", "Файл не открывается: 2"),
+        ("мусор.vmd", "Это не движение Vocaloid Motion Data!"),
+        ("нет.vmd", "Файл не открывается: 2"),
+        ("нет.x", "Файл X не найден!"),
+        ("мусор.x", "Это не файл X."),
+        ("нет.wav", "Файл WAVE не найден!"),
+        ("мусор.wav", "Это не файл WAVE (PCM)!"),
+        ("мусор.png", "Картинка не открывается!"),
+        ("мусор.avi", "Видео не открывается!"),
+    ] {
+        let path = folder.file(name);
+        if name.starts_with("мусор") {
+            std::fs::write(&path, "это просто текст, и довольно длинный").unwrap();
+        }
+        open(&mut h, &path);
+        assert!(seen(&h, words), "{name}");
+        #[cfg(windows)]
+        if name == "мусор.pmx" {
+            shot_of(&mut h, "не модель");
+        }
+        click(&mut h, "ОК");
+    }
+    // Папка вместо файла: записать нельзя.
+    let busy = folder.file("папка.pmm");
+    std::fs::create_dir(&busy).unwrap();
+    assert!(!h.state_mut().save_project(&busy));
+    h.step();
+    assert!(seen(&h, "Файл не сохраняется: ") && seen(&h, "сохранение файла"));
+    // Новый вид по-прежнему называет причину.
+    let mut h = with_model(&folder, Look::Modern);
+    open(&mut h, &folder.file("мусор.pmx"));
+    assert!(!seen(&h, "Это не модель MikuMikuDance!") && has(&h, "ОК"));
+}
+
+/// Камере движение модели не подходит и говорится об этом словами MMD; файл камеры встаёт, что бы ни было в нём ещё.
+#[test]
+fn the_camera_refuses_the_motion_of_a_model() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("движение камере");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::Register);
+    let path = folder.file("модель.vmd");
+    h.state_mut().answer = Some(path.clone());
+    run(&mut h, Command::SaveMotion);
+    h.state_mut().studio_mut().set_target(Target::Stage);
+    open(&mut h, &path);
+    assert!(seen(&h, "В этом движении нет камеры, света и теней!"));
+}
+
+/// Число из заголовка AVI: `at` — сколько байт от начала куска.
+fn header(path: &Path, chunk: &[u8], at: usize) -> u32 {
+    let data = std::fs::read(path).unwrap();
+    let start = data.windows(4).position(|w| w == chunk).unwrap() + 8 + at;
+    u32::from_le_bytes(data[start..start + 4].try_into().unwrap())
+}
+
+fn finish(h: &mut Harness<App>) {
+    for _ in 0..4000 {
+        h.step();
+        if !h.state().is_recording() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("запись не кончается");
+}
+
+/// Во время записи прежний вид показывает окно с кадром; по Esc запись кончается, а записанное остаётся.
+#[test]
+fn recording_shows_its_frames_and_stops_on_escape() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("окно записи");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.size = [640, 360];
+    let path = folder.file("долгое.avi");
+    h.state_mut().record(&path, 5..=100_000, 30).unwrap();
+    until(&mut h, "записывается кадр");
+    assert!(seen(&h, "до кадра 100000"));
+    assert!(!seen(&h, "кадр 0 из"), "прежней серой плашки нет");
+    let red = h.render().unwrap().pixels().filter(|p| p.0[0] > 200 && p.0[1] < 90 && p.0[2] < 90).count();
+    #[cfg(windows)]
+    shot_of(&mut h, "запись");
+    // Без кадра окно было бы чёрным и заслонило бы модель вида.
+    assert!(red > 80_000, "модели видны и в окне, и в виде: {red}");
+    h.key_press(Key::Escape);
+    finish(&mut h);
+    h.step();
+    let frames = header(&path, b"avih", 16);
+    assert!((1..100_000).contains(&frames), "{frames}");
+    assert!(!seen(&h, "записывается кадр"));
+}
+
+/// Частота кадров бывает дробной и сколь угодно большой; пустая и отрицательная не принимаются.
+#[test]
+fn a_film_takes_a_fractional_rate() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("дробная частота");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.size = [64, 36];
+    h.state_mut().studio_mut().project.settings.to = 30;
+    for (typed, kept, (scale, rate), frames) in
+        [("29.97", "29.97", (1000, 29_970), 30), ("-5", "30", (1, 30), 31), ("480", "480", (1, 480), 481)]
+    {
+        let path = folder.file(&format!("{typed}.avi"));
+        h.state_mut().answer = Some(path.clone());
+        run(&mut h, Command::ExportVideo);
+        h.step();
+        assert_eq!(value(&h, "частота кадров"), "30");
+        put(&mut h, "частота кадров", typed);
+        h.get_by_role_and_label(Role::TextInput, "с кадра").focus();
+        (0..2).for_each(|_| h.step());
+        assert_eq!(value(&h, "частота кадров"), kept);
+        h.state_mut().answer = Some(path.clone());
+        click_if(&mut h, "ОК");
+        finish(&mut h);
+        assert_eq!((header(&path, b"strh", 20), header(&path, b"strh", 24)), (scale, rate), "{typed}");
+        assert_eq!(header(&path, b"avih", 16), frames, "{typed}");
+    }
+}
+
+/// Окно «растянуть»: пустое «до» — ноль, и тогда «ОК» ничего не делает; множитель не ограничен.
+#[test]
+fn keys_are_stretched_by_any_factor() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("растянуть");
+    let mut h = with_model(&folder, Look::Legacy);
+    enter(&mut h, "кадр", "2");
+    run(&mut h, Command::Register);
+    let last = |h: &Harness<App>| h.state().studio().project.last_frame();
+    assert_eq!(last(&h), 2);
+    for (to, after) in [(None, 2), (Some("2"), 500)] {
+        run(&mut h, Command::Stretch);
+        h.step();
+        assert_eq!((value(&h, "до кадра…"), value(&h, "во сколько раз")), ("0".into(), "1.0".into()));
+        if let Some(to) = to {
+            put(&mut h, "до кадра…", to);
+        }
+        put(&mut h, "во сколько раз", "250");
+        click(&mut h, "ОК");
+        assert_eq!(last(&h), after);
+    }
+}

@@ -12,6 +12,7 @@ use crate::backdrop;
 use crate::cast::{Cast, Ready, Shown};
 use crate::command::Command;
 use crate::dialogs::Dialog;
+use crate::fault::Kind;
 use crate::files::{self, Done, Job};
 use crate::settings::{Look, Settings};
 use crate::sound::{FPS, Player, Wave};
@@ -99,6 +100,8 @@ pub struct App {
     pub(crate) writing: bool,
     pub(crate) dialogs: Vec<Dialog>,
     pub(crate) job: Option<Job>,
+    /// Прежний вид: модель прочитана и ждёт, согласятся ли с условиями её автора.
+    guest: Option<Box<Ready>>,
     /// Что загрузить, когда освободится чтение.
     waiting: VecDeque<(PathBuf, bool)>,
     /// Брошенные в окно файлы, до которых ещё не дошла очередь.
@@ -141,7 +144,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let gpu = cc.wgpu_render_state.clone().ok_or(t!("не удалось запустить отрисовку на видеокарте"))?;
-        let settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
+        let mut settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
+        if settings.look == Look::Legacy {
+            settings.start_as_mmd();
+        }
         crate::i18n::set_language(&settings.language);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
@@ -175,6 +181,7 @@ impl App {
             writing: false,
             dialogs: Vec::new(),
             job: None,
+            guest: None,
             waiting: VecDeque::new(),
             dropped: VecDeque::new(),
             notice: None,
@@ -337,16 +344,24 @@ impl App {
 
     fn next_load(&mut self, ctx: &egui::Context) {
         if self.job.is_none()
+            && self.guest.is_none()
             && let Some((path, accessory)) = self.waiting.pop_front()
         {
             self.job = Some(files::read(path, accessory, self.options(), ctx));
         }
     }
 
+    /// Модель, о которой ещё спрашивают, больше не нужна.
+    fn forget_guest(&mut self) {
+        self.guest = None;
+        self.dialogs.retain(|d| !matches!(d, Dialog::Box { ask: Some(crate::ask::Ask::Terms), .. }));
+    }
+
     pub(crate) fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
         self.touch(path);
         self.stop();
         self.waiting.clear();
+        self.forget_guest();
         self.job = Some(files::open_project(path.to_owned(), self.options(), ctx));
     }
 
@@ -374,35 +389,24 @@ impl App {
             self.dialogs.push(Dialog::Missing(question));
         }
         let Ok(result) = job.result.try_recv() else { return };
-        self.job = None;
+        let file = self.job.take().and_then(|j| j.file);
         sabi_ui::crash::note("прочитано");
         match result {
-            Err(message) => self.fail(message),
+            Err(message) => match file {
+                Some((kind, path)) => self.unread(kind, &path, message),
+                None => self.fail(message),
+            },
             Ok(Done::Cancelled) => {}
+            Ok(Done::Model(ready)) if self.is_legacy() => self.greet(ready),
             Ok(Done::Model(ready)) => {
-                let id = self.studio.add_model(ready.asset.clone());
-                // Кости новой модели видны, даже если у прежней их спрятали.
-                if self.view.tool == crate::view::Tool::Off {
-                    self.view.tool = crate::view::Tool::Select;
-                }
-                self.put(id, &ready);
-                self.effects.adopt(id, &ready.asset);
-                self.jump = true;
-                self.timeline.home();
-                if !ready.prepared.problems.is_empty() {
-                    self.say(ready.prepared.problems.iter().map(|p| crate::i18n::dynamic(p)).collect::<Vec<_>>().join("; "));
-                }
+                self.take_model(&ready);
                 let info = &ready.asset.pmx.info;
                 let (name, comment) = if crate::i18n::prefers_english() && !info.comment_en.trim().is_empty() {
                     (&info.name_en, &info.comment_en)
                 } else {
                     (&info.name, &info.comment)
                 };
-                // MMD при загрузке показывает условия автора модели.
-                if !comment.trim().is_empty() && self.is_legacy() {
-                    let text = comment.clone();
-                    self.question(t!("о модели"), text, crate::ask::Ask::Terms(id));
-                } else if !comment.trim().is_empty() {
+                if !comment.trim().is_empty() {
                     self.dialogs.push(Dialog::Terms { name: name.clone(), text: comment.clone() });
                 }
             }
@@ -438,6 +442,52 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Как MMD: условия автора спрашиваются, пока модели в сцене ещё нет.
+    fn greet(&mut self, ready: Box<Ready>) {
+        let info = &ready.asset.pmx.info;
+        let english = crate::i18n::prefers_english();
+        let bare = english && crate::files::lacks_english(&ready.asset.path);
+        let comment = if english && !info.comment_en.trim().is_empty() { &info.comment_en } else { &info.comment };
+        let comment = if comment.trim().is_empty() { t!("нет сведений").to_owned() } else { comment.clone() };
+        let silent = bare && info.comment.trim().is_empty();
+        if bare {
+            self.inform(
+                t!("внимание!"),
+                t!(
+                    "В этой модели нет английских данных.\n\nЕё имена показаны по-японски.\nЕсли на компьютере нет японского шрифта, они будут выглядеть неправильно."
+                ),
+            );
+        }
+        // О такой модели MMD говорит только это; наш вопрос остаётся, если автору есть что сказать.
+        if silent {
+            return self.take_model(&ready);
+        }
+        self.question(t!("о модели"), comment, crate::ask::Ask::Terms);
+        self.guest = Some(ready);
+    }
+
+    /// Ответ об условиях автора: без согласия модель в сцену не попадает.
+    pub(crate) fn admit(&mut self, yes: bool) {
+        if let Some(ready) = self.guest.take().filter(|_| yes) {
+            self.take_model(&ready);
+        }
+    }
+
+    fn take_model(&mut self, ready: &Ready) {
+        let id = self.studio.add_model(ready.asset.clone());
+        // Кости новой модели видны, даже если у прежней их спрятали.
+        if self.view.tool == crate::view::Tool::Off {
+            self.view.tool = crate::view::Tool::Select;
+        }
+        self.put(id, ready);
+        self.effects.adopt(id, &ready.asset);
+        self.jump = true;
+        self.timeline.home();
+        if !ready.prepared.problems.is_empty() {
+            self.say(ready.prepared.problems.iter().map(|p| crate::i18n::dynamic(p)).collect::<Vec<_>>().join("; "));
+        }
+    }
+
     fn set_project(&mut self, opened: Opened, ctx: &egui::Context) {
         let Opened { project, frame, target, bone_tool, notes } = opened;
         self.reset(project, frame, target);
@@ -457,7 +507,7 @@ impl App {
         }
         self.studio.project.settings = settings;
         self.studio.mark_saved();
-        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. } | Dialog::Box { ask: Some(crate::ask::Ask::Terms(_)), .. }));
+        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. }));
         if !notes.is_empty() {
             self.fail(notes.iter().map(|n| crate::i18n::dynamic(n)).collect::<Vec<_>>().join("\n"));
         }
@@ -490,7 +540,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.fail(t!("не удалось сохранить: {}", e));
+                self.unwritten(true, &e);
                 false
             }
         }
@@ -501,7 +551,7 @@ impl App {
         let read = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e));
         let vmd = match read.and_then(|d| mmd_format::vmd::Vmd::from_bytes(&d).map_err(|e| e.to_string())) {
             Ok(vmd) => vmd,
-            Err(e) => return self.fail(e),
+            Err(e) => return self.unread(Kind::Motion, path, e),
         };
         if self.is_legacy() {
             if self.motion_suits(&vmd, path) {
@@ -584,7 +634,7 @@ impl App {
                 self.studio.project.settings.sound = Some(path.to_owned());
                 self.studio.touch();
             }
-            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+            Err(e) => self.unread(Kind::Sound, path, format!("{}: {e}", files::name(path))),
         }
     }
 
@@ -595,7 +645,7 @@ impl App {
             settings.picture = backdrop::fitted(path, size, settings.size);
             self.studio.touch();
         } else {
-            self.fail(t!("{}: не удалось прочитать картинку", files::name(path)));
+            self.unread(Kind::Picture, path, t!("{}: не удалось прочитать картинку", files::name(path)));
         }
     }
 
@@ -608,7 +658,7 @@ impl App {
                 settings.video = backdrop::fitted(path, size, settings.size);
                 self.studio.touch();
             }
-            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+            Err(e) => self.unread(Kind::Video, path, format!("{}: {e}", files::name(path))),
         }
     }
 
@@ -718,9 +768,9 @@ impl App {
     }
 
     /// Начать запись видео в файл; вид файла — по расширению.
-    pub fn record(&mut self, path: &Path, frames: std::ops::RangeInclusive<u32>, fps: u32) -> Result<(), String> {
+    pub fn record(&mut self, path: &Path, frames: std::ops::RangeInclusive<u32>, fps: impl Into<f64>) -> Result<(), String> {
         let mut plan = crate::export::Plan::new(self);
-        (plan.from, plan.to, plan.fps) = (*frames.start(), *frames.end(), fps);
+        (plan.from, plan.to, plan.fps) = (*frames.start(), *frames.end(), fps.into() as f32);
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) {
             plan.format = crate::export::Format::Jpeg;
         }
@@ -738,7 +788,16 @@ impl App {
         self.effects.live.problems()
     }
 
+    /// Согласиться с условиями автора, не дожидаясь щелчка.
+    pub fn accept_terms(&mut self) {
+        let guest = self.guest.take();
+        self.forget_guest();
+        self.guest = guest;
+        self.admit(true);
+    }
+
     pub fn close_dialogs(&mut self) {
+        self.guest = None;
         self.dialogs.clear();
     }
 

@@ -126,7 +126,8 @@ impl Dialog {
 
     pub fn stretch(app: &App) -> Self {
         let (from, to) = app.timeline.range;
-        let last = app.studio.project.last_frame();
+        // Пустое поле в MMD — ноль.
+        let last = if app.is_legacy() { 0 } else { app.studio.project.last_frame() };
         Dialog::Stretch(Stretch { from: from.unwrap_or(0), to: to.unwrap_or(last), by: 1.0, kinds: [true; 3] })
     }
 
@@ -335,9 +336,19 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         ctx.request_repaint();
     }
     if !(keep && stay) {
+        refuse(app, ctx, dialog);
         crate::sheets::forget(ctx, dialog);
     }
     keep && stay
+}
+
+/// Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
+fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
+    if let Dialog::Box { ask, .. } = dialog
+        && let Some(ask) = ask.take()
+    {
+        app.answered(ask, false, ctx);
+    }
 }
 
 /// То же отдельным окном Windows.
@@ -356,12 +367,7 @@ fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -
         keep &= !ui.input(|i| i.key_pressed(egui::Key::Escape));
     });
     if !(keep && stay) {
-        // Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
-        if let Dialog::Box { ask, .. } = dialog
-            && let Some(ask) = ask.take()
-        {
-            app.answered(ask, false, ctx);
-        }
+        refuse(app, ctx, dialog);
         crate::sheets::forget(ctx, dialog);
         if stretches(dialog).is_none() {
             sabi_ui::pane::forget(ctx, id);

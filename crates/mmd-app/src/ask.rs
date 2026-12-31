@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use mmd_scene::{Id, Panel, Target};
+use mmd_scene::{Panel, Target};
 
 use crate::app::App;
 use crate::dialogs::{After, Dialog};
@@ -20,8 +20,8 @@ pub enum Ask {
     Face(Panel),
     /// Вставить ключи на выбранную сейчас кость или аксессуар.
     Elsewhere,
-    /// Условия автора модели: «отмена» убирает её обратно.
-    Terms(Id),
+    /// Условия автора прочитанной модели: в сцену она попадёт только по «ОК».
+    Terms,
     /// Взять движение другой модели.
     Motion(PathBuf),
 }
@@ -100,9 +100,8 @@ impl App {
 
     pub(crate) fn answered(&mut self, ask: Ask, yes: bool, ctx: &egui::Context) {
         if !yes {
-            if let Ask::Terms(id) = ask {
-                self.studio.remove_model(id);
-                self.jump = true;
+            if let Ask::Terms = ask {
+                self.admit(false);
             } else if let Ask::Go(After::Open(_)) = ask {
                 // Вместе с брошенным проектом MMD забывает и остальные брошенные файлы.
                 self.dropped.clear();
@@ -121,7 +120,7 @@ impl App {
             }
             Ask::Face(panel) => self.studio.change(|s| s.delete_panel_keys(panel)),
             Ask::Elsewhere => self.paste_elsewhere(),
-            Ask::Terms(_) => {}
+            Ask::Terms => self.admit(true),
             Ask::Motion(path) => self.take_motion(&path),
         }
     }
@@ -143,10 +142,16 @@ impl App {
     pub(crate) fn motion_suits(&mut self, vmd: &mmd_format::vmd::Vmd, path: &Path) -> bool {
         let title = t!("загрузить движение");
         let Some(model) = self.studio.model().filter(|_| self.studio.target != Target::Stage) else {
-            if !vmd.is_camera_motion() {
-                self.inform(title, t!("В этом движении нет ключей камеры и света!"));
-            }
-            return vmd.is_camera_motion();
+            // У нынешних файлов MMD смотрит на имя, у первых его не хватает: там видно только, чем файл кончился.
+            let text = if vmd.is_second() && vmd.model_name() != "カメラ・照明" {
+                t!("В этом движении нет камеры, света и теней!")
+            } else if vmd.cameras.is_none() {
+                t!("В этом движении нет ключей камеры и света!")
+            } else {
+                return true;
+            };
+            self.inform(title, text);
+            return false;
         };
         if vmd.is_camera_motion() {
             self.inform(title, t!("Это движение камеры и света!"));

@@ -16,6 +16,7 @@ mod effect_frame;
 mod effects;
 mod enhance;
 mod export;
+mod fault;
 mod files;
 mod hand;
 mod i18n;
