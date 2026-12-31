@@ -886,7 +886,8 @@ pub fn register_attached(app: &mut App) {
 
 pub fn blink(app: &mut App, from: u32, to: u32) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-    let count = app.studio.edit(|s| s.random_blinks(from, to, seed));
+    let legacy = app.is_legacy();
+    let count = app.studio.edit(|s| if legacy { s.classic_blinks(from, to, seed) } else { s.random_blinks(from, to, seed) });
     match count {
         Some(count) if app.is_legacy() => app.inform(t!("моргание"), t!("Морганий поставлено: {}", count)),
         Some(_) => {}

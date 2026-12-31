@@ -622,7 +622,15 @@ impl App {
         {
             return self.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
         }
-        let count = self.studio.edit(|s| crate::lips::apply(s, &notes));
+        let count = if self.is_legacy() {
+            let (count, end) = self.studio.edit(|s| crate::lips::apply_classic(s, &notes));
+            // MMD встаёт на конец последней ноты, а шкалу показывает за шесть кадров до него.
+            self.go(end as f32);
+            self.timeline.start_at(end.saturating_sub(6) as f32);
+            count
+        } else {
+            self.studio.edit(|s| crate::lips::apply(s, &notes))
+        };
         self.say(t!("поставлено ключей рта: {}", count));
     }
 

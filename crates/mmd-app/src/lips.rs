@@ -139,13 +139,45 @@ fn lyrics(text: &str, seconds: &dyn Fn(u32) -> f32) -> Vec<Note> {
     notes
 }
 
-/// Поставить ключи рта, начиная с текущего кадра. Возвращает, сколько их поставлено.
 /// Какого звука нет среди морфов модели. Без «э» MMD обходится.
 pub fn lacks(studio: &Studio) -> Option<&'static str> {
     let asset = &studio.model()?.asset;
     [(0, "a"), (1, "i"), (2, "u"), (4, "o")].into_iter().find(|(i, _)| asset.morph(MOUTHS[*i]).is_none()).map(|(_, name)| name)
 }
 
+/// Поставить ключи рта, как в MMD: секунды нот — это кадры сцены, а кадры дробью не округляются.
+/// Прежний выбор ключей снимается. Возвращает, сколько ключей поставлено и где кончается последняя нота.
+pub fn apply_classic(studio: &mut Studio, notes: &[Note]) -> (usize, u32) {
+    studio.clear_key_selection();
+    let frame = |seconds: f32| (seconds * crate::sound::FPS) as u32;
+    let end = notes.last().map_or(0, |n| frame(n.to));
+    let Some(m) = studio.model_mut() else { return (0, end) };
+    let asset = m.asset.clone();
+    let mut count = 0;
+    for note in notes {
+        // Своего «э» у MMD нет: это «а» и «и» пополам.
+        let mouths: &[(&str, f32)] = match note.vowel {
+            Some(0) => &[("あ", 0.7)],
+            Some(1) => &[("い", 0.6)],
+            Some(2) => &[("う", 1.0)],
+            Some(3) => &[("あ", 0.5), ("い", 0.3)],
+            Some(_) => &[("お", 1.0)],
+            None => continue,
+        };
+        let (from, to) = (frame(note.from), frame(note.to));
+        for (name, weight) in mouths {
+            let Some(morph) = asset.morph(name) else { continue };
+            for (at, value) in [(from.saturating_sub(2), 0.0), (from, *weight), (to.saturating_sub(2), *weight), (to, 0.0)] {
+                m.morphs[morph].set(at, value);
+                count += 1;
+            }
+        }
+    }
+    studio.refresh();
+    (count, end)
+}
+
+/// Поставить ключи рта, начиная с текущего кадра. Возвращает, сколько их поставлено.
 pub fn apply(studio: &mut Studio, notes: &[Note]) -> usize {
     let start = studio.at();
     let Some(m) = studio.model_mut() else { return 0 };
@@ -177,6 +209,33 @@ pub fn apply(studio: &mut Studio, notes: &[Note]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Кадры, громкости и «э» — как в MMD; текущий кадр ни при чём, а прежний выбор ключей снят.
+    #[test]
+    fn mouths_open_as_in_mmd() {
+        use mmd_format::pmx::{Morph, MorphOffsets, MorphPanel, Pmx};
+        let mouth = |name: &str| Morph {
+            name: name.into(),
+            name_en: String::new(),
+            panel: MorphPanel::Mouth,
+            offsets: MorphOffsets::Vertex(Vec::new()),
+        };
+        let pmx = Pmx { morphs: ["あ", "い", "え"].map(mouth).into(), ..Default::default() };
+        let mut studio = Studio::new();
+        studio.add_model(mmd_scene::Asset::new("x.pmx".into(), pmx));
+        studio.model_mut().unwrap().morphs[2].set(5, 1.0);
+        studio.model_mut().unwrap().morphs[2].select(true, |_| true);
+        studio.seek(100.0);
+        let note = |from, to, vowel| Note { from, to, vowel };
+        let notes = [note(0.0, 0.66, Some(0)), note(1.0, 2.0, Some(3)), note(3.0, 3.5, None)];
+        assert_eq!(apply_classic(&mut studio, &notes), (12, 105));
+        let m = studio.model().unwrap();
+        let keys = |i: usize| m.morphs[i].keys().map(|(f, k)| (f, k.value)).collect::<Vec<_>>();
+        assert_eq!(keys(0), [(0, 0.7), (17, 0.7), (19, 0.0), (28, 0.0), (30, 0.5), (58, 0.5), (60, 0.0)]);
+        assert_eq!(keys(1), [(0, 0.0), (28, 0.0), (30, 0.3), (58, 0.3), (60, 0.0)]);
+        assert_eq!(keys(2), [(0, 0.0), (5, 1.0)], "свой «э» MMD не трогает");
+        assert!(m.morphs.iter().all(|t| !t.has_selected()));
+    }
 
     #[test]
     fn notes_are_read_from_a_vsq() {

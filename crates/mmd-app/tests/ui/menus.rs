@@ -60,6 +60,23 @@ fn blinking_without_its_morph_only_complains() {
     assert!(!seen(&h, "Моргания не поставить"));
 }
 
+/// Моргание по правилам MMD: последнее выходит за конец отрезка, и ключей у него ровно четыре.
+#[test]
+fn blinks_are_placed_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("моргания");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().model_mut().unwrap().morphs[0].retain(|_, _| false);
+    run(&mut h, Command::Blink);
+    enter(&mut h, "по кадр", "1");
+    assert!(seen(&h, "Морганий поставлено: 1"));
+    let track = &h.state().studio().project.models[0].morphs[0];
+    let keys: Vec<_> = track.keys().filter(|(f, _)| *f > 0).map(|(f, k)| (f, k.value)).collect();
+    let start = keys[0].0;
+    assert!(start == 7 || start > 50, "{start}");
+    assert_eq!(keys, [(start, 0.0), (start + 2, 1.0), (start + 3, 1.0), (start + 6, 0.0)]);
+}
+
 /// Во время проигрывания серые только те пункты, что и у MMD.
 #[test]
 fn most_of_the_menu_lives_while_playing() {
@@ -284,9 +301,11 @@ fn a_dropped_song_moves_the_lips() {
         }
     });
     throw(&mut h, &[&song]);
-    let mouth = |h: &Harness<App>| h.state().studio().project.models[0].morphs[1].get(16).map(|k| k.value);
-    assert_eq!(mouth(&h), Some(0.8));
+    let mouth = |h: &Harness<App>, frame| h.state().studio().project.models[0].morphs[1].get(frame).map(|k| k.value);
+    assert_eq!([13, 15, 28, 30].map(|f| mouth(&h, f)), [Some(0.0), Some(0.7), Some(0.7), Some(0.0)]);
     assert!(h.state().studio().is_dirty());
+    assert_eq!(h.state().studio().at(), 30, "встаёт на конец последней ноты");
+    shot_of(&mut h, "lips");
 
     h.state_mut().studio_mut().set_target(Target::Stage);
     throw(&mut h, &[&song]);

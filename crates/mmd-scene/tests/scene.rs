@@ -503,3 +503,23 @@ fn repeated_display_frames_are_shown_as_in_mmd() {
     assert_eq!(bones, [vec![], vec![], vec![], vec![1, 2]]);
     assert_eq!(morphs, [vec![1], vec![], vec![], vec![]]);
 }
+
+/// Моргания MMD: за двойным ждут не меньше трёх раз, прочие промежутки — 51–230 кадров, и последнее
+/// моргание может выйти за конец отрезка. Счёт до двойного идёт и между запусками.
+#[test]
+fn classic_blinks_keep_the_gaps_of_mmd() {
+    for seed in 0..20 {
+        let mut studio = studio();
+        let count = studio.classic_blinks(100, 20_000, seed).unwrap();
+        let morph = studio.model().unwrap().asset.morph("まばたき").unwrap();
+        let shut: Vec<u32> = studio.model().unwrap().morphs[morph].keys().filter(|(_, k)| k.value == 1.0).map(|(f, _)| f).collect();
+        assert_eq!(shut.len(), count * 2);
+        let starts: Vec<u32> = shut.as_chunks::<2>().0.iter().map(|[a, b]| (a + 1 == *b).then_some(a - 2).unwrap()).collect();
+        let gaps: Vec<u32> = std::iter::once(&100).chain(&starts).zip(&starts).map(|(a, b)| b - a).collect();
+        assert!(gaps.iter().all(|g| *g == 7 || (51..=230).contains(g)), "{gaps:?}");
+        let doubles: Vec<usize> = gaps.iter().enumerate().filter(|(_, g)| **g == 7).map(|(i, _)| i).collect();
+        assert!(doubles.len() > 5 && doubles.windows(2).all(|w| w[1] - w[0] > 3), "{gaps:?}");
+        assert!(starts[count - 1] >= 20_000 && starts[count - 2] < 20_000);
+        assert_eq!(studio.classic_blinks(5, 5, seed), Some(0));
+    }
+}

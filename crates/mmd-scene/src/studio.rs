@@ -39,6 +39,8 @@ pub struct Studio {
     /// Скопированные ключи: у сцены свои, у моделей свои.
     pub(crate) clipboards: [Option<Clipboard>; 2],
     pub pose: Option<PoseClip>,
+    /// Сколько ещё морганий до двойного: счёт идёт дальше и от запуска к запуску.
+    pub(crate) blink_wait: i8,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     /// Тянущаяся правка: её метка и номер правки, при котором она началась.
@@ -59,6 +61,7 @@ impl Default for Studio {
             stage_rows: vec![Channel::Camera],
             clipboards: [None, None],
             pose: None,
+            blink_wait: 0,
             undo: VecDeque::new(),
             redo: Vec::new(),
             along: None,

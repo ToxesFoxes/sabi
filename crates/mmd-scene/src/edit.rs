@@ -766,6 +766,33 @@ impl Studio {
         Some(count)
     }
 
+    /// То же, как в MMD: промежуток — случайные 51–230 кадров, а не чаще чем через три моргания модель
+    /// моргает дважды подряд. Последнее моргание может выйти за конец отрезка.
+    pub fn classic_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> Option<usize> {
+        let mut wait = self.blink_wait;
+        let m = self.model_mut()?;
+        let morph = m.asset.morph("まばたき")?;
+        let (mut frame, mut count) = (from, 0);
+        while frame < to {
+            seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+            let gap = (seed >> 16 & 0x7FFF) * 230 / 0x7FFF;
+            if gap < 90 && wait <= 0 {
+                (frame, wait) = (frame.saturating_add(7), 3);
+            } else if gap > 50 {
+                (frame, wait) = (frame.saturating_add(gap), wait.wrapping_sub(1));
+            } else {
+                continue;
+            }
+            for (offset, weight) in [(0, 0.0), (2, 1.0), (3, 1.0), (6, 0.0)] {
+                m.morphs[morph].set(frame.saturating_add(offset), weight);
+            }
+            count += 1;
+        }
+        self.blink_wait = wait;
+        self.refresh();
+        Some(count)
+    }
+
     pub fn reset_morphs(&mut self) {
         if let Some(m) = self.model_mut() {
             m.now.morphs.fill(0.0);

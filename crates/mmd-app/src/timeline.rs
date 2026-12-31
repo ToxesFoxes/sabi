@@ -100,6 +100,11 @@ impl Timeline {
     pub fn follow(&mut self, frame: f32) {
         self.centre = Some(frame);
     }
+
+    /// Поставить первый показанный кадр, никуда больше шкалу не ведя.
+    pub fn start_at(&mut self, first: f32) {
+        (self.centre, self.first) = (None, first);
+    }
 }
 
 pub fn rows(studio: &Studio) -> Vec<Row> {
@@ -483,7 +488,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         // Переход на кадр не должен двигать шкалу под рукой.
         let first = app.timeline.first;
         app.go(frame as f32);
-        (app.timeline.centre, app.timeline.first) = (None, first);
+        app.timeline.start_at(first);
     }
     response.context_menu(|ui| {
         use crate::command::Command as C;
