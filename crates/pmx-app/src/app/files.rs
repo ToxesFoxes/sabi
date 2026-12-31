@@ -481,6 +481,7 @@ impl App {
             morph_edit: false,
             highlighted: None,
             face_pick: None,
+            faces_follow: true,
             faces_kept: None,
             old_drawn: None,
             past_selection: Vec::new(),

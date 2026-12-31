@@ -656,6 +656,9 @@ impl App {
         } else {
             t!("Создано тел: {}, соединений: {}", bodies.len(), joints.len())
         });
+        if self.legacy() {
+            return;
+        }
         if let Some(model) = &mut self.model {
             if !bodies.is_empty() {
                 model.selection.body.set_many(bodies, None);

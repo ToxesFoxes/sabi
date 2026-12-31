@@ -516,7 +516,14 @@ impl App {
             let picked = pick(model);
             self.notice = Some((t!("Выбрано костей: {}", picked.len()), Instant::now()));
             model.selection.bone.set_many(picked, None);
-            self.go_to(Tab::Bones);
+            self.show_made(Tab::Bones);
+        }
+    }
+
+    /// Показать, что получилось. Прежний вид ни списка, ни кнопок для этого не переключает.
+    fn show_made(&mut self, tab: Tab) {
+        if !self.legacy() {
+            self.go_to(tab);
         }
     }
 
@@ -677,7 +684,6 @@ impl App {
 
     /// Выбрать грани, у которых выбраны все вершины.
     fn faces_of_vertices(&mut self) {
-        self.show_kind(Tab::Faces);
         if let Some(model) = &mut self.model {
             let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
             model.choose_faces(faces);
@@ -759,7 +765,7 @@ impl App {
         });
     }
 
-    /// Правка выбранных костей; возвращённые кости становятся выбранными.
+    /// Правка выбранных костей; возвращённые кости становятся выбранными. В прежнем виде выбор остаётся, каким был.
     pub(super) fn on_bones(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize]) -> Vec<usize>) {
         let Some(model) = &mut self.model else { return };
         // Порядок важен цепочке: от первой выбранной к последней.
@@ -770,30 +776,36 @@ impl App {
         } else {
             t!("Костей: {}", made.len())
         });
-        if let Some(model) = &mut self.model
-            && !made.is_empty()
-        {
+        if self.legacy() || made.is_empty() {
+            return;
+        }
+        if let Some(model) = &mut self.model {
             model.selection.bone.set_many(made, None);
             self.go_to(Tab::Bones);
         }
     }
 
+    /// Новая кость прежнего вида стоит сама по себе и выбранной не становится.
     fn bone_from_vertices(&mut self, bind: bool) {
-        let chosen = self.selected_vertices();
+        let (chosen, legacy) = (self.selected_vertices(), self.legacy());
         let Some(model) = &mut self.model else { return };
-        let parent = model.selection.bone.primary().or(Some(0));
+        let parent = model.selection.bone.primary().or(Some(0)).filter(|_| !legacy);
         let made =
             model.doc.edit("Кость по вершинам", bones::SECTIONS, |p| bones::bone_at_vertices(p, &chosen, parent, bind));
-        model.selection.bone.set(made);
-        self.go_to(Tab::Bones);
+        if !legacy {
+            model.selection.bone.set(made);
+            self.go_to(Tab::Bones);
+        }
     }
 
     fn body_from_vertices(&mut self, shape: pmx::BodyShape) {
-        let chosen = self.selected_vertices();
+        let (chosen, legacy) = (self.selected_vertices(), self.legacy());
         let Some(model) = &mut self.model else { return };
         let made = model.doc.edit("Тело по вершинам", Sections::BODIES, |p| bones::body_around_vertices(p, &chosen, shape));
-        model.selection.body.set(made);
-        self.go_to(Tab::Bodies);
+        if !legacy {
+            model.selection.body.set(made);
+            self.go_to(Tab::Bodies);
+        }
     }
 
     fn mirror_objects(&mut self) {

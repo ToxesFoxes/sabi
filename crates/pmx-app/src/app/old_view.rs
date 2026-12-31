@@ -233,8 +233,40 @@ impl App {
         } else {
             *self.kind_shown(at) = self.old.before[at];
         }
+        self.sync_face_choice();
         if self.old.handle.at.is_some() {
             self.show_old_handle();
+        }
+    }
+
+    /// В прежнем виде грани выбираются вместе с вершинами, только пока нажата кнопка «П».
+    pub(super) fn sync_face_choice(&mut self) {
+        let follow = !self.legacy() || self.view.kinds[1];
+        if let Some(model) = &mut self.model {
+            model.follow_vertices(follow);
+        }
+    }
+
+    /// Нажатие в 3D-виде снимает выбор у видов объектов, чьи кнопки выключены.
+    fn drop_unused_choice(&mut self) {
+        let on = self.view.kinds;
+        if !self.anchors.pick {
+            self.anchors.chosen.clear();
+        }
+        let Some(model) = &mut self.model else { return };
+        let faces = if on[1] { model.chosen_faces() } else { Vec::new() };
+        let had = model.has_faces();
+        if !on[0] && model.vertex_selection.contains(&true) {
+            model.select_vertices([], SelectMode::Replace);
+            model.choose_faces(faces);
+        } else if !on[1] && had {
+            model.choose_faces(faces);
+        }
+        let s = &mut model.selection;
+        for (on, list) in [(on[2] || self.old.keep_bones, &mut s.bone), (on[3], &mut s.body), (on[4], &mut s.joint)] {
+            if !on && list.len() > 0 {
+                list.set(None);
+            }
         }
     }
 
@@ -608,6 +640,10 @@ impl App {
                 return;
             }
             self.old.handle.at = None;
+            if self.stage.is_none() {
+                self.note_choice();
+                self.drop_unused_choice();
+            }
             if tool == SelectTool::Off {
                 return;
             }

@@ -76,7 +76,7 @@ impl App {
         // Escape в поле формы отменяет набранное: фокус egui к этому времени уже снял.
         let editing = self.form_editing();
         let busy = typing || editing || self.palette_shown() || egui::Popup::is_any_open(ctx);
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) {
+        if !self.legacy() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) {
             self.redo();
         }
         if self.customize.is_catching() {
@@ -95,7 +95,9 @@ impl App {
             if (text && busy) || !self.offers(command) || !(command.ready)(self) {
                 continue;
             }
-            let hit = pressed(ctx, modifiers, key);
+            // У старого редактора Ctrl+Shift+S — не Ctrl+S: лишний Shift делает сочетание чужим.
+            let foreign = modifiers.command && ctx.input(|i| i.modifiers.shift) != modifiers.shift;
+            let hit = !(foreign && self.legacy()) && pressed(ctx, modifiers, key);
             if hit && editing {
                 self.finish_field_then(command.title, ctx);
             } else if hit {

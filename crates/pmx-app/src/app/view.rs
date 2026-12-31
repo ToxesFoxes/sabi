@@ -513,6 +513,7 @@ impl App {
         use crate::settings::OldMode as M;
         let colored = old.is_some_and(|show| show.old.mode == M::Wire);
         let wire = old.map_or(self.settings.show().wire, |show| show.old.mode.has_wire());
+        self.sync_face_choice();
         let Some(model) = &mut self.model else { return };
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let base_dir = model.base_dir();

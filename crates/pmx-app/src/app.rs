@@ -277,6 +277,8 @@ pub(crate) struct OpenModel {
     pub selection_version: u64,
     /// Грани, выбранные инструментом граней, и для какого выбора вершин и какой сетки они названы.
     pub face_pick: Option<((u64, u64), Vec<usize>)>,
+    /// Выбор граней следует за выбором вершин; иначе выбраны только названные отдельно.
+    faces_follow: bool,
     /// После какой правки выбранные грани остаются в силе, хотя состав граней и сменился.
     faces_kept: Option<u64>,
     /// Для чего построена служебная графика прежнего вида.
@@ -321,6 +323,7 @@ impl OpenModel {
             vertex_selection: vec![false; pmx.vertices.len()],
             selection_version: 0,
             face_pick: None,
+            faces_follow: true,
             faces_kept: None,
             old_drawn: None,
             past_selection: Vec::new(),
@@ -381,7 +384,21 @@ impl OpenModel {
     pub fn chosen_faces(&self) -> Vec<usize> {
         match &self.face_pick {
             Some((key, faces)) if *key == (self.selection_version, self.faces_serial) => faces.clone(),
+            _ if !self.faces_follow => Vec::new(),
             _ => mesh::selected_triangles(self.doc.pmx(), &self.vertex_selection),
+        }
+    }
+
+    /// Начать или перестать выбирать грани вместе с вершинами. Уже выбранного это не меняет.
+    pub(crate) fn follow_vertices(&mut self, follow: bool) {
+        if self.faces_follow == follow {
+            return;
+        }
+        let faces = self.chosen_faces();
+        self.faces_follow = follow;
+        self.old_drawn = None;
+        if self.chosen_faces() != faces {
+            self.choose_faces(faces);
         }
     }
 
@@ -417,6 +434,7 @@ impl OpenModel {
     pub(crate) fn has_faces(&self) -> bool {
         match &self.face_pick {
             Some((key, faces)) if *key == (self.selection_version, self.faces_serial) => !faces.is_empty(),
+            _ if !self.faces_follow => false,
             _ => {
                 let chosen = |v: &u32| self.vertex_selection.get(*v as usize) == Some(&true);
                 self.vertex_selection.contains(&true) && self.doc.pmx().faces.as_chunks::<3>().0.iter().any(|t| t.iter().all(chosen))
@@ -1057,6 +1075,7 @@ impl App {
             return;
         }
         self.track_pose(ctx);
+        self.sync_face_choice();
         // Без «Синхронизировать» 3D-окно узнаёт о правках формы, когда в него переходят.
         let waits =
             self.legacy() && !self.settings.habits.sync_view && !self.view_focus && self.model.as_ref().is_some_and(OpenModel::same_mesh);

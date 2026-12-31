@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: a press in the 3D window clears the selection of kinds whose buttons are off, faces are selected only with their button on or by Show Faces, and commands that add bones, bodies and joints leave the selection, the buttons and the list alone. A bone made from vertices has no parent.
+- Legacy look: keys PMX Editor did not have (Escape, Ctrl+Minus, Ctrl+Space, Ctrl+Comma, Ctrl+Shift+S, Ctrl+Shift+Z) no longer act, and Ctrl+O and Ctrl+S work in the main window only.
 - Legacy look: Smoothing Parameter applies the typed coefficient at once, Average Near Normals asks for the distance and looks for neighbours in the whole model, Join Near Vertices joins across UV seams in the middle of each group, and Delete Bad Faces looks only at the selected faces, as in PMX Editor.
 - Legacy look: each border of the four views can be dragged along its whole length, the side views keep their position when switched off and on, and their buttons carry the characters and colors of PMX Editor. The button that turns a side view around no longer moves the main camera.
 - Legacy look: the camera menu sets the reset position at once and only forgets it on request, and numpad 0 and 5 stand as close as in PMX Editor.

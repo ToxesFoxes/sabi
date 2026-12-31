@@ -42,9 +42,7 @@ impl App {
     fn choice(&self) -> Choice {
         let Some(model) = &self.model else { return Choice::default() };
         let s = &model.selection;
-        // Без кнопки «П» грани лишь следуют за вершинами: своего выбора у них нет.
-        let faces = if self.view.kinds[1] { model.chosen_faces() } else { model.own_faces().unwrap_or_default() };
-        let kinds = [model.selected_vertices(), faces, s.bone.all(), s.body.all(), s.joint.all()];
+        let kinds = [model.selected_vertices(), model.chosen_faces(), s.bone.all(), s.body.all(), s.joint.all()];
         Choice { kinds, points: self.anchors.chosen.clone() }
     }
 
