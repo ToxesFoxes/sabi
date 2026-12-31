@@ -103,6 +103,11 @@ pub(super) struct Stage {
     pub pull: bool,
     pub panels: bool,
     pub wide: bool,
+    /// Ширина правой половины и доля костей в её высоте.
+    side: f32,
+    pub share: f32,
+    /// Размер окна: с каким оно открылось и какой у него сейчас.
+    sizes: [egui::Vec2; 2],
     on_top: bool,
     vpd_morphs: bool,
     /// Время движения в шестидесятых долях секунды.
@@ -162,6 +167,9 @@ impl Default for Stage {
             pull: true,
             panels: true,
             wide: true,
+            side: fields::WIDTH,
+            share: fields::BONES,
+            sizes: [SIZE; 2],
             on_top: false,
             vpd_morphs: true,
             time: 0,
@@ -688,10 +696,8 @@ impl App {
     }
 
     fn stage_window(&mut self, ctx: &egui::Context, main: &App) {
-        let mut size = SIZE;
-        if !self.st().wide {
-            size.x -= fields::WIDTH;
-        }
+        // Пока окно открыто, его размер меняют только рукой и кнопкой «<<».
+        let size = self.st().sizes[0];
         let level = if self.st().on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
         let mut builder = egui::ViewportBuilder::default()
             .with_title(t!("Трансформации"))
@@ -710,7 +716,10 @@ impl App {
             let inside = class == egui::ViewportClass::EmbeddedWindow;
             let focused = inside || ctx.input(|i| i.viewport().focused.unwrap_or(false));
             if inside {
-                ui.set_min_size(size);
+                let s = self.st();
+                ui.set_min_size(SIZE - egui::vec2(if s.wide { 0.0 } else { fields::WIDTH }, 0.0));
+            } else if let Some(now) = ctx.input(|i| i.viewport().inner_rect).filter(|r| r.is_positive()) {
+                self.st().sizes[1] = now.size();
             }
             // Правки главного окна доходят сюда, когда в это окно переходят.
             if let Some(model) = main.model.as_ref().filter(|m| focused && self.st().copied != (m.serial, m.doc.revision())) {
@@ -748,8 +757,9 @@ impl App {
     fn shut_windows(&mut self) {
         (self.dialogs.display, self.dialogs.mask) = (false, false);
         self.shut_old_shadow();
-        let form = &mut self.st().form;
-        (form.physics, form.motions) = (false, false);
+        let s = self.st();
+        (s.form.physics, s.form.motions) = (false, false);
+        s.sizes[0] = s.sizes[1];
     }
 
     /// Файлы, брошенные в окно. Смотрят только на первый: чужое целиком уходит главному окну.
@@ -1084,7 +1094,9 @@ impl App {
             egui::Panel::bottom("трансформации: показ").frame(frame).show(ui, |ui| self.legacy_view_bottom(ui));
         }
         if self.st().wide {
-            egui::Panel::right("трансформации: поля").frame(frame).resizable(false).exact_size(fields::WIDTH).show(ui, |ui| {
+            let widest = (ui.available_width() - 1.0).max(fields::WIDTH);
+            let side = egui::Panel::right("трансформации: поля").frame(frame).resizable(true);
+            let side = side.default_size(fields::WIDTH).size_range(fields::WIDTH..=widest).show(ui, |ui| {
                 self.stage_menu(ui, SIDE);
                 strip(ui, |ui| {
                     self.stage_button(ui, Face::Text("<<"), "Отменить", Act::Undo);
@@ -1098,6 +1110,7 @@ impl App {
                 });
                 self.stage_fields(ui);
             });
+            self.st().side = side.response.rect.width();
         }
     }
 
@@ -1117,7 +1130,7 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !wide, t!("Скрыть правую панель")));
         if response.clicked() {
             self.st().wide ^= true;
-            let by = if wide { -fields::WIDTH } else { fields::WIDTH };
+            let by = if wide { -self.st().side } else { self.st().side };
             if let Some(size) = ui.input(|i| i.viewport().inner_rect).map(|r| r.size() + egui::vec2(by, 0.0)) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }

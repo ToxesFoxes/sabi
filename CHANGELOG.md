@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look, transform window: the right side can be made wider and the border between bones and morphs can be dragged, as in PMX Editor; the window keeps its size when hidden and shown again.
 - Legacy look, transform window: bones that are switched off are locked, recounting morphs for a pose first puts vertex and group morphs back to zero, and poses in the pose slider are forgotten when another model is opened but survive edits of the same one. Hiding the window closes its display, masking, physics and motion list windows for good, only the first dropped file decides what is done, and pasting text that is not a pose does nothing.
 - Legacy look: "Load only" in the motion player changes nothing when the file has no keys of that kind, and only recording an AVI reports that it is done, as in PMX Editor.
 - Legacy look: recording an AVI in the motion player asks for the compressor in the standard Windows dialog with every installed codec, as PMX Editor does; cancelling it cancels the recording.

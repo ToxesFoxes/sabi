@@ -1145,3 +1145,49 @@ fn only_a_recorded_avi_reports_that_it_is_done() {
     assert_eq!(done(&fixture), 2);
     assert_eq!((harness.state().player().unwrap().asked(), harness.state().player().unwrap().last_error()), (None, None));
 }
+
+#[test]
+fn the_side_of_the_transform_window_is_stretched_by_its_borders() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("трансформации-границы");
+    let mut harness = transforming(&fixture);
+    let place = |harness: &Harness<'_, App>, role, label: &str| harness.get_all_by_role_and_label(role, label).last().unwrap().rect();
+    let places = |harness: &Harness<'_, App>| {
+        [
+            place(harness, Role::ListBoxOption, "0 : центр"),
+            place(harness, Role::ListBoxOption, "0 : улыбка"),
+            place(harness, Role::Button, "Огранич."),
+            place(harness, Role::Button, "← из движения"),
+        ]
+    };
+    shot(&mut harness, "трансформации-границы-до");
+    let before = places(&harness);
+    // Строка костей стоит в пяти точках от края половины, граница частей — в двадцати четырёх над морфами.
+    let (left, line) = (before[0].left() - 5.0, before[1].top() - 24.0);
+    let from = eframe::egui::pos2(left, before[0].bottom() + 100.0);
+    drag(&mut harness, from, from - vec2(80.0, 0.0));
+    harness.run();
+    shot(&mut harness, "трансформации-границы-шире");
+    let wide = places(&harness);
+    for n in 0..2 {
+        assert!((wide[n].width() - before[n].width() - 80.0).abs() < 6.0, "{before:?} {wide:?}");
+    }
+    for n in 2..4 {
+        assert!((wide[n].min - before[n].min).length() < 1.5, "кнопки держатся правого края: {before:?} {wide:?}");
+    }
+    // Уже, чем была сначала, половина не становится.
+    let edge = eframe::egui::pos2(wide[0].left() - 5.0, from.y);
+    drag(&mut harness, edge, edge + vec2(200.0, 0.0));
+    harness.run();
+    assert!((places(&harness)[0].width() - before[0].width()).abs() < 1.5);
+
+    let middle = eframe::egui::pos2(before[0].left() + 60.0, line);
+    drag(&mut harness, middle, middle + vec2(0.0, 60.0));
+    harness.run();
+    shot(&mut harness, "трансформации-границы-ниже");
+    let low = places(&harness);
+    assert!((low[1].top() - before[1].top() - 60.0).abs() < 4.0, "{before:?} {low:?}");
+    assert!((low[3].top() - before[3].top() - 60.0).abs() < 4.0);
+    assert_eq!(low[2], before[2]);
+}

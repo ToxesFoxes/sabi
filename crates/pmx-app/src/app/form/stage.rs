@@ -13,8 +13,12 @@ use super::tool::{self, Item, drop_rows, fields, tool};
 use super::*;
 
 pub(in crate::app) const WIDTH: f32 = 289.0;
-/// Высота поля костей: морфы под ним.
-const BONES: f32 = 307.0;
+/// Какую часть высоты занимают кости; под ними морфы.
+pub(in crate::app) const BONES: f32 = 307.0 / 510.0;
+/// Меньше этого не бывает ни одна из двух частей.
+const LEAST: f32 = 25.0;
+/// Список, которому не осталось места, прячется за краем части, а не сжимается в ничто.
+const LIST: f32 = 60.0;
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 /// Строка дерева.
 const ROW: f32 = 14.0;
@@ -416,10 +420,25 @@ fn values(f: &mut Form<'_>, row: &mut [f32; 3], usual: f32) {
 }
 
 impl App {
+    /// Где кончаются кости и начинаются морфы. Границу между ними тянут мышью.
+    fn split_fields(&mut self, ui: &mut Ui, origin: egui::Pos2, room: f32) -> f32 {
+        let stage = self.st();
+        let edge = |share: f32| (room * share).round().clamp(LEAST, room - LEAST - 1.0);
+        let line = Rect::from_min_size(pos2(origin.x, origin.y + edge(stage.share) - 2.0), vec2(ui.max_rect().right() - origin.x, 5.0));
+        let grip = ui.interact(line, egui::Id::unique("граница костей и морфов"), egui::Sense::DRAG);
+        if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+            stage.share = edge((at.y - origin.y) / room) / room;
+        }
+        grip.on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+        edge(stage.share)
+    }
+
     pub(in crate::app) fn stage_fields(&mut self, ui: &mut Ui) {
         let origin = ui.max_rect().min.max(ui.next_widget_position());
-        let room = (ui.max_rect().bottom() - origin.y).max(BONES + 160.0);
-        let low = room - 510.0;
+        // Списки растут вместе с правой половиной, а остальное держится её правого края.
+        let grown = (ui.max_rect().right() - origin.x - WIDTH).max(0.0);
+        let room = (ui.max_rect().bottom() - origin.y).max(2.0 * LEAST + 1.0);
+        let split = self.split_fields(ui, origin, room);
         let (Some(mut stage), Some(model)) = (self.stage.take(), &self.model) else { return };
         let p = model.doc.pmx();
         let form = &mut stage.form;
@@ -441,8 +460,9 @@ impl App {
         let mut acts = Vec::new();
         fields(ui, origin, |f| {
             // ── кости ──
-            let half = low.max(0.0) * 0.5;
-            let rect = f.at(1.0, 7.0, 149.0, 296.0 + half);
+            let whole = f.c.ui.clip_rect();
+            f.c.ui.set_clip_rect(whole.intersect(Rect::everything_above(origin.y + split)));
+            let rect = f.at(1.0, 7.0, 149.0 + grown, (split - 11.0).max(LIST));
             f.tabs(rect, &[t!("Кости"), t!("Контр"), t!("Список")], &mut form.list);
             let inner = Rect::from_min_max(rect.min + vec2(3.0, 23.0), rect.max - vec2(3.0, 3.0));
             match form.list {
@@ -468,6 +488,7 @@ impl App {
                     pick = show_tree(f, name, inner, &mut form.trees[at]);
                 }
             }
+            f.dx = grown;
             let own = bone.map(|b| &p.bones[b]);
             let can = |flag: BoneFlags| own.is_some_and(|b| stage.unlock || b.flags.contains(BoneFlags::ENABLED | flag));
             let (turns, moves) = (can(BoneFlags::ROTATABLE), can(BoneFlags::MOVABLE));
@@ -538,7 +559,7 @@ impl App {
             let chains: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::IK)).collect();
             let names: Vec<String> = chains.iter().enumerate().map(|(n, b)| format!("{n} : {}", p.bones[*b].name)).collect();
             let off = &mut stage.ik_off;
-            let rect = f.at(151.0, 195.0, 134.0, 104.0 + half);
+            let rect = f.at(151.0, 195.0, 134.0, (split - 203.0).max(LIST));
             let mut all = None;
             let mut menu = |ui: &mut Ui| {
                 for (label, on) in [("Включить всё|E", true), ("Выключить всё|D", false)] {
@@ -558,9 +579,11 @@ impl App {
             }
 
             // ── морфы ──
-            let y = BONES + half;
+            let y = split;
+            f.c.ui.set_clip_rect(whole.intersect(Rect::everything_below(origin.y + split)));
+            f.dx = 0.0;
             f.label(5.0, y + 7.0, 80.0, t!("Морф:"));
-            let rect = f.at(5.0, y + 23.0, 141.0, 172.0 + half);
+            let rect = f.at(5.0, y + 23.0, 141.0 + grown, (room - split - 31.0).max(LIST));
             let now = form.morph;
             let text = |i: usize| format!("{i} : {}", p.morphs[i].name);
             let chosen = |i: usize| now == Some(i);
@@ -587,6 +610,7 @@ impl App {
             if along != 0.0 && form.morph.is_some() {
                 morph = Some((value + along * 0.02).clamp(0.0, 1.0));
             }
+            f.dx = grown;
             f.when(form.morph.is_some(), |f| {
                 f.group(150.0, y + 21.0, 134.0, 86.0, t!("Величина изменения"));
                 if let Some(v) = f.track(t!("Ползунок морфа"), (152.0, y + 47.0, 89.0, 20.0), value, (0.0, 1.0)) {
