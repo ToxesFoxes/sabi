@@ -159,6 +159,13 @@ impl Modal {
     }
 }
 
+/// Показать окно самой Windows, которое ждёт ответа: `show` получает номер окна-хозяина. `None` — главного окна нет.
+#[cfg(windows)]
+pub fn modal<R>(show: impl FnOnce(isize) -> R) -> Option<R> {
+    let modal = Modal::new()?;
+    Some(show(modal.owner.0 as isize))
+}
+
 #[cfg(windows)]
 impl raw_window_handle::HasWindowHandle for Modal {
     fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {

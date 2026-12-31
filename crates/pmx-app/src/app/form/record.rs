@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::BufWriter;
 
 use pmx_render::RenderTarget;
+#[cfg(windows)]
+use sabi_avi::vfw::{Choice, Packer};
 use sabi_avi::{Avi, Coding};
 
 use super::tool::tool;
@@ -54,7 +56,37 @@ pub(in crate::app) struct Record {
 enum Out {
     Pictures,
     /// Файл, номер части и чем сжат.
-    Video(Option<Box<Avi<BufWriter<File>>>>, u32, Coding),
+    Video(Option<Box<Avi<BufWriter<File>>>>, u32, Pack),
+}
+
+/// Чем сжимать кадры.
+pub(in crate::app) enum Pack {
+    Own(Coding),
+    /// Кодек, выбранный в окне Windows.
+    #[cfg(windows)]
+    Codec(Packer),
+}
+
+impl Pack {
+    /// Начать файл или следующую его часть.
+    fn begin(&mut self, out: BufWriter<File>, size: [u32; 2], fps: u32) -> std::io::Result<Avi<BufWriter<File>>> {
+        match self {
+            Pack::Own(coding) => Avi::new(out, size, fps, *coding, None),
+            #[cfg(windows)]
+            Pack::Codec(packer) => Avi::packed(out, size, fps, packer.begin()?, None),
+        }
+    }
+
+    fn put(&mut self, file: &mut Avi<BufWriter<File>>, image: &image::RgbaImage) -> std::io::Result<()> {
+        match self {
+            Pack::Own(_) => file.frame(image),
+            #[cfg(windows)]
+            Pack::Codec(packer) => {
+                let (data, key) = packer.frame(image)?;
+                file.ready(&data, key)
+            }
+        }
+    }
 }
 
 struct Run {
@@ -242,14 +274,24 @@ impl App {
 
     fn begin_record(&mut self) {
         let Some(r) = &mut self.pl().windows.record else { return };
-        if r.avi {
-            r.choosing = true;
-        } else {
-            self.start_record(None);
+        if !r.avi {
+            return self.start_record(None);
         }
+        #[cfg(windows)]
+        {
+            let (size, fps) = (r.plan.size.map(|v| v.max(1) as u32), r.plan.fps);
+            // Отказ от выбора молча отменяет запись.
+            if let Some(choice) = sabi_ui::native::modal(|owner| Choice::ask(owner, size)) {
+                let Some(choice) = choice else { return };
+                let whole = choice.is_whole();
+                return self.start_record(Some(if whole { Pack::Own(Coding::Alpha) } else { Pack::Codec(Packer::new(choice, size, fps)) }));
+            }
+        }
+        let Some(r) = &mut self.pl().windows.record else { return };
+        r.choosing = true;
     }
 
-    /// Чем сжать: у PMX Editor здесь было окно Windows со списком кодеков.
+    /// Чем сжать, когда окна Windows со списком кодеков нет.
     fn coding_window(&mut self, ctx: &egui::Context, r: &mut Record) {
         let (mut open, mut go, mut no) = (true, false, false);
         tool(ctx, t!("Сжатие видео"), vec2(291.0, 110.0), &mut open, |f| {
@@ -270,24 +312,24 @@ impl App {
                 (true, false) => Coding::Raw,
                 (false, _) => Coding::Jpeg,
             };
-            self.launch(r, Some(coding));
+            self.launch(r, Some(Pack::Own(coding)));
         }
     }
 
     /// Начать запись; `None` — кадрами BMP.
-    pub(in crate::app) fn start_record(&mut self, coding: Option<Coding>) {
+    pub(in crate::app) fn start_record(&mut self, pack: Option<Pack>) {
         let Some(mut r) = self.pl().windows.record.take() else { return };
-        self.launch(&mut r, coding);
+        self.launch(&mut r, pack);
         self.pl().windows.record = Some(r);
     }
 
-    fn launch(&mut self, r: &mut Record, coding: Option<Coding>) {
+    fn launch(&mut self, r: &mut Record, pack: Option<Pack>) {
         let [w, h] = r.plan.size.map(|v| v.max(1) as u32);
         let device = &self.gpu.device;
         let Ok(target) = pmx_render::caught(device, || RenderTarget::with(device, w, h, self.quality)) else {
             return self.error = Some(t!("Ошибка вывода.").to_owned());
         };
-        let out = coding.map_or(Out::Pictures, |coding| Out::Video(None, 0, coding));
+        let out = pack.map_or(Out::Pictures, |pack| Out::Video(None, 0, pack));
         let p = self.pl();
         let (fast, names, fps_shown) = (p.fast, p.show_names, p.show_fps);
         r.run = Some(Run { target, out, done: 0, whole: frames(&r.plan), fast, names, fps_shown, stop: false });
@@ -344,9 +386,9 @@ impl App {
                 let path = path.with_file_name(format!("{stem}_F{fps}_[{from}_{to}]_{n:06}.bmp"));
                 image::DynamicImage::ImageRgba8(image).to_rgb8().save(path).map_err(|e| e.to_string())
             }
-            Out::Video(file, parts, coding) => {
-                // Без сжатия размер части известен заранее.
-                let frame = u64::from(w) * u64::from(h) * if *coding == Coding::Alpha { 4 } else { 3 };
+            Out::Video(file, parts, pack) => {
+                // Больше этого кадр не займёт и без сжатия.
+                let frame = u64::from(w) * u64::from(h) * if matches!(pack, Pack::Own(Coding::Raw | Coding::Jpeg)) { 3 } else { 4 };
                 let known = current_part(r, *parts);
                 let written = std::fs::metadata(&known).map_or(0, |m| m.len());
                 if r.split && file.is_some() && written + frame > PART {
@@ -357,9 +399,9 @@ impl App {
                 }
                 if file.is_none() {
                     let out = BufWriter::new(File::create(current_part(r, *parts)).map_err(fault)?);
-                    *file = Some(Box::new(Avi::new(out, [w, h], r.plan.fps, *coding, None).map_err(fault)?));
+                    *file = Some(Box::new(pack.begin(out, [w, h], r.plan.fps).map_err(fault)?));
                 }
-                file.as_mut().map_or(Ok(()), |file| file.frame(&image)).map_err(fault)
+                file.as_mut().map_or(Ok(()), |file| pack.put(file, &image)).map_err(fault)
             }
         }
     }

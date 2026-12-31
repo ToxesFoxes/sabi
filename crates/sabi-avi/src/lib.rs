@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 pub mod codec;
+#[cfg(windows)]
+pub mod vfw;
 
 use std::io::{Result, Seek, SeekFrom, Write};
 
