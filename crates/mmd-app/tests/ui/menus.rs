@@ -967,3 +967,54 @@ fn joints_are_marked_on_the_model() {
     shot_of(&mut h, "rig-joints");
     assert!(count(&mut h, green) > 20 && count(&mut h, [255, 75, 75]) > 5);
 }
+
+/// Аксессуара проекта нет на месте: не выбрали другой или выбрали негодный — проект не открывается.
+#[test]
+fn a_project_does_not_open_without_its_accessory() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("потеря");
+    let mut h = with_model(&folder, Look::Legacy);
+    let x = crate_x(&folder, "стул.x");
+    open(&mut h, &x);
+    let path = folder.file("проект.pmm");
+    assert!(h.state_mut().save_project(&path));
+    let moved = folder.file("другой.x");
+    std::fs::rename(&x, &moved).unwrap();
+    let broken = folder.file("мусор.x");
+    std::fs::write(&broken, "не X").unwrap();
+    run(&mut h, Command::New);
+    click_if(&mut h, "ОК");
+    wait(&mut h);
+
+    let ctx = h.ctx.clone();
+    for (answer, opens) in [(None, false), (Some(broken), false), (Some(moved), true)] {
+        h.state_mut().answer = answer.clone();
+        h.state_mut().open_file(&path, &ctx);
+        until(&mut h, "Файл X не найден!");
+        click(&mut h, "ОК");
+        (0..5).for_each(|_| h.step());
+        shot_of(&mut h, "lost");
+        assert!(seen(&h, "Выберите аксессуар стул.x."));
+        assert!(h.query_by_role_and_label(Role::Button, "пропустить").is_none());
+        click(&mut h, "ОК");
+        if answer.is_some() && !opens {
+            until(&mut h, "Это не файл X.");
+            click(&mut h, "ОК");
+        }
+        wait(&mut h);
+        assert_eq!(h.state().studio().project.accessories.len(), usize::from(opens), "{answer:?}");
+        assert!(h.query_by_role_and_label(Role::Button, "ОК").is_none(), "лишних окон нет");
+    }
+}
+
+/// Ждать окно с таким текстом.
+fn until(h: &mut Harness<App>, text: &str) {
+    for _ in 0..500 {
+        h.step();
+        if seen(h, text) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("нет окна «{text}»");
+}

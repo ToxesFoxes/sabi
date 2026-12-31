@@ -93,7 +93,7 @@ pub struct App {
     pub(crate) backs: crate::backdrop::Backs,
     pub(crate) effects: crate::effects::Effects,
     pub(crate) home: PathBuf,
-    /// Куда сохранить, если спросить некого: окна нет, программу ведёт тест.
+    /// Куда сохранить или что взять вместо ненайденного файла, если спросить некого: окна нет, программу ведёт тест.
     pub answer: Option<PathBuf>,
     pub(crate) kinect: crate::kinect::Kinect,
     /// Скопированное в окне тел и соединений.
@@ -388,10 +388,11 @@ impl App {
             }
             return;
         };
-        if let Ok(question) = job.questions.try_recv() {
-            self.dialogs.push(Dialog::Missing(question));
+        let (question, result) = (job.questions.try_recv(), job.result.try_recv());
+        if let Ok(question) = question {
+            self.ask_for_missing(question);
         }
-        let Ok(result) = job.result.try_recv() else { return };
+        let Ok(result) = result else { return };
         let file = self.job.take().and_then(|j| j.file);
         sabi_ui::crash::note("прочитано");
         match result {

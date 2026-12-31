@@ -36,6 +36,21 @@ impl App {
         self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: None });
     }
 
+    /// Проект не нашёл файл. Об аксессуаре MMD сначала говорит, что с ним не так, а если не подошёл и указанный
+    /// взамен, больше не спрашивает: проект не открывается.
+    pub(crate) fn ask_for_missing(&mut self, question: crate::files::Question) {
+        let missing = &question.missing;
+        if missing.accessory && self.is_legacy() {
+            let (path, again) = (missing.path.clone(), missing.again);
+            self.unread(crate::fault::Kind::Accessory, &path, missing.reason.clone().unwrap_or_default());
+            if again {
+                let _ = question.answer.send(mmd_scene::Resolution::Cancel);
+                return;
+            }
+        }
+        self.dialogs.push(Dialog::Missing(question));
+    }
+
     /// Окно MMD с кнопками «ОК» и «отмена».
     pub(crate) fn question(&mut self, title: impl Into<String>, text: impl Into<String>, ask: Ask) {
         self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: Some(ask) });

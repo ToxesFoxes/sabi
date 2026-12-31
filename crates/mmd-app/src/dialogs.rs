@@ -153,7 +153,7 @@ impl Dialog {
             Dialog::ShiftLips(_) => t!("на сколько кадров сдвинуть").into(),
             Dialog::Video(_) => t!("вывод AVI").into(),
             Dialog::Stretch(_) => t!("растянуть или сжать").into(),
-            Dialog::Missing(q) if q.missing.accessory => t!("открыть файл").into(),
+            Dialog::Missing(q) if q.missing.accessory => t!("чтение файла").into(),
             Dialog::Missing(_) => t!("загрузка pmm").into(),
             _ => self.title(),
         }
@@ -256,6 +256,18 @@ fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
     }
 }
 
+/// Что MMD говорит о ненайденном аксессуаре.
+fn lost(question: &Question) -> String {
+    let path = &question.missing.path;
+    t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", path.display(), files::name(path))
+}
+
+/// Спросить файл вместо ненайденного аксессуара. Без него MMD проект не открывает.
+fn replace_accessory(app: &mut App, question: &Question) {
+    let name = files::name(&question.missing.path);
+    let _ = question.answer.send(app.pick_missing(true, &name).map_or(Resolution::Cancel, Resolution::Use));
+}
+
 /// Нарисовать окно. `false` — оно закрыто.
 fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) -> bool {
     let mut stay = true;
@@ -273,11 +285,8 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         && question.missing.accessory
         && legacy
     {
-        let name = files::name(&question.missing.path);
-        let text = t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", question.missing.path.display(), name);
-        if sabi_ui::native::message(&title, &text, false).is_some() {
-            let answer = app.pick_missing(true, &name).map_or(Resolution::Skip, Resolution::Use);
-            let _ = question.answer.send(answer);
+        if sabi_ui::native::message(&title, &lost(question), false).is_some() {
+            replace_accessory(app, question);
             return false;
         }
     }
@@ -413,6 +422,14 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
                 ui.label(text.as_str());
             });
             buttons(ui, &[t!("ОК")]).is_none()
+        }
+        Dialog::Missing(question) if app.is_legacy() && question.missing.accessory => {
+            ui.label(lost(question));
+            let open = buttons(ui, &[t!("ОК")]).is_none();
+            if !open {
+                replace_accessory(app, question);
+            }
+            open
         }
         Dialog::Missing(question) => {
             ui.set_max_width(520.0);

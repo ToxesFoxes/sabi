@@ -700,3 +700,4 @@ OpenNI не работает: похоже, он установлен неуда
 Предел по оси Y должен лежать между -90 и 90. = y-axis limit must between -90 to 90
 добавить соединение = add joint
 Тел нет.\nСначала добавьте тело. = There is no Body.\nPlease add body first.
+файл аксессуара = accessory file

@@ -25,6 +25,9 @@ fn single((name, extension): (&str, &'static str)) -> Filter {
 }
 
 /// Окно прежнего вида. `None` — такого окна у MMD нет.
+/// Аксессуар взамен того, которого не нашёл проект: у MMD на него окно с другим названием списка.
+const LOST: &str = "потерянный аксессуар";
+
 fn form(kind: &str, save: bool) -> Option<Form> {
     const PICTURES: [(&str, &str); 8] =
         [("Bmp", "bmp"), ("Jpeg", "jpg"), ("Png", "png"), ("Tga", "tga"), ("Dds", "dds"), ("DIB", "dib"), ("pfm", "pfm"), ("HDR", "hdr")];
@@ -39,8 +42,9 @@ fn form(kind: &str, save: bool) -> Option<Form> {
         ("model", true) => {
             (t!("сохранить модель как"), [("Polygon Model", "pmd"), ("Pmx", "pmx")].map(single).into(), Some("model"), "Model")
         }
-        ("accessory", _) => {
-            let mut list = vec![(t!("файлы аксессуаров").to_owned() + "(*.x,*.vac)", vec!["x", "vac"])];
+        ("accessory" | LOST, _) => {
+            let name = if kind == LOST { t!("файл аксессуара") } else { t!("файлы аксессуаров") };
+            let mut list = vec![(name.to_owned() + "(*.x,*.vac)", vec!["x", "vac"])];
             list.extend([("x", "x"), ("vac", "vac")].map(single));
             (t!("открыть аксессуар"), list, Some("accessory"), "Accessory")
         }
@@ -155,6 +159,12 @@ impl App {
 
     /// Указать файл вместо того, которого не нашёл проект.
     pub(crate) fn pick_missing(&mut self, accessory: bool, name: &str) -> Option<PathBuf> {
+        if self.headless {
+            return self.answer.take();
+        }
+        if accessory && self.is_legacy() {
+            return self.pick(LOST, name, &[]);
+        }
         let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
         self.pick(if accessory { "accessory" } else { "model" }, name, kinds)
     }
@@ -179,6 +189,15 @@ mod tests {
     use super::*;
 
     const KINDS: [&str; 11] = ["model", "accessory", "video", "back", "picture", "видео", "wav", "vpd", "vmd", "pmm", "vsq"];
+
+    /// Вместо потерянного аксессуара берут только аксессуар, и ищут его там же, где обычный.
+    #[test]
+    fn a_lost_accessory_is_looked_for_among_accessories() {
+        let (lost, usual) = (form(LOST, false).unwrap(), form("accessory", false).unwrap());
+        assert_eq!((lost.title, lost.kept, lost.own), (usual.title, Some("accessory"), "Accessory"));
+        assert_eq!(lost.filters[0], ("файл аксессуара(*.x,*.vac)".to_owned(), vec!["x", "vac"]));
+        assert_eq!(lost.filters[1..], usual.filters[1..]);
+    }
 
     #[test]
     fn folders_are_those_of_mmd() {
