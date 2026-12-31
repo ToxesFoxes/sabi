@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: plugins of PMX Editor reach the transform window itself: they show, hide, move and stretch it, change its own display settings and choose which bodies and joints it shows.
+- Legacy look: plugins open the motion player with their own model and motion, start and stop it, and hand it VME events, which it plays frame by frame.
 - Legacy look: the transform window has display settings of its own. It starts with the usual ones instead of those of the 3D window, and "Save" in its settings keeps them in ViewSetting/_TransView.vdt, a file of the kind PMX Editor uses.
 - Legacy look, transform window: the right side can be made wider and the border between bones and morphs can be dragged, as in PMX Editor; the window keeps its size when hidden and shown again.
 - Legacy look, transform window: bones that are switched off are locked, recounting morphs for a pose first puts vertex and group morphs back to zero, and poses in the pose slider are forgotten when another model is opened but survive edits of the same one. Hiding the window closes its display, masking, physics and motion list windows for good, only the first dropped file decides what is done, and pasting text that is not a pose does nothing.

@@ -107,7 +107,9 @@ pub(super) struct Stage {
     side: f32,
     pub share: f32,
     /// Размер окна: с каким оно открылось и какой у него сейчас.
-    sizes: [egui::Vec2; 2],
+    pub sizes: [egui::Vec2; 2],
+    /// Каким плагин попросил сделать окно: обычным, свёрнутым или во весь экран.
+    pub state: Option<u8>,
     on_top: bool,
     vpd_morphs: bool,
     /// Время движения в шестидесятых долях секунды.
@@ -126,6 +128,8 @@ pub(super) struct Stage {
     pub queue: Vec<u32>,
     /// Движение проигрывателя.
     pub own: Option<Motion>,
+    /// Поза события, которое отдал плагин: она стоит вместо движения.
+    pub posing: Option<std::rc::Rc<vme::Posing>>,
     pub fix: Option<std::rc::Rc<Fix>>,
     /// Что движение в последний раз сказало об IK каждой кости.
     pub led_ik: Vec<Option<bool>>,
@@ -170,6 +174,7 @@ impl Default for Stage {
             side: fields::WIDTH,
             share: fields::BONES,
             sizes: [SIZE; 2],
+            state: None,
             on_top: false,
             vpd_morphs: true,
             time: 0,
@@ -182,6 +187,7 @@ impl Default for Stage {
             lead: false,
             queue: Vec::new(),
             own: None,
+            posing: None,
             fix: None,
             led_ik: Vec::new(),
             led: Vec::new(),
@@ -544,10 +550,9 @@ impl App {
         self.transform.as_deref_mut()
     }
 
-    /// Показать окно «Трансформации» или спрятать его: поза при этом остаётся.
-    pub(super) fn toggle_transform(&mut self) {
-        let Some(model) = &self.model else { return };
-        if self.transform.is_none() {
+    /// Окно «Трансформации», хотя бы и спрятанное.
+    pub(super) fn transform_app(&mut self) -> &mut App {
+        self.transform.get_or_insert_with(|| {
             let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
             child.settings.recent.clear();
             child.enter_look();
@@ -565,13 +570,25 @@ impl App {
             if let Some(text) = child.transform_look().and_then(|path| std::fs::read_to_string(path).ok()) {
                 child.put_look(&text);
             }
-            child.copy_model(model, true);
-            self.transform = Some(Box::new(child));
-        } else if let Some(child) = self.transform.as_mut().filter(|child| child.stage.as_ref().is_some_and(|s| !s.shown))
-            && child.model.as_ref().is_some_and(|m| m.serial != model.serial)
+            if let Some(model) = &self.model {
+                child.copy_model(model, true);
+            }
+            Box::new(child)
+        })
+    }
+
+    /// Показать окно «Трансформации» или спрятать его: поза при этом остаётся.
+    pub(super) fn toggle_transform(&mut self) {
+        if self.model.is_none() {
+            return;
+        }
+        self.transform_app();
+        if let Some((child, model)) = self.transform.as_mut().zip(self.model.as_ref())
+            && child.stage.as_ref().is_some_and(|s| !s.shown)
+            && child.model.as_ref().is_none_or(|m| m.serial != model.serial)
         {
             // Модель, открытую, пока окно было спрятано, PMX Editor новой не считает.
-            child.copy_model(model, false);
+            child.copy_model(model, child.model.is_none());
         }
         if let Some(stage) = self.transform.as_mut().and_then(|child| child.stage.as_mut()) {
             stage.shown ^= true;
@@ -749,6 +766,11 @@ impl App {
             }
             ctx.input(|i| i.viewport().close_requested()) && !inside
         });
+        if let Some(state) = self.st().state.take().filter(|_| crate::pane::is_apart(ctx)) {
+            let id = stage_window_id();
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(state == 1));
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Maximized(state == 2));
+        }
         // Пока пересчитывают морфы, окно не закрывается.
         if closed && self.st().recount.is_none() {
             self.st().shown = false;
@@ -1230,7 +1252,14 @@ impl App {
             skipped.iter().for_each(|b| ik_off[*b] = true);
             s.time = queue.get(tick).copied().unwrap_or(s.time);
             let motion = if s.lead { s.own.as_ref() } else { s.clip.as_deref() };
-            if let Some(motion) = motion.filter(|_| s.motion) {
+            if let Some(posing) = &s.posing {
+                for (driven, shift) in playback.driven.iter_mut().zip(&posing.bones) {
+                    *driven = Some(*shift);
+                }
+                for (led, weight) in s.led.iter_mut().zip(&posing.morphs) {
+                    *led = Some(*weight);
+                }
+            } else if let Some(motion) = motion.filter(|_| s.motion) {
                 let frame = s.time as f32 / 2.0;
                 for (index, bone) in pmx.bones.iter().enumerate() {
                     let track = motion_name(&bone.name);

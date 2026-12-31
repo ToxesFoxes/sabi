@@ -14,6 +14,7 @@ mod guests;
 mod hand;
 mod handle;
 mod legacy;
+mod links;
 mod menus;
 mod message;
 mod mmd;
@@ -33,6 +34,7 @@ mod timeline;
 mod updates;
 mod vdt;
 mod view;
+mod vme;
 mod windows;
 
 use std::path::{Path, PathBuf};
@@ -709,6 +711,8 @@ pub struct App {
     send: mmd::SendTools,
     bridge: bridge::Bridge,
     guests: guests::Guests,
+    /// Тела и соединения, которые плагин убрал из этого вида.
+    unseen: [std::collections::BTreeSet<usize>; 2],
     effects: effects::Effects,
     /// Кто ссылается на выбранный объект, и для чего это посчитано.
     uses: Option<modern::Uses>,
@@ -896,6 +900,7 @@ impl App {
             send: mmd::SendTools::default(),
             bridge: bridge::Bridge::default(),
             guests: guests::Guests::default(),
+            unseen: Default::default(),
             effects: effects::Effects::default(),
             uses: None,
             customize: Customize::default(),

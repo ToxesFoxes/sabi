@@ -94,6 +94,8 @@ pub(super) struct Player {
     warned: bool,
     /// Свет, к которому возвращает «Сброс».
     pub light_home: ([f32; 3], [f32; 3]),
+    /// События VME, которые отдал плагин: они идут вместо движения.
+    event: Option<vme::Event>,
     view_file: Option<PathBuf>,
     pub windows: Windows,
     /// Окно внутри главного, и щёлкнули последним в него: клавиши его.
@@ -133,6 +135,7 @@ impl Player {
             fixes: Vec::new(),
             warned: false,
             light_home: light,
+            event: None,
             view_file,
             windows: Windows::default(),
             keys: true,
@@ -146,6 +149,11 @@ impl Player {
 
     pub fn has_motion(&self) -> bool {
         self.vmd.is_some()
+    }
+
+    /// Идёт ли событие, которое ещё не прошло целиком: до его конца работает только кнопка запуска.
+    pub fn runs_event(&self) -> bool {
+        self.playing && self.event.as_ref().is_some_and(|e| !e.collected)
     }
 
     fn name(&self, part: usize) -> String {
@@ -353,9 +361,45 @@ impl App {
 
     /// Открыть проигрыватель с нынешней моделью; открытый берёт её заново вместе со своими движениями.
     pub(super) fn show_player(&mut self, slave: bool) {
-        let Some(model) = &self.model else { return };
+        if self.model.is_none() {
+            return;
+        }
+        let (mut child, first) = self.take_player(slave);
+        child.player_stop();
+        if let Some(model) = &self.model {
+            child.copy_model(model, true);
+        }
+        child.player_reload();
+        if first {
+            child.first_clips();
+        }
+        self.player_app = Some(child);
+    }
+
+    /// То же для плагина: модель и движение он даёт свои, а чего не дал, то остаётся прежним.
+    pub(super) fn open_player(&mut self, model: Option<(Pmx, PathBuf)>, motion: Option<(Vmd, PathBuf)>) {
+        let (mut child, first) = self.take_player(true);
+        child.player_stop();
+        if let Some((pmx, path)) = model {
+            child.settings.habits.archive_auto = false;
+            child.install_new(pmx, path);
+            child.player_installed();
+        }
+        if first {
+            child.first_clips();
+        }
+        if let Some((vmd, path)) = motion {
+            for part in taken(&vmd, None) {
+                child.player_put(&vmd, Some(path.clone()), part);
+            }
+        }
+        self.player_app = Some(child);
+    }
+
+    /// Проигрыватель и открыт ли он только что.
+    fn take_player(&mut self, slave: bool) -> (Box<App>, bool) {
         let first = self.player_app.is_none();
-        let mut child = self.player_app.take().unwrap_or_else(|| {
+        let child = self.player_app.take().unwrap_or_else(|| {
             let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
             child.settings.recent.clear();
             child.data_folder = self.data_folder.clone();
@@ -375,13 +419,7 @@ impl App {
             }
             Box::new(child)
         });
-        child.player_stop();
-        child.copy_model(model, true);
-        child.player_reload();
-        if first {
-            child.first_clips();
-        }
-        self.player_app = Some(child);
+        (child, first)
     }
 
     pub(super) fn player_window(&mut self, ctx: &egui::Context) {
@@ -482,12 +520,16 @@ impl App {
             Ok(Outcome::Model(loaded)) => {
                 self.settings.habits.archive_auto = false;
                 self.install(*loaded);
-                (self.show_edges, self.frame_model) = (true, false);
-                self.restage();
-                self.player_reload();
+                self.player_installed();
             }
             _ => self.error = Some(t!("Не удалось загрузить файл модели.").to_owned()),
         }
+    }
+
+    fn player_installed(&mut self) {
+        (self.show_edges, self.frame_model) = (true, false);
+        self.restage();
+        self.player_reload();
     }
 
     fn player_input(&mut self, ctx: &egui::Context, inside: bool) {
@@ -532,8 +574,9 @@ impl App {
     }
 
     /// Доступно ли меню: пока движение играет, «Файл» и «Инфо» серые, а пока готовят фикс — все.
+    /// С событиями плагина до закрытия окна серая и «Правка».
     fn menu_works(&self, at: usize) -> bool {
-        self.player.as_ref().is_some_and(|p| !p.is_making() && (!p.playing || at == 1 || at == 2))
+        self.player.as_ref().is_some_and(|p| !p.is_making() && (!p.playing || at == 1 || at == 2) && (at != 1 || p.event.is_none()))
     }
 
     fn player_menu(&mut self, ui: &mut egui::Ui) {
@@ -596,7 +639,7 @@ impl App {
             Act::Shapes => self.show_bodies,
             Act::Names => p.show_names,
             Act::ShowFps => p.show_fps,
-            Act::Fps(fast) => p.fast == fast,
+            Act::Fps(fast) => return (Some(p.fast == fast), p.event.is_none()),
             Act::List => self.stage.as_ref().is_some_and(|s| s.form.motions),
             _ => return (None, true),
         };
@@ -839,11 +882,19 @@ impl App {
     pub(super) fn player_show(&mut self, at: u32) {
         let p = self.pl();
         (p.now, p.frame) = (at, at / 2);
-        let (moved, fix) = (p.has_motion(), p.fix.clone().filter(|_| p.fixed));
+        // Идущее событие ведёт камеру и без «Режиссёра», а прошедшее уступает её загруженному движению.
+        let runs = p.event.as_ref().is_some_and(|e| !e.collected);
+        let shot = p.event.as_mut().map(|e| e.show(at / 2));
+        let (moved, fix) = (p.has_motion() || shot.is_some(), p.fix.clone().filter(|_| p.fixed && shot.is_none()));
         let time = at as f32 / 2.0;
-        let (camera, light) = if p.directs { (p.camera.at(time), p.light.at(time)) } else { (None, None) };
-        let (physics, fast) = (p.physics && (p.playing || p.recording), p.fast);
+        let (camera, light) = match &shot {
+            Some(shot) if runs || (p.directs && p.camera.is_empty()) => (shot.camera, shot.light),
+            _ if p.directs && !runs => (p.camera.at(time), p.light.at(time)),
+            _ => (None, None),
+        };
+        let (physics, fast) = (p.physics && (p.playing || p.recording) && shot.is_none(), p.fast);
         let stage = self.st();
+        stage.posing = shot.map(|shot| shot.posing);
         (stage.fix, stage.physics, stage.fps60) = (fix, physics, fast);
         if moved {
             stage.queue.push(at);
@@ -869,8 +920,14 @@ impl App {
         if p.playing || p.is_making() {
             return;
         }
+        if let Some(event) = p.event.as_mut().filter(|e| !e.collected) {
+            event.restart();
+            (p.range, p.next, p.fast) = ([0, event.count * 2], 0, false);
+            (p.clock, p.count, p.playing) = (1.0, (0, None, 0), true);
+            return;
+        }
         let [from, to] = p.ends.map(|n| n.max(0) as u32);
-        let end = p.last * 2;
+        let end = p.event.as_ref().map_or(p.last, |e| e.count) * 2;
         p.range = [(from.min(to) * 2).min(end), (from.max(to) * 2).min(end)];
         let here = p.frame * 2;
         p.next = if p.resume && here < p.range[1] { here } else { p.range[0] };
@@ -878,6 +935,25 @@ impl App {
         p.fixed &= p.fix.as_ref().is_some_and(|fix| p.fits(fix, bones));
         p.playing = true;
         self.st().again = true;
+    }
+
+    /// Отдать проигрывателю события плагина. Пойдут они, когда нажмут на запуск.
+    pub(super) fn player_event(&mut self, event: vme::Event) {
+        let p = self.pl();
+        p.last = event.count;
+        (p.frame, p.ends, p.fast, p.making) = (0, [0, p.last as i32], false, None);
+        p.event = Some(event);
+    }
+
+    /// Событие прошло: дальше его играют как движение, с начала.
+    fn end_event(&mut self) {
+        let p = self.pl();
+        if let Some(event) = &mut p.event {
+            event.collected = true;
+            p.directs |= event.directs();
+        }
+        self.player_stop();
+        self.player_show(0);
     }
 
     pub fn player_stop(&mut self) {
@@ -914,11 +990,17 @@ impl App {
         let whole = p.clock.floor();
         p.clock -= whole;
         let whole = whole as u32;
-        // Не успевая, проигрыватель пропускает кадры, но время не растягивает.
-        p.next += whole.saturating_sub(4) * step;
+        // Не успевая, проигрыватель пропускает кадры, но время не растягивает. У события кадры идут все.
+        if !p.runs_event() {
+            p.next += whole.saturating_sub(4) * step;
+        }
         for _ in 0..whole.min(4) {
             let p = self.pl();
             if p.next > p.range[1] {
+                if p.runs_event() {
+                    self.end_event();
+                    break;
+                }
                 if p.looped && p.range[1] > p.range[0] {
                     p.next = p.range[0];
                     self.st().again = true;
@@ -971,7 +1053,7 @@ impl App {
         let Some(mut stage) = self.stage.take() else { return };
         let Some(mut making) = self.pl().making.take() else { return };
         let (physics, fast) = (self.pl().physics, self.pl().fast);
-        (stage.physics, stage.fps60) = (physics, true);
+        (stage.physics, stage.fps60, stage.posing) = (physics, true, None);
         let mut seen = None;
         while making.fix.0.len() <= end as usize && started.elapsed().as_millis() < 25 {
             stage.queue = vec![making.fix.0.len() as u32];

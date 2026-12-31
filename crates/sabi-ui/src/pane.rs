@@ -150,6 +150,24 @@ pub fn place(ctx: &egui::Context, id: ViewportId, first: impl FnOnce() -> Pos2) 
     })
 }
 
+/// Где отдельное окно стоит или встанет, когда его откроют.
+pub fn spot(ctx: &egui::Context, id: ViewportId) -> Option<Pos2> {
+    ctx.data(|d| d.get_temp::<Places>(key("места")))?.0.get(&id).map(|place| place.seen)
+}
+
+/// Поставить отдельное окно сюда; закрытое встанет, когда его откроют.
+pub fn put(ctx: &egui::Context, id: ViewportId, at: Pos2) {
+    let open = ctx.data_mut(|d| {
+        let places = &mut d.get_temp_mut_or_default::<Places>(key("места")).0;
+        let place = places.entry(id).or_insert(Place { asked: at, seen: at, owner: None, closed: true, fresh: true });
+        place.seen = at;
+        !place.closed
+    });
+    if open {
+        ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(at));
+    }
+}
+
 /// Запомнить настоящее место окна. Зовётся изнутри него каждый кадр.
 pub fn settle(ctx: &egui::Context) {
     point(ctx);

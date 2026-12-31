@@ -1261,3 +1261,159 @@ fn display_files_of_pmx_editor_are_read_and_written() {
     assert!(app.look_text().contains("<ZFar>100000</ZFar>") && app.look_text().contains("<PerseOff>false</PerseOff>"));
     assert!(!app.put_look("<Другое/>"));
 }
+
+#[test]
+fn plugins_reach_the_transform_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("трансформации-плагины");
+    let mut pmx = Pmx::from_bytes(&fs::read(&fixture.path).unwrap()).unwrap();
+    let body = |x: f32| pmx::RigidBody { size: [1.0; 3], position: [x, 5.0, 0.0], ..pmx::RigidBody::default() };
+    pmx.rigid_bodies = vec![body(0.0), body(6.0)];
+    pmx.joints = vec![pmx::Joint::default(), pmx::Joint::default()];
+    fs::write(&fixture.path, pmx.to_bytes().unwrap()).unwrap();
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let ctx = harness.ctx.clone();
+    let ask = |harness: &mut Harness<'_, App>, words: &[&str]| harness.state_mut().answer_plugin(words, &ctx).unwrap().join("|");
+
+    // Окно ещё не открывали, но оно уже есть, и настройки у него свои.
+    assert_eq!(ask(&mut harness, &["window", "visible"]), "0");
+    ask(&mut harness, &["view", "background", "0,1,0", "transform"]);
+    ask(&mut harness, &["view", "bodies", "1", "transform"]);
+    assert_eq!(ask(&mut harness, &["view", "bodies", ""]), "0");
+    assert_eq!(ask(&mut harness, &["window", "place", "300,200"]), "300,200");
+    assert_eq!(ask(&mut harness, &["window", "size", "900,700"]), "900,700");
+    assert_eq!(ask(&mut harness, &["window", "visible", "1"]), "1");
+    harness.run_steps(3);
+    assert!(harness.state().is_transforming());
+    assert!(harness.state().transform().unwrap().look_text().contains("<BackColor>-16711936<"));
+
+    // Короткий список тел остальных не трогает, а у соединений он говорит обо всех.
+    assert_eq!(ask(&mut harness, &["window", "bodies"]), "1,1");
+    let whole = harness.render().unwrap();
+    shot(&mut harness, "трансформации_тела");
+    assert_eq!(ask(&mut harness, &["window", "bodies", "0"]), "0,1");
+    assert_eq!(ask(&mut harness, &["window", "bodies", "1,0"]), "1,0");
+    assert_eq!(ask(&mut harness, &["window", "joints", "0,0"]), "0,0");
+    assert_eq!(ask(&mut harness, &["window", "joints", "1"]), "1,1");
+    harness.run_steps(3);
+    let part = harness.render().unwrap();
+    shot(&mut harness, "трансформации_тела_скрыты");
+    assert_ne!(whole.as_raw(), part.as_raw(), "скрытое тело не рисуется");
+
+    // «UpdateView» обновляет копию, не сбивая позы.
+    harness.state_mut().transform_mut().unwrap().set_pose(0, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+    ask(&mut harness, &["window", "update"]);
+    assert_eq!(harness.state().transform().unwrap().pose_of(0).unwrap().0, [1.0, 2.0, 3.0]);
+    assert_eq!(ask(&mut harness, &["window", "bodies"]), "1,0");
+    assert_eq!(ask(&mut harness, &["window", "visible", "0"]), "0");
+    assert!(!harness.state().is_transforming());
+}
+
+/// Кадры событий в том виде, в каком их отдаёт хозяин плагинов: одна кость едет по X, камера отходит назад.
+fn event_file(place: &Path, shifts: &[f32]) -> String {
+    let mut bytes: Vec<u8> = [shifts.len() as u32, 1, 1, 1, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for x in shifts {
+        let bone = [*x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let camera = [0.0, 10.0, -50.0 - x, 0.0, 10.0, 0.0, 0.0, 1.0, 0.0, 30.0];
+        bytes.extend(bone.iter().chain(&[0.5]).chain(&camera).flat_map(|v| v.to_le_bytes()));
+    }
+    fs::write(place, bytes).unwrap();
+    place.display().to_string()
+}
+
+#[test]
+fn plugins_drive_the_motion_player() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("проигрыватель-плагины");
+    let mut harness = open(&fixture.path, "Инфо");
+    let ctx = harness.ctx.clone();
+    let ask = |harness: &mut Harness<'_, App>, words: &[&str]| {
+        harness.state_mut().answer_plugin(&[&["player"], words].concat(), &ctx).unwrap().join("|")
+    };
+    let x = |harness: &Harness<'_, App>| harness.state().player().unwrap().posed_bone(0).map_or(0.0, |p| p[0]).round();
+    // В новом виде такого окна нет.
+    assert_eq!(ask(&mut harness, &["open"]), "");
+    legacy(&mut harness);
+    // Закрытое окно просьбы пропускает.
+    assert_eq!(["booted", "play", "stop"].map(|w| ask(&mut harness, &[w])), ["0"; 3]);
+    assert_eq!([["camera", "1"], ["bones", "1"]].map(|w| ask(&mut harness, &w)), ["0"; 2]);
+
+    // Модель и движение плагин даёт свои; чего не дал, то остаётся.
+    let mut other = pmx(&harness).clone();
+    other.bones[1].name = "другая".into();
+    let model = fixture.dir.join("чужая.pmx");
+    other.save(&model).unwrap();
+    let model = model.display().to_string();
+    let vmd = fixture.dir.join("ход.vmd").display().to_string();
+    let key = |frame: u32, x: f32| mmd_format::vmd::BoneKey {
+        name: other.bones[0].name.as_str().into(),
+        frame,
+        position: [x, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        interpolation: mmd_format::vmd::BoneKey::pack([[20, 20, 107, 107]; 4], false),
+    };
+    let motion = mmd_format::vmd::Vmd { bones: vec![key(0, 7.0), key(20, 7.0)], ..Default::default() };
+    fs::write(&vmd, motion.to_bytes()).unwrap();
+    assert_eq!(ask(&mut harness, &["open", &model, "где-то/чужая.pmx", &vmd, "где-то/ход.vmd"]), "1");
+    harness.run_steps(3);
+    let bone = |harness: &Harness<'_, App>| harness.state().player().unwrap().document().unwrap().pmx().bones[1].name.clone();
+    assert_eq!(bone(&harness), "другая");
+    assert_eq!(x(&harness), 7.0);
+    assert!(harness.state().player().unwrap().player_texts().iter().any(|t| t.1.contains("ход.vmd")));
+    assert_eq!(ask(&mut harness, &["open", "", "", "", ""]), "1");
+    assert_eq!((bone(&harness).as_str(), x(&harness)), ("другая", 7.0));
+    assert_eq!(ask(&mut harness, &["bones"]), "0");
+    assert_eq!((ask(&mut harness, &["bones", "1"]), ask(&mut harness, &["bones"])), ("1".into(), "1".into()));
+
+    // События: пока идут, работает только кнопка запуска, и камеру они ведут без «Режиссёра».
+    let file = event_file(&fixture.dir.join("событие.vme"), &(1..=40).map(|x| x as f32).collect::<Vec<_>>());
+    assert_eq!(ask(&mut harness, &["event", &file, "40"]), "1");
+    harness.run_steps(2);
+    assert!(!able(&harness, "Проигрыватель: Правка") && able(&harness, "Проигрыватель: Файл"));
+    assert_eq!((ask(&mut harness, &["play"]), ask(&mut harness, &["camera"])), ("1".into(), "0".into()));
+    harness.step();
+    // Шаг теста длинный, но кадров события больше четырёх за раз не проходит и ни один не теряется.
+    assert_eq!(x(&harness), 4.0);
+    assert!(!able(&harness, "Проигрыватель: Файл"));
+    assert!(harness.get_by_role_and_label(Role::CheckBox, "Повтор").accesskit_node().is_disabled());
+    shot(&mut harness, "проигрыватель_событие");
+    harness.run_steps(30);
+
+    // Прошли до конца: поза первого кадра, «Режиссёр» включился сам, а дальше это обычное движение.
+    assert_eq!((x(&harness), ask(&mut harness, &["camera"])), (1.0, "1".into()));
+    assert!(!harness.get_by_role_and_label(Role::CheckBox, "Повтор").accesskit_node().is_disabled());
+    assert!(able(&harness, "Проигрыватель: Файл") && !able(&harness, "Проигрыватель: Правка"));
+    let field = harness.get_by_role_and_label(Role::TextInput, "Показанный кадр");
+    field.focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::A);
+    harness.get_by_role_and_label(Role::TextInput, "Показанный кадр").type_text("1");
+    harness.key_press(eframe::egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(x(&harness), 2.0);
+    let eye = harness.state_mut().player_mut().unwrap().answer_plugin(&["camera", "position"], &ctx).unwrap();
+    assert!(eye[0].ends_with("-52"), "{eye:?}");
+    // Испорченный файл ничего не меняет.
+    fs::write(&file, [0; 7]).unwrap();
+    assert_eq!(ask(&mut harness, &["event", &file, "3"]), "0");
+}
+
+/// То же настоящим плагином через его хозяина. Папки называют `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn a_real_plugin_commands_the_windows() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_windows");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    assert!(harness.state_mut().run_old_plugin("QuietWindows", None));
+    let place = |a: &App| a.player().and_then(|p| p.posed_bone(0)).map(|at| at[0].round());
+    wait_plugin(&mut harness, "событие", &|a| a.last_error().is_some() || place(a) == Some(9.0));
+    assert_eq!(harness.state().last_error(), None);
+    // Прошедшее событие возвращается к первому кадру и включает «Режиссёра» ради освещения.
+    wait_plugin(&mut harness, "конец", &|a| place(a) == Some(8.0));
+    assert!(!harness.state().is_transforming());
+    assert!(harness.state().transform().unwrap().look_text().contains("<ShowNormal>true<"));
+}

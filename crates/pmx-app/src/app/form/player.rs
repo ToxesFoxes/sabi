@@ -43,6 +43,8 @@ impl App {
             f.when(!p.is_making(), |f| {
                 let sign = if p.playing { "⏹" } else { "▶" };
                 press = f.press(15.0, 10.0, 66.0, 30.0, sign);
+            });
+            f.when(!p.is_making() && !p.runs_event(), |f| {
                 if let Some(at) =
                     f.track(t!("Кадр движения"), (92.0, 12.0, 333.0 + wide, 23.0), p.frame as f32, (0.0, p.last.max(1) as f32))
                 {

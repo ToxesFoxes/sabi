@@ -6,6 +6,7 @@ using PEPlugin;
 using PEPlugin.Pmd;
 using PEPlugin.Pmx;
 using PEPlugin.SDX;
+using PEPlugin.Vme;
 using PXCPlugin;
 using PXCPlugin.Event;
 using PXCPlugin.UIModel;
@@ -128,5 +129,82 @@ public class QuietGuest : PXCPluginClass
         all.KeyDown += (s, e) => { if (e.KeyCode == Keys.H) model.Visible = true; };
         all.ModelUpdated += (s, e) => { var w = model.GetWorld(); w.M43 = 7f; model.SetWorld(w); };
         all.ObjectSelected += (s, e) => { var w = model.GetWorld(); w.M43 = 5f; model.SetWorld(w); };
+    }
+}
+
+/// Окна прежнего вида: «Трансформации» со своими параметрами и «Проигрыватель движений» с событиями из двух кадров.
+public class QuietWindows : PEPluginClass
+{
+    public QuietWindows() { m_option = new PEPluginOption(false, true, "Quiet windows"); }
+
+    static void Check(bool same, string what) { if (!same) throw new System.Exception("не сошлось: " + what); }
+
+    public override void Run(IPERunArgs args)
+    {
+        var view = args.Host.Connector.View;
+        var pose = view.TransformView;
+        Check(!pose.Visible, "спрятано");
+        pose.Location = new Point(300, 200);
+        pose.Size = new Size(900, 700);
+        pose.Visible = true;
+        Check(pose.Visible && pose.Location == new Point(300, 200) && pose.Size == new Size(900, 700), "место");
+        Check(pose.WindowState == FormWindowState.Normal && pose.Focus(), "состояние");
+        view.TransformViewSetting.Visible_Normal = true;
+        Check(view.TransformViewSetting.Visible_Normal && !view.PmxViewSetting.Visible_Normal, "свои параметры");
+        pose.SetBodyVisibles(pose.GetBodyVisibles());
+        pose.SetJointVisibles(new bool[0]);
+        pose.UpdateView();
+
+        var play = view.PmxView;
+        Check(!play.IsVmdViewBootup && !play.EnableCameraVmdView, "проигрывателя нет");
+        play.BootupVmdView(args.Host.Connector.Pmx.GetCurrentState(), null);
+        play.ShowBoneVmdView = true;
+        Check(play.IsVmdViewBootup && play.ShowBoneVmdView, "проигрыватель");
+        play.SetVmeEvent(new Steps(), 5, 6);
+        play.PlayVmdView();
+        pose.Visible = false;
+    }
+
+    /// Первая кость едет вбок: 8, затем 9.
+    class Steps : IPEVmeResult
+    {
+        class One : IPEVmeBoneResult, IPEVmeLightResult
+        {
+            public float X;
+            public SlimDX.Vector3 T { get { return new SlimDX.Vector3(X, 0f, 0f); } }
+            public SlimDX.Vector3 Translation { get { return T; } }
+            public SlimDX.Quaternion R { get { return SlimDX.Quaternion.Identity; } }
+            public SlimDX.Quaternion Rotation { get { return R; } }
+            public SlimDX.Vector3 S { get { return new SlimDX.Vector3(1f, 1f, 1f); } }
+            public SlimDX.Vector3 Scale { get { return S; } }
+            public SlimDX.Vector3 C { get { return S; } }
+            public SlimDX.Vector3 Color { get { return S; } }
+            public SlimDX.Vector3 D { get { return new SlimDX.Vector3(0f, -1f, 0f); } }
+            public SlimDX.Vector3 Direction { get { return D; } }
+            public void Clear() { }
+        }
+
+        public int StartFrame { get { return 5; } }
+        public int FrameCount { get { return 2; } }
+        public bool EnableBone { get { return true; } }
+        public bool EnableMorph { get { return false; } }
+        public bool EnableCamera { get { return false; } }
+        public bool EnableLight { get { return true; } }
+        public int BoneCount { get { return 1; } }
+        public int MorphCount { get { return -1; } }
+        public string[] GetBoneNames() { return new[] { "" }; }
+        public string[] GetMorphNames() { return null; }
+        public IPEVmeBoneResult GetBoneResult(int frame, int bone) { return new One { X = frame + 3 }; }
+        public IPEVmeBoneResult Bone(int frame, int bone) { return GetBoneResult(frame, bone); }
+        public IPEVmeMorphResult GetMorphResult(int frame, int morph) { return null; }
+        public IPEVmeMorphResult Morph(int frame, int morph) { return null; }
+        public IPEVmeCameraResult GetCameraResult(int frame) { return null; }
+        public IPEVmeCameraResult Camera(int frame) { return null; }
+        public IPEVmeLightResult GetLightResult(int frame) { return new One(); }
+        public IPEVmeLightResult Light(int frame) { return new One(); }
+        public PEPlugin.Vmd.IPEVmd ToMotionVmd(bool skip = false) { return null; }
+        public PEPlugin.Vmd.IPEVmd ToCameraVmd(bool skip = false, bool margin = false) { return null; }
+        public PEPlugin.Vmd.IPEVmd ToLightVmd(bool skip = false) { return null; }
+        public bool Preview(IPEPmd pmd, PEVmePreviewOption option = null) { return false; }
     }
 }

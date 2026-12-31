@@ -262,6 +262,7 @@ impl App {
                     .0
                     .iter()
                     .enumerate()
+                    .filter(|(i, _)| !self.unseen[0].contains(i))
                     .filter_map(|(i, body)| Some((i, shapes::body_hit(body, origin, direction)?)))
                     .collect();
                 hits.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -269,7 +270,9 @@ impl App {
             }
             Tab::Joints => {
                 let positions: Vec<[f32; 3]> = shown_physics(pmx, self.playback.as_ref()).1.iter().map(|j| j.position).collect();
-                (List::Joints, pick::near_points(view, &positions, point, reach))
+                let mut found = pick::near_points(view, &positions, point, reach);
+                found.retain(|i| !self.unseen[1].contains(i));
+                (List::Joints, found)
             }
             _ => return false,
         };

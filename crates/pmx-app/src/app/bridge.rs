@@ -419,7 +419,14 @@ impl App {
             }
             "camera" => return self.camera_words(word(1)),
             "guest" => return self.guest_command(&words[1..], ctx),
-            "view" => return self.view_option(word(1), &numbers(word(2)), ctx),
+            // У окна «Трансформации» свои параметры.
+            "view" => {
+                let own = word(3) == "transform" && self.legacy();
+                let place = if own { self.transform_app() } else { self };
+                return place.view_option(word(1), &numbers(word(2)), ctx);
+            }
+            "player" => return self.player_words(&words[1..], ctx),
+            "window" => return self.transform_words(word(1), words.get(2).copied(), ctx),
             "look" => {
                 let v = numbers::<f32>(word(1));
                 if v.iter().any(|x| !x.is_finite()) || !matches!(v.len(), 3 | 9) {

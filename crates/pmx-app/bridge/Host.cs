@@ -1149,6 +1149,141 @@ static class Program
 
     static Dictionary<string, Func<object[], object>> Table() { return new Dictionary<string, Func<object[], object>>(); }
 
+    /// Настройки вида: у окна «Трансформации» они свои, у остальных видов редактора — одни на всех.
+    static Dictionary<string, Func<object[], object>> Look(string window, Func<IPEVector3, string> words)
+    {
+        var look = Table();
+        Func<string, string, float[]> option = (name, value) => Link.Floats(Link.Ask("view", name, value, window)[0]);
+        foreach (var pair in new Dictionary<string, string> { { "BackColor", "background" }, { "LightColor", "light" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => { var v = option(name, "").Select(x => (int)Math.Round(Math.Max(0, Math.Min(1, x)) * 255)).ToArray(); return Color.FromArgb(v[0], v[1], v[2]); };
+            look["set_" + pair.Key] = a => { var c = (Color)a[0]; option(name, string.Join(",", new[] { c.R, c.G, c.B }.Select(x => Link.Text(x / 255f)))); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "Visible_Bone", "bones" }, { "Visible_Vertex", "points" }, { "Visible_Normal", "normals" }, { "Visible_Body", "bodies" }, { "Visible_Joint", "joints" }, { "Edge", "edges" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => option(name, "")[0] != 0;
+            look["set_" + pair.Key] = a => { option(name, (bool)a[0] ? "1" : "0"); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "NormalLength", "normal_length" }, { "EdgeSize", "edge_scale" } })
+        {
+            string name = pair.Value;
+            look["get_" + pair.Key] = a => option(name, "")[0];
+            look["set_" + pair.Key] = a => { option(name, Link.Text((float)a[0])); return null; };
+        }
+        look["get_LightDirection"] = a => { var v = option("direction", ""); return new V3(v[0], v[1], v[2]); };
+        look["set_LightDirection"] = a => { option("direction", words((IPEVector3)a[0])); return null; };
+        return look;
+    }
+
+    /// Записать файл, который заберёт редактор.
+    static string Save(string name, Action<string> write)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "Sabi", name.Replace("*", System.Diagnostics.Process.GetCurrentProcess().Id.ToString()));
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        write(path);
+        return path;
+    }
+
+    /// «Проигрыватель движений».
+    static void Player(Dictionary<string, Func<object[], object>> form)
+    {
+        Func<string[], bool> ask = w =>
+        {
+            var reply = Link.Ask(new[] { "player" }.Concat(w).ToArray());
+            if (reply.Length == 0) Link.Missing("IPEPMDViewConnector.VmdView");
+            return reply.Length > 0 && reply[0] == "1";
+        };
+        form["BootupVmdView"] = a =>
+        {
+            if (a.Length == 0) { ask(new[] { "open" }); return null; }
+            var pmd = a[0] as IPEPmd;
+            var pmx = pmd != null ? Old.Into(pmd) : a[0] as IPXPmx;
+            var vmd = a[1] as PEPlugin.Vmd.IPEVmd;
+            // Запись может сменить путь движения на временный, поэтому настоящий берётся до неё.
+            string named = vmd == null ? "" : vmd.FilePath;
+            string model = pmx == null ? "" : Save("player-*.pmx", path => { using (var file = File.Create(path)) pmx.ToStream(file); });
+            string motion = vmd == null ? "" : Save("player-*.vmd", path => vmd.ToFile(path, false));
+            ask(new[] { "open", model, pmd != null ? pmd.FilePath : pmx == null ? "" : pmx.FilePath, motion, named });
+            return null;
+        };
+        form["PlayVmdView"] = a => { ask(new[] { "play" }); return null; };
+        form["StopVmdView"] = a => { ask(new[] { "stop" }); return null; };
+        form["get_IsVmdViewBootup"] = a => ask(new[] { "booted" });
+        foreach (var pair in new Dictionary<string, string> { { "ShowBoneVmdView", "bones" }, { "EnableCameraVmdView", "camera" } })
+        {
+            string name = pair.Value;
+            form["get_" + pair.Key] = a => ask(new[] { name });
+            form["set_" + pair.Key] = a => { ask(new[] { name, (bool)a[0] ? "1" : "0" }); return null; };
+        }
+        form["SetVmeEvent"] = a =>
+        {
+            int begin = (int)a[1], end = (int)a[2];
+            if (!ask(new[] { "booted" })) return null;
+            var vme = a[0] as PEPlugin.Vme.IPEVme;
+            var result = vme != null ? vme.Run(begin, end) : a[0] as PEPlugin.Vme.IPEVmeResult;
+            if (result == null || end < begin) return null;
+            ask(new[] { "event", Save("player-*.vme", path => Shots(result, path)), (end - begin + 1).ToString(CultureInfo.InvariantCulture) });
+            return null;
+        };
+    }
+
+    /// Кадры событий VME: сколько чего, затем сами числа.
+    static void Shots(PEPlugin.Vme.IPEVmeResult result, string path)
+    {
+        int bones = result.EnableBone ? Math.Max(0, result.BoneCount) : 0, morphs = result.EnableMorph ? Math.Max(0, result.MorphCount) : 0;
+        using (var file = new BinaryWriter(File.Create(path)))
+        {
+            foreach (int v in new[] { result.FrameCount, bones, morphs, result.EnableCamera ? 1 : 0, result.EnableLight ? 1 : 0 }) file.Write(v);
+            Action<SlimDX.Vector3> three = v => { file.Write(v.X); file.Write(v.Y); file.Write(v.Z); };
+            for (int frame = result.StartFrame; frame < result.StartFrame + result.FrameCount; frame++)
+            {
+                for (int i = 0; i < bones; i++)
+                {
+                    var bone = result.Bone(frame, i);
+                    three(bone.T);
+                    file.Write(bone.R.X); file.Write(bone.R.Y); file.Write(bone.R.Z); file.Write(bone.R.W);
+                    three(bone.S);
+                }
+                for (int i = 0; i < morphs; i++) file.Write(result.Morph(frame, i).V);
+                if (result.EnableCamera)
+                {
+                    var camera = result.Camera(frame);
+                    three(camera.Pos); three(camera.Tgt); three(camera.Up);
+                    file.Write(camera.FOV);
+                }
+                if (result.EnableLight) { var light = result.Light(frame); three(light.C); three(light.D); }
+            }
+        }
+    }
+
+    /// Окно «Трансформации».
+    static Dictionary<string, Func<object[], object>> Transform()
+    {
+        var form = Table();
+        Func<string[], int[]> ask = w => Link.Floats(Link.Ask(new[] { "window" }.Concat(w).ToArray())[0]).Select(x => (int)x).ToArray();
+        Func<string, int[]> get = what => ask(new[] { what });
+        Func<string, IEnumerable<int>, object> set = (what, list) => { ask(new[] { what, Link.Join(list) }); return null; };
+        form["UpdateView"] = a => { get("update"); return null; };
+        form["get_Visible"] = a => get("visible")[0] != 0;
+        form["set_Visible"] = a => set("visible", new[] { (bool)a[0] ? 1 : 0 });
+        form["get_Location"] = a => { var v = get("place"); return new Point(v[0], v[1]); };
+        form["set_Location"] = a => { var p = (Point)a[0]; return set("place", new[] { p.X, p.Y }); };
+        form["get_Size"] = a => { var v = get("size"); return new Size(v[0], v[1]); };
+        form["set_Size"] = a => { var s = (Size)a[0]; return set("size", new[] { s.Width, s.Height }); };
+        form["get_WindowState"] = a => (FormWindowState)get("state")[0];
+        form["set_WindowState"] = a => set("state", new[] { (int)(FormWindowState)a[0] });
+        form["Focus"] = a => get("focus")[0] != 0;
+        foreach (var pair in new Dictionary<string, string> { { "Body", "bodies" }, { "Joint", "joints" } })
+        {
+            string kind = pair.Value;
+            form["Get" + pair.Key + "Visibles"] = a => get(kind).Select(v => v != 0).ToArray();
+            form["Set" + pair.Key + "Visibles"] = a => set(kind, ((bool[])a[0]).Select(v => v ? 1 : 0));
+        }
+        return form;
+    }
+
     static IPEPluginHost MakeHost()
     {
         var pmx = Table();
@@ -1242,6 +1377,7 @@ static class Program
         pmxView["UpdateView"] = pmxView["Focus"] = a => { Link.Ask("redraw"); return true; };
         pmxView["get_Visible"] = a => true;
         pmxView["get_IsShaderMode"] = a => true;
+        Player(pmxView);
         Func<string, V3> spot = what => { var v = Link.Floats(Link.Ask("camera", what)[0]); return new V3(v[0], v[1], v[2]); };
         pmxView["get_CameraRotateCenter"] = pmxView["get_CameraTarget"] = a => spot("target");
         pmxView["get_CameraPosition"] = a => spot("position");
@@ -1265,39 +1401,15 @@ static class Program
         pmxView["GetProjectionMatrix"] = a => matrix("projection");
         var viewProxy = Fake.Make<IPXPmxViewConnector>(pmxView);
 
-        var other = Table();
-        foreach (string name in new[] { "UpdateView", "GetBodyVisibles", "GetJointVisibles", "set_Visible" }) other[name] = pmxView.ContainsKey(name) ? pmxView[name] : nothing;
-        other["get_Visible"] = a => false;
-        var poseView = Fake.Make<IPETransformViewConnector>(other);
-        // Настройки вида: у редактора они одни на все виды.
-        var look = Table();
-        Func<string, string, float[]> option = (name, value) => Link.Floats(Link.Ask("view", name, value)[0]);
-        foreach (var pair in new Dictionary<string, string> { { "BackColor", "background" }, { "LightColor", "light" } })
-        {
-            string name = pair.Value;
-            look["get_" + pair.Key] = a => { var v = option(name, "").Select(x => (int)Math.Round(Math.Max(0, Math.Min(1, x)) * 255)).ToArray(); return Color.FromArgb(v[0], v[1], v[2]); };
-            look["set_" + pair.Key] = a => { var c = (Color)a[0]; option(name, string.Join(",", new[] { c.R, c.G, c.B }.Select(x => Link.Text(x / 255f)))); return null; };
-        }
-        foreach (var pair in new Dictionary<string, string> { { "Visible_Bone", "bones" }, { "Visible_Vertex", "points" }, { "Visible_Normal", "normals" }, { "Visible_Body", "bodies" }, { "Visible_Joint", "joints" }, { "Edge", "edges" } })
-        {
-            string name = pair.Value;
-            look["get_" + pair.Key] = a => option(name, "")[0] != 0;
-            look["set_" + pair.Key] = a => { option(name, (bool)a[0] ? "1" : "0"); return null; };
-        }
-        foreach (var pair in new Dictionary<string, string> { { "NormalLength", "normal_length" }, { "EdgeSize", "edge_scale" } })
-        {
-            string name = pair.Value;
-            look["get_" + pair.Key] = a => option(name, "")[0];
-            look["set_" + pair.Key] = a => { option(name, Link.Text((float)a[0])); return null; };
-        }
-        look["get_LightDirection"] = a => { var v = option("direction", ""); return new V3(v[0], v[1], v[2]); };
-        look["set_LightDirection"] = a => { option("direction", words((IPEVector3)a[0])); return null; };
-        var lookProxy = Fake.Make<IPEViewSettingConnector>(look);
+        var poseView = Fake.Make<IPETransformViewConnector>(Transform());
+        var lookProxy = Fake.Make<IPEViewSettingConnector>(Look("", words));
+        var poseLook = Fake.Make<IPEViewSettingConnector>(Look("transform", words));
         var help = Table();
         help["get_SubViewSetting"] = a => lookProxy;
         var helpProxy = Fake.Make<IPEPMDViewHelper>(help);
         var views = Table();
-        views["get_PmxViewSetting"] = views["get_PMDViewSetting"] = views["get_TransformViewSetting"] = a => lookProxy;
+        views["get_PmxViewSetting"] = views["get_PMDViewSetting"] = a => lookProxy;
+        views["get_TransformViewSetting"] = a => poseLook;
         views["get_PMDViewHelper"] = a => helpProxy;
         views["get_PmxView"] = views["get_PMDView"] = a => viewProxy;
         views["get_TransformView"] = a => poseView;

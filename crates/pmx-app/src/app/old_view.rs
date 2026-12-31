@@ -1127,7 +1127,9 @@ impl App {
             joint: show.old.joint_color,
             joint_size: show.old.joint_size,
         };
-        let shapes = Shapes::new(bodies, joints, (&key.3[0], &key.3[1]), &style);
+        let (bodies, chosen_bodies) = links::seen(bodies, &key.3[0], &self.unseen[0]);
+        let (joints, chosen_joints) = links::seen(joints, &key.3[1], &self.unseen[1]);
+        let shapes = Shapes::new(&bodies, &joints, (&chosen_bodies, &chosen_joints), &style);
         let (positions, _) = self.shown_vertices();
         let mut faces = Vec::new();
         if show.old.faces {

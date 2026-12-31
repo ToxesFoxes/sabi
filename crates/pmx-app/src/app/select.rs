@@ -311,6 +311,9 @@ impl App {
             _ => shown_physics(pmx, self.playback.as_ref()).1.iter().map(|j| j.position).enumerate().collect(),
         };
         let mut found: Vec<usize> = shown.into_iter().filter(|(_, at)| view.project(*at).is_some_and(&holds)).map(|(i, _)| i).collect();
+        if let Some(unseen) = [List::Bodies, List::Joints].iter().position(|l| *l == list).map(|n| &self.unseen[n]) {
+            found.retain(|i| !unseen.contains(i));
+        }
         found.sort_unstable();
         // Пустая рамка снимает выбор, как и щелчок по пустому месту.
         if found.is_empty() {
