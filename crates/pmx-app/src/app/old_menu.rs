@@ -409,14 +409,58 @@ impl App {
         self.confirm(text, ctx, move |app, _| app.level_weights(Some(amount)));
     }
 
+    /// «Параметр сглаживания…»: набранная доля сразу применяется к выбранным вершинам.
+    pub(super) fn ask_smoothing(&mut self) {
+        let chosen = |m: &OpenModel| m.vertex_selection.contains(&true) && m.selection.bone.len() > 0;
+        if !self.model.as_ref().is_some_and(chosen) {
+            return;
+        }
+        let text = t!("Коэффициент сглаживания: 0.0–1.0\n0.0 — без изменений | 0.5 — как «Сгладить» | 1.0 — как «Усреднить»");
+        self.type_in(t!("Коэффициент сглаживания"), text.to_owned(), "0.0".to_owned(), |app, typed| {
+            if let Some(amount) = typed.as_deref().and_then(number) {
+                app.level_weights(Some(amount));
+            }
+        });
+    }
+
     pub(super) fn soften_normals(&mut self) {
-        let count =
-            self.counted_edit("Сгладить нормали", Sections::VERTICES, |p, v, t| mesh::smooth_normals(p, v, t.weld_distance));
-        if self.legacy() {
-            self.result(match count {
+        if !self.legacy() {
+            return self
+                .count_edit("Сгладить нормали", Sections::VERTICES, |p, v, t| mesh::smooth_normals(p, v, t.weld_distance));
+        }
+        self.type_in(t!("Расстояние ближ верш"), String::new(), "0.001".to_owned(), |app, typed| {
+            // Отказ от ввода старый редактор понимает как согласие с тем, что предложил.
+            let Some(distance) = typed.map_or(Some(0.001), |typed| number(&typed)) else {
+                app.error = Some(t!("Ближайшая вершина неверна.").to_owned());
+                return;
+            };
+            let count =
+                app.counted_edit("Сгладить нормали", Sections::VERTICES, |p, v, _| classic::average_near(p, v, distance));
+            app.result(match count {
                 0 => t!("Рядом с вершиной не найден").to_owned(),
                 _ => t!("{} в среднем нормалей у ближайших вершин.", count),
             });
-        }
+        });
     }
+
+    /// «Объединить ближние…»: смотрят только на расстояние.
+    pub(super) fn ask_join_near(&mut self) {
+        if self.selected_vertices().len() < 2 {
+            return;
+        }
+        self.type_in(t!("Наибольшее расстояние"), String::new(), "0.001".to_owned(), |app, typed| {
+            let Some(typed) = typed else { return };
+            let distance = number(&typed).unwrap_or(0.0);
+            if distance < 0.0 {
+                app.error = Some(t!("Расстояние задано неверно.").to_owned());
+                return;
+            }
+            let share = app.settings.habits.average_normals;
+            app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| classic::join_near(p, v, distance, share));
+        });
+    }
+}
+
+fn number(text: &str) -> Option<f32> {
+    text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
 }

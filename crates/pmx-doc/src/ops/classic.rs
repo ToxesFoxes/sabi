@@ -253,6 +253,49 @@ pub fn repeated_faces(pmx: &Pmx, among: &[usize], same_material: bool) -> Vec<us
     repeats
 }
 
+/// Из граней `among` — дефектные: угол не указывает на вершину или повторяется.
+/// Площадь не важна. У материалов, которые рисуются одними линиями или точками,
+/// повтор — дело обычное.
+pub fn bad_faces(pmx: &Pmx, among: &[usize]) -> Vec<usize> {
+    let all = mesh::triangles(pmx);
+    let bad = |n: &usize| {
+        let Some(triangle) = all.get(*n) else { return false };
+        let [a, b, c] = corners(pmx, triangle.start);
+        let flags = triangle.material.and_then(|m| pmx.materials.get(m)).map(|m| m.flags);
+        let drawn = flags != Some(MaterialFlags::LINES) && flags != Some(MaterialFlags::POINTS);
+        [a, b, c].iter().any(|v| *v as usize >= pmx.vertices.len()) || drawn && (a == b || b == c || a == c)
+    };
+    among.iter().copied().filter(bad).collect()
+}
+
+/// «Объединить ближние»: в каждой кучке выбранных вершин остаётся первая, встаёт в
+/// середину кучки и забирает её грани. Развёртка и нормали слиянию не мешают.
+/// Пропадают только грани, стянувшиеся в точку. Возвращает, сколько вершин было в кучках.
+pub fn join_near(pmx: &mut Pmx, vertices: &[usize], distance: f32, share_normals: bool) -> usize {
+    let clusters = mesh::clusters(pmx, vertices, vertices.iter().copied(), distance);
+    if clusters.is_empty() {
+        return 0;
+    }
+    if share_normals {
+        mesh::share_normals(pmx, &clusters);
+    }
+    for cluster in &clusters {
+        let sum: Vec3 = cluster.iter().map(|v| Vec3::from(pmx.vertices[*v].position)).sum();
+        pmx.vertices[cluster[0]].position = (sum / cluster.len() as f32).into();
+    }
+    let merged = clusters.iter().flat_map(|c| c[1..].iter().map(|v| (*v, c[0]))).collect();
+    mesh::absorb(pmx, &merged, |[a, b, c]| a == b && b == c);
+    clusters.iter().map(Vec::len).sum()
+}
+
+/// «Усреднить ближние»: общая нормаль у каждой из этих вершин и всех вершин модели
+/// рядом с ней. Возвращает, сколько вершин нашлось вместе с соседями.
+pub fn average_near(pmx: &mut Pmx, vertices: &[usize], distance: f32) -> usize {
+    let clusters = mesh::clusters(pmx, vertices, 0..pmx.vertices.len(), distance.abs());
+    mesh::share_normals(pmx, &clusters);
+    clusters.iter().map(Vec::len).sum()
+}
+
 /// Все грани кусков сетки, в которых есть хоть одна из этих. Кусок держится на
 /// общих рёбрах: одной общей вершины мало, а шов развёртки его разрывает.
 pub fn sharing_faces(pmx: &Pmx, numbers: &[usize]) -> Vec<usize> {
@@ -510,6 +553,57 @@ mod tests {
         assert_eq!(p.bones[0].tail_bone, 3);
         assert_eq!(direction(&p, 0), Some([0.0, 1.0, 0.0]));
         assert_eq!(direction(&p, 3), None);
+    }
+
+    #[test]
+    fn only_faces_with_repeated_corners_are_bad() {
+        let mut p = quad();
+        p.vertices[1].position = p.vertices[0].position;
+        p.faces[3..6].copy_from_slice(&[0, 0, 3]);
+        assert_eq!(bad_faces(&p, &[0, 1, 2, 3, 9]), [1], "площадь не важна");
+        assert!(bad_faces(&p, &[0, 2]).is_empty(), "смотрят только на выбранные");
+        p.materials[0].flags = MaterialFlags::LINES;
+        assert!(bad_faces(&p, &[0, 1]).is_empty(), "линия из двух точек — не дефект");
+        p.faces[0] = 99;
+        assert_eq!(bad_faces(&p, &[0, 1]), [0]);
+    }
+
+    #[test]
+    fn near_vertices_join_in_the_middle_across_seams() {
+        let mut p = quad();
+        p.vertices[1].position = [0.02, 0.0, 0.0];
+        p.vertices[1].uv = [0.5, 0.5];
+        (p.vertices[0].normal, p.vertices[1].normal) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut same = p.clone();
+        assert_eq!(join_near(&mut same, &[0, 1], 0.02, true), 0, "ровно на расстоянии — уже не рядом");
+        assert_eq!(join_near(&mut same, &[1, 2, 3], 0.1, true), 0, "невыбранная вершина не в счёт");
+        assert_eq!(same, p);
+        assert_eq!(join_near(&mut p, &[0, 1, 2, 3], 0.1, true), 2);
+        assert_eq!((p.vertices.len(), p.vertices[0].position), (3, [0.01, 0.0, 0.0]));
+        assert!(Vec3::from(p.vertices[0].normal).distance(Vec3::new(1.0, 1.0, 0.0).normalize()) < 1e-5);
+        assert_eq!(p.faces, [0, 0, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0], "грань с двумя разными углами остаётся");
+        let mut p = quad();
+        p.vertices[0].normal = [1.0, 0.0, 0.0];
+        assert_eq!(join_near(&mut p, &[0, 1, 2, 3], 9.0, false), 4);
+        assert_eq!((p.vertices.len(), p.faces.len(), p.vertices[0].normal), (1, 0, [1.0, 0.0, 0.0]));
+        assert_eq!(p.materials.iter().map(|m| m.index_count).sum::<i32>(), 0);
+    }
+
+    #[test]
+    fn near_normals_are_averaged_with_vertices_not_chosen() {
+        let mut p = quad();
+        p.vertices[2].position = p.vertices[0].position;
+        (p.vertices[0].normal, p.vertices[2].normal) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!(average_near(&mut p, &[1], 0.001), 0);
+        assert_eq!(average_near(&mut p, &[0], 0.0), 0);
+        assert_eq!(average_near(&mut p, &[0], 0.001), 2);
+        assert_eq!(p.vertices[0].normal, p.vertices[2].normal);
+        assert!((p.vertices[2].normal[0] - 0.5f32.sqrt()).abs() < 1e-6);
+        // Огромные координаты и крошечное расстояние поиск не ломают.
+        p.vertices.iter_mut().for_each(|v| v.position = [1e30, -1e30, 0.0]);
+        assert_eq!(average_near(&mut p, &[0], 0.001), 4);
+        assert_eq!(average_near(&mut p, &[0], f32::NAN), 0);
+        assert_eq!(average_near(&mut p, &[0], f32::INFINITY), 4);
     }
 
     #[test]

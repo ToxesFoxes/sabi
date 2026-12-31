@@ -135,12 +135,27 @@ impl App {
 
     /// Окошко с одним полем.
     pub(super) fn enter(&mut self, title: &'static str, value: String, then: impl FnOnce(&mut App, String) + 'static) {
-        let then = Then::Yes(Box::new(move |app, _| {
-            let text = std::mem::take(&mut app.entered_text);
-            then(app, text);
+        self.type_in(title, String::new(), value, |app, typed| {
+            if let Some(typed) = typed {
+                then(app, typed);
+            }
+        });
+    }
+
+    /// То же с пояснением над полем; `None` — от ввода отказались.
+    pub(super) fn type_in(
+        &mut self,
+        title: &'static str,
+        text: String,
+        value: String,
+        then: impl FnOnce(&mut App, Option<String>) + 'static,
+    ) {
+        let then = Then::Any(Box::new(move |app, agreed| {
+            let typed = std::mem::take(&mut app.entered_text);
+            then(app, agreed.then_some(typed));
         }));
         let no = Some(t!("Отмена"));
-        self.post(Message { title, text: String::new(), yes: "OK", no, then: Some(then), typed: Some(value), fresh: true });
+        self.post(Message { title, text, yes: "OK", no, then: Some(then), typed: Some(value), fresh: true });
     }
 
     pub(super) fn messages_ui(&mut self, ctx: &egui::Context) {
@@ -195,7 +210,7 @@ fn show(
         if let Some(typed) = typed.as_deref_mut() {
             let field = ui.add(egui::TextEdit::singleline(typed).desired_width(240.0));
             field.widget_info(|| {
-                let mut info = egui::WidgetInfo::text_edit(true, "", "", "");
+                let mut info = egui::WidgetInfo::text_edit(true, &*typed, &*typed, "");
                 info.label = Some(title.to_owned());
                 info
             });

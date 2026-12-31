@@ -95,6 +95,10 @@ mod when {
     pub fn bodies(a: &App) -> bool {
         some(a, List::Bodies)
     }
+    /// Дефектные грани новый вид ищет во всей модели, прежний — среди выбранных.
+    pub fn spoiled(a: &App) -> bool {
+        if a.legacy() { faces(a) } else { model(a) }
+    }
     /// Выбраны грани. Прежний вид знает их и без выбранных вершин.
     pub fn faces(a: &App) -> bool {
         if a.legacy() { a.model.as_ref().is_some_and(|m| m.has_faces()) } else { vertices(a) }
@@ -234,13 +238,13 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Оторвать каждую грань", "У каждой выбранной грани становятся свои вершины", "", when::faces, |a, x| a.confirm(t!("Отделить общие вершины выбранной грани?"), x, |a, _| a.tear_faces("Оторвать каждую грань", true))),
     c(M::Mesh, P::Mesh, "Сгладить форму", "Выбранные вершины сдвигаются к среднему соседей", "", when::vertices, |a, _| a.on_vertices("Сгладить форму", Sections::VERTICES, |p, v| shape::relax(p, v, 0.5))),
     c(M::Mesh, P::Mesh, "Собрать в одну вершину", "Все выбранные вершины сходятся в их середине и становятся одной", "", when::vertices, |a, _| { if a.legacy() { a.average_before_join(); } a.align([true; 3]); a.count_edit("Собрать в одну вершину", mesh::SECTIONS, |p, v, _| mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices); }).below(),
-    c(M::Mesh, P::Mesh, "Слить близкие вершины…", "Выбранные вершины ближе заданного расстояния становятся одной", "", when::vertices, |a, _| a.ask("Слить близкие вершины", &[("Расстояние", 0.001, 0.0005)], |a, v| { a.vertex_tools.weld_distance = v[0]; a.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, t| mesh::weld(p, v, t.weld_distance, mesh::WeldMatch { uv: t.keep_seams, normal: t.keep_edges }).1.vertices); })),
+    c(M::Mesh, P::Mesh, "Слить близкие вершины…", "Выбранные вершины ближе заданного расстояния становятся одной", "", when::vertices, |a, _| if a.legacy() { a.ask_join_near() } else { a.ask("Слить близкие вершины", &[("Расстояние", 0.001, 0.0005)], |a, v| { a.vertex_tools.weld_distance = v[0]; a.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, t| mesh::weld(p, v, t.weld_distance, mesh::WeldMatch { uv: t.keep_seams, normal: t.keep_edges }).1.vertices); }) }),
     c(M::Mesh, P::Mesh, "Удалить вершины", "Выбранные вершины вместе с их гранями", "", when::vertices, |a, x| a.delete_vertices(x)),
     c(M::Mesh, P::Mesh, "Удалить грани", "Грани, у которых выбраны все три вершины; вершины остаются", "", when::faces, |a, x| a.confirm(t!("Удалить выбранные грани? Вершины останутся."), x, |a, _| a.remove_faces())),
     c(M::Mesh, P::Mesh, "Вывернуть грани", "Лицевая сторона выбранных граней становится изнанкой", "", when::faces, |a, _| a.turn_faces()),
     c(M::Mesh, P::Mesh, "Отделить в новый материал", "Выбранные грани уходят в новый материал с теми же свойствами", "", when::faces, |a, _| a.count_faces("Отделить в новый материал", |p, f| mesh::split_material(p, f).len())),
     c(M::Mesh, P::Mesh, "Отзеркалить сетку", "Копия выбранных вершин и граней с другой стороны, с привязкой к парным костям", "", when::vertices, |a, _| a.count_edit("Отзеркалить сетку", Sections::ALL, |p, v, _| mesh::mirror(p, v).vertices)),
-    c(M::Mesh, P::Mesh, "Удалить вырожденные грани", "Грани нулевой площади и с повторными вершинами — во всей модели", "", when::model, |a, x| a.confirm(t!("Удалить вырожденные грани?"), x, |a, _| if a.legacy() { a.remove_found("Удалить вырожденные грани", t!("Дефектные полигоны не найдены."), |p, _| mesh::degenerate_triangles(p)) } else { a.count_edit("Удалить вырожденные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::degenerate_triangles(p); mesh::remove_triangles(p, &bad) }); })),
+    c(M::Mesh, P::Mesh, "Удалить вырожденные грани", "Грани нулевой площади и с повторными вершинами — во всей модели", "", when::spoiled, |a, x| a.confirm(t!("Удалить вырожденные грани?"), x, |a, _| if a.legacy() { a.remove_found("Удалить вырожденные грани", t!("Дефектные полигоны не найдены."), classic::bad_faces) } else { a.count_edit("Удалить вырожденные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::degenerate_triangles(p); mesh::remove_triangles(p, &bad) }); })),
     c(M::Mesh, P::Mesh, "Удалить повторные грани", "Грани того же материала на тех же вершинах — во всей модели", "", when::model, |a, _| a.count_edit("Удалить повторные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::duplicate_triangles(p); mesh::remove_triangles(p, &bad) })),
     c(M::Mesh, P::Mesh, "Пересчитать нормали", "Нормали выбранных вершин — по их граням", "", when::vertices, |a, x| a.confirm(t!("Усреднить нормали выбранных вершин по граням?"), x, |a, _| { a.count_edit("Пересчитать нормали", Sections::VERTICES, |p, v, _| mesh::recompute_normals(p, v)); })).below(),
     c(M::Mesh, P::Mesh, "Сгладить нормали", "Общая нормаль у выбранных вершин, стоящих в одной точке", "", when::vertices, |a, _| a.soften_normals()),
@@ -458,7 +462,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Сбросить веса выбранных", "Выбранные вершины целиком переходят на кость 0", "", when::vertices, |a, x| a.confirm(t!("Сбросить веса выбранных вершин?"), x, |a, _| a.on_vertices("Сбросить веса выбранных", Sections::VERTICES, classic::reset_weights))),
     c(M::Classic, P::Mesh, "Выровнять вес кости", "Вес главной из выбранных костей у выбранных вершин становится одинаковым", "", when::vertices, |a, x| a.level_weight(true, x)),
     c(M::Classic, P::Mesh, "Приблизить вес кости к среднему", "То же, но не до конца: насколько — задаёт сила сглаживания", "", when::vertices, |a, x| a.level_weight(false, x)),
-    c(M::Classic, P::Mesh, "Сила сглаживания веса…", "Насколько вес приближается к среднему за один раз", "", when::always, |a, _| a.ask_leveling()),
+    c(M::Classic, P::Mesh, "Сила сглаживания веса…", "Насколько вес приближается к среднему за один раз", "", when::always, |a, _| if a.legacy() { a.ask_smoothing() } else { a.ask_leveling() }),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости", "Каждая выбранная вершина целиком переходит на кость, начало которой ближе", "", when::vertices, |a, _| a.bind_nearest(false)),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости по оси", "То же, но расстояние считается до всей кости, а не до её начала", "", when::vertices, |a, _| a.bind_nearest(true)),
     c(M::Classic, P::Core, "Границы видов на место", "Четыре вида снова одного размера", "", when::always, |a, _| a.old.cross = egui::vec2(0.5, 0.5)),

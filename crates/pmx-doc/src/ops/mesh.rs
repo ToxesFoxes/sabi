@@ -272,6 +272,48 @@ fn representatives(pmx: &Pmx, vertices: &[usize], distance: f32, compatible: imp
     merged
 }
 
+/// Кучки прежнего редактора: вокруг каждой ещё свободной вершины из `seeds` собираются
+/// свободные вершины из `among`, стоящие ближе `distance`. Она в кучке первая;
+/// одиночки не возвращаются.
+pub(crate) fn clusters(pmx: &Pmx, seeds: &[usize], among: impl IntoIterator<Item = usize>, distance: f32) -> Vec<Vec<usize>> {
+    let place = |v: usize| u32::try_from(v).ok().and_then(|v| position(pmx, v));
+    let cell = distance.max(1e-6);
+    let key = |p: Vec3| (p / cell).floor().to_array().map(|k| k as i64);
+    let mut grid: HashMap<[i64; 3], Vec<(usize, Vec3)>> = HashMap::new();
+    for (vertex, at) in among.into_iter().filter_map(|v| Some((v, place(v)?))) {
+        grid.entry(key(at)).or_default().push((vertex, at));
+    }
+    let mut taken = HashSet::new();
+    let mut found = Vec::new();
+    for &seed in seeds {
+        let Some(at) = place(seed).filter(|_| !taken.contains(&seed)) else { continue };
+        let mut near = std::collections::BTreeSet::new();
+        for n in 0..27 {
+            let step = [n % 3 - 1, n / 3 % 3 - 1, n / 9 - 1];
+            let home = key(at);
+            let Some(there) = grid.get(&[0, 1, 2].map(|k| home[k].saturating_add(step[k]))) else { continue };
+            let close = |(v, p): &&(usize, Vec3)| *v != seed && p.distance_squared(at) < distance * distance && !taken.contains(v);
+            near.extend(there.iter().filter(close).map(|(v, _)| *v));
+        }
+        if !near.is_empty() {
+            let cluster: Vec<usize> = std::iter::once(seed).chain(near).collect();
+            taken.extend(cluster.iter().copied());
+            found.push(cluster);
+        }
+    }
+    found
+}
+
+/// Общая нормаль у всех вершин каждой кучки.
+pub(crate) fn share_normals(pmx: &mut Pmx, clusters: &[Vec<usize>]) {
+    let mut normals = HashMap::new();
+    for cluster in clusters {
+        let sum: Vec3 = cluster.iter().map(|v| Vec3::from(pmx.vertices[*v].normal)).sum();
+        normals.extend(cluster.iter().map(|v| (*v, sum)));
+    }
+    set_normals(pmx, normals);
+}
+
 /// Что должно совпадать у вершин, чтобы их можно было слить.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeldMatch {
@@ -294,15 +336,21 @@ pub fn weld(pmx: &mut Pmx, vertices: &[usize], distance: f32, matching: WeldMatc
     let same_normal = |a: usize, b: usize| Vec3::from(pmx.vertices[a].normal).dot(Vec3::from(pmx.vertices[b].normal)) > 0.999;
     let merged =
         representatives(pmx, vertices, distance, |a, b| (!matching.uv || same_uv(a, b)) && (!matching.normal || same_normal(a, b)));
+    absorb(pmx, &merged, |[a, b, c]| a == b || b == c || a == c)
+}
+
+/// Заменить вершины другими (`merged`: кого — кем) и удалить их вместе с гранями,
+/// которые от этого стали лишними.
+pub(crate) fn absorb(pmx: &mut Pmx, merged: &HashMap<usize, usize>, spare: impl Fn([u32; 3]) -> bool) -> (Remap, Removal) {
     let mut collapsed = 0;
     if !merged.is_empty() {
         let kept = |v: u32| merged.get(&(v as usize)).map_or(v, |k| *k as u32);
-        rebuild(pmx, |_, [a, b, c], out| {
-            let (a, b, c) = (kept(a), kept(b), kept(c));
-            if a == b || b == c || a == c {
+        rebuild(pmx, |_, corners, out| {
+            let corners = corners.map(kept);
+            if spare(corners) {
                 collapsed += 1;
             } else {
-                out.extend_from_slice(&[a, b, c]);
+                out.extend_from_slice(&corners);
             }
         });
     }

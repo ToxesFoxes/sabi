@@ -31,6 +31,18 @@ fn failed(harness: &mut Harness<'_, App>, text: &str) {
     assert_eq!(harness.state().last_error(), None);
 }
 
+/// Окошко с полем: что в нём предложено, что набрать; дальше — «OK».
+fn typed(harness: &mut Harness<'_, App>, title: &str, offered: &str, text: &str) {
+    assert_eq!(harness.get_by_role_and_label(Role::TextInput, title).value().as_deref(), Some(offered));
+    harness.get_by_role_and_label(Role::TextInput, title).focus();
+    harness.run();
+    command_key(harness, Key::A);
+    harness.get_by_role_and_label(Role::TextInput, title).type_text(text);
+    harness.run();
+    assert_eq!(harness.get_by_role_and_label(Role::TextInput, title).value().as_deref(), Some(text));
+    press(harness, Role::Button, "OK");
+}
+
 /// Щёлкнуть в пустоте 3D-вида, чтобы клавиши относились к нему.
 fn enter_view(harness: &mut Harness<'_, App>) {
     let place = at(harness, [-9.0, 14.0, 0.0]);
@@ -327,13 +339,24 @@ fn old_menu_rows_ask_first_and_tell_the_result() {
     run(&mut harness, "Привязать к ближайшей кости");
     told(&mut harness, "4 вершин с применённым весом.");
     run(&mut harness, "Сгладить нормали");
+    typed(&mut harness, "Расстояние ближ верш", "0.001", "0.001");
     told(&mut harness, "Рядом с вершиной не найден");
     run(&mut harness, "Удалить повторы среди выбранных");
     agree(&mut harness, "Удалить повторяющиеся грани?");
     told(&mut harness, "Удалено полигонов: 1.");
+    // Дефектные ищут только среди выбранных граней.
+    let ctx = harness.ctx.clone();
+    assert!(!harness.state_mut().run_command("Удалить вырожденные грани", &ctx), "после удаления ничего не выбрано");
+    harness.state_mut().pick_vertices([0, 2, 3]);
+    run(&mut harness, "Удалить вырожденные грани");
+    agree(&mut harness, "Удалить вырожденные грани?");
+    told(&mut harness, "Дефектные полигоны не найдены.");
+    harness.state_mut().pick_vertices(0..4);
     run(&mut harness, "Удалить вырожденные грани");
     agree(&mut harness, "Удалить вырожденные грани?");
     told(&mut harness, "Удалено полигонов: 1.");
+    assert_eq!((harness.state().selected_faces().len(), harness.state().selected_vertices().len()), (0, 4));
+    harness.state_mut().pick_vertices(0..4);
     run(&mut harness, "Удалить вырожденные грани");
     agree(&mut harness, "Удалить вырожденные грани?");
     told(&mut harness, "Дефектные полигоны не найдены.");
@@ -482,4 +505,83 @@ fn the_camera_menu_sets_its_reset_place_at_once_and_asks_before_forgetting_it() 
     camera_row(&mut harness, 0, Some("Сброс"), "Сброс крепления");
     camera_row(&mut harness, 0, None, "Сброс");
     assert_eq!(place(&harness), first);
+}
+
+#[test]
+fn smoothing_rows_of_the_old_menu_ask_for_a_number_and_apply_it() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("числа", |p| {
+        for (n, v) in p.vertices.iter_mut().enumerate() {
+            v.skinning = Skinning::Bdef2 { bones: [0, 1], weight: if n == 0 { 1.0 } else { 0.2 } };
+        }
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let title = "Коэффициент сглаживания";
+    let weight = |h: &Harness<App>| pmx(h).vertices[0].skinning.clone();
+    let before = weight(&harness);
+    // Без кости или без вершин спрашивать нечего.
+    harness.state_mut().pick_vertices(0..4);
+    harness.state_mut().select(List::Bones, None);
+    run(&mut harness, "Сила сглаживания веса…");
+    assert_eq!(harness.state().asked(), None);
+    harness.state_mut().select(List::Bones, Some(0));
+    run(&mut harness, "Сила сглаживания веса…");
+    shot(&mut harness, "legacy_smoothing");
+    press(&mut harness, Role::Button, "Отмена");
+    run(&mut harness, "Сила сглаживания веса…");
+    typed(&mut harness, title, "0.0", "много");
+    assert_eq!((weight(&harness), harness.state().asked()), (before.clone(), None));
+    run(&mut harness, "Сила сглаживания веса…");
+    typed(&mut harness, title, "0.0", "1");
+    harness.run();
+    assert_ne!(weight(&harness), before, "число применяется сразу");
+    run(&mut harness, "Сила сглаживания веса…");
+    typed(&mut harness, title, "0.0", "0.0");
+}
+
+#[test]
+fn near_vertices_of_the_old_menu_are_found_by_the_typed_distance() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("рядом", |p| {
+        // Двойник первой вершины: другая развёртка и другая нормаль, как на шве.
+        p.vertices[0].normal = [1.0, 0.0, 0.0];
+        let mut twin = Vertex { normal: [0.0, 1.0, 0.0], uv: [0.7, 0.7], ..p.vertices[0].clone() };
+        twin.position[0] += 0.02;
+        p.vertices.push(twin);
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    let normals = |h: &Harness<App>| [0, 4].map(|v| pmx(h).vertices[v].normal);
+
+    harness.state_mut().pick_vertices([0]);
+    run(&mut harness, "Сгладить нормали");
+    typed(&mut harness, "Расстояние ближ верш", "0.001", "близко");
+    failed(&mut harness, "Ближайшая вершина неверна.");
+    // Отказ старый редактор понимает как согласие с предложенным.
+    run(&mut harness, "Сгладить нормали");
+    press(&mut harness, Role::Button, "Отмена");
+    told(&mut harness, "Рядом с вершиной не найден");
+    assert_eq!(*pmx(&harness), before);
+    run(&mut harness, "Сгладить нормали");
+    typed(&mut harness, "Расстояние ближ верш", "0.001", "0.1");
+    told(&mut harness, "2 в среднем нормалей у ближайших вершин.");
+    let [a, b] = normals(&harness);
+    assert!(a == b && a != before.vertices[0].normal, "соседа ищут среди всех вершин");
+    undo(&mut harness);
+
+    run(&mut harness, "Слить близкие вершины…");
+    assert_eq!(harness.state().asked(), None, "одной вершины мало");
+    harness.state_mut().pick_vertices(0..5);
+    run(&mut harness, "Слить близкие вершины…");
+    typed(&mut harness, "Наибольшее расстояние", "0.001", "-1");
+    failed(&mut harness, "Расстояние задано неверно.");
+    run(&mut harness, "Слить близкие вершины…");
+    typed(&mut harness, "Наибольшее расстояние", "0.001", "0.1");
+    harness.run();
+    let p = pmx(&harness);
+    assert_eq!(p.vertices.len(), 4, "шов слиянию не мешает");
+    assert!((p.vertices[0].position[0] - before.vertices[0].position[0] - 0.01).abs() < 1e-5, "вершина встаёт в середину");
+    assert_eq!(p.vertices[0].normal, a, "нормали усреднены");
 }

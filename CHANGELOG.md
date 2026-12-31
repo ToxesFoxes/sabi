@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: Smoothing Parameter applies the typed coefficient at once, Average Near Normals asks for the distance and looks for neighbours in the whole model, Join Near Vertices joins across UV seams in the middle of each group, and Delete Bad Faces looks only at the selected faces, as in PMX Editor.
 - Legacy look: each border of the four views can be dragged along its whole length, the side views keep their position when switched off and on, and their buttons carry the characters and colors of PMX Editor. The button that turns a side view around no longer moves the main camera.
 - Legacy look: the camera menu sets the reset position at once and only forgets it on request, and numpad 0 and 5 stand as close as in PMX Editor.
 - Legacy look: Mirror Model reflects the whole model and swaps left and right in names, Create Mirrored copies everything selected to the other side, Mirror Selection moves the paired bones, Create IK builds the chain from the selected bones, Connect adds operation bones, and the two neighbour commands for faces select what they did in PMX Editor.
