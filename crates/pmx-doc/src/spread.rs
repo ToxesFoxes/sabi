@@ -4,8 +4,8 @@
 //! Переносится не весь объект, а только те поля, которые отличаются от
 //! состояния до правки. У позиций, размеров и цветов — отдельно каждая
 //! составляющая, у флагов — отдельно каждый флаг: поставив одному телу
-//! высоту 10, остальным не навязывают его ширину. Имена, заметки и состав
-//! (звенья IK, содержимое морфа) не переносятся никогда.
+//! высоту 10, остальным не навязывают его ширину. Состав (звенья IK,
+//! содержимое морфа) не переносится никогда, имена и заметки — только через `spread_names`.
 
 use mmd_format::pmx::*;
 
@@ -123,21 +123,22 @@ fn soft_body(old: &SoftBody, new: &SoftBody, to: &mut SoftBody) {
     to.collision_mask = carry_bits(old.collision_mask, new.collision_mask, to.collision_mask, !0);
 }
 
+/// Применить перенос к каждому из `others` и посчитать изменившихся.
+fn each<T: Clone + PartialEq>(items: &mut [T], index: usize, others: &[usize], apply: impl Fn(&T, &mut T, usize)) -> usize {
+    let Some(new) = items.get(index).cloned() else { return 0 };
+    let mut changed = 0;
+    for &other in others {
+        let Some(item) = items.get_mut(other).filter(|_| other != index) else { continue };
+        let was = item.clone();
+        apply(&new, item, other);
+        changed += usize::from(*item != was);
+    }
+    changed
+}
+
 /// Перенести на объекты `others` те поля объекта `index`, которые изменились
 /// по сравнению с `before`. Возвращает, сколько объектов изменилось.
 pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
-    /// Применить перенос к каждому из `others` и посчитать изменившихся.
-    fn each<T: Clone + PartialEq>(items: &mut [T], index: usize, others: &[usize], apply: impl Fn(&T, &mut T, usize)) -> usize {
-        let Some(new) = items.get(index).cloned() else { return 0 };
-        let mut changed = 0;
-        for &other in others {
-            let Some(item) = items.get_mut(other).filter(|_| other != index) else { continue };
-            let was = item.clone();
-            apply(&new, item, other);
-            changed += usize::from(*item != was);
-        }
-        changed
-    }
     match before {
         Before::Material(old) => each(&mut pmx.materials, index, others, |new, to, _| material(old, new, to)),
         Before::Bone(old) => each(&mut pmx.bones, index, others, |new, to, target| bone(old, new, to, target)),
@@ -158,6 +159,16 @@ pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) ->
             }
             changed
         }
+    }
+}
+
+/// То же для имён и заметки: старый редактор раздавал выбранным и их.
+pub fn spread_names(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
+    match before {
+        Before::Material(old) => each(&mut pmx.materials, index, others, |new, to, _| {
+            carry!(old, new, to, name, name_en, memo);
+        }),
+        _ => 0,
     }
 }
 
@@ -228,5 +239,21 @@ mod tests {
         assert_eq!(pmx.materials[1].diffuse, [0.9, 0.8, 0.7, 0.25], "цвет остался своим, прозрачность перенесена");
         assert!(pmx.materials[1].flags.contains(MaterialFlags::DOUBLE_SIDED));
         assert_eq!(pmx.materials[1].texture, 4);
+    }
+
+    #[test]
+    fn names_and_memos_spread_only_when_asked_and_changed() {
+        let mut pmx = Pmx::default();
+        for n in 0..2 {
+            let own = |what: &str| format!("{what} {n}");
+            pmx.materials.push(Material { name: own("имя"), name_en: own("name"), memo: own("заметка"), ..Material::default() });
+        }
+        let was = before(&pmx, List::Materials, 0).unwrap();
+        pmx.materials[0].name = "общее".to_owned();
+        pmx.materials[0].memo = "одна на всех".to_owned();
+        assert_eq!(spread(&mut pmx, &was, 0, &[1]), 0);
+        assert_eq!(spread_names(&mut pmx, &was, 0, &[1]), 1);
+        let m = &pmx.materials[1];
+        assert_eq!((m.name.as_str(), m.name_en.as_str(), m.memo.as_str()), ("общее", "name 1", "одна на всех"));
     }
 }

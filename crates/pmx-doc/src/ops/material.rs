@@ -69,6 +69,26 @@ pub fn paste(pmx: &mut Pmx, from: &Material, parts: &[Part], to: &[usize]) -> us
     changed
 }
 
+/// Номер текстуры с таким путём; новая дописывается в таблицу.
+pub fn texture_number(pmx: &mut Pmx, path: &str) -> i32 {
+    let path = path.trim();
+    if path.is_empty() {
+        return NONE;
+    }
+    let same = |t: &String| t.replace('/', "\\").to_lowercase() == path.replace('/', "\\").to_lowercase();
+    let found = pmx.textures.iter().position(same).unwrap_or_else(|| {
+        pmx.textures.push(path.to_owned());
+        pmx.textures.len() - 1
+    });
+    found as i32
+}
+
+/// Номер общего toon по имени его файла.
+pub fn shared_toon(path: &str) -> Option<u8> {
+    let number = path.trim().to_lowercase().strip_prefix("toon")?.strip_suffix(".bmp")?.parse::<u8>().ok()?;
+    (1..=10).contains(&number).then(|| number - 1)
+}
+
 /// Объединить материалы: грани всех переходят в первый, свойства остаются его.
 /// Возвращает карту новых номеров; `None` — объединять нечего.
 pub fn merge(pmx: &mut Pmx, indices: &[usize]) -> Option<Remap> {
@@ -106,7 +126,7 @@ pub fn duplicate(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usize> {
         if !indices.contains(&index) {
             continue;
         }
-        let mut twins: std::collections::BTreeMap<u32, u32> = Default::default();
+        let mut twins = Twins::new();
         if what != Copy::Faces {
             for &v in own.iter().filter(|v| (**v as usize) < pmx.vertices.len()) {
                 let next = (pmx.vertices.len() + twins.len()) as u32;
@@ -121,21 +141,7 @@ pub fn duplicate(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usize> {
         }
         faces.extend(own.iter().map(|v| twins.get(v).copied().unwrap_or(*v)));
         if what == Copy::Everything {
-            for morph in &mut pmx.morphs {
-                match &mut morph.offsets {
-                    MorphOffsets::Vertex(rows) => {
-                        let copies: Vec<_> =
-                            rows.iter().filter_map(|r| Some(VertexOffset { vertex: *twins.get(&r.vertex)?, ..*r })).collect();
-                        rows.extend(copies);
-                    }
-                    MorphOffsets::Uv { offsets, .. } => {
-                        let copies: Vec<_> =
-                            offsets.iter().filter_map(|r| Some(UvOffset { vertex: *twins.get(&r.vertex)?, ..*r })).collect();
-                        offsets.extend(copies);
-                    }
-                    _ => {}
-                }
-            }
+            twin_rows(&mut pmx.morphs, &twins);
         }
         let mut copy = pmx.materials[index].clone();
         copy.name.push('+');
@@ -153,6 +159,57 @@ pub fn duplicate(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usize> {
     pmx.faces = faces;
     pmx.materials = materials;
     created
+}
+
+/// Двойники вершин: старый номер — новый.
+type Twins = std::collections::BTreeMap<u32, u32>;
+
+/// Повторить строки морфов для двойников вершин.
+fn twin_rows(morphs: &mut [Morph], twins: &Twins) {
+    for morph in morphs {
+        match &mut morph.offsets {
+            MorphOffsets::Vertex(rows) => {
+                let copies: Vec<_> = rows.iter().filter_map(|r| Some(VertexOffset { vertex: *twins.get(&r.vertex)?, ..*r })).collect();
+                rows.extend(copies);
+            }
+            MorphOffsets::Uv { offsets, .. } => {
+                let copies: Vec<_> = offsets.iter().filter_map(|r| Some(UvOffset { vertex: *twins.get(&r.vertex)?, ..*r })).collect();
+                offsets.extend(copies);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// То же по правилам старого редактора: копии встают в конец списка, «+» получает только японское
+/// имя, материалы без граней пропускаются, а общие вершины выбранных остаются общими и у копий.
+pub fn duplicate_to_end(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usize> {
+    let ranges = material_ranges(pmx);
+    let (first, mut end) = (ranges.len(), ranges.last().map_or(0, |r| r.end));
+    let vertices = pmx.vertices.len();
+    let mut twins = Twins::new();
+    for (index, range) in ranges.into_iter().enumerate().filter(|(i, r)| indices.contains(i) && !r.is_empty()) {
+        let mut own = pmx.faces[range].to_vec();
+        if what != Copy::Faces {
+            for v in own.iter_mut().filter(|v| (**v as usize) < vertices) {
+                *v = *twins.entry(*v).or_insert_with(|| {
+                    pmx.vertices.push(pmx.vertices[*v as usize].clone());
+                    pmx.vertices.len() as u32 - 1
+                });
+            }
+        }
+        let mut copy = pmx.materials[index].clone();
+        copy.name.push('+');
+        copy.index_count = own.len() as i32;
+        pmx.materials.push(copy);
+        let next = end + own.len();
+        pmx.faces.splice(end..end, own);
+        end = next;
+    }
+    if what == Copy::Everything {
+        twin_rows(&mut pmx.morphs, &twins);
+    }
+    (first..pmx.materials.len()).collect()
 }
 
 #[cfg(test)]
@@ -204,6 +261,26 @@ mod tests {
         assert_eq!(pmx.faces, [0, 1, 2, 9, 10, 11, 3, 4, 5, 12, 13, 14, 6, 7, 8]);
         let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { panic!() };
         assert_eq!(rows.iter().map(|r| r.vertex).collect::<Vec<_>>(), [4, 13]);
+    }
+
+    #[test]
+    fn the_old_editor_puts_copies_at_the_end() {
+        let mut pmx = model();
+        pmx.materials[1].name_en = "b".into();
+        pmx.materials.insert(1, Material { name: "пустой".into(), ..Default::default() });
+        // Второй и третий материалы делят вершину.
+        pmx.faces[6] = 4;
+        assert_eq!(duplicate_to_end(&mut pmx, &[1, 2, 3], Copy::Everything), [4, 5]);
+        assert_eq!(pmx.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["а", "пустой", "б", "в", "б+", "в+"]);
+        assert_eq!(pmx.materials[4].name_en, "b");
+        assert_eq!(pmx.faces, [0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 10, 11, 10, 12, 13]);
+        assert_eq!((pmx.vertices.len(), tinted(&pmx)), (14, 2));
+        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { panic!() };
+        assert_eq!(rows.iter().map(|r| r.vertex).collect::<Vec<_>>(), [4, 10]);
+
+        let mut pmx = model();
+        assert_eq!(duplicate_to_end(&mut pmx, &[0], Copy::Faces), [3]);
+        assert_eq!((pmx.vertices.len(), &pmx.faces[9..]), (9, &[0, 1, 2][..]));
     }
 
     #[test]
