@@ -284,11 +284,10 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     if let Dialog::Missing(question) = dialog
         && question.missing.accessory
         && legacy
+        && sabi_ui::native::message(&title, &lost(question), false).is_some()
     {
-        if sabi_ui::native::message(&title, &lost(question), false).is_some() {
-            replace_accessory(app, question);
-            return false;
-        }
+        replace_accessory(app, question);
+        return false;
     }
     if let Some(yes) = shown {
         if let Dialog::Box { ask, .. } = dialog
