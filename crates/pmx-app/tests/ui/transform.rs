@@ -1191,3 +1191,73 @@ fn the_side_of_the_transform_window_is_stretched_by_its_borders() {
     assert!((low[3].top() - before[3].top() - 60.0).abs() < 4.0);
     assert_eq!(low[2], before[2]);
 }
+
+#[test]
+fn the_transform_window_keeps_its_own_display_settings() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("трансформации-параметры");
+    let file = fixture.dir.join("ViewSetting").join("_TransView.vdt");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    let main = harness.state().look_text().replace("<BackColor>-1<", "<BackColor>-65536<");
+    assert!(harness.state_mut().put_look(&main));
+    run(&mut harness, "Трансформации");
+    let look = |harness: &Harness<'_, App>| harness.state().transform().unwrap().look_text();
+    let has = |harness: &Harness<'_, App>, row: &str| look(harness).contains(row);
+    for row in ["<BackColor>-1<", "<ShowVertexS>false<", "<ShowBone>true<", "<FloorShadow>true<", "<SelfShadow>false<"] {
+        assert!(has(&harness, row), "{row}: {}", look(&harness));
+    }
+
+    press(&mut harness, Role::Button, LOOK);
+    press(&mut harness, Role::Button, "Параметры отображения...");
+    press(&mut harness, Role::CheckBox, "Норм");
+    assert!(!file.exists());
+    press(&mut harness, Role::Button, "Файл");
+    press(&mut harness, Role::Button, "Сохранить");
+    press(&mut harness, Role::Button, "Да");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("<ShowNormal>true</ShowNormal>"), "{text}");
+    drop(harness);
+
+    // Файл ставится, когда окно открывают; выбирают в нём всё равно только кости.
+    fs::write(&file, text.replace("<BackColor>-1<", "<BackColor>-16777216<")).unwrap();
+    // Прежний вид программа уже запомнила.
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    run(&mut harness, "Трансформации");
+    assert!(has(&harness, "<ShowNormal>true<") && has(&harness, "<BackColor>-16777216<"));
+    assert!(!harness.state().look_text().contains("<ShowNormal>true<"));
+    assert!(is_on(&harness, Role::Button, "Трансформации: Кости") && !is_on(&harness, Role::Button, "Трансформации: Вершины"));
+}
+
+#[test]
+fn display_files_of_pmx_editor_are_read_and_written() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("параметры-файл");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    let app = harness.state_mut();
+    let usual = app.look_text();
+    let mut text = usual.clone();
+    for (name, from, to) in [
+        ("BackColor", "-1", "-14803426"),
+        ("ShowSolidBody", "false", "true"),
+        ("ShowJoint", "false", "true"),
+        ("ZFar", "100000", "1000"),
+        ("PerseOff", "false", "true"),
+        ("ShowState", "0", "4"),
+        ("MaterialType", "0", "1"),
+        ("FaceSColor", "-335597006", "2130706432"),
+        ("GridSize", "5", "2.5"),
+        ("EdgeEnable", "true", "false"),
+    ] {
+        let (was, now) = (format!("<{name}>{from}</{name}>"), format!("<{name}>{to}</{name}>"));
+        assert!(text.contains(&was), "{was}: {text}");
+        text = text.replace(&was, &now);
+    }
+    assert!(app.put_look(&text));
+    assert_eq!(app.look_text(), text);
+    // Чего в файле нет, то обычное.
+    assert!(app.put_look("<ViewSettingData></ViewSettingData>"));
+    assert!(app.look_text().contains("<ZFar>100000</ZFar>") && app.look_text().contains("<PerseOff>false</PerseOff>"));
+    assert!(!app.put_look("<Другое/>"));
+}

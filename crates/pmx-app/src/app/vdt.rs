@@ -1,0 +1,249 @@
+//! Параметры отображения в файлах PMX Editor: `.vdt` 3D-окна и окна «Трансформации», `.vdw` проигрывателя.
+
+use super::*;
+use crate::settings::{Display, OldMode};
+
+/// Папка таких файлов рядом с настройками и файл окна «Трансформации» в ней.
+const FOLDER: &str = "ViewSetting";
+const TRANSFORM_FILE: &str = "_TransView.vdt";
+
+/// Сглаживание: в одну точку на пиксель, в две, в четыре и так далее.
+const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
+
+/// Режимы показа в том порядке, в котором их нумерует PMX Editor.
+const MODES: [OldMode; 9] = [
+    OldMode::Solid,
+    OldMode::Flat,
+    OldMode::Wire,
+    OldMode::EdgeWire,
+    OldMode::SolidWire,
+    OldMode::Weight,
+    OldMode::WeightType,
+    OldMode::Uv,
+    OldMode::Uva,
+];
+
+/// Цвет в файле — целое число ARGB.
+pub(super) fn argb(color: [f32; 3]) -> i32 {
+    veiled(color, 1.0)
+}
+
+fn veiled([r, g, b]: [f32; 3], alpha: f32) -> i32 {
+    i32::from_be_bytes([alpha, r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+}
+
+pub(super) fn rgb(value: i32) -> [f32; 3] {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b].map(|v| f32::from(v) / 255.0)
+}
+
+/// Как сглаживание названо в файле.
+pub(super) fn sampling(show: &Display) -> String {
+    SAMPLINGS[if show.old.smooth { show.old.samples.max(1).ilog2().min(4) as usize } else { 0 }].to_owned()
+}
+
+/// Записать строки файла в том виде, в каком их писал PMX Editor.
+pub(super) fn written(rows: &[(&str, String)]) -> String {
+    let head = "<?xml version=\"1.0\"?>\r\n<ViewSettingData xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\r\n";
+    let body: String = rows.iter().map(|(name, value)| format!("  <{name}>{value}</{name}>\r\n")).collect();
+    format!("{head}{body}</ViewSettingData>")
+}
+
+/// Прочитанный файл; чего в нём нет, то обычное.
+pub(super) struct Tags<'t>(&'t str);
+
+impl<'t> Tags<'t> {
+    /// `None` — это не файл с параметрами.
+    pub fn read(text: &'t str) -> Option<Self> {
+        text.contains("<ViewSettingData").then_some(Self(text))
+    }
+
+    pub fn find(&self, name: &str) -> Option<&'t str> {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        let from = self.0.find(&open)? + open.len();
+        Some(self.0[from..].split(&close).next()?.trim())
+    }
+
+    pub fn num(&self, name: &str, usual: f32) -> f32 {
+        self.find(name).and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).unwrap_or(usual)
+    }
+
+    pub fn whole(&self, name: &str, usual: i32) -> i32 {
+        self.find(name).and_then(|v| v.parse().ok()).unwrap_or(usual)
+    }
+
+    pub fn flag(&self, name: &str, usual: bool) -> bool {
+        self.find(name).map_or(usual, |v| v == "true" || v == "1")
+    }
+
+    /// Поставить сглаживание. Чего видеокарта не держит, то его не меняет.
+    pub fn smooth(&self, show: &mut Display, known: &[u32]) {
+        let power = self.find("MultiSamples").map_or(Some(2), |v| SAMPLINGS.iter().position(|name| *name == v));
+        if let Some(samples) = power.map(|power| 1 << power).filter(|n| known.contains(n)) {
+            show.old.smooth = samples > 1;
+            show.old.samples = samples.max(2);
+        }
+    }
+}
+
+impl App {
+    /// Файл, в котором окно «Трансформации» держит свои параметры отображения.
+    pub(super) fn transform_look(&self) -> Option<PathBuf> {
+        let own = self.stage.as_ref().is_some_and(|s| !s.lead);
+        self.data_folder.as_ref().filter(|_| own).map(|folder| folder.join(FOLDER).join(TRANSFORM_FILE))
+    }
+
+    /// «Сохранить» окна параметров: у окна «Трансформации» свой файл, у остальных — настройки программы.
+    pub(super) fn keep_look(&mut self) {
+        match self.transform_look() {
+            Some(path) => {
+                let text = self.look_text();
+                self.write_look(&path, &text);
+            }
+            None => self.store_settings(),
+        }
+    }
+
+    pub(super) fn write_look(&mut self, path: &Path, text: &str) {
+        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        if let Err(e) = folder.and_then(|()| std::fs::write(path, text)) {
+            self.error = Some(format!("{}: {e}", file_name(path)));
+        }
+    }
+
+    /// Параметры отображения этого окна в виде файла `.vdt`.
+    pub fn look_text(&self) -> String {
+        let show = self.settings.show();
+        let old = &show.old;
+        let flat = self.camera.is_flat();
+        // Без перспективы дальняя граница в файле в сто раз ближе.
+        let far = old.depth[1] * if flat && old.auto_depth { 0.01 } else { 1.0 };
+        let mode = MODES.iter().position(|mode| *mode == old.mode).unwrap_or(0);
+        let [still, moving, both, chosen] = old.body_colors.map(argb);
+        written(&[
+            ("BackColor", argb(show.background.unwrap_or([1.0; 3])).to_string()),
+            ("AmbientColor", argb(old.ambient).to_string()),
+            ("LightColor", argb(show.light_color).to_string()),
+            ("LightDirX", show.light[0].to_string()),
+            ("LightDirY", show.light[1].to_string()),
+            ("LightDirZ", show.light[2].to_string()),
+            ("ShowBone", self.show_bones.to_string()),
+            ("ShowVertex", show.points.to_string()),
+            ("ShowVertexS", show.marks.to_string()),
+            ("ShowBoneUV", show.hidden_bones.to_string()),
+            ("ShowFaceS", old.faces.to_string()),
+            ("ShowNormal", show.normals.to_string()),
+            ("ShowNormalS", old.chosen_normals.to_string()),
+            ("ShowBody", self.show_bodies.to_string()),
+            ("ShowSolidBody", old.solids.to_string()),
+            ("ShowJoint", self.show_joints.to_string()),
+            ("WeightMapEnable", old.weight_colors.to_string()),
+            ("WeightMapVertex", old.weighted_only.to_string()),
+            ("WeightMapOutColor", argb(old.none_color).to_string()),
+            ("WeightMapColorHigh", argb([1.0, 0.0, 0.0]).to_string()),
+            ("WeightMapColorLow", argb([0.0, 0.0, 1.0]).to_string()),
+            ("FrontVertex", self.vertex_tools.facing_only.to_string()),
+            ("FrontVertexOnFace", old.front_by_face.to_string()),
+            ("ViewSize", "1".to_owned()),
+            ("ViewY", show.fov.to_string()),
+            ("ZNear", old.depth[0].to_string()),
+            ("ZFar", far.to_string()),
+            ("PerseOff", flat.to_string()),
+            ("PerseChangeZFar", old.auto_depth.to_string()),
+            ("ShowAxis", self.show_grid.to_string()),
+            ("BackShowGridAxis", old.grid_behind.to_string()),
+            ("GridSize", old.grid_step.to_string()),
+            ("SelfShadow", show.self_shadow.to_string()),
+            ("FloorShadow", show.ground_shadow.to_string()),
+            ("MultiSamples", sampling(show)),
+            ("MaterialType", i32::from(!old.shaded).to_string()),
+            ("ShowState", mode.to_string()),
+            ("UVAObject", old.uva.to_string()),
+            ("UVAWFix1", old.fixed_w.to_string()),
+            ("PointSize", show.dot_size.to_string()),
+            ("PointColor", argb(show.dot_color).to_string()),
+            ("PointSColor", argb(show.mark_color).to_string()),
+            ("FaceSColor", veiled(old.face_color, old.face_alpha).to_string()),
+            ("NormalLength", show.normal_length.to_string()),
+            ("NormalColor", argb(old.normal_color).to_string()),
+            ("NormalSColor", argb(old.chosen_normal_color).to_string()),
+            ("BodyColor", still.to_string()),
+            ("Body2Color", moving.to_string()),
+            ("Body3Color", both.to_string()),
+            ("BodySColor", chosen.to_string()),
+            ("BodyAxisSize", old.body_axes.to_string()),
+            ("JointSColor", argb(old.joint_color).to_string()),
+            ("JointSize", old.joint_size.to_string()),
+            ("ToonMode", old.toon.to_string()),
+            ("Sphere", old.sphere.to_string()),
+            ("EdgeEnable", self.show_edges.to_string()),
+            ("EdgeSize", show.edge_scale.to_string()),
+            ("EdgeColor", argb([0.0; 3]).to_string()),
+            ("WireColor", argb(show.wire_color).to_string()),
+        ])
+    }
+
+    /// Поставить параметры из файла `.vdt`. `false` — это не тот файл.
+    pub fn put_look(&mut self, text: &str) -> bool {
+        let Some(tags) = Tags::read(text) else { return false };
+        let usual = Display::classic();
+        let color = |name: &str, usual: [f32; 3]| rgb(tags.whole(name, argb(usual)));
+        let known = self.sample_counts();
+        let (flat, auto) = (tags.flag("PerseOff", false), tags.flag("PerseChangeZFar", true));
+        let show = self.settings.show_mut();
+        show.background = Some(color("BackColor", [1.0; 3]));
+        show.light_color = color("LightColor", usual.light_color);
+        show.light = [tags.num("LightDirX", -0.5), tags.num("LightDirY", -1.0), tags.num("LightDirZ", 0.5)];
+        show.fov = tags.num("ViewY", usual.fov).clamp(1.0, 180.0);
+        (show.points, show.marks) = (tags.flag("ShowVertex", false), tags.flag("ShowVertexS", true));
+        show.hidden_bones = tags.flag("ShowBoneUV", false);
+        show.normals = tags.flag("ShowNormal", false);
+        show.dot_size = tags.num("PointSize", usual.dot_size).clamp(0.1, 100.0);
+        show.mark_size = show.dot_size;
+        show.dot_color = color("PointColor", usual.dot_color);
+        show.mark_color = color("PointSColor", usual.mark_color);
+        show.normal_length = tags.num("NormalLength", usual.normal_length);
+        show.wire_color = color("WireColor", usual.wire_color);
+        show.edge_scale = tags.num("EdgeSize", 1.0).max(0.0);
+        (show.self_shadow, show.ground_shadow) = (tags.flag("SelfShadow", false), tags.flag("FloorShadow", true));
+        tags.smooth(show, &known);
+        let (old, usual) = (&mut show.old, usual.old);
+        old.ambient = color("AmbientColor", usual.ambient);
+        old.faces = tags.flag("ShowFaceS", false);
+        old.chosen_normals = tags.flag("ShowNormalS", false);
+        old.solids = tags.flag("ShowSolidBody", false);
+        old.weight_colors = tags.flag("WeightMapEnable", false);
+        old.weighted_only = tags.flag("WeightMapVertex", false);
+        old.none_color = color("WeightMapOutColor", usual.none_color);
+        old.front_by_face = tags.flag("FrontVertexOnFace", true);
+        let near = tags.num("ZNear", 1.0).max(0.001);
+        let far = tags.num("ZFar", 100_000.0) * if flat && auto { 100.0 } else { 1.0 };
+        (old.depth, old.auto_depth) = ([near, far.max(near * 1.01)], auto);
+        old.grid_behind = tags.flag("BackShowGridAxis", false);
+        old.grid_step = tags.num("GridSize", usual.grid_step).clamp(0.5, 50.0);
+        old.shaded = tags.whole("MaterialType", 0) == 0;
+        old.mode = usize::try_from(tags.whole("ShowState", 0)).ok().and_then(|at| MODES.get(at)).copied().unwrap_or_default();
+        old.uva = tags.whole("UVAObject", 0).clamp(0, 3) as usize;
+        old.fixed_w = tags.flag("UVAWFix1", false);
+        let veil = veiled(usual.face_color, usual.face_alpha);
+        let face = tags.whole("FaceSColor", veil);
+        (old.face_color, old.face_alpha) = (rgb(face), f32::from(face.to_be_bytes()[0]) / 255.0);
+        old.normal_color = color("NormalColor", usual.normal_color);
+        old.chosen_normal_color = color("NormalSColor", usual.chosen_normal_color);
+        for (at, name) in ["BodyColor", "Body2Color", "Body3Color", "BodySColor"].into_iter().enumerate() {
+            old.body_colors[at] = color(name, usual.body_colors[at]);
+        }
+        old.body_axes = tags.num("BodyAxisSize", usual.body_axes).max(0.0);
+        old.joint_color = color("JointSColor", usual.joint_color);
+        old.joint_size = tags.num("JointSize", usual.joint_size).max(0.0);
+        old.toon = tags.whole("ToonMode", 1).clamp(0, 2) as u8;
+        old.sphere = tags.flag("Sphere", true);
+        let fov = show.fov;
+        self.show_bones = tags.flag("ShowBone", true);
+        (self.show_bodies, self.show_joints) = (tags.flag("ShowBody", false), tags.flag("ShowJoint", false));
+        (self.show_grid, self.show_edges) = (tags.flag("ShowAxis", true), tags.flag("EdgeEnable", true));
+        self.vertex_tools.facing_only = tags.flag("FrontVertex", false);
+        self.camera.set_flat_classic(flat, fov);
+        true
+    }
+}

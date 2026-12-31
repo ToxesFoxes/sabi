@@ -556,11 +556,15 @@ impl App {
             child.view.tool = SelectTool::Ring;
             child.tab = Tab::Bones;
             child.old.handle.size = 0.7;
-            let show = child.settings.show_mut();
-            (show.points, show.marks, show.old.faces) = (false, false, false);
-            (show.ground_shadow, show.self_shadow) = (true, false);
+            // Параметры главного окна сюда не переходят: у этого свои, и хранит оно их в своём файле.
+            let usual = crate::settings::Display { marks: false, ..crate::settings::Display::classic() };
+            *child.settings.show_mut() = usual;
+            (child.show_grid, child.show_edges) = (true, true);
             child.stage = Some(Box::default());
             child.data_folder = self.data_folder.clone();
+            if let Some(text) = child.transform_look().and_then(|path| std::fs::read_to_string(path).ok()) {
+                child.put_look(&text);
+            }
             child.copy_model(model, true);
             self.transform = Some(Box::new(child));
         } else if let Some(child) = self.transform.as_mut().filter(|child| child.stage.as_ref().is_some_and(|s| !s.shown))

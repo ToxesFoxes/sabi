@@ -158,7 +158,7 @@ impl App {
                     self.error = Some(e.to_string());
                 }
             }
-            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| a.store_settings()),
+            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| a.keep_look()),
             4 => {
                 *self.settings.show_mut() = Display::classic();
                 (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);

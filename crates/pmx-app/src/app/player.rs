@@ -12,6 +12,7 @@ use pmx_render::glam::Mat3;
 use super::form::player::Windows;
 use super::legacy::{SUBMENU, menu_row, split, titled};
 use super::stage::{Fix, Stage};
+use super::vdt::{Tags, argb, rgb, sampling, written};
 use super::*;
 use crate::settings::Display;
 
@@ -1088,28 +1089,12 @@ fn view_dialog() -> sabi_ui::files::FileDialog {
     sabi_ui::files::FileDialog::new().add_filter(t!("Файлы конфигурации VMDView"), &["vdw"]).add_filter(t!("Все файлы"), &["*"])
 }
 
-/// Цвет в файле — целое число ARGB.
-fn argb([r, g, b]: [f32; 3]) -> i32 {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    i32::from_be_bytes([255, byte(r), byte(g), byte(b)])
-}
-
-fn rgb(value: i32) -> [f32; 3] {
-    let [_, r, g, b] = value.to_be_bytes();
-    [r, g, b].map(|v| f32::from(v) / 255.0)
-}
-
 const SHADOW_SIDES: [u32; 4] = [512, 1024, 2048, 4096];
-/// Сглаживание в файле параметров: в одну точку на пиксель, в две, в четыре и так далее.
-const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
 
 impl App {
     fn write_view(&mut self, path: &Path) {
         let text = self.view_text();
-        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-        if let Err(e) = folder.and_then(|()| std::fs::write(path, text)) {
-            self.error = Some(format!("{}: {e}", file_name(path)));
-        }
+        self.write_look(path, &text);
     }
 
     /// Параметры отображения в том виде, в каком их писал PMX Editor.
@@ -1130,7 +1115,7 @@ impl App {
             ("ViewY", show.fov.to_string()),
             ("ZNear", old.depth[0].to_string()),
             ("ZFar", old.depth[1].to_string()),
-            ("MultiSamples", SAMPLINGS[if old.smooth { old.samples.max(1).ilog2().min(4) as usize } else { 0 }].to_owned()),
+            ("MultiSamples", sampling(show)),
             ("ToonMode", old.toon.to_string()),
             ("Sphere", old.sphere.to_string()),
             ("EdgeSize", show.edge_scale.to_string()),
@@ -1161,27 +1146,16 @@ impl App {
             ("ShadowRegionSize", shadow.range.to_string()),
             ("MaterialType", old.shaded.to_string()),
         ];
-        let head = "<?xml version=\"1.0\"?>\r\n<ViewSettingData xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\r\n";
-        let body: String = rows.iter().map(|(name, value)| format!("  <{name}>{value}</{name}>\r\n")).collect();
-        format!("{head}{body}</ViewSettingData>")
+        written(&rows)
     }
 
     /// Прочитать такие параметры; чего в файле нет, то становится обычным. `false` — это не тот файл.
     pub fn put_view(&mut self, text: &str) -> bool {
-        if !text.contains("<ViewSettingData") {
-            return false;
-        }
-        let find = |name: &str| {
-            let (open, close) = (format!("<{name}>"), format!("</{name}>"));
-            let from = text.find(&open)? + open.len();
-            Some(text[from..].split(&close).next()?.trim())
-        };
-        let num = |name: &str, usual: f32| find(name).and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).unwrap_or(usual);
-        let whole = |name: &str, usual: i32| find(name).and_then(|v| v.parse().ok()).unwrap_or(usual);
-        let flag = |name: &str, usual: bool| find(name).map_or(usual, |v| v == "true" || v == "1");
-        // Чего видеокарта не держит, то не меняет сглаживания.
-        let power = find("MultiSamples").map_or(Some(2), |v| SAMPLINGS.iter().position(|name| *name == v));
-        let samples = power.map(|power| 1 << power).filter(|n| self.sample_counts().contains(n));
+        let Some(tags) = Tags::read(text) else { return false };
+        let num = |name: &str, usual: f32| tags.num(name, usual);
+        let whole = |name: &str, usual: i32| tags.whole(name, usual);
+        let flag = |name: &str, usual: bool| tags.flag(name, usual);
+        let known = self.sample_counts();
         let show = self.settings.show_mut();
         show.background = Some(rgb(whole("BackColor", -16_777_216)));
         show.light_color = rgb(whole("LightColor", -8_421_505));
@@ -1190,13 +1164,10 @@ impl App {
         show.edge_scale = num("EdgeSize", 1.0);
         show.self_shadow = flag("SelfShadow", false);
         show.ground_shadow = flag("FloorShadow", false);
+        tags.smooth(show, &known);
         let old = &mut show.old;
         old.ambient = rgb(whole("AmbientColor", -1));
         old.depth = [num("ZNear", 1.0).max(1e-3), num("ZFar", 100_000.0).max(1.0)];
-        if let Some(samples) = samples {
-            old.smooth = samples > 1;
-            old.samples = samples.max(2);
-        }
         old.toon = whole("ToonMode", 1).clamp(0, 2) as u8;
         old.sphere = flag("Sphere", true);
         old.shaded = flag("MaterialType", true);

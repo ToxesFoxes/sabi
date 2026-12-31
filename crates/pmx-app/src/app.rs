@@ -31,6 +31,7 @@ mod select;
 mod stage;
 mod timeline;
 mod updates;
+mod vdt;
 mod view;
 mod windows;
 
