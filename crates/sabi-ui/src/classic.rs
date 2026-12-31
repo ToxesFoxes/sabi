@@ -651,6 +651,30 @@ impl<'a, C> Classic<'a, C> {
     }
 }
 
+/// За что взяли полосу прокрутки.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Arrow(f32),
+    Track(f32),
+    /// Где нажали и сколько от начала бегунка.
+    Thumb {
+        from: f32,
+        grab: f32,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct Hold {
+    part: Part,
+    /// Когда сделать следующий шаг.
+    next: f64,
+    /// Бегунок уже повели.
+    led: bool,
+}
+
+/// Через сколько секунд шаг полосы прокрутки повторяется в первый раз и потом.
+const REPEAT: (f64, f64) = (0.4, 0.05);
+
 /// Галочка или кружок выбора.
 fn tick(painter: &egui::Painter, mark: Rect, on: bool, enabled: bool, hot: bool, round: bool) {
     let fill = match (on, enabled) {
@@ -742,7 +766,8 @@ impl<C> Classic<'_, C> {
         (response, moved)
     }
 
-    /// Полоса прокрутки: `span` — видно, `total` — всего. Возвращает новое начало.
+    /// Полоса прокрутки Windows: `span` — видно, `total` — всего. Возвращает новое начало. Стрелка сдвигает
+    /// на строку, щелчок мимо бегунка — на страницу; если держать кнопку, шаг повторяется.
     pub fn scrollbar(&mut self, name: &str, rect: Rect, first: f32, span: f32, total: f32) -> Option<f32> {
         let id = own(self.ui.ctx(), ("прокрутка", name));
         let upright = rect.height() > rect.width();
@@ -765,43 +790,41 @@ impl<C> Classic<'_, C> {
                 self.ui.painter().add(Shape::convex_polygon(shape, Color32::from_gray(133), Stroke::NONE));
             }
         }
-        if length > 60.0
-            && response.clicked()
-            && let Some(at) = response.interact_pointer_pos().map(along)
-            && (at < 12.0 || at > length - 12.0)
-        {
-            self.ui.data_mut(|d| d.remove::<f32>(id));
-            return Some((first + if at < 12.0 { -1.0 } else { 1.0 }).max(0.0));
-        }
-        if length > 60.0
-            && self
-                .ui
-                .input(|i| i.pointer.press_origin())
-                .filter(|p| rect.contains(*p))
-                .map(along)
-                .is_some_and(|at| at < 12.0 || at > length - 12.0)
-        {
-            return None;
-        }
         let bar = if upright {
             Rect::from_min_size(pos2(rect.center().x - half, rect.top() + start), vec2(half * 2.0, thumb))
         } else {
             Rect::from_min_size(pos2(rect.left() + start, rect.center().y - half), vec2(thumb, half * 2.0))
         };
         self.ui.painter().rect_filled(bar.shrink2(if upright { vec2(0.0, 2.0) } else { vec2(2.0, 0.0) }), half, Color32::from_gray(133));
-        let pointer = response.interact_pointer_pos()?;
-        let along = if upright { pointer.y - rect.top() } else { pointer.x - rect.left() };
-        if response.drag_started() || response.is_pointer_button_down_on() && !response.dragged() {
-            // Щелчок мимо бегунка ставит его серединой под указатель.
-            let grab = if (start..start + thumb).contains(&along) { along - start } else { thumb * 0.5 };
-            if self.ui.data(|d| d.get_temp::<f32>(id)).is_none() {
-                self.ui.data_mut(|d| d.insert_temp(id, grab));
+        let at = along(response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on())?);
+        let (pressed, now) = self.ui.input(|i| (i.pointer.primary_pressed(), i.time));
+        let part = match at {
+            _ if length > 60.0 && at < 12.0 => Part::Arrow(-1.0),
+            _ if length > 60.0 && at > length - 12.0 => Part::Arrow(1.0),
+            _ if at < start => Part::Track(-1.0),
+            _ if at >= start + thumb => Part::Track(1.0),
+            _ => Part::Thumb { from: at, grab: at - start },
+        };
+        let held = if pressed { Hold { part, next: now, led: false } } else { self.ui.data(|d| d.get_temp::<Hold>(id))? };
+        let (mut next, mut led) = (held.next, held.led);
+        let moved = match held.part {
+            // Пока бегунок только взяли, он стоит.
+            Part::Thumb { from, grab } => {
+                led |= at != from;
+                (led && room > 0.0 && length > thumb).then(|| ((at - grab) / (length - thumb)).clamp(0.0, 1.0) * room)
             }
-        }
-        let grab: f32 = self.ui.data(|d| d.get_temp(id)).unwrap_or(thumb * 0.5);
-        if response.drag_stopped() || response.clicked() {
-            self.ui.data_mut(|d| d.remove::<f32>(id));
-        }
-        (room > 0.0 && length > thumb).then(|| ((along - grab) / (length - thumb)).clamp(0.0, 1.0) * room)
+            // Шаг повторяется, пока указатель остаётся там, где нажали.
+            Part::Arrow(sign) | Part::Track(sign) => {
+                let due = now >= next;
+                if due {
+                    next = now + if pressed { REPEAT.0 } else { REPEAT.1 };
+                }
+                self.ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
+                let step = if matches!(held.part, Part::Arrow(_)) { sign } else { sign * span };
+                (due && part == held.part).then(|| (first + step).max(0.0))
+            }
+        };
+        self.ui.data_mut(|d| d.insert_temp(id, Hold { next, led, ..held }));
+        moved
     }
 }

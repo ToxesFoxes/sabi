@@ -196,7 +196,8 @@ fn window(app: &mut App, ui: &mut Ui) {
     let bar = c.at(l + 2.0, 0.0, 6.0, bottom);
     c.ui.painter().rect(bar, 0.0, Color32::from_gray(220), Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
     let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-    if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged()) {
+    app.timeline.count_presses(c.ui);
+    if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged() && !app.timeline.twice) {
         // MMD ставит край разделителя прямо под указатель и помнит не точки, а долю ширины окна.
         app.settings.split = (at.x - area.left()).floor().max(NARROWEST).min(w - 5.0).max(1.0) / w;
     }
@@ -284,6 +285,9 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     c.middle = false;
     if let Some(frame) = frame {
         app.go(frame.unwrap_or(0) as f32);
+    } else if c.last.as_ref().is_some_and(|field| field.lost_focus()) && c.ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // Enter ставит на кадр заново, даже если число прежнее.
+        app.go(app.studio.frame());
     }
 
     // Белое поле с волной звука.
@@ -317,15 +321,18 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     let names = c.at(7.0, 161.0, 89.0, cells.height());
     c.ui.painter().rect_filled(cells.union(names).expand(1.0), 0.0, Color32::BLACK);
     timeline::show(app, c.ui, header, names, cells, &look);
-    let fits = app.timeline.rows_shown as f32;
+    // Страница прокрутки MMD чуть короче видимого.
+    let page = ((cells.height() - 3.0) / 14.0).floor();
     // Бегунок MMD доходит до того, что на месте первой едущей строки стоит последняя.
     let movable = app.timeline.movable as f32;
-    let reach = (movable - 1.0).max(0.0) + fits;
-    if let Some(row) = c.scrollbar(t!("строки"), c.at(l - 17.0, 162.0, 16.0, h - 410.0), app.timeline.row, fits, reach) {
+    let reach = (movable - 1.0).max(0.0) + page;
+    if let Some(row) = c.scrollbar(t!("строки"), c.at(l - 17.0, 162.0, 16.0, h - 410.0), app.timeline.row, page, reach) {
         app.timeline.row = row.round();
     }
-    let span = cells.width() / 13.0;
-    let last = (app.studio.project.last_frame() as f32 + span * 0.5).max(app.timeline.first + span);
+    // За последним ключом MMD оставляет ещё двадцать кадров, а нынешний кадр всегда можно поставить посередине.
+    let span = ((cells.width() + 32.0) / 13.0).floor();
+    let last =
+        (app.timeline.first + span).max(app.studio.project.last_frame() as f32 + 20.0).max(app.studio.frame() + (span * 0.5).floor());
     if let Some(first) = c.scrollbar(t!("кадры"), c.at(97.0, h - 247.0, l - 114.0, 16.0), app.timeline.first, span, last) {
         app.timeline.first = first.floor();
     }

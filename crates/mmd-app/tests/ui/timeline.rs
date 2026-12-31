@@ -306,6 +306,7 @@ fn cells_of_the_old_timeline_stand_where_those_of_mmd_do() {
     assert_eq!(corner.x, 96.0);
     let at = |x: f32, row: f32| pos2(x + 0.5, corner.y + row * 14.0 + 7.0);
     let tap = |h: &mut Harness<App>, at: Pos2| {
+        rest(h);
         pull(h, at, at);
         chosen(h, Channel::Bone(0))
     };
@@ -364,4 +365,249 @@ fn the_old_timeline_is_drawn_as_in_mmd() {
     let plain = corner.y + 14.0 + 1.0;
     assert_eq!(dark(7..18, plain), 0);
     assert!(dark(18..23, plain) > 0, "имя «показ»");
+}
+
+/// Нажать левую кнопку и сразу ещё раз: двойной щелчок Windows.
+fn twice(h: &mut Harness<App>, at: Pos2) {
+    rest(h);
+    for _ in 0..2 {
+        h.drag_at(at);
+        h.step();
+        h.drop_at(at);
+        h.step();
+    }
+    h.step();
+}
+
+/// Щелчок левой кнопкой с Shift или без него.
+fn tap(h: &mut Harness<App>, at: Pos2, shift: bool) {
+    rest(h);
+    let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+    h.hover_at(at);
+    for pressed in [true, false] {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        h.step();
+    }
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+}
+
+/// Точка строки шкалы: `x` от левого края окна.
+fn spot(h: &Harness<App>, x: f32, row: f32) -> Pos2 {
+    pos2(x, cells(h).top() + (row + 0.5) * 14.0)
+}
+
+#[test]
+fn names_of_the_old_timeline_answer_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("имена строк");
+    let mut h = with_model(&folder, Look::Legacy);
+    let lit = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        (m.selected.clone(), m.morph_rows.clone(), m.show_row)
+    };
+    let open = |h: &Harness<App>| h.state().studio().model().unwrap().open.clone();
+    let none = (vec![false; 3], vec![false; 4], false);
+    // Строки: center, показ, лицо, тело. Полоса слева знает одни группы.
+    let before = lit(&h);
+    let at = spot(&h, 12.0, 1.0);
+    tap(&mut h, at, false);
+    assert_eq!(lit(&h), before, "у строки без группы полоса молчит");
+    // Shift у группы меняет каждую кость саму по себе.
+    h.state_mut().studio_mut().select_bones(|b| b == 1, false);
+    let at = spot(&h, 50.0, 3.0);
+    tap(&mut h, at, true);
+    assert_eq!(lit(&h).0, [false, false, true]);
+    h.state_mut().studio_mut().select_morphs(&[0, 2], false);
+    let at = spot(&h, 50.0, 2.0);
+    tap(&mut h, at, true);
+    assert_eq!(lit(&h).1, [false, true, false, true]);
+    // Ниже всех строк щелчок снимает выбор, а с Shift — нет.
+    let below = spot(&h, 50.0, 20.0);
+    tap(&mut h, below, true);
+    assert_eq!(lit(&h).1, [false, true, false, true]);
+    tap(&mut h, below, false);
+    assert_eq!(lit(&h), none);
+    // Второй щелчок двойного пропадает.
+    let plus = spot(&h, 12.0, 3.0);
+    twice(&mut h, plus);
+    assert_eq!(open(&h), [false, true]);
+    tap(&mut h, plus, false);
+    assert_eq!(open(&h), [false, false]);
+    // У сцены то же.
+    run(&mut h, Command::ToStage);
+    let rows = |h: &Harness<App>| h.state().studio().stage_rows.clone();
+    let at = spot(&h, 12.0, 1.0);
+    tap(&mut h, at, false);
+    assert_eq!(rows(&h), [Channel::Camera]);
+    tap(&mut h, below, false);
+    assert!(rows(&h).is_empty());
+}
+
+#[test]
+fn a_playing_scene_leaves_the_old_timeline_deaf() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("шкала играет");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    write(&mut h, 3000.0);
+    h.state_mut().studio_mut().seek(0.0);
+    h.state_mut().studio_mut().clear_key_selection();
+    run(&mut h, Command::Play);
+    let key = pos2(171.0, cells(&h).top() + 7.0);
+    tap(&mut h, key, false);
+    assert!(chosen(&h, Channel::Bone(0)).is_empty());
+    let number = pos2(97.0 + 13.0 * 20.0, cells(&h).top() - 8.0);
+    let first = h.state().timeline_first();
+    tap(&mut h, number, false);
+    assert!(h.state().is_playing());
+    assert_eq!(h.state().timeline_first(), first);
+    let name = spot(&h, 50.0, 1.0);
+    tap(&mut h, name, false);
+    assert!(h.state().studio().model().unwrap().show_row, "имена строк отвечают и тогда");
+    run(&mut h, Command::Play);
+    tap(&mut h, key, false);
+    assert_eq!(chosen(&h, Channel::Bone(0)), [5]);
+}
+
+#[test]
+fn a_second_quick_press_on_a_key_is_lost() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("двойной щелчок");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    let key = pos2(171.0, cells(&h).top() + 7.0);
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    twice(&mut h, key);
+    assert_eq!(chosen(&h, Channel::Bone(0)), [5]);
+    rest(&mut h);
+    h.drag_at(key);
+    h.step();
+    h.drop_at(key);
+    h.step();
+    assert!(chosen(&h, Channel::Bone(0)).is_empty(), "неспешный щелчок гасит ключ");
+}
+
+#[test]
+fn scroll_bars_of_the_old_timeline_are_those_of_windows() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("прокрутка шкалы");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 500.0);
+    h.state_mut().go(0.0);
+    (0..2).for_each(|_| h.step());
+    let first = |h: &Harness<App>| h.state().timeline_first();
+    let (left, right, y) = (cells(&h).left() + 1.0, cells(&h).right(), cells(&h).bottom() + 9.0);
+    let press = |h: &mut Harness<App>, x: f32, steps: usize| {
+        rest(h);
+        h.drag_at(pos2(x, y));
+        (0..steps).for_each(|_| h.step());
+        let now = first(h);
+        h.drop_at(pos2(x, y));
+        (0..2).for_each(|_| h.step());
+        now
+    };
+    // Мимо бегунка — страница: столько кадров, сколько видно.
+    let page = ((right - left + 32.0) / 13.0).floor();
+    assert_eq!(press(&mut h, right - 40.0, 2), page);
+    assert_eq!(press(&mut h, left + 14.0, 2), 0.0);
+    // Стрелка отвечает на нажатие и, если её держать, повторяет шаг.
+    assert_eq!(press(&mut h, right - 5.0, 2), 1.0);
+    let far = press(&mut h, right - 5.0, 60);
+    assert!((8.0..=16.0).contains(&far), "за секунду ушли до {far}");
+    // Правый край — через двадцать кадров после последнего ключа.
+    h.state_mut().go(0.0);
+    (0..2).for_each(|_| h.step());
+    pull(&mut h, pos2(left + 16.0, y), pos2(right + 60.0, y));
+    assert_eq!(first(&h), 520.0 - page);
+}
+
+#[test]
+fn a_jump_of_the_old_look_seats_the_scene_anew() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("переход на кадр");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 300.0);
+    h.state_mut().go(100.0);
+    (0..2).for_each(|_| h.step());
+    // Середина — усечённое (L - 84) / 26, а клетки кончаются в девятнадцати точках от разделителя.
+    let half = |h: &Harness<App>| ((cells(h).right() + 19.0 - 84.0) / 26.0).floor();
+    for split in [431.0, 435.0, 445.0, 451.0] {
+        let now = cells(&h).right() + 21.0;
+        pull(&mut h, pos2(now, 400.0), pos2(split, 400.0));
+        rest(&mut h);
+        h.state_mut().go(100.0);
+        (0..2).for_each(|_| h.step());
+        assert_eq!(h.state().timeline_first(), 100.0 - half(&h), "разделитель {split}");
+    }
+    let turned = |h: &Harness<App>| mmd_scene::rotation_to_angles(h.state().studio().model().unwrap().now.bones[0].rotation)[0];
+    enter(&mut h, "угол X", "30");
+    enter(&mut h, "кадр", "100");
+    assert!(turned(&h).abs() < 0.1, "незаписанная поза пропала");
+    // Но её возвращает отмена, и после перехода на другой кадр тоже.
+    click(&mut h, "отменить");
+    assert!((turned(&h) - 30.0).abs() < 0.1);
+    click(&mut h, ">");
+    assert!(turned(&h).abs() < 0.1 && h.state().studio().at() == 101);
+    click(&mut h, "отменить");
+    assert!((turned(&h) - 30.0).abs() < 0.1 && h.state().studio().at() == 100);
+}
+
+#[test]
+fn all_accessories_are_chosen_at_once() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("ключи аксессуаров");
+    let mut h = with_model(&folder, Look::Legacy);
+    let (path, ctx) = (shield(&folder), h.ctx.clone());
+    for _ in 0..2 {
+        h.state_mut().open_file(&path, &ctx);
+        wait(&mut h);
+    }
+    run(&mut h, Command::ToStage);
+    let ids: Vec<_> = h.state().studio().project.accessories.iter().map(|a| a.id).collect();
+    assert_eq!(ids.len(), 2);
+    run(&mut h, Command::SelectAccessory);
+    for id in ids {
+        assert_eq!(chosen(&h, Channel::Accessory(id)), [0]);
+    }
+}
+
+#[test]
+fn the_stretch_window_opens_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("растянуть");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 10.0);
+    let field = |h: &Harness<App>, name: &str| h.get_by_role_and_label(Role::TextInput, name).accesskit_node().value();
+    let frames = |h: &Harness<App>| h.state().studio().lane(Channel::Bone(0)).unwrap().frames().map(|(f, _)| f).collect::<Vec<_>>();
+    let able = h.state().studio().can_undo();
+    run(&mut h, Command::Stretch);
+    let shown = ["от кадра…", "до кадра…", "во сколько раз"].map(|n| field(&h, n).unwrap());
+    assert_eq!(shown, ["0", "0", "1.0"]);
+    #[cfg(windows)]
+    shot_of(&mut h, "растянуть");
+    assert!(h.get_by_role_and_label(Role::TextInput, "от кадра…").is_focused());
+    // Набранное заменяет выделенный ноль, а пустой отрезок ничего не делает.
+    h.get_by_role_and_label(Role::TextInput, "от кадра…").type_text("4");
+    h.step();
+    // Enter в поле — то же, что «ОК».
+    enter(&mut h, "во сколько раз", "2");
+    assert_eq!((frames(&h), h.state().studio().can_undo()), (vec![0, 10], able));
+    assert!(h.query_by_role_and_label(Role::TextInput, "от кадра…").is_none(), "окно закрылось");
+    run(&mut h, Command::Stretch);
+    assert_eq!(field(&h, "во сколько раз").as_deref(), Some("1.0"), "набранное прежде забыто");
+    for (name, text) in [("до кадра…", "10"), ("во сколько раз", "2")] {
+        h.get_by_role_and_label(Role::TextInput, name).focus();
+        h.step();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.step();
+        h.get_by_role_and_label(Role::TextInput, name).type_text(text);
+        h.step();
+    }
+    h.get_by_role_and_label(Role::TextInput, "от кадра…").focus();
+    (0..2).for_each(|_| h.step());
+    assert_eq!(field(&h, "во сколько раз").as_deref(), Some("2"), "число стоит так, как набрано");
+    click(&mut h, "ОК");
+    assert_eq!(frames(&h), [0, 20]);
 }

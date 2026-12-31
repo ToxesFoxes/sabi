@@ -161,6 +161,14 @@ fn with_model(folder: &Folder, look: Look) -> Harness<'static, App> {
     harness
 }
 
+/// Подождать секунду, чтобы следующий щелчок не стал вторым щелчком двойного.
+fn rest(harness: &mut Harness<App>) {
+    let now = harness.ctx.input(|i| i.time);
+    harness.input_mut().time = Some(now + 1.0);
+    harness.step();
+    harness.input_mut().time = None;
+}
+
 fn run(harness: &mut Harness<App>, command: Command) {
     let ctx = harness.ctx.clone();
     harness.state_mut().run(command, &ctx);
@@ -396,6 +404,7 @@ fn the_old_timeline_answers_the_mouse_as_mmd_does() {
     let first = h.state().timeline_first();
     let at = |frame: f32, row: f32| cells.left_top() + vec2((frame - first + 0.5) * 13.0, (row + 0.5) * 14.0);
     let pull = |h: &mut Harness<App>, from: eframe::egui::Pos2, to: &[eframe::egui::Pos2]| {
+        rest(h);
         h.hover_at(from);
         h.step();
         h.drag_at(from);

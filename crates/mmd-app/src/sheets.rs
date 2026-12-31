@@ -142,6 +142,16 @@ impl<'a> Sheet<'a> {
         self.button([cancel[0], cancel[1], w, 14.0], t!("отмена"), true).then_some(false)
     }
 
+    /// Окно только что открылось: курсор встаёт в последнее нарисованное поле, и всё в нём выделено.
+    pub fn start(&mut self, name: &str, text: &str) {
+        if self.keep(name, || true) {
+            self.put(name, false);
+            if let Some(field) = self.c.last.clone() {
+                self.c.enter_field(&field, text);
+            }
+        }
+    }
+
     /// Значение, которое живёт, пока окно открыто.
     pub fn keep<T: Clone + Send + Sync + 'static>(&self, name: &str, first: impl FnOnce() -> T) -> T {
         let id = memory(name);
@@ -157,6 +167,10 @@ impl<'a> Sheet<'a> {
         self.c.ui.data_mut(|d| d.insert_temp(memory(name), value));
     }
 }
+
+/// Что помнит окно «растянуть»: набранный множитель и что курсор уже поставлен.
+const FACTOR: &str = "множитель";
+const OPENED: &str = "растянуть";
 
 fn memory(name: &str) -> egui::Id {
     egui::Id::unique(("окно MMD", name))
@@ -174,6 +188,10 @@ pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
         Dialog::Blink(..) => {
             d.remove::<String>(memory(t!("с кадра")));
             d.remove::<String>(memory(t!("по кадр")));
+        }
+        Dialog::Stretch(_) => {
+            d.remove::<String>(memory(FACTOR));
+            d.remove::<bool>(memory(OPENED));
         }
         Dialog::Names(_) => d.remove::<[usize; 3]>(memory("имена")),
         Dialog::PhysicsKeys => d.remove::<usize>(memory("физика ключей")),
@@ -230,14 +248,18 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             s.text(8.0, 7.0, 30.0, t!("кадры"));
             s.text(79.0, 7.0, 5.0, "-");
             s.text(8.0, 24.0, 45.0, t!("во сколько раз"));
-            if let Some(v) = s.number(t!("от кадра…"), 40.0, 5.0, 35.0, o.from as f32, 0) {
-                o.from = v.max(0.0) as u32;
+            if let Some(typed) = s.field(t!("от кадра…"), 40.0, 5.0, 35.0, &o.from.to_string()) {
+                o.from = typed.trim().parse().unwrap_or(0);
             }
-            if let Some(v) = s.number(t!("до кадра…"), 85.0, 5.0, 35.0, o.to as f32, 0) {
-                o.to = v.max(0.0) as u32;
+            s.start(OPENED, &o.from.to_string());
+            if let Some(typed) = s.field(t!("до кадра…"), 85.0, 5.0, 35.0, &o.to.to_string()) {
+                o.to = typed.trim().parse().unwrap_or(0);
             }
-            if let Some(v) = s.number(t!("во сколько раз"), 55.0, 22.0, 30.0, o.by, 2) {
-                o.by = v.clamp(0.01, 100.0);
+            // Множитель остаётся таким, каким его набрали.
+            let kept = s.keep(FACTOR, || "1.0".to_owned());
+            if let Some(typed) = s.field(t!("во сколько раз"), 55.0, 22.0, 30.0, &kept) {
+                o.by = typed.trim().replace(',', ".").parse().unwrap_or(0.0_f32).min(10_000.0);
+                s.put(FACTOR, typed);
             }
             if app.studio.target != Target::Stage {
                 for (i, (x, w, text)) in
@@ -249,7 +271,9 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
                 }
             }
             let (from, to, by, k) = (o.from, o.to, o.by, o.kinds);
-            done(s.finish([40.0, 60.0], [80.0, 60.0], 30.0), || {
+            // Пустой отрезок и негодный множитель MMD молча пропускает.
+            let answer = s.finish([40.0, 60.0], [80.0, 60.0], 30.0);
+            done(answer.map(|ok| ok && to > from && by > 0.0), || {
                 app.studio.edit(|s| s.stretch(from, to, by, k[0], k[1], k[2]));
             })
         }

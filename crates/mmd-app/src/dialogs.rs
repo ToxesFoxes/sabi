@@ -126,7 +126,8 @@ impl Dialog {
 
     pub fn stretch(app: &App) -> Self {
         let (from, to) = app.timeline.range;
-        let last = app.studio.project.last_frame();
+        // Пустое поле в MMD — ноль.
+        let last = if app.is_legacy() { 0 } else { app.studio.project.last_frame() };
         Dialog::Stretch(Stretch { from: from.unwrap_or(0), to: to.unwrap_or(last), by: 1.0, kinds: [true; 3] })
     }
 

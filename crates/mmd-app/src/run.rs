@@ -498,6 +498,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::SelectLight => select(app, RangeKind::One(Channel::Light)),
         C::SelectShadow => select(app, RangeKind::One(Channel::Shadow)),
         C::SelectGravity => select(app, RangeKind::One(Channel::Gravity)),
+        // MMD берёт ключи всех аксессуаров, какой бы ни был показан.
+        C::SelectAccessory if legacy => select(app, RangeKind::AllAccessories),
         C::SelectAccessory => select(app, app.studio.accessory.map_or(RangeKind::AllAccessories, |id| RangeKind::One(Channel::Accessory(id)))),
         C::SelectBones => select(app, RangeKind::AllBones),
         C::SelectMorphs => select(app, RangeKind::AllMorphs),

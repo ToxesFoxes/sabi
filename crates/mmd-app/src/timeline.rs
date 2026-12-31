@@ -27,6 +27,10 @@ pub struct Timeline {
     corner: Option<Pos2>,
     /// Взятые мышью ключи прежнего вида: где нажали и на сколько кадров уже сдвинули.
     grip: Option<(f32, i64)>,
+    /// Последнее нажатие мыши: когда и где.
+    press: Option<(f64, Pos2)>,
+    /// Держат второе нажатие двойного щелчка.
+    pub twice: bool,
     /// Сколько строк прокручивается: первые в прежнем виде стоят на месте.
     pub movable: usize,
     /// Поля «от» и «до».
@@ -81,6 +85,10 @@ impl Look {
 /// Черта первого видимого кадра прежнего вида от левого края клеток.
 pub const CLASSIC_LINE: f32 = 9.0;
 
+/// Двойной щелчок Windows: не дольше стольких секунд и не дальше стольких точек.
+const DOUBLE_TIME: f64 = 0.5;
+const DOUBLE_DISTANCE: f32 = 2.0;
+
 impl Default for Timeline {
     fn default() -> Self {
         Self {
@@ -93,6 +101,8 @@ impl Default for Timeline {
             last: None,
             corner: None,
             grip: None,
+            press: None,
+            twice: false,
             movable: 0,
             range: (None, None),
             kinds: HashMap::new(),
@@ -125,6 +135,15 @@ impl Timeline {
             self.row = (self.row - steps * 3.0).clamp(0.0, self.movable.saturating_sub(1) as f32);
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Второе нажатие двойного щелчка Windows шлёт отдельно, и в MMD его понимает только полоса с номерами кадров.
+    pub fn count_presses(&mut self, ui: &Ui) {
+        let (pressed, now, at) = ui.input(|i| (i.pointer.primary_pressed(), i.time, i.pointer.latest_pos()));
+        let Some(at) = at.filter(|_| pressed) else { return };
+        let close = |was: Pos2| (at - was).abs().max_elem() <= DOUBLE_DISTANCE;
+        self.twice = self.press.is_some_and(|(then, was)| now - then <= DOUBLE_TIME && close(was));
+        self.press = (!self.twice).then_some((now, at));
     }
 
     /// Какая строка списка «range-sel» выбрана: у моделей MMD сначала «выбранные кости», у сцены — камера.
@@ -258,7 +277,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     let time = &mut app.timeline;
     time.rows_shown = fits;
     if let Some(frame) = time.centre.take() {
-        let half = if look.modern { (columns * 0.5).floor() } else { (columns.floor() * 0.5).floor() + 1.0 };
+        let half = if look.modern { (columns * 0.5).floor() } else { ((cells.width() + 32.0) / 26.0).floor() };
         time.first = (frame - half).max(0.0);
     }
     time.movable = rows.len() - frozen;
@@ -585,9 +604,11 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("шкала кадров")));
     let (shift, ctrl, pressed, down, pointer) = ui
         .input(|i| (i.modifiers.shift, i.modifiers.command, i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.latest_pos()));
+    let (once, playing) = (!app.timeline.twice, app.play.is_some());
     let hit = |response: &egui::Response| pointer.filter(|_| pressed && response.contains_pointer());
     let frame_at = |x: f32| first as u32 + ((x.floor() - line + 6.0) / size.x).max(0.0) as u32;
-    if let Some(at) = hit(&response) {
+    // Пока сцена играет, клетки и номера кадров на мышь не отвечают.
+    if let Some(at) = hit(&response).filter(|_| once && !playing) {
         let frame = frame_at(at.x);
         let under = rows.get(row_at(at.y + 1.0)).filter(|r| r.group.is_none_or(|(_, open)| !open)).and_then(|r| {
             let found = r.channels.iter().filter_map(|c| app.studio.lane(*c)?.has(frame)).reduce(|a, b| a || b)?;
@@ -645,23 +666,30 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
         (app.timeline.grip, app.timeline.corner) = (None, None);
     }
     let response = ui.interact(header, id.with("кадры"), Sense::click());
-    if let Some(at) = hit(&response) {
-        let frame = frame_at(at.x) as f32;
-        app.go(frame);
-        app.timeline.follow(frame);
+    if let Some(at) = hit(&response).filter(|_| !playing) {
+        app.go(frame_at(at.x) as f32);
     }
     let response = ui.interact(names, id.with("имена"), Sense::click());
-    if let Some(at) = hit(&response)
-        && let Some(row) = rows.get(row_at(at.y + 1.0))
-    {
-        match row.group {
-            Some((group, _)) if at.x < names.left() + 13.0 => toggle(app, group),
-            _ => mark(app, row, shift),
+    if let Some(at) = hit(&response).filter(|_| once) {
+        let row = rows.get(row_at(at.y + 1.0));
+        // Узкая полоса слева только раскрывает группы, а щелчок ниже всех строк снимает выбор.
+        if at.x < names.left() + 13.0 {
+            if let Some((group, _)) = row.and_then(|r| r.group) {
+                toggle(app, group);
+            }
+        } else if let Some(row) = row {
+            mark(app, row, shift);
+        } else if !shift {
+            match app.studio.target {
+                Target::Stage => app.studio.stage_rows.clear(),
+                Target::Model(_) => app.studio.select_morphs(&[], false),
+            }
         }
     }
 }
 
-/// Подсветить строку, как в MMD: с Shift — вдобавок к прежним, а подсвеченную — погасить.
+/// Подсветить строку, как в MMD: с Shift — вдобавок к прежним, а подсвеченную — погасить. У группы с Shift
+/// каждая кость и каждый морф меняются сами по себе.
 fn mark(app: &mut App, row: &Row, shift: bool) {
     let bones: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Bone(b) = c { Some(*b) } else { None }).collect();
     let morphs: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Morph(m) = c { Some(*m) } else { None }).collect();
@@ -682,26 +710,29 @@ fn mark(app: &mut App, row: &Row, shift: bool) {
         return;
     }
     if shift && let Some(m) = studio.model_mut() {
-        let lit = match row.channels[..] {
-            [Channel::Show] => m.show_row,
-            _ => bones.iter().any(|b| m.selected[*b]) || morphs.iter().any(|i| m.morph_rows[*i]),
-        };
-        if lit {
-            bones.iter().for_each(|b| m.selected[*b] = false);
-            morphs.iter().for_each(|i| m.morph_rows[*i] = false);
-            m.show_row &= row.channels[..] != [Channel::Show];
-            return;
+        bones.iter().for_each(|b| m.selected[*b] ^= true);
+        morphs.iter().for_each(|i| m.morph_rows[*i] ^= true);
+        match row.channels[..] {
+            [Channel::Show] => m.show_row ^= true,
+            [Channel::Bone(bone)] if m.selected[bone] => m.active = bone,
+            [Channel::Morph(morph)] if m.morph_rows[morph] => {
+                if let Some(panel) = m.asset.panels.iter().position(|p| p.contains(&morph)) {
+                    m.panel_morphs[panel] = Some(morph);
+                }
+            }
+            _ => {}
         }
+        return;
     }
     if row.channels[..] == [Channel::Show] {
-        studio.select_morphs(&[], shift);
+        studio.select_morphs(&[], false);
         if let Some(m) = studio.model_mut() {
             m.show_row = true;
         }
     } else if bones.is_empty() {
-        studio.select_morphs(&morphs, shift);
+        studio.select_morphs(&morphs, false);
     } else {
-        studio.select_bones(|b| bones.contains(&b), shift);
+        studio.select_bones(|b| bones.contains(&b), false);
         studio.select_morphs(&morphs, true);
         if let (Some(m), [bone]) = (studio.model_mut(), bones.as_slice()) {
             m.active = *bone;
