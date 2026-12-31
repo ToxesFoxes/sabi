@@ -448,6 +448,18 @@ pub const EFFECTS: Menu = Menu {
     ],
 };
 
+/// Есть ли пункт в меню прежнего вида.
+pub fn in_old_menus(command: Command) -> bool {
+    fn has(list: &[Item], command: Command) -> bool {
+        list.iter().any(|item| match item {
+            Do(c) => *c == command,
+            Sub(_, _, list) | Old(list) => has(list, command),
+            Line | Languages | Recent | Item::New(_) => false,
+        })
+    }
+    MENUS.iter().chain([&EFFECTS]).any(|menu| has(menu.items, command))
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;

@@ -2,6 +2,13 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## Unreleased
+
+- The picture size is remembered between runs and by "new"; a fresh start gives 640×360, as in MikuMikuDance. A size the graphics card cannot draw is refused with a message.
+- While the scene plays, the menu of the old look closes only what MikuMikuDance closes: view, physics, frame rate, background and other switches work during playback.
+- Loading sound or a background picture or video and changing the edge thickness count as unsaved changes. Leaving with an unsaved enhanced model asks one question, not two.
+- Random blinking for a model without the blink morph says so at once instead of opening its window.
+
 ## 0.1.1 — 2026-12-30
 
 ### Picture and effects

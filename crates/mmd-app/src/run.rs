@@ -6,7 +6,7 @@ use eframe::egui;
 use mmd_scene::{Channel, Panel, PhysicsMode, Pivot, Project, RangeKind, Target};
 
 use crate::app::{APP_NAME, App};
-use crate::command::Command as C;
+use crate::command::{Command as C, in_old_menus};
 use crate::dialogs::{After, Dialog};
 use crate::files;
 use crate::settings::Look;
@@ -16,6 +16,49 @@ const MODELS: &[&str] = &["pmx", "pmd"];
 const ACCESSORIES: &[&str] = &["x", "vac"];
 const VIDEOS: &[&str] = &["avi", "mp4", "mkv", "webm", "mov", "wmv"];
 const PICTURES: &[&str] = &["png", "bmp", "jpg", "jpeg", "tga"];
+
+/// Пункты меню, которые у MMD серые, пока идёт проигрывание.
+const CLOSED_WHILE_PLAYING: &[C] = &[
+    C::New,
+    C::Open,
+    C::Save,
+    C::SaveAs,
+    C::ExportVideo,
+    C::ExportPicture,
+    C::LoadPose,
+    C::SavePose,
+    C::LoadMotion,
+    C::SaveMotion,
+    C::LoadSound,
+    C::ScreenSize,
+    C::LoadBackVideo,
+    C::LoadBackPicture,
+    C::DeleteUnused,
+    C::SelectCamera,
+    C::SelectLight,
+    C::SelectShadow,
+    C::SelectGravity,
+    C::SelectAccessory,
+    C::SelectBones,
+    C::SelectMorphs,
+    C::SelectShow,
+    C::ScaleCamera,
+    C::ScaleBones,
+    C::ScaleMorphs,
+    C::BiasCenter,
+    C::DeleteLips,
+    C::LipSync,
+    C::ShiftLips,
+    C::DeleteEyes,
+    C::Blink,
+    C::DeleteBrows,
+    C::ResetMorphs,
+    C::RegisterMorphs,
+    C::EnglishNames,
+    C::ToonTextures,
+    C::PhysicsModel,
+    C::SaveModel,
+];
 
 impl App {
     /// Команда с кнопки. В MMD нажатая кнопка правки костей отжимается повторным щелчком, а клавиша
@@ -100,6 +143,7 @@ impl App {
             After::New => {
                 self.enhanced = false;
                 self.reset(Project::default(), 0, Target::Stage);
+                self.recall_size();
             }
             After::Ask => {
                 if let Some(path) = self.pick("pmm", t!("открыть проект"), &["pmm"]) {
@@ -118,7 +162,13 @@ impl App {
         let model = self.studio.target != Target::Stage;
         let stage = !model;
         let idle = self.play.is_none() && self.export.is_none();
-        if !idle {
+        let legacy = self.settings.look == Look::Legacy;
+        // MMD при проигрывании закрывает только часть пунктов меню, остальные живут по обычным правилам.
+        let own = legacy && self.export.is_none() && command != C::Exit && in_old_menus(command);
+        if !idle && own && CLOSED_WHILE_PLAYING.contains(&command) {
+            return false;
+        }
+        if !idle && !own {
             // Пока идёт проигрывание, можно менять только то, как оно выглядит.
             let view = matches!(
                 command,
@@ -137,7 +187,6 @@ impl App {
             );
             return command == C::Play || command == C::FullScreen || command == C::Exit || view && self.export.is_none();
         }
-        let legacy = self.settings.look == Look::Legacy;
         match command {
             // У MMD эти кнопки доступны всегда, а «растянуть» — только у модели.
             C::CopyKeys | C::DeleteKeys | C::DeleteAccessory if legacy => true,
@@ -610,6 +659,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::ShiftLips => app.dialogs.push(Dialog::ShiftLips(0)),
+        // Без нужного морфа MMD окно не открывает.
+        C::Blink if legacy && app.studio.model().is_some_and(|m| m.asset.morph("まばたき").is_none()) => {
+            app.inform(C::Blink.label(), t!("Моргания не поставить: в модели нет морфа «まばたき»."));
+        }
         C::Blink => app.dialogs.push(Dialog::Blink(app.studio.at(), app.studio.project.last_frame().max(300))),
         C::ResetMorphs => app.studio.edit(|s| s.reset_morphs()),
         C::RegisterMorphs => app.studio.edit(|s| s.register_all_morphs()),

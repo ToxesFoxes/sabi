@@ -58,6 +58,8 @@ pub struct Settings {
     #[serde(deserialize_with = "crate::layouts::Layouts::read")]
     pub layouts: crate::layouts::Layouts,
     pub window: Option<Place>,
+    /// Размер картинки прежнего вида.
+    pub screen: [u32; 2],
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
 }
@@ -89,6 +91,7 @@ impl Default for Settings {
             effects_save: true,
             layouts: Default::default(),
             window: None,
+            screen: [640, 360],
             welcomed: false,
         }
     }

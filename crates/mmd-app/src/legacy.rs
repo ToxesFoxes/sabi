@@ -60,10 +60,15 @@ fn rows(app: &mut App, ui: &mut Ui, list: &[Item]) {
                     name: sabi_ui::i18n::tr(name),
                     key: egui::Key::from_name(letter),
                     keys: SUBMENU,
-                    enabled: true,
+                    // Доработка модели закрыта, пока сцена движется.
+                    enabled: app.play.is_none() && app.export.is_none(),
                     ..Row::default()
                 };
+                let enabled = line.enabled;
                 let response = row(ui, line);
+                if !enabled {
+                    continue;
+                }
                 egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     rows(app, ui, list);

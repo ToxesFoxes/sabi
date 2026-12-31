@@ -652,3 +652,4 @@ OpenNI не работает: похоже, он установлен неуда
 Запись (Esc — стоп) = Recording(Esc:Stop)
 Кодек не принимает картинку такого размера. = Could not connect pVideoOut to CompressorIn.
 Выбранный кодек использовать нельзя. = Could not use selected compressor
+Этот компьютер с таким размером не справится! = too big for your PC!

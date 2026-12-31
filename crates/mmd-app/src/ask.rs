@@ -14,8 +14,6 @@ use crate::settings::Look;
 pub enum Ask {
     /// Закрыть проект, ничего больше не спрашивая.
     Go(After),
-    /// Выйти: про несохранённую модель уже спросили, про проект ещё нет.
-    Leave,
     /// Удалить модель (или аксессуар).
     Delete(bool),
     /// Удалить ключи морфов одной части лица.
@@ -48,9 +46,10 @@ impl App {
         let dirty = self.is_dirty();
         match after {
             After::New => self.question(t!("новый"), t!("Нынешняя сцена пропадёт.\n\nПродолжить?"), Ask::Go(after)),
+            // Вопрос один: после него о несохранённом проекте MMD уже не спрашивает.
             After::Exit if self.enhanced => {
                 let text = t!("Доработанная модель не сохранена через «сохранить модель как».\n\nВсё равно выйти?");
-                self.question(t!("выход"), text, Ask::Leave);
+                self.question(t!("выход"), text, Ask::Go(after));
             }
             After::Exit if dirty => {
                 self.question(t!("выход"), t!("В проекте есть несохранённые изменения.\n\nВсё равно выйти?"), Ask::Go(after));
@@ -109,10 +108,6 @@ impl App {
         }
         match ask {
             Ask::Go(after) => self.after(after, ctx),
-            Ask::Leave => {
-                self.enhanced = false;
-                self.ask_to_leave(After::Exit, ctx);
-            }
             Ask::Delete(model) => {
                 match (model, self.studio.target, self.studio.accessory) {
                     (true, Target::Model(id), _) => self.studio.remove_model(id),

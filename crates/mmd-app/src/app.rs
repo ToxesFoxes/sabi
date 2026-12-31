@@ -202,10 +202,18 @@ impl App {
             let near = app.home.join("Data").join("color.txt");
             app.colors = Some(near).filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
         }
+        app.recall_size();
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
         }
         Ok(app)
+    }
+
+    /// Размер картинки MMD помнит между запусками, и новый проект его не меняет.
+    pub(crate) fn recall_size(&mut self) {
+        if self.is_legacy() {
+            self.studio.project.settings.size = self.settings.screen;
+        }
     }
 
     /// Записывать всё, что поможет разобраться в вылете, и рассказать о прошлом.
@@ -545,6 +553,7 @@ impl App {
             Ok(wave) => {
                 self.player = Some(Player::new(wave, self.settings.volume));
                 self.studio.project.settings.sound = Some(path.to_owned());
+                self.studio.touch();
             }
             Err(e) => self.fail(format!("{}: {e}", files::name(path))),
         }
@@ -555,6 +564,7 @@ impl App {
             let size = self.backs.picture_size();
             let settings = &mut self.studio.project.settings;
             settings.picture = backdrop::fitted(path, size, settings.size);
+            self.studio.touch();
         } else {
             self.fail(t!("{}: не удалось прочитать картинку", files::name(path)));
         }
@@ -567,6 +577,7 @@ impl App {
             Ok(size) => {
                 let settings = &mut self.studio.project.settings;
                 settings.video = backdrop::fitted(path, size, settings.size);
+                self.studio.touch();
             }
             Err(e) => self.fail(format!("{}: {e}", files::name(path))),
         }
@@ -1195,6 +1206,9 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && (self.is_dirty() || self.enhanced && self.is_legacy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_then(crate::dialogs::After::Exit, &ctx);
+        }
+        if self.is_legacy() {
+            self.settings.screen = self.studio.project.settings.size;
         }
         // Пока тянут границу или ползунок, настройки меняются каждый кадр: в файл уходит итог.
         if !pressed || ctx.input(|i| i.viewport().close_requested()) {

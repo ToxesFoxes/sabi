@@ -148,6 +148,11 @@ impl Studio {
         self.saved = self.revision;
     }
 
+    /// Отметить несохранённое изменение, которое отмена не возвращает: звук, фон, толщину контура.
+    pub fn touch(&mut self) {
+        self.revision += 1;
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot { project: self.project.clone(), frame: self.frame, target: self.target }
     }

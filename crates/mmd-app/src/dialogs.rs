@@ -597,7 +597,9 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
                 return buttons(ui, &[close]).is_none();
             };
             ui.label(m.name.clone());
-            ui.add(egui::Slider::new(&mut m.edge_width, 0.0..=2.0));
+            if ui.add(egui::Slider::new(&mut m.edge_width, 0.0..=2.0)).changed() {
+                app.studio.touch();
+            }
             buttons(ui, &[close]).is_none()
         }
         Dialog::EdgeColor => {

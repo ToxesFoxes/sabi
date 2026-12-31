@@ -258,11 +258,17 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             for (i, (x, text)) in [(10.0, t!("ширина")), (55.0, t!("высота"))].into_iter().enumerate() {
                 s.text(x + 3.0, 5.0, 33.0, text);
                 if let Some(v) = s.number(text, x, 15.0, 36.0, size[i] as f32, 0) {
-                    size[i] = v.clamp(16.0, 16384.0) as u32;
+                    size[i] = v.max(1.0) as u32;
                 }
             }
             let size = *size;
-            done(s.finish([16.0, 32.0], [55.0, 32.0], 30.0), || app.studio.edit(|s| s.project.settings.size = size))
+            let answer = s.finish([16.0, 32.0], [55.0, 32.0], 30.0);
+            // Слишком большой размер окно не принимает и остаётся открытым.
+            if answer == Some(true) && size.iter().any(|v| *v > app.options().max_texture_size) {
+                app.inform("", t!("Этот компьютер с таким размером не справится!"));
+                return Some(true);
+            }
+            done(answer, || app.studio.edit(|s| s.project.settings.size = size))
         }
         Dialog::ShiftLips(by) => {
             let mut s = Sheet::new(ui, 75.0, 45.0);
@@ -320,7 +326,11 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         }
         Dialog::EdgeWidth => {
             let m = app.studio.model_mut()?;
+            let before = m.edge_width;
             level(ui, t!("толщина"), &mut m.edge_width);
+            if m.edge_width != before {
+                app.studio.touch();
+            }
             true
         }
         Dialog::Accessories => accessories(app, ui),
