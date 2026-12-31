@@ -731,3 +731,293 @@ fn keys_the_old_editor_did_not_have_do_nothing_in_its_view() {
     command_key(&mut harness, Key::S);
     assert!(!is_dirty(&harness));
 }
+
+#[test]
+fn keys_of_tools_and_kinds_rest_while_the_old_view_paints_or_cuts() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("занятые-клавиши");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    harness.state_mut().select(List::Bones, Some(1));
+    enter_view(&mut harness);
+    let titles = ["Выбор рамкой", "Показывать манипулятор", "Работать с соединениями"];
+    let on = |h: &Harness<App>| titles.map(|t| h.state().is_command_on(t));
+    let type_all = |h: &mut Harness<App>| {
+        for key in [Key::Num2, Key::H, Key::J] {
+            h.key_press(key);
+            h.run();
+        }
+    };
+    let dim = |h: &Harness<App>, text: &str| h.get_by_label(text).accesskit_node().is_disabled();
+    run(&mut harness, "Выбор щелчком");
+    let before = on(&harness);
+    type_all(&mut harness);
+    assert_eq!(on(&harness), before.map(|on| !on), "свободный вид слушается");
+    type_all(&mut harness);
+    run(&mut harness, "Выбор щелчком");
+    assert_eq!(on(&harness), before);
+
+    run(&mut harness, "Нож");
+    type_all(&mut harness);
+    assert_eq!(on(&harness), [before[0], before[1], !before[2]], "ножу мешают только инструменты и ручка");
+    assert!(!dim(&harness, "Выделение:") && !dim(&harness, "Инструмент:"));
+    run(&mut harness, "Нож");
+    harness.key_press(Key::J);
+    harness.run();
+
+    run(&mut harness, "Кисть весов");
+    press(&mut harness, Role::Button, "Пуск");
+    let painting = on(&harness);
+    type_all(&mut harness);
+    assert_eq!(on(&harness), painting);
+    assert!(dim(&harness, "Выделение:") && dim(&harness, "Инструмент:"));
+    menu(&mut harness, "3D: Правка", "Кость");
+    assert!(harness.get_all_by_label("Выбрать").last().unwrap().accesskit_node().is_disabled());
+    shot(&mut harness, "legacy_painting_busy");
+}
+
+#[test]
+fn the_old_view_menu_has_a_dead_file_entry_and_access_letters() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("буквы-меню");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    assert!(harness.get_by_label("3D: Файл").accesskit_node().is_disabled());
+    harness.state_mut().pick_vertices([0]);
+    harness.state_mut().select(List::Bones, Some(0));
+    harness.run();
+    harness.get_by_label("3D: Правка").click();
+    harness.run();
+    shot(&mut harness, "legacy_view_edit_menu");
+    harness.key_press(Key::B);
+    harness.run();
+    // Открыто подменю «Кость»: «A» теперь «Связать», а не «Выбрать всё».
+    shot(&mut harness, "legacy_view_bone_menu");
+    harness.key_press(Key::A);
+    harness.run();
+    assert_eq!(harness.state().selected_vertices(), [0]);
+    assert!(harness.state().asked().is_some_and(|q| q.contains("операц")), "{:?}", harness.state().asked());
+    press(&mut harness, Role::Button, "Нет");
+
+    // «C» в этом подменю общая: первое нажатие отмечает «Выбрать дочерние», второе — «Дублировать дочерние».
+    harness.get_by_label("3D: Правка").click();
+    harness.run();
+    for key in [Key::B, Key::C] {
+        harness.key_press(key);
+        harness.run();
+    }
+    assert_eq!(harness.state().selected_all(List::Bones), [0], "общая буква сама ничего не делает");
+    shot(&mut harness, "legacy_shared_letter_1");
+    harness.key_press(Key::C);
+    harness.run();
+    shot(&mut harness, "legacy_shared_letter_2");
+    assert_eq!(harness.state().asked(), None);
+    harness.key_press(Key::Enter);
+    harness.run();
+    agree(&mut harness, "Дублировать выбранные кости?");
+    assert_eq!(pmx(&harness).bones.len(), 3);
+}
+
+#[test]
+fn rows_of_the_old_menu_open_and_close_their_windows() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("окна-с-галочкой");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    enter_view(&mut harness);
+    let title = "Создать фигуру…";
+    command_key(&mut harness, Key::P);
+    assert!(harness.state().is_command_on(title));
+    command_key(&mut harness, Key::P);
+    assert!(!harness.state().is_command_on(title));
+    run(&mut harness, "Морфы кадров…");
+    assert!(harness.state().is_command_on("Морфы кадров…"));
+    run(&mut harness, "Морфы кадров…");
+    assert!(!harness.state().is_command_on("Морфы кадров…"));
+}
+
+#[test]
+fn halves_and_masks_of_the_old_menu_follow_what_is_seen() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("половины", |p| p.vertices.push(Vertex::default()));
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let chosen = |h: &Harness<App>| h.state().selected_vertices();
+    run(&mut harness, "Левая половина");
+    assert_eq!(chosen(&harness), [2, 3, 4], "вершина на оси — левая");
+    harness.state_mut().pick_vertices([0, 2]);
+    run(&mut harness, "Скрыть выбранное");
+    run(&mut harness, "Левая половина");
+    assert_eq!(chosen(&harness), [3, 4]);
+    run(&mut harness, "Правая половина");
+    assert_eq!(chosen(&harness), [1]);
+    run(&mut harness, "Показать всё скрытое");
+
+    // Без выбранных вершин «Показать полигон» снимает выбор граней.
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    run(&mut harness, "Выбрать грани вершин");
+    assert_eq!(harness.state().selected_faces(), [0]);
+    only_kinds(&mut harness, [false, true, false, false, false]);
+    let place = at(&harness, [-9.0, 14.0, 0.0]);
+    drag_with(&mut harness, Modifiers::COMMAND, place, place);
+    assert_eq!((chosen(&harness).len(), harness.state().selected_faces()), (0, vec![0]));
+    run(&mut harness, "Выбрать грани вершин");
+    assert!(harness.state().selected_faces().is_empty());
+
+    // У всех вершин обычный контур: прячется вся модель.
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    run(&mut harness, "Показать необычный контур");
+    run(&mut harness, "Выбрать всё");
+    run(&mut harness, "Левая половина");
+    assert!(chosen(&harness).is_empty());
+}
+
+#[test]
+fn the_camera_turns_to_faces_by_their_corners_and_planes() {
+    let Some(_gpu) = gpu_slot() else { return };
+    // Нормали вершин нарочно смотрят не туда, куда грани.
+    let fixture = Fixture::with("центр-граней", |p| {
+        p.vertices.iter_mut().for_each(|v| v.normal = [1.0, 0.0, 0.0]);
+        p.faces.extend([0, 1, 2]);
+        p.materials[1].index_count = 6;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, false, false, false]);
+    harness.state_mut().pick_vertices(0..4);
+    harness.run();
+    run(&mut harness, "Вращать вокруг граней");
+    let [eye, target] = harness.state().camera_place(0);
+    // Вершина считается столько раз, во скольких гранях стоит.
+    let centre = [-5.0 / 9.0, 50.0 / 9.0, 0.0];
+    assert!(near(target, centre, 1e-3) && near(eye, [centre[0], centre[1], -10.0], 1e-2), "{eye:?} {target:?}");
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    harness.run();
+    run(&mut harness, "Вращать вокруг граней");
+    let [_, target] = harness.state().camera_place(0);
+    assert!(near(target, [-5.0 / 3.0, 20.0 / 3.0, 0.0], 1e-3), "{target:?}");
+}
+
+#[test]
+fn a_double_click_opens_display_settings_only_with_nothing_chosen() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("двойной-щелчок");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let title = "Параметры отображения…";
+    let place = at(&harness, [-9.0, 14.0, 0.0]);
+    let left = eframe::egui::PointerButton::Primary;
+    // С клавишами щелчок в пустоте выбора не снимает, поэтому выбранное остаётся.
+    only_kinds(&mut harness, [false, true, false, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    run(&mut harness, "Выбрать грани вершин");
+    clicks(&mut harness, place, 2, Modifiers::COMMAND, left);
+    assert_eq!(harness.state().selected_faces(), [0]);
+    assert!(!harness.state().is_command_on(title), "выбрана грань");
+    only_kinds(&mut harness, [true, true, false, false, false]);
+    double_click(&mut harness, place);
+    assert!(harness.state().is_command_on(title), "щелчок снял выбор");
+    // Открытое окно закрывает место щелчка, поэтому дальше его каждый раз убирают.
+    let opens = |h: &mut Harness<App>, modifiers| {
+        clicks(h, place, 2, modifiers, left);
+        let on = h.state().is_command_on(title);
+        if on {
+            run(h, title);
+        }
+        on
+    };
+    run(&mut harness, title);
+    assert!(opens(&mut harness, Modifiers::SHIFT), "Shift не мешает");
+    run(&mut harness, "Нож");
+    assert!(opens(&mut harness, Modifiers::NONE), "и нож тоже");
+    run(&mut harness, "Нож");
+    run(&mut harness, "Кисть весов");
+    press(&mut harness, Role::Button, "Пуск");
+    harness.state_mut().select(List::Bones, None);
+    harness.state_mut().pick_vertices([]);
+    harness.run();
+    assert!(!opens(&mut harness, Modifiers::SHIFT), "при рисовании веса Shift занят");
+    assert!(opens(&mut harness, Modifiers::NONE));
+}
+
+#[test]
+fn a_copied_place_goes_to_vertices_only_with_their_button() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("место-граней");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, false, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    harness.run();
+    run(&mut harness, "Скопировать место");
+    let before = pmx(&harness).vertices.clone();
+    run(&mut harness, "Работать с вершинами");
+    run(&mut harness, "Поставить в скопированное место");
+    assert_eq!(pmx(&harness).vertices, before);
+    run(&mut harness, "Работать с вершинами");
+    run(&mut harness, "Поставить в скопированное место");
+    let p = pmx(&harness);
+    assert!(p.vertices[0].position == p.vertices[2].position && p.vertices[3] == before[3]);
+}
+
+#[test]
+fn bones_made_from_bones_in_the_old_menu_are_whole_copies() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("копии-костей", |p| {
+        let bone = &mut p.bones[1];
+        bone.flags.set(BoneFlags::MOVABLE | BoneFlags::INHERIT_ROTATION, true);
+        bone.inherit_parent = 0;
+        p.display_frames[0].items.push(FrameItem::Bone(1));
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let frames = pmx(&harness).display_frames.clone();
+    for (title, question, chosen) in [
+        ("Дублировать под костью", "Дублировать выбранные кости?", vec![1]),
+        ("Промежуточные кости", "Создать промежуточные кости?", vec![0, 1]),
+    ] {
+        harness.state_mut().select_many(List::Bones, &chosen);
+        harness.run();
+        run(&mut harness, title);
+        agree(&mut harness, question);
+        let p = pmx(&harness);
+        assert_eq!(p.bones.len(), 3, "{title}");
+        assert_eq!((p.bones[1].flags, p.bones[1].inherit_parent), (p.bones[2].flags, p.bones[2].inherit_parent), "{title}");
+        assert!(p.bones[1].flags.contains(BoneFlags::MOVABLE), "{title}");
+        assert_eq!(p.display_frames[0].items.len(), frames[0].items.len(), "{title}");
+        undo(&mut harness);
+        assert_eq!(pmx(&harness).bones.len(), 2);
+    }
+}
+
+#[test]
+fn joining_vertices_is_one_step_and_faces_weigh_the_same_in_normals() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("один-шаг", |p| {
+        p.vertices[1].normal = [1.0, 0.0, 0.0];
+        // Маленькая грань вбок от первой вершины.
+        for position in [[-5.0, 0.0, 1.0], [-5.0, 1.0, 0.0]] {
+            p.vertices.push(Vertex { position, ..Vertex::default() });
+        }
+        p.faces.extend([0, 4, 5]);
+        p.materials[1].index_count = 6;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    harness.state_mut().pick_vertices([0, 1]);
+    run(&mut harness, "Собрать в одну вершину");
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.vertices[0].position), (5, [-5.0, 5.0, 0.0]));
+    assert!(p.vertices[0].normal[0] > 0.7);
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before, "всё возвращается за один раз");
+
+    harness.state_mut().pick_vertices([0]);
+    run(&mut harness, "Пересчитать нормали");
+    agree(&mut harness, "Усреднить нормали выбранных вершин по граням?");
+    let [x, _, z] = pmx(&harness).vertices[0].normal;
+    // Две грани смотрят вперёд, одна вбок.
+    assert!((z / x - 2.0).abs() < 1e-4, "{x} {z}");
+}

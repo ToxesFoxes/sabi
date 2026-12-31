@@ -336,21 +336,21 @@ pub fn weld(pmx: &mut Pmx, vertices: &[usize], distance: f32, matching: WeldMatc
     let same_normal = |a: usize, b: usize| Vec3::from(pmx.vertices[a].normal).dot(Vec3::from(pmx.vertices[b].normal)) > 0.999;
     let merged =
         representatives(pmx, vertices, distance, |a, b| (!matching.uv || same_uv(a, b)) && (!matching.normal || same_normal(a, b)));
-    absorb(pmx, &merged, |[a, b, c]| a == b || b == c || a == c)
+    absorb(pmx, &merged, |_, [a, b, c]| a == b || b == c || a == c)
 }
 
 /// Заменить вершины другими (`merged`: кого — кем) и удалить их вместе с гранями,
-/// которые от этого стали лишними.
-pub(crate) fn absorb(pmx: &mut Pmx, merged: &HashMap<usize, usize>, spare: impl Fn([u32; 3]) -> bool) -> (Remap, Removal) {
+/// которые от этого стали лишними: `spare` видит углы грани до замены и после.
+pub(crate) fn absorb(pmx: &mut Pmx, merged: &HashMap<usize, usize>, spare: impl Fn([u32; 3], [u32; 3]) -> bool) -> (Remap, Removal) {
     let mut collapsed = 0;
     if !merged.is_empty() {
         let kept = |v: u32| merged.get(&(v as usize)).map_or(v, |k| *k as u32);
         rebuild(pmx, |_, corners, out| {
-            let corners = corners.map(kept);
-            if spare(corners) {
+            let after = corners.map(kept);
+            if spare(corners, after) {
                 collapsed += 1;
             } else {
-                out.extend_from_slice(&corners);
+                out.extend_from_slice(&after);
             }
         });
     }
@@ -365,12 +365,22 @@ pub(crate) fn absorb(pmx: &mut Pmx, merged: &HashMap<usize, usize>, spare: impl 
 /// весит больше. Вершина без граней или с вырожденными гранями не меняется.
 /// Возвращает число изменённых вершин.
 pub fn recompute_normals(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    normals_of_faces(pmx, vertices, |normal| normal)
+}
+
+/// То же, но все грани весят поровну, как бы ни различались по величине.
+pub fn average_face_normals(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    normals_of_faces(pmx, vertices, Vec3::normalize_or_zero)
+}
+
+/// `weigh` получает векторное произведение сторон грани: его длина — удвоенная площадь.
+fn normals_of_faces(pmx: &mut Pmx, vertices: &[usize], weigh: fn(Vec3) -> Vec3) -> usize {
     let mut sums: HashMap<usize, Vec3> = vertices.iter().filter(|v| **v < pmx.vertices.len()).map(|v| (*v, Vec3::ZERO)).collect();
     for triangle in triangles(pmx) {
         let [a, b, c] = corners(pmx, triangle);
         let (Some(pa), Some(pb), Some(pc)) = (position(pmx, a), position(pmx, b), position(pmx, c)) else { continue };
         // Лицевая сторона в PMX обходится по часовой стрелке: так векторное произведение смотрит наружу.
-        let normal = (pb - pa).cross(pc - pa);
+        let normal = weigh((pb - pa).cross(pc - pa));
         for vertex in [a, b, c] {
             if let Some(sum) = sums.get_mut(&(vertex as usize)) {
                 *sum += normal;
@@ -628,6 +638,20 @@ mod tests {
         let mut pmx = square();
         pmx.vertices.push(pmx.vertices[0].clone());
         assert_eq!(weld(&mut pmx, &[1, 2, 3, 4], 0.5, loose).1.vertices, 0);
+    }
+
+    #[test]
+    fn faces_of_any_size_can_weigh_the_same_in_a_normal() {
+        // У первой вершины большая грань смотрит вперёд, а маленькая — вбок.
+        let at = |position| Vertex { position, normal: [0.0, 1.0, 0.0], ..Vertex::default() };
+        let vertices = [[0.0; 3], [0.0, 10.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]].map(at).to_vec();
+        let material = Material { index_count: 6, ..Material::default() };
+        let pmx = Pmx { vertices, faces: vec![0, 1, 2, 0, 3, 4], materials: vec![material], ..Pmx::default() };
+        let (mut even, mut by_size) = (pmx.clone(), pmx);
+        assert_eq!((average_face_normals(&mut even, &[0]), recompute_normals(&mut by_size, &[0])), (1, 1));
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(Vec3::from(even.vertices[0].normal).distance(Vec3::new(-half, 0.0, -half)) < 1e-6);
+        assert!(by_size.vertices[0].normal[2] < -0.99);
     }
 
     #[test]

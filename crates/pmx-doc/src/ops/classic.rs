@@ -284,8 +284,27 @@ pub fn join_near(pmx: &mut Pmx, vertices: &[usize], distance: f32, share_normals
         pmx.vertices[cluster[0]].position = (sum / cluster.len() as f32).into();
     }
     let merged = clusters.iter().flat_map(|c| c[1..].iter().map(|v| (*v, c[0]))).collect();
-    mesh::absorb(pmx, &merged, |[a, b, c]| a == b && b == c);
+    mesh::absorb(pmx, &merged, |_, [a, b, c]| a == b && b == c);
     clusters.iter().map(Vec::len).sum()
+}
+
+/// «Объединить вершины»: от всех остаётся первая и встаёт в их середину.
+/// Пропадают только грани, у которых удалены все три угла: грань с первой из
+/// вершин старый редактор оставляет, даже если она стянулась в точку.
+/// Возвращает, сколько вершин удалено.
+pub fn join_all(pmx: &mut Pmx, vertices: &[usize], share_normals: bool) -> usize {
+    let [first, rest @ ..] = vertices else { return 0 };
+    if rest.is_empty() {
+        return 0;
+    }
+    if share_normals {
+        common_normal(pmx, vertices);
+    }
+    let sum: Vec3 = vertices.iter().map(|v| Vec3::from(pmx.vertices[*v].position)).sum();
+    pmx.vertices[*first].position = (sum / vertices.len() as f32).into();
+    let merged: HashMap<usize, usize> = rest.iter().map(|v| (*v, *first)).collect();
+    let gone = |v: u32| merged.contains_key(&(v as usize));
+    mesh::absorb(pmx, &merged, |corners, _| corners.into_iter().all(gone)).1.vertices
 }
 
 /// «Усреднить ближние»: общая нормаль у каждой из этих вершин и всех вершин модели
@@ -587,6 +606,25 @@ mod tests {
         assert_eq!(join_near(&mut p, &[0, 1, 2, 3], 9.0, false), 4);
         assert_eq!((p.vertices.len(), p.faces.len(), p.vertices[0].normal), (1, 0, [1.0, 0.0, 0.0]));
         assert_eq!(p.materials.iter().map(|m| m.index_count).sum::<i32>(), 0);
+    }
+
+    #[test]
+    fn chosen_vertices_join_into_the_first_of_them() {
+        let at = |x: f32, normal| Vertex { position: [x, 0.0, 0.0], normal, ..Vertex::default() };
+        let (ahead, up) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let vertices = vec![at(0.0, ahead), at(1.0, ahead), at(2.0, up), at(3.0, up), at(9.0, up)];
+        let material = Material { index_count: 9, ..Material::default() };
+        let faces = vec![0, 1, 2, 1, 2, 3, 3, 2, 4];
+        let pmx = Pmx { vertices, faces, materials: vec![material], ..Pmx::default() };
+        assert_eq!(join_all(&mut pmx.clone(), &[2], true), 0);
+        let mut plain = pmx.clone();
+        assert_eq!(join_all(&mut plain, &[0, 1, 2, 3], false), 3);
+        assert_eq!((plain.vertices.len(), plain.vertices[0].position, plain.vertices[0].normal), (2, [1.5, 0.0, 0.0], ahead));
+        // Без следа пропала одна грань: в остальных была первая вершина или невыбранная.
+        assert_eq!((plain.faces.as_slice(), plain.materials[0].index_count), ([0, 0, 0, 0, 0, 1].as_slice(), 6));
+        let mut shared = pmx;
+        join_all(&mut shared, &[0, 1, 2, 3], true);
+        assert!(shared.vertices[0].normal[1] > 0.7 && shared.vertices[0].normal[2] < -0.7);
     }
 
     #[test]

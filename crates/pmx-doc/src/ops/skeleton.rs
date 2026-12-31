@@ -66,28 +66,38 @@ pub fn mirrored_bone(pmx: &Pmx, bone: usize) -> Option<usize> {
     pmx.bones.iter().position(|b| (Vec3::from(b.position) - wanted).length() < 1e-2)
 }
 
+/// Что достаётся копии кости.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copies {
+    /// Простая кость без IK и наследования, в той же рамке, что и исходная.
+    Plain,
+    /// Всё, как у исходной, вместе с IK и наследованием. В рамки такая копия не попадает.
+    Whole,
+}
+
 /// Дублировать кости. С `above` копия становится родителем оригинала
 /// («имя-»), иначе — его потомком, к которому переходят прежние потомки
 /// («имя+»). Возвращает номера копий.
-pub fn duplicate(pmx: &mut Pmx, bones: &[usize], above: bool) -> Vec<usize> {
+pub fn duplicate(pmx: &mut Pmx, bones: &[usize], above: bool, copies: Copies) -> Vec<usize> {
     let chosen: BTreeSet<usize> = bones.iter().copied().filter(|b| *b < pmx.bones.len()).collect();
     let mut made: Vec<usize> = Vec::new();
     for (shift, bone) in chosen.into_iter().enumerate() {
-        let original = bone + shift;
-        let mut copy = pmx.bones[original].clone();
-        copy.name.push(if above { '-' } else { '+' });
-        copy.flags.set(BoneFlags::IK, false);
-        copy.ik = Ik::default();
-        // Наследование остаётся у одной из двух костей, иначе оно сработало бы дважды.
-        for flag in [BoneFlags::INHERIT_ROTATION, BoneFlags::INHERIT_TRANSLATION, BoneFlags::INHERIT_LOCAL] {
-            copy.flags.set(flag, false);
-        }
-        copy.inherit_parent = NONE;
-        let at = if above { original } else { original + 1 };
-        let moved = |i: i32| if i >= at as i32 { i + 1 } else { i };
-        (copy.parent, copy.tail_bone) = (moved(copy.parent), moved(copy.tail_bone));
-        insert(pmx, at, copy);
+        let at = bone + shift + usize::from(!above);
+        // Копия снимается после вставки: тогда её ссылки уже в новой нумерации.
+        insert(pmx, at, Bone::default());
         let (original, copy) = if above { (at + 1, at) } else { (at - 1, at) };
+        let mut double = pmx.bones[original].clone();
+        double.name.push(if above { '-' } else { '+' });
+        if copies == Copies::Plain {
+            double.flags.set(BoneFlags::IK, false);
+            double.ik = Ik::default();
+            // Наследование остаётся у одной из двух костей, иначе оно сработало бы дважды.
+            for flag in [BoneFlags::INHERIT_ROTATION, BoneFlags::INHERIT_TRANSLATION, BoneFlags::INHERIT_LOCAL] {
+                double.flags.set(flag, false);
+            }
+            double.inherit_parent = NONE;
+        }
+        pmx.bones[copy] = double;
         if above {
             pmx.bones[original].parent = copy as i32;
             pmx.bones[copy].flags.set(BoneFlags::TAIL_IS_BONE, true);
@@ -104,8 +114,13 @@ pub fn duplicate(pmx: &mut Pmx, bones: &[usize], above: bool) -> Vec<usize> {
                 }
             }
             pmx.bones[copy].parent = original as i32;
+            if copies == Copies::Whole && pmx.bones[original].flags.contains(BoneFlags::TAIL_IS_BONE) {
+                pmx.bones[original].tail_bone = copy as i32;
+            }
         }
-        frame_next_to(pmx, copy, original);
+        if copies == Copies::Plain {
+            frame_next_to(pmx, copy, original);
+        }
         made.iter_mut().for_each(|m| *m = *m + usize::from(*m >= at));
         made.push(copy);
     }
@@ -114,7 +129,7 @@ pub fn duplicate(pmx: &mut Pmx, bones: &[usize], above: bool) -> Vec<usize> {
 
 /// Вставить кость посередине между каждой выбранной костью и её выбранным
 /// родителем. Возвращает номера новых костей.
-pub fn intermediate(pmx: &mut Pmx, bones: &[usize]) -> Vec<usize> {
+pub fn intermediate(pmx: &mut Pmx, bones: &[usize], copies: Copies) -> Vec<usize> {
     let chosen: BTreeSet<usize> = bones.iter().copied().filter(|b| *b < pmx.bones.len()).collect();
     let pairs: Vec<(usize, usize)> =
         chosen.iter().filter_map(|b| Some((*b, bone_at(pmx, pmx.bones[*b].parent).filter(|p| chosen.contains(p))?))).collect();
@@ -127,23 +142,30 @@ pub fn intermediate(pmx: &mut Pmx, bones: &[usize]) -> Vec<usize> {
             sorted.iter().fold(i, |i, m| i + usize::from(*m <= i))
         };
         let (child, parent) = (shift(child, &made), shift(parent, &made));
+        insert(pmx, child, Bone::default());
+        let (new, child, parent) = (child, child + 1, if parent >= child { parent + 1 } else { parent });
         let (a, b) = (Vec3::from(pmx.bones[parent].position), Vec3::from(pmx.bones[child].position));
         let mut bone = pmx.bones[child].clone();
         bone.name = format!("{}-{}", pmx.bones[parent].name, pmx.bones[child].name);
         bone.name_en.clear();
         bone.position = ((a + b) * 0.5).into();
-        bone.flags = BoneFlags::ROTATABLE | BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::TAIL_IS_BONE;
-        bone.ik = Ik::default();
-        bone.inherit_parent = NONE;
-        bone.parent = if parent >= child { parent + 1 } else { parent } as i32;
-        bone.tail_bone = child as i32 + 1;
-        insert(pmx, child, bone);
-        let (new, child, parent) = (child, child + 1, if parent >= child { parent + 1 } else { parent });
+        if copies == Copies::Plain {
+            bone.flags = BoneFlags::ROTATABLE | BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::TAIL_IS_BONE;
+            bone.ik = Ik::default();
+            bone.inherit_parent = NONE;
+        } else if !bone.flags.contains(BoneFlags::VISIBLE) {
+            bone.flags = pmx.bones[parent].flags;
+        }
+        bone.parent = parent as i32;
+        bone.tail_bone = child as i32;
+        pmx.bones[new] = bone;
         pmx.bones[child].parent = new as i32;
         if pmx.bones[parent].tail_bone == child as i32 {
             pmx.bones[parent].tail_bone = new as i32;
         }
-        frame_next_to(pmx, new, child);
+        if copies == Copies::Plain {
+            frame_next_to(pmx, new, child);
+        }
         made.iter_mut().for_each(|m| *m += usize::from(*m >= new));
         made.push(new);
     }
@@ -583,18 +605,18 @@ mod tests {
     #[test]
     fn bones_are_doubled_split_and_get_levers() {
         let mut pmx = arm();
-        assert_eq!(duplicate(&mut pmx, &[1, 2], true), [1, 3]);
+        assert_eq!(duplicate(&mut pmx, &[1, 2], true, Copies::Plain), [1, 3]);
         assert_eq!(names(&pmx), [("首", "—"), ("左腕-", "首"), ("左腕", "左腕-"), ("左ひじ-", "左腕"), ("左ひじ", "左ひじ-")]);
         assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 4 }, "вес остался на своей кости");
         assert_eq!(pmx.bones[2].tail_bone, 3, "хвост показывает на копию");
         assert_eq!(pmx.display_frames[0].items.len(), 4);
 
         let mut pmx = arm();
-        assert_eq!(duplicate(&mut pmx, &[1], false), [2]);
+        assert_eq!(duplicate(&mut pmx, &[1], false, Copies::Plain), [2]);
         assert_eq!(names(&pmx), [("首", "—"), ("左腕", "首"), ("左腕+", "左腕"), ("左ひじ", "左腕+")]);
 
         let mut pmx = arm();
-        assert_eq!(intermediate(&mut pmx, &[0, 1, 2]), [1, 3]);
+        assert_eq!(intermediate(&mut pmx, &[0, 1, 2], Copies::Plain), [1, 3]);
         assert_eq!(names(&pmx), [("首", "—"), ("首-左腕", "首"), ("左腕", "首-左腕"), ("左腕-左ひじ", "左腕"), ("左ひじ", "左腕-左ひじ")]);
         assert_eq!(pmx.bones[3].position, [2.0, 10.0, 0.0]);
 
@@ -603,6 +625,41 @@ mod tests {
         assert_eq!(names(&pmx)[1..], [("左腕_op", "首"), ("左腕", "首"), ("左ひじ_op", "左腕"), ("左ひじ", "左腕")]);
         assert_eq!((pmx.bones[4].inherit_parent, pmx.bones[4].has_inherit()), (3, true));
         assert!(operation(&mut pmx, &[4]).is_empty(), "у кости уже есть наследование");
+    }
+
+    #[test]
+    fn whole_copies_keep_ik_inheritance_and_flags() {
+        let own = |pmx: &mut Pmx| {
+            let links = vec![IkLink { bone: 2, limit: None }];
+            let b = &mut pmx.bones[1];
+            b.flags.set(BoneFlags::IK | BoneFlags::INHERIT_ROTATION | BoneFlags::MOVABLE, true);
+            (b.ik, b.inherit_parent) = (Ik { target: 2, links, ..Ik::default() }, 2);
+        };
+        for above in [true, false] {
+            let mut pmx = arm();
+            own(&mut pmx);
+            duplicate(&mut pmx, &[1], above, Copies::Whole);
+            let (first, second) = (&pmx.bones[1], &pmx.bones[2]);
+            assert_eq!((&first.ik, first.inherit_parent, first.flags), (&second.ik, second.inherit_parent, second.flags), "{above}");
+            // Ссылки обеих костей сдвинулись вместе с локтём.
+            assert_eq!((first.ik.target, first.ik.links[0].bone, first.inherit_parent), (3, 3, 3));
+            assert_eq!([first.tail_bone, second.tail_bone], [2, 3], "{above}: хвосты идут цепочкой");
+            assert_eq!(pmx.display_frames[0].items.len(), 2, "рамки не меняются");
+        }
+
+        let mut pmx = arm();
+        own(&mut pmx);
+        assert_eq!(intermediate(&mut pmx, &[0, 1], Copies::Whole), [1]);
+        let (new, child) = (&pmx.bones[1], &pmx.bones[2]);
+        assert_eq!((new.flags, &new.ik, new.inherit_parent, new.tail_bone), (child.flags, &child.ik, 3, 2));
+        assert_eq!(pmx.display_frames[0].items.len(), 2);
+
+        // У невидимой кости промежуточная берёт флаги родителя, а вид хвоста сам не меняется.
+        let mut pmx = arm();
+        pmx.bones[2].flags = BoneFlags::ROTATABLE;
+        pmx.bones[1].flags = BoneFlags::VISIBLE | BoneFlags::MOVABLE;
+        assert_eq!(intermediate(&mut pmx, &[1, 2], Copies::Whole), [2]);
+        assert_eq!(pmx.bones[2].flags, pmx.bones[1].flags);
     }
 
     #[test]

@@ -320,9 +320,11 @@ impl App {
 
     /// Поставить всё выбранное в 3D-виде в одну точку по отмеченным осям.
     pub(super) fn put_at(&mut self, at: [f32; 3], axes: [bool; 3]) {
-        let kinds = self.view_kinds();
+        let (kinds, legacy) = (self.view_kinds(), self.legacy());
         let Some(model) = &mut self.model else { return };
-        let vertices = if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) { model.selected_vertices() } else { Vec::new() };
+        // Прежнему виду одной кнопки «П» для этого мало.
+        let vertices =
+            if kinds.iter().any(|k| *k == Tab::Vertices || (*k == Tab::Faces && !legacy)) { model.selected_vertices() } else { Vec::new() };
         let of = |tab: Tab, all: Vec<usize>| if kinds.contains(&tab) { all } else { Vec::new() };
         let bones = of(Tab::Bones, model.selection.bone.all());
         let bodies = of(Tab::Bodies, model.selection.body.all());
@@ -451,13 +453,20 @@ impl App {
         );
     }
 
-    /// Нормаль, с которой останется вершина, собранная из выбранных: общая, если так привыкли.
-    pub(super) fn average_before_join(&mut self) {
-        if self.settings.habits.average_normals {
-            self.on_vertices("Собрать в одну вершину", Sections::VERTICES, |p, v| {
-                classic::common_normal(p, v);
-            });
+    /// Собрать выбранные вершины в одну — одним шагом истории.
+    pub(super) fn join_vertices(&mut self) {
+        let label = "Собрать в одну вершину";
+        if self.legacy() {
+            let share = self.settings.habits.average_normals;
+            if self.selected_vertices().len() > 1 {
+                self.count_edit(label, mesh::SECTIONS, |p, v, _| classic::join_all(p, v, share));
+            }
+            return;
         }
+        self.count_edit(label, mesh::SECTIONS, |p, v, _| {
+            shape::align(p, v, [true; 3], None);
+            mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices
+        });
     }
 
     /// Собрать выбранные грани в один новый материал; `apart` — оторвав их от остальных.
@@ -492,10 +501,12 @@ impl App {
 
     /// Оставить на виду вершины, у которых толщина контура не обычная.
     pub(super) fn mask_plain_edges(&mut self) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let mask: Vec<bool> = model.doc.pmx().vertices.iter().map(|v| v.edge_scale == 1.0).collect();
         let count = mask.iter().filter(|m| !**m).count();
-        if count > 0 {
+        // Старый редактор прячет и всю модель, если показать нечего.
+        if count > 0 || legacy {
             model.set_mask(mask);
         }
         self.say(t!("Вершин с необычным контуром: {}", count));

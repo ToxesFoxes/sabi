@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the menus of the 3D window have the names and access letters of PMX Editor. A letter goes to the innermost open menu, and one shared by several rows only marks them in turn. While weights are painted, or the knife or the builder works, the keys of tools and kinds rest together with their buttons. Create Primitive and UV overlay have a check mark and close on the second click.
+- Legacy look: Duplicate and Create Intermediate make full copies of bones, with IK, inheritance and flags, and leave the display frames alone. Join Vertices is one undo step. Average Face Normals counts every face equally. Half of the model takes only visible vertices, and the camera turns to the selected faces by their corners and planes.
 - Legacy look: a press in the 3D window clears the selection of kinds whose buttons are off, faces are selected only with their button on or by Show Faces, and commands that add bones, bodies and joints leave the selection, the buttons and the list alone. A bone made from vertices has no parent.
 - Legacy look: keys PMX Editor did not have (Escape, Ctrl+Minus, Ctrl+Space, Ctrl+Comma, Ctrl+Shift+S, Ctrl+Shift+Z) no longer act, and Ctrl+O and Ctrl+S work in the main window only.
 - Legacy look: Smoothing Parameter applies the typed coefficient at once, Average Near Normals asks for the distance and looks for neighbours in the whole model, Join Near Vertices joins across UV seams in the middle of each group, and Delete Bad Faces looks only at the selected faces, as in PMX Editor.

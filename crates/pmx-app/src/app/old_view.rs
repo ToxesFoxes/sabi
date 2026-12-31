@@ -24,6 +24,35 @@ pub(super) fn on_numpad(_: u8) -> bool {
     false
 }
 
+/// Цифры с цифрового блока. 1 и 3 ничего не делают, но и инструмента не меняют.
+const NUMPAD: [(u8, egui::Key); 8] = [
+    (2, egui::Key::Num2),
+    (8, egui::Key::Num8),
+    (4, egui::Key::Num4),
+    (6, egui::Key::Num6),
+    (5, egui::Key::Num5),
+    (0, egui::Key::Num0),
+    (1, egui::Key::Num1),
+    (3, egui::Key::Num3),
+];
+
+/// Цвет черты, замыкающей обводку: серая, а на таком же сером фоне — чёрная.
+fn closing_line(background: [f32; 3]) -> Color32 {
+    let same = background.iter().all(|c| (c * 255.0).round() == 128.0);
+    if same { Color32::BLACK } else { Color32::from_gray(128) }
+}
+
+/// Места углов этих граней.
+fn corners_of_faces(pmx: &pmx::Pmx, faces: &[usize]) -> Vec<[Vec3; 3]> {
+    let place = |v: &u32| pmx.vertices.get(*v as usize).map(|v| Vec3::from(v.position));
+    let corners = |f: &usize| {
+        Some(match pmx.faces.as_chunks::<3>().0.get(*f)? {
+            [a, b, c] => [place(a)?, place(b)?, place(c)?],
+        })
+    };
+    faces.iter().filter_map(corners).collect()
+}
+
 /// Что делает протяжка мышью по значку или по виду.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CameraDeed {
@@ -413,16 +442,7 @@ impl App {
 
     /// Виды с цифрового блока. Клавиша изымается, чтобы та же цифра не сменила инструмент.
     pub(super) fn numpad_keys(&mut self, ctx: &egui::Context) {
-        const DIGITS: [(u8, egui::Key); 7] = [
-            (2, egui::Key::Num2),
-            (8, egui::Key::Num8),
-            (4, egui::Key::Num4),
-            (6, egui::Key::Num6),
-            (5, egui::Key::Num5),
-            (0, egui::Key::Num0),
-            (1, egui::Key::Num1),
-        ];
-        for (digit, key) in DIGITS {
+        for (digit, key) in NUMPAD {
             let hit = ctx.input(|i| i.modifiers.is_none() && i.key_pressed(key));
             if hit && on_numpad(digit) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
@@ -438,7 +458,7 @@ impl App {
         let points: Vec<Vec3> = match kind {
             None => vec![Vec3::ZERO],
             Some(Tab::Bones) => model.selection.bone.all().into_iter().map(|i| p.bones[i].position.into()).collect(),
-            Some(Tab::Faces) => mesh::triangle_vertices(p, &model.chosen_faces()).iter().map(|v| p.vertices[*v].position.into()).collect(),
+            Some(Tab::Faces) => corners_of_faces(p, &model.chosen_faces()).into_iter().flatten().collect(),
             Some(_) => model.selected_vertices().iter().map(|v| p.vertices[*v].position.into()).collect(),
         };
         if points.is_empty() {
@@ -448,8 +468,8 @@ impl App {
         self.old.turn_about = centre;
         if kind == Some(Tab::Faces) {
             // Камера встаёт напротив граней.
-            let normals = mesh::triangle_vertices(p, &model.chosen_faces()).into_iter().map(|v| Vec3::from(p.vertices[v].normal));
-            let away = normals.sum::<Vec3>().normalize_or(Vec3::NEG_Z);
+            let faces = corners_of_faces(p, &model.chosen_faces());
+            let away = faces.iter().map(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero()).sum::<Vec3>().normalize_or(Vec3::NEG_Z);
             let flat = self.camera.is_flat();
             let mut camera = Camera::classic();
             camera.place(centre + away * 10.0, centre, if away.y.abs() > 0.999 { Vec3::Z } else { Vec3::Y });
@@ -597,22 +617,34 @@ impl App {
                 self.old_home(pane);
             }
         }
-        if self.builder.on && self.model.is_some() {
-            let press = (over && pressed[0], down[0], pressed[1]);
-            return self.build_mouse(ui, view, local, over, press);
-        }
-        if !free || self.model.is_none() {
+        if self.model.is_none() {
             return;
         }
-        self.old_left(ui, now, rect, view, (over && pressed[0], down[0]), (travel, travel * scale * rate));
-        if response.double_clicked_by(LEFT) && over && self.stage.is_none() && !(keys.shift || keys.command || keys.alt) {
-            let any = self.old_taken() != Taken::default();
-            if self.view.kinds[2] && self.selected(List::Bones).is_some() {
-                self.run_command("Кости с потомками", ui.ctx());
-                self.show_old_handle();
-            } else if !any {
-                self.dialogs.display ^= true;
-            }
+        if self.builder.on {
+            let press = (over && pressed[0], down[0], pressed[1]);
+            self.build_mouse(ui, view, local, over, press);
+        } else if free {
+            self.old_left(ui, now, rect, view, (over && pressed[0], down[0]), (travel, travel * scale * rate));
+        } else if !self.knife.on && !self.vertex_tools.brush {
+            return;
+        }
+        if response.double_clicked_by(LEFT) && over && self.stage.is_none() {
+            self.old_double_click(ui, free && !self.builder.on, keys);
+        }
+    }
+
+    /// Двойной щелчок: от выбранной кости выбор идёт к потомкам, а когда не выбрано
+    /// ничего, открывается или закрывается окно «Параметры отображения».
+    fn old_double_click(&mut self, ui: &egui::Ui, free: bool, keys: egui::Modifiers) {
+        let held = keys.shift || keys.command;
+        if free && !held && !keys.alt && self.view.kinds[2] && self.selected(List::Bones).is_some() {
+            self.run_command("Кости с потомками", ui.ctx());
+            self.show_old_handle();
+        }
+        let faces = self.view.kinds[1] && self.model.as_ref().is_some_and(|m| m.has_faces());
+        // При рисовании веса Shift и Ctrl заняты своим делом.
+        if !faces && !(self.vertex_tools.brush && held) && self.old_taken() == Taken::default() {
+            self.dialogs.display ^= true;
         }
     }
 
@@ -1081,7 +1113,9 @@ impl App {
             }
             (SelectTool::Lasso, Some(Press::Select { path, .. }), _) if path.len() > 1 => {
                 painter.line(path.clone(), red);
-                painter.line_segment([path[path.len() - 1], path[0]], gray);
+                let dark = painter.ctx().global_style().visuals.dark_mode;
+                let back = crate::theme::view_background(&self.settings, dark);
+                painter.line_segment([path[path.len() - 1], path[0]], egui::Stroke::new(1.0, closing_line(back)));
             }
             _ => {}
         }
@@ -1556,6 +1590,22 @@ mod tests {
         let square = |k: f32| [Vec2::new(-k, -k), Vec2::new(k, -k), Vec2::new(k, k), Vec2::new(-k, k)];
         let twice: Vec<Vec2> = square(2.0).into_iter().chain(square(1.0)).collect();
         assert!(wound(&twice, Vec2::ZERO) && wound(&twice, Vec2::new(1.5, 0.0)) && !wound(&twice, Vec2::new(3.0, 0.0)));
+    }
+
+    #[test]
+    fn the_numpad_never_changes_the_tool() {
+        for digit in 0..legacy::TOOLS.len() as u8 {
+            assert!(NUMPAD.iter().any(|(d, _)| *d == digit), "{digit}");
+        }
+        assert!(numpad_camera(3, false).is_none());
+    }
+
+    #[test]
+    fn the_lasso_is_closed_by_a_line_seen_on_gray() {
+        let gray = 128.0 / 255.0;
+        assert_eq!(closing_line([gray; 3]), Color32::BLACK);
+        assert_eq!(closing_line([1.0; 3]), Color32::from_gray(128));
+        assert_eq!(closing_line([gray, gray, 1.0]), Color32::from_gray(128));
     }
 
     #[test]

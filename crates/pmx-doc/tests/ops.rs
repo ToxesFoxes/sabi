@@ -1181,8 +1181,8 @@ fn real_models_survive_the_new_mesh_and_skeleton_tools() {
         shape::to_sdef(&mut pmx, &vertices);
         sound(&pmx, "SDEF");
         let bones: Vec<usize> = (0..pmx.bones.len()).collect();
-        skeleton::duplicate(&mut pmx, &bones[..bones.len().min(40)], true);
-        skeleton::intermediate(&mut pmx, &bones);
+        skeleton::duplicate(&mut pmx, &bones[..bones.len().min(40)], true, skeleton::Copies::Plain);
+        skeleton::intermediate(&mut pmx, &bones, skeleton::Copies::Plain);
         skeleton::operation(&mut pmx, &bones);
         skeleton::set_local_axes(&mut pmx, &bones);
         sound(&pmx, "кости");
