@@ -213,6 +213,113 @@ fn physics_can_be_switched_off_by_a_key() {
     assert!((fall(&s) - 16.0).abs() < 0.1, "с выключенной физикой висят на кости");
 }
 
+/// Кадры выбранных ключей строки.
+fn chosen(s: &Studio, channel: Channel) -> Vec<u32> {
+    s.lane(channel).unwrap().frames().filter(|(_, on)| *on).map(|(f, _)| f).collect()
+}
+
+/// Ключи двух костей, морфа и «показа» на кадрах 0, 5 и 10; ничего не выбрано.
+fn with_keys() -> Studio {
+    let mut s = studio();
+    s.classic = true;
+    for frame in [5, 10] {
+        turn(&mut s, 0, frame, 10.0);
+        turn(&mut s, 1, frame, 20.0);
+        s.register_morph(0);
+        s.register_show();
+    }
+    s.clear_key_selection();
+    s
+}
+
+#[test]
+fn a_column_takes_every_key_of_the_chosen_frames() {
+    let mut s = with_keys();
+    s.select_key(&[Channel::Bone(0)], 5, false);
+    s.select_columns();
+    for channel in [Channel::Bone(0), Channel::Bone(1), Channel::Morph(0), Channel::Show] {
+        assert_eq!(chosen(&s, channel), [5], "{channel:?}");
+    }
+    s.clear_key_selection();
+    s.select_columns();
+    assert!(!s.has_selected_keys(), "без выбранных ключей выбирать нечего");
+}
+
+#[test]
+fn a_range_of_mmd_clears_only_its_own_rows() {
+    let mut s = with_keys();
+    s.select_range(RangeKind::AllMorphs, 5, 5, false);
+    s.select_range(RangeKind::AllBones, 5, 5, false);
+    s.select_range(RangeKind::AllBones, 10, 10, false);
+    assert_eq!((chosen(&s, Channel::Bone(1)), chosen(&s, Channel::Morph(0))), (vec![10], vec![5]));
+    // Выбранные кости и отдельные строки лишь добавляются.
+    s.select_bone(0, false);
+    s.select_range(RangeKind::SelectedBones, 5, 5, false);
+    s.select_range(RangeKind::One(Channel::Bone(1)), 0, 0, false);
+    s.select_range(RangeKind::Show, 5, 5, false);
+    s.select_range(RangeKind::Show, 10, 10, false);
+    assert_eq!((chosen(&s, Channel::Bone(0)), chosen(&s, Channel::Bone(1))), (vec![5, 10], vec![0, 10]));
+    assert_eq!(chosen(&s, Channel::Show), [5, 10]);
+    s.select_range(RangeKind::All, 0, 0, false);
+    assert_eq!((chosen(&s, Channel::Bone(0)), chosen(&s, Channel::Show)), (vec![0], vec![0]));
+    // В новом виде прежний выбор снимается весь.
+    s.classic = false;
+    s.select_range(RangeKind::Show, 5, 5, false);
+    assert_eq!((chosen(&s, Channel::Bone(0)), chosen(&s, Channel::Show)), (vec![], vec![5]));
+}
+
+#[test]
+fn revers_of_mmd_pastes_only_bones() {
+    let mut s = with_keys();
+    s.select_range(RangeKind::AllMorphs, 5, 5, false);
+    assert!(s.copy_keys() && !s.can_paste_reversed());
+    s.seek(20.0);
+    s.paste_keys(true);
+    assert_eq!((chosen(&s, Channel::Morph(0)), s.model().unwrap().morphs[0].get(20).is_some()), (vec![5], false));
+    s.select_range(RangeKind::All, 5, 5, false);
+    assert!(s.copy_keys() && s.can_paste_reversed());
+    s.paste_keys(true);
+    let m = s.model().unwrap();
+    assert!(m.bones[2].get(20).is_some(), "левая рука легла на правую");
+    assert!(m.morphs[0].get(20).is_none() && m.show.get(20).is_none());
+    s.set_target(Target::Stage);
+    s.select_range(RangeKind::All, 0, 0, false);
+    assert!(s.copy_keys() && !s.can_paste_reversed());
+    s.paste_keys(true);
+    assert!(s.project.camera.get(20).is_none() && chosen(&s, Channel::Camera) == [0]);
+}
+
+#[test]
+fn copying_nothing_forgets_the_copied_keys_in_mmd() {
+    let mut s = with_keys();
+    s.select_range(RangeKind::All, 5, 5, false);
+    assert!(s.copy_keys());
+    s.clear_key_selection();
+    s.classic = false;
+    assert!(!s.copy_keys() && s.clipboard().is_some(), "в новом виде скопированное остаётся");
+    s.classic = true;
+    // У сцены скопированное своё.
+    s.set_target(Target::Stage);
+    s.clear_key_selection();
+    s.copy_keys();
+    s.set_target(Target::Model(s.project.models[0].id));
+    assert!(s.clipboard().is_some());
+    assert!(!s.copy_keys() && s.clipboard().is_none());
+}
+
+#[test]
+fn touching_a_control_lights_its_row_in_mmd() {
+    let mut s = Studio::new();
+    s.touch_row(Channel::Light);
+    assert_eq!(s.stage_rows, [Channel::Camera], "в новом виде строки не трогаются");
+    s.classic = true;
+    s.touch_row(Channel::Light);
+    assert_eq!(s.stage_rows, [Channel::Light]);
+    s.stage_rows = vec![Channel::Camera, Channel::Light];
+    s.touch_row(Channel::Light);
+    assert_eq!(s.stage_rows, [Channel::Camera, Channel::Light], "уже подсвеченная строка остаётся среди прочих");
+}
+
 #[test]
 fn a_motion_goes_out_and_comes_back() {
     let mut s = studio();

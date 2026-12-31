@@ -1,5 +1,7 @@
 //! Шкала кадров: строки каналов, ключи, выбор мышью. Рисуется в обоих видах окна.
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use mmd_format::pmx::FrameItem;
 use mmd_scene::{Channel, RangeKind, Studio, Target};
@@ -25,9 +27,10 @@ pub struct Timeline {
     corner: Option<Pos2>,
     /// Сколько строк прокручивается: первые в прежнем виде стоят на месте.
     pub movable: usize,
-    /// Поля «от» и «до» и список рядом с ними.
+    /// Поля «от» и «до».
     pub range: (Option<u32>, Option<u32>),
-    pub kind: usize,
+    /// Строка списка рядом с ними: у каждой модели своя.
+    pub(crate) kinds: HashMap<Target, usize>,
     pub rows_shown: usize,
 }
 
@@ -79,7 +82,7 @@ impl Default for Timeline {
             corner: None,
             movable: 0,
             range: (None, None),
-            kind: 0,
+            kinds: HashMap::new(),
             rows_shown: 0,
         }
     }
@@ -88,6 +91,7 @@ impl Default for Timeline {
 impl Timeline {
     pub fn home(&mut self) {
         (self.row, self.from, self.moving, self.last, self.corner) = (0.0, None, None, None, None);
+        self.kinds.remove(&Target::Stage);
     }
 
     /// Прокрутить так, чтобы строку было видно; первые `fixed` строк стоят на месте.
@@ -95,6 +99,15 @@ impl Timeline {
         let Some(row) = row.checked_sub(fixed) else { return };
         let fits = self.rows_shown.saturating_sub(fixed + 1).max(1);
         self.row = self.row.min(row as f32).max((row + 1).saturating_sub(fits) as f32);
+    }
+
+    /// Какая строка списка «range-sel» выбрана: у моделей MMD сначала «выбранные кости», у сцены — камера.
+    pub fn kind(&self, target: Target) -> usize {
+        self.kinds.get(&target).copied().unwrap_or(if target == Target::Stage { 0 } else { 3 })
+    }
+
+    pub fn set_kind(&mut self, target: Target, kind: usize) {
+        self.kinds.insert(target, kind);
     }
 
     pub fn follow(&mut self, frame: f32) {
@@ -168,28 +181,30 @@ pub fn rows(studio: &Studio) -> Vec<Row> {
     rows
 }
 
-/// Что стоит в списке рядом с кнопкой «range-sel».
+/// Что стоит в списке рядом с кнопкой «range-sel»: порядок MMD.
 pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
-    let list = match studio.target {
-        Target::Stage => vec![
-            (t!("камера"), RangeKind::One(Channel::Camera)),
-            (t!("свет"), RangeKind::One(Channel::Light)),
-            (t!("тени"), RangeKind::One(Channel::Shadow)),
-            (t!("тяжесть"), RangeKind::One(Channel::Gravity)),
-        ],
-        Target::Model(_) => vec![
-            (t!("выбранные кости"), RangeKind::SelectedBones),
-            (t!("все кости"), RangeKind::AllBones),
-            (t!("выбранное лицо"), RangeKind::SelectedMorphs),
-            (t!("всё лицо"), RangeKind::AllMorphs),
-            (t!("показ, IK, OP"), RangeKind::Show),
-        ],
+    let one = |row: Row| Some((row.label, RangeKind::One(*row.channels.first()?)));
+    let rows = rows(studio);
+    let Some(m) = studio.model().filter(|_| studio.target != Target::Stage) else {
+        return rows.into_iter().filter_map(one).collect();
     };
-    let own = |a: &mmd_scene::Accessory| (a.name.clone(), RangeKind::One(Channel::Accessory(a.id)));
-    let accessories: Vec<_> =
-        if studio.target == Target::Stage { studio.project.accessories.iter().map(own).collect() } else { Vec::new() };
-    let all = (t!("все ключи").to_owned(), RangeKind::All);
-    list.into_iter().map(|(name, kind)| (name.to_owned(), kind)).chain(accessories).chain([all]).collect()
+    let pmx = &m.asset.pmx;
+    let bone = |b: &usize| (shown(&pmx.bones[*b].name, &pmx.bones[*b].name_en).to_owned(), RangeKind::One(Channel::Bone(*b)));
+    let morph = |i: &usize| (shown(&pmx.morphs[*i].name, &pmx.morphs[*i].name_en).to_owned(), RangeKind::One(Channel::Morph(*i)));
+    let groups = &m.asset.groups;
+    // Сразу после «всех» — главная кость: первая строка шкалы, если кости есть.
+    std::iter::once((t!("все ключи").to_owned(), RangeKind::All))
+        .chain(rows.into_iter().take(1).filter(|_| !pmx.bones.is_empty()).filter_map(one))
+        .chain([
+            (t!("показ, IK и OP").to_owned(), RangeKind::Show),
+            (t!("выбранные кости").to_owned(), RangeKind::SelectedBones),
+            (t!("выбранное лицо").to_owned(), RangeKind::SelectedMorphs),
+            (t!("всё лицо").to_owned(), RangeKind::AllMorphs),
+        ])
+        .chain(groups.iter().flat_map(|g| &g.morphs).map(morph))
+        .chain([(t!("все кости").to_owned(), RangeKind::AllBones)])
+        .chain(groups.iter().flat_map(|g| &g.bones).map(bone))
+        .collect()
 }
 
 /// Светлая кромка ключа в прежнем виде.

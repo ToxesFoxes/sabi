@@ -165,6 +165,7 @@ impl App {
             }
             C::SelectAccessory if legacy => stage,
             C::PasteElsewhere if legacy => self.studio.can_paste_onto_chosen(),
+            C::PasteReversed if legacy => self.studio.can_paste_reversed(),
             C::Undo => self.studio.can_undo(),
             C::Redo => self.studio.can_redo(),
             C::LoadPose | C::SavePose => model,

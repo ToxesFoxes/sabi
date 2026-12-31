@@ -325,16 +325,15 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     press(app, c, row(c, 43.0, 224.0, 40.0), t!("встав."), C::PasteKeys);
     press(app, c, row(c, 86.0, 224.0, 40.0), t!("зерк."), C::PasteReversed);
     let kinds = timeline::range_kinds(&app.studio);
-    app.timeline.kind = app.timeline.kind.min(kinds.len() - 1);
-    let kind = kinds[app.timeline.kind].1;
-    let here = app.studio.at();
+    let target = app.studio.target;
+    let chosen = app.timeline.kind(target).min(kinds.len() - 1);
     if c.button(row(c, 134.0, 224.0, 50.0), t!("столбец"), false, true).clicked() {
-        app.studio.select_range(kind, here, here, false);
+        app.studio.select_columns();
     }
     press(app, c, row(c, 189.0, 224.0, 50.0), t!("удалить"), C::DeleteKeys);
     let names: Vec<String> = kinds.iter().map(|k| k.0.clone()).collect();
-    if let Some(i) = c.combo(t!("что выбирать"), c.at(x + 1.0, h - 193.0, 100.0, 21.0), &names, Some(app.timeline.kind), true) {
-        app.timeline.kind = i;
+    if let Some(i) = c.combo(t!("что выбирать"), c.at(x + 1.0, h - 193.0, 100.0, 21.0), &names, Some(chosen), true) {
+        app.timeline.set_kind(target, i);
     }
     let (from, to) = app.timeline.range;
     if let Some(v) = c.whole(t!("от кадра"), c.at(x + 116.0, h - 201.0, 50.0, 14.0), from) {
@@ -345,7 +344,8 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         app.timeline.range.1 = v;
     }
     if c.button(row(c, 115.0, 181.0, 60.0), t!("отрезок"), false, true).clicked() {
-        app.studio.select_range(kind, from.unwrap_or(0), to.unwrap_or(u32::MAX), false);
+        // Пустое поле в MMD — ноль.
+        app.studio.select_range(kinds[chosen].1, from.unwrap_or(0), to.unwrap_or(0), false);
     }
     press(app, c, row(c, 179.0, 181.0, 60.0), t!("растянуть"), C::Stretch);
 }

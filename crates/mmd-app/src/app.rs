@@ -459,6 +459,7 @@ impl App {
         self.effects.clear();
         self.desk.forget();
         self.timeline.home();
+        self.timeline.kinds.clear();
         self.timeline.follow(frame as f32);
     }
 
