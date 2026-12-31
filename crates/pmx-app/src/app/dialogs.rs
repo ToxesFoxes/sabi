@@ -744,7 +744,7 @@ impl App {
         self.edit_picture(&path);
     }
 
-    /// Открыть картинку в редакторе: в прежнем виде это Paint, в новом — программа, назначенная в системе.
+    /// Открыть картинку программой, назначенной в системе.
     pub(super) fn edit_picture(&mut self, path: &Path) {
         // Открываются только настоящие картинки: путь в модели может вести куда угодно.
         let picture = path.extension().is_some_and(|e| {
@@ -753,10 +753,18 @@ impl App {
         if !picture || !path.is_file() {
             self.say(t!("Такого файла картинки нет: {}", path.display()));
         } else if self.settings_path.is_some() {
-            let paint = self.legacy() && cfg!(windows) && std::process::Command::new("mspaint.exe").arg(path).spawn().is_ok();
-            if !paint {
-                self.open_outside(path);
-            }
+            self.open_outside(path);
+        }
+    }
+
+    /// Открыть картинку названной программой. Если по полному пути программы нет, ничего не происходит, как и в старом редакторе.
+    pub(super) fn edit_picture_in(&mut self, program: &str, path: &Path) {
+        let missing = Path::new(program).is_absolute() && !Path::new(program).is_file();
+        if missing || !path.is_file() || self.settings_path.is_none() {
+            return;
+        }
+        if !run_with(program, path) {
+            self.error = Some(t!("Не удалось открыть во внешнем редакторе.").to_owned());
         }
     }
 
@@ -855,4 +863,21 @@ impl App {
         let faces = self.model.as_ref().map(|m| m.chosen_faces()).unwrap_or_default();
         self.count_edit(label, mesh::SECTIONS, |p, _, _| apply(p, &faces));
     }
+}
+
+/// Запустить программу с файлом так, как это делает Windows: она находит и те программы, которых нет в PATH.
+#[cfg(windows)]
+fn run_with(program: &str, file: &Path) -> bool {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (program, file) = (wide(program), wide(&format!("\"{}\"", file.display())));
+    let null = std::ptr::null();
+    // SAFETY: обе строки кончаются нулём и живут до конца вызова.
+    let code = unsafe { ShellExecuteW(std::ptr::null_mut(), null, program.as_ptr(), file.as_ptr(), null, SW_SHOWNORMAL) };
+    code as isize > 32
+}
+
+#[cfg(not(windows))]
+fn run_with(program: &str, file: &Path) -> bool {
+    std::process::Command::new(program).arg(file).spawn().is_ok()
 }

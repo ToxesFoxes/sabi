@@ -95,7 +95,8 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
                 ),
                 Line,
                 when(!many, Do("Копировать|C", "Ctrl+K", Wish::TakeMaterial(Part::ALL.to_vec()))),
-                when(!many, Do("Копировать (без имени)|D", "Ctrl+L", Wish::TakeMaterial(unnamed()))),
+                // Этот пункт доступен и при нескольких выбранных: берётся первый.
+                Do("Копировать (без имени)|D", "Ctrl+L", Wish::TakeMaterial(unnamed())),
             ]);
             let part = |title, part| when(!many, Do(title, "", Wish::TakeMaterial(vec![part])));
             menu.push(Sub(
@@ -620,6 +621,8 @@ impl App {
         if !copies.is_empty() {
             model.selection.material.set_many(copies, None);
         }
+        let morphs = model.doc.pmx().morphs.len();
+        model.morph_weights.resize(morphs, 0.0);
     }
 
     fn mask_materials(&mut self, what: Mask) {

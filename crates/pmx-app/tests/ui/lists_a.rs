@@ -473,3 +473,184 @@ fn the_vertex_tab_stands_as_in_the_original() {
     assert_eq!((edge.left() - first.left(), edge.width() + 6.0), (331.0, 25.0));
     shot(&mut harness, "lists_a_sdef");
 }
+
+fn material_names(harness: &Harness<'_, App>) -> Vec<String> {
+    pmx(harness).materials.iter().map(|m| m.name.clone()).collect()
+}
+
+#[test]
+fn scattered_rows_move_as_one_block() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("блок-строк", |p| {
+        for name in ["сталь", "стекло", "дерево"] {
+            p.materials.push(Material { index_count: 0, name: name.into(), ..p.materials[1].clone() });
+        }
+        p.bones.extend(["рука", "кисть", "палец"].map(|name| Bone { name: name.into(), ..Bone::default() }));
+        p.display_frames[0].items = (0..5).map(FrameItem::Bone).collect();
+    });
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "2 : сталь", false);
+    row(&mut harness, "4 : дерево", true);
+    press(&mut harness, Role::Button, "Материалы: Поднять");
+    assert_eq!(material_names(&harness), ["ткань", "сталь", "дерево", "кожа", "стекло"]);
+    assert_eq!(harness.state().selected_all(List::Materials), [1, 2]);
+    press(&mut harness, Role::Button, "Материалы: В начало");
+    assert_eq!(material_names(&harness), ["сталь", "дерево", "ткань", "кожа", "стекло"]);
+    // Первый из выбранных уже наверху: не двигается никто.
+    row(&mut harness, "0 : сталь", false);
+    row(&mut harness, "3 : кожа", true);
+    for button in ["Материалы: Поднять", "Материалы: В начало"] {
+        press(&mut harness, Role::Button, button);
+        assert_eq!(material_names(&harness), ["сталь", "дерево", "ткань", "кожа", "стекло"]);
+    }
+    press(&mut harness, Role::Button, "Материалы: Опустить");
+    assert_eq!(material_names(&harness), ["дерево", "ткань", "стекло", "сталь", "кожа"]);
+
+    // Второй список ходит по тем же правилам.
+    press(&mut harness, Role::Tab, "Контроллеры");
+    row(&mut harness, "0 : [Root]", false);
+    row(&mut harness, "1 : B1 | голова", false);
+    row(&mut harness, "3 : B3 | кисть", true);
+    press(&mut harness, Role::Button, "Состав рамки: Опустить");
+    assert_eq!(pmx(&harness).display_frames[0].items, [0, 2, 4, 1, 3].map(FrameItem::Bone));
+}
+
+#[test]
+fn the_last_row_is_chosen_after_pasting() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("вставка-строк");
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "0 : ткань", false);
+    let text = harness.state().copy_rows().unwrap();
+    harness.state_mut().paste_rows(&text);
+    harness.run();
+    assert_eq!(harness.state().selected_all(List::Materials), [1], "заменён первый, а выбран последний");
+
+    press(&mut harness, Role::Tab, "Вершины");
+    row(&mut harness, CORNERS[1], false);
+    let text = harness.state().copy_rows().unwrap();
+    harness.state_mut().paste_rows(&text);
+    harness.run();
+    let last = pmx(&harness).vertices.len() - 1;
+    assert_eq!(value(&harness, "Вершины: номер"), last.to_string());
+    assert_eq!(value(&harness, "Вершина X"), pmx(&harness).vertices[last].position[0].to_string());
+}
+
+#[test]
+fn a_material_without_its_name_is_copied_from_several() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("без-имени", |p| p.materials[0].memo = "первый".into());
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "1 : кожа", false);
+    row(&mut harness, "0 : ткань", true);
+    harness.get_by_role_and_label(Role::ListBoxOption, "1 : кожа").click_secondary();
+    harness.run();
+    assert!(harness.get_by_role_and_label(Role::Button, "Копировать").accesskit_node().is_disabled());
+    harness.get_by_role_and_label(Role::Button, "Копировать (без имени)").click();
+    harness.step();
+    assert!(copied(&mut harness).contains("первый"));
+}
+
+#[test]
+fn the_fields_show_the_vertex_picked_first() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("первая-вершина", mixed);
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let place = |h: &Harness<'_, App>| (value(h, "Вершина X"), value(h, "Вершина Y"));
+    row(&mut harness, CORNERS[2], false);
+    assert!(harness.query_by_role_and_label(Role::Link, "Перейти: голова").is_some());
+    row(&mut harness, CORNERS[0], true);
+    assert_eq!(place(&harness), ("5".into(), "10".into()));
+    // Имя кости при нескольких вершинах видно, но никуда не ведёт.
+    assert!(harness.query_by_role_and_label(Role::Link, "Перейти: голова").is_none());
+    row(&mut harness, CORNERS[2], true);
+    assert_eq!(place(&harness), ("-5".into(), "0".into()));
+
+    press(&mut harness, Role::Tab, "Полигоны");
+    row(&mut harness, "1 : (0, 2, 3)", false);
+    row(&mut harness, "0 : (0, 1, 2)", true);
+    assert_eq!(value(&harness, "Вершина грани 2"), "2");
+}
+
+#[test]
+fn a_pasted_diffuse_row_leaves_ambient_alone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("рассеянный-ряд", |p| p.materials[0].specular = [0.25, 0.5, 0.75]);
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "0 : ткань", false);
+    press(&mut harness, Role::CheckBox, "Фоновый-Рассеян");
+    let ambient = pmx(&harness).materials[0].ambient;
+    for (caption, title) in [("Блик:", "Копировать"), ("Рассеян:", "Вставить вектор (только вход)")]
+    {
+        harness.get_by_label(caption).click_secondary();
+        harness.run();
+        click(&mut harness, title);
+    }
+    let m = &pmx(&harness).materials[0];
+    assert_eq!((&m.diffuse[..3], m.ambient), (&[0.25, 0.5, 0.75][..], ambient));
+    // Образец меняет оба.
+    press(&mut harness, Role::Button, "Рассеянный");
+    let square = harness.get_by_role_and_label(Role::Button, "Рассеянный").rect();
+    clicks(&mut harness, square.center_bottom() + vec2(60.0, 120.0), 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    let m = &pmx(&harness).materials[0];
+    assert_ne!(m.ambient, ambient);
+    assert_eq!(m.ambient, m.diffuse[..3]);
+}
+
+#[test]
+fn the_note_of_a_material_grows_with_the_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture =
+        Fixture::with("примечание-растёт", |p| p.materials[0].memo = (1..60).map(|n| format!("строка {n}\n")).collect());
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "0 : ткань", false);
+    shot(&mut harness, "lists_a_note");
+    // Кнопки стоят сразу под списком, а он растёт вместе с окном; в старом окне их верх был на 288-й точке.
+    let button = harness.get_by_role_and_label(Role::Button, "Материалы: В начало").rect();
+    let sphere = harness.get_by_role_and_label(Role::TextInput, "Сфера").rect();
+    let extra = button.top() - sphere.top() - (288.0 - 249.0);
+    assert!(extra > 50.0, "{extra}");
+    // Белое поле тянется вниз на столько же. Между строк текста пробуем место справа от него.
+    let picture = harness.render().unwrap();
+    let probe = |y: f32| picture.get_pixel(sphere.left() as u32 + 300, y as u32).0;
+    assert_eq!(probe(sphere.top() + 28.0 + 12.0 + extra)[..3], [255, 255, 255]);
+}
+
+#[test]
+fn the_texture_window_lists_the_editors_from_the_file() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("редакторы", |p| {
+        p.textures.push("ткань.png".into());
+        p.materials[0].texture = 0;
+    });
+    let settings = fixture.dir.join("settings.json");
+    pmx_app::settings::Settings { welcomed: true, ..Default::default() }.save(&settings).unwrap();
+    let list = fixture.dir.join("TexEdit.txt");
+    let names = |harness: &mut Harness<'_, App>, wanted: bool| {
+        harness.state_mut().select_many(List::Materials, &[0]);
+        run(harness, "Просмотр текстуры…");
+        press(harness, Role::Button, "Правка");
+        assert!(harness.query_by_role_and_label(Role::Button, "Открыть в редакторе").is_some());
+        assert_eq!(harness.query_by_role_and_label(Role::Button, "PaintDotNet").is_some(), wanted);
+        assert_eq!(harness.query_by_role_and_label(Role::Button, "mspaint").is_some(), wanted);
+    };
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    legacy(&mut harness);
+    names(&mut harness, false);
+    // Файла не было: он появился с одним Paint.
+    assert!(std::fs::read_to_string(&list).unwrap().lines().any(|line| line == "mspaint.exe"));
+    drop(harness);
+
+    pmx_app::settings::Settings { welcomed: true, ..Default::default() }.save(&settings).unwrap();
+    std::fs::write(&list, ";примечание\r\nC:\\Paint.NET\\PaintDotNet.exe\r\nmspaint.exe\r\n").unwrap();
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    legacy(&mut harness);
+    names(&mut harness, true);
+    shot(&mut harness, "lists_a_editors");
+}

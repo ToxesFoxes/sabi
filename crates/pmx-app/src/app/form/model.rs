@@ -164,6 +164,8 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
         for (slot, bone) in places.bones.into_iter().enumerate() {
             let bone = if on { bone } else { NONE };
             let name = or_dash(item(&model.doc.pmx().bones, bone).map(|b| b.name.as_str())).to_owned();
+            // К кости ведёт имя только у единственной выбранной вершины.
+            let bone = if chosen.len() == 1 { bone } else { NONE };
             form.link((415.0, 210.0 + 23.0 * slot as f32, 206.0), &name, Tab::Bones, bone);
         }
     }
@@ -179,6 +181,7 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
             name: t!("Вершина грани {}", n + 1), at: (264.0 + 73.0 * n as f32, 36.0, 67.0), value: face[n] as f32, on: true
         };
     let typed = form.cells(&[0, 1, 2].map(cell), 1.0, &|v| format!("{v:.0}"));
+    // Старый редактор принимал любой номер; грань на несуществующей вершине испортила бы файл.
     let fits = |v: &f32| *v >= 0.0 && v.fract() == 0.0 && (*v as usize) < count;
     if let Some(row) = typed.filter(|t| t.0.iter().flatten().all(fits)) {
         let chosen = state.faces.all();
@@ -355,7 +358,8 @@ pub(super) fn material(
                 if picked.is_none() && chosen.len() == 1 {
                     color.iter_mut().for_each(|v| *v = limit(*v));
                 }
-                if sync && which == 0 && row.0[..3].iter().any(Option::is_some) {
+                // Фоновый следует только за образцом: ряд, вставленный у подписи, его не меняет.
+                if sync && which == 0 && picked.is_some() {
                     m.ambient.copy_from_slice(&m.diffuse[..3]);
                 }
             }
@@ -422,7 +426,7 @@ pub(super) fn material(
         });
     }
 
-    form.group(176.0, 204.0, 452.0, 98.0, t!("Текстуры"));
+    form.group(176.0, 204.0, 452.0, 98.0 + form.low, t!("Текстуры"));
     let both = s.union(Sections::TEXTURES);
     form.label(181.0, 225.0, 43.0, t!("Основ.:"));
     if let Some(v) = form.slow(|f| f.line(t!("Текстура"), 225.0, 222.0, 161.0, &texture)) {
@@ -461,7 +465,7 @@ pub(super) fn material(
         });
     }
     form.label(181.0, 280.0, 43.0, t!("Прим.:"));
-    let rect = form.at(225.0, 277.0, 397.0, 19.0);
+    let rect = form.at(225.0, 277.0, 397.0, 19.0 + form.low);
     if let Some(v) = form.late_area(t!("Заметка"), rect, &m.memo) {
         model.doc.edit("Заметка материала", s, |p| p.materials[i].memo = v);
     }

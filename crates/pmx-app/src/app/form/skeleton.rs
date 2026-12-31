@@ -355,18 +355,10 @@ pub(super) fn reorder(count: usize, chosen: &[usize], action: ListAction) -> Vec
     match action {
         ListAction::Remove => order.retain(|i| !on(i)),
         ListAction::Duplicate => order = order.iter().flat_map(|i| std::iter::repeat_n(*i, 1 + usize::from(on(i)))).collect(),
-        ListAction::Top => order.sort_by_key(|i| !on(i)),
-        ListAction::Bottom => order.sort_by_key(on),
-        ListAction::Up => (1..count).for_each(|i| {
-            if on(&order[i]) && !on(&order[i - 1]) {
-                order.swap(i, i - 1);
-            }
-        }),
-        ListAction::Down => (1..count).rev().for_each(|i| {
-            if on(&order[i - 1]) && !on(&order[i]) {
-                order.swap(i, i - 1);
-            }
-        }),
+        ListAction::Top | ListAction::Bottom | ListAction::Up | ListAction::Down => {
+            let (up, edge) = (matches!(action, ListAction::Top | ListAction::Up), matches!(action, ListAction::Top | ListAction::Bottom));
+            order = pmx_doc::ops::block_order(count, chosen, up, edge).unwrap_or(order);
+        }
         _ => {}
     }
     order

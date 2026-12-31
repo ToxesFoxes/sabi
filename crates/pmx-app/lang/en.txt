@@ -4132,3 +4132,5 @@ Shift+: Выб кость = Shift+: Pick bone
 Отчёт = Report
 При сохранении (при автовыборе) модель будет записана как PMX {} = When saved (with the automatic choice) the model will be written as PMX {}
 {} удалены из морфа. = {} removed from the morphs.
+Программ может быть несколько, по одной в строке = There can be several programs, one per line
+Не удалось открыть во внешнем редакторе. = Could not open it in the external editor.

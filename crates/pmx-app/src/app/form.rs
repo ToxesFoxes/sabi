@@ -36,6 +36,7 @@ mod weigh;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
 
+use super::classic::CLIPBOARD_WAIT;
 use super::menus::{Facts, RowAct};
 use super::*;
 use crate::LEGACY_WINDOW;
@@ -309,6 +310,17 @@ fn closed_row() -> egui::Id {
     egui::Id::unique("закрытый ряд ждёт вставки")
 }
 
+/// Какая подпись ждёт текста из буфера. Долго его не ждут.
+fn awaiting(ctx: &egui::Context) -> Option<egui::Id> {
+    let (tag, at) = ctx.data(|d| d.get_temp::<(egui::Id, Instant)>(closed_row()))?;
+    (at.elapsed() < CLIPBOARD_WAIT).then_some(tag)
+}
+
+/// Вставленный текст предназначен ряду чисел, а не списку.
+pub(super) fn takes_row(ctx: &egui::Context) -> bool {
+    awaiting(ctx).is_some()
+}
+
 /// Запомнить ряд чисел для «Вставить вектор» и положить его в буфер обмена.
 fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
     ctx.copy_text(values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","));
@@ -510,12 +522,12 @@ impl Form<'_> {
         else {
             return;
         };
-        let mine = ui.data(|d| d.get_temp::<egui::Id>(closed_row())) == Some(tag.id);
+        let mine = awaiting(ui.ctx()) == Some(tag.id);
         let numbers = typed_numbers(&text);
         if !mine || numbers.is_empty() {
             return;
         }
-        ui.data_mut(|d| d.remove::<egui::Id>(closed_row()));
+        ui.data_mut(|d| d.remove::<(egui::Id, Instant)>(closed_row()));
         for (n, (cell, place)) in cells.iter().zip(&mut typed.0).enumerate() {
             *place = Some(numbers.get(n).map_or(cell.value, |v| v / scale));
         }
@@ -560,7 +572,7 @@ impl Form<'_> {
                 if open {
                     self.c.enter_field(field, text);
                 } else {
-                    ctx.data_mut(|d| d.insert_temp(closed_row(), tag.id));
+                    ctx.data_mut(|d| d.insert_temp(closed_row(), (tag.id, Instant::now())));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
@@ -707,10 +719,10 @@ impl Form<'_> {
         let mut action = None;
         if buttons {
             for (n, (sign, what, hint)) in [
-                (t!("Н"), ListAction::Top, t!("В начало списка")),
-                ("↑", ListAction::Up, t!("Выше")),
-                ("↓", ListAction::Down, t!("Ниже")),
-                (t!("К"), ListAction::Bottom, t!("В конец списка")),
+                (t!("Н"), ListAction::Top, t!("В начало")),
+                ("↑", ListAction::Up, t!("Поднять")),
+                ("↓", ListAction::Down, t!("Опустить")),
+                (t!("К"), ListAction::Bottom, t!("В конец")),
                 ("+", ListAction::Add, t!("Добавить")),
                 ("×", ListAction::Remove, t!("Удалить")),
             ]
@@ -915,8 +927,9 @@ impl App {
     fn form_target(&mut self) -> Option<usize> {
         let model = self.model.as_ref()?;
         match self.tab {
-            Tab::Vertices => self.form.vertices.first(),
-            Tab::Faces => self.form.faces.first(),
+            // Эти два списка старого редактора показывали строку, выбранную раньше других, а не верхнюю.
+            Tab::Vertices => self.form.vertices.lead(),
+            Tab::Faces => self.form.faces.lead(),
             Tab::Info => Some(0),
             tab => tab.list().and_then(|list| model.selection.get(list).first()),
         }
@@ -1174,7 +1187,7 @@ impl App {
             }
             (None, None) if all => {
                 let picked = if tab == Tab::Vertices { &mut self.form.vertices } else { &mut self.form.faces };
-                picked.set_many(0..count, picked.primary());
+                picked.take_all(count);
                 self.form.mesh_seen.clone_from(&model.vertex_selection);
             }
             _ => {}

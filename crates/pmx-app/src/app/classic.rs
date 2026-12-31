@@ -68,7 +68,7 @@ impl Default for Classic {
 }
 
 /// Сколько ждать ответа буфера обмена: он приходит со следующим кадром.
-const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Classic {
     /// Попросить у буфера обмена свойства материала.

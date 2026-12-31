@@ -20,6 +20,25 @@ pub(in crate::app) enum Role {
     Toon,
 }
 
+/// Чем открывать картинку, если в TexEdit.txt ничего не названо.
+const PAINT: &str = "mspaint.exe";
+
+/// Программы из текста TexEdit.txt: по одной в строке, «;» начинает примечание. Хотя бы одна есть всегда.
+fn editors_in(text: &str) -> Vec<String> {
+    let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
+    let mut all: Vec<String> = lines.filter(|l| !l.is_empty() && !l.starts_with(';')).map(str::to_owned).collect();
+    if all.is_empty() {
+        all.push(PAINT.to_owned());
+    }
+    all
+}
+
+/// Имя программы для меню: без папки и расширения.
+fn program_name(program: &str) -> &str {
+    let file = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    file.rsplit_once('.').map_or(file, |(name, _)| name)
+}
+
 const ROLES: [Role; 3] = [Role::Texture, Role::Sphere, Role::Toon];
 
 #[derive(Clone, PartialEq)]
@@ -49,11 +68,13 @@ struct Viewer {
 pub(in crate::app) struct Viewers {
     all: [Viewer; 3],
     auto: [bool; 3],
+    /// Программы для правки картинок из TexEdit.txt.
+    editors: Vec<String>,
 }
 
 impl Default for Viewers {
     fn default() -> Self {
-        Self { all: Default::default(), auto: [true; 3] }
+        Self { all: Default::default(), auto: [true; 3], editors: Vec::new() }
     }
 }
 
@@ -62,6 +83,8 @@ enum Press {
     Open,
     Apply,
     Edit,
+    /// Открыть программой с этим номером.
+    EditIn(usize),
     Auto,
     Any,
     Scale(f32),
@@ -76,6 +99,23 @@ impl App {
         let viewer = &mut self.form.viewers.all[role as usize];
         // Открытое заново окно показывает материал, а не файл, который смотрели раньше.
         *viewer = Viewer { open: !viewer.open, ..Viewer::default() };
+        if viewer.open {
+            self.form.viewers.editors = self.picture_editors();
+        }
+    }
+
+    /// Программы из TexEdit.txt рядом с настройками. Файла ещё нет — он появляется с одним Paint, как у старого редактора.
+    fn picture_editors(&self) -> Vec<String> {
+        let path = self.data_folder.as_ref().map(|folder| folder.join("TexEdit.txt"));
+        if let Some(path) = path.as_ref().filter(|path| !path.exists()) {
+            let text = format!(
+                ";{}\r\n{PAINT}\r\n;C:\\Program Files\\Paint.NET\\PaintDotNet.exe\r\n",
+                t!("Программ может быть несколько, по одной в строке")
+            );
+            let _ = std::fs::write(path, text);
+        }
+        let bytes = path.and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        editors_in(&mmd_format::text::decode_any(&bytes))
     }
 
     pub(in crate::app) fn close_viewers(&mut self) {
@@ -144,6 +184,7 @@ impl App {
             Role::Sphere => t!("Просмотр текстур - Сфера"),
             Role::Toon => t!("Просмотр текстур - Toon"),
         };
+        let editors = self.form.viewers.editors.clone();
         let least = vec2(LEAST, 120.0);
         let first = (viewer.size + ROUND).max(least);
         stretch_as(ctx, title, title, (first, least), viewer.wanted.take(), &mut open, |f, size| {
@@ -167,7 +208,27 @@ impl App {
             ];
             f.menus(size.x, |ui| {
                 drop_rows(ui, "Файл|F", &head, &mut wish);
-                drop_rows(ui, "Правка|E", &edit, &mut wish);
+                drop_menu(ui, "Правка|E", |ui| {
+                    rows(ui, &edit, &mut wish);
+                    if editors.len() < 2 {
+                        return;
+                    }
+                    ui.separator();
+                    for (n, program) in editors.iter().enumerate() {
+                        let row = sabi_ui::menu::Row {
+                            name: program_name(program),
+                            key: None,
+                            keys: "",
+                            on: None,
+                            enabled: own && file,
+                            gap: " ",
+                        };
+                        if sabi_ui::menu::row(ui, row).clicked() {
+                            wish = Some(EditIn(n));
+                            ui.close();
+                        }
+                    }
+                });
                 drop_menu(ui, "Вид|V", |ui| {
                     rows(ui, &look, &mut wish);
                     sub(ui, "Размер|S", |ui| rows(ui, &sizes, &mut wish));
@@ -221,9 +282,10 @@ impl App {
                     a.form.viewers.all[role as usize].resize(full * (percent / 100.0).min(64.0), auto);
                 }
             }),
-            Some(Press::Edit) => {
-                if let Source::File(path) = &source {
-                    self.edit_picture(path);
+            Some(press @ (Press::Edit | Press::EditIn(_))) => {
+                let n = if let Press::EditIn(n) = press { n } else { 0 };
+                if let (Source::File(path), Some(program)) = (&source, editors.get(n)) {
+                    self.edit_picture_in(program, path);
                 }
             }
             Some(Press::Open) => {
@@ -302,5 +364,19 @@ impl Viewer {
         });
         self.picture = Some((source.clone(), stamp, made));
         !same
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_of_editors_is_read_as_the_old_editor_read_it() {
+        let text = "\u{feff};примечание\r\n  C:\\Paint.NET\\PaintDotNet.exe \r\n\r\n;gimp.exe\r\nmspaint.exe\r\n";
+        let all = editors_in(text);
+        assert_eq!(all, ["C:\\Paint.NET\\PaintDotNet.exe", "mspaint.exe"]);
+        assert_eq!(all.iter().map(|p| program_name(p)).collect::<Vec<_>>(), ["PaintDotNet", "mspaint"]);
+        assert_eq!(editors_in(";пусто"), [PAINT]);
     }
 }

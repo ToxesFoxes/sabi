@@ -3315,10 +3315,10 @@ fn the_buttons_below_the_old_lists_keep_references() {
     let names = |h: &Harness<'_, App>| pmx(h).bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
     harness.get_by_label("1 : голова").click();
     harness.run();
-    press(&mut harness, "Кости: В начало списка");
+    press(&mut harness, "Кости: В начало");
     assert_eq!(names(&harness), ["голова", "центр"]);
     assert_eq!((pmx(&harness).bones[0].parent, harness.state().selected(List::Bones)), (1, Some(0)));
-    press(&mut harness, "Кости: В конец списка");
+    press(&mut harness, "Кости: В конец");
     assert_eq!((names(&harness), pmx(&harness).bones[1].parent), (vec!["центр".to_owned(), "голова".to_owned()], 0));
     press(&mut harness, "Кости: Добавить");
     assert_eq!(pmx(&harness).bones.len(), 3);
@@ -3342,7 +3342,7 @@ fn the_buttons_below_the_old_lists_keep_references() {
     harness.run();
     assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0), FrameItem::Bone(1)]);
     shot(&mut harness, "legacy_frames");
-    press(&mut harness, "Состав рамки: В начало списка");
+    press(&mut harness, "Состав рамки: В начало");
     assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(1), FrameItem::Bone(0)]);
     press(&mut harness, "Состав рамки: Удалить");
     assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0)]);
@@ -6275,7 +6275,7 @@ fn tab_walks_the_old_form_in_the_order_of_the_original() {
     };
     // После списка идут кнопки под ним, а не меню и не соседние строки.
     let below: Vec<String> = (0..7).map(|_| next(&mut harness)).collect();
-    assert_eq!(below[0], "Кости: В начало списка");
+    assert_eq!(below[0], "Кости: В начало");
     assert_eq!((below[5].as_str(), below[6].as_str()), ("Кости: Удалить", "Имя"));
     // Стрелка с кнопки идёт туда же, куда Tab.
     assert_eq!(next(&mut harness), "JP");
