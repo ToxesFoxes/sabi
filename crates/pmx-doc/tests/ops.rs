@@ -910,6 +910,28 @@ fn several_items_move_and_are_copied_together() {
 }
 
 #[test]
+fn scattered_items_gather_into_one_block() {
+    let order = |chosen: &[usize], up, edge| ops::block_order(6, chosen, up, edge);
+    assert_eq!(order(&[2, 4], true, false).unwrap(), [0, 2, 4, 1, 3, 5]);
+    assert_eq!(order(&[1, 3], false, false).unwrap(), [0, 2, 4, 1, 3, 5]);
+    assert_eq!(order(&[2, 4], true, true).unwrap(), [2, 4, 0, 1, 3, 5]);
+    assert_eq!(order(&[1, 3], false, true).unwrap(), [0, 2, 4, 5, 1, 3]);
+    assert_eq!(order(&[4], false, false).unwrap(), [0, 1, 2, 3, 5, 4]);
+    // Крайний уже у края: не двигается никто.
+    for edge in [false, true] {
+        assert_eq!((order(&[0, 3], true, edge), order(&[2, 5], false, edge), order(&[], true, edge)), (None, None, None));
+    }
+
+    let original = model();
+    for list in ALL_LISTS.into_iter().filter(|list| list.len(&original) >= 4) {
+        let mut pmx = original.clone();
+        let map = ops::move_block(&mut pmx, list, &[1, 3], true, false).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| map.of(i)), [Some(2), Some(0), Some(3), Some(1)], "{list:?}");
+        assert_eq!((by_names(&pmx), errors(&pmx)), (by_names(&original), vec![]), "{list:?}");
+    }
+}
+
+#[test]
 fn real_models_get_bodies_and_ik_built_from_their_bones() {
     use pmx_doc::build::{self, BodyOptions, IkOptions};
     for (path, original) in real_models() {

@@ -198,13 +198,38 @@ fn twin_rows(morphs: &mut [Morph], twins: &Twins) {
     }
 }
 
+/// Морф «имя+» из одних строк копий; `None`, если копий он не касается.
+fn twin_morph(morph: &Morph, vertices: &Twins, materials: &Twins) -> Option<Morph> {
+    let mut copy = morph.clone();
+    let left = match &mut copy.offsets {
+        MorphOffsets::Vertex(rows) => {
+            rows.retain_mut(|r| vertices.get(&r.vertex).map(|new| r.vertex = *new).is_some());
+            rows.len()
+        }
+        MorphOffsets::Uv { offsets, .. } => {
+            offsets.retain_mut(|r| vertices.get(&r.vertex).map(|new| r.vertex = *new).is_some());
+            offsets.len()
+        }
+        MorphOffsets::Material(rows) => {
+            // Строка для всех материалов сразу (−1) ничьей копии не принадлежит.
+            let new = |old: i32| materials.get(&u32::try_from(old).ok()?).copied();
+            rows.retain_mut(|r| new(r.material).map(|new| r.material = new as i32).is_some());
+            rows.len()
+        }
+        _ => 0,
+    };
+    copy.name.push('+');
+    (left > 0).then_some(copy)
+}
+
 /// То же по правилам старого редактора: копии встают в конец списка, «+» получает только японское
 /// имя, материалы без граней пропускаются, а общие вершины выбранных остаются общими и у копий.
+/// Прежние морфы не меняются: строки копий собираются в новые, с «+» в имени.
 pub fn duplicate_to_end(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usize> {
     let ranges = material_ranges(pmx);
     let (first, mut end) = (ranges.len(), ranges.last().map_or(0, |r| r.end));
     let vertices = pmx.vertices.len();
-    let mut twins = Twins::new();
+    let (mut twins, mut copies) = (Twins::new(), Twins::new());
     for (index, range) in ranges.into_iter().enumerate().filter(|(i, r)| indices.contains(i) && !r.is_empty()) {
         let mut own = pmx.faces[range].to_vec();
         if what != Copy::Faces {
@@ -218,13 +243,15 @@ pub fn duplicate_to_end(pmx: &mut Pmx, indices: &[usize], what: Copy) -> Vec<usi
         let mut copy = pmx.materials[index].clone();
         copy.name.push('+');
         copy.index_count = own.len() as i32;
+        copies.insert(index as u32, pmx.materials.len() as u32);
         pmx.materials.push(copy);
         let next = end + own.len();
         pmx.faces.splice(end..end, own);
         end = next;
     }
     if what == Copy::Everything {
-        twin_rows(&mut pmx.morphs, &twins);
+        let new: Vec<Morph> = pmx.morphs.iter().filter_map(|m| twin_morph(m, &twins, &copies)).collect();
+        pmx.morphs.extend(new);
     }
     (first..pmx.materials.len()).collect()
 }
@@ -314,8 +341,28 @@ mod tests {
         assert_eq!(pmx.materials[4].name_en, "b");
         assert_eq!(pmx.faces, [0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 10, 11, 10, 12, 13]);
         assert_eq!((pmx.vertices.len(), tinted(&pmx)), (14, 2));
-        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { panic!() };
-        assert_eq!(rows.iter().map(|r| r.vertex).collect::<Vec<_>>(), [4, 10]);
+        let rows = |n: usize| match &pmx.morphs[n].offsets {
+            MorphOffsets::Vertex(rows) => rows.iter().map(|r| r.vertex as i32).collect::<Vec<_>>(),
+            MorphOffsets::Material(rows) => rows.iter().map(|r| r.material).collect(),
+            _ => panic!(),
+        };
+        // Прежние морфы не тронуты, строки копий лежат в новых.
+        assert_eq!((rows(0), rows(1)), (vec![4], vec![2]));
+        assert_eq!(pmx.morphs.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["сдвиг", "цвет", "сдвиг+", "цвет+"]);
+        assert_eq!((rows(2), rows(3)), (vec![10], vec![4]));
+
+        // Морф материалов копируется, если касается выбранного, и без чужих строк.
+        let mut pmx = model();
+        let MorphOffsets::Material(tints) = &mut pmx.morphs[1].offsets else { panic!() };
+        for material in [0, -1] {
+            tints.push(MaterialOffset { material, ..tints[0] });
+        }
+        duplicate_to_end(&mut pmx, &[2], Copy::Vertices);
+        assert_eq!(pmx.morphs.len(), 2, "просили только вершины");
+        assert_eq!(duplicate_to_end(&mut pmx, &[2], Copy::Everything), [4]);
+        assert_eq!((pmx.morphs.len(), pmx.morphs[2].name.as_str(), tinted(&pmx)), (3, "цвет+", 2));
+        let MorphOffsets::Material(tints) = &pmx.morphs[2].offsets else { panic!() };
+        assert_eq!(tints.iter().map(|t| t.material).collect::<Vec<_>>(), [4]);
 
         let mut pmx = model();
         assert_eq!(duplicate_to_end(&mut pmx, &[0], Copy::Faces), [3]);
