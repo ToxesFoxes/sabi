@@ -3213,6 +3213,7 @@ fn old_menu_actions_change_the_model() {
     run(&mut harness, "Вершины без контура");
     assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 0.0));
     run(&mut harness, "Сбросить все веса");
+    press(&mut harness, Role::Button, "Да");
     assert!(pmx(&harness).vertices.iter().all(|v| matches!(v.skinning, mmd_format::pmx::Skinning::Bdef1 { bone: 0 })));
     // Копия в архиве переживает правки, а «Открыть» из архива — обычный шаг.
     run(&mut harness, "Отложить в архив");

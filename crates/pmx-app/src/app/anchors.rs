@@ -384,7 +384,7 @@ fn volume(anchor: &Anchor) -> Volume<'_> {
 // ───────────────────────────── состояние ─────────────────────────────
 
 impl App {
-    fn anchor_list(&self) -> &[Anchor] {
+    pub(super) fn anchor_list(&self) -> &[Anchor] {
         self.model.as_ref().map_or(&[], |m| m.doc.anchors())
     }
 
@@ -524,7 +524,7 @@ impl App {
         });
     }
 
-    fn all_points(&self, anchor: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
+    pub(super) fn all_points(&self, anchor: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
         let count = self.anchor_list().get(anchor).map_or(0, Anchor::free_points);
         (0..count).map(move |k| (anchor, k))
     }

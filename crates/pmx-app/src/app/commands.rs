@@ -95,6 +95,10 @@ mod when {
     pub fn bodies(a: &App) -> bool {
         some(a, List::Bodies)
     }
+    /// Выбраны грани. Прежний вид знает их и без выбранных вершин.
+    pub fn faces(a: &App) -> bool {
+        if a.legacy() { a.model.as_ref().is_some_and(|m| m.has_faces()) } else { vertices(a) }
+    }
     pub fn posing(a: &App) -> bool {
         a.is_posing()
     }
@@ -181,7 +185,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     // ── Выбор ──
     c(M::Select, P::Core, "Выбрать всё", "Все вершины или все строки списка", "Ctrl+A", when::model, |a, _| a.choose_all()),
     c(M::Select, P::Core, "Снять выбор", "Ничего не выбрано", "Escape", when::model, |a, _| a.choose_none()),
-    c(M::Select, P::Mesh, "Обратить выбор вершин", "Выбранные вершины становятся невыбранными и наоборот", "Ctrl+I", when::model, |a, _| a.choose_vertices(|m| (0..m.vertex_selection.len()).filter(|v| !m.vertex_selection[*v]).collect())),
+    c(M::Select, P::Mesh, "Обратить выбор вершин", "Выбранные вершины становятся невыбранными и наоборот", "Ctrl+I", when::model, |a, _| if a.legacy() { a.invert_choice() } else { a.choose_vertices(|m| (0..m.vertex_selection.len()).filter(|v| !m.vertex_selection[*v]).collect()) }),
     c(M::Select, P::Mesh, "Вернуть прежний выбор", "Вершины, выбранные до последнего изменения выбора", "", when::model, |a, _| a.restore_selection()),
     c(M::Select, P::Core, "Показать в списке", "Прокрутить список к выбранной строке", "", when::model, |a, _| { a.filter.clear(); a.reveal = true; }),
     c(M::Select, P::Mesh, "Расширить выбор", "Добавить соседние вершины по граням", "Ctrl+Plus", when::vertices, |a, _| a.choose_vertices(|m| shape::grow(m.doc.pmx(), &m.selected_vertices()))).below(),
@@ -223,32 +227,32 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Параметры объекта…", "Сдвинуть, повернуть и растянуть выбранное на точные числа", "", when::model, |a, _| a.dialogs.object ^= true).switch(|a| a.dialogs.object),
     c(M::Mesh, P::Mesh, "Нож", "Провести в 3D-виде линию: грани под ней разрежутся. Если выбраны грани, режутся только они", "K", when::model, |a, _| a.toggle_knife()).switch(|a| a.knife.on).below(),
     c(M::Mesh, P::Mesh, "Разрезать посередине", "Разрез по плоскости X = 0: после него половину можно отзеркалить без щели", "", when::model, |a, _| a.cut_by(Vec3::ZERO, Vec3::X)),
-    c(M::Mesh, P::Mesh, "Выдавить грани…", "Выбранные грани отходят вдоль нормалей, по краю вырастают стенки", "", when::vertices, |a, _| a.ask("Выдавить грани", &[("На сколько", 0.1, 0.01)], |a, v| a.extrude(v[0]))),
-    c(M::Mesh, P::Mesh, "Разделить грани", "Каждая выбранная грань делится на четыре", "", when::vertices, |a, _| a.on_faces("Разделить грани", |p, f| { shape::subdivide(p, f); })),
-    c(M::Mesh, P::Mesh, "Повернуть диагональ", "Две соседние выбранные грани меняют общее ребро", "", when::vertices, |a, _| a.on_faces("Повернуть диагональ", |p, f| if let [x, y] = f { shape::flip_diagonal(p, *x, *y); })),
-    c(M::Mesh, P::Mesh, "Оторвать грани", "Выбранные грани перестают делить вершины с остальными", "", when::vertices, |a, _| a.on_faces("Оторвать грани", |p, f| { shape::detach(p, f, false); })).below(),
-    c(M::Mesh, P::Mesh, "Оторвать каждую грань", "У каждой выбранной грани становятся свои вершины", "", when::vertices, |a, _| a.on_faces("Оторвать каждую грань", |p, f| { shape::detach(p, f, true); })),
+    c(M::Mesh, P::Mesh, "Выдавить грани…", "Выбранные грани отходят вдоль нормалей, по краю вырастают стенки", "", when::faces, |a, _| a.ask("Выдавить грани", &[("На сколько", 0.1, 0.01)], |a, v| a.extrude(v[0]))),
+    c(M::Mesh, P::Mesh, "Разделить грани", "Каждая выбранная грань делится на четыре", "", when::faces, |a, _| a.on_faces("Разделить грани", |p, f| { shape::subdivide(p, f); })),
+    c(M::Mesh, P::Mesh, "Повернуть диагональ", "Две соседние выбранные грани меняют общее ребро", "", when::faces, |a, _| a.turn_diagonal()),
+    c(M::Mesh, P::Mesh, "Оторвать грани", "Выбранные грани перестают делить вершины с остальными", "", when::faces, |a, _| a.tear_faces("Оторвать грани", false)).below(),
+    c(M::Mesh, P::Mesh, "Оторвать каждую грань", "У каждой выбранной грани становятся свои вершины", "", when::faces, |a, x| a.confirm(t!("Отделить общие вершины выбранной грани?"), x, |a, _| a.tear_faces("Оторвать каждую грань", true))),
     c(M::Mesh, P::Mesh, "Сгладить форму", "Выбранные вершины сдвигаются к среднему соседей", "", when::vertices, |a, _| a.on_vertices("Сгладить форму", Sections::VERTICES, |p, v| shape::relax(p, v, 0.5))),
     c(M::Mesh, P::Mesh, "Собрать в одну вершину", "Все выбранные вершины сходятся в их середине и становятся одной", "", when::vertices, |a, _| { if a.legacy() { a.average_before_join(); } a.align([true; 3]); a.count_edit("Собрать в одну вершину", mesh::SECTIONS, |p, v, _| mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices); }).below(),
     c(M::Mesh, P::Mesh, "Слить близкие вершины…", "Выбранные вершины ближе заданного расстояния становятся одной", "", when::vertices, |a, _| a.ask("Слить близкие вершины", &[("Расстояние", 0.001, 0.0005)], |a, v| { a.vertex_tools.weld_distance = v[0]; a.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, t| mesh::weld(p, v, t.weld_distance, mesh::WeldMatch { uv: t.keep_seams, normal: t.keep_edges }).1.vertices); })),
     c(M::Mesh, P::Mesh, "Удалить вершины", "Выбранные вершины вместе с их гранями", "", when::vertices, |a, x| a.delete_vertices(x)),
-    c(M::Mesh, P::Mesh, "Удалить грани", "Грани, у которых выбраны все три вершины; вершины остаются", "", when::vertices, |a, x| a.confirm(t!("Удалить выбранные грани? Вершины останутся."), x, |a, _| a.count_faces("Удалить грани", mesh::remove_triangles))),
-    c(M::Mesh, P::Mesh, "Вывернуть грани", "Лицевая сторона выбранных граней становится изнанкой", "", when::vertices, |a, _| a.count_faces("Вывернуть грани", mesh::flip_triangles)),
-    c(M::Mesh, P::Mesh, "Отделить в новый материал", "Выбранные грани уходят в новый материал с теми же свойствами", "", when::vertices, |a, _| a.count_faces("Отделить в новый материал", |p, f| mesh::split_material(p, f).len())),
+    c(M::Mesh, P::Mesh, "Удалить грани", "Грани, у которых выбраны все три вершины; вершины остаются", "", when::faces, |a, x| a.confirm(t!("Удалить выбранные грани? Вершины останутся."), x, |a, _| a.remove_faces())),
+    c(M::Mesh, P::Mesh, "Вывернуть грани", "Лицевая сторона выбранных граней становится изнанкой", "", when::faces, |a, _| a.turn_faces()),
+    c(M::Mesh, P::Mesh, "Отделить в новый материал", "Выбранные грани уходят в новый материал с теми же свойствами", "", when::faces, |a, _| a.count_faces("Отделить в новый материал", |p, f| mesh::split_material(p, f).len())),
     c(M::Mesh, P::Mesh, "Отзеркалить сетку", "Копия выбранных вершин и граней с другой стороны, с привязкой к парным костям", "", when::vertices, |a, _| a.count_edit("Отзеркалить сетку", Sections::ALL, |p, v, _| mesh::mirror(p, v).vertices)),
-    c(M::Mesh, P::Mesh, "Удалить вырожденные грани", "Грани нулевой площади и с повторными вершинами — во всей модели", "", when::model, |a, x| a.confirm(t!("Удалить вырожденные грани?"), x, |a, _| a.count_edit("Удалить вырожденные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::degenerate_triangles(p); mesh::remove_triangles(p, &bad) }))),
+    c(M::Mesh, P::Mesh, "Удалить вырожденные грани", "Грани нулевой площади и с повторными вершинами — во всей модели", "", when::model, |a, x| a.confirm(t!("Удалить вырожденные грани?"), x, |a, _| if a.legacy() { a.remove_found("Удалить вырожденные грани", t!("Дефектные полигоны не найдены."), |p, _| mesh::degenerate_triangles(p)) } else { a.count_edit("Удалить вырожденные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::degenerate_triangles(p); mesh::remove_triangles(p, &bad) }); })),
     c(M::Mesh, P::Mesh, "Удалить повторные грани", "Грани того же материала на тех же вершинах — во всей модели", "", when::model, |a, _| a.count_edit("Удалить повторные грани", mesh::SECTIONS, |p, _, _| { let bad = mesh::duplicate_triangles(p); mesh::remove_triangles(p, &bad) })),
-    c(M::Mesh, P::Mesh, "Пересчитать нормали", "Нормали выбранных вершин — по их граням", "", when::vertices, |a, _| a.count_edit("Пересчитать нормали", Sections::VERTICES, |p, v, _| mesh::recompute_normals(p, v))).below(),
-    c(M::Mesh, P::Mesh, "Сгладить нормали", "Общая нормаль у выбранных вершин, стоящих в одной точке", "", when::vertices, |a, _| a.count_edit("Сгладить нормали", Sections::VERTICES, |p, v, t| mesh::smooth_normals(p, v, t.weld_distance))),
+    c(M::Mesh, P::Mesh, "Пересчитать нормали", "Нормали выбранных вершин — по их граням", "", when::vertices, |a, x| a.confirm(t!("Усреднить нормали выбранных вершин по граням?"), x, |a, _| { a.count_edit("Пересчитать нормали", Sections::VERTICES, |p, v, _| mesh::recompute_normals(p, v)); })).below(),
+    c(M::Mesh, P::Mesh, "Сгладить нормали", "Общая нормаль у выбранных вершин, стоящих в одной точке", "", when::vertices, |a, _| a.soften_normals()),
     c(M::Mesh, P::Mesh, "Развернуть нормали", "Нормали выбранных вершин смотрят в обратную сторону", "", when::vertices, |a, _| a.count_edit("Развернуть нормали", Sections::VERTICES, |p, v, _| mesh::flip_normals(p, v))),
     c(M::Mesh, P::Mesh, "Толщина контура вершин…", "Во сколько раз контур у выбранных вершин толще обычного; 0 — без контура", "", when::vertices, |a, _| a.ask("Толщина контура вершин", &[("Во сколько раз", 1.0, 0.01)], |a, v| { let size = v[0].max(0.0); a.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| { v.iter().for_each(|i| p.vertices[*i].edge_scale = size); v.len() }); })),
     c(M::Mesh, P::Mesh, "Развёртка с вида", "Выбранные вершины получают развёртку такой, какой их сейчас видит камера", "", when::vertices, |a, _| a.project_uv()),
     c(M::Mesh, P::Mesh, "Выровнять по X", "Все выбранные вершины получают одно значение X — среднее", "", when::vertices, |a, _| a.align([true, false, false])).below(),
     c(M::Mesh, P::Mesh, "Выровнять по Y", "Все выбранные вершины получают одно значение Y — среднее", "", when::vertices, |a, _| a.align([false, true, false])),
     c(M::Mesh, P::Mesh, "Выровнять по Z", "Все выбранные вершины получают одно значение Z — среднее", "", when::vertices, |a, _| a.align([false, false, true])),
-    c(M::Mesh, P::Mesh, "Привязка SDEF", "Суставы сгибаются без сплющивания; годится для вершин на двух костях", "", when::vertices, |a, _| a.on_vertices("Привязка SDEF", Sections::VERTICES, |p, v| { shape::to_sdef(p, v); })).below(),
-    c(M::Mesh, P::Mesh, "Привязка BDEF", "Обычная привязка вершин", "", when::vertices, |a, _| a.on_vertices("Привязка BDEF", Sections::VERTICES, |p, v| { shape::set_qdef(p, v, false); })),
-    c(M::Mesh, P::Mesh, "Привязка QDEF", "Двойные кватернионы, только PMX 2.1; MMD их не поддерживает", "", when::vertices, |a, _| a.on_vertices("Привязка QDEF", Sections::VERTICES, |p, v| { shape::set_qdef(p, v, true); })),
+    c(M::Mesh, P::Mesh, "Привязка SDEF", "Суставы сгибаются без сплющивания; годится для вершин на двух костях", "", when::vertices, |a, x| a.confirm(t!("Изменить метод деформации на SDEF?\n(только выбранные вершины)"), x, |a, _| a.set_binding("Привязка SDEF", t!("Готово."), |p, v| { shape::to_sdef(p, v); }))).below(),
+    c(M::Mesh, P::Mesh, "Привязка BDEF", "Обычная привязка вершин", "", when::frames, |a, x| a.confirm(t!("Применить метод деформации BDEF?"), x, |a, _| a.set_binding("Привязка BDEF", t!("Выполнено."), |p, v| { shape::set_qdef(p, v, false); }))),
+    c(M::Mesh, P::Mesh, "Привязка QDEF", "Двойные кватернионы, только PMX 2.1; MMD их не поддерживает", "", when::vertices, |a, x| a.confirm(t!("Применить метод деформации QDEF?\n(только выбранные вершины)"), x, |a, _| a.set_binding("Привязка QDEF", t!("Готово."), |p, v| { shape::set_qdef(p, v, true); }))),
     c(M::Mesh, P::Mesh, "Исправить точки SDEF", "Точка C возвращается на ось между костями", "", when::model, |a, _| { let n = a.edit("Исправить точки SDEF", Sections::VERTICES, shape::normalize_sdef); a.say(format!("Исправлено вершин: {}", n.unwrap_or(0))); }),
     c(M::Mesh, P::Mesh, "Перенести веса с модели…", "Выбранные вершины получают веса ближайшей поверхности другой модели; кости сопоставляются по именам", "", when::vertices, |a, _| a.transfer_dialog()).below(),
     c(M::Mesh, P::Mesh, "Веса по близости костей…", "Привязать выбранные вершины к ближайшим костям: к выбранным, а без выбора — к любым", "", when::vertices, |a, _| a.ask("Веса по близости костей", &[("Мягкость, 0…1", 0.5, 0.01), ("Костей на вершину, 1…4", 2.0, 0.05)], |a, v| a.weights_by_distance(v[0], v[1]))),
@@ -262,15 +266,15 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Skeleton, P::Skeleton, "IK к выбранной кости…", "Новая кость IK, которая тянет к себе выбранную кость, сгибая кости выше неё", "", when::model, |a, _| a.skeleton.ik_open = true),
     c(M::Skeleton, P::Skeleton, "Кость посередине вершин", "Новая кость в середине выбранных вершин", "", when::vertices, |a, _| a.bone_from_vertices(false)).below(),
     c(M::Skeleton, P::Skeleton, "Кость для вершин", "Новая кость в середине выбранных вершин; вершины целиком переходят на неё", "", when::vertices, |a, _| a.bone_from_vertices(true)),
-    c(M::Skeleton, P::Skeleton, "Дублировать над костью", "Копия становится родителем кости: ещё один рычаг", "", when::bones, |a, _| a.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, true))).below(),
-    c(M::Skeleton, P::Skeleton, "Дублировать под костью", "Копия становится потомком кости и забирает её потомков", "", when::bones, |a, _| a.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, false))),
-    c(M::Skeleton, P::Skeleton, "Промежуточные кости", "Между каждой выбранной костью и её выбранным родителем встаёт кость", "", when::bones, |a, _| a.on_bones("Промежуточные кости", bones::intermediate)),
-    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, _| a.on_bones("Операционные кости", bones::operation)),
+    c(M::Skeleton, P::Skeleton, "Дублировать над костью", "Копия становится родителем кости: ещё один рычаг", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, true)))).below(),
+    c(M::Skeleton, P::Skeleton, "Дублировать под костью", "Копия становится потомком кости и забирает её потомков", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, false)))),
+    c(M::Skeleton, P::Skeleton, "Промежуточные кости", "Между каждой выбранной костью и её выбранным родителем встаёт кость", "", when::bones, |a, x| if !a.legacy() || a.selected_all(List::Bones).len() > 1 { a.confirm(t!("Создать промежуточные кости?"), x, |a, _| a.on_bones("Промежуточные кости", bones::intermediate)) }),
+    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, x| a.confirm(t!("Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть."), x, |a, _| a.on_bones("Операционные кости", bones::operation))),
     c(M::Skeleton, P::Skeleton, "Соединить цепочкой", "Каждая следующая выбранная кость становится потомком предыдущей", "", when::bones, |a, _| a.on_bones("Соединить кости цепочкой", |p, b| { bones::chain(p, b); b.to_vec() })),
-    c(M::Skeleton, P::Skeleton, "Локальные оси по направлению", "Ось X смотрит вдоль кости: пальцы и руки вращаются как надо", "", when::bones, |a, _| a.on_bones("Локальные оси костей", |p, b| { bones::set_local_axes(p, b); b.to_vec() })).below(),
-    c(M::Skeleton, P::Skeleton, "Убрать локальные оси", "Кость вращается по осям модели", "", when::bones, |a, _| a.on_bones("Убрать локальные оси", |p, b| { bones::clear_local_axes(p, b); b.to_vec() })),
-    c(M::Skeleton, P::Skeleton, "Закрепить ось вращения", "Кость вращается только вокруг себя — для костей скручивания", "", when::bones, |a, _| a.on_bones("Закрепить ось вращения", |p, b| { bones::fix_axis(p, b); b.to_vec() })),
-    c(M::Skeleton, P::Skeleton, "Зеркальная пара", "Создать или поправить кости, тела и соединения с другой стороны", "", |a| when::bones(a) || when::bodies(a) || when::some(a, List::Joints), |a, _| a.mirror_objects()).below(),
+    c(M::Skeleton, P::Skeleton, "Локальные оси по направлению", "Ось X смотрит вдоль кости: пальцы и руки вращаются как надо", "", when::bones, |a, x| a.confirm(t!("Направить локальные оси выбранных костей вдоль них?"), x, |a, _| a.set_axes("Локальные оси костей", bones::set_local_axes))).below(),
+    c(M::Skeleton, P::Skeleton, "Убрать локальные оси", "Кость вращается по осям модели", "", when::bones, |a, x| a.confirm(t!("Сбросить локальную ось выбранной кости?"), x, |a, _| a.clear_axes())),
+    c(M::Skeleton, P::Skeleton, "Закрепить ось вращения", "Кость вращается только вокруг себя — для костей скручивания", "", when::bones, |a, x| a.confirm(t!("Ограничить вращение выбранных костей осью к их хвосту?"), x, |a, _| a.set_axes("Закрепить ось вращения", bones::fix_axis))),
+    c(M::Skeleton, P::Skeleton, "Зеркальная пара", "Создать или поправить кости, тела и соединения с другой стороны", "", App::can_mirror, |a, x| if a.legacy() { a.copy_to_other_side(x) } else { a.mirror_objects() }).below(),
     c(M::Skeleton, P::Skeleton, "Поставить как главный", "Выбранные кости, тела или соединения встают на место главного из них", "", when::model, |a, _| if a.legacy() { a.put_by_guide([true; 3], true) } else { a.align_objects([true; 3]) }).below(),
     c(M::Skeleton, P::Skeleton, "Поставить как главный: X", "То же, но только по оси X", "", when::model, |a, _| if a.legacy() { a.put_by_guide([true,false,false], true) } else { a.align_objects([true,false,false]) }),
     c(M::Skeleton, P::Skeleton, "Поставить как главный: Y", "То же, но только по оси Y", "", when::model, |a, _| if a.legacy() { a.put_by_guide([false,true,false], true) } else { a.align_objects([false,true,false]) }),
@@ -426,30 +430,34 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Core, "Показывать панели", "Полосы кнопок над 3D-видом и под ним", "", when::always, |a, _| { a.settings.show_view_tools ^= true; a.store_settings(); }).switch(|a| a.settings.show_view_tools),
     c(M::Classic, P::Skeleton, "Удерживать выбор костей", "Щелчок мимо костей не снимает их выбора", "", when::always, |a, _| a.old.keep_bones ^= true).switch(|a| a.old.keep_bones),
     c(M::Classic, P::Core, "Удалить объекты", "Выбранные в 3D-виде кости, тела, соединения и анкеры", "", when::model, |a, x| a.delete_objects(x)),
-    c(M::Classic, P::Mesh, "Вершины выбранных граней", "Выбрать вершины, на которых держатся выбранные грани", "", when::model, |a, _| a.choose_vertices(|m| mesh::triangle_vertices(m.doc.pmx(), &m.chosen_faces()).into_iter().collect())),
+    c(M::Classic, P::Mesh, "Вершины выбранных граней", "Выбрать вершины, на которых держатся выбранные грани", "", when::model, |a, _| a.choose_corners()),
+    c(M::Classic, P::Mesh, "Соседние грани", "Выбор граней растекается по общим рёбрам на весь кусок сетки", "", when::model, |a, _| a.spread_faces()),
+    c(M::Classic, P::Core, "Отразить модель", "Поменять у модели левое и правое вместе с именами костей, тел и соединений", "", when::model, |a, x| a.reflect_model(x)),
+    c(M::Classic, P::Skeleton, "Отразить кости на другую сторону", "Парные кости встают зеркально выбранным", "", when::bones, |a, _| a.reflect_bones()),
+    c(M::Classic, P::Skeleton, "Создать IK из выбранных костей", "Выбранная кость IK получает целью ближайшую из выбранных, остальные становятся звеньями", "", when::bones, |a, x| a.gather_ik(x)),
     c(M::Classic, P::Poses, "Регулятор поз…", "Две позы и ползунки между ними", "", when::model, |a, _| a.dialogs.poses ^= true).switch(|a| a.dialogs.poses),
     c(M::Classic, P::Morphs, "Открыть редактор морфа", "Окно правки выбранного морфа", "", when::morphs, |a, _| a.edit_morph()),
     c(M::Classic, P::Morphs, "Собрать морф правкой…", "Новый морф вершин или UV — разница между тем, что вышло, и тем, что было", "", when::model, |a, _| a.sculpt_morph(None)),
     c(M::Classic, P::Morphs, "Регулятор морфа…", "Ползунки всех морфов по панелям", "", when::model, |a, _| a.dialogs.morphs ^= true).switch(|a| a.dialogs.morphs),
-    c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, _| a.decal()),
+    c(M::Classic, P::Uv, "UV-декаль", "Выбранные вершины ложатся на заданную область текстуры так, как их видит камера", "", when::vertices, |a, x| a.confirm(t!("Наложить UV-декаль на выбранное по заданному диапазону?"), x, |a, _| a.decal())),
     c(M::Classic, P::Uv, "Область декали…", "Часть текстуры, на которую ложится UV-декаль", "", when::always, |a, _| a.ask_decal()),
     c(M::Classic, P::Uv, "Картинка из кадров…", "Сложить до шестнадцати картинок в одну сеткой 2×2 или 4×4", "", when::always, |a, _| a.ask_joined_picture()),
     c(M::Classic, P::Uv, "Скопировать UV между наборами…", "Перенести развёртку выбранных вершин в дополнительный набор или обратно", "", when::vertices, |a, _| a.ask_copy_uv()),
-    c(M::Classic, P::Mesh, "Усечь в новый материал", "Выбранные грани собираются в один новый материал", "", when::vertices, |a, _| a.truncate_faces(false)),
-    c(M::Classic, P::Mesh, "Усечь, оторвав вершины", "То же, но у вынесенных граней свои вершины", "", when::vertices, |a, _| a.truncate_faces(true)),
-    c(M::Classic, P::Mesh, "Удалить повторы среди выбранных", "Из выбранных граней на одних и тех же вершинах остаётся одна", "", when::vertices, |a, x| a.confirm(t!("Удалить повторяющиеся грани?"), x, |a, _| a.remove_repeated(false))),
-    c(M::Classic, P::Mesh, "Удалить повторы в одном материале", "То же, но сравниваются только грани одного материала", "", when::vertices, |a, x| a.confirm(t!("Удалить повторяющиеся грани в пределах материала?"), x, |a, _| a.remove_repeated(true))),
-    c(M::Classic, P::Mesh, "Нормали по граням", "Каждая вершина выбранных граней смотрит туда же, куда её грань", "", when::vertices, |a, _| a.flatten_normals()),
+    c(M::Classic, P::Mesh, "Усечь в новый материал", "Выбранные грани собираются в один новый материал", "", when::faces, |a, x| a.confirm(t!("Удаление выбранных граней на новый материал?"), x, |a, _| a.truncate_faces(false))),
+    c(M::Classic, P::Mesh, "Усечь, оторвав вершины", "То же, но у вынесенных граней свои вершины", "", when::faces, |a, x| a.confirm(t!("Отделение полигонов (и вершин) в новый материал. Продолжить?"), x, |a, _| a.truncate_faces(true))),
+    c(M::Classic, P::Mesh, "Удалить повторы среди выбранных", "Из выбранных граней на одних и тех же вершинах остаётся одна", "", when::faces, |a, x| a.confirm(t!("Удалить повторяющиеся грани?"), x, |a, _| a.remove_repeated(false))),
+    c(M::Classic, P::Mesh, "Удалить повторы в одном материале", "То же, но сравниваются только грани одного материала", "", when::faces, |a, x| a.confirm(t!("Удалить повторяющиеся грани в пределах материала?"), x, |a, _| a.remove_repeated(true))),
+    c(M::Classic, P::Mesh, "Нормали по граням", "Каждая вершина выбранных граней смотрит туда же, куда её грань", "", when::faces, |a, x| a.confirm(t!("Направить нормали выбранных граней по самим граням?"), x, |a, _| a.flatten_normals())),
     c(M::Classic, P::Mesh, "Общая нормаль", "Все выбранные вершины получают одну, среднюю нормаль", "", when::vertices, |a, _| a.one_normal()),
-    c(M::Classic, P::Physics, "Тела на костях", "По телу на каждую выбранную кость; тело следует за костью", "", when::bones, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Static))),
-    c(M::Classic, P::Physics, "Динамические тела на костях", "По телу на каждую выбранную кость; тело движет физика", "", when::bones, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Dynamic))),
-    c(M::Classic, P::Physics, "Соединения на костях", "Соединения между телами выбранных костей и их родителей", "", when::bones, |a, _| a.build_on_bones(OnBones::Joints)),
-    c(M::Classic, P::Physics, "Тела и соединения на костях", "Готовая цепочка физики по выбранным костям", "", when::bones, |a, _| a.build_on_bones(OnBones::Chain)),
+    c(M::Classic, P::Physics, "Тела на костях", "По телу на каждую выбранную кость; тело следует за костью", "", when::bones, |a, x| a.confirm(t!("Создать каркасы, следующие за выбранными костями?"), x, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Static)))),
+    c(M::Classic, P::Physics, "Динамические тела на костях", "По телу на каждую выбранную кость; тело движет физика", "", when::bones, |a, x| a.confirm(t!("Создать на выбранных костях каркасы с физикой?"), x, |a, _| a.build_on_bones(OnBones::Bodies(pmx::BodyMode::Dynamic)))),
+    c(M::Classic, P::Physics, "Соединения на костях", "Соединения между телами выбранных костей и их родителей", "", when::bones, |a, x| a.confirm(t!("Создать привязки на выбранных костях?"), x, |a, _| a.build_on_bones(OnBones::Joints))),
+    c(M::Classic, P::Physics, "Тела и соединения на костях", "Готовая цепочка физики по выбранным костям", "", when::bones, |a, x| a.confirm(t!("Создать на выбранных костях каркасы и связать их привязками?"), x, |a, _| a.build_on_bones(OnBones::Chain))),
     c(M::Classic, P::Skeleton, "Скопировать направление кости", "Направление от кости к её хвосту — тремя числами в буфер обмена", "", when::bones, |a, x| a.copy_direction(x)),
-    c(M::Classic, P::Mesh, "Сбросить все веса", "Все вершины модели целиком переходят на кость 0", "", when::model, |a, _| { let all = a.document().map_or(0, |d| d.pmx().vertices.len()); a.edit("Сбросить все веса", Sections::VERTICES, |p| classic::reset_weights(p, &(0..all).collect::<Vec<_>>())); }),
-    c(M::Classic, P::Mesh, "Сбросить веса выбранных", "Выбранные вершины целиком переходят на кость 0", "", when::vertices, |a, _| a.on_vertices("Сбросить веса выбранных", Sections::VERTICES, classic::reset_weights)),
-    c(M::Classic, P::Mesh, "Выровнять вес кости", "Вес главной из выбранных костей у выбранных вершин становится одинаковым", "", when::vertices, |a, _| a.level_weights(Some(1.0))),
-    c(M::Classic, P::Mesh, "Приблизить вес кости к среднему", "То же, но не до конца: насколько — задаёт сила сглаживания", "", when::vertices, |a, _| a.level_weights(None)),
+    c(M::Classic, P::Mesh, "Сбросить все веса", "Все вершины модели целиком переходят на кость 0", "", when::model, |a, x| a.confirm(t!("Сбросить веса всех вершин?"), x, |a, _| { let all = a.document().map_or(0, |d| d.pmx().vertices.len()); a.edit("Сбросить все веса", Sections::VERTICES, |p| classic::reset_weights(p, &(0..all).collect::<Vec<_>>())); })),
+    c(M::Classic, P::Mesh, "Сбросить веса выбранных", "Выбранные вершины целиком переходят на кость 0", "", when::vertices, |a, x| a.confirm(t!("Сбросить веса выбранных вершин?"), x, |a, _| a.on_vertices("Сбросить веса выбранных", Sections::VERTICES, classic::reset_weights))),
+    c(M::Classic, P::Mesh, "Выровнять вес кости", "Вес главной из выбранных костей у выбранных вершин становится одинаковым", "", when::vertices, |a, x| a.level_weight(true, x)),
+    c(M::Classic, P::Mesh, "Приблизить вес кости к среднему", "То же, но не до конца: насколько — задаёт сила сглаживания", "", when::vertices, |a, x| a.level_weight(false, x)),
     c(M::Classic, P::Mesh, "Сила сглаживания веса…", "Насколько вес приближается к среднему за один раз", "", when::always, |a, _| a.ask_leveling()),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости", "Каждая выбранная вершина целиком переходит на кость, начало которой ближе", "", when::vertices, |a, _| a.bind_nearest(false)),
     c(M::Classic, P::Mesh, "Привязать к ближайшей кости по оси", "То же, но расстояние считается до всей кости, а не до её начала", "", when::vertices, |a, _| a.bind_nearest(true)),
@@ -482,6 +490,11 @@ impl App {
         sabi_ui::crash::note(format!("команда {}", command.title));
         (command.run)(self, ctx);
         true
+    }
+
+    /// Включён ли переключатель с этим названием.
+    pub fn is_command_on(&self, title: &str) -> bool {
+        COMMANDS.iter().find(|c| c.title == title).and_then(|c| c.on).is_some_and(|on| on(self))
     }
 
     pub(super) fn choose_vertices(&mut self, pick: impl FnOnce(&OpenModel) -> Vec<usize>) {
@@ -532,6 +545,9 @@ impl App {
     }
 
     fn choose_all(&mut self) {
+        if self.legacy() && self.view_focus {
+            return self.choose_everything();
+        }
         if self.on_mesh() {
             self.choose_vertices(|m| (0..m.vertex_selection.len()).collect());
         } else {
@@ -740,7 +756,7 @@ impl App {
     }
 
     /// Правка выбранных костей; возвращённые кости становятся выбранными.
-    fn on_bones(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize]) -> Vec<usize>) {
+    pub(super) fn on_bones(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize]) -> Vec<usize>) {
         let Some(model) = &mut self.model else { return };
         // Порядок важен цепочке: от первой выбранной к последней.
         let chosen = model.selection.bone.all();

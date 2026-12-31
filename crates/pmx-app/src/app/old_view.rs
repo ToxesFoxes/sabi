@@ -77,6 +77,8 @@ pub(super) struct OldView {
     /// Боковой вид, за которым должны подтянуться остальные.
     pub leader: Option<usize>,
     serial: u64,
+    /// Прежний выбор, к которому возвращает Ctrl+Q.
+    pub past: super::old_menu::Past,
 }
 
 impl Default for OldView {
@@ -103,6 +105,7 @@ impl Default for OldView {
             placed: None,
             leader: None,
             serial: 0,
+            past: Default::default(),
         }
     }
 }
@@ -279,6 +282,7 @@ impl App {
             return;
         }
         self.old.placed = key;
+        self.note_choice();
         if self.old.press.is_none() && self.old.handle.at.is_some() {
             self.show_old_handle();
         }
@@ -599,6 +603,7 @@ impl App {
             if let Some(model) = &mut self.model {
                 model.remember_selection();
             }
+            self.note_choice();
             let at = local(now);
             match tool {
                 SelectTool::Face => self.point_face(view, at, mode),

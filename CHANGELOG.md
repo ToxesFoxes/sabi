@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: Mirror Model reflects the whole model and swaps left and right in names, Create Mirrored copies everything selected to the other side, Mirror Selection moves the paired bones, Create IK builds the chain from the selected bones, Connect adds operation bones, and the two neighbour commands for faces select what they did in PMX Editor.
+- Legacy look: Select All, Invert and the previous selection work on vertices, faces, bones, bodies, joints and anchors at once, for the kinds whose buttons are on. Face commands use the selected faces and leave them selected. Commands of the 3D menu ask the questions of the original and show their results in a box.
 - Legacy look: in the 3D window Delete removes the selected bones, bodies, joints and anchors, and Shift+Delete the selected vertices; both ask first, as in PMX Editor. Before, Delete worked on one kind only and without a question. Deleting faces from the menu asks too.
 - Legacy look: plugins of PMX Editor stand in Edit → Plugins in their own folders, with their own names and access keys, as in the original. The 3D window has a light title and opens right next to the main one.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.

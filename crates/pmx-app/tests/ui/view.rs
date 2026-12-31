@@ -1,4 +1,362 @@
-//! Прежний вид Sabi ведёт себя как PMX Editor: view.
+//! Прежний вид Sabi ведёт себя как PMX Editor: меню «Правка» 3D-окна и выбор всего, что в нём видно.
 
-#[allow(unused_imports)]
+use mmd_format::pmx::{BoneFlags, Skinning};
+use pmx_doc::ops::List;
+
 use super::*;
+
+/// Строка подменю в меню «Правка» 3D-окна.
+fn edit_row(harness: &mut Harness<'_, App>, sub: &str, row: &str) {
+    menu(harness, "3D: Правка", sub);
+    harness.get_all_by_label(row).last().unwrap().click();
+    harness.run();
+}
+
+/// Ответить «Да» на этот вопрос.
+fn agree(harness: &mut Harness<'_, App>, question: &str) {
+    assert_eq!(harness.state().asked(), Some(question));
+    press(harness, Role::Button, "Да");
+}
+
+/// Прочесть и закрыть окошко с итогом.
+fn told(harness: &mut Harness<'_, App>, text: &str) {
+    assert_eq!(harness.state().asked(), Some(text));
+    press(harness, Role::Button, "OK");
+    assert_eq!(harness.state().asked(), None);
+}
+
+fn failed(harness: &mut Harness<'_, App>, text: &str) {
+    assert_eq!(harness.state().last_error(), Some(text));
+    press(harness, Role::Button, "OK");
+    assert_eq!(harness.state().last_error(), None);
+}
+
+/// Щёлкнуть в пустоте 3D-вида, чтобы клавиши относились к нему.
+fn enter_view(harness: &mut Harness<'_, App>) {
+    let place = at(harness, [-9.0, 14.0, 0.0]);
+    drag(harness, place, place);
+}
+
+/// Оставить включёнными кнопки только этих видов: В, П, К, С, З.
+fn only_kinds(harness: &mut Harness<'_, App>, on: [bool; 5]) {
+    let names = ["вершинами", "гранями", "костями", "телами", "соединениями"];
+    for (name, on) in names.into_iter().zip(on) {
+        let title = format!("Работать с {name}");
+        if harness.state().is_command_on(&title) != on {
+            run(harness, &title);
+        }
+    }
+}
+
+#[test]
+fn the_old_menu_reflects_the_model_with_its_names() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отражение", |p| p.bones[1].name = "左腕".into());
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    menu(&mut harness, "3D: Правка", "Отразить модель");
+    assert!(harness.state().asked().is_some_and(|text| text.starts_with("Отразить модель?\n")));
+    shot(&mut harness, "legacy_mirror_question");
+    assert_eq!(*pmx(&harness), before, "сначала вопрос");
+    press(&mut harness, Role::Button, "Да");
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.vertices[0].position), (4, [5.0, 0.0, 0.0]), "модель отражена, а не удвоена");
+    assert_eq!((p.bones[1].name.as_str(), &p.faces[..3]), ("右腕", &[0, 2, 1][..]));
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before);
+}
+
+#[test]
+fn old_bone_rows_make_operation_bones_mirror_places_and_gather_ik() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("кости-меню", |p| {
+        p.bones[1].name = "左ひざ".into();
+        p.bones[1].position = [3.0, 8.0, 0.0];
+        p.bones.push(Bone { name: "右ひざ".into(), position: [-1.0, 1.0, 0.0], ..p.bones[0].clone() });
+        p.bones.push(Bone { name: "左足首".into(), position: [3.0, 1.0, 0.0], ..p.bones[0].clone() });
+        let mut ik = Bone { name: "左足ＩＫ".into(), position: [3.0, 1.0, 1.0], ..p.bones[0].clone() };
+        ik.flags.set(BoneFlags::IK, true);
+        p.bones.push(ik);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+
+    harness.state_mut().select(List::Bones, Some(1));
+    edit_row(&mut harness, "Кость", "Отразить выделение");
+    assert_eq!((harness.state().asked(), harness.state().selected_all(List::Bones)), (None, vec![2]), "выбрана пара");
+    assert_eq!(pmx(&harness).bones[2].position, [-3.0, 8.0, 0.0]);
+
+    let parents: Vec<i32> = pmx(&harness).bones.iter().map(|b| b.parent).collect();
+    harness.state_mut().select(List::Bones, Some(3));
+    edit_row(&mut harness, "Кость", "Связать");
+    assert_eq!(pmx(&harness).bones.len(), 5);
+    agree(&mut harness, "Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть.");
+    assert_eq!(pmx(&harness).bones.len(), 6, "операционная кость, а не цепочка");
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).bones.iter().map(|b| b.parent).collect::<Vec<_>>(), parents);
+
+    // Без кости IK и с одной костью цепочки не собрать.
+    harness.state_mut().select(List::Bones, Some(4));
+    run(&mut harness, "Создать IK из выбранных костей");
+    assert_eq!((harness.state().asked(), harness.state().last_error()), (None, None));
+    harness.state_mut().select_many(List::Bones, &[1, 3]);
+    run(&mut harness, "Создать IK из выбранных костей");
+    failed(&mut harness, "Среди выбранных костей нет кости ИК.");
+    harness.state_mut().select_many(List::Bones, &[1, 3, 4]);
+    edit_row(&mut harness, "Кость", "Создать ИК");
+    agree(&mut harness, "Создать ИК из выбранной кости?");
+    told(&mut harness, "ИК создана.");
+    let ik = &pmx(&harness).bones[4].ik;
+    assert_eq!((ik.target, ik.loop_count, ik.links.len(), ik.links[0].bone), (3, 2, 1, 1));
+    assert!(ik.links[0].limit.is_some(), "колену нужен предел");
+}
+
+#[test]
+fn neighbour_rows_of_the_old_menu_spread_over_faces() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("соседи", |p| {
+        // Третья грань касается остальных одной вершиной.
+        for x in [7.0, 9.0] {
+            p.vertices.push(Vertex { position: [x, 0.0, 0.0], ..p.vertices[3].clone() });
+        }
+        p.faces.extend([3, 4, 5]);
+        p.materials[1].index_count = 6;
+    });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, false, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    edit_row(&mut harness, "Полигон", "Выделить соседние полигоны");
+    assert_eq!(harness.state().selected_faces(), [0, 1], "общей вершины мало");
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2, 3]);
+    // Без кнопки «В» растут одни грани, а углы выбирает соседняя строка.
+    only_kinds(&mut harness, [false, true, false, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    enter_view(&mut harness);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::X);
+    harness.run();
+    assert_eq!((harness.state().selected_faces(), harness.state().selected_vertices().len()), (vec![0, 1], 3));
+    edit_row(&mut harness, "Полигон", "Выбрать смежные вершины");
+    assert_eq!((harness.state().selected_faces(), harness.state().selected_vertices()), (vec![0, 1], vec![0, 1, 2, 3]));
+}
+
+#[test]
+fn everything_shown_is_chosen_inverted_and_brought_back_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("выбрать-всё");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, true, true, false]);
+    harness.state_mut().select(List::Joints, Some(0));
+    let chosen = |h: &Harness<App>| {
+        let s = h.state();
+        let count = |list| s.selected_all(list).len();
+        [s.selected_vertices().len(), s.selected_faces().len(), count(List::Bones), count(List::Bodies), count(List::Joints)]
+    };
+    menu(&mut harness, "3D: Правка", "Выбрать всё");
+    assert_eq!(chosen(&harness), [4, 2, 2, 2, 0], "вид без кнопки остаётся без выбора");
+
+    // Скрытое маской не выбирается, и грани на нём тоже.
+    harness.state_mut().pick_vertices([1]);
+    run(&mut harness, "Скрыть выбранное");
+    menu(&mut harness, "3D: Правка", "Выбрать всё");
+    assert_eq!(chosen(&harness), [3, 1, 2, 2, 0]);
+    run(&mut harness, "Показать всё скрытое");
+
+    harness.state_mut().pick_vertices([0]);
+    harness.state_mut().select(List::Bones, Some(0));
+    harness.state_mut().select(List::Bodies, None);
+    harness.run();
+    menu(&mut harness, "3D: Правка", "Инвертировать выделение");
+    assert_eq!(harness.state().selected_vertices(), [1, 2, 3]);
+    assert_eq!((harness.state().selected_all(List::Bones), harness.state().selected_all(List::Bodies)), (vec![1], vec![0, 1]));
+
+    // Возврат — тоже для всех видов сразу.
+    harness.state_mut().pick_vertices([2]);
+    harness.state_mut().select(List::Bones, Some(0));
+    harness.run();
+    harness.state_mut().pick_vertices([]);
+    harness.state_mut().select(List::Bones, None);
+    harness.run();
+    menu(&mut harness, "3D: Правка", "Вернуть выбор");
+    assert_eq!((harness.state().selected_vertices(), harness.state().selected_all(List::Bones)), (vec![2], vec![0]));
+}
+
+#[test]
+fn mirrored_copies_of_everything_chosen_are_made_after_a_question() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("копии", |p| {
+        p.bones[1].name = "左腕".into();
+        p.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 1 });
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, true, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.state_mut().select(List::Bodies, Some(0));
+    edit_row(&mut harness, "Объект", "Создать зеркальный");
+    agree(&mut harness, "Создать зеркальное отображение выбранного объекта?");
+    harness.run();
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.faces.len(), p.bones.len(), p.rigid_bodies.len()), (7, 9, 3, 2), "тела выключены");
+    assert_eq!((p.bones[2].name.as_str(), &p.vertices[4].skinning), ("右腕", &Skinning::Bdef1 { bone: 2 }));
+    assert_eq!(&p.faces[3..6], [4, 6, 5]);
+    assert_eq!((harness.state().selected_vertices(), harness.state().selected_faces()), (vec![0, 1, 2], vec![0]));
+    assert_eq!(harness.state().selected_all(List::Bones), [1], "выбор прежний");
+    // Нечего отражать — нечего и предлагать.
+    harness.state_mut().pick_vertices([]);
+    harness.state_mut().select(List::Bones, None);
+    let ctx = harness.ctx.clone();
+    assert!(!harness.state_mut().run_command("Зеркальная пара", &ctx));
+}
+
+#[test]
+fn face_commands_of_the_old_menu_use_and_keep_the_chosen_faces() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("грани-меню");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [false, true, false, false, false]);
+    let pick_one = |h: &mut Harness<App>| {
+        h.state_mut().pick_vertices([]);
+        run(h, "Выбор по граням");
+        let place = at(h, [-4.0, 9.0, 0.0]);
+        drag(h, place, place);
+        assert_eq!((h.state().selected_faces(), h.state().selected_vertices()), (vec![0], vec![]), "грань выбрана без вершин");
+    };
+    pick_one(&mut harness);
+    run(&mut harness, "Вывернуть грани");
+    harness.run();
+    assert_eq!(pmx(&harness).faces, [0, 2, 1, 0, 2, 3]);
+    assert_eq!(harness.state().selected_faces(), [0], "грань осталась выбранной и после правки");
+    run(&mut harness, "Повернуть диагональ");
+    failed(&mut harness, "Выберите две смежные грани.");
+
+    run(&mut harness, "Оторвать каждую грань");
+    agree(&mut harness, "Отделить общие вершины выбранной грани?");
+    harness.run();
+    assert!(pmx(&harness).vertices.len() > 4);
+    assert_eq!((harness.state().selected_faces(), harness.state().selected_vertices().len()), (vec![0], 0));
+    undo(&mut harness);
+    // С кнопкой «В» после отрыва выбраны и углы граней.
+    only_kinds(&mut harness, [true, true, false, false, false]);
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    run(&mut harness, "Оторвать грани");
+    harness.run();
+    let corners: std::collections::BTreeSet<usize> = pmx(&harness).faces[..3].iter().map(|v| *v as usize).collect();
+    assert_eq!(harness.state().selected_vertices(), corners.into_iter().collect::<Vec<_>>());
+    assert_eq!(harness.state().selected_faces(), [0]);
+    // Оторванные грани больше не соседи.
+    menu(&mut harness, "3D: Правка", "Выбрать всё");
+    run(&mut harness, "Повернуть диагональ");
+    failed(&mut harness, "Полигоны не являются смежными.");
+
+    run(&mut harness, "Удалить повторы среди выбранных");
+    agree(&mut harness, "Удалить повторяющиеся грани?");
+    told(&mut harness, "Повторяющиеся полигоны не найдены.");
+    let vertices = harness.state().selected_vertices();
+    run(&mut harness, "Удалить грани");
+    agree(&mut harness, "Удалить выбранные грани? Вершины останутся.");
+    harness.run();
+    assert!(pmx(&harness).faces.is_empty());
+    assert_eq!((harness.state().selected_faces(), harness.state().selected_vertices()), (vec![], vertices));
+}
+
+#[test]
+fn old_menu_rows_ask_first_and_tell_the_result() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("вопросы", |p| {
+        p.faces.extend([0, 1, 2, 1, 1, 2]);
+        p.materials[1].index_count = 9;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, true, true, false, false]);
+    let before = pmx(&harness).clone();
+    for title in [
+        "Усечь в новый материал",
+        "Усечь, оторвав вершины",
+        "Оторвать каждую грань",
+        "Нормали по граням",
+        "Пересчитать нормали",
+        "Сбросить все веса",
+        "Сбросить веса выбранных",
+        "Выровнять вес кости",
+        "Приблизить вес кости к среднему",
+        "Привязка SDEF",
+        "Привязка QDEF",
+        "Привязка BDEF",
+        "Дублировать над костью",
+        "Дублировать под костью",
+        "Промежуточные кости",
+        "Операционные кости",
+        "Локальные оси по направлению",
+        "Убрать локальные оси",
+        "Закрепить ось вращения",
+        "Тела на костях",
+        "Динамические тела на костях",
+        "Соединения на костях",
+        "Тела и соединения на костях",
+        "UV-декаль",
+        "Зеркальная пара",
+        "Отразить модель",
+    ] {
+        harness.state_mut().pick_vertices(0..4);
+        harness.state_mut().select_many(List::Bones, &[0, 1]);
+        run(&mut harness, title);
+        assert!(harness.state().asked().is_some_and(|t| t.ends_with('?') || t.contains("?\n")), "«{title}» спрашивает");
+        press(&mut harness, Role::Button, "Нет");
+        assert_eq!((harness.state().asked(), pmx(&harness) == &before), (None, true), "«Нет» ничего не меняет: {title}");
+    }
+
+    run(&mut harness, "Привязка QDEF");
+    agree(&mut harness, "Применить метод деформации QDEF?\n(только выбранные вершины)");
+    told(&mut harness, "Готово.");
+    run(&mut harness, "Привязка BDEF");
+    agree(&mut harness, "Применить метод деформации BDEF?");
+    told(&mut harness, "Выполнено.");
+    run(&mut harness, "Локальные оси по направлению");
+    agree(&mut harness, "Направить локальные оси выбранных костей вдоль них?");
+    told(&mut harness, "2 костей изменено.");
+    run(&mut harness, "Убрать локальные оси");
+    agree(&mut harness, "Сбросить локальную ось выбранной кости?");
+    told(&mut harness, "2 изменено костей.");
+    run(&mut harness, "Привязать к ближайшей кости");
+    told(&mut harness, "4 вершин с применённым весом.");
+    run(&mut harness, "Сгладить нормали");
+    told(&mut harness, "Рядом с вершиной не найден");
+    run(&mut harness, "Удалить повторы среди выбранных");
+    agree(&mut harness, "Удалить повторяющиеся грани?");
+    told(&mut harness, "Удалено полигонов: 1.");
+    run(&mut harness, "Удалить вырожденные грани");
+    agree(&mut harness, "Удалить вырожденные грани?");
+    told(&mut harness, "Удалено полигонов: 1.");
+    run(&mut harness, "Удалить вырожденные грани");
+    agree(&mut harness, "Удалить вырожденные грани?");
+    told(&mut harness, "Дефектные полигоны не найдены.");
+    assert_eq!(pmx(&harness).faces, [0, 1, 2, 0, 2, 3]);
+}
+
+/// Новый вид ни о чём из этого не спрашивает.
+#[test]
+fn the_modern_look_still_acts_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("без-вопросов");
+    let mut harness = open(&fixture.path, "vertices");
+    run(&mut harness, "Выбрать всё");
+    for title in ["Привязка QDEF", "Усечь в новый материал", "Сбросить все веса", "Отразить модель"]
+    {
+        let before = pmx(&harness).clone();
+        run(&mut harness, title);
+        assert_eq!(harness.state().asked(), None, "{title}");
+        assert!(*pmx(&harness) != before || title == "Сбросить все веса", "{title}");
+    }
+    harness.state_mut().pick_vertices([0, 1, 2]);
+    run(&mut harness, "Обратить выбор вершин");
+    assert_eq!(harness.state().selected_vertices(), [3]);
+    run(&mut harness, "Вернуть прежний выбор");
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
+}

@@ -122,6 +122,32 @@ pub fn link_bone(pmx: &mut Pmx, index: usize) -> Option<usize> {
     Some(at)
 }
 
+/// Колено гнётся только назад; предел задан по точному имени кости.
+fn knee(name: &str) -> Option<IkLimit> {
+    let limit = IkLimit { lower: [-180f32.to_radians(), 0.0, 0.0], upper: [-0.5f32.to_radians(), 0.0, 0.0] };
+    matches!(name, "左ひざ" | "右ひざ").then_some(limit)
+}
+
+/// Собрать цепочку кости IK из выбранных: видимая кость, ближайшая к ней, —
+/// цель, остальные видимые — звенья, от больших номеров к меньшим. Прежняя цепочка стирается.
+pub fn gather_ik(pmx: &mut Pmx, ik: usize, bones: &[usize]) -> bool {
+    let Some(place) = pmx.bones.get(ik).map(|b| Vec3::from(b.position)) else { return false };
+    let shown = |b: &usize| *b != ik && pmx.bones.get(*b).is_some_and(|b| b.flags.contains(BoneFlags::VISIBLE));
+    let mut links: Vec<usize> = bones.iter().copied().filter(shown).collect();
+    let far = |b: usize| Vec3::from(pmx.bones[b].position).distance_squared(place);
+    let Some(target) = links.iter().copied().min_by(|a, b| far(*a).total_cmp(&far(*b))) else { return false };
+    links.retain(|b| *b != target);
+    links.sort_unstable_by(|a, b| b.cmp(a));
+    let chain = Ik {
+        target: target as i32,
+        loop_count: 2 * links.len() as i32,
+        limit_angle: (90.0 / links.len().max(1) as f32).to_radians(),
+        links: links.iter().map(|b| IkLink { bone: *b as i32, limit: knee(&pmx.bones[*b].name) }).collect(),
+    };
+    pmx.bones[ik].ik = chain;
+    true
+}
+
 /// Направление кости длиной 1: к хвосту. `None`, если хвоста нет.
 pub fn direction(pmx: &Pmx, index: usize) -> Option<[f32; 3]> {
     let (from, to) = axis(pmx, index)?;
@@ -225,6 +251,50 @@ pub fn repeated_faces(pmx: &Pmx, among: &[usize], same_material: bool) -> Vec<us
         }
     }
     repeats
+}
+
+/// Все грани кусков сетки, в которых есть хоть одна из этих. Кусок держится на
+/// общих рёбрах: одной общей вершины мало, а шов развёртки его разрывает.
+pub fn sharing_faces(pmx: &Pmx, numbers: &[usize]) -> Vec<usize> {
+    let all = mesh::triangles(pmx);
+    let mut on_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let edges = |n: usize| {
+        let [a, b, c] = corners(pmx, all[n].start);
+        [(a, b), (b, c), (c, a)].map(|(a, b)| (a.min(b), a.max(b)))
+    };
+    (0..all.len()).for_each(|n| edges(n).into_iter().for_each(|e| on_edge.entry(e).or_default().push(n)));
+    let mut taken = vec![false; all.len()];
+    let mut queue: Vec<usize> = numbers.iter().copied().filter(|n| *n < all.len()).collect();
+    queue.iter().for_each(|n| taken[*n] = true);
+    while let Some(n) = queue.pop() {
+        for near in edges(n).into_iter().filter_map(|e| on_edge.remove(&e)).flatten() {
+            if !std::mem::replace(&mut taken[near], true) {
+                queue.push(near);
+            }
+        }
+    }
+    (0..all.len()).filter(|n| taken[*n]).collect()
+}
+
+/// Переставить диагональ двух граней, у которых ровно две общие вершины.
+/// Обход обеих задаёт первая. `false` — грани не соседние.
+pub fn swap_diagonal(pmx: &mut Pmx, first: usize, second: usize) -> bool {
+    let all = mesh::triangles(pmx);
+    let (Some(one), Some(two)) = (all.get(first), all.get(second)) else { return false };
+    let (one, two) = (one.start, two.start);
+    let (a, b) = (corners(pmx, one), corners(pmx, two));
+    let own = |k: &usize| !b.contains(&a[*k]);
+    let mut apart = (0..3).filter(own);
+    let (Some(k), None) = (apart.next(), apart.next()) else { return false };
+    let mut others = b.iter().filter(|v| !a.contains(v));
+    let (Some(&far), None) = (others.next(), others.next()) else { return false };
+    let (apex, next, last) = (a[k], a[(k + 1) % 3], a[(k + 2) % 3]);
+    if next == last || apex == next || apex == last {
+        return false;
+    }
+    pmx.faces[one..one + 3].copy_from_slice(&[apex, next, far]);
+    pmx.faces[two..two + 3].copy_from_slice(&[far, last, apex]);
+    true
 }
 
 /// Собрать грани, из каких бы материалов они ни были, в один новый материал в
@@ -483,6 +553,35 @@ mod tests {
         assert_eq!(p.materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [3, 3, 6]);
         assert_eq!(p.faces, [0, 1, 2, 2, 1, 0, 0, 2, 3, 1, 2, 0]);
         assert_eq!(truncate(&mut p, &[]), None);
+    }
+
+    #[test]
+    fn a_chain_is_gathered_around_the_nearest_shown_bone() {
+        let mut p = Pmx::default();
+        for (name, y) in [("足", 9.0), ("左ひざ", 5.0), ("足首", 1.0), ("IK", 1.5), ("скрытая", 1.5)] {
+            p.bones.push(bone(name, -1, [0.0, y, 0.0], [0.0; 3]));
+        }
+        p.bones[4].flags.set(BoneFlags::VISIBLE, false);
+        assert!(gather_ik(&mut p, 3, &[0, 1, 2, 3, 4]));
+        let ik = &p.bones[3].ik;
+        assert_eq!((ik.target, ik.loop_count, ik.limit_angle), (2, 4, 45f32.to_radians()));
+        assert_eq!(ik.links.iter().map(|l| (l.bone, l.limit.is_some())).collect::<Vec<_>>(), [(1, true), (0, false)]);
+        assert!(!gather_ik(&mut p, 3, &[3, 4]), "видимых нет");
+        assert!(gather_ik(&mut p, 3, &[3, 2]) && p.bones[3].ik.limit_angle.is_finite());
+    }
+
+    #[test]
+    fn faces_spread_over_shared_edges_only() {
+        let mut p = quad();
+        p.vertices.extend(vec![Vertex::default(); 4]);
+        // Первая пара граней держится на ребре, третья грань касается их одной вершиной, четвёртая далеко.
+        p.faces = vec![0, 1, 2, 0, 2, 3, 3, 4, 5, 5, 6, 7];
+        assert_eq!(sharing_faces(&p, &[1]), [0, 1]);
+        assert_eq!(sharing_faces(&p, &[2, 0]), [0, 1, 2]);
+        assert!(sharing_faces(&p, &[]).is_empty());
+        assert!(!swap_diagonal(&mut p, 0, 2) && !swap_diagonal(&mut p, 0, 0));
+        assert!(swap_diagonal(&mut p, 0, 1));
+        assert_eq!(p.faces[..6], [1, 2, 3, 3, 0, 1]);
     }
 
     #[test]

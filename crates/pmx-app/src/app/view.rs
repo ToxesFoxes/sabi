@@ -534,7 +534,7 @@ impl App {
         model.reconcile();
         // После смены сетки маска и рёбра в видеопамяти сброшены: их надо задать заново.
         if changes.intersects(Sections::FACES) {
-            model.faces_serial += 1;
+            model.renew_faces();
         }
         if geometry || changes.intersects(Sections::MATERIALS) || model.mask_shown != model.mask_version {
             let hidden = model.hidden_faces(old.is_some());

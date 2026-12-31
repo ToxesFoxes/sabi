@@ -18,6 +18,7 @@ mod menus;
 mod message;
 mod mmd;
 mod modern;
+mod old_menu;
 mod old_view;
 mod playback;
 mod player;
@@ -276,6 +277,8 @@ pub(crate) struct OpenModel {
     pub selection_version: u64,
     /// Грани, выбранные инструментом граней, и для какого выбора вершин и какой сетки они названы.
     pub face_pick: Option<((u64, u64), Vec<usize>)>,
+    /// После какой правки выбранные грани остаются в силе, хотя состав граней и сменился.
+    faces_kept: Option<u64>,
     /// Для чего построена служебная графика прежнего вида.
     old_drawn: Option<OldDrawn>,
     /// Выбор вершин до последнего изменения.
@@ -318,6 +321,7 @@ impl OpenModel {
             vertex_selection: vec![false; pmx.vertices.len()],
             selection_version: 0,
             face_pick: None,
+            faces_kept: None,
             old_drawn: None,
             past_selection: Vec::new(),
             sets: Vec::new(),
@@ -392,6 +396,32 @@ impl OpenModel {
         faces.sort_unstable();
         self.selection_version += 1;
         self.face_pick = Some(((self.selection_version, self.faces_serial), faces));
+    }
+
+    /// То же после правки граней: выбор назван уже по новым номерам и переживёт её.
+    pub(crate) fn keep_faces(&mut self, faces: Vec<usize>) {
+        self.choose_faces(faces);
+        self.faces_kept = Some(self.doc.revision());
+    }
+
+    /// Состав граней сменился: прежние номера ничего не значат, если правка их не назвала сама.
+    fn renew_faces(&mut self) {
+        let kept = self.faces_kept.take().filter(|at| *at == self.doc.revision()).and_then(|_| self.own_faces());
+        self.faces_serial += 1;
+        if let Some(faces) = kept {
+            self.choose_faces(faces);
+        }
+    }
+
+    /// Выбрана ли хоть одна грань.
+    pub(crate) fn has_faces(&self) -> bool {
+        match &self.face_pick {
+            Some((key, faces)) if *key == (self.selection_version, self.faces_serial) => !faces.is_empty(),
+            _ => {
+                let chosen = |v: &u32| self.vertex_selection.get(*v as usize) == Some(&true);
+                self.vertex_selection.contains(&true) && self.doc.pmx().faces.as_chunks::<3>().0.iter().any(|t| t.iter().all(chosen))
+            }
+        }
     }
 
     /// Рёбра видимых граней каждого материала отдельно.
@@ -963,6 +993,11 @@ impl App {
     /// Номера выбранных вершин.
     pub fn selected_vertices(&self) -> Vec<usize> {
         self.model.as_ref().map(OpenModel::selected_vertices).unwrap_or_default()
+    }
+
+    /// Номера выбранных граней.
+    pub fn selected_faces(&self) -> Vec<usize> {
+        self.model.as_ref().map(OpenModel::chosen_faces).unwrap_or_default()
     }
 
     /// Что выбрано в списке. Из нескольких выбранных — главный: его свойства показаны справа.

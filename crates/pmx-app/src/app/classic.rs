@@ -463,18 +463,27 @@ impl App {
     /// Собрать выбранные грани в один новый материал; `apart` — оторвав их от остальных.
     pub(super) fn truncate_faces(&mut self, apart: bool) {
         let mut made = None;
-        self.on_faces("Усечь в новый материал", |p, f| {
+        let cut = |p: &mut Pmx, f: &[usize]| {
             if apart {
                 shape::detach(p, f, false);
             }
             made = classic::truncate(p, f);
-        });
+        };
+        if self.legacy() {
+            // Старый редактор ни граней, ни вершин после этого не выбирает, да и материала тоже.
+            return self.edit_faces("Усечь в новый материал", old_menu::After::Nothing, cut);
+        }
+        self.on_faces("Усечь в новый материал", cut);
         if let (Some(at), Some(model)) = (made, &mut self.model) {
             model.selection.material.set(Some(at));
         }
     }
 
     pub(super) fn remove_repeated(&mut self, same_material: bool) {
+        if self.legacy() {
+            let find = |p: &Pmx, f: &[usize]| classic::repeated_faces(p, f, same_material);
+            return self.remove_found("Удалить повторы среди выбранных", t!("Повторяющиеся полигоны не найдены."), find);
+        }
         self.count_faces("Удалить повторы среди выбранных", |p, f| {
             let extra = classic::repeated_faces(p, f, same_material);
             mesh::remove_triangles(p, &extra)
@@ -500,6 +509,9 @@ impl App {
     }
 
     pub(super) fn flatten_normals(&mut self) {
+        if self.legacy() {
+            return self.edit_faces("Нормали по граням", old_menu::After::Same, classic::flat_normals);
+        }
         self.count_faces("Нормали по граням", classic::flat_normals);
     }
 
@@ -669,8 +681,11 @@ impl App {
     // ───────────────────────────── веса ─────────────────────────────
 
     pub(super) fn level_weights(&mut self, amount: Option<f32>) {
-        let amount = amount.unwrap_or(self.classic.leveling);
-        let Some(bone) = self.model.as_ref().and_then(|m| m.selection.bone.primary()) else {
+        let (legacy, amount) = (self.legacy(), amount.unwrap_or(self.classic.leveling));
+        let Some(bone) = self.model.as_ref().and_then(|m| {
+            let bone = &m.selection.bone;
+            if legacy { bone.first() } else { bone.primary() }
+        }) else {
             self.say(t!("Выберите кость, вес которой надо выровнять"));
             return;
         };
@@ -693,14 +708,21 @@ impl App {
         let habits = self.settings.habits.clone();
         let Some(model) = &self.model else { return };
         let bones = if habits.chosen_bones_only { model.selection.bone.all() } else { (0..model.doc.pmx().bones.len()).collect() };
+        if bones.is_empty() && self.legacy() {
+            self.error = Some(t!("Не выбрана кость.").to_owned());
+            return;
+        }
         if bones.is_empty() {
             self.say(t!("Выберите кости, между которыми делить вершины"));
             return;
         }
         let how = Nearest { along, by_face: habits.weights_by_face };
-        self.count_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
+        let count = self.counted_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
             classic::bind_to_nearest(p, v, &bones, how)
         });
+        if self.legacy() {
+            self.result(t!("{} вершин с применённым весом.", count));
+        }
     }
 
     // ───────────────────────────── окна ─────────────────────────────
