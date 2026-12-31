@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::wgpu;
 use mmd_format::pmx::BoneFlags;
-use mmd_scene::{BoneRef, CameraValue, PhysicsMode, Pivot, Target};
+use mmd_scene::{BoneRef, CameraValue, Channel, PhysicsMode, Pivot, Target};
 use pmx_render::bones::{BoneKind, BoneView, bone_handles};
 use pmx_render::glam::{Mat3, Quat, Vec3};
 use pmx_render::{Lens, RenderTarget};
@@ -347,13 +347,17 @@ fn corner_words(rect: Rect, k: f32) -> Rect {
     Rect::from_center_size(rect.max - vec2(75.0, 107.0) * k, vec2(80.0, 24.0) * k)
 }
 
+/// Значок в углу картинки под указателем.
+fn corner_at(app: &App, rect: Rect, at: Pos2) -> Option<Drag> {
+    let all = [true, false].into_iter().flat_map(|turns| (0..3).map(move |axis| (turns, axis)));
+    all.into_iter()
+        .find(|(turns, axis)| corner(rect, grade(app, rect), *turns, *axis).contains(at))
+        .map(|(turns, axis)| Drag::Corner(turns, axis))
+}
+
 fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
-    for turns in [true, false] {
-        for axis in 0..3 {
-            if corner(rect, grade(app, rect), turns, axis).contains(at) {
-                return Some(Drag::Corner(turns, axis));
-            }
-        }
+    if let Some(drag) = corner_at(app, rect, at) {
+        return Some(drag);
     }
     let gizmo = handle(app);
     if let Some(h) = gizmo.as_ref().filter(|_| app.is_legacy())
@@ -442,6 +446,13 @@ fn shift(app: &mut App, by: Vec3, local: bool) {
     }
 }
 
+/// Камеру сцены тронули: прежний вид подсвечивает её строку на шкале.
+pub fn touch_camera(app: &mut App) {
+    if app.studio.target == Target::Stage {
+        app.studio.touch_row(Channel::Camera);
+    }
+}
+
 /// С Shift мышь в MMD двигает всё вдесятеро быстрее, с Ctrl — вдесятеро медленнее.
 pub fn pace(keys: egui::Modifiers) -> f32 {
     match (keys.shift, keys.command) {
@@ -475,6 +486,16 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     let camera = |app: &mut App, change: &dyn Fn(&mut CameraValue)| change(&mut app.studio.project.camera_now);
     if !ui.input(|i| i.pointer.any_down()) {
         (app.view.refused_turn, app.view.anchor) = (false, None);
+    }
+    // Значок в углу подсвечивает строку уже нажатием.
+    if ui.input(|i| i.pointer.primary_pressed())
+        && response.contains_pointer()
+        && pointer.is_some_and(|at| corner_at(app, rect, at).is_some())
+    {
+        match app.studio.accessory.filter(|_| app.view.accessory && app.studio.target == Target::Stage) {
+            Some(id) => app.studio.touch_row(Channel::Accessory(id)),
+            None => touch_camera(app),
+        }
     }
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
@@ -518,6 +539,10 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     let wide = |by: Vec2| lens.right() * by.x - lens.up() * by.y;
     if response.dragged() && delta != Vec2::ZERO {
         let held = matches!(app.view.drag, Some(Drag::Turn | Drag::Pan | Drag::Zoom)) && refuses(app);
+        // Сдвиг средней кнопкой в MMD строку не подсвечивает.
+        if !held && !app.view.accessory && matches!(app.view.drag, Some(Drag::Turn | Drag::Zoom)) {
+            touch_camera(app);
+        }
         match app.view.drag.filter(|_| !held) {
             Some(Drag::Turn) => swing(app, delta),
             // Правая кнопка с Shift сдвигает вид вдвое быстрее средней.
@@ -621,6 +646,8 @@ pub fn wheel(app: &mut App, ui: &Ui) {
             let modern = app.settings.look == crate::settings::Look::Modern;
             let c = &mut app.studio.project.camera_now;
             c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 };
+            // Колесо подсвечивает камеру и тогда, когда правится модель.
+            app.studio.touch_row(Channel::Camera);
         }
     }
 }
@@ -942,6 +969,7 @@ fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
 
 /// Поставить камеру с одной из сторон. При правке модели вид ещё и возвращается на место.
 pub fn side(app: &mut App, degrees: [f32; 2]) {
+    touch_camera(app);
     // Вид снизу у модели MMD ставит ближе прочих.
     let near = degrees[0] < 0.0 && app.is_legacy() && app.studio.target != Target::Stage;
     let level = degrees[0] == 0.0;

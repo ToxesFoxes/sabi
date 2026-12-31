@@ -62,6 +62,15 @@ impl<T: Blend> Track<T> {
         self.keys.len()
     }
 
+    /// Те же ключи с теми же значениями; что из них выбрано, не важно.
+    pub fn same(&self, other: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        let alike = || self.keys().zip(other.keys()).all(|((a, x), (b, y))| a == b && x.value == y.value);
+        Arc::ptr_eq(&self.keys, &other.keys) || self.len() == other.len() && alike()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }

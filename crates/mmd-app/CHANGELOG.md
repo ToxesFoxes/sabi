@@ -2,6 +2,21 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## Unreleased
+
+### Legacy look
+
+- The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
+- "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
+- The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
+- Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.
+- Cells, frame numbers and names of the timeline stand where MikuMikuDance draws them, and clicks, boxes and dragged keys count frames from the same points.
+- The splitter keeps its share of the window: a wider window gets a wider timeline. A width saved by an earlier version is converted.
+- Leaving a frame with an unregistered pose no longer loses it: undo brings back the pose and the frame. Undoing or redoing a change of keys returns to the frame it was made on, and going to the current frame again drops the unregistered pose and scrolls the timeline to it, as in MikuMikuDance.
+- The timeline answers the mouse as in MikuMikuDance: a click below the names clears the selection, Shift on a group flips every member by itself, the strip with "+" and "-" only opens groups, a quick second press is ignored, and cells and frame numbers do not react while the scene is playing.
+- Scroll bars move by a page when clicked beside the thumb and repeat while the button is held.
+- "Select all accessory keys" takes every accessory, and the window for stretching frames opens with zeros for empty fields and with the cursor in the first one.
+
 ## 0.1.1 — 2026-12-30
 
 ### Picture and effects

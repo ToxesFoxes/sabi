@@ -165,6 +165,7 @@ impl App {
             }
             C::SelectAccessory if legacy => stage,
             C::PasteElsewhere if legacy => self.studio.can_paste_onto_chosen(),
+            C::PasteReversed if legacy => self.studio.can_paste_reversed(),
             C::Undo => self.studio.can_undo(),
             C::Redo => self.studio.can_redo(),
             C::LoadPose | C::SavePose => model,
@@ -480,7 +481,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Exit => app.ask_then(After::Exit, ctx),
 
         C::NumericInput => app.dialogs.push(Dialog::Numeric),
-        C::ZeroAngles if stage => app.studio.project.camera_now.set_angles([0.0; 3]),
+        C::ZeroAngles if stage => {
+            app.studio.project.camera_now.set_angles([0.0; 3]);
+            view::touch_camera(app);
+        }
         C::ZeroAngles => app.studio.edit(|s| s.change_bones(|b| b.rotation = Default::default())),
         C::DeleteUnused => {
             let gone = app.studio.edit(|s| s.delete_unused_keys());
@@ -494,6 +498,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::SelectLight => select(app, RangeKind::One(Channel::Light)),
         C::SelectShadow => select(app, RangeKind::One(Channel::Shadow)),
         C::SelectGravity => select(app, RangeKind::One(Channel::Gravity)),
+        // MMD берёт ключи всех аксессуаров, какой бы ни был показан.
+        C::SelectAccessory if legacy => select(app, RangeKind::AllAccessories),
         C::SelectAccessory => select(app, app.studio.accessory.map_or(RangeKind::AllAccessories, |id| RangeKind::One(Channel::Accessory(id)))),
         C::SelectBones => select(app, RangeKind::AllBones),
         C::SelectMorphs => select(app, RangeKind::AllMorphs),
@@ -780,6 +786,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::LoadAccessory => {
             if let Some(path) = app.pick("accessory", t!("загрузить аксессуар"), &[ACCESSORIES, MODELS].concat()) {
                 app.load(&path, true, ctx);
+                app.camera_after_load = true;
+            } else {
+                app.studio.touch_row(Channel::Camera);
             }
         }
         C::DeleteModel | C::DeleteAccessory if legacy => app.ask_to_delete(command == C::DeleteModel),

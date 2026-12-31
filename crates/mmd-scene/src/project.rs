@@ -304,6 +304,29 @@ impl Model {
         bones.chain(self.morphs.iter().map(Track::last_frame)).chain([self.show.last_frame()]).max().unwrap_or(0)
     }
 
+    /// Те же ли ключи у модели; что из них выбрано, не важно.
+    pub(crate) fn same_keys(&self, other: &Self) -> bool {
+        let bones = self.bones.iter().zip(&other.bones).all(|(a, b)| a.same(b));
+        bones && self.morphs.iter().zip(&other.morphs).all(|(a, b)| a.same(b)) && self.show.same(&other.show)
+    }
+
+    /// Сделать модель прежней, не трогая того, что в ней выбрано. Возвращает, изменились ли ключи.
+    pub(crate) fn put_back(&mut self, old: &Self) -> bool {
+        let keys = !self.same_keys(old);
+        let mut old = old.clone();
+        std::mem::swap(&mut old.selected, &mut self.selected);
+        std::mem::swap(&mut old.morph_rows, &mut self.morph_rows);
+        std::mem::swap(&mut old.open, &mut self.open);
+        (old.active, old.panel_morphs, old.show_row) = (self.active, self.panel_morphs, self.show_row);
+        if !keys {
+            std::mem::swap(&mut old.bones, &mut self.bones);
+            std::mem::swap(&mut old.morphs, &mut self.morphs);
+            std::mem::swap(&mut old.show, &mut self.show);
+        }
+        *self = old;
+        keys
+    }
+
     pub fn selected_bones(&self) -> impl Iterator<Item = usize> + '_ {
         self.selected.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i)
     }

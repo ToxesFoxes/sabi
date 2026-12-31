@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::{egui, egui_wgpu};
-use mmd_scene::{Curve, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target};
+use mmd_scene::{
+    Channel, Curve, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target,
+};
 use pmx_render::{PrepareOptions, Quality, Renderer};
 
 use crate::backdrop;
@@ -101,6 +103,8 @@ pub struct App {
     pub(crate) job: Option<Job>,
     /// Что загрузить, когда освободится чтение.
     waiting: VecDeque<(PathBuf, bool)>,
+    /// Аксессуар грузят кнопкой: MMD, подсветив его строку, тут же переходит на строку камеры.
+    pub(crate) camera_after_load: bool,
     /// Последнее сообщение и когда оно показано.
     pub(crate) notice: Option<(String, Instant)>,
     now: Option<Now>,
@@ -174,6 +178,7 @@ impl App {
             dialogs: Vec::new(),
             job: None,
             waiting: VecDeque::new(),
+            camera_after_load: false,
             notice: None,
             now: None,
             awake: now,
@@ -222,6 +227,11 @@ impl App {
 
     pub(crate) fn options(&self) -> PrepareOptions {
         PrepareOptions { max_texture_size: self.gpu.device.limits().max_texture_dimension_2d, ..PrepareOptions::default() }
+    }
+
+    /// Первая из едущих строк шкалы.
+    pub fn timeline_row(&self) -> f32 {
+        self.timeline.row
     }
 
     /// Первый видимый кадр шкалы.
@@ -360,6 +370,7 @@ impl App {
         }
         let Ok(result) = job.result.try_recv() else { return };
         self.job = None;
+        let by_button = std::mem::take(&mut self.camera_after_load);
         sabi_ui::crash::note("прочитано");
         match result {
             Err(message) => self.fail(message),
@@ -399,6 +410,10 @@ impl App {
                     self.studio.project.place_accessory(id, &vac, self.studio.target);
                 }
                 self.studio.accessory = Some(id).or(before);
+                self.studio.touch_row(Channel::Accessory(id));
+                if by_button {
+                    self.studio.touch_row(Channel::Camera);
+                }
                 self.put(id, &ready);
                 self.effects.adopt(id, &ready.asset);
             }
@@ -459,6 +474,7 @@ impl App {
         self.effects.clear();
         self.desk.forget();
         self.timeline.home();
+        self.timeline.kinds.clear();
         self.timeline.follow(frame as f32);
     }
 
@@ -749,9 +765,11 @@ impl App {
     /// Перейти на кадр руками.
     pub fn go(&mut self, frame: f32) {
         let frame = frame.max(0.0).round();
-        if frame == self.studio.frame() {
+        // MMD встаёт на кадр заново, даже если уже стоит на нём: незаписанная поза пропадает, шкала едет к нему.
+        if frame == self.studio.frame() && !self.is_legacy() {
             return;
         }
+        self.studio.leave_frame();
         self.jump |= (frame - self.studio.frame()).abs() > 1.0;
         self.studio.seek(frame);
         self.timeline.follow(frame);

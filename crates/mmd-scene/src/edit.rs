@@ -112,14 +112,39 @@ impl Studio {
         self.lanes_mut().into_iter().filter(|(c, _)| new(*c)).for_each(|(_, lane)| lane.set_selected(true, &|f| f == at));
     }
 
-    /// Выбрать ключи отрезка кадров в строках этого вида.
+    /// Выбрать ключи отрезка кадров в строках этого вида. По правилам MMD снимается только прежний выбор
+    /// этих же строк, а «выбранные кости», «выбранное лицо» и отдельная строка модели лишь добавляют.
     pub fn select_range(&mut self, kind: RangeKind, from: u32, to: u32, add: bool) {
-        if !add {
-            self.clear_key_selection();
-        }
         let wanted = self.wanted(kind);
+        let adds = matches!(
+            kind,
+            RangeKind::SelectedBones
+                | RangeKind::SelectedMorphs
+                | RangeKind::Show
+                | RangeKind::One(Channel::Show | Channel::Bone(_) | Channel::Morph(_))
+        );
+        if !add && !(self.classic && adds) {
+            let whole = !self.classic;
+            for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| whole || wanted(*c)) {
+                lane.set_selected(false, &|_| true);
+            }
+        }
         for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| wanted(*c)) {
             lane.set_selected(true, &|f| (from..=to).contains(&f));
+        }
+    }
+
+    /// «v-sel» MMD: где выбран хоть один ключ, выбрать все ключи того же кадра.
+    pub fn select_columns(&mut self) {
+        let frames: std::collections::HashSet<u32> =
+            self.lanes().iter().flat_map(|(_, lane)| lane.frames().filter(|(_, s)| *s).map(|(f, _)| f)).collect();
+        self.lanes_mut().into_iter().for_each(|(_, lane)| lane.set_selected(true, &|f| frames.contains(&f)));
+    }
+
+    /// Тронули камеру, свет или аксессуар: в MMD подсвечивается их строка, если она ещё не подсвечена.
+    pub fn touch_row(&mut self, row: Channel) {
+        if self.classic && !self.stage_rows.contains(&row) {
+            self.stage_rows = vec![row];
         }
     }
 
@@ -160,6 +185,7 @@ impl Studio {
 
     // ─────────────── копирование ключей ───────────────
 
+    /// Скопировать выбранные ключи. В MMD копирование без выбранных ключей забывает скопированные прежде.
     pub fn copy_keys(&mut self) -> bool {
         let mut keys = Vec::new();
         match self.target {
@@ -184,9 +210,15 @@ impl Studio {
                 }
             }
         }
-        let Some(from) = keys.iter().map(|(f, _)| *f).min() else { return false };
+        let own = usize::from(self.target != Target::Stage);
+        let Some(from) = keys.iter().map(|(f, _)| *f).min() else {
+            if self.classic {
+                self.clipboards[own] = None;
+            }
+            return false;
+        };
         keys.iter_mut().for_each(|(f, _)| *f -= from);
-        self.clipboards[usize::from(self.target != Target::Stage)] = Some(Clipboard { keys, from });
+        self.clipboards[own] = Some(Clipboard { keys, from });
         true
     }
 
@@ -199,6 +231,11 @@ impl Studio {
     /// Есть ли что вставить другой кости или другому аксессуару.
     pub fn can_paste_onto_chosen(&self) -> bool {
         self.clipboard().is_some_and(|c| c.keys.iter().any(|(_, v)| matches!(v, Value::Bone(..) | Value::Place(..))))
+    }
+
+    /// Есть ли что вставить кнопкой «revers» MMD: она знает только кости.
+    pub fn can_paste_reversed(&self) -> bool {
+        self.target != Target::Stage && self.clipboard().is_some_and(|c| c.keys.iter().any(|(_, v)| matches!(v, Value::Bone(..))))
     }
 
     /// Вставить скопированные ключи костей выбранной кости, а ключи аксессуаров — выбранному аксессуару.
@@ -227,6 +264,10 @@ impl Studio {
     }
 
     pub fn paste_keys_at(&mut self, at: u32, reversed: bool) {
+        let bones = self.classic && reversed;
+        if bones && !self.can_paste_reversed() {
+            return;
+        }
         let Some(clipboard) = self.clipboard().cloned() else { return };
         self.clear_key_selection();
         let target = self.target;
@@ -259,6 +300,8 @@ impl Studio {
                         m.bones[bone].insert(frame, Key { value, selected: true });
                     }
                 }
+                // «Revers» в MMD вставляет одни кости.
+                _ if bones => {}
                 Value::Morph(name, value) => {
                     if let Some(morph) = m.asset.morph(&name) {
                         m.morphs[morph].insert(frame, Key { value, selected: true });
@@ -625,7 +668,7 @@ impl Studio {
         if to <= from || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let new_end = from + ((to - from) as f32 * factor).round() as u32;
+        let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32);
         let wanted = |c: Channel| match c {
             Channel::Morph(_) | Channel::Light => morphs,
             Channel::Show | Channel::Shadow | Channel::Gravity | Channel::Accessory(_) => show,
@@ -635,8 +678,8 @@ impl Studio {
             lane.shift(&|f, _| {
                 Some(match f {
                     f if f <= from => f,
-                    f if f <= to => from + ((f - from) as f32 * factor).round() as u32,
-                    f => f - to + new_end,
+                    f if f <= to => from.saturating_add(((f - from) as f32 * factor).round() as u32),
+                    f => (f - to).saturating_add(new_end),
                 })
             });
         }
