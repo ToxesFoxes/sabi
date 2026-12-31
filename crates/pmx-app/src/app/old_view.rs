@@ -65,7 +65,8 @@ pub(super) struct OldView {
     before: [bool; 5],
     /// Где сходятся четыре вида, доля от размера.
     pub cross: egui::Vec2,
-    crossing: bool,
+    /// Какие границы видов тянут: ту, что левее и правее, и ту, что выше и ниже.
+    crossing: [bool; 2],
     pub mipmaps: bool,
     camera_drag: Option<CameraDeed>,
     press: Option<Press>,
@@ -96,7 +97,7 @@ impl Default for OldView {
             before: [true, false, true, false, false],
             cross: egui::vec2(0.5, 0.5),
             keep_bones: false,
-            crossing: false,
+            crossing: [false; 2],
             mipmaps: false,
             camera_drag: None,
             press: None,
@@ -116,6 +117,34 @@ type HandleKey = (u64, u64, [Vec<usize>; 3], [bool; 5], Vec<(usize, usize)>);
 const LEFT: egui::PointerButton = egui::PointerButton::Primary;
 const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
 const MIDDLE: egui::PointerButton = egui::PointerButton::Middle;
+
+/// Исходный вид прежнего редактора. Без перспективы взгляд строго горизонтален.
+fn classic_camera(flat: bool) -> Camera {
+    let mut camera = Camera::classic();
+    if flat {
+        let eye = camera.eye();
+        camera.place(Vec3::new(eye.x, camera.target.y, eye.z), camera.target, Vec3::Y);
+    }
+    camera
+}
+
+/// Вид, который включает цифра: места глаза от своего исходного положения не зависят,
+/// а сверху и снизу он стоит ближе, чем с боков.
+fn numpad_camera(digit: u8, flat: bool) -> Option<Camera> {
+    let mut camera = classic_camera(flat);
+    let (eye, target) = (camera.eye(), camera.target);
+    let turned = |degrees: f32| target + Quat::from_rotation_y(degrees.to_radians()) * (eye - target);
+    match digit {
+        2 => {}
+        8 => camera.place(turned(180.0), target, Vec3::Y),
+        4 => camera.place(turned(90.0), target, Vec3::Y),
+        6 => camera.place(turned(-90.0), target, Vec3::Y),
+        5 => camera.place(Vec3::Y * 52.0, target, Vec3::Z),
+        0 => camera.place(Vec3::Y * -10.0, target, Vec3::NEG_Z),
+        _ => return None,
+    }
+    Some(camera)
+}
 
 /// Камера бокового вида прежнего редактора: 1 — спереди, 2 — сбоку, 3 — сверху.
 pub(super) fn side_camera(pane: usize, reversed: bool, fov: f32) -> Camera {
@@ -173,13 +202,11 @@ impl App {
         self.side_cameras = [1, 2, 3].map(|pane| side_camera(pane, self.old.reversed[pane - 1], fov));
     }
 
-    /// Развернуть боковой вид на обратную сторону.
-    pub(super) fn reverse_side(&mut self, pane: usize) {
-        let at = pane - 1;
-        self.old.reversed[at] ^= true;
-        let (have, fov) = (self.side_cameras[at], self.settings.show().fov);
-        let turned = side_camera(pane, self.old.reversed[at], fov);
-        self.side_cameras[at] = Camera { target: have.target, distance: have.distance, ..turned };
+    /// Развернуть боковой вид на обратную сторону. Пока он рисуется, его камера стоит на месте главной.
+    fn reverse_side(&mut self, pane: usize) {
+        self.old.reversed[pane - 1] ^= true;
+        let turned = side_camera(pane, self.old.reversed[pane - 1], self.settings.show().fov);
+        self.camera = Camera { target: self.camera.target, distance: self.camera.distance, ..turned };
     }
 
     /// Показывается ли вид объектов: флажок окна «Параметры отображения».
@@ -327,8 +354,9 @@ impl App {
     // ───────────────────────────── камера ─────────────────────────────
 
     /// Вернуть камеру в исходное положение: своё, если его задали.
+    /// Запреты касаются только главного вида.
     pub(super) fn old_home(&mut self, pane: usize) {
-        if self.old.locked || self.old.no_home || (pane == 0 && self.old.no_turn) {
+        if pane == 0 && (self.old.locked || self.old.no_home || self.old.no_turn) {
             return;
         }
         let fov = self.settings.show().fov;
@@ -338,7 +366,7 @@ impl App {
             return;
         }
         let flat = self.camera.is_flat();
-        self.camera = self.old.home.unwrap_or_else(Camera::classic);
+        self.camera = self.old.home.unwrap_or_else(|| classic_camera(flat));
         self.camera.set_flat_classic(flat, fov);
     }
 
@@ -346,24 +374,7 @@ impl App {
     pub(super) fn old_look_from(&mut self, digit: u8) {
         let fov = self.settings.show().fov;
         let flat = self.camera.is_flat();
-        let home = self.old.home.unwrap_or_else(Camera::classic);
-        let (eye, target, distance) = (home.eye(), home.target, home.distance);
-        // Без перспективы взгляд строго горизонтален.
-        let level = |v: Vec3| if flat { Vec3::new(v.x, target.y, v.z) } else { v };
-        let turned = |degrees: f32| {
-            let turn = Quat::from_rotation_y(degrees.to_radians());
-            level(target + turn * (eye - target))
-        };
-        let mut camera = home;
-        match digit {
-            2 => camera.place(level(eye), target, Vec3::Y),
-            8 => camera.place(turned(180.0), target, Vec3::Y),
-            4 => camera.place(turned(90.0), target, Vec3::Y),
-            6 => camera.place(turned(-90.0), target, Vec3::Y),
-            5 => camera.place(target + Vec3::Y * distance, target, Vec3::Z),
-            0 => camera.place(target - Vec3::Y * distance, target, Vec3::NEG_Z),
-            _ => return,
-        }
+        let Some(mut camera) = numpad_camera(digit, flat) else { return };
         camera.set_flat_classic(flat, fov);
         self.camera = camera;
     }
@@ -1175,22 +1186,52 @@ impl App {
         }
     }
 
-    /// Потянуть за перекрестье четырёх видов.
-    pub(super) fn old_cross(&mut self, ui: &egui::Ui, whole: egui::Rect) {
+    /// Потянуть за границу четырёх видов или за перекрестье: тогда едут обе.
+    pub(super) fn old_cross(&mut self, ui: &egui::Ui, whole: egui::Rect, panes: &[egui::Rect; 4]) {
+        const GRAB: f32 = 10.0;
+        const LEAST: egui::Vec2 = egui::vec2(106.0, 60.0);
         if self.settings.habits.fixed_split {
             return;
         }
         let at = whole.min + whole.size() * self.old.cross;
         let (now, pressed, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.button_pressed(LEFT), i.pointer.button_down(LEFT)));
         let Some(now) = now else { return };
-        let on = egui::Rect::from_center_size(at, egui::vec2(20.0, 20.0)).contains(now);
-        if on || self.old.crossing {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        // Значки камеры лежат поверх границ.
+        let free = ui.rect_contains_pointer(whole) && !panes.iter().enumerate().any(|(pane, rect)| self.over_strip(*rect, pane, now));
+        let on = [(now.x - at.x).abs(), (now.y - at.y).abs()].map(|away| free && away <= GRAB);
+        let held = self.is_crossing();
+        let shown = if held {
+            self.old.crossing
+        } else if down {
+            [false; 2]
+        } else {
+            on
+        };
+        if let Some(icon) = match shown {
+            [true, true] => Some(egui::CursorIcon::Move),
+            [true, false] => Some(egui::CursorIcon::ResizeHorizontal),
+            [false, true] => Some(egui::CursorIcon::ResizeVertical),
+            _ => None,
+        } {
+            ui.ctx().set_cursor_icon(icon);
         }
-        self.old.crossing = down && (self.old.crossing || (pressed && on));
-        if self.old.crossing {
-            let place = (now - whole.min) / whole.size();
-            self.old.cross = place.clamp(egui::vec2(0.1, 0.1), egui::vec2(0.9, 0.9));
+        if !down {
+            self.old.crossing = [false; 2];
+        } else if pressed && !held {
+            self.old.crossing = on;
+        }
+        // За краем окна граница стоит, где была; от одного нажатия она тоже не едет.
+        if !self.is_crossing() || !whole.contains(now) || ui.input(|i| i.pointer.delta()) == egui::Vec2::ZERO {
+            return;
+        }
+        // Граница держится чуть правее и ниже указателя.
+        let place = now - whole.min + egui::vec2(5.0, 5.0);
+        let place = place.max(LEAST).min(whole.size() - LEAST).max(egui::Vec2::ZERO) / whole.size();
+        if self.old.crossing[0] {
+            self.old.cross.x = place.x;
+        }
+        if self.old.crossing[1] {
+            self.old.cross.y = place.y;
         }
     }
 
@@ -1274,29 +1315,31 @@ impl App {
             ]
         };
         let line = egui::Stroke::new(1.0, Color32::from_gray(120));
+        let step = if pane == 0 { 24.0 } else { 23.0 };
         for (n, (name, deed)) in names.iter().enumerate() {
-            let own = egui::Rect::from_min_size(place.min + egui::vec2(24.0 * n as f32, 0.0), egui::vec2(24.0, 24.0)).intersect(place);
+            let own = egui::Rect::from_min_size(place.min + egui::vec2(step * n as f32, 0.0), egui::vec2(24.0, 24.0)).intersect(place);
             let response = ui.interact(own, ui.scope_id().with(("камера", pane, n)), egui::Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {pane}")));
             let side = pane > 0 && n == 0;
-            let held = if side { self.old.reversed[pane - 1] } else { response.is_pointer_button_down_on() };
+            let held = !side && response.is_pointer_button_down_on();
             let locked = pane == 0 && (self.old.locked || (self.old.no_turn && matches!(deed, CameraDeed::Turn | CameraDeed::Roll)));
             let fill = match (locked, held) {
                 (true, _) => Color32::from_gray(169),
                 (_, true) => Color32::from_rgb(224, 255, 255),
                 _ => Color32::from_rgb(215, 228, 242),
             };
-            ui.painter().rect(own, 0.0, fill, line, egui::StrokeKind::Inside);
             if side {
-                let sign = [["前", "後"], ["左", "右"], ["上", "下"]][pane - 1][usize::from(self.old.reversed[pane - 1])];
-                ui.painter().text(own.center(), egui::Align2::CENTER_CENTER, sign, egui::FontId::proportional(13.0), Color32::BLACK);
-            } else {
-                camera_sign(ui.painter(), own.center(), *deed);
+                let (sign, ink, fill) = side_sign(pane, self.old.reversed[pane - 1]);
+                ui.painter().rect(own, 0.0, fill, line, egui::StrokeKind::Inside);
+                ui.painter().text(own.center(), egui::Align2::CENTER_CENTER, sign, egui::FontId::proportional(12.0), ink);
+                if response.clicked() {
+                    self.reverse_side(pane);
+                }
+                continue;
             }
-            if side && response.clicked() {
-                self.reverse_side(pane);
-            }
-            if !side && response.dragged_by(LEFT) {
+            ui.painter().rect(own, 0.0, fill, line, egui::StrokeKind::Inside);
+            camera_sign(ui.painter(), own.center(), *deed);
+            if response.dragged_by(LEFT) {
                 let by = response.drag_delta() * ui.pixels_per_point();
                 let rate = ui.input(|i| {
                     if i.modifiers.shift {
@@ -1319,8 +1362,7 @@ impl App {
         use super::legacy::{SUBMENU, menu_row};
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.y = 0.0;
-        let home = !self.old.no_home;
-        if menu_row(ui, "Сброс|R", "", None, home).clicked() {
+        if menu_row(ui, "Сброс|R", "", None, true).clicked() {
             ui.close();
             self.old_home(pane);
         }
@@ -1343,11 +1385,12 @@ impl App {
                 ui.close();
                 self.old.kept = Some(self.camera);
             }
-            if menu_row(ui, "Восстановить|R", "", None, self.old.kept.is_some()).clicked() {
+            if menu_row(ui, "Восстановить|R", "", None, true).clicked() {
                 ui.close();
                 match self.old.kept {
+                    None => {}
                     Some(kept) if kept.is_flat() == self.camera.is_flat() => self.camera = kept,
-                    _ => self.error = Some(t!("Не удаётся восстановить режимы проекции.").to_owned()),
+                    Some(_) => self.error = Some(t!("Не удаётся восстановить режимы проекции.").to_owned()),
                 }
             }
         });
@@ -1359,18 +1402,19 @@ impl App {
                 self.old.no_home ^= true;
             }
             ui.separator();
-            if menu_row(ui, "Текущее состояниие как основное|S", "", None, true).clicked() {
+            if menu_row(ui, "Текущее состояниие как основное|S", "", Some(self.old.home.is_some()), true).clicked()
+            {
                 ui.close();
-                self.confirm(t!("Сделать текущее состояние камеры исходным?"), &ctx, |a, _| {
-                    a.old.home = Some(a.camera)
-                });
+                self.old.home = Some(self.camera);
             }
             if menu_row(ui, "Вернуться к начальному состоянию|R", "", None, true).clicked() {
                 ui.close();
-                self.confirm(t!("Вернуть исходное состояние камеры?"), &ctx, |a, _| {
-                    a.old.home = None;
-                    a.old_home(0);
-                });
+                // Камера остаётся, где стоит: забывается только место.
+                if self.old.home.is_some() {
+                    self.confirm(t!("Вернуть положение сброса к исходному?"), &ctx, |a, _| {
+                        a.old.home = None
+                    });
+                }
             }
         });
         ui.separator();
@@ -1395,8 +1439,21 @@ impl App {
     }
 
     pub(super) fn is_crossing(&self) -> bool {
-        self.old.crossing
+        self.old.crossing.contains(&true)
     }
+}
+
+/// Знак стороны бокового вида, его цвет и заливка кнопки.
+fn side_sign(pane: usize, reversed: bool) -> (&'static str, Color32, Color32) {
+    let (sign, ink) = match (pane, reversed) {
+        (1, false) => ("前", (0, 0, 255)),
+        (1, true) => ("後", (0, 0, 127)),
+        (2, false) => ("右", (255, 0, 0)),
+        (2, true) => ("左", (255, 0, 0)),
+        (_, false) => ("上", (0, 127, 0)),
+        (_, true) => ("下", (0, 63, 0)),
+    };
+    (sign, Color32::from_rgb(ink.0, ink.1, ink.2), Color32::from_gray(if reversed { 198 } else { 235 }))
 }
 
 /// Рисунок на значке камеры.
@@ -1463,6 +1520,25 @@ mod tests {
         let square = |k: f32| [Vec2::new(-k, -k), Vec2::new(k, -k), Vec2::new(k, k), Vec2::new(-k, k)];
         let twice: Vec<Vec2> = square(2.0).into_iter().chain(square(1.0)).collect();
         assert!(wound(&twice, Vec2::ZERO) && wound(&twice, Vec2::new(1.5, 0.0)) && !wound(&twice, Vec2::new(3.0, 0.0)));
+    }
+
+    #[test]
+    fn numpad_views_stand_where_the_old_editor_puts_them() {
+        let eye = |digit, flat| numpad_camera(digit, flat).unwrap().eye();
+        for (digit, flat, at) in [
+            (2, false, [0.0, 18.0, -52.0]),
+            (2, true, [0.0, 10.0, -52.0]),
+            (4, false, [-52.0, 18.0, 0.0]),
+            (8, false, [0.0, 18.0, 52.0]),
+            (5, false, [0.0, 52.0, 0.0]),
+            (0, false, [0.0, -10.0, 0.0]),
+        ] {
+            assert!(eye(digit, flat).distance(at.into()) < 1e-3, "{digit}: {}", eye(digit, flat));
+        }
+        assert!(numpad_camera(1, false).is_none());
+        // Сверху верх кадра смотрит вдаль, снизу — на зрителя.
+        assert!(numpad_camera(5, false).unwrap().axes().1.distance(Vec3::Z) < 1e-3);
+        assert!(numpad_camera(0, false).unwrap().axes().1.distance(Vec3::NEG_Z) < 1e-3);
     }
 
     #[test]

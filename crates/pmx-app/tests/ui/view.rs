@@ -360,3 +360,126 @@ fn the_modern_look_still_acts_at_once() {
     run(&mut harness, "Вернуть прежний выбор");
     assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
 }
+
+/// Где сходятся четыре вида: по кнопкам камеры в их углах.
+fn cross(harness: &Harness<'_, App>) -> eframe::egui::Pos2 {
+    let rect = |name| harness.get_by_role_and_label(Role::Button, name).rect();
+    eframe::egui::pos2(rect("Камера: наклон 0").right() + 1.0, rect("Камера: сдвиг 1").top() - 1.0)
+}
+
+#[test]
+fn each_border_of_the_four_views_is_dragged_along_its_whole_length() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("границы");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    run(&mut harness, "Четыре вида");
+    let close = |a: eframe::egui::Pos2, b: eframe::egui::Pos2| (a - b).length() < 1.5;
+    let start = cross(&harness);
+    // Граница между левыми и правыми видами: вниз она не едет.
+    drag(&mut harness, start + vec2(4.0, 80.0), start + vec2(44.0, 110.0));
+    let now = cross(&harness);
+    assert!(close(now, start + vec2(49.0, 0.0)), "{start} {now}");
+    drag(&mut harness, now + vec2(-80.0, -4.0), now + vec2(-60.0, 26.0));
+    let now = cross(&harness);
+    assert!(close(now, start + vec2(49.0, 31.0)), "{start} {now}");
+    drag(&mut harness, now, start - vec2(5.0, 5.0));
+    assert!(close(cross(&harness), start), "за перекрестье едут обе");
+    // Меньше наименьшего вид не станет, а выбор от протяжки не меняется.
+    harness.state_mut().pick_vertices([0]);
+    drag(&mut harness, start + vec2(0.0, 80.0), start + vec2(-9000.0, 80.0));
+    assert!(close(cross(&harness), start), "за окном граница стоит");
+    let top = harness.get_by_role_and_label(Role::Button, "Камера: сдвиг 0").rect().top();
+    drag(&mut harness, start + vec2(80.0, 0.0), eframe::egui::pos2(start.x + 80.0, top + 30.0));
+    assert!(close(cross(&harness), eframe::egui::pos2(start.x, top + 60.0)), "{}", cross(&harness));
+    assert_eq!(harness.state().selected_vertices(), [0]);
+}
+
+#[test]
+fn side_views_of_the_old_look_keep_their_place_and_name_their_side() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("боковые");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let first = harness.state().camera_place(1);
+    run(&mut harness, "Четыре вида");
+    assert_eq!(harness.state().camera_place(1), first, "вид не подгоняется под модель");
+    let slide = harness.get_by_role_and_label(Role::Button, "Камера: сдвиг 1").rect().center();
+    drag(&mut harness, slide, slide + vec2(20.0, 10.0));
+    let moved = harness.state().camera_place(1);
+    assert_ne!(moved, first);
+    run(&mut harness, "Четыре вида");
+    run(&mut harness, "Четыре вида");
+    assert_eq!(harness.state().camera_place(1), moved);
+    shot(&mut harness, "legacy_four_views");
+    let main = harness.state().camera_place(0);
+    for pane in 1..=3 {
+        let [eye, target] = harness.state().camera_place(pane);
+        press(&mut harness, Role::Button, &format!("Камера: сторона {pane}"));
+        let [turned, same] = harness.state().camera_place(pane);
+        assert!(target == same && near([0, 1, 2].map(|k| target[k] * 2.0 - eye[k]), turned, 1e-2), "{pane}: {eye:?} {turned:?}");
+    }
+    assert_eq!(harness.state().camera_place(0), main, "главный вид стоит на месте");
+    shot(&mut harness, "legacy_four_views_reversed");
+    // Запрет сброса — дело главного вида.
+    press(&mut harness, Role::Button, "Камера: сторона 1");
+    camera_row(&mut harness, 0, Some("Сброс"), "Сброс крепления");
+    camera_row(&mut harness, 1, None, "Сброс");
+    assert_eq!(harness.state().camera_place(1), first);
+}
+
+/// Строка меню камеры, в самом меню или в его подменю.
+fn camera_row(harness: &mut Harness<'_, App>, pane: usize, sub: Option<&str>, row: &str) {
+    right_click(harness, &format!("Камера: сдвиг {pane}"));
+    if let Some(sub) = sub {
+        harness.get_all_by_label(sub).last().unwrap().click();
+        harness.run();
+    }
+    let rows: Vec<_> = harness.get_all_by_label(row).collect();
+    let row = if sub.is_none() { rows.first() } else { rows.last() };
+    row.unwrap().click();
+    harness.run();
+}
+
+#[test]
+fn the_camera_menu_sets_its_reset_place_at_once_and_asks_before_forgetting_it() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("сброс-камеры");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let place = |h: &Harness<App>| h.state().camera_place(0);
+    let slide = |h: &mut Harness<App>| {
+        let from = h.get_by_role_and_label(Role::Button, "Камера: сдвиг 0").rect().center();
+        drag(h, from, from + vec2(30.0, 10.0));
+    };
+    camera_row(&mut harness, 0, None, "Сброс");
+    let first = place(&harness);
+    assert_eq!(first[1], [0.0, 10.0, 0.0]);
+    // Забывать нечего и восстанавливать нечего: ни вопроса, ни ошибки.
+    camera_row(&mut harness, 0, Some("Сброс"), "Вернуться к начальному состоянию");
+    camera_row(&mut harness, 0, Some("Управление камерой"), "Восстановить");
+    assert_eq!((harness.state().asked(), harness.state().last_error()), (None, None));
+
+    slide(&mut harness);
+    let own = place(&harness);
+    assert_ne!(own, first);
+    camera_row(&mut harness, 0, Some("Сброс"), "Текущее состояниие как основное");
+    assert_eq!(harness.state().asked(), None, "место запоминается сразу");
+    slide(&mut harness);
+    camera_row(&mut harness, 0, None, "Сброс");
+    assert_eq!(place(&harness), own);
+
+    camera_row(&mut harness, 0, Some("Сброс"), "Вернуться к начальному состоянию");
+    agree(&mut harness, "Вернуть положение сброса к исходному?");
+    assert_eq!(place(&harness), own, "камера остаётся, где стояла");
+    // Запрет держит камеру, но строка меню остаётся.
+    camera_row(&mut harness, 0, Some("Сброс"), "Сброс крепления");
+    camera_row(&mut harness, 0, None, "Сброс");
+    assert_eq!(place(&harness), own);
+    camera_row(&mut harness, 0, Some("Сброс"), "Сброс крепления");
+    camera_row(&mut harness, 0, None, "Сброс");
+    assert_eq!(place(&harness), first);
+}

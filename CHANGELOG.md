@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: each border of the four views can be dragged along its whole length, the side views keep their position when switched off and on, and their buttons carry the characters and colors of PMX Editor. The button that turns a side view around no longer moves the main camera.
+- Legacy look: the camera menu sets the reset position at once and only forgets it on request, and numpad 0 and 5 stand as close as in PMX Editor.
 - Legacy look: Mirror Model reflects the whole model and swaps left and right in names, Create Mirrored copies everything selected to the other side, Mirror Selection moves the paired bones, Create IK builds the chain from the selected bones, Connect adds operation bones, and the two neighbour commands for faces select what they did in PMX Editor.
 - Legacy look: Select All, Invert and the previous selection work on vertices, faces, bones, bodies, joints and anchors at once, for the kinds whose buttons are on. Face commands use the selected faces and leave them selected. Commands of the 3D menu ask the questions of the original and show their results in a box.
 - Legacy look: in the 3D window Delete removes the selected bones, bodies, joints and anchors, and Shift+Delete the selected vertices; both ask first, as in PMX Editor. Before, Delete worked on one kind only and without a question. Deleting faces from the menu asks too.

@@ -338,7 +338,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Uv, "Просмотр toon…", "Картинка toon выбранного материала", "", when::model, |a, _| if a.legacy() { a.toggle_viewer(Role::Toon) } else { a.view_texture(|m| match m.toon { pmx::Toon::Texture(i) => i, _ => pmx::NONE }) }).switch(|a| a.viewer_shown(Role::Toon)),
     c(M::View, P::Core, "Следить за текстурами", "Перечитывать картинки, когда меняются их файлы", "", when::always, |a, _| { a.settings.watch_textures ^= true; a.store_settings(); }).switch(|a| a.settings.watch_textures),
     c(M::View, P::Core, "Измерения", "Размеры выбранного и расстояния между точками", "", when::model, |a, _| a.windows.measure ^= true).switch(|a| a.windows.measure),
-    c(M::View, P::Core, "Четыре вида", "Спереди, сбоку, сверху и в перспективе сразу", "F4", when::always, |a, _| { a.quad ^= true; a.frame_sides = true; }).switch(|a| a.quad).below(),
+    c(M::View, P::Core, "Четыре вида", "Спереди, сбоку, сверху и в перспективе сразу", "F4", when::always, |a, _| { a.quad ^= true; a.frame_sides = !a.legacy(); }).switch(|a| a.quad).below(),
     c(M::View, P::Core, "Без перспективы", "Размеры не зависят от расстояния: удобно выравнивать", "5", when::always, |a, _| { a.toggle_flat(); }).switch(|a| a.camera.is_flat()),
     c(M::View, P::Core, "Спереди", "Повернуть камеру", "1", when::always, |a, _| a.camera.look_from(0.0, 0.0)).below(),
     c(M::View, P::Core, "Сзади", "Повернуть камеру", "2", when::always, |a, _| a.camera.look_from(180.0, 0.0)),
