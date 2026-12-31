@@ -25,6 +25,14 @@ struct Snapshot {
     project: Project,
     frame: f32,
     target: Target,
+    /// Снято, когда с кадра ушли, не записав позу.
+    left: bool,
+}
+
+/// Отменённая правка: что было до неё и что после.
+struct Undone {
+    before: Snapshot,
+    after: Snapshot,
 }
 
 pub struct Studio {
@@ -40,7 +48,7 @@ pub struct Studio {
     pub(crate) clipboards: [Option<Clipboard>; 2],
     pub pose: Option<PoseClip>,
     undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
+    redo: Vec<Undone>,
     /// Тянущаяся правка: её метка и номер правки, при котором она началась.
     along: Option<(u64, u64)>,
     /// Растёт с каждой правкой: по нему видно, сохранён ли проект.
@@ -149,18 +157,35 @@ impl Studio {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { project: self.project.clone(), frame: self.frame, target: self.target }
+        Snapshot { project: self.project.clone(), frame: self.frame, target: self.target, left: false }
     }
 
     /// Запомнить состояние перед правкой. Вызывается один раз на всё движение мыши.
     pub fn checkpoint(&mut self) {
-        self.undo.push_back(self.snapshot());
+        self.remember(self.snapshot());
+        self.revision += 1;
+    }
+
+    fn remember(&mut self, snapshot: Snapshot) {
+        let (classic, target) = (self.classic, snapshot.target);
+        self.undo.push_back(snapshot);
         if self.undo.len() > UNDO {
             self.undo.pop_front();
         }
-        let (classic, target) = (self.classic, self.target);
-        self.redo.retain(|s| classic && s.target != target);
-        self.revision += 1;
+        self.redo.retain(|s| classic && s.before.target != target);
+    }
+
+    /// Перед уходом с кадра MMD запоминает позу каждой модели, у которой есть незаписанные кости: отмена
+    /// вернёт и позу, и кадр.
+    pub fn leave_frame(&mut self) {
+        if !self.classic {
+            return;
+        }
+        let posed = self.project.models.iter().filter(|m| m.now.changed.contains(&true));
+        for id in posed.map(|m| m.id).collect::<Vec<_>>() {
+            self.remember(Snapshot { target: Target::Model(id), left: true, ..self.snapshot() });
+        }
+        self.along = None;
     }
 
     /// Изменение проекта, которое в MMD не отменяется: загрузка и удаление моделей, настройки сцены.
@@ -198,7 +223,7 @@ impl Studio {
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty() && (!self.classic || self.redo.iter().any(|s| s.target == self.target))
+        !self.redo.is_empty() && (!self.classic || self.redo.iter().any(|s| s.before.target == self.target))
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
@@ -211,19 +236,22 @@ impl Studio {
         self.revision += 1;
     }
 
-    /// Вернуть только то, что правится сейчас; кадр и выбор строк остаются.
+    /// Вернуть только то, что правится сейчас; выбор строк остаётся.
     fn restore_part(&mut self, snapshot: Snapshot) {
         let old = snapshot.project;
         match self.target {
             Target::Model(id) => {
                 if let (Some(now), Some(old)) = (self.project.model_mut(id), old.model(id)) {
-                    let mut old = old.clone();
-                    std::mem::swap(&mut old.selected, &mut now.selected);
-                    std::mem::swap(&mut old.morph_rows, &mut now.morph_rows);
-                    std::mem::swap(&mut old.open, &mut now.open);
-                    (old.active, old.panel_morphs, old.show_row) = (now.active, now.panel_morphs, now.show_row);
-                    *now = old;
+                    let keys = now.put_back(old);
+                    // Правка ключей и уход с кадра возвращают и кадр, а правка позы — нет.
+                    if keys || snapshot.left {
+                        self.frame = snapshot.frame;
+                    } else if self.frame != snapshot.frame {
+                        now.now = now.sample(self.frame);
+                    }
                 }
+                self.revision += 1;
+                return;
             }
             Target::Stage => {
                 let p = &mut self.project;
@@ -244,6 +272,27 @@ impl Studio {
         self.revision += 1;
     }
 
+    /// Возврат правки модели по правилам MMD: ключи встают вместе с кадром правки, а поза берётся из них.
+    /// Возвращённая поза ложится на тот кадр, где стоим.
+    fn repeat_part(&mut self, id: Id, before: &Snapshot, after: &Snapshot) {
+        let (Some(now), Some(old), Some(new)) = (self.project.model_mut(id), before.project.model(id), after.project.model(id)) else {
+            return;
+        };
+        if !new.same_keys(old) || before.left {
+            if now.put_back(new) {
+                self.frame = before.frame;
+            }
+            now.now = now.sample(self.frame);
+        } else if self.frame == before.frame {
+            now.put_back(new);
+        } else {
+            for bone in (0..new.now.bones.len()).filter(|b| new.now.bones[*b] != old.now.bones[*b]) {
+                (now.now.bones[bone], now.now.changed[bone]) = (new.now.bones[bone], new.now.changed[bone]);
+            }
+        }
+        self.revision += 1;
+    }
+
     /// Последнее запомненное состояние, которое сейчас можно вернуть.
     fn latest(&self, list: impl DoubleEndedIterator<Item = Target> + ExactSizeIterator) -> Option<usize> {
         list.enumerate().rev().find(|(_, t)| !self.classic || *t == self.target).map(|(i, _)| i)
@@ -251,9 +300,9 @@ impl Studio {
 
     pub fn undo(&mut self) {
         let last = self.latest(self.undo.iter().map(|s| s.target));
-        if let Some(snapshot) = last.and_then(|i| self.undo.remove(i)) {
-            self.redo.push(self.snapshot());
-            self.restore(snapshot);
+        if let Some(before) = last.and_then(|i| self.undo.remove(i)) {
+            self.redo.push(Undone { before: before.clone(), after: self.snapshot() });
+            self.restore(before);
         }
     }
 
@@ -305,10 +354,17 @@ impl Studio {
     }
 
     pub fn redo(&mut self) {
-        let last = self.latest(self.redo.iter().map(|s| s.target));
-        if let Some(snapshot) = last.map(|i| self.redo.remove(i)) {
-            self.undo.push_back(self.snapshot());
-            self.restore(snapshot);
+        let last = self.latest(self.redo.iter().map(|s| s.before.target));
+        let Some(Undone { before, after }) = last.map(|i| self.redo.remove(i)) else { return };
+        match self.target {
+            Target::Model(id) if self.classic => {
+                self.repeat_part(id, &before, &after);
+                self.undo.push_back(before);
+            }
+            _ => {
+                self.undo.push_back(self.snapshot());
+                self.restore(after);
+            }
         }
     }
 

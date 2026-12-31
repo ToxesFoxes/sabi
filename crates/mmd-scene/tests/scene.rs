@@ -596,3 +596,61 @@ fn repeated_display_frames_are_shown_as_in_mmd() {
     assert_eq!(bones, [vec![], vec![], vec![], vec![1, 2]]);
     assert_eq!(morphs, [vec![1], vec![], vec![], vec![]]);
 }
+
+/// Повернуть кость, не записывая ключ.
+fn pose(s: &mut Studio, bone: usize, degrees: f32) {
+    s.select_bone(bone, false);
+    s.edit(|s| s.change_bones(|b| b.rotation = Quat::from_rotation_z(degrees.to_radians())));
+}
+
+#[test]
+fn undo_by_the_rules_of_mmd_returns_to_the_frame_of_the_edit() {
+    let mut s = studio();
+    s.classic = true;
+    let changed = |s: &Studio| s.model().unwrap().now.changed[1];
+    let near = |s: &Studio, wanted: f32| (degrees(s, 1) - wanted).abs() < 0.01;
+    s.seek(5.0);
+    pose(&mut s, 1, 40.0);
+    // С кадра ушли, не записав позу: отмена возвращает и позу, и кадр.
+    s.leave_frame();
+    s.seek(9.0);
+    assert!(near(&s, 0.0));
+    s.undo();
+    assert_eq!(s.at(), 5);
+    assert!(near(&s, 40.0) && changed(&s));
+    // Возврат снова бросает незаписанное, а кадр остаётся.
+    s.redo();
+    assert_eq!(s.at(), 5);
+    assert!(near(&s, 0.0) && !changed(&s));
+    s.undo();
+    assert!(near(&s, 40.0));
+    // Запись ключа отменяется и возвращается вместе с кадром.
+    s.edit(|s| s.register_bones(None));
+    s.leave_frame();
+    s.seek(20.0);
+    s.undo();
+    assert_eq!((s.at(), s.model().unwrap().bones[1].len()), (5, 1));
+    assert!(near(&s, 40.0) && changed(&s), "незаписанная поза снова на месте");
+    s.redo();
+    assert_eq!((s.at(), s.model().unwrap().bones[1].len()), (5, 2));
+    assert!(near(&s, 40.0) && !changed(&s));
+}
+
+#[test]
+fn a_pose_undone_by_the_rules_of_mmd_can_be_redone_on_another_frame() {
+    let mut s = studio();
+    s.classic = true;
+    turn(&mut s, 2, 10, 60.0);
+    s.seek(5.0);
+    pose(&mut s, 1, 40.0);
+    // Выбор ключей — не правка: он не меняет вида отмены и не пропадает.
+    s.select_range(RangeKind::All, 10, 10, false);
+    s.undo();
+    assert!(s.has_selected_keys());
+    s.leave_frame();
+    s.seek(10.0);
+    s.redo();
+    assert_eq!(s.at(), 10);
+    assert!((degrees(&s, 1) - 40.0).abs() < 0.01);
+    assert!((degrees(&s, 2) - 60.0).abs() < 0.01, "прочие кости стоят по ключам этого кадра");
+}

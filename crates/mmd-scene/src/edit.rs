@@ -668,7 +668,7 @@ impl Studio {
         if to <= from || !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let new_end = from + ((to - from) as f32 * factor).round() as u32;
+        let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32);
         let wanted = |c: Channel| match c {
             Channel::Morph(_) | Channel::Light => morphs,
             Channel::Show | Channel::Shadow | Channel::Gravity | Channel::Accessory(_) => show,
@@ -678,8 +678,8 @@ impl Studio {
             lane.shift(&|f, _| {
                 Some(match f {
                     f if f <= from => f,
-                    f if f <= to => from + ((f - from) as f32 * factor).round() as u32,
-                    f => f - to + new_end,
+                    f if f <= to => from.saturating_add(((f - from) as f32 * factor).round() as u32),
+                    f => (f - to).saturating_add(new_end),
                 })
             });
         }

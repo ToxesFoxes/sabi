@@ -765,9 +765,11 @@ impl App {
     /// Перейти на кадр руками.
     pub fn go(&mut self, frame: f32) {
         let frame = frame.max(0.0).round();
-        if frame == self.studio.frame() {
+        // MMD встаёт на кадр заново, даже если уже стоит на нём: незаписанная поза пропадает, шкала едет к нему.
+        if frame == self.studio.frame() && !self.is_legacy() {
             return;
         }
+        self.studio.leave_frame();
         self.jump |= (frame - self.studio.frame()).abs() > 1.0;
         self.studio.seek(frame);
         self.timeline.follow(frame);
