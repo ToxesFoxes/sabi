@@ -543,6 +543,7 @@ impl App {
     fn build_ui(&mut self, ctx: &egui::Context) {
         if !Self::shown(self.dialogs.build, &self.model) {
             self.view.build = None;
+            self.close_build();
             // Режим живёт и без окна, но не без модели.
             if self.model.is_none() {
                 self.switch_builder(false);

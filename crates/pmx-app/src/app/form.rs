@@ -127,7 +127,7 @@ pub(super) struct FormState {
     look: look::Look,
     mask: mask::Mask,
     weigher: weigh::Weigher,
-    guide: guide::Guide,
+    pub guide: guide::Guide,
     slides: slide::Slides,
     viewers: texture::Viewers,
     launcher: launcher::Launcher,
@@ -286,6 +286,8 @@ pub(super) struct Form<'a> {
     tag: Option<egui::Response>,
     /// Фон следующих полей с текстом вместо белого.
     sheet: Option<Color32>,
+    /// Из поля ряда чисел вышли клавишей Enter.
+    entered: bool,
 }
 
 /// Поле с числом в ряду: название, место, значение и можно ли его править.
@@ -464,11 +466,15 @@ impl Form<'_> {
     fn cells(&mut self, cells: &[Cell], scale: f32, written: &dyn Fn(f32) -> String) -> Option<Typed> {
         let mut typed = Typed::default();
         let mut first = None;
+        self.entered = false;
+        let enter = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter));
         let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
             let (rect, text) = (self.at(*x, *y, *w, 20.0), self.shown(written(value * scale)));
             let entered = self.c.field_aligned(name, rect, &text, self.live() && *on, Align2::RIGHT_CENTER);
-            first = first.or(self.c.last.take().map(|r| (r, text)));
+            let field = self.c.last.take();
+            self.entered |= enter && field.as_ref().is_some_and(|r| r.lost_focus());
+            first = first.or(field.map(|r| (r, text)));
             let Some(text) = entered.filter(|_| self.on) else { continue };
             match typed_numbers(&text)[..] {
                 [] => {}
@@ -934,7 +940,7 @@ impl App {
         let idle = index.is_none();
         // У тел, привязок и мягких тел без выбранного поля пустые.
         let blank = idle && matches!(tab, Tab::Bodies | Tab::Joints | Tab::SoftBodies);
-        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None, sheet: None };
+        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None, sheet: None, entered: false };
         let focused = form.c.ui.memory(|m| m.focused());
         let state = &mut self.form;
         state.english = state.names.get(&tab).copied().unwrap_or(false);

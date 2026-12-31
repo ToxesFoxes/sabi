@@ -147,6 +147,23 @@ impl Builder {
         (self.edit, self.held) = (None, false);
     }
 
+    /// Бросает ли начатое Alt с правой кнопкой, пока ничего не тянут.
+    fn drops(&self) -> bool {
+        match self.work {
+            Work::VertexFace | Work::Face | Work::BodyChain | Work::JointToBodies => true,
+            Work::BodyToBone => !self.bodies.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Поставить курсор под мышь, которая в точке `at` вида.
+    pub fn follow(&mut self, view: &PickView, at: Vec2) {
+        let (origin, direction) = view.ray(at);
+        let forward = view.forward();
+        let depth = (self.origin - origin).dot(forward) / direction.dot(forward);
+        self.cursor = Some(origin + direction * depth).filter(|p| p.is_finite());
+    }
+
     /// Номера, которых в модели больше нет, — от отменённых шагов.
     fn trim(&mut self, p: &pmx::Pmx) {
         if self.vertices.iter().any(|v| *v >= p.vertices.len())
@@ -261,17 +278,14 @@ impl App {
     /// Мышь в 3D-виде, пока режим включён. `press` — левую кнопку нажали в этом виде,
     /// `down` — держат, `right` — нажали правую.
     pub(super) fn build_mouse(&mut self, ui: &egui::Ui, view: &PickView, at: Vec2, over: bool, (press, down, right): (bool, bool, bool)) {
-        let (origin, direction) = view.ray(at);
-        let forward = view.forward();
-        let depth = (self.builder.origin - origin).dot(forward) / direction.dot(forward);
         if over || self.builder.held {
-            self.builder.cursor = Some(origin + direction * depth).filter(|p| p.is_finite());
+            self.builder.follow(view, at);
         }
         if let Some(model) = &self.model {
             self.builder.trim(model.doc.pmx());
         }
         let alt = ui.input(|i| i.modifiers.alt);
-        if right && (self.builder.held || (alt && over)) {
+        if right && (self.builder.held || (alt && over && self.builder.drops())) {
             self.builder.clear();
             self.drop_choice();
         } else if self.builder.held && !down {

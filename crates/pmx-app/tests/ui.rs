@@ -5334,7 +5334,7 @@ fn legacy_selection_helper_and_morph_sliders_work() {
     press(&mut harness, Role::Button, " + ");
     press(&mut harness, Role::Button, "OK");
     press(&mut harness, Role::ComboBox, "Готовый набор");
-    press(&mut harness, Role::Button, "0 : Шаблон 1");
+    press(&mut harness, Role::Button, "0 : Пресет1");
     assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
     // Строка списка выбирает вершину и даёт позицию, на которую встаёт выбранное.
     let row = harness.get_all_by_role(Role::ListBoxOption).last().unwrap().rect().center();

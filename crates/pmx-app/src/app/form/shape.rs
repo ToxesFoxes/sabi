@@ -11,15 +11,24 @@ pub(in crate::app) struct Shape {
     /// Режим, выбранный на каждой вкладке, и тот, что показан рядом с «Пуск».
     works: [Work; 3],
     told: Option<Work>,
+    /// Набранные центр курсора и размер тела: действуют они с Enter.
+    origin: [f32; 3],
+    size: [f32; 3],
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { extra_page: 0, works: [Work::VertexFace, Work::BoneSeries, Work::BodyChain], told: None }
+        let works = [Work::VertexFace, Work::BoneSeries, Work::BodyChain];
+        Self { extra_page: 0, works, told: None, origin: [0.0; 3], size: [1.0; 3] }
     }
 }
 
 impl App {
+    /// Окно закрыто: набранный, но не принятый центр забывается.
+    pub(in crate::app) fn close_build(&mut self) {
+        self.form.shape.origin = self.builder.origin.into();
+    }
+
     pub(in crate::app) fn old_build(&mut self, ctx: &egui::Context) {
         let (mut open, mut wish, mut work, mut start) = (true, None, None, false);
         let undo = [self.undo_name().is_some(), self.redo_name().is_some()];
@@ -69,10 +78,13 @@ impl App {
             f.label(15.0, 375.0, 59.0, t!("Текущая:"));
             let place = b.cursor.map_or("( 0, 0, 0 )".to_owned(), |p| format!("( {:.2}, {:.2}, {:.2} )", p.x, p.y, p.z));
             f.label(80.0, 375.0, 172.0, &place);
+            let spot = f.at(80.0, 375.0, 172.0, 13.0);
+            let told = f.c.ui.interact(spot, f.c.ui.scope_id().with("место курсора"), egui::Sense::hover());
+            told.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &place));
             f.vector(15.0, 398.0, 60.0, t!("Центр:"));
-            let mut origin: [f32; 3] = b.origin.into();
-            wide_row(f, t!("Центр курсора"), ([81.0, 135.0, 189.0], 395.0, 48.0), &mut origin, 0.0);
-            b.origin = origin.into();
+            if wide_row(f, t!("Центр курсора"), ([81.0, 135.0, 189.0], 395.0, 48.0), &mut shape.origin, 0.0) {
+                b.origin = shape.origin.into();
+            }
         });
         self.dialogs.build = open;
         if cut {
@@ -133,15 +145,19 @@ fn choice(f: &mut Form<'_>, (x, y, w): (f32, f32, f32), what: Work, own: Work, w
 }
 
 /// Три числа с меню копирования на подписи; Shift+правая кнопка на ней возвращает обычные.
-fn wide_row(f: &mut Form<'_>, name: &str, (xs, y, w): ([f32; 3], f32, f32), values: &mut [f32; 3], usual: f32) {
+/// `true`, если набранное приняли: нажали Enter или вернули обычные.
+fn wide_row(f: &mut Form<'_>, name: &str, (xs, y, w): ([f32; 3], f32, f32), values: &mut [f32; 3], usual: f32) -> bool {
+    let mut taken = false;
     if f.tag.as_ref().is_some_and(|t| t.secondary_clicked()) && f.c.ui.input(|i| i.modifiers.shift) {
         f.tag = None;
         *values = [usual; 3];
+        taken = true;
     }
     let written = |v: f32| if (v * 10.0).round() / 10.0 == v { format!("{v:.1}") } else { number(v) };
     if let Some(typed) = f.row_as(name, &xs, y, w, &*values, 1.0, &written) {
         typed.put(values);
     }
+    taken || std::mem::take(&mut f.entered)
 }
 
 fn extended_menu(f: &mut Form<'_>, undo: [bool; 2], wish: &mut Option<Wish>) {
@@ -257,7 +273,9 @@ fn bodies_page(f: &mut Form<'_>, shape: &mut Shape, b: &mut Builder, work: &mut 
     choice(f, (24.0, 166.0, 166.0), Work::BodyChain, own, work, None);
     choice(f, (24.0, 190.0, 98.0), Work::Body, own, work, None);
     f.vector(125.0, 192.0, 118.0, t!("Размер каркаса"));
-    wide_row(f, t!("Размер каркаса"), ([132.0, 170.0, 208.0], 206.0, 35.0), &mut b.size, 1.0);
+    if wide_row(f, t!("Размер каркаса"), ([132.0, 170.0, 208.0], 206.0, 35.0), &mut shape.size, 1.0) {
+        b.size = shape.size;
+    }
     choice(f, (24.0, 214.0, 106.0), Work::BodyToBone, own, work, None);
     let counted = |names: [&str; 3]| -> Vec<String> { names.iter().enumerate().map(|(n, name)| format!("{n} : {name}")).collect() };
     let groups: Vec<String> = (1..=16).map(|g| format!("G{g}")).collect();

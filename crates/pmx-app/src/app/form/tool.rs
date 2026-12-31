@@ -93,7 +93,19 @@ fn sized(ui: &mut Ui, origin: egui::Pos2, size: egui::Vec2, now: egui::Vec2, dra
     let step = order::take_tool(ui, id);
     let mut classic = Classic::new(ui, origin, Color32::BLACK, label_font, ());
     classic.boxed = true;
-    let mut form = Form { c: classic, dx: 0.0, dy: 0.0, low: 0.0, on: true, jump: None, idle: false, blank: false, tag: None, sheet: None };
+    let mut form = Form {
+        c: classic,
+        dx: 0.0,
+        dy: 0.0,
+        low: 0.0,
+        on: true,
+        jump: None,
+        idle: false,
+        blank: false,
+        tag: None,
+        sheet: None,
+        entered: false,
+    };
     draw(&mut form);
     let stops = std::mem::take(&mut form.c.stops);
     order::walk_tool(ui, id, step, stops, origin, (size, now - size));
@@ -110,6 +122,11 @@ pub(super) fn sub(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut Ui)) 
 
 /// Меню окна: «Правка|E» — подпись с подчёркнутой буквой, которая открывает его с Alt.
 pub(super) fn drop_menu(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut Ui)) {
+    hinted_menu(ui, label, "", draw);
+}
+
+/// То же с подсказкой, если она не пустая.
+pub(super) fn hinted_menu(ui: &mut Ui, label: &'static str, hint: &str, draw: impl FnOnce(&mut Ui)) {
     let (name, key) = split(label);
     let shown = ui.menu_button(titled(name, key, Color32::BLACK), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -119,6 +136,9 @@ pub(super) fn drop_menu(ui: &mut Ui, label: &'static str, draw: impl FnOnce(&mut
     let own = ui.ctx().viewport_id() != egui::ViewportId::ROOT;
     if own && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
         egui::Popup::toggle_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
+    }
+    if !hint.is_empty() {
+        shown.response.on_hover_text(hint);
     }
 }
 

@@ -4,14 +4,13 @@ use pmx_doc::ops::uv::{self, UvBounds, UvGrab, UvTransform};
 use pmx_doc::pairs::{Lists, Pairs, region};
 use pmx_doc::taken::{Pull, Taken};
 use pmx_doc::transform::euler_matrix;
-use pmx_render::Shading;
 use pmx_render::glam::{Quat, Vec2, Vec3};
 
 use super::tool::{self, drop_menu, sub, tool};
 use super::*;
 use crate::app::legacy::menu_row;
 use crate::sets::SelectionSet;
-use crate::settings::Display;
+use crate::settings::OldMode;
 
 /// Что делает ручка, которую тянут. Номер — ось; 3 — плоскость экрана или все оси сразу.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +54,16 @@ struct Mirror {
     warned: bool,
 }
 
+/// Что режим правки вершин меняет в показе: каким оно было до него.
+struct Shown {
+    background: Option<[f32; 3]>,
+    mode: OldMode,
+    bones: bool,
+    points: bool,
+    marks: bool,
+    faces: bool,
+}
+
 /// Что окно помнит между кадрами.
 pub(in crate::app) struct Object {
     page: usize,
@@ -78,7 +87,7 @@ pub(in crate::app) struct Object {
     held: Option<Held>,
     serial: u64,
     /// Как всё было показано до режима правки вершин.
-    before: Option<(Display, Shading, bool)>,
+    before: Option<Shown>,
 }
 
 impl Default for Object {
@@ -147,24 +156,12 @@ impl Form<'_> {
         let (x, y, w, text) = block.button;
         let pressed = self.press(x, y, w, 23.0, text);
         self.tag = self.c.last.take();
-        self.numbers(block, values, live);
-        pressed
-    }
-
-    fn numbers(&mut self, block: &Block<'_>, values: &mut [f32], live: &[bool]) {
         let (right, keys) = (self.tag.as_ref().is_some_and(|t| t.secondary_clicked()), self.c.ui.input(|i| i.modifiers));
         if right && (keys.shift || keys.command) {
             // Меню здесь ни при чём.
             self.tag = None;
         }
-        let cells: Vec<Cell> = (0..values.len())
-            .map(|n| Cell { name: block.names[n].clone(), at: block.places[n], value: values[n], on: live.get(n) != Some(&false) })
-            .collect();
-        if let Some(typed) = self.cells(&cells, 1.0, &two) {
-            for (value, new) in values.iter_mut().zip(typed.0) {
-                *value = new.unwrap_or(*value);
-            }
-        }
+        self.numbers(block.names, block.places, values, live);
         if right && keys.shift {
             values.fill(block.usual);
         } else if right && keys.command {
@@ -177,6 +174,17 @@ impl Form<'_> {
             } else {
                 values.iter_mut().for_each(|v| *v = 0.0 - *v);
             }
+        }
+        pressed
+    }
+
+    /// Поля чисел; меню их подписи задаёт `tag`.
+    fn numbers(&mut self, names: &[String], places: &[(f32, f32, f32)], values: &mut [f32], live: &[bool]) {
+        let cells: Vec<Cell> = (0..values.len())
+            .map(|n| Cell { name: names[n].clone(), at: places[n], value: values[n], on: live.get(n) != Some(&false) })
+            .collect();
+        if let Some(typed) = self.cells(&cells, 1.0, &two) {
+            typed.put(values);
         }
     }
 }
@@ -234,13 +242,13 @@ impl App {
 
     fn ask_mirror_range(&mut self) {
         let range = self.form.object.mirror.range;
-        self.enter(t!("Наибольшее расстояние до пары"), number(range), move |a, text| {
+        self.enter(t!("Расстояние определения зеркальности"), number(range), move |a, text| {
             let typed = text.trim().replace(',', ".").parse().unwrap_or(0.0);
             if typed == range || !f32::is_finite(typed) {
                 return;
             }
             a.form.object.mirror.range = typed.max(0.0);
-            let question = t!("Искать зеркальные пары заново? Для проверки по месту это не нужно.");
+            let question = t!("Затем зеркальные связи будут построены заново. Продолжить? (Для проверки по региону это не нужно.)");
             a.choose(question, |a, yes| {
                 if yes {
                     a.find_pairs();
@@ -264,8 +272,9 @@ impl App {
 
     // ───────────────────────────── ручки ─────────────────────────────
 
-    /// Точки развёртки выбранного и парного и начало отсчёта для них.
-    fn take_uv(&mut self) -> Option<(Vec<UvGrab>, Vec2)> {
+    /// Точки развёртки выбранного и парного и начало отсчёта для них. С `told` найденное
+    /// начало попадает и в поля окна, округлённое до сотых.
+    fn take_uv(&mut self, told: bool) -> Option<(Vec<UvGrab>, Vec2)> {
         let vertices = std::mem::take(&mut self.old_chosen()[0]);
         let other = self.opposite_lists([&vertices, &[], &[], &[]]);
         let shape = &mut self.form.object;
@@ -276,11 +285,12 @@ impl App {
             return None;
         }
         let own = UvGrab::of_channel(pmx, &vertices, at)?;
-        if shape.uv_auto {
-            shape.uv_origin = own.centre().into();
+        let origin = if shape.uv_auto { own.centre() } else { shape.uv_origin.into() };
+        if shape.uv_auto && told {
+            shape.uv_origin = origin.to_array().map(|v| (v * 100.0).round() / 100.0);
         }
         let other = other.and_then(|lists| UvGrab::of_channel(pmx, &lists[0], at));
-        Some((std::iter::once(own).chain(other).collect(), shape.uv_origin.into()))
+        Some((std::iter::once(own).chain(other).collect(), origin))
     }
 
     fn take(&mut self, act: Act) -> Option<Held> {
@@ -290,7 +300,8 @@ impl App {
         let reach = Vec2::new(1.0 / lens.x_axis.x, 1.0 / lens.y_axis.y);
         let (grabbed, pivot) = match act {
             Act::UvMove(_) | Act::UvScale(_) | Act::UvTurn => {
-                let (grabs, origin) = self.take_uv()?;
+                // Движению начало не нужно, и поля оно не трогает.
+                let (grabs, origin) = self.take_uv(!matches!(act, Act::UvMove(_)))?;
                 (Grabbed::Uv(grabs, origin), Vec3::ZERO)
             }
             _ => {
@@ -395,7 +406,7 @@ impl App {
     }
 
     fn set_uv(&mut self) {
-        let Some((grabs, pivot)) = self.take_uv() else { return };
+        let Some((grabs, pivot)) = self.take_uv(true) else { return };
         let shape = &self.form.object;
         let (value, at, bounds) = (Vec2::from(shape.uv_value), channel(shape.uv_channel), shape.bounds);
         let transform = match shape.uv_act {
@@ -413,25 +424,30 @@ impl App {
     }
 
     fn flip_uv(&mut self, factors: Vec2) {
-        let Some((grabs, pivot)) = self.take_uv() else { return };
+        let Some((grabs, pivot)) = self.take_uv(true) else { return };
         if let Some(model) = &mut self.model {
             model.doc.edit("Отразить UV", Sections::VERTICES, |p| grabs[0].apply(p, &UvTransform::Scale { pivot, factors }));
         }
     }
 
-    /// Чёрный фон, сетка и вершины — и обратно.
+    /// Чёрный фон, сетка и вершины — и обратно. Остальное в показе не меняется и не возвращается.
     fn vertex_view(&mut self) {
-        match self.form.object.before.take() {
-            Some((display, shading, bones)) => (*self.settings.show_mut(), self.shading, self.show_bones) = (display, shading, bones),
-            None => {
-                let d = self.settings.show_mut();
-                self.form.object.before = Some((*d, self.shading, self.show_bones));
-                (d.background, d.wire, d.wire_only, d.wire_color) = (Some([0.0; 3]), true, true, [0.8; 3]);
-                (d.points, d.marks, d.old.faces) = (true, true, false);
-                d.old.mode = crate::settings::OldMode::Wire;
-                self.show_bones = false;
-            }
-        }
+        let before = self.form.object.before.take();
+        let on = before.is_none();
+        let new = Shown { background: Some([0.0; 3]), mode: OldMode::Wire, bones: false, points: true, marks: true, faces: false };
+        let Shown { background, mode, bones, points, marks, faces } = before.unwrap_or(new);
+        let d = self.settings.show_mut();
+        let was = Shown {
+            background: d.background,
+            mode: d.old.mode,
+            bones: self.show_bones,
+            points: d.points,
+            marks: d.marks,
+            faces: d.old.faces,
+        };
+        (d.background, d.old.mode, d.points, d.marks, d.old.faces) = (background, mode, points, marks, faces);
+        self.show_bones = bones;
+        self.form.object.before = on.then_some(was);
     }
 
     // ───────────────────────────── окно ─────────────────────────────
@@ -479,7 +495,7 @@ impl App {
             Wish::Fix => self.fix_mirror(),
             Wish::Flip(factors) => self.flip_uv(factors),
             Wish::Pairs => {
-                let question = t!("Найти зеркальные пары заново — по нынешнему положению. Продолжить?");
+                let question = t!("Сброс зеркального изображения между вершинами на форму текущего. Продолжить?");
                 self.choose(question, |a, yes| {
                     if yes {
                         a.find_pairs();
@@ -492,7 +508,7 @@ impl App {
                 mirror.region ^= true;
                 if mirror.region && !std::mem::replace(&mut mirror.warned, true) {
                     self.warn(
-                        t!("Пара будет искаться по месту перед каждой правкой.\nЕсли объектов много, это может занять немало времени."),
+                        t!("Регион зеркальных объектов определяется прямо перед правкой.\nЕсли объектов много, это может занять очень много времени. Будьте внимательны."),
                         |_, _| {},
                     );
                 }
@@ -695,20 +711,9 @@ fn figures(f: &mut Form<'_>, d: &mut super::super::dialogs::Dialogs, wish: &mut 
     let names = ["X", "Y", "Z"].map(|axis| format!("{} {axis}", t!("Отсчёт")));
     let places = [27.0, 77.0, 127.0].map(|x| (x, 166.0, 50.0));
     f.vector(15.0, 151.0, 53.0, t!("Отсчёт"));
-    f.numbers(&Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0, twin: false }, &mut d.custom, &[]);
-    for (n, (x, title, hint)) in [
-        (71.0, t!("Т0"), t!("Отсчёт от нуля")),
-        (107.0, t!("Т1"), t!("Отсчёт от середины выбранного")),
-        (143.0, t!("Т2"), t!("Отсчёт от середины габаритов")),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let pressed = f.press(x, 140.0, 36.0, 23.0, title);
-        if let Some(button) = f.c.last.take() {
-            button.on_hover_text(hint);
-        }
-        if pressed {
+    f.numbers(&names, &places, &mut d.custom, &[]);
+    for (n, (x, title)) in [(71.0, t!("Т0")), (107.0, t!("Т1")), (143.0, t!("Т2"))].into_iter().enumerate() {
+        if f.press(x, 140.0, 36.0, 23.0, title) {
             *wish = Some(Wish::Origin(n));
         }
     }
@@ -741,6 +746,7 @@ fn normals(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut
     step(f, t!("Шаг нормалей"), 15.0, 148.0, &mut shape.steps[3]);
     f.name_in(71.0, 156.0, 106.0, t!("※Ось нормали"), BLUE);
     f.name_in(77.0, 168.0, 101.0, t!("Перемещение оси"), BLUE);
+    f.name_in(77.0, 180.0, 101.0, t!("к нормали"), BLUE);
     colored_check(f, 15.0, 173.0, 60.0, t!("Ось X"), RED, &mut shape.across);
 }
 
@@ -778,8 +784,7 @@ fn sheet(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut O
     f.vector(65.0, 173.0, 36.0, t!("Начал"));
     let names = ["U", "V"].map(|axis| t!("Начало {}", axis));
     let places = [(102.0, 169.0, 38.0), (142.0, 169.0, 38.0)];
-    let block = Block { button: (0.0, 0.0, 0.0, ""), names: &names, places: &places, usual: 0.0, twin: false };
-    f.numbers(&block, &mut shape.uv_origin, &[!shape.uv_auto; 2]);
+    f.numbers(&names, &places, &mut shape.uv_origin, &[!shape.uv_auto; 2]);
 }
 
 fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel) {
