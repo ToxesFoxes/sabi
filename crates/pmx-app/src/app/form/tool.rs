@@ -73,7 +73,7 @@ pub(super) fn stretch_as(
 ) {
     let id = sabi_ui::classic::own(ctx, name);
     let window = crate::pane::Window::new(title).id(id).frame(plain_frame(ctx)).open(open).collapsible(false);
-    window.resizable(true).default_size(first).wanted(wanted).show(ctx, |ui| {
+    window.resizable(true).default_size(first).least(least).wanted(wanted).show(ctx, |ui| {
         let now = ui.available_rect_before_wrap().size().max(least);
         let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
         sized(ui, rect.min, least, now, |f| draw(f, now));

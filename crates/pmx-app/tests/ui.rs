@@ -5904,7 +5904,7 @@ fn legacy_transform_window_plays_motions_and_drags_bones() {
     fs::write(&path, motion.to_bytes()).unwrap();
     harness.state_mut().transform_mut().unwrap().drop_motion(path);
     let list = fixture.dir.join("список.txt");
-    harness.state_mut().transform_mut().unwrap().save_clips(list.clone());
+    harness.state_mut().transform_mut().unwrap().save_clips(list.clone(), "не вышло");
     harness.state_mut().transform_mut().unwrap().load_clips(list);
     press(&mut harness, Role::Button, "Трансформации: Режим");
     press(&mut harness, Role::CheckBox, "Загрузка движений VMD...");

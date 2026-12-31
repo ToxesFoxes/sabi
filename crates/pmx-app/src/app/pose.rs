@@ -46,8 +46,10 @@ impl App {
         use pmx_doc::ops::skeleton::mirrored_bone;
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
         let pmx = model.doc.pmx();
-        let flip = |s: BoneShift| BoneShift {
-            scale: s.scale,
+        // В «Трансформациях» размер парной кости остаётся её собственным, а кость без сдвига ставит пару на место.
+        let staged = self.stage.is_some();
+        let flip = |s: BoneShift, scale: Vec3| BoneShift {
+            scale,
             translation: s.translation * Vec3::new(-1.0, 1.0, 1.0),
             rotation: Quat::from_xyzw(s.rotation.x, -s.rotation.y, -s.rotation.z, s.rotation.w),
         };
@@ -57,8 +59,9 @@ impl App {
             let pair = mirrored_bone(pmx, bone);
             // Кость посередине при отражении всей позы отражается сама в себя.
             let Some(target) = pair.or((!copy).then_some(bone)) else { continue };
-            if let Some(sample) = playback.shift(bone).or((!copy && pair.is_some()).then(BoneShift::default)) {
-                next.push((target, flip(sample)));
+            if let Some(sample) = playback.shift(bone).or((staged || !copy && pair.is_some()).then(BoneShift::default)) {
+                let scale = if staged { playback.shift(target).unwrap_or_default().scale } else { sample.scale };
+                next.push((target, flip(sample, scale)));
             }
         }
         for (bone, shift) in next {
@@ -331,13 +334,18 @@ impl App {
     }
 
     pub(super) fn open_pose_dialog(&mut self) {
-        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Позы VPD"), &["vpd"]);
-        if let Some(dir) = self.model.as_ref().map(|m| m.base_dir()) {
-            dialog = dialog.set_directory(dir);
-        }
+        let dialog = match self.stage {
+            Some(_) => self.vpd_files(),
+            None => self.dialog_here().add_filter(t!("Позы VPD"), &["vpd"]),
+        };
         if let Some(path) = dialog.pick_file() {
             self.load_pose(path);
         }
+    }
+
+    /// Окно выбора файла позы для «Трансформаций»: в папке модели, с отбором как в PMX Editor.
+    pub(super) fn vpd_files(&self) -> sabi_ui::files::FileDialog {
+        self.dialog_here().add_filter(t!("Файлы поз VPD"), &["vpd"]).add_filter(t!("Все файлы"), &["*"])
     }
 
     pub(super) fn save_pose_dialog(&mut self) {

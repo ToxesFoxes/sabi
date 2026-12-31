@@ -4127,3 +4127,6 @@ Shift+: Выб кость = Shift+: Pick bone
 Сброс костей = Reset bones
 Сбросить морф = Reset morphs
 Нормализация морфов = Normalizing morphs
+Взять величины морфов из текущего кадра движения. После этого движение их не меняет; вернуть можно сбросом. = Take the morph amounts of the current motion frame. The motion no longer changes these morphs; Reset gives them back.
+Не удалось сохранить список в файле. = Could not save the list to the file.
+Не удалось сохранить файл списка. = Could not save the list file.

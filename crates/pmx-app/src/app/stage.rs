@@ -605,6 +605,9 @@ impl App {
                 self.pose_history = Default::default();
             }
         }
+        if !same && self.st().form.auto {
+            self.st().form.refresh();
+        }
         twin.reconcile();
         self.model = Some(twin);
         self.restage();
@@ -627,7 +630,8 @@ impl App {
         stage.led_ik.clear();
         stage.key = None;
         stage.unlock = false;
-        stage.form.stale = true;
+        stage.form.stale |= stage.form.auto;
+        stage.form.follow = true;
         if self.old.handle.at.is_some() && self.playback.as_ref().is_some_and(|p| p.bones.len() != bones) {
             self.old.handle.at = None;
         }
@@ -778,7 +782,8 @@ impl App {
             Act::Morphs => self.dialogs.morphs,
             Act::Undo => return (None, self.undo_name().is_some()),
             Act::Redo => return (None, self.redo_name().is_some()),
-            Act::AboutVertex => return (None, !self.selected_vertices().is_empty()),
+            // В PMX Editor этот пункт серый всегда.
+            Act::AboutVertex => return (None, false),
             Act::AboutBone | Act::Mirror => return (None, bone),
             _ => return (None, true),
         };
@@ -822,7 +827,8 @@ impl App {
             Act::AddMorph => self.pose_to_morph(ctx),
             Act::MorphToPose => self.morphs_to_pose(ctx),
             Act::CopyPose => {
-                if let Some(vpd) = self.stage_vpd() {
+                // «Расширенный формат» — только о файлах: в буфере морфы есть всегда.
+                if let Some(vpd) = self.current_vpd() {
                     ctx.copy_text(vpd.to_text());
                 }
             }
@@ -878,7 +884,7 @@ impl App {
             }
             Act::Display => self.dialogs.display ^= true,
             Act::AboutOrigin => self.old.turn_about = Vec3::ZERO,
-            Act::AboutVertex => self.old_turn_about(Some(Tab::Vertices)),
+            Act::AboutVertex => {}
             Act::AboutBone => {
                 if let Some(at) = self.stage_bone_at() {
                     self.old.turn_about = at;
@@ -904,7 +910,7 @@ impl App {
                 self.reset_pose(true);
                 self.st().led.clear();
             }
-            Act::ListsFresh => self.st().form.stale = true,
+            Act::ListsFresh => self.st().form.refresh(),
             Act::ListsAuto => self.st().form.auto ^= true,
             Act::ListsRest => {
                 let form = &mut self.st().form;
@@ -1226,8 +1232,9 @@ impl App {
         stage.form.reveal = true;
         stage.base = None;
         stage.unlock = false;
-        if stage.sync {
-            stage.wishes.push(Wish::Select(List::Bones, bone.into_iter().collect()));
+        // Снятый выбор главному окну не передаётся.
+        if let Some(bone) = bone.filter(|_| stage.sync) {
+            stage.wishes.push(Wish::Select(List::Bones, vec![bone]));
         }
     }
 
@@ -1261,7 +1268,7 @@ impl App {
         parent.and_then(|p| pose?.global.get(p)).map_or(Quat::IDENTITY, turn_of)
     }
 
-    pub(super) fn shift_of(&self, bone: usize) -> BoneShift {
+    pub fn shift_of(&self, bone: usize) -> BoneShift {
         self.playback.as_ref().and_then(|p| p.shift(bone)).unwrap_or_default()
     }
 
@@ -1389,8 +1396,11 @@ impl App {
             return self.result(t!("Нет сдвинутых костей, которые можно записать в морф."));
         }
         self.confirm(t!("Добавить морф кости из текущей позы?"), ctx, move |a, _| {
+            let morphs = a.model.as_ref().map_or(&[][..], |m| &m.doc.pmx().morphs);
+            let name = |n: usize| format!("{}{n}", t!("Новый морф"));
+            let free = (1..).map(name).find(|name| morphs.iter().all(|m| m.name != *name));
             let morph = pmx::Morph {
-                name: t!("Новый морф").to_owned(),
+                name: free.unwrap_or_default(),
                 name_en: String::new(),
                 panel: pmx::MorphPanel::Other,
                 offsets: MorphOffsets::Bone(offsets),
@@ -1457,7 +1467,7 @@ impl App {
     }
 
     fn save_vpd(&mut self) {
-        let Some(path) = self.dialog_here().add_filter(t!("Файлы поз VPD"), &["vpd"]).save_file() else { return };
+        let Some(path) = self.vpd_files().save_file() else { return };
         if let Some(vpd) = self.stage_vpd()
             && let Err(e) = std::fs::write(&path, vpd.to_bytes())
         {
@@ -1498,6 +1508,10 @@ impl App {
 
     /// Поставить движение из списка на начало. Воспроизведение и «Включить движения» остаются как были.
     pub fn start_clip(&mut self, at: usize) {
+        // Пока проигрыватель играет, другое движение он не берёт.
+        if self.player.as_ref().is_some_and(|p| p.playing) {
+            return;
+        }
         let stage = self.st();
         let Some(clip) = stage.clips.get_mut(at) else { return };
         if stage.lead {

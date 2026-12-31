@@ -5,7 +5,7 @@ use mmd_format::pmx::BoneFlags;
 use super::super::legacy::menu_row;
 use super::super::player::SIZE;
 use super::record::Record;
-use super::tool::{fields, tool};
+use super::tool::{fields, stretch_as, tool};
 use super::*;
 
 /// Какие окна открыты.
@@ -179,9 +179,10 @@ impl App {
         let names: Vec<String> = bones.iter().enumerate().map(|(n, b)| format!("{n} : {}", model.doc.pmx().bones[*b].name)).collect();
         let Some(stage) = self.stage.as_deref_mut() else { return };
         let mut picked = None;
-        tool(ctx, t!("Настройки ИК"), vec2(182.0, 223.0), &mut open, |f| {
+        let (title, first) = (t!("Настройки ИК"), vec2(182.0, 223.0));
+        stretch_as(ctx, title, title, (first, vec2(120.0, 80.0)), None, &mut open, |f, size| {
             f.label(14.0, 10.0, 150.0, t!("ИК - Вкл/Выкл"));
-            let rect = f.at(12.0, 25.0, 155.0, 186.0);
+            let rect = f.at(12.0, 25.0, size.x - 27.0, size.y - 37.0);
             let on = |n: usize| !stage.ik_off.get(bones[n]).copied().unwrap_or(false);
             picked = f.checks(t!("Кости ИК"), rect, &names, &on, row, None);
         });

@@ -370,3 +370,302 @@ fn a_motion_dropped_twice_stands_in_the_list_once() {
     next_frame(&mut harness, 11);
     assert!((moved(&harness) - 1.0).abs() < 1e-3, "проигрывается первое: {}", moved(&harness));
 }
+
+const FRAMES: &str = "Контр";
+const ORDER: &str = "Список";
+
+/// Стоит ли в открытом дереве такая строка.
+fn row(harness: &Harness<'_, App>, label: &str) -> bool {
+    harness.query_by_role_and_label(Role::TreeItem, label).is_some()
+}
+
+/// Какая строка открытого дерева выбрана.
+fn chosen_row(harness: &Harness<'_, App>) -> Option<String> {
+    let rows = harness.query_all_by_role(Role::TreeItem);
+    rows.filter(|n| n.accesskit_node().toggled().is_some_and(|t| format!("{t:?}") == "True")).find_map(|n| n.accesskit_node().label())
+}
+
+/// Образец, у которого голова стоит в своей рамке.
+fn framed(name: &str) -> Fixture {
+    Fixture::with(name, |p| {
+        let items = vec![mmd_format::pmx::FrameItem::Bone(1)];
+        p.display_frames.push(mmd_format::pmx::DisplayFrame { name: "тело".into(), items, ..Default::default() });
+    })
+}
+
+/// Переименовать первую кость в главном окне.
+fn rename(harness: &mut Harness<'_, App>, name: &str) {
+    harness.state_mut().select(List::Bones, Some(0));
+    harness.run();
+    fill(harness, "Имя", name);
+    assert_eq!(pmx(harness).bones[0].name, name);
+}
+
+#[test]
+fn the_trees_of_bones_look_and_follow_like_the_original() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = framed("трансформации-деревья");
+    let mut harness = transforming(&fixture);
+    // Порядок раскрыт целиком, в нём есть номера, а пустой части нет.
+    press(&mut harness, Role::Tab, ORDER);
+    assert!(row(&harness, "До физики") && row(&harness, "1 : голова") && !row(&harness, "После физики"));
+    // Рамки свёрнуты, и номеров в них нет.
+    press(&mut harness, Role::Tab, FRAMES);
+    assert!(row(&harness, "центр") && row(&harness, "тело") && !row(&harness, "голова"));
+
+    // Кость, выбранная в списке, раскрывает свою рамку.
+    press(&mut harness, Role::Tab, "Кости");
+    press(&mut harness, Role::ListBoxOption, "1 : голова");
+    press(&mut harness, Role::Tab, FRAMES);
+    assert_eq!(chosen_row(&harness).as_deref(), Some("голова"));
+    shot(&mut harness, "трансформации-дерево-рамок");
+    press(&mut harness, Role::Tab, ORDER);
+    assert_eq!(chosen_row(&harness).as_deref(), Some("1 : голова"));
+    shot(&mut harness, "трансформации-дерево-порядка");
+
+    // Кость, выбранная в самом виде, в деревьях ничего не меняет.
+    press(&mut harness, Role::Button, "Трансформации: Точка");
+    let place = pmx(&harness).bones[0].position;
+    let spot = harness.state().transform().unwrap().screen_point(place).unwrap();
+    clicks(&mut harness, spot, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    harness.run();
+    assert_eq!(harness.state().transform().unwrap().selected(List::Bones), Some(0));
+    assert_eq!(chosen_row(&harness).as_deref(), Some("1 : голова"));
+
+    // Свёрнутая ветвь забирает выбор себе.
+    let parent = harness.get_by_role_and_label(Role::TreeItem, "0 : центр").rect().center();
+    clicks(&mut harness, parent, 2, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    harness.run();
+    assert_eq!(chosen_row(&harness).as_deref(), Some("0 : центр"));
+    assert!(!row(&harness, "1 : голова"));
+
+    // Раскрытые рамки переживают правку модели, порядок раскрывается заново.
+    rename(&mut harness, "ось");
+    assert!(row(&harness, "0 : ось") && row(&harness, "1 : голова"));
+    press(&mut harness, Role::Tab, FRAMES);
+    assert!(row(&harness, "ось") && row(&harness, "голова") && !row(&harness, "улыбка"));
+}
+
+#[test]
+fn trees_wait_for_the_command_when_not_refreshed_by_themselves() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = framed("трансформации-автообновление");
+    let mut harness = transforming(&fixture);
+    let lists = "Трансформации: Списки";
+    choose(&mut harness, lists, "Автообновление");
+    press(&mut harness, Role::Tab, ORDER);
+    rename(&mut harness, "ось");
+    assert!(row(&harness, "0 : центр"));
+    press(&mut harness, Role::Button, lists);
+    press(&mut harness, Role::Button, "Обновить");
+    assert!(row(&harness, "0 : ось"));
+
+    // Строка кости, которой больше нет, ничего не выбирает.
+    run(&mut harness, "Работать с костями");
+    harness.state_mut().select(List::Bones, Some(1));
+    run(&mut harness, "Удалить объекты");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(pmx(&harness).bones.len(), 1);
+    press(&mut harness, Role::TreeItem, "1 : голова");
+    assert_ne!(harness.state().transform().unwrap().selected(List::Bones), Some(1));
+}
+
+#[test]
+fn the_side_of_the_transform_window_is_laid_out_like_the_original() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-поля", |p| p.bones[1].flags |= mmd_format::pmx::BoneFlags::IK);
+    let mut harness = transforming(&fixture);
+    // IK нумеруются сами по себе.
+    assert!(harness.query_by_role_and_label(Role::CheckBox, "0 : голова").is_some());
+    // «Выбранная вершина» серая всегда, даже когда вершина выбрана.
+    harness.state_mut().transform_mut().unwrap().pick_vertices([0]);
+    harness.run();
+    press(&mut harness, Role::Button, LOOK);
+    press(&mut harness, Role::Button, "Центр вращения камеры");
+    assert!(harness.get_by_role_and_label(Role::Button, "Выбранная вершина").accesskit_node().is_disabled());
+    harness.key_press(Key::Escape);
+    harness.run();
+    harness.key_press(Key::Escape);
+    harness.run();
+    // Кнопка живая и без движения, но брать ей тогда нечего.
+    harness.state_mut().transform_mut().unwrap().set_morph_weight(0, 0.5);
+    harness.run();
+    let button = harness.get_by_role_and_label(Role::Button, "← из движения");
+    assert!(!button.accesskit_node().is_disabled());
+    button.hover();
+    for _ in 0..60 {
+        harness.step();
+    }
+    assert!(harness.query_by_label_contains("Взять величины морфов").is_some());
+    shot(&mut harness, "трансформации-из-движения");
+    press(&mut harness, Role::Button, "← из движения");
+    assert_eq!(harness.state().transform().unwrap().morph_weight(0), 0.5);
+}
+
+#[test]
+fn losing_the_bone_leaves_the_main_window_alone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("трансформации-снять");
+    let mut harness = transforming(&fixture);
+    press(&mut harness, Role::Button, "Трансформации: Точка");
+    press(&mut harness, Role::ListBoxOption, "1 : голова");
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+    let past = harness.state().transform().unwrap().screen_point([-9.0, 14.0, 0.0]).unwrap();
+    clicks(&mut harness, past, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    harness.run();
+    assert_eq!(harness.state().transform().unwrap().selected(List::Bones), None);
+    assert_eq!(harness.state().selected(List::Bones), Some(1));
+}
+
+#[test]
+fn a_copied_pose_always_has_its_morphs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("трансформации-копия-позы");
+    let mut harness = transforming(&fixture);
+    harness.state_mut().transform_mut().unwrap().set_morph_weight(0, 0.5);
+    harness.run();
+    press(&mut harness, Role::Button, EDIT);
+    press(&mut harness, Role::Button, "Файлы поз VPD");
+    press(&mut harness, Role::CheckBox, "Расширенный формат");
+    press(&mut harness, Role::Button, EDIT);
+    harness.get_by_role_and_label(Role::Button, "Копировать позу").click();
+    harness.step();
+    let copied = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .any(|command| matches!(command, eframe::egui::OutputCommand::CopyText(text) if text.contains("улыбка")));
+    assert!(copied, "{:?}", harness.output().platform_output.commands);
+}
+
+#[test]
+fn a_mirrored_pose_keeps_the_scale_of_the_other_bone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-отражение", |p| {
+        for (name, x) in [("左腕", 2.0), ("右腕", -2.0)] {
+            p.bones.push(Bone { name: name.into(), parent: 0, position: [x, 6.0, 0.0], ..Bone::default() });
+        }
+    });
+    let mut harness = transforming(&fixture);
+    harness.state_mut().transform_mut().unwrap().set_pose(2, [1.0, 0.5, 0.25], [0.0, 0.0, 0.6, 0.8]);
+    press(&mut harness, Role::ListBoxOption, "2 : 左腕");
+    press(&mut harness, Role::Tab, "Размер");
+    for axis in ["X", "Y", "Z"] {
+        fill(&mut harness, &format!("Размер {axis}"), "2");
+    }
+    press(&mut harness, Role::Button, "ОК");
+    let size = |harness: &Harness<'_, App>, bone| harness.state().transform().unwrap().shift_of(bone).scale.x;
+    assert_eq!(size(&harness, 2), 2.0);
+    let mirror = "Трансформации: Отразить позу на парную кость";
+    press(&mut harness, Role::Button, mirror);
+    let pose = |harness: &Harness<'_, App>, bone| harness.state().transform().unwrap().pose_of(bone).map_or([0.0; 3], |p| p.0);
+    assert_eq!(pose(&harness, 3), [-1.0, 0.5, 0.25]);
+    assert_eq!(size(&harness, 3), 1.0);
+    // Кость, стоящая на месте, ставит на место и пару.
+    press(&mut harness, Role::ListBoxOption, "0 : центр");
+    press(&mut harness, Role::ListBoxOption, "2 : 左腕");
+    press(&mut harness, Role::Button, "Сброс");
+    press(&mut harness, Role::Button, mirror);
+    assert_eq!(pose(&harness, 3), [0.0; 3]);
+}
+
+#[test]
+fn morphs_made_from_poses_are_numbered() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-морфы", |p| {
+        let second = mmd_format::pmx::Morph { name: "Новый морф2".into(), ..p.morphs[0].clone() };
+        p.morphs.push(second);
+    });
+    let mut harness = transforming(&fixture);
+    harness.state_mut().transform_mut().unwrap().set_pose(0, [1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    for _ in 0..2 {
+        press(&mut harness, Role::Button, EDIT);
+        press(&mut harness, Role::Button, "Добавить морф кости");
+        press(&mut harness, Role::Button, "Да");
+    }
+    let names: Vec<&str> = pmx(&harness).morphs.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["улыбка", "Новый морф2", "Новый морф1", "Новый морф3"]);
+}
+
+/// Потянуть окно вправо за точку `side` на его правом крае.
+fn widen(harness: &mut Harness<'_, App>, side: eframe::egui::Pos2) {
+    drag(harness, side, side + eframe::egui::vec2(80.0, 0.0));
+    harness.run();
+}
+
+#[test]
+fn the_motion_list_and_the_ik_window_can_be_stretched() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-растянуть", |p| p.bones[1].flags |= mmd_format::pmx::BoneFlags::IK);
+    let one = motion(&fixture, "one.vmd", 3.0);
+    standard_list(&fixture, &[&one]);
+    let mut harness = transforming(&fixture);
+    choose(&mut harness, MODE, "Загрузка движений VMD...");
+    let line = |harness: &Harness<'_, App>| harness.get_by_role_and_label(Role::ListBoxOption, "0 : one.vmd").rect();
+    let before = line(&harness);
+    shot(&mut harness, "трансформации-список-движений");
+    // Первая строка списка стоит в точке (13, 37) окна шириной 445.
+    widen(&mut harness, before.min - vec2(13.0, 37.0) + vec2(445.0, 130.0));
+    shot(&mut harness, "трансформации-список-движений-шире");
+    let after = line(&harness);
+    assert!((after.width() - before.width() - 80.0).abs() < 4.0, "{before:?} {after:?}");
+
+    run(&mut harness, "Трансформации");
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    press(&mut harness, Role::Button, "Проигрыватель: Вид");
+    shot(&mut harness, "проигрыватель-меню-вид");
+    press(&mut harness, Role::Button, "ИК...");
+    let line = |harness: &Harness<'_, App>| harness.get_all_by_role_and_label(Role::CheckBox, "0 : голова").last().unwrap().rect();
+    let before = line(&harness);
+    widen(&mut harness, before.min - vec2(13.0, 26.0) + vec2(182.0, 100.0));
+    shot(&mut harness, "проигрыватель-ик-шире");
+    let after = line(&harness);
+    assert!((after.width() - before.width() - 80.0).abs() < 4.0, "{before:?} {after:?}");
+}
+
+#[test]
+fn a_motion_list_that_cannot_be_saved_says_so_in_the_words_of_the_original() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("трансформации-список-ошибка");
+    let mut harness = transforming(&fixture);
+    // Папка на месте файла не даёт его записать.
+    fs::create_dir(fixture.dir.join("VmdList.txt")).unwrap();
+    choose(&mut harness, MODE, "Загрузка движений VMD...");
+    press(&mut harness, Role::Button, "Файл");
+    press(&mut harness, Role::Button, "Сохранить список");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(harness.state().transform().unwrap().last_error(), Some("Не удалось сохранить список в файле."));
+}
+
+#[test]
+fn the_player_names_its_files_and_keeps_the_motion_it_plays() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("проигрыватель-имена");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    let texts = |harness: &Harness<'_, App>| -> Vec<String> {
+        harness.state().player().unwrap().player_texts().into_iter().skip(1).map(|t| t.1).collect()
+    };
+    assert_eq!(texts(&harness), ["Движение - ", "Камера - ", "Свет  - "]);
+    shot(&mut harness, "проигрыватель-имена");
+
+    let (one, two) = (motion(&fixture, "one.vmd", 3.0), motion(&fixture, "two.vmd", 9.0));
+    let list = fixture.dir.join("list.txt");
+    fs::write(&list, format!("{}\r\n{}\r\n", one.display(), two.display())).unwrap();
+    let player = |harness: &mut Harness<'static, App>, act: fn(&mut App)| {
+        act(harness.state_mut().player_mut().unwrap());
+        harness.step();
+    };
+    harness.state_mut().player_mut().unwrap().load_clips(list);
+    player(&mut harness, |a| a.start_clip(0));
+    assert_eq!(texts(&harness)[0], "Движение - one.vmd");
+    player(&mut harness, App::player_start);
+    player(&mut harness, |a| a.start_clip(1));
+    assert_eq!(texts(&harness)[0], "Движение - one.vmd", "во время проигрывания выбор не действует");
+    player(&mut harness, App::player_stop);
+    player(&mut harness, |a| a.start_clip(1));
+    assert_eq!(texts(&harness)[0], "Движение - two.vmd");
+}

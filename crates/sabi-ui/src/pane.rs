@@ -246,6 +246,7 @@ pub struct Window<'a> {
     width: Option<f32>,
     height: Option<f32>,
     fixed: Option<Vec2>,
+    least: Option<Vec2>,
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
     dialog: bool,
@@ -264,6 +265,7 @@ impl<'a> Window<'a> {
             width: None,
             height: None,
             fixed: None,
+            least: None,
             frame: None,
             wanted: None,
             dialog: false,
@@ -322,6 +324,12 @@ impl<'a> Window<'a> {
     pub fn fixed_size(mut self, size: impl Into<Vec2>) -> Self {
         self.fixed = Some(size.into());
         self.resizable = false;
+        self
+    }
+
+    /// Меньше этого отдельное окно не сжать.
+    pub fn least(mut self, size: Vec2) -> Self {
+        self.least = Some(size);
         self
     }
 
@@ -420,7 +428,7 @@ impl<'a> Window<'a> {
         }
         // Первый кадр окно спрятано: за это время ему отдают тему, рамку и место.
         let ready = kept.size.is_some() && kept.settled;
-        let builder = ViewportBuilder::default()
+        let mut builder = ViewportBuilder::default()
             .with_title(self.title.as_str())
             .with_position(place)
             .with_inner_size(kept.size.unwrap_or(first))
@@ -428,6 +436,9 @@ impl<'a> Window<'a> {
             .with_maximize_button(false)
             .with_minimize_button(false)
             .with_visible(ready);
+        if let Some(least) = self.least {
+            builder = builder.with_min_inner_size(least);
+        }
         let mut draw = Some(draw);
         let (inner, size, real, closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             let ctx = ui.ctx().clone();

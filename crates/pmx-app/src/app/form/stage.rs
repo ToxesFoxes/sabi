@@ -30,6 +30,53 @@ struct Node {
     wrong: bool,
 }
 
+/// Дерево и что в нём свёрнуто и выбрано.
+#[derive(Default)]
+struct Tree {
+    nodes: Vec<Node>,
+    closed: BTreeSet<usize>,
+    top: f32,
+    /// Выбранная строка: она своя, выбор кости в 3D-виде её не трогает.
+    mark: Option<usize>,
+    /// Прокрутить до выбранной строки.
+    seek: bool,
+}
+
+impl Tree {
+    /// Выбрать первую строку кости и раскрыть всё, что над ней.
+    fn select(&mut self, kind: Kind) {
+        let Some(at) = self.nodes.iter().position(|n| n.kind == kind) else { return };
+        let mut depth = self.nodes[at].depth;
+        for up in (0..at).rev() {
+            if self.nodes[up].depth < depth {
+                depth = self.nodes[up].depth;
+                self.closed.remove(&up);
+            }
+        }
+        (self.mark, self.seek) = (Some(at), true);
+    }
+
+    /// Свернуть или развернуть строку. Выбор, который при этом спрятался, переходит на неё.
+    fn fold(&mut self, at: usize) -> Option<Kind> {
+        if self.closed.remove(&at) {
+            return None;
+        }
+        self.closed.insert(at);
+        let depth = self.nodes[at].depth;
+        let hid = self.mark.is_some_and(|m| m > at && self.nodes[at + 1..=m].iter().all(|n| n.depth > depth));
+        hid.then(|| {
+            self.mark = Some(at);
+            self.nodes[at].kind
+        })
+    }
+
+    /// Названия раскрытых рамок.
+    fn open_names(&self) -> BTreeSet<String> {
+        let open = self.nodes.iter().enumerate().filter(|(n, node)| node.depth == 1 && node.full && !self.closed.contains(n));
+        open.map(|(_, node)| node.text.clone()).filter(|text| !text.is_empty()).collect()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Root,
@@ -58,6 +105,9 @@ pub(in crate::app) struct Fields {
     pub keys: bool,
     /// Деревья надо собрать заново.
     pub stale: bool,
+    /// Выбрать в деревьях нынешнюю кость: модель сменилась.
+    pub follow: bool,
+    /// Собирать деревья заново, когда меняется модель.
     pub auto: bool,
     /// Показывать то, чего нет ни в одной рамке.
     pub rest: bool,
@@ -72,9 +122,7 @@ pub(in crate::app) struct Fields {
     shift: [f32; 3],
     scale: [f32; 3],
     grow: bool,
-    trees: [Vec<Node>; 2],
-    closed: [BTreeSet<usize>; 2],
-    top: [f32; 2],
+    trees: [Tree; 2],
     /// Ускорение, множитель и направление тяжести.
     pub gravity: (f32, f32, [f32; 3]),
     chosen: Option<usize>,
@@ -87,6 +135,7 @@ impl Default for Fields {
         Self {
             keys: false,
             stale: true,
+            follow: false,
             auto: true,
             rest: true,
             reveal: false,
@@ -101,8 +150,6 @@ impl Default for Fields {
             scale: [1.0; 3],
             grow: true,
             trees: Default::default(),
-            closed: Default::default(),
-            top: [0.0; 2],
             gravity: (9.81, 10.0, [0.0, -1.0, 0.0]),
             chosen: None,
             listed: false,
@@ -113,29 +160,39 @@ impl Default for Fields {
 impl Fields {
     /// Развернуть дерево, которое сейчас открыто.
     pub fn open_all(&mut self) {
-        if let Some(closed) = self.list.checked_sub(1).and_then(|at| self.closed.get_mut(at)) {
-            closed.clear();
+        if let Some(tree) = self.list.checked_sub(1).and_then(|at| self.trees.get_mut(at)) {
+            tree.closed.clear();
         }
+    }
+
+    /// Собрать деревья заново и свернуть рамки.
+    pub fn refresh(&mut self) {
+        (self.trees, self.stale) = (Default::default(), true);
+    }
+
+    fn select(&mut self, bone: usize) {
+        self.trees.iter_mut().for_each(|tree| tree.select(Kind::Bone(bone)));
     }
 
     fn rebuild(&mut self, p: &Pmx) {
         self.stale = false;
-        self.trees = [frames(p, self.rest), order(p)];
-        for (closed, tree) in self.closed.iter_mut().zip(&self.trees) {
-            // Как в старом редакторе, поначалу раскрыт только корень.
-            *closed = (1..tree.len()).filter(|n| tree[*n].full).collect();
-        }
-        self.morph = self.morph.filter(|m| *m < p.morphs.len());
+        // Порядок раскрыт целиком, а у рамок поначалу раскрыт только корень; рамки, раскрытые рукой, такими и остаются.
+        let open = self.trees[0].open_names();
+        let nodes = frames(p, self.rest);
+        let shut = |n: &usize| nodes[*n].full && !open.contains(&nodes[*n].text);
+        let closed = (1..nodes.len()).filter(shut).collect();
+        self.trees = [Tree { nodes, closed, ..Tree::default() }, Tree { nodes: order(p), ..Tree::default() }];
     }
 }
 
+/// Кость или морф рамки: здесь у них одни имена.
 fn item(depth: usize, p: &Pmx, kind: Kind) -> Node {
-    let (index, name) = match kind {
-        Kind::Bone(b) => (b, p.bones.get(b).map(|b| b.name.as_str())),
-        Kind::Morph(m) => (m, p.morphs.get(m).map(|m| m.name.as_str())),
-        _ => (0, None),
+    let name = match kind {
+        Kind::Bone(b) => p.bones.get(b).map(|b| b.name.as_str()),
+        Kind::Morph(m) => p.morphs.get(m).map(|m| m.name.as_str()),
+        _ => None,
     };
-    Node { depth, text: format!("{index} : {}", name.unwrap_or("-")), kind, full: false, wrong: false }
+    head(depth, name.unwrap_or("-"), kind)
 }
 
 fn head(depth: usize, text: &str, kind: Kind) -> Node {
@@ -186,11 +243,15 @@ fn order(p: &Pmx) -> Vec<Node> {
     let mut tree = vec![head(0, "Root", Kind::Root)];
     for (late, title) in [(false, t!("До физики")), (true, t!("После физики"))] {
         let mut bones: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::AFTER_PHYSICS) == late).collect();
+        if bones.is_empty() {
+            continue;
+        }
         bones.sort_by_key(|b| (p.bones[*b].layer, *b));
         tree.push(head(1, title, Kind::Frame));
         let mut part: Vec<Node> = Vec::new();
         for bone in bones {
-            let mut node = item(2, p, Kind::Bone(bone));
+            let name = Some(p.bones[bone].name.as_str()).filter(|name| !name.is_empty()).unwrap_or("-");
+            let mut node = head(2, &format!("{bone} : {name}"), Kind::Bone(bone));
             let parent = usize::try_from(p.bones[bone].parent).ok();
             let at = parent.and_then(|parent| part.iter().position(|n| n.kind == Kind::Bone(parent)));
             match at {
@@ -212,25 +273,18 @@ fn order(p: &Pmx) -> Vec<Node> {
     finish(tree)
 }
 
-/// Нарисовать дерево. Возвращает строку, по которой щёлкнули.
-fn tree(
-    f: &mut Form<'_>,
-    name: &str,
-    rect: Rect,
-    nodes: &[Node],
-    closed: &mut BTreeSet<usize>,
-    top: &mut f32,
-    chosen: &dyn Fn(Kind) -> bool,
-) -> Option<Kind> {
+/// Нарисовать дерево. Возвращает строку, которую выбрали.
+fn show_tree(f: &mut Form<'_>, name: &str, rect: Rect, tree: &mut Tree) -> Option<Kind> {
     let mut shown = Vec::new();
     let mut hidden = usize::MAX;
-    for (n, node) in nodes.iter().enumerate() {
+    for (n, node) in tree.nodes.iter().enumerate() {
         if node.depth > hidden {
             continue;
         }
-        hidden = if closed.contains(&n) { node.depth } else { usize::MAX };
+        hidden = if tree.closed.contains(&n) { node.depth } else { usize::MAX };
         shown.push(n);
     }
+    let top = &mut tree.top;
     f.c.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
     let inner = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max - vec2(14.0, 1.0));
     let fit = (inner.height() / ROW).floor();
@@ -241,23 +295,28 @@ fn tree(
     if f.c.ui.rect_contains_pointer(rect) {
         *top -= f.c.ui.input(|i| i.smooth_scroll_delta().y) / ROW;
     }
+    if std::mem::take(&mut tree.seek)
+        && let Some(line) = shown.iter().position(|n| Some(*n) == tree.mark)
+    {
+        *top = top.clamp((line as f32 + 1.0 - fit).max(0.0), line as f32);
+    }
     *top = top.clamp(0.0, (shown.len() as f32 - fit).max(0.0));
     let painter = f.c.ui.painter().with_clip_rect(inner.intersect(f.c.ui.clip_rect()));
-    let mut picked = None;
+    let (mut picked, mut fold) = (None, None);
     for (line, n) in shown.into_iter().skip(top.round() as usize).take(fit as usize).enumerate() {
-        let node = &nodes[n];
+        let node = &tree.nodes[n];
         let left = inner.left() + 2.0 + 12.0 * node.depth as f32;
         let row = Rect::from_min_size(pos2(inner.left(), inner.top() + ROW * line as f32), vec2(inner.width(), ROW));
         let id = f.c.ui.scope_id().with((name, n));
         let response = f.c.ui.interact(row, id, egui::Sense::CLICK);
-        let on = chosen(node.kind);
+        let on = tree.mark == Some(n);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &node.text));
         let sign = Rect::from_center_size(pos2(left + 4.0, row.center().y), vec2(8.0, 8.0));
         if node.full {
             let line = Stroke::new(1.0, Color32::from_gray(110));
             painter.rect_stroke(sign, 0.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
             painter.hline(sign.shrink(2.0).x_range(), sign.center().y, line);
-            if closed.contains(&n) {
+            if tree.closed.contains(&n) {
                 painter.vline(sign.center().x, sign.shrink(2.0).y_range(), line);
             }
         }
@@ -282,16 +341,18 @@ fn tree(
         if response.clicked() {
             let on_sign = response.interact_pointer_pos().is_some_and(|at| sign.expand(2.0).contains(at));
             if !on_sign {
-                picked = Some(node.kind);
+                picked = Some(n);
             }
-            if node.full && (on_sign || response.double_clicked()) && !closed.remove(&n) {
-                closed.insert(n);
+            if node.full && (on_sign || response.double_clicked()) {
+                fold = Some(n);
             }
-        } else if response.double_clicked() && node.full && !closed.remove(&n) {
-            closed.insert(n);
+        } else if response.double_clicked() && node.full {
+            fold = Some(n);
         }
     }
-    picked
+    tree.mark = picked.or(tree.mark);
+    let kept = fold.and_then(|n| tree.fold(n));
+    picked.map(|n| tree.nodes[n].kind).or(kept)
 }
 
 /// Подпись оси, которую тянут вверх и вниз. Возвращает путь мыши вверх.
@@ -365,7 +426,15 @@ impl App {
         if form.stale {
             form.rebuild(p);
         }
-        let bone = model.selection.bone.primary().filter(|b| *b < p.bones.len());
+        // Без «Автообновления» в деревьях остаются и строки того, чего в модели уже нет.
+        let (bones, morphs) = (p.bones.len(), p.morphs.len());
+        form.morph = form.morph.filter(|m| *m < morphs);
+        let bone = model.selection.bone.primary().filter(|b| *b < bones);
+        if std::mem::take(&mut form.follow)
+            && let Some(bone) = bone
+        {
+            form.select(bone);
+        }
         let (mut deeds, mut pick, mut morph) = (Vec::new(), None, None);
         let reveal = std::mem::take(&mut form.reveal);
         let weights = &model.morph_weights;
@@ -395,14 +464,8 @@ impl App {
                 }
                 n => {
                     let at = n - 1;
-                    let now = form.morph;
-                    let chosen = |kind: Kind| match kind {
-                        Kind::Bone(b) => bone == Some(b),
-                        Kind::Morph(m) => now == Some(m),
-                        _ => false,
-                    };
                     let name = [t!("Дерево рамок"), t!("Дерево порядка")][at];
-                    pick = tree(f, name, inner, &form.trees[at], &mut form.closed[at], &mut form.top[at], &chosen);
+                    pick = show_tree(f, name, inner, &mut form.trees[at]);
                 }
             }
             let own = bone.map(|b| &p.bones[b]);
@@ -473,7 +536,7 @@ impl App {
             });
             f.label(152.0, 180.0, 40.0, t!("ИК"));
             let chains: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::IK)).collect();
-            let names: Vec<String> = chains.iter().map(|b| format!("{b} : {}", p.bones[*b].name)).collect();
+            let names: Vec<String> = chains.iter().enumerate().map(|(n, b)| format!("{n} : {}", p.bones[*b].name)).collect();
             let off = &mut stage.ik_off;
             let rect = f.at(151.0, 195.0, 134.0, 104.0 + half);
             let mut all = None;
@@ -538,26 +601,30 @@ impl App {
                     }
                 }
             });
-            f.when(stage.motion && stage.clip.is_some(), |f| {
-                if f.press(158.0, y + 120.0, 115.0, 23.0, t!("← из движения")) {
-                    acts.push(Act::MorphsFromMotion);
-                }
-            });
-            if stage.motion && stage.exclude && value != 0.0 {
-                let rect = f.at(155.0, y + 146.0, 128.0, 14.0);
-                let text = t!("※Фиксир. деформ.");
-                f.c.ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), Color32::BLUE);
+            if f.press(158.0, y + 120.0, 115.0, 23.0, t!("← из движения")) {
+                acts.push(Act::MorphsFromMotion);
             }
+            if let Some(button) = f.c.last.take() {
+                button.on_hover_text(t!(
+                    "Взять величины морфов из текущего кадра движения. После этого движение их не меняет; вернуть можно сбросом."
+                ));
+            }
+            let rect = f.at(155.0, y + 146.0, 128.0, 14.0);
+            let text = t!("※Фиксир. деформ.");
+            f.c.ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, font(11.5), Color32::BLUE);
         });
         let form = &stage.form;
         let (turn, shift, scale, grow, chosen) = (form.turn, form.shift, form.scale, form.grow, form.morph);
         self.stage = Some(stage);
         match pick {
-            Some(Kind::Bone(b)) => {
+            Some(Kind::Bone(b)) if b < bones => {
                 self.stage_pick(Some(b));
+                if bone != Some(b) {
+                    self.stage_mut(|s| s.form.select(b));
+                }
                 self.show_old_handle();
             }
-            Some(Kind::Morph(m)) => self.stage_mut(|s| s.form.morph = Some(m)),
+            Some(Kind::Morph(m)) if m < morphs => self.stage_mut(|s| s.form.morph = Some(m)),
             _ => {}
         }
         if let (Some(m), Some(value)) = (chosen, morph) {
@@ -725,8 +792,10 @@ impl App {
             form.chosen = form.chosen.filter(|c| *c < names.len());
             let running = stage.running.as_ref().filter(|_| stage.motion);
             let running = running.and_then(|path| stage.clips.iter().position(|c| c.path == *path));
-            tool(ctx, t!("Список движений VMD"), vec2(445.0, 261.0), &mut open, |f| {
-                f.menus(445.0, |ui| drop_rows(ui, "Файл|F", &FILE, &mut ask));
+            let least = vec2(445.0, 261.0);
+            tool::stretch(ctx, t!("Список движений VMD"), least, &mut open, |f, size| {
+                let grown = size - least;
+                f.menus(size.x, |ui| drop_rows(ui, "Файл|F", &FILE, &mut ask));
                 f.hot(&FILE, &mut ask);
                 let (one, any) = (form.chosen, !names.is_empty());
                 let row_menu = [
@@ -740,7 +809,7 @@ impl App {
                     Item::Row("Удалить всё|G", "Ctrl+Delete", None, any, Ask::DropAll),
                 ];
                 f.hot(&row_menu, &mut ask);
-                let rect = f.at(12.0, 36.0, 196.0, 208.0);
+                let rect = f.at(12.0, 36.0, 196.0 + grown.x, 208.0 + grown.y);
                 let (text, now) = (|i: usize| names[i].clone(), form.chosen);
                 let chosen = |i: usize| now == Some(i);
                 let mark = |i: usize| running == Some(i);
@@ -771,6 +840,8 @@ impl App {
                     ask = Some(Ask::Run);
                 }
                 dropped = f.c.ui.input(|i| i.raw.dropped_files.iter().map(|d| d.path().to_owned()).collect());
+                // Сведения держатся правого края.
+                f.dx = grown.x;
                 f.group(223.0, 36.0, 210.0, 213.0, t!("Информация VMD"));
                 let clip = form.chosen.and_then(|c| stage.clips.get(c));
                 f.label(228.0, 61.0, 60.0, t!("Имя:"));
@@ -812,19 +883,21 @@ impl App {
         match ask {
             None => {}
             Some(Ask::Open) => {
-                if let Some(path) = self.dialog_here().add_filter(t!("Движения VMD"), &["vmd"]).pick_file() {
+                if let Some(path) = self.clip_dialog().pick_file() {
                     self.list_clip(path.clone());
                     self.st().wishes.push(Wish::Touch(path));
                 }
             }
             Some(Ask::Save) => {
                 if let Some(path) = standard {
-                    self.confirm(t!("Сохранить в стандартном списке?"), ctx, move |a, _| a.save_clips(path));
+                    self.confirm(t!("Сохранить в стандартном списке?"), ctx, move |a, _| {
+                        a.save_clips(path, t!("Не удалось сохранить список в файле."));
+                    });
                 }
             }
             Some(Ask::SaveAs) => {
                 if let Some(path) = lists().save_file() {
-                    self.save_clips(path);
+                    self.save_clips(path, t!("Не удалось сохранить файл списка."));
                 }
             }
             Some(Ask::Reload) => {
@@ -869,13 +942,22 @@ impl App {
         }
     }
 
-    /// Записать пути движений, по одному в строке.
-    pub fn save_clips(&mut self, path: PathBuf) {
+    /// Окно «Открыть» для списка. В «Трансформациях» PMX Editor показывает в нём все файлы, без отбора.
+    fn clip_dialog(&self) -> sabi_ui::files::FileDialog {
+        if self.player.is_some() {
+            return self.vmd_dialog(None);
+        }
+        let dialog = sabi_ui::files::FileDialog::new();
+        let running = self.stage.as_ref().and_then(|s| s.running.as_deref());
+        running.and_then(Path::parent).map_or(dialog.clone(), |folder| dialog.set_directory(folder))
+    }
+
+    /// Записать пути движений, по одному в строке. `failed` говорят, если не вышло.
+    pub fn save_clips(&mut self, path: PathBuf, failed: &str) {
         let Some(stage) = &self.stage else { return };
         let text: String = stage.clips.iter().map(|c| format!("{}\r\n", c.path.display())).collect();
-        match std::fs::write(&path, mmd_format::text::encode_sjis(&text, usize::MAX)) {
-            Ok(()) => {}
-            Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
+        if std::fs::write(&path, mmd_format::text::encode_sjis(&text, usize::MAX)).is_err() {
+            self.error = Some(failed.to_owned());
         }
     }
 

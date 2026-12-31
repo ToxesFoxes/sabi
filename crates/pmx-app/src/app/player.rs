@@ -599,14 +599,7 @@ impl App {
                 }
             }
             Act::Load(part) => {
-                let own = part.map(|part| self.pl().paths[part as usize].clone());
-                let known = own.unwrap_or_else(|| self.pl().paths.iter().flatten().next().cloned());
-                let mut dialog = match known.as_deref().and_then(Path::parent) {
-                    Some(folder) => sabi_ui::files::FileDialog::new().set_directory(folder),
-                    None => self.dialog_here(),
-                };
-                dialog = dialog.add_filter(t!("Файлы движений VMD"), &["vmd"]).add_filter(t!("Все файлы"), &["*"]);
-                if let Some(path) = dialog.pick_file() {
+                if let Some(path) = self.vmd_dialog(part).pick_file() {
                     self.player_load(path, part);
                 }
             }
@@ -651,7 +644,9 @@ impl App {
                 }
             }
             Act::ViewSaveAs => {
-                if let Some(path) = view_dialog().set_file_name(VIEW_FILE).save_file() {
+                let known = self.pl().view_file.clone();
+                let dialog = known.as_deref().and_then(Path::parent).map_or_else(view_dialog, |f| view_dialog().set_directory(f));
+                if let Some(path) = dialog.save_file() {
                     self.write_view(&path);
                 }
             }
@@ -688,8 +683,19 @@ impl App {
         }
     }
 
+    /// Окно выбора движения: в папке прежнего файла этой части, а без `part` — первого из взятых.
+    pub(super) fn vmd_dialog(&self, part: Option<Part>) -> sabi_ui::files::FileDialog {
+        let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы движений VMD"), &["vmd"]).add_filter(t!("Все файлы"), &["*"]);
+        let paths = self.player.as_ref().map_or(&[][..], |p| &p.paths);
+        let known = match part {
+            Some(part) => paths.get(part as usize).and_then(Option::as_deref),
+            None => paths.iter().flatten().next().map(PathBuf::as_path),
+        };
+        known.and_then(Path::parent).map_or(dialog.clone(), |folder| dialog.set_directory(folder))
+    }
+
     /// Надписи поверх вида: высота, текст и цвет.
-    fn player_texts(&self) -> Vec<(f32, String, Color32)> {
+    pub fn player_texts(&self) -> Vec<(f32, String, Color32)> {
         let Some(p) = &self.player else { return Vec::new() };
         let mut out = Vec::new();
         if p.show_fps {
@@ -699,9 +705,10 @@ impl App {
         }
         if p.show_names {
             let sky = Color32::from_rgb(135, 206, 235);
-            let titles = [t!("Движение"), t!("Камера"), t!("Свет")];
-            let named = titles.into_iter().enumerate().map(|(at, title)| (at, title, p.name(at))).filter(|(.., name)| !name.is_empty());
-            out.extend(named.map(|(at, title, name)| (60.0 + at as f32 * 20.0, format!("{title} - {name}"), sky)));
+            // У света в PMX Editor лишний пробел.
+            let titles = [(t!("Движение"), " - "), (t!("Камера"), " - "), (t!("Свет"), "  - ")];
+            let named = titles.into_iter().enumerate();
+            out.extend(named.map(|(at, (title, dash))| (60.0 + at as f32 * 20.0, format!("{title}{dash}{}", p.name(at)), sky)));
         }
         out
     }

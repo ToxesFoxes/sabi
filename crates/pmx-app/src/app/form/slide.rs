@@ -316,7 +316,7 @@ impl App {
             }
             Some(MorphWish::Save) => {
                 let text = self.morph_group();
-                if let Some(path) = files().set_file_name("morph.txt").save_file()
+                if let Some(path) = files().save_file()
                     && let Err(e) = std::fs::write(&path, text)
                 {
                     self.error = Some(format!("{}: {e}", file_name(&path)));
@@ -477,8 +477,6 @@ impl App {
     }
 
     fn pose_wish(&mut self, wish: Option<PoseWish>, ctx: &egui::Context) {
-        let dialog =
-            |title: &str, end: &str| sabi_ui::files::FileDialog::new().add_filter(title, &[end]).add_filter(t!("Все файлы"), &["*"]);
         match wish {
             Some(PoseWish::Undo) => drop(self.run_command("Отменить", ctx)),
             Some(PoseWish::Redo) => drop(self.run_command("Повторить", ctx)),
@@ -491,20 +489,18 @@ impl App {
                 });
             }
             Some(PoseWish::Load(second)) => {
-                if let Some(path) = dialog(t!("Файлы поз"), "vpd").pick_file() {
+                let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы поз"), &["vpd"]);
+                if let Some(path) = dialog.add_filter(t!("Все файлы"), &["*"]).pick_file() {
                     self.load_end(&path, second);
                 }
             }
             Some(PoseWish::Open) => {
-                if let Some(path) = dialog(t!("Файлы регулятора поз"), "spd").pick_file() {
+                if let Some(path) = self.between_dialog().pick_file() {
                     self.open_between(&path);
                 }
             }
             Some(PoseWish::Save) if !self.form.slides.poses.parts.is_empty() => {
-                let name = self.form.slides.poses.path.as_deref().map_or("pose.spd".to_owned(), file_name);
-                let Some(path) = dialog(t!("Файлы регулятора поз"), "spd").set_file_name(name).save_file() else {
-                    return;
-                };
+                let Some(path) = self.between_dialog().save_file() else { return };
                 match std::fs::write(&path, self.form.slides.poses.to_text()) {
                     Ok(()) => self.form.slides.poses.path = Some(path),
                     Err(e) => self.error = Some(format!("{}: {e}", file_name(&path))),
@@ -512,6 +508,19 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Окно выбора файла с двумя позами: на месте прежнего файла, а поначалу — в папке PoseSlider рядом с настройками.
+    fn between_dialog(&self) -> sabi_ui::files::FileDialog {
+        let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы регулятора поз"), &["spd"]).add_filter(t!("Все файлы"), &["*"]);
+        if let Some(path) = &self.form.slides.poses.path {
+            let folder = path.parent().unwrap_or(Path::new(""));
+            return dialog.set_directory(folder).set_file_name(file_name(path));
+        }
+        let Some(folder) = self.data_folder.as_ref().map(|data| data.join("PoseSlider")) else { return dialog };
+        // У PMX Editor эта папка есть с самого начала.
+        let _ = std::fs::create_dir_all(&folder);
+        dialog.set_directory(folder)
     }
 
     fn load_end(&mut self, path: &Path, second: bool) {
