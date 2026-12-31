@@ -8,6 +8,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 - The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
 - "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
+- The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
+- Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.
 
 ## 0.1.1 — 2026-12-30
 

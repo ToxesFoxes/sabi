@@ -455,6 +455,7 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
     let y = if stage { 148.0 } else { 120.0 };
     done(s.finish([10.0, y], [45.0, y], 30.0), || {
         let w = wanted;
+        crate::view::touch_camera(app);
         app.studio.edit(|s| {
             if stage {
                 let c = &mut s.project.camera_now;
@@ -480,6 +481,7 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
         ([5.0, 27.0], [8.0, 27.0, 22.0, 0.0]),
     ];
     let mut s = Sheet::new(ui, 160.0, 102.0).japanese(JAPANESE);
+    let before = app.studio.project.gravity_now;
     let g = &mut app.studio.project.gravity_now;
     s.text(11.0, 6.0, 41.0, t!("ускорение"));
     if let Some(v) = s.number(t!("ускорение"), 53.0, 4.0, 20.0, g.acceleration, 2) {
@@ -505,6 +507,9 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
     }
     for (x, text) in [(34.0, "-1"), (78.0, "0"), (120.5, "1")] {
         s.text(x, 66.0, 8.0, text);
+    }
+    if app.studio.project.gravity_now != before {
+        app.studio.touch_row(mmd_scene::Channel::Gravity);
     }
     if s.button([30.0, 81.0, 40.0, 15.0], t!("записать"), true) {
         app.studio.edit(|s| s.register_gravity());

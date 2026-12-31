@@ -101,6 +101,18 @@ impl Timeline {
         self.row = self.row.min(row as f32).max((row + 1).saturating_sub(fits) as f32);
     }
 
+    /// Колесо в прежнем виде: каждый щелчок листает на три строки.
+    pub fn wheel(&mut self, ui: &Ui) {
+        let steps: f32 = ui.input(|i| {
+            let step = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 };
+            i.events.iter().map(step).filter(|s| *s != 0.0).map(f32::signum).sum()
+        });
+        if steps != 0.0 {
+            self.row = (self.row - steps * 3.0).clamp(0.0, self.movable.saturating_sub(1) as f32);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Какая строка списка «range-sel» выбрана: у моделей MMD сначала «выбранные кости», у сцены — камера.
     pub fn kind(&self, target: Target) -> usize {
         self.kinds.get(&target).copied().unwrap_or(if target == Target::Stage { 0 } else { 3 })
@@ -573,13 +585,11 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
                     lane.set_selected(!selected, &|f| f == frame);
                 }
             }
-            None => {
-                if !shift {
-                    app.studio.clear_key_selection();
-                }
-                app.timeline.corner = Some(at);
-            }
+            None if !shift => app.studio.clear_key_selection(),
+            None => {}
         }
+        // Рамка тянется от любого нажатия, кроме того, что взяло ключи.
+        app.timeline.corner = app.timeline.moving.is_none().then_some(at);
     }
     if let (Some((from, done)), Some(at)) = (app.timeline.moving, pointer) {
         let wanted = frame_at(at.x) as i64 - i64::from(from);

@@ -131,3 +131,130 @@ fn copy_and_revers_of_the_old_look_know_what_they_can_paste() {
     run(&mut h, Command::CopyKeys);
     assert_eq!(able(&h), [true, false], "у сцены отражать нечего");
 }
+
+fn scroll(h: &mut Harness<App>, at: Pos2, up: f32) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, up),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    (0..2).for_each(|_| h.step());
+}
+
+fn row(h: &Harness<App>) -> f32 {
+    h.state().timeline_row()
+}
+
+#[test]
+fn the_wheel_left_of_the_splitter_scrolls_the_rows() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("колесо строк");
+    let mut h = with_model(&folder, Look::Legacy);
+    // Едут «показ», лицо и «тело», по шагу в три строки: дальше последней не уйти.
+    h.state_mut().studio_mut().model_mut().unwrap().open.fill(true);
+    (0..2).for_each(|_| h.step());
+    let far = |h: &Harness<App>| h.state().studio().project.camera_now.distance;
+    let before = far(&h);
+    for at in [pos2(200.0, 300.0), pos2(20.0, 20.0), pos2(300.0, 930.0)] {
+        scroll(&mut h, at, -1.0);
+        assert_eq!((row(&h), far(&h)), (3.0, before), "вниз над {at:?}");
+        scroll(&mut h, at, 1.0);
+        assert_eq!(row(&h), 0.0, "вверх над {at:?}");
+    }
+    (0..9).for_each(|_| scroll(&mut h, pos2(200.0, 300.0), -1.0));
+    assert_eq!(row(&h), 8.0, "на месте первой едущей строки — последняя");
+    scroll(&mut h, pos2(700.0, 930.0), 1.0);
+    assert_eq!((row(&h), far(&h)), (8.0, before + 6.0), "справа колесо у камеры");
+}
+
+#[test]
+fn a_box_of_the_old_timeline_starts_on_a_key_too() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("рамка с ключа");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    write(&mut h, 9.0);
+    let cells = h.get_by_role_and_label(Role::Unknown, "шкала кадров").rect();
+    let at = |frame: f32, row: f32| cells.left_top() + vec2((frame + 0.8) * 13.0, (row + 0.5) * 14.0);
+    pull(&mut h, at(5.0, 0.0), at(10.0, 1.0));
+    assert_eq!((chosen(&h, Channel::Bone(0)), chosen(&h, Channel::Show)), (vec![5, 9], vec![5, 9]));
+    // С выбранного ключа, как и раньше, ключи едут.
+    pull(&mut h, at(9.0, 0.0), at(11.0, 0.0));
+    assert_eq!(chosen(&h, Channel::Bone(0)), [7, 11]);
+}
+
+#[test]
+fn a_touched_control_of_the_old_look_lights_its_row() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("подсветка строк");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let (path, ctx) = (shield(&folder), h.ctx.clone());
+    h.state_mut().open_file(&path, &ctx);
+    wait(&mut h);
+    let id = h.state().studio().accessory.unwrap();
+    let rows = |h: &Harness<App>| h.state().studio().stage_rows.clone();
+    assert_eq!(rows(&h), [Channel::Accessory(id)], "загруженный аксессуар");
+    enter(&mut h, "место X", "3");
+    assert_eq!(rows(&h), [Channel::Camera]);
+    enter(&mut h, "свет R", "100");
+    assert_eq!(rows(&h), [Channel::Light]);
+    enter(&mut h, "дальность теней", "5000");
+    assert_eq!(rows(&h), [Channel::Shadow]);
+    enter(&mut h, "аксессуар X", "2");
+    assert_eq!(rows(&h), [Channel::Accessory(id)]);
+    enter(&mut h, "угол обзора", "40");
+    assert_eq!(rows(&h), [Channel::Camera]);
+    click(&mut h, "способ 2");
+    assert_eq!(rows(&h), [Channel::Shadow]);
+    click(&mut h, "сверху");
+    assert_eq!(rows(&h), [Channel::Camera]);
+    // Уже подсвеченная строка остаётся среди прочих.
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Camera, Channel::Light];
+    scroll(&mut h, pos2(900.0, 400.0), 1.0);
+    enter(&mut h, "свет G", "90");
+    assert_eq!(rows(&h), [Channel::Camera, Channel::Light]);
+    // Правая кнопка крутит камеру, средняя сдвигает её молча.
+    for (button, lit) in [(egui::PointerButton::Middle, Channel::Light), (egui::PointerButton::Secondary, Channel::Camera)] {
+        h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+        let from = pos2(900.0, 400.0);
+        for (at, pressed) in [(from, true), (from + vec2(40.0, 30.0), true), (from + vec2(40.0, 30.0), false)] {
+            h.hover_at(at);
+            if at == from || !pressed {
+                h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+            }
+            h.step();
+        }
+        assert_eq!(rows(&h), [lit], "{button:?}");
+    }
+    // Значки подсвечивают уже нажатием: в углу картинки — то, что они двигают, лупа — всегда камеру.
+    let picture = h.state().picture().unwrap();
+    let sign = picture.right_bottom() - vec2(115.0, 26.0) * (picture.width() / 1141.0);
+    let press = |h: &mut Harness<App>, at: Pos2| {
+        h.hover_at(at);
+        h.step();
+        h.drag_at(at);
+        h.step();
+        h.drop_at(at);
+        (0..2).for_each(|_| h.step());
+    };
+    (0..2).for_each(|_| run(&mut h, Command::LocalAxes));
+    press(&mut h, sign);
+    assert_eq!(rows(&h), [Channel::Accessory(id)]);
+    press(&mut h, pos2(1584.0 - 48.0, picture.top() - 12.0));
+    assert_eq!(rows(&h), [Channel::Camera]);
+    // Кнопка «загрузить» и при отказе от выбора файла возвращает строку камеры.
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    run(&mut h, Command::LoadAccessory);
+    assert_eq!(rows(&h), [Channel::Camera]);
+    // Правя модель, камеру подсвечивает только колесо.
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    run(&mut h, Command::NextTarget);
+    run(&mut h, Command::ViewTop);
+    assert_eq!(rows(&h), [Channel::Light]);
+    scroll(&mut h, pos2(900.0, 400.0), 1.0);
+    assert_eq!(rows(&h), [Channel::Camera]);
+}

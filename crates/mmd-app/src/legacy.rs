@@ -2,7 +2,7 @@
 //! верх и левая часть отсчитываются от верхнего края, панели — от нижнего.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use mmd_scene::{BoneRef, Panel, Target};
+use mmd_scene::{BoneRef, Channel, Panel, Target};
 
 use crate::app::App;
 use crate::colors::Colors;
@@ -212,7 +212,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     view_panel(app, &mut c, x, h);
     c.origin = start;
 
-    pointer(app, c.ui, l + 11.0, h);
+    pointer(app, c.ui, l + 2.0, h);
 
     // Строки состояния у MMD нет: пока что-то читается, ждёт указатель мыши.
     if app.busy().is_some() {
@@ -221,7 +221,8 @@ fn window(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Колесо справа от разделителя приближает камеру над любой панелью, а правый двойной щелчок
+/// Колесо справа от левого края разделителя приближает камеру над любой панелью, а слева листает строки
+/// шкалы. Правый двойной щелчок
 /// по панелям снизу переводит от модели к камере и обратно.
 fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
     let origin = ui.max_rect().min;
@@ -232,6 +233,8 @@ fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
     }
     if at.x > origin.x + x {
         crate::view::wheel(app, ui);
+    } else {
+        app.timeline.wheel(ui);
     }
     let twice = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Secondary));
     if twice && at.y > origin.y + h - 158.0 && app.play.is_none() {
@@ -454,6 +457,9 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
     for (i, centre) in [at, m].into_iter().enumerate() {
         let id = egui::Id::unique(("значок камеры", i));
         let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
+        if response.contains_pointer() && c.ui.input(|i| i.pointer.primary_pressed()) {
+            crate::view::touch_camera(app);
+        }
         if response.dragged() && !crate::view::refuses(app) {
             let (delta, keys) = c.ui.input(|i| (i.pointer.delta(), i.modifiers));
             let pace = crate::view::pace(keys);
@@ -511,9 +517,14 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         let free = app.studio.project.camera_now.follow.is_none();
         let pulled = c.grip(t!("расстояние"), c.at(x + 579.0, y + 5.0, 36.0, 21.0), t!("даль"), Color32::BLACK, free);
         app.studio.project.camera_now.distance -= pulled * 0.1;
+        let mut touched = changed || pulled != 0.0;
         let distance = if free { -app.studio.project.camera_now.distance } else { 0.0 };
         if let Some(v) = c.number(t!("расстояние"), c.at(x + 616.0, y + 11.0, 53.0, 14.0), distance, 2, free) {
             app.studio.project.camera_now.distance = -v;
+            touched = true;
+        }
+        if touched {
+            crate::view::touch_camera(app);
         }
     }
     if changed && stage {
@@ -788,21 +799,27 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
     if side.show(app, c, h, c.colors.camera(), t!("камера"), t!("камера")) {
         return;
     }
+    // Всё, кроме «записать», подсвечивает строку камеры.
+    let mut touched = false;
     if c.button(c.at(368.0, h - 139.0, 70.0, 23.0), t!("сбросить"), false, true).clicked() {
         app.studio.edit(|s| s.project.camera_now = mmd_scene::CameraValue::default());
+        touched = true;
     }
     let flat = app.studio.project.camera_now.flat;
     if c.button(c.at(443.0, h - 139.0, 65.0, 23.0), t!("перспект."), !flat, true).clicked() {
         app.studio.project.camera_now.flat = !flat;
+        touched = true;
     }
     c.text_in(368.0, h - 110.0, 100.0, t!("угол обзора"));
     let fov = app.studio.project.camera_now.fov;
     if let Some(v) = c.number(t!("угол обзора"), c.at(477.0, h - 111.0, 30.0, 14.0), fov, 0, true) {
         app.studio.project.camera_now.fov = v.clamp(1.0, 125.0);
+        touched = true;
     }
     if let (_, Some(v)) = c.slider(t!("угол обзора, ползунок"), c.at(362.0, h - 98.0, 151.0, 20.0), fov, (1.0, 125.0), 2, true)
     {
         app.studio.project.camera_now.fov = v.round();
+        touched = true;
     }
     c.text_in(368.0, h - 69.0, 138.0, t!("за какой костью"));
     let follow = app.studio.project.camera_now.follow;
@@ -816,6 +833,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
             BoneRef { model: m.id, bone: m.asset.bone("センター").unwrap_or(0) }
         });
         app.hold_camera(to);
+        touched = true;
     }
     let bones: Vec<String> = follow
         .and_then(|f| app.studio.project.model(f.model))
@@ -825,6 +843,10 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
         && let Some(f) = &mut app.studio.project.camera_now.follow
     {
         f.bone = i;
+        touched = true;
+    }
+    if touched {
+        crate::view::touch_camera(app);
     }
     if c.button(c.at(463.0, h - 40.0, 45.0, 33.0), t!("записать"), false, app.play.is_none()).clicked() {
         app.register_main();
@@ -836,6 +858,7 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
     if side.show(app, c, h, c.colors.light(), t!("правка света"), t!("свет")) {
         return;
     }
+    let before = app.studio.project.light_now;
     for (i, name) in ["R", "G", "B"].into_iter().enumerate() {
         let y = h - 140.0 + 18.0 * i as f32;
         c.text(520.0, y + 2.0, name);
@@ -862,8 +885,12 @@ fn light_panel(app: &mut App, c: &mut Classic, h: f32) {
             app.studio.project.light_now.direction[i] = v.clamp(-1.0, 1.0);
         }
     }
-    if c.button(c.at(542.0, h - 26.0, 50.0, 20.0), t!("сбросить"), false, true).clicked() {
+    let reset = c.button(c.at(542.0, h - 26.0, 50.0, 20.0), t!("сбросить"), false, true).clicked();
+    if reset {
         app.studio.edit(|s| s.project.light_now = Default::default());
+    }
+    if reset || app.studio.project.light_now != before {
+        app.studio.touch_row(Channel::Light);
     }
     if c.button(c.at(608.0, h - 26.0, 75.0, 20.0), t!("записать"), false, app.play.is_none()).clicked() {
         app.studio.edit(|s| s.register_light());
@@ -879,16 +906,19 @@ fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
     for (i, (x, text)) in [(706.0, t!("без")), (763.0, t!("способ 1")), (820.0, t!("способ 2"))].into_iter().enumerate() {
         if c.button(c.at(x, h - 135.0, 54.0, 22.0), text, usize::from(shadow.mode) == i, true).clicked() {
             app.studio.project.shadow_now.mode = i as u8;
+            app.studio.touch_row(Channel::Shadow);
         }
     }
     c.text_in(708.0, h - 97.0, 120.0, t!("дальность теней"));
     if let Some(v) = c.number(t!("дальность теней"), c.at(836.0, h - 100.0, 32.0, 14.0), shadow.range(), 0, true) {
         app.studio.project.shadow_now.set_range(v);
+        app.studio.touch_row(Channel::Shadow);
     }
     if let (_, Some(v)) =
         c.slider(t!("дальность теней, ползунок"), c.at(704.0, h - 80.0, 170.0, 25.0), shadow.range(), (0.0, 9999.0), 11, true)
     {
         app.studio.project.shadow_now.set_range(v.round());
+        app.studio.touch_row(Channel::Shadow);
     }
     c.text_in(708.0, h - 55.0, 60.0, t!("подробно"));
     c.ui.painter().text(c.origin + vec2(872.0, h - 48.0), Align2::RIGHT_CENTER, t!("далеко"), theme::classic(12.0), c.colors.text());
@@ -908,7 +938,7 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     let ids: Vec<_> = list.iter().map(|a| a.id).collect();
     if let Some(i) = c.combo(t!("аксессуар"), c.at(886.0, h - 140.0, 125.0, 21.0), &names, index, true) {
         app.studio.accessory = Some(ids[i]);
-        app.studio.stage_rows = vec![mmd_scene::Channel::Accessory(ids[i])];
+        app.studio.stage_rows = vec![Channel::Accessory(ids[i])];
     }
     press(app, c, c.at(886.0, h - 116.0, 60.0, 18.0), t!("загрузить"), C::LoadAccessory);
     press(app, c, c.at(952.0, h - 116.0, 60.0, 18.0), t!("удалить"), C::DeleteAccessory);
@@ -924,9 +954,11 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
         now.shadow = !now.shadow;
     }
     if c.button(c.at(1017.0, h - 113.0, 53.0, 17.0), t!("слож."), additive, true).clicked()
-        && let Some(a) = id.and_then(|id| app.studio.project.accessory_mut(id))
+        && let Some(id) = id
+        && let Some(a) = app.studio.project.accessory_mut(id)
     {
         a.additive = !additive;
+        app.studio.touch_row(Channel::Accessory(id));
     }
     let models = &app.studio.project.models;
     let mut names = vec![t!("земля").to_owned()];
@@ -972,7 +1004,10 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     if let Some(v) = field(c, t!("прозрачность аксессуара"), c.at(958.0, h - 30.0, 48.0, 14.0), now.opacity, 2) {
         now.opacity = v.clamp(0.0, 1.0);
     }
-    if now != before && able {
+    if now != before
+        && let Some(id) = id.filter(|_| able)
+    {
+        app.studio.touch_row(Channel::Accessory(id));
         app.studio.edit(|s| {
             if let Some(a) = s.accessory.and_then(|id| s.project.accessory_mut(id)) {
                 a.now = now;
