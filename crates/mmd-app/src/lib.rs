@@ -26,6 +26,8 @@ mod lips;
 mod mapping;
 mod media;
 mod modern;
+mod picker;
+mod pictures;
 mod report;
 mod rig;
 mod run;

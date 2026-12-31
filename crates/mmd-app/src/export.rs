@@ -63,20 +63,9 @@ fn whole(app: &App, [w, h]: [u32; 2]) -> Result<RenderTarget, String> {
 pub fn picture(app: &mut App, path: &Path) -> Result<(), String> {
     let [w, h] = app.studio.project.settings.size;
     let target = whole(app, [w, h])?;
-    let solid = |e: &std::ffi::OsStr| ["jpg", "jpeg", "bmp"].iter().any(|s| e.eq_ignore_ascii_case(s));
-    // Как MMD: на месте фона — прозрачность. JPEG и BMP её не знают.
-    let transparent = !path.extension().is_some_and(solid);
-    let image = frame(app, &target, transparent)?;
-    let done = match path.extension() {
-        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
-            let file = std::fs::File::create(path).map_err(|e| t!("не удалось сохранить: {}", e))?;
-            let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 95).encode_image(&rgb)
-        }
-        _ if transparent => image.save(path),
-        _ => image::DynamicImage::ImageRgba8(image).to_rgb8().save(path),
-    };
-    done.map_err(|e| t!("не удалось сохранить: {}", e))
+    // Как MMD: на месте фона — прозрачность, если файл её хранит.
+    let image = frame(app, &target, crate::pictures::keeps_alpha(path))?;
+    crate::pictures::write(image, path)
 }
 
 /// Чем сжать видео.

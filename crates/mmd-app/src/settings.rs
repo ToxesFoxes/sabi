@@ -60,6 +60,9 @@ pub struct Settings {
     pub window: Option<Place>,
     /// Размер картинки прежнего вида.
     pub screen: [u32; 2],
+    /// Прежний вид: открыто ли отдельное окно и стоит ли оно поверх других.
+    pub separate: bool,
+    pub on_top: bool,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
 }
@@ -92,6 +95,8 @@ impl Default for Settings {
             layouts: Default::default(),
             window: None,
             screen: [640, 360],
+            separate: false,
+            on_top: false,
             welcomed: false,
         }
     }

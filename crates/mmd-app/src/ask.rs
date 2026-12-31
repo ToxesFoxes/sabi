@@ -103,6 +103,9 @@ impl App {
             if let Ask::Terms(id) = ask {
                 self.studio.remove_model(id);
                 self.jump = true;
+            } else if let Ask::Go(After::Open(_)) = ask {
+                // Вместе с брошенным проектом MMD забывает и остальные брошенные файлы.
+                self.dropped.clear();
             }
             return;
         }

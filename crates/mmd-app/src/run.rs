@@ -1,7 +1,5 @@
 //! Исполнение команд, их доступность и галочки в меню.
 
-use std::path::PathBuf;
-
 use eframe::egui;
 use mmd_scene::{Channel, Panel, PhysicsMode, Pivot, Project, RangeKind, Target};
 
@@ -71,51 +69,6 @@ impl App {
         }
     }
 
-    /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
-    pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
-        if self.headless {
-            return None;
-        }
-        let mut dialog = sabi_ui::files::FileDialog::new().set_title(title).add_filter(title, extensions);
-        if let Some(folder) = self.settings.folders.get(kind).filter(|f| self.settings.same_folder && f.is_dir()) {
-            dialog = dialog.set_directory(folder);
-        }
-        let path = dialog.pick_file()?;
-        self.keep_folder(kind, &path);
-        Some(path)
-    }
-
-    pub(crate) fn pick_new(&mut self, kind: &str, title: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
-        if self.headless {
-            return self.answer.take();
-        }
-        let mut dialog = sabi_ui::files::FileDialog::new().set_title(title).set_file_name(name);
-        for extension in extensions {
-            dialog = dialog.add_filter(extension.to_uppercase(), &[*extension]);
-        }
-        if let Some(folder) = self.settings.folders.get(kind).filter(|f| f.is_dir()) {
-            dialog = dialog.set_directory(folder);
-        }
-        let mut path = dialog.save_file()?;
-        if path.extension().is_none() {
-            path.set_extension(extensions[0]);
-        }
-        self.keep_folder(kind, &path);
-        Some(path)
-    }
-
-    /// Указать файл вместо того, которого не нашёл проект.
-    pub(crate) fn pick_missing(&mut self, accessory: bool, name: &str) -> Option<PathBuf> {
-        let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
-        self.pick(if accessory { "accessory" } else { "model" }, name, kinds)
-    }
-
-    fn keep_folder(&mut self, kind: &str, path: &std::path::Path) {
-        if let Some(folder) = path.parent() {
-            self.settings.folders.insert(kind.to_owned(), folder.to_owned());
-        }
-    }
-
     pub(crate) fn save(&mut self, new_name: bool) -> bool {
         let path = match (&self.path, new_name) {
             (Some(path), false) => Some(path.clone()),
@@ -150,7 +103,12 @@ impl App {
                     self.open_project(&path, ctx);
                 }
             }
-            After::Open(path) => self.open_project(&path, ctx),
+            After::Open(path) => {
+                if self.is_legacy() {
+                    self.keep_dropped("pmm", &path);
+                }
+                self.open_project(&path, ctx);
+            }
             After::Exit => {
                 self.leaving = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -432,6 +390,13 @@ impl App {
     }
 }
 
+/// Записать модель как PMD. Возвращает, что в него не поместилось.
+fn save_pmd(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, String> {
+    let (pmd, lost) = mmd_format::pmd::from_pmx(pmx)?;
+    mmd_format::write_file(path, &pmd.to_bytes()).map_err(|e| e.to_string())?;
+    Ok(lost)
+}
+
 fn flip(value: &mut bool) {
     *value = !*value;
 }
@@ -645,17 +610,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::DeleteBrows => app.studio.edit(|s| s.delete_panel_keys(Panel::Brow)),
         C::LipSync => {
             if let Some(path) = app.pick("vsq", t!("движения губ по файлу VSQ"), &["vsq", "mid"]) {
-                match crate::lips::load(&path) {
-                    Ok(_) if legacy && crate::lips::lacks(&app.studio).is_some() => {
-                        let sound = crate::lips::lacks(&app.studio).unwrap_or_default();
-                        app.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
-                    }
-                    Ok(notes) => {
-                        let count = app.studio.edit(|s| crate::lips::apply(s, &notes));
-                        app.say(t!("поставлено ключей рта: {}", count));
-                    }
-                    Err(e) => app.fail(e),
-                }
+                app.load_lips(&path);
             }
         }
         C::ShiftLips => app.dialogs.push(Dialog::ShiftLips(0)),
@@ -723,9 +678,19 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("model", t!("сохранить модель как"), &name, &["pmx"])
                 && let Some(m) = app.studio.model()
             {
-                match m.asset.pmx.save(&path) {
-                    Ok(()) => app.enhanced = false,
-                    Err(e) => app.fail(t!("не удалось сохранить: {}", e)),
+                let pmx = &m.asset.pmx;
+                // Прежний вид пишет PMD, как MMD, если не выбран PMX.
+                let whole = !legacy || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx"));
+                let written = if whole { pmx.save(&path).map(|()| Vec::new()).map_err(|e| e.to_string()) } else { save_pmd(pmx, &path) };
+                match written {
+                    Ok(lost) => {
+                        app.enhanced = false;
+                        if !lost.is_empty() {
+                            let lost = lost.iter().map(|l| crate::i18n::dynamic(l)).collect::<Vec<_>>().join("\n");
+                            app.inform(C::SaveModel.label(), format!("{}\n{lost}", t!("В этот формат поместилось не всё:")));
+                        }
+                    }
+                    Err(e) => app.fail(t!("не удалось сохранить: {}", crate::i18n::dynamic(&e))),
                 }
             }
         }

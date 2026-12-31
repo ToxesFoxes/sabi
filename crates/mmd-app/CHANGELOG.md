@@ -7,6 +7,11 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The picture size is remembered between runs and by "new"; a fresh start gives 640×360, as in MikuMikuDance. A size the graphics card cannot draw is refused with a message.
 - While the scene plays, the menu of the old look closes only what MikuMikuDance closes: view, physics, frame rate, background and other switches work during playback.
 - Loading sound or a background picture or video and changing the edge thickness count as unsaved changes. Leaving with an unsaved enhanced model asks one question, not two.
+- File windows of the old look have MikuMikuDance's titles and file types with "All Files", open in its `UserFile` folders, keep the last folder only when told to, and do not suggest a name when saving.
+- Pictures can be saved as BMP (the default in the old look), JPEG, PNG, DDS, DIB, PFM and HDR, and all of these and TGA can be the background.
+- The old look saves an enhanced model as PMD, as MikuMikuDance does, and lists what did not fit; PMX is still offered.
+- A `.vsq` file dropped on the window starts lip sync. Dropped files are opened one by one, and "Cancel" on the question about the project skips the rest.
+- The separate window and "to the fore" come back after a restart.
 - Random blinking for a model without the blink morph says so at once instead of opening its window.
 
 ## 0.1.1 — 2026-12-30

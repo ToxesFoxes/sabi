@@ -101,6 +101,8 @@ pub struct App {
     pub(crate) job: Option<Job>,
     /// Что загрузить, когда освободится чтение.
     waiting: VecDeque<(PathBuf, bool)>,
+    /// Брошенные в окно файлы, до которых ещё не дошла очередь.
+    pub(crate) dropped: VecDeque<PathBuf>,
     /// Последнее сообщение и когда оно показано.
     pub(crate) notice: Option<(String, Instant)>,
     now: Option<Now>,
@@ -174,6 +176,7 @@ impl App {
             dialogs: Vec::new(),
             job: None,
             waiting: VecDeque::new(),
+            dropped: VecDeque::new(),
             notice: None,
             now: None,
             awake: now,
@@ -203,6 +206,9 @@ impl App {
             app.colors = Some(near).filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
         }
         app.recall_size();
+        if app.is_legacy() {
+            (app.view.separate, app.view.on_top) = (app.settings.separate, app.settings.on_top);
+        }
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
         }
@@ -290,6 +296,7 @@ impl App {
             "vmd" => self.load_motion(path),
             "vpd" => self.load_pose(path),
             "wav" => self.load_sound(path),
+            "vsq" if self.is_legacy() => self.load_lips(path),
             "fx" | "fxsub" => self.give_effect(path),
             "emm" => self.read_effects(path),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
@@ -532,6 +539,9 @@ impl App {
 
     pub(crate) fn load_pose(&mut self, path: &Path) {
         self.touch(path);
+        if self.studio.target == Target::Stage && self.is_legacy() {
+            return self.inform(t!("открыть позу"), t!("Модель не выбрана: позу загрузить некому!"));
+        }
         if self.studio.target == Target::Stage {
             return self.fail(t!("сначала выберите модель"));
         }
@@ -545,6 +555,25 @@ impl App {
             }
             Err(e) => self.fail(crate::i18n::dynamic(&e)),
         }
+    }
+
+    /// Поставить модели движения губ по файлу VSQ.
+    pub(crate) fn load_lips(&mut self, path: &Path) {
+        self.touch(path);
+        if self.studio.model().is_none() {
+            return self.inform(t!("открыть файл vsq"), t!("Модель не выбрана: губы синхронизировать не у кого!"));
+        }
+        let notes = match crate::lips::load(path) {
+            Ok(notes) => notes,
+            Err(e) => return self.fail(e),
+        };
+        if self.is_legacy()
+            && let Some(sound) = crate::lips::lacks(&self.studio)
+        {
+            return self.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
+        }
+        let count = self.studio.edit(|s| crate::lips::apply(s, &notes));
+        self.say(t!("поставлено ключей рта: {}", count));
     }
 
     pub(crate) fn load_sound(&mut self, path: &Path) {
@@ -1081,12 +1110,40 @@ impl App {
 
     pub(crate) fn drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if self.is_legacy() {
+            self.dropped.extend(dropped);
+            return self.next_dropped(ctx);
+        }
         for path in dropped {
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {
                 self.ask_then(crate::dialogs::After::Open(path), ctx);
             } else {
                 self.open_file(&path, ctx);
             }
+        }
+    }
+
+    /// Как MMD: брошенные файлы открываются по одному, каждый ждёт, пока прочитан прошлый и закрыт вопрос о нём.
+    /// Чего программа не открывает, то она молча пропускает.
+    fn next_dropped(&mut self, ctx: &egui::Context) {
+        while !self.is_loading() && !self.dialogs.iter().any(|d| d.waits(true)) {
+            let Some(path) = self.dropped.pop_front() else { return };
+            let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let kind = match extension.as_str() {
+                "pmm" => {
+                    self.ask_then(crate::dialogs::After::Open(path), ctx);
+                    continue;
+                }
+                "pmx" | "pmd" => "model",
+                "x" | "vac" => "accessory",
+                "vpd" if self.studio.target == Target::Stage => "",
+                "vpd" | "vmd" | "wav" => extension.as_str(),
+                "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" | "png" | "jpg" | "jpeg" | "bmp" | "tga" => "back",
+                "vsq" | "oni" | "fx" | "fxsub" | "emm" => "",
+                _ => continue,
+            };
+            self.keep_dropped(kind, &path);
+            self.open_file(&path, ctx);
         }
     }
 
@@ -1209,6 +1266,7 @@ impl eframe::App for App {
         }
         if self.is_legacy() {
             self.settings.screen = self.studio.project.settings.size;
+            (self.settings.separate, self.settings.on_top) = (self.view.separate, self.view.on_top);
         }
         // Пока тянут границу или ползунок, настройки меняются каждый кадр: в файл уходит итог.
         if !pressed || ctx.input(|i| i.viewport().close_requested()) {
