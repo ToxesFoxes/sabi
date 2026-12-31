@@ -470,4 +470,51 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_gravity(
     return MMD_ANIM_BULLET_OK;
 }
 
+// Sabi: impulse morphs of PMX 2.1.
+mmd_anim_bullet_status mmd_anim_bullet_world_push_rigidbody(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t local,
+    const float impulse[3],
+    const float torque[3]) {
+    if (!world || !impulse || !torque) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or input buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    btRigidBody &body = *world->rigidbodies[static_cast<size_t>(index)].body;
+    btVector3 push(impulse[0], impulse[1], impulse[2]);
+    btVector3 turn(torque[0], torque[1], torque[2]);
+    if (local) {
+        push = body.getWorldTransform().getBasis() * push;
+        turn = body.getWorldTransform().getBasis() * turn;
+    }
+    body.applyCentralImpulse(push);
+    body.applyTorqueImpulse(turn);
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_stop_rigidbody(
+    mmd_anim_bullet_world *world,
+    int32_t index) {
+    if (!world) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    btRigidBody &body = *world->rigidbodies[static_cast<size_t>(index)].body;
+    const btVector3 zero(0.0f, 0.0f, 0.0f);
+    body.setLinearVelocity(zero);
+    body.setAngularVelocity(zero);
+    body.setInterpolationLinearVelocity(zero);
+    body.setInterpolationAngularVelocity(zero);
+    body.setInterpolationWorldTransform(body.getWorldTransform());
+    body.clearForces();
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
 }

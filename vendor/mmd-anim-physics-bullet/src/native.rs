@@ -370,6 +370,32 @@ impl BulletWorld {
             ffi::mmd_anim_bullet_world_set_gravity(self.raw.as_ptr(), gravity.as_ptr())
         })
     }
+
+    /// Sabi: add an impulse and a torque impulse, in the world axes or in those of the body.
+    pub fn push_rigidbody(
+        &mut self,
+        handle: RigidBodyHandle,
+        local: bool,
+        impulse: [f32; 3],
+        torque: [f32; 3],
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_push_rigidbody(
+                self.raw.as_ptr(),
+                handle.0,
+                i32::from(local),
+                impulse.as_ptr(),
+                torque.as_ptr(),
+            )
+        })
+    }
+
+    /// Sabi: take away the velocities and forces of a body.
+    pub fn stop_rigidbody(&mut self, handle: RigidBodyHandle) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_stop_rigidbody(self.raw.as_ptr(), handle.0)
+        })
+    }
 }
 
 impl Drop for BulletWorld {
@@ -486,6 +512,14 @@ mod ffi {
         ) -> i32;
         pub fn mmd_anim_bullet_world_set_gravity(world: *mut World, gravity_xyz: *const f32)
         -> i32;
+        pub fn mmd_anim_bullet_world_push_rigidbody(
+            world: *mut World,
+            index: i32,
+            local: i32,
+            impulse: *const f32,
+            torque: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_stop_rigidbody(world: *mut World, index: i32) -> i32;
     }
 }
 

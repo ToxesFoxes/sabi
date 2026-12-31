@@ -10,7 +10,7 @@ pub mod soft;
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use mmd_anim_physics_bullet::{BulletWorld, RigidBodyDesc, RigidBodyHandle, RigidBodyShape, SixDofSpringJointDesc, Transform};
-use mmd_format::pmx::{BodyMode, BodyShape, Pmx};
+use mmd_format::pmx::{BodyMode, BodyShape, MorphOffsets, Pmx};
 use pmx_anim::Staged;
 
 /// Шаг расчёта, секунды. Мельче кадра: цепочки лёгких тел на тугих соединениях
@@ -19,6 +19,8 @@ pub const STEP: f32 = 1.0 / 120.0;
 /// Больше стольких шагов за один вызов не делается: если кадр рисовался долго,
 /// физика отстаёт, а не подвешивает программу.
 const MAX_STEPS: usize = 8;
+/// Через сколько шагов повторяются толчки импульсных морфов.
+const PUSH_EVERY: usize = 2;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
 pub(crate) const GRAVITY: f32 = 9.8 * 10.0;
 
@@ -70,6 +72,41 @@ pub struct World {
     pub fit: bool,
     /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
     pub pull: Option<f32>,
+    /// Толчки импульсных морфов первой модели: тела получают их шестьдесят раз в секунду.
+    pub pushes: Vec<Push>,
+    /// Сколько шагов сделано с тех пор, как тела стояли на местах.
+    beat: usize,
+}
+
+/// Толчок одного тела: в осях мира и в осях самого тела, сдвиг и поворот.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Push {
+    pub body: usize,
+    pub world: [Vec3; 2],
+    pub own: [Vec3; 2],
+    /// Вместо толчка остановить тело.
+    pub stop: bool,
+}
+
+/// Толчки от импульсных морфов с такими весами (группы уже раскрыты). Пустая строка морфа останавливает тело.
+pub fn pushes(pmx: &Pmx, weights: &[f32]) -> Vec<Push> {
+    let mut all: Vec<Push> = Vec::new();
+    for (morph, &weight) in pmx.morphs.iter().zip(weights) {
+        let (MorphOffsets::Impulse(rows), true) = (&morph.offsets, weight != 0.0 && weight.is_finite()) else { continue };
+        for row in rows.iter().filter(|r| finite(&r.velocity) && finite(&r.torque)) {
+            let Ok(body) = usize::try_from(row.rigid_body) else { continue };
+            let place = all.iter().position(|p| p.body == body).unwrap_or_else(|| {
+                all.push(Push { body, ..Push::default() });
+                all.len() - 1
+            });
+            let push = &mut all[place];
+            let [linear, turn] = if row.local { &mut push.own } else { &mut push.world };
+            *linear += Vec3::from(row.velocity) * weight;
+            *turn += Vec3::from(row.torque) * weight;
+            push.stop |= row.velocity == [0.0; 3] && row.torque == [0.0; 3];
+        }
+    }
+    all
 }
 
 fn rotation(euler: [f32; 3]) -> Quat {
@@ -159,6 +196,8 @@ impl World {
             floor: floor.then_some(0),
             fit: true,
             pull: None,
+            pushes: Vec::new(),
+            beat: 0,
         };
         world.set_gravity([0.0, -GRAVITY, 0.0]);
         world
@@ -294,7 +333,7 @@ impl World {
         for (model, bones) in bones.iter().enumerate().take(self.models.len()) {
             self.place(model, bones);
         }
-        self.pending = 0.0;
+        (self.pending, self.beat) = (0.0, 0);
     }
 
     /// Поставить тела одной модели по костям.
@@ -349,6 +388,11 @@ impl World {
                     }
                 }
             }
+            // PMX Editor толкает тела перед каждым своим шагом, а его шаг — одна шестидесятая секунды.
+            if self.beat.is_multiple_of(PUSH_EVERY) {
+                self.push();
+            }
+            self.beat = self.beat.wrapping_add(1);
             if let Some(world) = &mut self.physics {
                 // Ноль подшагов: Bullet делает ровно один шаг заданной длины.
                 let _ = world.step_with_fixed_substep(STEP, 0, STEP);
@@ -363,6 +407,20 @@ impl World {
             }
         }
         steps
+    }
+
+    fn push(&mut self) {
+        let (Some(world), Some(group)) = (&mut self.physics, self.models.first()) else { return };
+        for push in &self.pushes {
+            let Some(body) = group.bodies.get(push.body).and_then(Option::as_ref) else { continue };
+            if push.stop {
+                let _ = world.stop_rigidbody(body.handle);
+                continue;
+            }
+            for (local, [linear, turn]) in [(false, push.world), (true, push.own)] {
+                let _ = world.push_rigidbody(body.handle, local, linear.to_array(), turn.to_array());
+            }
+        }
     }
 
     /// Вернуть к паре тела, которые вытянуло из запертого соединения.

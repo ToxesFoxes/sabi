@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: recording an AVI in the motion player asks for the compressor in the standard Windows dialog with every installed codec, as PMX Editor does; cancelling it cancels the recording.
+- Legacy look: a posed model saved with physics on keeps the bodies, joints and soft bodies where the physics put them; with physics off its bodies grow with the scaled bones. Impulse morphs push the bodies in the transform window and the motion player.
+- Flip morphs of PMX 2.1 work: the slider shows one of the listed morphs at a time.
 - Legacy look: the motion player smooths edges with 2, 4, 8 or 16 samples, whatever the video card supports, and accepts any edge size. Its AVI counter and captions look as in PMX Editor.
 - Legacy look: in the pose slider only ticked rows can be moved by hand and the window can be made lower. The morph sliders list the morphs of the display frames in their order, take typed values outside 0–1, and ignore dropped files that are not morph groups.
 - Legacy look, transform window: the bone trees show names, unfold and follow the bone chosen in the list as in PMX Editor, and "Auto update" of the lists works. IK chains are numbered in order, "Copy pose" always includes morphs, mirroring a pose keeps the scale of the other bone, morphs made from poses get numbered names, and losing the selection no longer clears it in the main window. The VMD motion list and the IK window can be stretched.

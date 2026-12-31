@@ -122,6 +122,18 @@ MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_set_gravity(
     mmd_anim_bullet_world *world,
     const float gravity_xyz[3]);
+// Sabi: impulse morphs of PMX 2.1.
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_push_rigidbody(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t local,
+    const float impulse[3],
+    const float torque[3]);
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_stop_rigidbody(
+    mmd_anim_bullet_world *world,
+    int32_t index);
 
 #ifdef __cplusplus
 }

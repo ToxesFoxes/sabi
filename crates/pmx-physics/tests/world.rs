@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
-use mmd_format::pmx::{BodyMode, BodyShape, Bone, Joint, Pmx, RigidBody};
+use mmd_format::pmx::{BodyMode, BodyShape, Bone, ImpulseOffset, Joint, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody};
 use pmx_anim::Rig;
-use pmx_physics::World;
+use pmx_physics::{World, pushes};
 
 /// Тело-шар без затухания, сталкивается со всеми группами.
 fn ball(position: [f32; 3], mode: BodyMode, bone: i32) -> RigidBody {
@@ -480,4 +480,52 @@ fn a_held_bone_does_not_fall() {
         world.advance(&bones, 1.0 / 60.0);
     }
     assert!(world.body(0).unwrap().w_axis.y < 5.0, "после включения тело падает");
+}
+
+/// Импульсный морф добавляет телу скорость каждую шестидесятую секунды, а пустая его строка останавливает тело.
+#[test]
+fn impulse_morphs_push_and_stop_bodies() {
+    let mut turned = ball([0.0, 10.0, 0.0], BodyMode::Dynamic, 0);
+    // Ось X самого тела смотрит вдоль минус Z мира.
+    turned.rotation = [0.0, std::f32::consts::FRAC_PI_2, 0.0];
+    let still = |x: f32| RigidBody { linear_damping: 0.0, position: [x, 10.0, 0.0], ..ball([0.0; 3], BodyMode::Dynamic, 0) };
+    let row = |rigid_body, local, velocity| ImpulseOffset { rigid_body, local, velocity, torque: [0.0; 3] };
+    let morph =
+        |rows| Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Other, offsets: MorphOffsets::Impulse(rows) };
+    let pmx = Pmx {
+        bones: vec![bone("корень", -1, [0.0; 3])],
+        rigid_bodies: vec![still(-20.0), RigidBody { linear_damping: 0.0, ..turned }, still(20.0), still(40.0)],
+        morphs: vec![
+            morph(vec![row(0, false, [2.0, 0.0, 0.0]), row(1, true, [2.0, 0.0, 0.0]), row(3, false, [0.0; 3]), row(9, false, [1.0; 3])]),
+            morph(vec![row(2, false, [0.0, 0.0, 4.0])]),
+        ],
+        ..Pmx::default()
+    };
+    let mass = pmx.rigid_bodies[0].mass;
+    let bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    world.set_gravity([0.0, -10.0, 0.0]);
+    world.pushes = pushes(&pmx, &[0.5, 0.0]);
+    assert_eq!(world.pushes.len(), 4);
+    let ticks = 30;
+    run(&mut world, &bones, ticks as f32 / 60.0);
+    // Толчок в половину веса; за n-й отрезок тело проходит путь со скоростью n толчков.
+    let far = 1.0 / mass * (ticks * (ticks + 1) / 2) as f32 / 60.0;
+    let gone = |body: usize| place(&world, body) - Vec3::from(pmx.rigid_bodies[body].position);
+    assert!((gone(0).x - far).abs() < far * 0.02, "{} вместо {far}", gone(0).x);
+    assert!((gone(1).z + far).abs() < far * 0.02 && gone(1).x.abs() < 0.01, "{}", gone(1));
+    assert!(gone(2).z == 0.0 && gone(2).y < -1.0, "морф с нулевым весом не толкает: {}", gone(2));
+    assert!(gone(3).y > -0.2, "останавливаемое тело почти не падает: {}", gone(3));
+    assert!(pushes(&pmx, &[0.0, 0.0]).is_empty());
+
+    // Момент раскручивает тело, а место его не трогает.
+    let mut spun = pmx.clone();
+    spun.morphs[1].offsets = MorphOffsets::Impulse(vec![ImpulseOffset { torque: [0.0, 0.05, 0.0], ..row(2, true, [0.0; 3]) }]);
+    world.reset(&bones);
+    world.set_gravity([0.0; 3]);
+    world.pushes = pushes(&spun, &[0.0, 1.0]);
+    run(&mut world, &bones, 0.25);
+    let turned = world.body(2).unwrap().transform_vector3(Vec3::X);
+    assert!(turned.z < -0.01 && turned.y.abs() < 1e-3, "{turned}");
+    assert!((place(&world, 2) - Vec3::from(pmx.rigid_bodies[2].position)).length() < 1e-3);
 }

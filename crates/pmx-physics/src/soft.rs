@@ -305,6 +305,11 @@ impl SoftWorld {
         }
     }
 
+    /// Вершины, которые ведёт ткань.
+    pub fn vertices(&self) -> impl Iterator<Item = usize> {
+        self.cloths.iter().flat_map(|cloth| cloth.node_of.iter().map(|(vertex, _)| *vertex))
+    }
+
     /// Поставить вершины модели туда, куда ушла ткань, и пересчитать их нормали.
     pub fn apply(&self, posed: &mut [Deformed]) {
         for cloth in &self.cloths {

@@ -440,9 +440,39 @@ fn led_by_physics(pmx: &Pmx, bone: usize) -> bool {
     !links.is_empty() && links.iter().all(|link| driven(link.bone))
 }
 
+/// То, что в показанной позе решает физика, а не кости.
+struct Led {
+    /// Тела и соединения. `None` — физика выключена, и они стоят на своих костях.
+    view: Option<Pmx>,
+    /// Вершины мягких тел.
+    soft: Vec<(usize, Deformed)>,
+}
+
+impl Led {
+    /// Поставить тела и соединения. Без физики тело растёт вместе со своей костью, а с нею размера не меняет.
+    fn put(&self, p: &mut Pmx, pose: &Pose) {
+        let Some(view) = &self.view else {
+            for body in &mut p.rigid_bodies {
+                let Some(bone) = usize::try_from(body.bone).ok().and_then(|b| pose.global.get(b)) else { continue };
+                let grown = [bone.x_axis, bone.y_axis, bone.z_axis].map(|axis| axis.truncate().length());
+                for (size, by) in body.size.iter_mut().zip(grown).filter(|(_, by)| (by - 1.0).abs() > 1e-4) {
+                    *size *= by;
+                }
+            }
+            return;
+        };
+        for (body, now) in p.rigid_bodies.iter_mut().zip(&view.rigid_bodies) {
+            (body.position, body.rotation) = (now.position, now.rotation);
+        }
+        for (joint, now) in p.joints.iter_mut().zip(&view.joints) {
+            (joint.position, joint.rotation) = (now.position, now.rotation);
+        }
+    }
+}
+
 /// Модель в показанной позе с обнулёнными морфами вершин; сами эти морфы пересчитаны под новую позу.
 /// `step` узнаёт, сколько морфов готово, и отвечает, продолжать ли.
-fn normalized(source: &Pmx, pose: &Pose, least: f32, step: impl Fn(usize) -> bool) -> Option<Pmx> {
+fn normalized(source: &Pmx, pose: &Pose, led: &Led, least: f32, step: impl Fn(usize) -> bool) -> Option<Pmx> {
     let vertex = |m: &pmx::Morph| matches!(m.offsets, MorphOffsets::Vertex(_));
     let mut bare = pose.clone();
     for (weight, _) in bare.morph_weights.iter_mut().zip(&source.morphs).filter(|(_, m)| vertex(m)) {
@@ -450,7 +480,12 @@ fn normalized(source: &Pmx, pose: &Pose, least: f32, step: impl Fn(usize) -> boo
     }
     let rest = pmx_anim::deform(source, &bare);
     let mut out = source.clone();
-    pose::bake(&mut out, &bare, &rest);
+    let mut posed = rest.clone();
+    for (vertex, now) in &led.soft {
+        posed[*vertex] = *now;
+    }
+    pose::bake(&mut out, &bare, &posed);
+    led.put(&mut out, &bare);
     for (index, morph) in source.morphs.iter().enumerate() {
         if !step(index) {
             return None;
@@ -1195,6 +1230,8 @@ impl App {
                 if let Some((world, _)) = &mut playback.physics {
                     world.set_gravity(self.settings.gravity);
                     (world.fit, world.pull) = (s.fit, s.pull.then_some(2.0));
+                    // Пока тела встают на места, импульсные морфы их не толкают.
+                    world.pushes = if again { Vec::new() } else { pmx_physics::pushes(pmx, staged.morph_weights()) };
                     if again {
                         world.reset(&bones);
                         // Проигрыватель даёт телам осесть, прежде чем показать первый кадр.
@@ -1548,7 +1585,7 @@ impl App {
     // ───────────────────────────── поза в модель ─────────────────────────────
 
     /// Модель в том виде, в каком она показана, вместе с морфами.
-    pub(super) fn posed_model(&self) -> Option<Pmx> {
+    pub fn posed_model(&self) -> Option<Pmx> {
         let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
         let pose = playback.pose.as_ref().filter(|pose| pose.global.len() == model.doc.pmx().bones.len())?;
         let mut out = model.doc.pmx().clone();
@@ -1556,7 +1593,21 @@ impl App {
             return None;
         }
         pose::bake(&mut out, pose, &playback.posed);
+        self.led()?.put(&mut out, pose);
         Some(out)
+    }
+
+    /// Что сейчас решает физика.
+    fn led(&self) -> Option<Led> {
+        let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
+        if !self.physics_enabled {
+            return Some(Led { view: None, soft: Vec::new() });
+        }
+        let revision = model.doc.revision();
+        let soft = playback.soft.as_ref().filter(|(_, built)| *built == revision);
+        let soft = soft.into_iter().flat_map(|(soft, _)| soft.vertices()).filter_map(|v| Some((v, *playback.posed.get(v)?))).collect();
+        let (bodies, joints) = shown_physics(model.doc.pmx(), Some(playback));
+        Some(Led { view: Some(Pmx { rigid_bodies: bodies.to_vec(), joints: joints.to_vec(), ..Pmx::default() }), soft })
     }
 
     /// То же, но морфы вершин остаются морфами: пересчитываются под позу. Счёт идёт в фоне, `then` получает готовую модель.
@@ -1564,6 +1615,7 @@ impl App {
         let Some((playback, model)) = self.playback.as_ref().zip(self.model.as_ref()) else { return };
         let source = model.doc.pmx().clone();
         let Some(pose) = playback.pose.clone().filter(|pose| pose.global.len() == source.bones.len()) else { return };
+        let Some(led) = self.led() else { return };
         let (done, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (sender, found) = channel();
         let total = source.morphs.len();
@@ -1574,7 +1626,7 @@ impl App {
                 !stop.load(Ordering::Relaxed)
             };
             // Окно могли закрыть вместе с программой: отдавать уже некому.
-            let _ = sender.send(normalized(&source, &pose, least, step));
+            let _ = sender.send(normalized(&source, &pose, &led, least, step));
         });
     }
 

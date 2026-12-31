@@ -152,7 +152,39 @@ pub struct Staged<'a> {
     morph_weights: Vec<f32>,
 }
 
+/// Морф-переключатель показывает ровно один из своих морфов — тот, до которого дошёл его вес, — и задаёт ему величину.
+/// Идут по порядку, сами и внутри групп, поэтому следующие видят работу предыдущих.
+fn flip(pmx: &Pmx, weights: &mut [f32]) {
+    let turn = |morph: usize, weight: f32, weights: &mut [f32]| {
+        let MorphOffsets::Flip(offsets) = &pmx.morphs[morph].offsets else { return };
+        if offsets.is_empty() || weight <= 0.0 || !weight.is_finite() {
+            return;
+        }
+        let place = if weight >= 1.0 { offsets.len() } else { ((offsets.len() + 1) as f32 * weight) as usize };
+        let Some(chosen) = place.checked_sub(1).and_then(|n| offsets.get(n)) else { return };
+        if let Some(target) = valid(chosen.morph, weights.len()) {
+            weights[target] = chosen.ratio;
+        }
+    };
+    for morph in 0..pmx.morphs.len().min(weights.len()) {
+        let weight = weights[morph];
+        turn(morph, weight, weights);
+        if let MorphOffsets::Group(offsets) = &pmx.morphs[morph].offsets {
+            for offset in offsets {
+                if let Some(member) = valid(offset.morph, pmx.morphs.len()) {
+                    turn(member, weight * offset.ratio, weights);
+                }
+            }
+        }
+    }
+}
+
 impl Staged<'_> {
+    /// Веса морфов с уже раскрытыми групповыми морфами.
+    pub fn morph_weights(&self) -> &[f32] {
+        &self.morph_weights
+    }
+
     /// Посчитать по порядку кости одной из двух очередей.
     fn run(&mut self, after_physics: bool) {
         let rig = self.rig;
@@ -437,6 +469,7 @@ impl Rig {
     }
 
     fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>) -> Staged<'_> {
+        flip(pmx, &mut morph_weights);
         // Групповой морф раздаёт свой вес составляющим морфам.
         let direct = morph_weights.clone();
         for (morph, &weight) in pmx.morphs.iter().zip(&direct) {

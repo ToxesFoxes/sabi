@@ -479,3 +479,29 @@ fn material_morphs_do_not_depend_on_their_order() {
     pmx.morphs.swap(0, 1);
     assert_eq!(made(&pmx), (material, tints));
 }
+
+#[test]
+fn a_flip_morph_shows_one_of_its_morphs() {
+    let mut pmx = chain();
+    let go = |morph, ratio| GroupOffset { morph, ratio };
+    let morph = |offsets| Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+    pmx.morphs = vec![
+        morph(MorphOffsets::Flip(vec![go(1, 0.5), go(2, 0.25), go(9, 1.0)])),
+        morph(MorphOffsets::Vertex(Vec::new())),
+        morph(MorphOffsets::Vertex(Vec::new())),
+        // Переключатель внутри группы получает её долю веса.
+        morph(MorphOffsets::Group(vec![go(0, 0.5)])),
+    ];
+    let rig = Rig::new(&pmx);
+    let shown = |weights: [f32; 4]| {
+        let all = rig.pose_shifted(&pmx, &[], &weights).morph_weights;
+        [all[1], all[2]]
+    };
+    assert_eq!(shown([0.0; 4]), [0.0; 2]);
+    // Трём морфам и пустому месту достаётся по четверти хода.
+    assert_eq!(shown([0.2, 0.0, 0.0, 0.0]), [0.0; 2]);
+    assert_eq!(shown([0.25, 0.0, 0.0, 0.0]), [0.5, 0.0]);
+    assert_eq!(shown([0.6, 0.0, 1.0, 0.0]), [0.0, 0.25], "величина задаётся, а не прибавляется");
+    assert_eq!(shown([1.0, 0.7, 0.0, 0.0]), [0.7, 0.0], "последнего морфа в модели нет");
+    assert_eq!(shown([0.0, 0.0, 0.0, 1.0]), [0.0, 0.25]);
+}

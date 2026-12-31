@@ -847,3 +847,88 @@ fn the_player_smooths_edges_as_the_video_card_can() {
         }
     }
 }
+
+/// Модель с вершинным морфом и мягким телом, свободным телом и морфом, который его толкает.
+fn physical(name: &str) -> Fixture {
+    Fixture::with(name, |p| {
+        p.header.version = 2.1;
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE;
+        p.soft_bodies.push(pmx::SoftBody { name: "ткань".into(), material: 0, ..pmx::SoftBody::default() });
+        p.rigid_bodies.push(RigidBody { bone: -1, position: [20.0, 60.0, 0.0], ..p.rigid_bodies[1].clone() });
+        p.joints.push(Joint { body_a: 2, body_b: -1, position: [20.0, 61.0, 0.0], ..Joint::default() });
+        let morph = |name: &str, offsets| Morph { name: name.into(), offsets, ..p.morphs[0].clone() };
+        let push = mmd_format::pmx::ImpulseOffset { rigid_body: 2, local: false, velocity: [3.0, 0.0, 0.0], torque: [0.0; 3] };
+        let row = mmd_format::pmx::VertexOffset { vertex: 0, offset: [0.0, 0.0, 1.0] };
+        let more = [morph("сдвиг", MorphOffsets::Vertex(vec![row])), morph("толчок", MorphOffsets::Impulse(vec![push]))];
+        p.morphs.extend(more);
+    })
+}
+
+#[test]
+fn a_posed_model_keeps_what_the_physics_did() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = physical("трансформации-тела");
+    let mut harness = transforming(&fixture);
+    let on = "Трансформации: Физика";
+    if !is_on(&harness, Role::Button, on) {
+        press(&mut harness, Role::Button, on);
+    }
+    let body = |harness: &Harness<'_, App>, body: usize| harness.state().transform().unwrap().shown_body(body).unwrap();
+    let fall = |harness: &mut Harness<'_, App>, to: f32| {
+        for _ in 0..100 {
+            if body(harness, 2)[1] < to {
+                break;
+            }
+            next_frame(harness, 1);
+        }
+    };
+    fall(&mut harness, 59.5);
+    assert!((body(&harness, 2)[0] - 20.0).abs() < 1e-3, "пока морф не включён, тело падает прямо");
+    harness.state_mut().transform_mut().unwrap().set_morph_weight(2, 1.0);
+    fall(&mut harness, 55.0);
+    let child = harness.state().transform().unwrap();
+    let (posed, falling) = (child.posed_model().unwrap(), body(&harness, 2));
+    assert!(falling[0] > 20.1 && falling[1] < 59.0, "{falling:?}");
+    assert_eq!(posed.rigid_bodies[2].position, falling);
+    assert_eq!(posed.rigid_bodies[1].position, body(&harness, 1));
+    let before = pmx(&harness).clone();
+    assert_eq!(posed.rigid_bodies[2].size, before.rigid_bodies[2].size);
+    assert!(posed.joints[1].position[1] < 59.0, "соединение едет за телом");
+    let sagged = |p: &Pmx| p.vertices[1].position[1] < before.vertices[1].position[1] - 0.1;
+    assert!(sagged(&posed), "{:?}", posed.vertices[1].position);
+
+    // С пересчётом морфов — то же самое.
+    let path = fixture.dir.join("posed.pmx");
+    harness.state_mut().transform_mut().unwrap().save_normalized(path.clone());
+    harness.run();
+    press_now(&mut harness, "OK");
+    recounted(&mut harness);
+    let saved = Pmx::load(&path).unwrap();
+    assert!(saved.rigid_bodies[2].position[1] < 59.0 && sagged(&saved));
+    let MorphOffsets::Vertex(rows) = &saved.morphs[1].offsets else { panic!("морф остался вершинным") };
+    assert_eq!(rows.len(), 1, "морф под тканью не теряется");
+}
+
+#[test]
+fn a_posed_model_grows_its_bodies_with_the_bones() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = physical("трансформации-рост");
+    let mut harness = transforming(&fixture);
+    let on = "Трансформации: Физика";
+    if is_on(&harness, Role::Button, on) {
+        press(&mut harness, Role::Button, on);
+    }
+    let name = format!("0 : {}", pmx(&harness).bones[0].name);
+    press(&mut harness, Role::ListBoxOption, &name);
+    press(&mut harness, Role::Tab, "Размер");
+    for (axis, by) in [("X", "2"), ("Y", "3"), ("Z", "1")] {
+        fill(&mut harness, &format!("Размер {axis}"), by);
+    }
+    press(&mut harness, Role::Button, "ОК");
+    let before = pmx(&harness).rigid_bodies.clone();
+    let posed = harness.state().transform().unwrap().posed_model().unwrap().rigid_bodies;
+    let [a, b, c] = [0, 1, 2].map(|i| (before[i].size, posed[i].size));
+    assert_eq!(a.1, [a.0[0] * 2.0, a.0[1] * 3.0, a.0[2]]);
+    assert_eq!(b.1, [b.0[0] * 2.0, b.0[1] * 3.0, b.0[2]], "размер предка достаётся и потомку");
+    assert_eq!(c.1, c.0, "тело без кости остаётся как было");
+}
