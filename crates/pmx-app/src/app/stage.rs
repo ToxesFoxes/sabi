@@ -27,7 +27,8 @@ pub(super) enum Wish {
     Morph(pmx::Morph),
     Replace(Box<Pmx>),
     Archive(Box<Pmx>, Option<PathBuf>),
-    Open(PathBuf),
+    /// Файлы, которые бросили в окно: их берёт главное.
+    Import(Vec<PathBuf>),
     Touch(PathBuf),
 }
 
@@ -470,12 +471,16 @@ impl Led {
     }
 }
 
+/// Обнуляется ли морф перед пересчётом: морфы вершин и всё, что ведёт к другим морфам.
+fn melts(morph: &pmx::Morph) -> bool {
+    matches!(morph.offsets, MorphOffsets::Vertex(_) | MorphOffsets::Group(_) | MorphOffsets::Flip(_))
+}
+
 /// Модель в показанной позе с обнулёнными морфами вершин; сами эти морфы пересчитаны под новую позу.
 /// `step` узнаёт, сколько морфов готово, и отвечает, продолжать ли.
 fn normalized(source: &Pmx, pose: &Pose, led: &Led, least: f32, step: impl Fn(usize) -> bool) -> Option<Pmx> {
-    let vertex = |m: &pmx::Morph| matches!(m.offsets, MorphOffsets::Vertex(_));
     let mut bare = pose.clone();
-    for (weight, _) in bare.morph_weights.iter_mut().zip(&source.morphs).filter(|(_, m)| vertex(m)) {
+    for (weight, _) in bare.morph_weights.iter_mut().zip(&source.morphs).filter(|(_, m)| melts(m)) {
         *weight = 0.0;
     }
     let rest = pmx_anim::deform(source, &bare);
@@ -548,12 +553,20 @@ impl App {
             (show.ground_shadow, show.self_shadow) = (true, false);
             child.stage = Some(Box::default());
             child.data_folder = self.data_folder.clone();
-            child.copy_model(model);
+            child.copy_model(model, true);
             self.transform = Some(Box::new(child));
+        } else if let Some(child) = self.transform.as_mut().filter(|child| child.stage.as_ref().is_some_and(|s| !s.shown))
+            && child.model.as_ref().is_some_and(|m| m.serial != model.serial)
+        {
+            // Модель, открытую, пока окно было спрятано, PMX Editor новой не считает.
+            child.copy_model(model, false);
         }
         if let Some(stage) = self.transform.as_mut().and_then(|child| child.stage.as_mut()) {
             stage.shown ^= true;
             stage.clock = 0.0;
+        }
+        if let Some(child) = self.transform.as_mut().filter(|child| !child.stage.as_ref().is_some_and(|s| s.shown)) {
+            child.shut_windows();
         }
     }
 
@@ -582,10 +595,10 @@ impl App {
             self.notice = Some((text, at));
         }
         self.transform = Some(child);
-        wishes.into_iter().for_each(|wish| self.grant_wish(wish, ctx));
+        wishes.into_iter().for_each(|wish| self.grant_wish(wish));
     }
 
-    fn grant_wish(&mut self, wish: Wish, ctx: &egui::Context) {
+    fn grant_wish(&mut self, wish: Wish) {
         match wish {
             Wish::Select(list, found) => {
                 self.select_many(list, &found);
@@ -608,7 +621,7 @@ impl App {
                 model.reconcile();
             }
             Wish::Archive(pmx, path) => self.archive_put(*pmx, path),
-            Wish::Open(path) => self.request(Pending::Open(path), ctx),
+            Wish::Import(paths) => self.import_files(paths, false),
             Wish::Touch(path) => self.touch(&path),
         }
     }
@@ -621,8 +634,9 @@ impl App {
         self.stage.get_or_insert_default()
     }
 
-    /// Снять копию модели главного окна. Поза остаётся, если кости те же.
-    pub(super) fn copy_model(&mut self, from: &OpenModel) {
+    /// Снять копию модели главного окна. Поза остаётся, если кости те же. `anew` — другую модель
+    /// встречают как открытую заново: рамки свёрнуты, поз в «PoseSlider» нет.
+    pub(super) fn copy_model(&mut self, from: &OpenModel, anew: bool) {
         let mut twin = from.twin(&self.renderer, &self.gpu);
         let bones = twin.doc.pmx().bones.len();
         let same = self.model.as_ref().is_some_and(|m| m.serial == from.serial);
@@ -640,10 +654,11 @@ impl App {
                 self.pose_history = Default::default();
             }
         }
-        if !same && self.st().form.auto {
+        if !same && anew && self.st().form.auto {
             self.st().form.refresh();
         }
         twin.reconcile();
+        self.renew_poses(twin.doc.pmx(), !same && anew);
         self.model = Some(twin);
         self.restage();
         self.st().copied = (from.serial, from.doc.revision());
@@ -699,7 +714,7 @@ impl App {
             }
             // Правки главного окна доходят сюда, когда в это окно переходят.
             if let Some(model) = main.model.as_ref().filter(|m| focused && self.st().copied != (m.serial, m.doc.revision())) {
-                self.copy_model(model);
+                self.copy_model(model, true);
             }
             if focused && !self.waits_answer() {
                 self.stage_input(&ctx, inside);
@@ -724,6 +739,29 @@ impl App {
         // Пока пересчитывают морфы, окно не закрывается.
         if closed && self.st().recount.is_none() {
             self.st().shown = false;
+            self.shut_windows();
+        }
+    }
+
+    /// Закрыть вместе с окном его параметры, маскировку, физику и список движений: сами они
+    /// больше не откроются. Остальные окна вернутся, когда вернётся это.
+    fn shut_windows(&mut self) {
+        (self.dialogs.display, self.dialogs.mask) = (false, false);
+        self.shut_old_shadow();
+        let form = &mut self.st().form;
+        (form.physics, form.motions) = (false, false);
+    }
+
+    /// Файлы, брошенные в окно. Смотрят только на первый: чужое целиком уходит главному окну.
+    pub fn stage_drop(&mut self, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first() else { return };
+        let is = |end: &str| first.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
+        if is("vpd") {
+            self.load_pose(first.clone());
+        } else if is("vmd") {
+            self.drop_motion(first.clone());
+        } else {
+            self.st().wishes.push(Wish::Import(paths));
         }
     }
 
@@ -731,14 +769,7 @@ impl App {
     fn stage_input(&mut self, ctx: &egui::Context, inside: bool) {
         let dropped: Vec<PathBuf> =
             if inside { Vec::new() } else { ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect()) };
-        for path in dropped {
-            let end = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            match end.as_str() {
-                "vpd" => self.load_pose(path),
-                "vmd" => self.drop_motion(path),
-                _ => self.st().wishes.push(Wish::Open(path)),
-            }
-        }
+        self.stage_drop(dropped);
         if self.st().form.pasting {
             let taken = ctx.input_mut(|i| {
                 let at = i.events.iter().position(|e| matches!(e, egui::Event::Paste(_)))?;
@@ -1091,19 +1122,22 @@ impl App {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         }
-        let s = self.st();
-        if !(s.show_fps && s.play) {
-            return;
-        }
+        let Some(text) = self.stage_counter() else { return };
+        let font = egui::FontId::proportional(14.0);
+        ui.painter().text(view.min + egui::vec2(20.0, 20.0), egui::Align2::LEFT_TOP, text, font, Color32::from_rgb(255, 165, 0));
+    }
+
+    /// Счётчик кадров; пока движение включено, в нём есть и номер кадра, даже если движения нет.
+    pub fn stage_counter(&self) -> Option<String> {
+        let s = self.stage.as_deref().filter(|s| s.show_fps && s.play)?;
         let mut text = format!("FPS : {:.0}", s.frames.2);
         if s.show_time {
             text += &format!(" (max:{:.0}[ms])", s.longest * 1000.0);
         }
-        if s.motion && s.clip.is_some() {
+        if s.motion {
             text += &format!(" / Frame : {}", s.time / 2);
         }
-        let font = egui::FontId::proportional(14.0);
-        ui.painter().text(view.min + egui::vec2(20.0, 20.0), egui::Align2::LEFT_TOP, text, font, Color32::from_rgb(255, 165, 0));
+        Some(text)
     }
 
     // ───────────────────────────── расчёт ─────────────────────────────
@@ -1111,14 +1145,18 @@ impl App {
     /// Продвинуть время и пересчитать позу, если что-то изменилось.
     pub(super) fn update_stage(&mut self, ctx: &egui::Context) {
         let Some(mut stage) = self.stage.take() else { return };
-        let ready = self.stage_pose(&mut stage, ctx);
+        if stage.play {
+            ctx.request_repaint();
+        }
+        let ready = self.stage_pose(&mut stage, ctx.input(|i| i.stable_dt).min(0.1));
         self.stage = Some(stage);
         if let Some((pose, weights, passed)) = ready {
             self.show_posed(pose, passed, weights);
         }
     }
 
-    pub(super) fn stage_pose(&mut self, s: &mut Stage, ctx: &egui::Context) -> Option<(Pose, Vec<f32>, Option<f32>)> {
+    /// Посчитать позу; `passed` — сколько секунд прошло с прошлого раза.
+    pub(super) fn stage_pose(&mut self, s: &mut Stage, passed: f32) -> Option<(Pose, Vec<f32>, Option<f32>)> {
         let (playback, model) = (self.playback.as_mut()?, self.model.as_ref()?);
         let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
         let count = pmx.bones.len();
@@ -1136,7 +1174,6 @@ impl App {
         let queue = std::mem::take(&mut s.queue);
         let mut ticks = usize::from(std::mem::take(&mut s.step)) + queue.len();
         if s.play {
-            let passed = ctx.input(|i| i.stable_dt).min(0.1);
             s.clock += passed * rate;
             let whole = s.clock.floor();
             s.clock -= whole;
@@ -1147,7 +1184,6 @@ impl App {
             if since >= 1.0 {
                 s.frames = (0, Some(Instant::now()), s.frames.0 as f32 / since);
             }
-            ctx.request_repaint();
         }
         let key = Key {
             shifts: playback.hand.shifts().to_vec(),
@@ -1497,9 +1533,9 @@ impl App {
     }
 
     fn paste_pose(&mut self, text: &str) {
-        match Vpd::from_text(text) {
-            Ok(vpd) => self.put_vpd(&vpd, t!("буфер обмена").to_owned()),
-            Err(_) => self.error = Some(t!("В буфере обмена нет позы.").to_owned()),
+        // Чужой текст в буфере — не ошибка.
+        if let Ok(vpd) = Vpd::from_text(text) {
+            self.put_vpd(&vpd, t!("буфер обмена").to_owned());
         }
     }
 
@@ -1610,8 +1646,27 @@ impl App {
         Some(Led { view: Some(Pmx { rigid_bodies: bodies.to_vec(), joints: joints.to_vec(), ..Pmx::default() }), soft })
     }
 
+    /// Обнулить перед пересчётом морфы вершин, групп и переключений. В окне они обнулены и потом, даже после отмены.
+    fn melt_shapes(&mut self) {
+        let (Some(model), Some(mut stage)) = (&mut self.model, self.stage.take()) else { return };
+        let own = model.morph_weights.iter_mut().zip(&model.doc.pmx().morphs);
+        own.filter(|(_, m)| melts(m)).for_each(|(weight, _)| *weight = 0.0);
+        let led = stage.led.iter_mut().zip(&model.doc.pmx().morphs);
+        led.filter(|(_, m)| melts(m)).for_each(|(led, _)| *led = None);
+        // Поза считается на месте: движение не должно ни сдвинуться, ни вернуть свои морфы.
+        let (play, motion) = (std::mem::take(&mut stage.play), std::mem::take(&mut stage.motion));
+        stage.key = None;
+        let ready = self.stage_pose(&mut stage, 0.0);
+        (stage.play, stage.motion) = (play, motion);
+        self.stage = Some(stage);
+        if let Some((pose, weights, passed)) = ready {
+            self.show_posed(pose, passed, weights);
+        }
+    }
+
     /// То же, но морфы вершин остаются морфами: пересчитываются под позу. Счёт идёт в фоне, `then` получает готовую модель.
     fn recount(&mut self, least: f32, then: impl FnOnce(&mut App, Pmx) + 'static) {
+        self.melt_shapes();
         let Some((playback, model)) = self.playback.as_ref().zip(self.model.as_ref()) else { return };
         let source = model.doc.pmx().clone();
         let Some(pose) = playback.pose.clone().filter(|pose| pose.global.len() == source.bones.len()) else { return };

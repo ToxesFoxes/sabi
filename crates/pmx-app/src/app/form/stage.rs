@@ -469,7 +469,7 @@ impl App {
                 }
             }
             let own = bone.map(|b| &p.bones[b]);
-            let can = |flag: BoneFlags| own.is_some_and(|b| stage.unlock || b.flags.contains(flag));
+            let can = |flag: BoneFlags| own.is_some_and(|b| stage.unlock || b.flags.contains(BoneFlags::ENABLED | flag));
             let (turns, moves) = (can(BoneFlags::ROTATABLE), can(BoneFlags::MOVABLE));
             let rect = f.at(151.0, 7.0, 134.0, 136.0);
             f.tabs(rect, &[t!("Операции"), t!("Значения"), t!("Размер")], &mut form.page);

@@ -73,6 +73,23 @@ fn whole(p: &Pmx, vpd: Option<&Vpd>) -> Vpd {
 }
 
 impl Between {
+    /// Перечислить строки заново для другой или изменившейся модели, не сдвинув ползунков.
+    fn renew(&mut self, p: &Pmx) {
+        let kind = |ends: Ends| matches!(ends, Ends::Morph(..));
+        let (had, top) = (std::mem::take(&mut self.parts), self.top);
+        // Стойка запоминается с именами нынешней модели: строка переименованной потом кости остаётся.
+        for pose in [&mut self.a, &mut self.b] {
+            pose.get_or_insert_with(|| whole(p, None));
+        }
+        self.refresh(p);
+        for part in &mut self.parts {
+            if let Some(old) = had.iter().find(|old| old.name == part.name && kind(old.ends) == kind(part.ends)) {
+                part.share = old.share;
+            }
+        }
+        self.top = top;
+    }
+
     /// Перечислить то, что есть в обеих позах и в них различается.
     fn refresh(&mut self, p: &Pmx) {
         let [a, b] = [&self.a, &self.b].map(|pose| pose.clone().unwrap_or_else(|| whole(p, None)));
@@ -424,6 +441,15 @@ impl App {
         }
     }
 
+    /// Модель сменилась: у открытой заново поз в «PoseSlider» нет, у прежней строки собираются снова.
+    pub(in crate::app) fn renew_poses(&mut self, p: &Pmx, clear: bool) {
+        let poses = &mut self.form.slides.poses;
+        if clear {
+            poses.clear();
+        }
+        poses.renew(p);
+    }
+
     pub(super) fn old_poses(&mut self, ctx: &egui::Context) {
         if !self.dialogs.poses {
             return;
@@ -517,7 +543,7 @@ impl App {
         match wish {
             Some(PoseWish::Sync) => poses.sync ^= true,
             Some(PoseWish::Unmark) => poses.parts.iter_mut().for_each(|p| p.marked = false),
-            Some(PoseWish::Init) => *poses = Between { master: poses.master, sync: poses.sync, ..Between::default() },
+            Some(PoseWish::Init) => poses.clear(),
             Some(PoseWish::Swap) => {
                 std::mem::swap(&mut poses.a, &mut poses.b);
                 poses.refresh(p);
@@ -629,6 +655,11 @@ impl App {
 }
 
 impl Between {
+    /// Забыть обе позы. Общий ползунок и синхронизация остаются.
+    fn clear(&mut self) {
+        *self = Self { master: self.master, sync: self.sync, ..Self::default() };
+    }
+
     fn end(&mut self, second: bool, pose: Vpd, p: &Pmx) {
         *(if second { &mut self.b } else { &mut self.a }) = Some(pose);
         self.refresh(p);

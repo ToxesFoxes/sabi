@@ -31,6 +31,17 @@ pub(super) enum Part {
 
 pub(super) const PARTS: [Part; 3] = [Part::Motion, Part::Camera, Part::Light];
 
+/// Что возьмут из файла, когда просят `part` или всё сразу.
+fn taken(vmd: &Vmd, part: Option<Part>) -> Vec<Part> {
+    let has = |one: Part| match one {
+        // «Загрузить только движения» одних морфов не берёт.
+        Part::Motion => !vmd.bones.is_empty() || part.is_none() && !vmd.morphs.is_empty(),
+        Part::Camera => vmd.cameras.as_ref().is_some_and(|k| !k.is_empty()),
+        Part::Light => vmd.lights.as_ref().is_some_and(|k| !k.is_empty()),
+    };
+    PARTS.into_iter().filter(|one| part.is_none_or(|part| part == *one) && has(*one)).collect()
+}
+
 /// Чем кончится подготовка фикса.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum After {
@@ -364,7 +375,7 @@ impl App {
             Box::new(child)
         });
         child.player_stop();
-        child.copy_model(model);
+        child.copy_model(model, true);
         child.player_reload();
         if first {
             child.first_clips();
@@ -754,23 +765,17 @@ impl App {
 
     // ───────────────────────────── движения ─────────────────────────────
 
-    /// Прочитать файл. Без `part` берётся всё, что в нём есть.
+    fn player_read(&mut self, path: &Path) -> Option<Vmd> {
+        let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| Vmd::from_bytes(&b).map_err(|e| e.to_string()));
+        read.map_err(|message| self.error = Some(format!("{}: {message}", file_name(path)))).ok()
+    }
+
+    /// Прочитать файл и взять из него одно или всё. Чего в файле нет, то остаётся как было.
     pub(super) fn player_load(&mut self, path: PathBuf, part: Option<Part>) {
-        let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Vmd::from_bytes(&b).map_err(|e| e.to_string()));
-        let vmd = match read {
-            Ok(vmd) => vmd,
-            Err(message) => return self.error = Some(format!("{}: {message}", file_name(&path))),
-        };
+        let Some(vmd) = self.player_read(&path) else { return };
         self.player_stop();
-        let has = |part: Part| match part {
-            Part::Motion => !vmd.bones.is_empty() || !vmd.morphs.is_empty(),
-            Part::Camera => vmd.cameras.as_ref().is_some_and(|k| !k.is_empty()),
-            Part::Light => vmd.lights.as_ref().is_some_and(|k| !k.is_empty()),
-        };
-        for one in PARTS {
-            if part == Some(one) || part.is_none() && has(one) {
-                self.player_put(&vmd, Some(path.clone()), one);
-            }
+        for one in taken(&vmd, part) {
+            self.player_put(&vmd, Some(path.clone()), one);
         }
     }
 
@@ -819,8 +824,10 @@ impl App {
         let paths = std::mem::take(&mut self.pl().paths);
         self.player_put(&Vmd::default(), None, Part::Motion);
         for (path, part) in paths.into_iter().zip(PARTS) {
-            if let Some(path) = path.filter(|p| p.is_file()) {
-                self.player_load(path, Some(part));
+            if let Some(path) = path.filter(|p| p.is_file())
+                && let Some(vmd) = self.player_read(&path)
+            {
+                self.player_put(&vmd, Some(path), part);
             }
         }
     }
@@ -891,7 +898,7 @@ impl App {
 
     fn run_player(&mut self, ctx: &egui::Context) {
         if self.pl().is_making() {
-            self.go_on_making(ctx);
+            self.go_on_making();
             ctx.request_repaint();
             return;
         }
@@ -957,7 +964,7 @@ impl App {
     }
 
     /// Посчитать столько кадров фикса, сколько успеется, не останавливая окно.
-    fn go_on_making(&mut self, ctx: &egui::Context) {
+    fn go_on_making(&mut self) {
         let started = Instant::now();
         let end = self.pl().motion_end();
         let Some(mut stage) = self.stage.take() else { return };
@@ -967,7 +974,7 @@ impl App {
         let mut seen = None;
         while making.fix.0.len() <= end as usize && started.elapsed().as_millis() < 25 {
             stage.queue = vec![making.fix.0.len() as u32];
-            let Some(ready) = self.stage_pose(&mut stage, ctx) else { break };
+            let Some(ready) = self.stage_pose(&mut stage, 0.0) else { break };
             making.fix.0.push(ready.0.global.iter().map(|m| (m.w_axis.truncate(), turn(m))).collect());
             seen = Some(ready);
         }
@@ -1222,5 +1229,31 @@ impl App {
         p.fast = whole("FPS", 60) == 60;
         p.physics = flag("Physics", true);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_motion_means_bones() {
+        let key = |name: &str| vmd::MorphKey { name: name.into(), frame: 0, weight: 1.0 };
+        let mut vmd = Vmd { morphs: vec![key("あ")], ..Vmd::default() };
+        assert_eq!(taken(&vmd, None), [Part::Motion]);
+        assert_eq!(taken(&vmd, Some(Part::Motion)), [], "одних морфов мало");
+        assert_eq!(taken(&vmd, Some(Part::Camera)), []);
+        let camera = vmd::CameraKey {
+            frame: 0,
+            distance: -45.0,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            interpolation: [20; 24],
+            fov: 30,
+            orthographic: 0,
+        };
+        vmd.cameras = Some(vec![camera]);
+        assert_eq!(taken(&vmd, Some(Part::Camera)), [Part::Camera]);
+        assert_eq!(taken(&vmd, None), [Part::Motion, Part::Camera]);
     }
 }

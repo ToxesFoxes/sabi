@@ -3418,7 +3418,6 @@ W=1.0 фикс = Fix W=1.0
 Шаг сетки = Grid step
 Автоматич. включение = Switch automatically
 Автообновление = Update automatically
-В буфере обмена нет позы. = There is no pose in the clipboard.
 Вершины (V) = Vertices (V)
 Включить воспроизведение = Play
 Включить движения = Use motion

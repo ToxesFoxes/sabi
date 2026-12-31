@@ -365,7 +365,7 @@ impl App {
         (p.show_names, p.show_fps) = (run.names, run.fps_shown);
         if failed.is_some() || !closed {
             self.error = Some(if r.avi { t!("Ошибка вывода.") } else { t!("Не удалось сохранить.") }.to_owned());
-        } else if !run.stop {
+        } else if r.avi && !run.stop {
             self.result(t!("Завершено."));
         }
     }

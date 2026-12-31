@@ -64,6 +64,10 @@ impl App {
         self.form.look.shadow = true;
     }
 
+    pub(in crate::app) fn shut_old_shadow(&mut self) {
+        self.form.look.shadow = false;
+    }
+
     /// «Параметры тени».
     pub(in crate::app) fn old_shadow_ui(&mut self, ctx: &egui::Context) {
         if !self.form.look.shadow || !self.legacy() {
