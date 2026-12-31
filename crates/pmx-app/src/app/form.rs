@@ -37,6 +37,7 @@ mod weigh;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
 
+use super::classic::CLIPBOARD_WAIT;
 use super::menus::{Facts, RowAct};
 use super::*;
 use crate::LEGACY_WINDOW;
@@ -86,6 +87,8 @@ pub(super) struct FormState {
     pub bone_type: Option<usize>,
     /// Модель, какой её оставила форма: изменилась иначе — набранное в поле уже не то.
     revision: u64,
+    /// Строки, которым достаётся введённое в поля: все выбранные, когда поля были нарисованы.
+    chosen: Vec<usize>,
     /// Поле, в котором стоял курсор.
     field: Option<egui::Id>,
     /// Главное окно выше обычного: открыта справка о привязках или настройки мягкого тела.
@@ -106,6 +109,10 @@ pub(super) struct FormState {
     keep_normals: bool,
     /// Окружение меняется вместе с основным цветом.
     sync_ambient: bool,
+    /// Материал, показанный последним: без выбора его поля остаются на экране.
+    material: Option<model::Shown>,
+    /// Что выбирали в списке «Обычный toon». За материалом он не следует.
+    toon: Option<usize>,
     /// Что добавляют в рамку и по каким признакам отбирают.
     add_morph: Option<usize>,
     add_bone: Option<usize>,
@@ -302,6 +309,22 @@ fn copied_vector() -> egui::Id {
     egui::Id::unique("скопированный ряд чисел")
 }
 
+/// Подпись ряда закрытых полей, который ждёт вставки из буфера.
+fn closed_row() -> egui::Id {
+    egui::Id::unique("закрытый ряд ждёт вставки")
+}
+
+/// Какая подпись ждёт текста из буфера. Долго его не ждут.
+fn awaiting(ctx: &egui::Context) -> Option<egui::Id> {
+    let (tag, at) = ctx.data(|d| d.get_temp::<(egui::Id, Instant)>(closed_row()))?;
+    (at.elapsed() < CLIPBOARD_WAIT).then_some(tag)
+}
+
+/// Вставленный текст предназначен ряду чисел, а не списку.
+pub(super) fn takes_row(ctx: &egui::Context) -> bool {
+    awaiting(ctx).is_some()
+}
+
 /// Запомнить ряд чисел для «Вставить вектор» и положить его в буфер обмена.
 fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
     ctx.copy_text(values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","));
@@ -468,6 +491,7 @@ impl Form<'_> {
         let mut first = None;
         self.entered = false;
         let enter = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter));
+        self.paste_closed(cells, scale, &mut typed);
         let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
             let (rect, text) = (self.at(*x, *y, *w, 20.0), self.shown(written(value * scale)));
@@ -481,7 +505,9 @@ impl Form<'_> {
                 [one] => typed.0[n] = Some(one / scale),
                 // Вставленный ряд расходится по всем полям.
                 ref all if pasted => {
-                    all.iter().zip(&mut typed.0).take(cells.len()).for_each(|(v, place)| *place = Some(v / scale));
+                    let own = cells.iter().map(|c| c.value).skip(all.len());
+                    let row = all.iter().map(|v| v / scale).chain(own).take(cells.len());
+                    row.zip(&mut typed.0).for_each(|(v, place)| *place = Some(v));
                     self.c.ui.memory_mut(|m| m.stop_text_input());
                 }
                 _ => {}
@@ -490,13 +516,40 @@ impl Form<'_> {
         let values: Vec<f32> = cells.iter().map(|c| c.value).collect();
         let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
         if let (Some(tag), Some((field, text))) = (self.tag.take().filter(|t| self.on && open(t)), first) {
-            self.vector_menu(&tag, &field, &text, &values, scale, &mut typed);
+            self.vector_menu(&tag, (&field, &text, cells[0].on), &values, scale, &mut typed);
         }
         typed.0.iter().any(Option::is_some).then_some(typed)
     }
 
+    /// Ряд из буфера для полей, закрытых для ввода: меню у их подписи действует и тогда.
+    fn paste_closed(&self, cells: &[Cell], scale: f32, typed: &mut Typed) {
+        let Some(tag) = self.tag.as_ref().filter(|_| self.on && cells.first().is_some_and(|c| !c.on)) else { return };
+        let ui = &*self.c.ui;
+        let Some(text) =
+            ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(text.clone()) } else { None }))
+        else {
+            return;
+        };
+        let mine = awaiting(ui.ctx()) == Some(tag.id);
+        let numbers = typed_numbers(&text);
+        if !mine || numbers.is_empty() {
+            return;
+        }
+        ui.data_mut(|d| d.remove::<(egui::Id, Instant)>(closed_row()));
+        for (n, (cell, place)) in cells.iter().zip(&mut typed.0).enumerate() {
+            *place = Some(numbers.get(n).map_or(cell.value, |v| v / scale));
+        }
+    }
+
     /// Меню правой кнопки у подписи ряда чисел: скопировать и вставить их все сразу.
-    fn vector_menu(&self, tag: &egui::Response, field: &egui::Response, text: &str, values: &[f32], scale: f32, typed: &mut Typed) {
+    fn vector_menu(
+        &self,
+        tag: &egui::Response,
+        (field, text, open): (&egui::Response, &str, bool),
+        values: &[f32],
+        scale: f32,
+        typed: &mut Typed,
+    ) {
         use super::legacy::menu_row;
         let ctx = field.ctx.clone();
         // Своё имя: у выпадающего списка и образца цвета по левой кнопке открывается другое.
@@ -510,11 +563,13 @@ impl Form<'_> {
             ui.separator();
             let copied: Vec<f32> = ctx.data(|d| d.get_temp(copied_vector())).unwrap_or_default();
             // «Только вход» не трогает поля, для которых чисел не хватило, а обычная вставка их обнуляет.
+            // Остальным выбранным ряд достаётся целиком.
             for (title, reset) in [("Вставить вектор (только вход)|P", false), ("Вставить вектор|V", true)]
             {
                 if menu_row(ui, title, "", None, true).clicked() {
                     for (n, place) in typed.0.iter_mut().enumerate().take(values.len()) {
-                        *place = copied.get(n).copied().or(reset.then_some(0.0)).map(|v| v / scale);
+                        let new = copied.get(n).copied().or(reset.then_some(0.0));
+                        *place = Some(new.map_or(values[n], |v| v / scale));
                     }
                     ui.close();
                 }
@@ -522,7 +577,11 @@ impl Form<'_> {
             ui.separator();
             // Текст из буфера попадает в первое поле, а оттуда расходится по всему ряду.
             if menu_row(ui, "Вставить из буфера|L", "", None, true).clicked() {
-                self.c.enter_field(field, text);
+                if open {
+                    self.c.enter_field(field, text);
+                } else {
+                    ctx.data_mut(|d| d.insert_temp(closed_row(), (tag.id, Instant::now())));
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
             }
@@ -581,6 +640,35 @@ impl Form<'_> {
 
     /// Поле с несколькими строками.
     fn area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let (response, text) = self.paper(name, rect, value, false);
+        (response.changed() && self.on).then_some(text)
+    }
+
+    /// То же с полосой прокрутки, которая видна всегда.
+    fn long_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let (response, text) = self.paper(name, rect, value, true);
+        (response.changed() && self.on).then_some(text)
+    }
+
+    /// Поле с полосой прокрутки, которое отдаёт набранное, только когда из него вышли.
+    fn late_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let draft = sabi_ui::classic::own(self.c.ui.ctx(), ("черновик", name));
+        let kept: Option<String> = self.c.ui.data(|d| d.get_temp(draft));
+        let (response, text) = self.paper(name, rect, kept.as_deref().unwrap_or(value), true);
+        if response.lost_focus() {
+            self.c.ui.data_mut(|d| d.remove::<String>(draft));
+            let cancelled = self.c.ui.input(|i| i.key_pressed(egui::Key::Escape));
+            return kept.filter(|t| !cancelled && self.on && t != value);
+        }
+        if response.has_focus() {
+            self.c.editing = true;
+            self.c.typed |= text != value;
+            self.c.ui.data_mut(|d| d.insert_temp(draft, text));
+        }
+        None
+    }
+
+    fn paper(&mut self, name: &str, rect: Rect, value: &str, bar: bool) -> (egui::Response, String) {
         let painter = self.c.ui.painter();
         let sheet = self.sheet.unwrap_or(Color32::WHITE);
         painter.rect(rect, 0.0, sheet, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
@@ -589,12 +677,20 @@ impl Form<'_> {
         child.set_clip_rect(inner.intersect(self.c.ui.clip_rect()));
         let mut text = value.to_owned();
         let on = self.live();
-        let response = egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        if bar {
+            // Когда всё помещается, на месте полосы пустой жёлоб.
+            let lane = Rect::from_min_max(pos2(inner.right() - sabi_ui::classic::BAR, inner.top()), inner.max);
+            child.painter().rect_filled(lane, 0.0, Color32::from_gray(240));
+            sabi_ui::classic::windows_bar(&mut child);
+            area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        }
+        let response = area.show(&mut child, |ui| {
             let edit = egui::TextEdit::multiline(&mut text)
                 .font(font(11.5))
                 .text_color(Color32::BLACK)
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(3, 2)));
-            ui.add_enabled(on, edit.desired_width(f32::INFINITY).min_size(inner.size()))
+            ui.add_enabled(on, edit.desired_width(f32::INFINITY).min_size(vec2(0.0, inner.height())))
         });
         let response = response.inner;
         self.c.stop(on, rect, response.id, sabi_ui::classic::Take::Text);
@@ -603,7 +699,7 @@ impl Form<'_> {
             info.label = Some(name.to_owned());
             info
         });
-        (response.changed() && self.on).then_some(text)
+        (response, text)
     }
 
     /// Поле «номер», счётчик строк, список и кнопки под ним. `left` — у левого края страницы.
@@ -619,9 +715,9 @@ impl Form<'_> {
         let on = std::mem::replace(&mut self.on, true);
         // Номер одной выбранной строки; у нескольких — прочерк. Набранный номер действует по Enter.
         let number = if rows.many { String::from("-") } else { rows.main.map_or(String::from("0"), |m| m.to_string()) };
-        self.c.by_enter = true;
+        (self.c.by_enter, self.c.jumps) = (true, true);
         let typed = self.c.field_aligned(&t!("{}: номер", name), jump, &number, true, Align2::RIGHT_CENTER);
-        self.c.by_enter = false;
+        (self.c.by_enter, self.c.jumps) = (false, false);
         let last = rows.count.checked_sub(1);
         let typed = typed.and_then(|t| t.trim().parse::<usize>().ok()).and_then(|i| Some(i.min(last?)));
         self.write(count, &rows.count.to_string(), Align2::RIGHT_CENTER, 11.5);
@@ -631,10 +727,10 @@ impl Form<'_> {
         let mut action = None;
         if buttons {
             for (n, (sign, what, hint)) in [
-                (t!("Н"), ListAction::Top, t!("В начало списка")),
-                ("↑", ListAction::Up, t!("Выше")),
-                ("↓", ListAction::Down, t!("Ниже")),
-                (t!("К"), ListAction::Bottom, t!("В конец списка")),
+                (t!("Н"), ListAction::Top, t!("В начало")),
+                ("↑", ListAction::Up, t!("Поднять")),
+                ("↓", ListAction::Down, t!("Опустить")),
+                (t!("К"), ListAction::Bottom, t!("В конец")),
                 ("+", ListAction::Add, t!("Добавить")),
                 ("×", ListAction::Remove, t!("Удалить")),
             ]
@@ -726,7 +822,7 @@ impl Facts {
     pub(super) fn of(model: &OpenModel, list: Option<List>) -> Self {
         let Some(list) = list else { return Self::default() };
         let (p, all) = (model.doc.pmx(), model.selection.get(list).all());
-        let mut facts = Self { chosen: all.len(), clip: model.material_clip.is_some(), ..Self::default() };
+        let mut facts = Self { chosen: all.len(), ..Self::default() };
         match list {
             List::Morphs => {
                 let kind = |i: &usize| p.morphs.get(*i).map(|m| m.offsets.kind_byte());
@@ -839,8 +935,9 @@ impl App {
     fn form_target(&mut self) -> Option<usize> {
         let model = self.model.as_ref()?;
         match self.tab {
-            Tab::Vertices => self.form.vertices.first(),
-            Tab::Faces => self.form.faces.first(),
+            // Эти два списка старого редактора показывали строку, выбранную раньше других, а не верхнюю.
+            Tab::Vertices => self.form.vertices.lead(),
+            Tab::Faces => self.form.faces.lead(),
             Tab::Info => Some(0),
             tab => tab.list().and_then(|list| model.selection.get(list).first()),
         }
@@ -951,10 +1048,16 @@ impl App {
             model.doc.seal();
         }
         model.doc.set_typing(focused.map(|id| id.value() ^ index.unwrap_or(0) as u64));
-        let mut others = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+        // Щелчок по другой строке уже сменил выбор, а набранное относится к прежнему.
+        if !late {
+            state.chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+        }
+        state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));
+        let mut others = state.chosen.clone();
         others.retain(|i| Some(*i) != index);
         let marks = self.settings.habits.mark_order;
         let limited = self.settings.habits.limit_colors;
+        let sum = self.settings.habits.sum_weights;
         let before = match (list, index) {
             (Some(list), Some(index)) if !others.is_empty() => spread::before(model.doc.pmx(), list, index),
             _ => None,
@@ -963,9 +1066,9 @@ impl App {
         // Поля рисуются раньше списка: щелчок по строке не отнимает у них набранное.
         match tab {
             Tab::Info => model::info(&mut form, model, state, &mut wishes),
-            Tab::Vertices => model::vertices(&mut form, model, state, index),
-            Tab::Faces => model::faces(&mut form, model, state, index, &mut wishes),
-            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited, &mut wishes),
+            Tab::Vertices => model::vertices(&mut form, model, state, index, sum),
+            Tab::Faces => model::faces(&mut form, model, state, index),
+            Tab::Materials => model::material(&mut form, model, state, index, limited, &mut wishes),
             Tab::Bones => skeleton::bone(&mut form, model, state, index, marks, &mut wishes),
             Tab::Morphs => skeleton::morph(&mut form, model, state, index, &mut wishes),
             Tab::Frames => skeleton::frame(&mut form, model, state, index, &mut wishes),
@@ -977,7 +1080,10 @@ impl App {
         if let (Some(before), Some(index)) = (before, index)
             && model.doc.revision() != revision
         {
-            model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
+            model.doc.amend("Изменить выбранные", before.sections(), |p| {
+                spread::spread(p, &before, index, &others);
+                spread::spread_names(p, &before, index, &others);
+            });
         }
         model.doc.set_typing(None);
         self.form.revision = model.doc.revision();
@@ -1089,7 +1195,7 @@ impl App {
             }
             (None, None) if all => {
                 let picked = if tab == Tab::Vertices { &mut self.form.vertices } else { &mut self.form.faces };
-                picked.set_many(0..count, picked.primary());
+                picked.take_all(count);
                 self.form.mesh_seen.clone_from(&model.vertex_selection);
             }
             _ => {}

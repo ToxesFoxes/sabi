@@ -636,6 +636,30 @@ pub fn move_to_edge(pmx: &mut Pmx, list: List, indices: &[usize], top: bool) -> 
     rearrange(pmx, list, &order)
 }
 
+/// Порядок строк, когда выбранные собираются в один сплошной блок, как в старом редакторе: встают перед
+/// строкой над первой из них или после строки под последней, а с `edge` — у края списка. `None`, если
+/// первая (вверх) или последняя (вниз) уже у края: тогда не двигается ничего.
+pub fn block_order(len: usize, indices: &[usize], up: bool, edge: bool) -> Option<Vec<usize>> {
+    let (chosen, mut rest): (Vec<usize>, Vec<usize>) = (0..len).partition(|i| indices.contains(i));
+    let (first, last) = (*chosen.first()?, *chosen.last()?);
+    let at = match (up, edge) {
+        (true, _) if first == 0 => return None,
+        (false, _) if last + 1 == len => return None,
+        (true, true) => 0,
+        (true, false) => first - 1,
+        (false, true) => rest.len(),
+        // Выше места вставки остаются все невыбранные до строки под последней включительно.
+        (false, false) => last + 2 - chosen.len(),
+    };
+    rest.splice(at..at, chosen);
+    Some(rest)
+}
+
+/// Передвинуть объекты блоком — см. [`block_order`].
+pub fn move_block(pmx: &mut Pmx, list: List, indices: &[usize], up: bool, edge: bool) -> Option<Remap> {
+    rearrange(pmx, list, &block_order(list.len(pmx), indices, up, edge)?)
+}
+
 /// Поставить объекты в порядке `order`. `None`, если они уже так стоят.
 fn rearrange(pmx: &mut Pmx, list: List, order: &[usize]) -> Option<Remap> {
     if order.iter().enumerate().all(|(new, &old)| new == old) {

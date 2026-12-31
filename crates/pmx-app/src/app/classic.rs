@@ -42,6 +42,8 @@ pub(super) struct Classic {
     came_from: Option<(Tab, Option<usize>)>,
     /// Следующая вставка из буфера обмена — место для выбранного.
     awaits_place: bool,
+    /// Когда попросили буфер обмена ради свойств материала. Если текста в нём нет, ответа не будет.
+    awaits_material: Option<Instant>,
 }
 
 impl Default for Classic {
@@ -60,7 +62,24 @@ impl Default for Classic {
             leveling: 0.5,
             came_from: None,
             awaits_place: false,
+            awaits_material: None,
         }
+    }
+}
+
+/// Сколько ждать ответа буфера обмена: он приходит со следующим кадром.
+pub(super) const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Classic {
+    /// Попросить у буфера обмена свойства материала.
+    pub fn ask_material(&mut self, ctx: &egui::Context) {
+        self.awaits_material = Some(Instant::now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    /// Пришедшая вставка — ответ на эту просьбу.
+    pub fn takes_material(&mut self) -> bool {
+        self.awaits_material.take().is_some_and(|at| at.elapsed() < CLIPBOARD_WAIT)
     }
 }
 

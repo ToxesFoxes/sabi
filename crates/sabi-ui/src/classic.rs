@@ -52,9 +52,17 @@ pub fn leave(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Id>(under_keys()));
 }
 
+/// Поле, в которое пришли клавишей Tab: фокус у него уже есть, а текст ещё не выделен.
+fn entered() -> Id {
+    Id::unique("вошли клавишей")
+}
+
 /// Отдать клавиши этому месту. Списки фокуса egui не держат: стрелки в них разбираются сами.
 pub fn stand(ctx: &egui::Context, stop: Stop) {
-    ctx.data_mut(|d| d.insert_temp(under_keys(), stop.id));
+    ctx.data_mut(|d| {
+        d.insert_temp(under_keys(), stop.id);
+        d.insert_temp(entered(), stop.id);
+    });
     ctx.memory_mut(|m| match (stop.take, m.focused()) {
         (Take::Keys, Some(id)) => m.surrender_focus(id),
         (Take::Keys, None) => {}
@@ -89,6 +97,8 @@ pub struct Classic<'a, C = ()> {
     pub live: bool,
     /// Набранное отдаётся только по Enter, даже если это то же число.
     pub by_enter: bool,
+    /// Поле перехода по номеру: каждый щелчок выделяет в нём всё.
+    pub jumps: bool,
     /// Строка списка, по которой только что щёлкнули дважды.
     pub doubled: Option<usize>,
     /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
@@ -191,6 +201,19 @@ pub fn shade_on(painter: &egui::Painter, rect: Rect, (top, bottom): Shade) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// Ширина полосы прокрутки списков и полей.
+pub const BAR: f32 = 13.0;
+
+/// Полоса прокрутки Windows: серая ручка на светлом.
+pub fn windows_bar(ui: &mut Ui) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: BAR, bar_inner_margin: 0.0, ..egui::style::ScrollStyle::solid() };
+    ui.visuals_mut().extreme_bg_color = Color32::from_gray(240);
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, shade) in [(&mut widgets.inactive, 205), (&mut widgets.hovered, 166), (&mut widgets.active, 96)] {
+        (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
+    }
+}
+
 /// Подпись, ужатая по ширине: у кнопок MMD размеры постоянные, а слова на других языках длиннее.
 pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
     let wide = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::BLACK).size().x;
@@ -214,6 +237,7 @@ impl<'a, C> Classic<'a, C> {
             locked: false,
             live: false,
             by_enter: false,
+            jumps: false,
             doubled: None,
             pressed: false,
             dim: false,
@@ -462,8 +486,22 @@ impl<'a, C> Classic<'a, C> {
             info
         });
         self.last = Some(response.response.clone());
-        if response.gained_focus() {
-            // Как в Windows: щелчок выделяет всё число, и новое можно набирать сразу.
+        // Tab выделяет в поле всё, а щелчок в окнах прежнего редактора только ставит курсор.
+        let clicked = self.ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+        let entered = self.ui.data_mut(|d| {
+            let here = d.get_temp::<Id>(entered()) == Some(id);
+            if here {
+                d.remove::<Id>(entered());
+            }
+            here
+        });
+        let whole = entered
+            || if self.jumps {
+                response.gained_focus() || clicked && (response.is_pointer_button_down_on() || response.clicked())
+            } else {
+                response.gained_focus() && !(self.boxed && clicked)
+            };
+        if whole {
             let mut state = output.state;
             let end = egui::text::CCursor::new(text.chars().count());
             state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
@@ -678,14 +716,7 @@ impl<'a, C> Classic<'a, C> {
         if !live {
             child.disable();
         }
-        // Полоса прокрутки Windows: серая ручка на светлом.
-        child.spacing_mut().scroll =
-            egui::style::ScrollStyle { bar_width: 13.0, bar_inner_margin: 0.0, ..egui::style::ScrollStyle::solid() };
-        child.visuals_mut().extreme_bg_color = Color32::from_gray(240);
-        let widgets = &mut child.visuals_mut().widgets;
-        for (state, shade) in [(&mut widgets.inactive, 205), (&mut widgets.hovered, 166), (&mut widgets.active, 96)] {
-            (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
-        }
+        windows_bar(&mut child);
         let mut asked = None;
         let (mut doubled, mut pressed) = (None, false);
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {

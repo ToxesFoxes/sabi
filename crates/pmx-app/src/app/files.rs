@@ -369,6 +369,7 @@ impl App {
             let report = self.edit("Вставить вершины", Sections::VERTICES, |p| csv::paste_vertices(p, text));
             if let Some(report) = report {
                 self.say(t!("Вставка: {}", report));
+                self.choose_last_row();
             }
             return;
         }
@@ -380,6 +381,25 @@ impl App {
             self.reveal = true;
         }
         self.notice = Some((t!("Вставка: {}", report), Instant::now()));
+        self.choose_last_row();
+    }
+
+    /// После вставки строк старый редактор выбирал последнюю строку списка, что бы ни вставили.
+    fn choose_last_row(&mut self) {
+        if !self.legacy() {
+            return;
+        }
+        let Some(model) = &mut self.model else { return };
+        if let Some(list) = self.tab.list() {
+            let last = list.len(model.doc.pmx()).checked_sub(1);
+            model.selection.of(list).set(last);
+        } else {
+            let last = model.doc.pmx().vertices.len().checked_sub(1);
+            self.form.vertices.set(last);
+            model.remember_selection();
+            model.select_vertices(last, SelectMode::Replace);
+        }
+        self.reveal = true;
     }
 
     /// Записать всю модель в файл CSV.
@@ -466,6 +486,7 @@ impl App {
         self.model = Some(OpenModel {
             hidden: vec![false; pmx.materials.len()],
             material_clip: None,
+            kept: Default::default(),
             doc: Document::new(pmx, (source_format == ModelFormat::Pmx && !fresh).then(|| path.clone())),
             source: path,
             source_format,

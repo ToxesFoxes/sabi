@@ -1,6 +1,7 @@
 //! Меню правой кнопки у списков: те же действия, что в PMX Editor.
 
 use eframe::egui::Ui;
+use pmx_doc::material_text;
 use pmx_doc::ops::material::{self, Copy, Part};
 
 use super::classic::NewBone;
@@ -46,8 +47,6 @@ pub(super) enum Item {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Facts {
     pub chosen: usize,
-    /// Скопированы свойства материала.
-    pub clip: bool,
     pub with_faces: bool,
     /// Выбранные морфы: один вершинный или UV, все одного вида, все не группы.
     pub editable: bool,
@@ -81,7 +80,8 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
         List::Materials => {
             menu.extend([when(many, Do("Объединить|J", "Ctrl+J", Wish::MergeMaterials)), Line, remove(some), Line]);
             menu.extend(order(some, some));
-            menu.extend([Line, all(), Line, numbers(), Line]);
+            // Номера копируются и тогда, когда ничего не выбрано.
+            menu.extend([Line, all(), Line, Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list)), Line]);
             let copy = |title, what| Do(title, "", Wish::DuplicateMaterials(what));
             menu.extend([
                 Sub(
@@ -95,7 +95,8 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
                 ),
                 Line,
                 when(!many, Do("Копировать|C", "Ctrl+K", Wish::TakeMaterial(Part::ALL.to_vec()))),
-                when(!many, Do("Копировать (без имени)|D", "Ctrl+L", Wish::TakeMaterial(unnamed()))),
+                // Этот пункт доступен и при нескольких выбранных: берётся первый.
+                Do("Копировать (без имени)|D", "Ctrl+L", Wish::TakeMaterial(unnamed())),
             ]);
             let part = |title, part| when(!many, Do(title, "", Wish::TakeMaterial(vec![part])));
             menu.push(Sub(
@@ -118,7 +119,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
                     part("Примечание|M", Part::Memo),
                 ],
             ));
-            menu.push(when(facts.clip, Do("Вставить|P", "Ctrl+P", Wish::PutMaterial)));
+            menu.push(Do("Вставить|P", "Ctrl+P", Wish::PutMaterial));
             menu.push(Line);
             menu.extend(rows_csv(["Копировать CSV|C", "Вставить CSV|V"]));
             menu.extend([Line, Item::Check("Сохранять полигоны в CSV|F", facts.with_faces, Wish::FacesInCsv)]);
@@ -489,7 +490,9 @@ impl App {
                 Wish::DraftMorph => self.sculpt_morph(None),
                 Wish::Numbers(list) => {
                     let all = self.selected_all(list);
-                    ctx.copy_text(bridge::joined(&all));
+                    if !all.is_empty() {
+                        ctx.copy_text(bridge::joined(&all));
+                    }
                     self.form.copied = Some((list, all));
                 }
                 Wish::NewBone(how) => self.new_bone(how),
@@ -517,10 +520,18 @@ impl App {
                 Wish::Soft(ask) => self.soft_ask(ask, ctx),
                 Wish::Grow(by) => self.grow_window(ctx, by),
                 Wish::ShowVersion => {
-                    let version = self.document().map_or(2.0, |d| d.pmx().header.version);
-                    self.result(t!("Модель будет сохранена как PMX {}", format!("{version:.1}")));
+                    let version = self.document().map_or(2.0, |d| d.pmx().required_version());
+                    self.report(t!("При сохранении (при автовыборе) модель будет записана как PMX {}", format!("{version:.1}")));
                 }
                 Wish::FacesInCsv => self.faces_in_csv ^= true,
+                Wish::TakeMaterial(parts) if self.legacy() => {
+                    let Some(model) = &self.model else { continue };
+                    let p = model.doc.pmx();
+                    if let Some(m) = model.selection.material.first().and_then(|i| p.materials.get(i)) {
+                        ctx.copy_text(material_text::write(p, m, &parts));
+                    }
+                }
+                Wish::PutMaterial if self.legacy() => self.classic.ask_material(ctx),
                 Wish::TakeMaterial(parts) => {
                     if let Some(model) = &mut self.model
                         && let Some(from) = model.selection.material.primary().and_then(|i| model.doc.pmx().materials.get(i))
@@ -544,7 +555,47 @@ impl App {
         }
     }
 
+    /// Нанести на выбранные материалы свойства из буфера обмена. `false` — вставляли не их.
+    pub(super) fn material_from(&mut self, text: &str) -> bool {
+        if !self.classic.takes_material() {
+            return false;
+        }
+        if let Some(model) = &mut self.model
+            && let Some(first) = model.selection.material.first()
+            && material_text::is_material(text)
+        {
+            let to = model.selection.material.all();
+            let sections = Sections::MATERIALS.union(Sections::TEXTURES);
+            model.doc.edit("Вставить свойства материала", sections, |p| material_text::paste(p, text, &to));
+            // Старый редактор оставлял выбранным только первый.
+            model.selection.material.set(Some(first));
+        }
+        true
+    }
+
+    /// Удалить выбранные материалы, как старый редактор: вместе с опустевшими морфами и не выбирая ничего взамен.
+    /// Возвращает, сколько ушло морфов.
+    pub(super) fn drop_materials(&mut self) -> usize {
+        let Some(model) = &mut self.model else { return 0 };
+        let chosen = model.selection.material.all();
+        if chosen.is_empty() {
+            return 0;
+        }
+        let what = if chosen.len() > 1 { t!("материалы") } else { t!("материал") };
+        let sections = List::Materials.sections().union(List::Morphs.sections());
+        let (map, morphs) = model.doc.edit(&t!("Удалить {}", what), sections, |p| material::remove_with_morphs(p, &chosen));
+        map.apply(&mut model.hidden);
+        let before = model.morph_weights.len();
+        morphs.apply(&mut model.morph_weights);
+        // Вместе со списком материалов перечитывались списки морфов и рамок.
+        for list in [List::Materials, List::Morphs, List::Frames] {
+            model.selection.of(list).set(None);
+        }
+        before - morphs.new_len()
+    }
+
     fn merge_materials(&mut self) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.material.all();
         if chosen.len() < 2 {
@@ -553,21 +604,25 @@ impl App {
         }
         if let Some(map) = model.doc.edit("Объединить материалы", Sections::ALL, |p| material::merge(p, &chosen)) {
             map.apply(&mut model.hidden);
-            model.selection.material.set(chosen.first().copied());
+            // Старый редактор перечитывал список, и выбранным не оставалось ничего.
+            model.selection.material.set(chosen.first().copied().filter(|_| !legacy));
             self.say(t!("Объединено материалов: {}", chosen.len()));
         }
     }
 
     fn duplicate_materials(&mut self, what: Copy) {
+        let repeat = if self.legacy() { material::duplicate_to_end } else { material::duplicate };
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.material.all();
-        let copies = model.doc.edit("Дублировать материалы", Sections::ALL, |p| material::duplicate(p, &chosen, what));
+        let copies = model.doc.edit("Дублировать материалы", Sections::ALL, |p| repeat(p, &chosen, what));
         for &at in &copies {
             model.hidden.insert(at.min(model.hidden.len()), false);
         }
         if !copies.is_empty() {
             model.selection.material.set_many(copies, None);
         }
+        let morphs = model.doc.pmx().morphs.len();
+        model.morph_weights.resize(morphs, 0.0);
     }
 
     fn mask_materials(&mut self, what: Mask) {

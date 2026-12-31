@@ -11,6 +11,8 @@ pub(crate) struct Picked {
     primary: Option<usize>,
     /// Все выбранные, включая главный.
     all: BTreeSet<usize>,
+    /// Они же в том порядке, в каком их выбирали.
+    order: Vec<usize>,
     /// Строка, от которой тянется выбор с Shift.
     anchor: Option<usize>,
 }
@@ -24,6 +26,11 @@ impl Picked {
     /// Первый по номеру.
     pub fn first(&self) -> Option<usize> {
         self.all.first().copied()
+    }
+
+    /// Выбранный раньше остальных.
+    pub fn lead(&self) -> Option<usize> {
+        self.order.first().copied()
     }
 
     pub fn len(&self) -> usize {
@@ -52,6 +59,7 @@ impl Picked {
     /// Выбрать один объект или снять выбор.
     pub fn set(&mut self, index: Option<usize>) {
         self.all = index.into_iter().collect();
+        self.order = index.into_iter().collect();
         self.primary = index;
         self.anchor = index;
     }
@@ -59,7 +67,11 @@ impl Picked {
     /// Выбрать несколько объектов. Главным становится `primary`, если он среди
     /// них, иначе последний по номеру.
     pub fn set_many(&mut self, indices: impl IntoIterator<Item = usize>, primary: Option<usize>) {
-        self.all = indices.into_iter().collect();
+        let all = indices.into_iter().collect();
+        if self.all != all {
+            self.all = all;
+            self.order = self.all();
+        }
         self.primary = primary.filter(|i| self.all.contains(i)).or_else(|| self.all.last().copied());
         self.anchor = self.primary;
     }
@@ -67,7 +79,9 @@ impl Picked {
     /// Добавить объекты к уже выбранным; главным становится последний добавленный.
     pub fn add(&mut self, indices: impl IntoIterator<Item = usize>) {
         for index in indices {
-            self.all.insert(index);
+            if self.all.insert(index) {
+                self.order.push(index);
+            }
             self.primary = Some(index);
         }
         self.anchor = self.primary;
@@ -83,14 +97,31 @@ impl Picked {
     /// Щелчок с Ctrl: объект добавляется к выбранным или убирается из них.
     pub fn toggle(&mut self, index: usize) {
         if self.all.remove(&index) {
+            self.order.retain(|i| *i != index);
             if self.primary == Some(index) {
                 self.primary = self.all.last().copied();
             }
         } else {
             self.all.insert(index);
+            self.order.push(index);
             self.primary = Some(index);
         }
         self.anchor = self.primary;
+    }
+
+    /// Выбрать все строки списка. Главный и порядок уже выбранных остаются.
+    pub fn take_all(&mut self, count: usize) {
+        let primary = self.primary;
+        let before = std::mem::take(&mut self.order);
+        self.set_many(0..count, primary);
+        self.arrange(before);
+    }
+
+    /// Порядок после смены набора: прежние стоят как стояли, новые — за ними по номерам.
+    fn arrange(&mut self, before: Vec<usize>) {
+        let old: BTreeSet<usize> = before.iter().copied().collect();
+        let kept = before.into_iter().filter(|i| self.all.contains(i));
+        self.order = kept.chain(self.all.iter().copied().filter(|i| !old.contains(i))).collect();
     }
 
     /// Щелчок с Shift: выбирается всё от прежней строки до этой. `shown` —
@@ -103,6 +134,8 @@ impl Picked {
             return;
         };
         self.all = shown[from.min(to)..=from.max(to)].iter().copied().collect();
+        let before = std::mem::take(&mut self.order);
+        self.arrange(before);
         self.primary = Some(index);
         self.anchor = Some(anchor);
     }
@@ -110,6 +143,7 @@ impl Picked {
     /// Список переставили или из него что-то удалили: выбор едет за объектами.
     pub fn remap(&mut self, map: &Remap) {
         self.all = self.all.iter().filter_map(|&i| map.of(i)).collect();
+        self.order = self.order.iter().filter_map(|&i| map.of(i)).collect();
         self.primary = self.primary.and_then(|i| map.of(i)).or_else(|| self.all.last().copied());
         self.anchor = self.primary;
     }
@@ -119,6 +153,7 @@ impl Picked {
     pub fn truncate(&mut self, len: usize) {
         if self.all.last().is_some_and(|&i| i >= len) {
             self.all.retain(|&i| i < len);
+            self.order.retain(|&i| i < len);
             self.primary = self.primary.filter(|&i| i < len).or_else(|| self.all.last().copied());
             self.anchor = self.primary;
         }
@@ -205,6 +240,29 @@ mod tests {
         picked.set(Some(4));
         picked.extend_to(9, &shown);
         assert_eq!(picked.all(), vec![9]);
+    }
+
+    #[test]
+    fn the_one_picked_first_is_remembered() {
+        let mut picked = Picked::default();
+        picked.set(Some(5));
+        picked.toggle(2);
+        assert_eq!((picked.lead(), picked.first(), picked.primary()), (Some(5), Some(2), Some(2)));
+        // Shift добавляет строки за теми, что уже выбраны.
+        picked.set(Some(5));
+        picked.extend_to(3, &[1, 2, 3, 4, 5]);
+        assert_eq!((picked.lead(), picked.all()), (Some(5), vec![3, 4, 5]));
+        picked.toggle(5);
+        assert_eq!(picked.lead(), Some(3));
+        picked.toggle(1);
+        picked.take_all(6);
+        assert_eq!((picked.lead(), picked.len()), (Some(3), 6));
+        picked.remap(&Remap::removal(6, &[0, 3]));
+        assert_eq!(picked.lead(), Some(2), "третьей не стало, первая теперь четвёртая");
+        picked.truncate(2);
+        assert_eq!(picked.lead(), Some(0));
+        picked.set_many([4, 2], Some(4));
+        assert_eq!(picked.lead(), Some(2));
     }
 
     #[test]

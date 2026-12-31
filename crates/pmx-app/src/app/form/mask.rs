@@ -448,24 +448,15 @@ impl App {
         if gone.is_empty() {
             return;
         }
-        let empty = |m: &pmx::Morph| match &m.offsets {
-            pmx::MorphOffsets::Vertex(rows) => rows.is_empty(),
-            pmx::MorphOffsets::Uv { offsets, .. } => offsets.is_empty(),
-            _ => false,
-        };
-        let before: Vec<bool> = self.document().map(|d| d.pmx().morphs.iter().map(empty).collect()).unwrap_or_default();
-        self.with_materials(gone, |a| a.list_action(List::Materials, ListAction::Remove));
+        let Some(model) = &mut self.model else { return };
+        model.selection.material.set_many(gone, None);
+        let morphs = self.drop_materials();
         self.form.mask.materials = vec![hidden; self.document().map_or(0, |d| d.pmx().materials.len())];
         let Some(model) = &mut self.model else { return };
-        let morphs = &model.doc.pmx().morphs;
-        let lost: Vec<usize> = (0..morphs.len()).filter(|i| empty(&morphs[*i]) && !before.get(*i).copied().unwrap_or(true)).collect();
-        if !lost.is_empty() {
-            model.doc.extend("Удалить материалы", List::Morphs.sections(), |p| drop(ops::remove(p, List::Morphs, &lost)));
-        }
         model.reconcile();
         self.apply_mask();
-        if !lost.is_empty() {
-            self.result(t!("Удалено и морфов: {}", lost.len()));
+        if morphs > 0 {
+            self.result(t!("Удалено и морфов: {}", morphs));
         }
     }
 }

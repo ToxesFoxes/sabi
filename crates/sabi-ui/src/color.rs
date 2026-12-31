@@ -49,7 +49,7 @@ pub fn ask(_: [u8; 3]) -> Option<[u8; 3]> {
     None
 }
 
-/// Прямоугольник цвета. Нажатие открывает выбор; `changed` у ответа — цвет стал другим.
+/// Прямоугольник цвета. Нажатие открывает выбор; `changed` у ответа — цвет выбрали, пусть и тот же.
 pub fn swatch(ui: &mut Ui, id: Id, rect: Rect, on: bool, color: &mut [u8; 3]) -> Response {
     let mut response = ui.interact(rect, id, if on { Sense::click() } else { Sense::hover() });
     let [r, g, b] = *color;
@@ -62,7 +62,7 @@ pub fn swatch(ui: &mut Ui, id: Id, rect: Rect, on: bool, color: &mut [u8; 3]) ->
 pub fn choose(response: &mut Response, color: &mut [u8; 3]) {
     if system_window() {
         if response.clicked()
-            && let Some(next) = ask(*color).filter(|next| next != color)
+            && let Some(next) = ask(*color)
         {
             *color = next;
             response.mark_changed();

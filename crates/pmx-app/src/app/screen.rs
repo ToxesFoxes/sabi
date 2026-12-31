@@ -120,6 +120,8 @@ impl App {
         }
         if let Some(text) = pasted
             && !self.place_from(&text)
+            && !self.material_from(&text)
+            && !super::form::takes_row(ctx)
         {
             self.paste_rows(&text);
         }
@@ -675,6 +677,14 @@ impl App {
 
     /// Выполнить действие кнопки над списком.
     pub(super) fn list_action(&mut self, list: List, action: ListAction) {
+        if (list, action) == (List::Materials, ListAction::Remove) && self.legacy() {
+            let morphs = self.drop_materials();
+            if morphs > 0 {
+                self.result(t!("{} удалены из морфа.", morphs));
+            }
+            return;
+        }
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let (one, several) = match list {
             List::Textures => (t!("текстуру"), t!("текстуры")),
@@ -735,13 +745,13 @@ impl App {
             }
             ListAction::Up | ListAction::Down | ListAction::Top | ListAction::Bottom => {
                 let up = action == ListAction::Up;
+                let edge = matches!(action, ListAction::Top | ListAction::Bottom);
                 // Когда морфы собраны по панелям, соседом считается следующий на той же панели.
                 let grouped = list == List::Morphs && self.settings.groups_morphs();
                 let groups = grouped.then(|| morph_groups(model.doc.pmx()));
                 let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| match &groups {
-                    _ if matches!(action, ListAction::Top | ListAction::Bottom) => {
-                        ops::move_to_edge(p, list, &chosen, action == ListAction::Top)
-                    }
+                    _ if legacy => ops::move_block(p, list, &chosen, up || action == ListAction::Top, edge),
+                    _ if edge => ops::move_to_edge(p, list, &chosen, action == ListAction::Top),
                     Some(groups) => ops::move_grouped(p, list, &chosen, groups, up),
                     None => ops::move_many(p, list, &chosen, up),
                 }) else {
