@@ -22,6 +22,7 @@ pub mod ops;
 pub mod pairs;
 pub mod points;
 pub mod primitive;
+pub mod report;
 mod sections;
 pub mod softbody;
 pub mod spread;

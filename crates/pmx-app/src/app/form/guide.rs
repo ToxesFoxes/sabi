@@ -1,13 +1,13 @@
 //! «Помощник выделения» прежнего вида: собранное, готовые наборы и позиция.
 
-use super::tool::{Item, drop_rows, stretch};
+use super::tool::{Item, hinted_menu, rows, stretch};
 use super::*;
 use crate::app::select::KINDS;
 use crate::selection::Picked;
 use crate::settings::GuideSet;
 
 /// Вершины, грани, кости, тела и соединения по порядку номеров.
-type Taken = [Vec<usize>; 5];
+pub(super) type Taken = [Vec<usize>; 5];
 
 pub(in crate::app) struct Guide {
     taken: Taken,
@@ -30,6 +30,11 @@ impl Default for Guide {
 }
 
 impl Guide {
+    /// Открыта другая модель: собранные номера были от прежней.
+    pub(in crate::app) fn forget(&mut self) {
+        (self.taken, self.rows) = Default::default();
+    }
+
     fn put(&mut self, taken: Taken) {
         self.before = std::mem::replace(&mut self.taken, taken);
         self.rows = Default::default();
@@ -37,10 +42,8 @@ impl Guide {
 
     /// Уйти от номеров, которых в модели больше нет.
     fn trim(&mut self, p: &Pmx) {
-        let counts = [p.vertices.len(), p.faces.len() / 3, p.bones.len(), p.rigid_bodies.len(), p.joints.len()];
-        for all in [&mut self.taken, &mut self.before] {
-            all.iter_mut().zip(counts).for_each(|(own, count)| own.retain(|i| *i < count));
-        }
+        trim(&mut self.taken, p);
+        trim(&mut self.before, p);
         self.rows.iter_mut().zip(&self.taken).for_each(|(rows, own)| rows.truncate(own.len()));
     }
 }
@@ -60,6 +63,7 @@ enum Wish {
 
 impl App {
     pub(in crate::app) fn old_guide(&mut self, ctx: &egui::Context) {
+        let shown = self.view_kinds();
         let Some(model) = &mut self.model else { return };
         let s = &mut self.form.guide;
         let sets = &self.settings.guide_sets;
@@ -86,14 +90,16 @@ impl App {
             if f.press(132.0, 2.0, 25.0, 21.0, " + ") {
                 wish = Some(Wish::Add);
             }
-            let some = s.set.is_some();
+            if let Some(button) = f.c.last.take() {
+                button.on_hover_text(t!("Добавить шаблон"));
+            }
             let items = [
-                Item::Row("Имя|N", "", None, some, Wish::Name),
+                Item::Row("Имя|N", "", None, true, Wish::Name),
                 Item::Line,
-                Item::Row("Поднять|U", "", None, s.set.is_some_and(|n| n > 0), Wish::Up),
-                Item::Row("Опустить|D", "", None, s.set.is_some_and(|n| n + 1 < sets.len()), Wish::Down),
+                Item::Row("Поднять|U", "", None, true, Wish::Up),
+                Item::Row("Опустить|D", "", None, true, Wish::Down),
                 Item::Line,
-                Item::Row("Удалить|R", "", None, some, Wish::Remove),
+                Item::Row("Удалить|R", "", None, true, Wish::Remove),
                 Item::Line,
                 Item::Row("Сохранять|S", "", Some(!self.settings.guide_forget), true, Wish::Keep),
                 Item::Line,
@@ -101,12 +107,14 @@ impl App {
                 Item::Line,
                 Item::Row("Отменить выделение|P", "", None, true, Wish::Back),
             ];
-            f.menus_at(159.0, 64.0, |ui| drop_rows(ui, "Правка ▾", &items, &mut wish));
+            f.menus_at(159.0, 64.0, |ui| {
+                hinted_menu(ui, "Правка ▾", t!("Изменить шаблон"), |ui| rows(ui, &items, &mut wish));
+            });
             let ink = std::mem::replace(&mut f.c.ink, Color32::BLUE);
             f.label(84.0, 35.0, 140.0, t!("Добав:Shift+ Удал:Ctrl+"));
             f.c.ink = ink;
             if f.press(8.0, 38.0, 71.0, 28.0, t!("Загрузить")) {
-                s.put(joined(&s.taken, collect(model), mode));
+                s.put(joined(&s.taken, collect(model, &shown), mode));
             }
             if f.press(90.0, 49.0, 55.0, 23.0, t!("Очист")) {
                 wish = Some(Wish::Clear);
@@ -124,14 +132,15 @@ impl App {
             if let Some(typed) = f.row(t!("Позиция помощника"), &[11.0, 60.0, 109.0], 90.0, 49.0, &s.at, 1.0) {
                 typed.put(&mut s.at);
             }
-            if f.press(169.0, 77.0, 53.0, 23.0, t!("Выбр")) {
+            if f.press(175.0, 77.0, 47.0, 23.0, t!("Выбр")) {
                 let mut kinds = Taken::default();
                 kinds[s.page] = s.taken[s.page].clone();
-                let kinds = if mode == SelectMode::Replace { kinds } else { joined(&collect(model), kinds, mode) };
+                let kinds = if mode == SelectMode::Replace { kinds } else { joined(&collect(model, &shown), kinds, mode) };
                 choose(model, kinds.map(Some));
             }
             if f.press(169.0, 104.0, 53.0, 23.0, t!("Всё")) {
-                let kinds = if mode == SelectMode::Replace { s.taken.clone() } else { joined(&collect(model), s.taken.clone(), mode) };
+                let kinds =
+                    if mode == SelectMode::Replace { s.taken.clone() } else { joined(&collect(model, &shown), s.taken.clone(), mode) };
                 choose(model, kinds.map(Some));
             }
             f.label(6.0, 121.0, 151.0, &s.taken[s.page].len().to_string());
@@ -187,10 +196,10 @@ impl App {
                 }
                 let made = named(model.doc.pmx(), &s.taken);
                 let mut free = 1;
-                while sets.iter().any(|s| s.name == t!("Шаблон {}", free)) {
+                while sets.iter().any(|s| s.name == t!("Пресет{}", free)) {
                     free += 1;
                 }
-                self.enter("Имя конфигурации", t!("Шаблон {}", free), |a, name| {
+                self.enter("Имя конфигурации", t!("Пресет{}", free), |a, name| {
                     a.settings.guide_sets.push(GuideSet { name, ..made });
                     a.form.guide.set = Some(a.settings.guide_sets.len() - 1);
                 });
@@ -212,7 +221,7 @@ impl App {
                 s.set = Some(n + 1);
             }
             (Wish::Remove, Some(n)) => {
-                let ask = t!("Вы уверены, что хотите удалить выбранный шаблон?");
+                let ask = t!("Вы уверены, что хотите удалить выбранный пресет?");
                 self.confirm(ask, ctx, move |a, _| {
                     let sets = &mut a.settings.guide_sets;
                     if n < sets.len() {
@@ -227,7 +236,7 @@ impl App {
                 let before = std::mem::take(&mut s.before);
                 s.put(before);
             }
-            (Wish::Clear, _) => self.confirm(t!("Очистить всё?"), ctx, |a, _| a.form.guide.put(Taken::default())),
+            (Wish::Clear, _) => self.confirm(t!("Сбросить всё?"), ctx, |a, _| a.form.guide.put(Taken::default())),
             _ => {}
         }
     }
@@ -267,8 +276,13 @@ impl App {
     }
 }
 
+pub(super) fn trim(all: &mut Taken, p: &Pmx) {
+    let counts = [p.vertices.len(), p.faces.len() / 3, p.bones.len(), p.rigid_bodies.len(), p.joints.len()];
+    all.iter_mut().zip(counts).for_each(|(own, count)| own.retain(|i| *i < count));
+}
+
 /// Прежнее вместе с новым, без него или только новое.
-fn joined(old: &Taken, new: Taken, mode: SelectMode) -> Taken {
+pub(super) fn joined(old: &Taken, new: Taken, mode: SelectMode) -> Taken {
     let mut all = old.clone();
     for (own, new) in all.iter_mut().zip(new) {
         match mode {
@@ -293,18 +307,20 @@ fn place_of(p: &Pmx, page: usize, i: usize) -> Option<[f32; 3]> {
     }
 }
 
-/// Выбранное сейчас в 3D-виде.
-fn collect(model: &OpenModel) -> Taken {
+/// Выбранное сейчас в 3D-виде — из видов `shown`, чьи кнопки нажаты.
+pub(super) fn collect(model: &OpenModel, shown: &[Tab]) -> Taken {
     let of = |list| {
         let mut all = model.selection.get(list).all();
         all.sort_unstable();
         all
     };
-    [model.selected_vertices(), model.chosen_faces(), of(List::Bones), of(List::Bodies), of(List::Joints)]
+    let mut all = [model.selected_vertices(), model.chosen_faces(), of(List::Bones), of(List::Bodies), of(List::Joints)];
+    all.iter_mut().zip(KINDS).filter(|(_, tab)| !shown.contains(tab)).for_each(|(own, _)| own.clear());
+    all
 }
 
 /// Выбрать в 3D-виде ровно это; виды без списка остаются как были.
-fn choose(model: &mut OpenModel, kinds: [Option<Vec<usize>>; 5]) {
+pub(super) fn choose(model: &mut OpenModel, kinds: [Option<Vec<usize>>; 5]) {
     let [vertices, faces, bones, bodies, joints] = kinds;
     model.remember_selection();
     let faces = faces.or_else(|| model.own_faces());

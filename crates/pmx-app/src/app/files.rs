@@ -456,6 +456,7 @@ impl App {
         self.bridge.forget_model();
         self.desk.forget();
         self.forget_object();
+        self.form.guide.forget();
         if self.model.as_ref().is_none_or(|m| m.source != path) {
             self.pick_effects((!fresh).then_some(&path));
         }

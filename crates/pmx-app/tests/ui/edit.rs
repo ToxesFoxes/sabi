@@ -1,4 +1,737 @@
 //! Прежний вид Sabi ведёт себя как PMX Editor: edit.
 
-#[allow(unused_imports)]
 use super::*;
+use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBodyFlags};
+use pmx_doc::ops::List;
+
+/// Открыть «Создание примитивов» на нужной вкладке.
+fn primitives(h: &mut Harness<'_, App>, tab: &str) {
+    run(h, "Создать фигуру…");
+    press(h, Role::Tab, tab);
+}
+
+fn value(h: &Harness<'_, App>, name: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
+}
+
+fn is_on(h: &Harness<'_, App>, label: &str) -> bool {
+    let nodes: Vec<_> = h.get_all_by_role_and_label(Role::CheckBox, label).collect();
+    nodes.last().unwrap().accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+}
+
+fn blocked(h: &Harness<'_, App>, role: Role, label: &str) -> bool {
+    h.get_all_by_role_and_label(role, label).last().unwrap().accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_primitives_window_opens_like_that_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-окно");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Создать фигуру…");
+    assert_eq!(value(h, "Имя фигуры"), "Текст", "первой открыта вкладка «Текст»");
+    for (label, on) in [("Новый", true), ("Контур", true), ("Кость", true), ("Каркас", false), ("Имя(авто)", true)]
+    {
+        assert_eq!(is_on(h, label), on, "{label}");
+    }
+    assert_eq!(value(h, "Место фигуры Y"), "0.0");
+    let row = format!("00 : {}", pmx(h).materials[0].name);
+    assert!(blocked(h, Role::ListBoxOption, &row) && blocked(h, Role::TextInput, "Имя фигуры"));
+    #[cfg(windows)]
+    assert!(h.query_by_label("Microsoft Sans Serif / 28").is_some());
+    let numbers = |h: &Harness<'_, App>| ["Отклон:", "Толщина:"].map(|t| value(h, &format!("Фигура, {t}")));
+    assert_eq!(numbers(h), ["5.0", "0.2"]);
+    shot(h, "примитивы-текст");
+    // Пустой текст не создаёт ничего.
+    let before = pmx(h).clone();
+    press(h, Role::Button, "Создать");
+    assert_eq!(pmx(h), &before);
+
+    // Имя повторяет вкладку, а со своим именем вкладки ходят свободно; числа вкладок не теряются.
+    for (tab, shown) in [
+        ("Плоскость", &[("Ширина:", "10.0"), ("Делений v:", "10")][..]),
+        ("Куб", &[("Ширина:", "10.0"), ("Высота:", "10.0"), ("Глубина:", "10.0")]),
+        ("Сфера", &[("Радиус:", "5.0"), ("Делений↔ :", "12"), ("Делений↕ :", "8")]),
+        ("Цилиндр", &[("Расширение:", "5.0"), ("Сужение:", "5.0"), ("Делений↕ :", "12"), ("Делений↔ :", "8")]),
+        ("Торус", &[("Внешн размер:", "1.0"), ("Внутр размер:", "5.0"), ("Делений↔ :", "8"), ("Делений↕ :", "12")]),
+        ("Верёвка", &[("Длина:", "10.0"), ("Делений:", "5")]),
+    ] {
+        press(h, Role::Tab, tab);
+        assert_eq!(value(h, "Имя фигуры"), tab);
+        for (title, text) in shown {
+            assert_eq!(value(h, &format!("Фигура, {title}")), *text, "{tab}: {title}");
+        }
+        shot(h, &format!("примитивы-{tab}"));
+    }
+    press(h, Role::Tab, "Куб");
+    fill(h, "Фигура, Высота:", "3");
+    press(h, Role::CheckBox, "Имя(авто)");
+    fill(h, "Имя фигуры", "ящик");
+    press(h, Role::Tab, "Сфера");
+    press(h, Role::Tab, "Куб");
+    assert_eq!((value(h, "Имя фигуры"), value(h, "Фигура, Высота:")), ("ящик".into(), "3.0".into()));
+
+    // Без «Нового» работает список, а «Контур» гаснет. Выбор в нём — только этого окна.
+    press(h, Role::CheckBox, "Новый");
+    assert!(blocked(h, Role::CheckBox, "Контур") && !blocked(h, Role::ListBoxOption, &row));
+    let chosen = h.state().selected(List::Materials);
+    let materials = pmx(h).materials.len();
+    press(h, Role::Button, "Создать");
+    assert_eq!(pmx(h).materials.len(), materials + 1, "строка не выбрана — материал новый");
+    let faces = pmx(h).materials[1].index_count;
+    press(h, Role::ListBoxOption, &format!("01 : {}", pmx(h).materials[1].name.clone()));
+    press(h, Role::Button, "Создать");
+    assert_eq!((pmx(h).materials.len(), pmx(h).materials[1].index_count), (materials + 1, faces + 36));
+    assert_eq!(h.state().selected(List::Materials), chosen);
+    shot(h, "примитивы-список");
+}
+
+#[test]
+fn the_primitives_window_counts_with_arrows_keys_and_wheel() {
+    use eframe::egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase, vec2};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-стрелки");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    primitives(h, "Сфера");
+    let (radius, slices) = ("Фигура, Радиус:", "Фигура, Делений↔ :");
+    press(h, Role::Button, "Фигура, Радиус: +");
+    assert_eq!(value(h, radius), "6.0");
+    press(h, Role::Button, "Фигура, Радиус: -");
+    press(h, Role::Button, "Фигура, Радиус: -");
+    assert_eq!(value(h, radius), "4.0");
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(value(h, radius), "5.0");
+    // Шаг — от набранного, даже если его ещё не приняли; меньше наименьшего не бывает.
+    h.key_press(Key::Enter);
+    h.run();
+    fill(h, radius, "7.5");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(value(h, radius), "6.5");
+    fill(h, slices, "1");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(value(h, slices), "3");
+    let spot = h.get_by_role_and_label(Role::TextInput, slices).rect().center();
+    h.hover_at(spot);
+    h.run();
+    let (unit, phase) = (MouseWheelUnit::Line, TouchPhase::Move);
+    h.event(Event::MouseWheel { unit, delta: vec2(0.0, 1.0), phase, modifiers: Modifiers::NONE, source: MouseWheelSource::Wheel });
+    h.run();
+    assert_eq!(value(h, slices), "6", "щелчок колеса — три шага");
+    // Предела в 512 нет.
+    fill(h, slices, "600");
+    h.key_press(Key::Enter);
+    h.run();
+    let first = pmx(h).vertices.len();
+    press(h, Role::Button, "Создать");
+    assert_eq!(pmx(h).vertices.len() - first, 600 * 7 + 2);
+    press(h, Role::Tab, "Текст");
+    press(h, Role::Button, "Фигура, Толщина: +");
+    assert_eq!(value(h, "Фигура, Толщина:"), "0.3");
+}
+
+#[test]
+fn primitives_are_made_and_selected_like_in_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-создание");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let start = pmx(h).clone();
+    let chosen = h.state().selected(List::Materials);
+    primitives(h, "Цилиндр");
+    press(h, Role::CheckBox, "Каркас");
+    fill(h, "Место фигуры Y", "2");
+    press(h, Role::Button, "Создать");
+    let p = pmx(h).clone();
+    let first = start.vertices.len();
+    // Выбраны новые вершины, кость и тело, а вкладка и материал остались прежними.
+    assert_eq!(h.state().selected_vertices(), (first..p.vertices.len()).collect::<Vec<_>>());
+    assert_eq!(h.state().selected(List::Bones), Some(start.bones.len()));
+    assert_eq!(h.state().selected(List::Bodies), Some(start.rigid_bodies.len()));
+    assert_eq!(h.state().selected(List::Materials), chosen);
+    let (bone, body, material) = (p.bones.last().unwrap(), p.rigid_bodies.last().unwrap(), p.materials.last().unwrap());
+    assert_eq!((bone.name.as_str(), bone.parent, bone.position), ("Цилиндр", NONE, [0.0, 2.0, 0.0]));
+    assert_eq!(p.display_frames, start.display_frames);
+    assert_eq!((body.shape, body.mode, body.position), (BodyShape::Capsule, BodyMode::Dynamic, [0.0, 2.0, 0.0]));
+    assert_eq!((material.name.as_str(), material.flags, material.ambient), ("Цилиндр", MaterialFlags::EDGE, [1.0; 3]));
+    // Ось цилиндра — Z.
+    let far = p.vertices[first..].iter().map(|v| v.position[2]).fold(f32::MIN, f32::max);
+    assert_eq!(far, 5.0);
+    shot(h, "примитивы-создано");
+    undo(h);
+    assert_eq!(pmx(h), &start);
+
+    // Плоскость Y-Z без развёртки, кости и имени.
+    press(h, Role::Tab, "Плоскость");
+    for label in ["Кость", "Каркас", "Контур", "UV", "Имя(авто)"] {
+        press(h, Role::CheckBox, label);
+    }
+    press(h, Role::RadioButton, "Y - Z");
+    h.get_by_role_and_label(Role::TextInput, "Имя фигуры").focus();
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    press(h, Role::Button, "Создать");
+    let p = pmx(h);
+    assert_eq!((p.vertices.len(), p.bones.len(), p.rigid_bodies.len()), (first + 121, start.bones.len(), start.rigid_bodies.len()));
+    let corner = &p.vertices[first];
+    assert_eq!((corner.position, corner.normal), ([0.0, 7.0, -5.0], [1.0, 0.0, 0.0]));
+    assert!(p.vertices[first..].iter().all(|v| v.uv == [0.0; 2] && v.skinning == Skinning::Bdef1 { bone: 0 }));
+    let material = p.materials.last().unwrap();
+    assert_eq!((material.name.as_str(), material.flags), ("Новый материал1", MaterialFlags::empty()));
+    undo(h);
+
+    // Верёвка: линии, мягкое тело и кость на верхнем конце.
+    press(h, Role::CheckBox, "Кость");
+    press(h, Role::Tab, "Верёвка");
+    assert!(is_on(h, "Добавить мягкое тело"));
+    press(h, Role::Button, "Создать");
+    let p = pmx(h);
+    assert_eq!((p.vertices.len(), p.faces.len()), (first + 6, start.faces.len() + 15));
+    assert_eq!((p.bones.last().unwrap().name.as_str(), p.bones.last().unwrap().position), ("Новая кость1", [0.0, 12.0, 0.0]));
+    assert_eq!(p.materials.last().unwrap().flags, MaterialFlags::LINES);
+    let soft = p.soft_bodies.last().unwrap();
+    assert_eq!((&soft.pins, soft.flags), (&vec![first as u32], SoftBodyFlags::empty()));
+}
+
+#[cfg(windows)]
+#[test]
+fn text_is_built_from_the_font_of_windows() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-буквы");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Создать фигуру…");
+    let first = pmx(h).vertices.len();
+    fill(h, "Буквы", "lo");
+    press(h, Role::CheckBox, "Каркас");
+    press(h, Role::Button, "Создать");
+    let p = pmx(h);
+    let high = p.vertices[first..].iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+    // Высота строки — 28 / 9; «l» занимает 0,63229 её.
+    assert!((high - 0.63229 * 28.0 / 9.0).abs() < 0.01, "{high}");
+    let body = p.rigid_bodies.last().unwrap();
+    assert!(body.shape == BodyShape::Box && (body.size[2] - 0.1).abs() < 1e-6 && (body.position[2] + 0.1).abs() < 1e-6, "{body:?}");
+    shot(h, "примитивы-буквы");
+}
+
+#[test]
+fn control_click_on_uv_apply_repeats_u() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-uv");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    press(h, Role::Tab, "UV");
+    fill(h, "Значение U", "0.256");
+    h.key_press(Key::Enter);
+    h.run();
+    let button = h.get_by_role_and_label(Role::Button, "Прим").rect().center();
+    let again = |h: &mut Harness<'_, App>| {
+        clicks(h, button, 1, Modifiers::COMMAND, eframe::egui::PointerButton::Secondary);
+        ["Значение U", "Значение V"].map(|name| value(h, name))
+    };
+    assert_eq!(again(h), ["0.26", "0.26"], "в «Движ» — не другой знак");
+    // В «Вращ» поля V нет: оно остаётся нулём.
+    h.get_by_role_and_label(Role::ComboBox, "Действие с UV").click();
+    h.run();
+    h.get_all_by_label("Вращ").last().unwrap().click();
+    h.run();
+    fill(h, "Значение U", "30.123");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(again(h), ["30.12", "0.00"]);
+}
+
+/// Ручка встаёт посередине нового, и за неё сразу можно взяться.
+#[test]
+fn a_new_primitive_is_taken_by_the_handle() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("примитивы-ручка");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    primitives(h, "Сфера");
+    fill(h, "Фигура, Радиус:", "1");
+    fill(h, "Место фигуры X", "7");
+    fill(h, "Место фигуры Y", "4");
+    let first = pmx(h).vertices.len();
+    press(h, Role::Button, "Создать");
+    run(h, "Создать фигуру…");
+    shot(h, "примитивы-ручка");
+    let middle = at(h, [7.0, 4.0, 0.0]);
+    drag(h, middle, middle + eframe::egui::vec2(40.0, 0.0));
+    let vertex = pmx(h).vertices[first].position;
+    assert!(vertex[0] > 7.5 && near(vertex, [vertex[0], 4.0, 1.0], 0.01), "{vertex:?}");
+}
+
+const RIGHT: eframe::egui::PointerButton = eframe::egui::PointerButton::Secondary;
+const LEFT: eframe::egui::PointerButton = eframe::egui::PointerButton::Primary;
+
+/// Выбрать строку в меню окна.
+fn from_menu(h: &mut Harness<'_, App>, menu: &str, row: &str) {
+    press(h, Role::Button, menu);
+    press_row(h, row);
+}
+
+/// Строка меню с галочкой — флажок, без неё — кнопка.
+fn press_row(h: &mut Harness<'_, App>, row: &str) {
+    h.get_all_by_label(row).last().unwrap().click();
+    h.run();
+}
+
+fn answer(h: &mut Harness<'_, App>, question: &str, reply: &str) {
+    assert_eq!(h.state().asked(), Some(question));
+    press(h, Role::Button, reply);
+}
+
+/// Ctrl и Shift с правой кнопкой меняют числа у кнопок, а у подписей «Отсчёт» и «Начал» открывают то же меню.
+#[test]
+fn origin_captions_of_the_object_window_only_have_the_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("объект-отсчёт");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    press(h, Role::Tab, "Цифр");
+    fill(h, "Отсчёт X", "3");
+    h.key_press(Key::Enter);
+    h.run();
+    let caption = h.get_by_role_and_label(Role::Label, "Отсчёт").rect().center();
+    for keys in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        clicks(h, caption, 1, keys, RIGHT);
+        assert_eq!(value(h, "Отсчёт X"), "3.00");
+        assert!(h.query_by_label("Копировать").is_some(), "{keys:?}: меню");
+        h.key_press(Key::Escape);
+        h.run();
+    }
+    press(h, Role::Tab, "Норм");
+    shot(h, "объект-норм");
+}
+
+/// Найденное начало UV действует точно, а в полях стоит с двумя знаками — и таким остаётся без «Авто».
+#[test]
+fn the_uv_origin_is_shown_with_two_decimals() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("объект-начало", |p| {
+        for (v, u) in p.vertices.iter_mut().zip([0.1, 0.123_45, 0.2, 0.3]) {
+            v.uv = [u, u];
+        }
+    });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices([0, 1]);
+    run(h, "Параметры объекта…");
+    press(h, Role::Tab, "UV");
+    pull_grip(h, "Тянуть: UV Движ U", eframe::egui::vec2(-10.0, 0.0));
+    assert_eq!(value(h, "Начало U"), "0.00", "движению начало не нужно");
+    undo(h);
+    press(h, Role::Button, "Правка");
+    press(h, Role::Button, "UV");
+    press(h, Role::Button, "Отразить");
+    press(h, Role::Button, "U");
+    // Середина — 0.111725: точки меняются местами без сдвига.
+    let us = [0, 1].map(|v| pmx(h).vertices[v].uv[0]);
+    assert!((us[0] - 0.123_45).abs() < 1e-5 && (us[1] - 0.1).abs() < 1e-5, "{us:?}");
+    assert_eq!(value(h, "Начало U"), "0.11");
+}
+
+/// Ctrl+E меняет шесть вещей в показе и возвращает только их.
+#[test]
+fn vertex_editing_mode_returns_only_what_it_changed() {
+    use pmx_app::settings::{Display, OldMode};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("объект-режим");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    let show = |h: &Harness<'_, App>| *h.state().settings().show();
+    let before = show(h);
+    from_menu(h, "Правка", "Режим редактирования вершин");
+    let mut wanted = before;
+    (wanted.background, wanted.old.mode, wanted.old.faces) = (Some([0.0; 3]), OldMode::Wire, false);
+    (wanted.points, wanted.marks) = (true, true);
+    assert!(show(h) == wanted, "{:?}", show(h));
+    shot(h, "объект-режим");
+    run(h, "Показывать нормали");
+    from_menu(h, "Правка", "Режим редактирования вершин");
+    let after = show(h);
+    assert_ne!(after.normals, before.normals, "включённое тем временем остаётся");
+    let mut old = after.old;
+    old.chosen_normals = before.old.chosen_normals;
+    assert!(Display { normals: before.normals, old, ..after } == before);
+}
+
+#[test]
+fn mirror_questions_are_those_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("объект-вопросы");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    let ask = |h: &mut Harness<'_, App>, row: &str| {
+        from_menu(h, "Правка", "Зеркальное отображение");
+        press_row(h, row);
+    };
+    ask(h, "Сброс");
+    answer(h, "Сброс зеркального изображения между вершинами на форму текущего. Продолжить?", "Да");
+    ask(h, "Диапазон…");
+    fill(h, "Расстояние определения зеркальности", "0.5");
+    press(h, Role::Button, "OK");
+    let question = "Затем зеркальные связи будут построены заново. Продолжить? (Для проверки по региону это не нужно.)";
+    answer(h, question, "Нет");
+    ask(h, "Проверять регион");
+    assert!(h.state().asked().unwrap().starts_with("Регион зеркальных объектов определяется прямо перед правкой."));
+}
+
+/// Alt с правой кнопкой бросает начатое не во всех режимах.
+#[test]
+fn alt_right_click_keeps_the_bone_chain() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("расширенное-alt");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    press(h, Role::Button, "Пуск");
+    let [a, b, empty] = [[5.6, 3.0, 0.0], [7.0, 3.0, 0.0], [7.0, 6.0, 0.0]].map(|p| at(h, p));
+    let row = |h: &Harness<'_, App>, text: &str| h.query_by_role_and_label(Role::ListBoxOption, text).is_some();
+    let corner = pmx(h).vertices.len().to_string();
+    clicks(h, a, 1, Modifiers::NONE, LEFT);
+    assert!(row(h, &corner));
+    clicks(h, empty, 1, Modifiers::ALT, RIGHT);
+    assert!(!row(h, &corner));
+    press(h, Role::Tab, "Кость");
+    clicks(h, a, 1, Modifiers::NONE, LEFT);
+    clicks(h, b, 1, Modifiers::NONE, LEFT);
+    assert!(row(h, "Новая кость1") && row(h, "Новая кость2"));
+    clicks(h, empty, 1, Modifiers::ALT, RIGHT);
+    assert!(row(h, "Новая кость1") && row(h, "Новая кость2"));
+}
+
+/// Место курсора видно и до «Пуска», а набранное в окне действует только с Enter.
+#[test]
+fn the_building_window_takes_numbers_on_enter() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("расширенное-числа");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    let spot = at(h, [5.6, 3.0, 0.0]);
+    let seen = |h: &mut Harness<'_, App>| {
+        h.hover_at(spot);
+        h.run();
+        let label = h.get_by_label_contains("( ").accesskit_node();
+        label.value().or(label.label()).unwrap()
+    };
+    // Плоскость курсора повёрнута к зрителю и проходит через центр.
+    let first = seen(h);
+    assert_ne!(first, "( 0, 0, 0 )");
+    fill(h, "Центр курсора Z", "5");
+    h.key_press(Key::Tab);
+    h.run();
+    assert_eq!(value(h, "Центр курсора Z"), "5.0");
+    assert_eq!(seen(h), first, "ещё не приняли");
+    // Enter в любом поле ряда принимает его целиком.
+    h.get_by_role_and_label(Role::TextInput, "Центр курсора X").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_ne!(seen(h), first);
+    // Не принятое забывается вместе с закрытым окном.
+    fill(h, "Центр курсора Y", "7");
+    h.key_press(Key::Tab);
+    h.run();
+    for _ in 0..2 {
+        run(h, "Построение щелчками…");
+    }
+    assert_eq!(["Центр курсора Y", "Центр курсора Z"].map(|name| value(h, name)), ["0.0", "5.0"]);
+
+    press(h, Role::Tab, "Физ - Прив");
+    press(h, Role::RadioButton, "Добав. каркас");
+    press(h, Role::Button, "Пуск");
+    fill(h, "Размер каркаса X", "2");
+    h.key_press(Key::Tab);
+    h.run();
+    clicks(h, spot, 1, Modifiers::NONE, LEFT);
+    assert_eq!(pmx(h).rigid_bodies.last().unwrap().size[0], 1.0);
+    undo(h);
+    h.get_by_role_and_label(Role::TextInput, "Размер каркаса X").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    clicks(h, spot, 1, Modifiers::NONE, LEFT);
+    assert_eq!(pmx(h).rigid_bodies.last().unwrap().size[0], 2.0);
+}
+
+/// Помощник берёт только виды, чьи кнопки нажаты, и забывает собранное вместе с моделью.
+#[test]
+fn the_selection_helper_takes_enabled_kinds_and_forgets_the_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("помощник-виды");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Работать с костями");
+    h.state_mut().pick_vertices([0, 1]);
+    h.state_mut().select_many(List::Bones, &[1]);
+    run(h, "Работать с вершинами");
+    run(h, "Наборы выбора…");
+    // Строки меню доступны всегда и без набора ничего не делают.
+    for row in ["Имя", "Поднять", "Опустить", "Удалить"] {
+        press(h, Role::Button, "Правка ▾");
+        assert!(!blocked(h, Role::Button, row), "{row}");
+        press(h, Role::Button, row);
+        assert_eq!(h.state().asked(), None);
+    }
+    shot(h, "помощник-виды");
+    // «Всё» показывает собранное: ставит его в 3D-вид.
+    let taken = |h: &mut Harness<'_, App>| {
+        press(h, Role::Button, "Всё");
+        (h.state().selected_vertices(), h.state().selected_all(List::Bones))
+    };
+    press(h, Role::Button, "Загрузить");
+    assert_eq!(taken(h), (vec![], vec![1]));
+    run(h, "Работать с вершинами");
+    h.state_mut().pick_vertices([0, 1]);
+    press(h, Role::Button, "Загрузить");
+    assert_eq!(taken(h), (vec![0, 1], vec![1]));
+    // С Ctrl отнимают от выбранного сейчас, а выключенный вид идёт пустым.
+    run(h, "Работать с костями");
+    h.state_mut().pick_vertices([0, 1, 2]);
+    h.state_mut().select_many(List::Bones, &[0, 1]);
+    h.run();
+    let all = h.get_all_by_role_and_label(Role::Button, "Всё").last().unwrap().rect().center();
+    clicks(h, all, 1, Modifiers::COMMAND, LEFT);
+    assert_eq!((h.state().selected_vertices(), h.state().selected_all(List::Bones)), (vec![2], vec![]));
+    h.state_mut().new_model();
+    h.run();
+    h.state_mut().select(List::Bones, Some(0));
+    assert_eq!(taken(h), (vec![], vec![]));
+}
+
+/// Окна второго вида: свои подсказки, общие наборы помощника, а после закрытия дочерние окна сами не возвращаются.
+#[test]
+fn the_second_window_shares_the_sets_and_forgets_its_dialogs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-наборы");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Дополнительное окно");
+    assert!(h.query_by_label("Дополнительное: Кости (B)").is_none(), "клавиш в подсказках нет");
+    let add = |h: &mut Harness<'_, App>, name: &str| {
+        press(h, Role::Button, "Загрузить");
+        press(h, Role::Button, " + ");
+        h.run();
+        shot(h, "второе-имя");
+        press(h, Role::Button, "OK");
+        assert!(h.state().settings().guide_sets.iter().any(|s| s.name == name), "{name}");
+        assert_eq!(h.state().second().map(|s| s.settings().guide_sets.clone()), Some(h.state().settings().guide_sets.clone()));
+    };
+    h.state_mut().second_mut().unwrap().pick_vertices([0, 1]);
+    press(h, Role::Button, "Дополнительное: Помощник выделения");
+    add(h, "Пресет1");
+    // Окно закрыли и открыли: помощник остаётся закрытым.
+    run(h, "Дополнительное окно");
+    run(h, "Дополнительное окно");
+    assert!(h.state().is_second_shown() && h.query_by_label("Готовый набор").is_none());
+    h.state_mut().pick_vertices([2]);
+    run(h, "Наборы выбора…");
+    add(h, "Пресет2");
+    shot(h, "второе-помощник");
+}
+
+/// Показ второго окна начинается со стандартного, а не с главного окна, и сохраняется отдельно по просьбе.
+#[test]
+fn the_second_window_keeps_a_look_of_its_own() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-показ");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры отображения…");
+    press(h, Role::CheckBox, "Норм");
+    run(h, "Параметры отображения…");
+    let normals = |h: &Harness<'_, App>| (h.state().settings().old_display.normals, second_normals(h));
+    fn second_normals(h: &Harness<'_, App>) -> bool {
+        h.state().second().unwrap().settings().old_display.normals
+    }
+    run(h, "Дополнительное окно");
+    assert_eq!(normals(h), (true, false));
+
+    press(h, Role::Button, "Дополнительное: Параметры отображения");
+    press(h, Role::CheckBox, "Норм");
+    press(h, Role::CheckBox, "Каркас1");
+    assert_eq!(h.state().settings().second_show, None, "сама перемена не запоминается");
+    press(h, Role::Button, "Файл");
+    press(h, Role::Button, "Сохранить");
+    press(h, Role::Button, "Да");
+    let saved = h.state().settings().second_show.clone().unwrap();
+    assert!(saved.display.normals && saved.bodies && !saved.bones && !saved.display.points);
+    press(h, Role::CheckBox, "Норм");
+    run(h, "Закрыть добавочные виды");
+    run(h, "Дополнительное окно");
+    assert!(second_normals(h), "новое окно берёт сохранённое");
+}
+
+/// Кость, выбранная во втором окне, выбирается и в «Трансформации».
+#[test]
+fn bones_chosen_in_the_second_window_reach_the_transform_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-кости");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Трансформации");
+    run(h, "Дополнительное окно");
+    let there = |h: &Harness<'_, App>| h.state().transform().unwrap().selected_all(List::Bones);
+    let choose = |h: &mut Harness<'_, App>, bones: &[usize]| {
+        h.state_mut().second_mut().unwrap().select_many(List::Bones, bones);
+        h.run();
+    };
+    choose(h, &[1]);
+    assert_eq!((h.state().selected_all(List::Bones), there(h)), (vec![1], vec![1]));
+    // «Удерживать выделение костей» окна «Трансформации» пустой выбор не принимает.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().transform_mut().unwrap().run_command("Удерживать выбор костей", &ctx));
+    choose(h, &[]);
+    assert_eq!((h.state().selected_all(List::Bones), there(h)), (vec![], vec![1]));
+}
+
+/// Ячейка памяти держит только включённые виды, грани отдельно от вершин, а материалов не касается.
+#[test]
+fn memory_cells_keep_the_kinds_that_are_switched_on() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("ячейки");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    let ready = |h: &Harness<'_, App>, n: usize| !blocked(h, Role::Button, &format!("Выбрать из ячейки {n}"));
+    let with = |h: &mut Harness<'_, App>, label: &str, keys: Modifiers| {
+        let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+        clicks(h, at, 1, keys, LEFT);
+    };
+    h.state_mut().pick_vertices([0, 1]);
+    h.state_mut().select_many(List::Bones, &[1]);
+    h.state_mut().select_many(List::Materials, &[0]);
+    h.run();
+    press(h, Role::Button, "Запомнить в ячейку 1");
+    // Кости выключены: в ячейке их нет, и чтение снимает их выбор, а материал не трогает.
+    h.state_mut().pick_vertices([2]);
+    h.state_mut().select_many(List::Materials, &[1]);
+    h.run();
+    press(h, Role::Button, "Выбрать из ячейки 1");
+    let now = |h: &Harness<'_, App>| (h.state().selected_vertices(), h.state().selected_all(List::Bones));
+    assert_eq!((now(h), h.state().selected_all(List::Materials)), ((vec![0, 1], vec![]), vec![1]));
+    h.state_mut().pick_vertices([1, 2]);
+    h.run();
+    with(h, "Выбрать из ячейки 1", Modifiers::SHIFT);
+    assert_eq!(now(h).0, [0, 1, 2]);
+    with(h, "Выбрать из ячейки 1", Modifiers::COMMAND);
+    assert_eq!(now(h).0, [2]);
+    // Пустой выбор ячейку не трогает, а с Ctrl очищает.
+    h.state_mut().pick_vertices([]);
+    h.run();
+    press(h, Role::Button, "Запомнить в ячейку 1");
+    assert!(ready(h, 1) && !ready(h, 2));
+    with(h, "Запомнить в ячейку 1", Modifiers::COMMAND);
+    assert!(!ready(h, 1));
+}
+
+/// Окно отражения весов помнит вершины и число последнего законченного расчёта.
+#[test]
+fn the_weight_mirror_window_takes_its_vertices_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture =
+        Fixture::with("отражение-окно", |p| p.vertices[1].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let at = pmx(h).vertices[1].position;
+    let other = pmx(h).vertices.iter().position(|v| v.position[0] == -at[0] && v.position[1] == at[1]).unwrap();
+    h.state_mut().pick_vertices([other]);
+    run(h, "Отразить веса");
+    assert!(!blocked(h, Role::Button, "Отмена"));
+    shot(h, "отражение-окно");
+    // Закрытое без расчёта окно набранного не помнит.
+    fill(h, "Число соседей", "3");
+    h.get_by_label("Close window").click();
+    h.run();
+    run(h, "Отразить веса");
+    assert_eq!(value(h, "Число соседей"), "1");
+    fill(h, "Число соседей", "2");
+    // Выбор, сменившийся при открытом окне, расчёта не меняет.
+    h.state_mut().pick_vertices([1]);
+    press_now(h, "Пуск");
+    for _ in 0..200 {
+        h.step();
+        if h.query_by_label("Пуск").is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run();
+    assert_ne!(pmx(h).vertices[other].skinning, Skinning::Bdef1 { bone: 0 });
+    assert_eq!(pmx(h).vertices[1].skinning, Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    run(h, "Отразить веса");
+    assert_eq!(value(h, "Число соседей"), "2");
+}
+
+/// Отчёт собирается при открытии окна и по кнопкам, а не за каждой правкой.
+#[test]
+fn the_check_window_prints_the_report_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отчёт", |p| {
+        p.bones[1].name = p.bones[0].name.clone();
+        p.textures = vec!["рядом.png".into(), "нет.png".into()];
+        (p.materials[0].texture, p.materials[1].texture) = (0, 1);
+    });
+    std::fs::write(fixture.dir.join("рядом.png"), "есть").unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Проверка модели");
+    shot(h, "отчёт");
+    let text = value(h, "Замечания");
+    for part in [
+        "■ Формат\nДобавочных UV: 0 | ... ○ OK\n\n■ Модель\n",
+        "Без текстуры : 1 | ... × Надо исправить текстуру у материалов.\n(1)\n",
+        "Одинаковых имён : 1 | ... × Надо исправить одинаковые имена костей.\n(1)\n",
+        "\n■ Привязки\n",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    // Окно открывается больше своей основы 454×411: OK стоит у правого нижнего угла.
+    let place = h.get_by_role_and_label(Role::TextInput, "Замечания").rect().min;
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect().min - place;
+    assert!(ok.x > 440.0 && ok.y > 430.0, "{ok:?}");
+
+    h.state_mut().select(List::Bones, Some(1));
+    h.run();
+    press(h, Role::Button, "Кости: Удалить");
+    assert_eq!(value(h, "Замечания"), text, "до кнопки отчёт прежний");
+    press(h, Role::Button, "Проверить");
+    let after = value(h, "Замечания");
+    assert!(after != text && after.contains("Количество : 1 | ... ○ OK"), "{after}");
+    press(h, Role::Button, "○");
+    let bad = value(h, "Замечания");
+    assert!(!bad.contains("○") && !bad.contains("■ Формат") && bad.contains("Без текстуры : 1"), "{bad}");
+    press(h, Role::Button, "×");
+    assert!(!value(h, "Замечания").contains("×"));
+}

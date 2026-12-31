@@ -5254,7 +5254,7 @@ fn legacy_building_windows_make_vertices_bones_bodies_and_figures() {
     press(&mut harness, Role::Button, "Создать");
     let p = pmx(&harness);
     assert_eq!(p.vertices.len(), first + 11 * 11);
-    assert!(p.vertices[first..].iter().all(|v| (v.position[1] - 5.0).abs() < 1e-3), "плоскость лежит");
+    assert!(p.vertices[first..].iter().all(|v| v.position[1] == 0.0), "плоскость лежит");
 }
 
 #[test]
@@ -5334,7 +5334,7 @@ fn legacy_selection_helper_and_morph_sliders_work() {
     press(&mut harness, Role::Button, " + ");
     press(&mut harness, Role::Button, "OK");
     press(&mut harness, Role::ComboBox, "Готовый набор");
-    press(&mut harness, Role::Button, "0 : Шаблон 1");
+    press(&mut harness, Role::Button, "0 : Пресет1");
     assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
     // Строка списка выбирает вершину и даёт позицию, на которую встаёт выбранное.
     let row = harness.get_all_by_role(Role::ListBoxOption).last().unwrap().rect().center();
@@ -5775,7 +5775,7 @@ fn legacy_second_window_has_its_own_view_and_shares_the_choice() {
     assert_eq!(harness.state().second().unwrap().selected_vertices().len(), count);
 
     // Своя камера и свой показ; правка модели доходит, выбор костей из главного окна — нет.
-    press(&mut harness, Role::Button, "Дополнительное: Кости (B)");
+    press(&mut harness, Role::Button, "Дополнительное: Кости");
     press(&mut harness, Role::Button, "Дополнительное: Вид");
     shot(&mut harness, "дополнительное-вид");
     press(&mut harness, Role::CheckBox, "Показывать панели");
@@ -6240,7 +6240,8 @@ fn legacy_check_window_has_its_background_menu() {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     run(&mut harness, "Проверка модели");
-    let text = harness.get_by_role_and_label(Role::TextInput, "Замечания").rect().center();
+    // Отчёт длиннее окна: середина текста за его краем.
+    let text = harness.get_by_role_and_label(Role::TextInput, "Замечания").rect().left_top() + vec2(60.0, 60.0);
     clicks(&mut harness, text, 1, Modifiers::NONE, eframe::egui::PointerButton::Secondary);
     shot(&mut harness, "проверка-меню");
     press(&mut harness, Role::Button, "Цвет фона…");

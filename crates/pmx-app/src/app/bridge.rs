@@ -299,6 +299,17 @@ impl App {
         self.bridge.plugins.iter().filter(|p| p.kind == kind).map(|p| (p.menu.clone(), p.extension.clone())).collect()
     }
 
+    /// Спросить проверяющие плагины о модели; ответы придут с номером `turn`.
+    pub(super) fn ask_checkers(&mut self, turn: &str) {
+        if !self.bridge.ready {
+            return;
+        }
+        let checkers: Vec<OldPlugin> = self.bridge.plugins.iter().filter(|p| p.kind == "check").cloned().collect();
+        for plugin in checkers {
+            self.tell(&["verify", &plugin.path, &plugin.class, turn]);
+        }
+    }
+
     pub(super) fn stop_bridge(&mut self) {
         self.tell(&["quit"]);
         self.bridge = Bridge { shown: self.bridge.shown, ..Bridge::default() };
@@ -388,6 +399,7 @@ impl App {
             }
             "bad" => self.bridge.notes.push(format!("{}: {}", file_name(Path::new(word(1))), word(2))),
             "missing" => self.bridge.notes.push(t!("плагин попросил то, чего здесь нет: {}", word(1))),
+            "checked" => self.form.check.add(word(1), word(2), word(3)),
             "note" => self.bridge.notes.push(format!("{}: {}", word(1), word(2))),
             "error" | "empty" if self.waits_import() => {
                 self.drop_import();

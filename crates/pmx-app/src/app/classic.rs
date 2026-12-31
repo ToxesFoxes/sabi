@@ -185,6 +185,7 @@ impl App {
         // Прежнее состояние тоже остаётся в архиве, как в старом редакторе.
         self.archive_push();
         let (Some(kept), Some(model)) = (self.classic.archive.get(at), &mut self.model) else { return };
+        self.form.guide.forget();
         if join {
             let options = pmx_doc::merge::MergeOptions {
                 source_dir: kept.source.parent().map(Path::to_owned),

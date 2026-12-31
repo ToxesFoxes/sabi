@@ -554,6 +554,11 @@ impl App {
             let press = (over && pressed[0], down[0], pressed[1]);
             return self.build_mouse(ui, view, local, over, press);
         }
+        // Окно расширенной правки показывает место курсора и до «Пуска».
+        if self.dialogs.build && over {
+            self.builder.follow(view, local);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if !free || self.model.is_none() {
             return;
         }

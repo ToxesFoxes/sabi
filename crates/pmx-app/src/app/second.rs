@@ -5,7 +5,7 @@ use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, ti
 use super::select::SelectTool;
 use super::*;
 use crate::selection::Picked;
-use crate::settings::Habits;
+use crate::settings::{Display, Habits, SecondShow};
 
 /// Выбор, которым обмениваются два вида.
 #[derive(Clone, PartialEq)]
@@ -59,6 +59,8 @@ pub(super) struct Second {
     /// Попросили отдать выбор главному окну или взять его оттуда.
     give: bool,
     take: bool,
+    /// Записать нынешний показ как стандартный.
+    pub store: bool,
     pub keys: bool,
 }
 
@@ -165,23 +167,22 @@ const MENU: &[(&str, &[Item])] = &[
     ),
 ];
 
-const KINDS: [(&str, &str); 5] =
-    [("В", "Вершины (V)"), ("П", "Полигоны (F)"), ("К", "Кости (B)"), ("С", "Каркас (D)"), ("З", "Привязки (J)")];
+const KINDS: [(&str, &str); 5] = [("В", "Вершины"), ("П", "Полигоны"), ("К", "Кости"), ("С", "Каркас"), ("З", "Привязки")];
 
 const TOOLS: [(SelectTool, &str, &str); 6] = [
-    (SelectTool::Point, "・", "Точка (1)"),
-    (SelectTool::Rect, "□", "Квадрат (2)"),
-    (SelectTool::Lasso, "δ", "Свободное выделение (3)"),
-    (SelectTool::Circle, "○", "Круг (4)"),
-    (SelectTool::Face, "△", "Полигон (5)"),
-    (SelectTool::Ring, "Φ", "Точка в центре круга (6)"),
+    (SelectTool::Point, "・", "Точка"),
+    (SelectTool::Rect, "□", "Квадрат"),
+    (SelectTool::Lasso, "δ", "Свободное"),
+    (SelectTool::Circle, "○", "Круг"),
+    (SelectTool::Face, "△", "Полигон"),
+    (SelectTool::Ring, "Φ", "Точка в центре круга"),
 ];
 
 const DEEDS: [(&str, &str, &str); 4] = [
-    ("О", "Параметры отображения (F1)", "Параметры отображения…"),
-    ("Л", "Параметры выделения (F2)", "Параметры выбора…"),
-    ("М", "Маскировка (F3)", "Маскировка…"),
-    ("П", "Помощник выделения (F7)", "Наборы выбора…"),
+    ("О", "Параметры отображения", "Параметры отображения…"),
+    ("Л", "Параметры выделения", "Параметры выбора…"),
+    ("М", "Маскировка", "Маскировка…"),
+    ("П", "Помощник выделения", "Наборы выбора…"),
 ];
 
 /// Своё у главного окна и у «Редактора морфа»: их различает метка.
@@ -222,9 +223,14 @@ impl App {
             child.view.main = Tab::Vertices;
             child.view.tool = SelectTool::Rect;
             (child.view.gizmo, child.tab) = (false, Tab::Vertices);
-            child.show_bones = false;
+            // Показ начинается не с главного окна, а со стандартного или с сохранённого для этого окна.
+            child.settings.old_display = Display::classic();
+            (child.show_bones, child.show_grid, child.show_edges) = (false, true, true);
             let show = child.settings.show_mut();
             (show.points, show.marks, show.old.faces) = (false, false, false);
+            if let Some(saved) = self.settings.second_show.clone() {
+                child.put_show(saved);
+            }
             child.second_view = Some(Box::new(Second {
                 shown: false,
                 copied: (model.serial, model.doc.revision()),
@@ -233,6 +239,7 @@ impl App {
                 given: None,
                 give: false,
                 take: false,
+                store: false,
                 keys: false,
             }));
             child.model = Some(model.twin(&self.renderer, &self.gpu));
@@ -241,6 +248,39 @@ impl App {
         if let Some(second) = self.second.as_mut().and_then(|child| child.second_view.as_mut()) {
             second.shown ^= true;
         }
+        self.forget_second_dialogs();
+    }
+
+    /// Закрытое окно прячет и свои дочерние: снова они сами не открываются.
+    fn forget_second_dialogs(&mut self) {
+        let hidden = |c: &&mut Box<App>| c.second_view.as_ref().is_some_and(|s| !s.shown);
+        if let Some(child) = self.second.as_mut().filter(hidden) {
+            let d = &mut child.dialogs;
+            (d.display, d.select, d.mask, d.sets) = (false, false, false, false);
+            child.close_old_shadow();
+        }
+    }
+
+    fn own_show(&self) -> SecondShow {
+        SecondShow {
+            display: *self.settings.show(),
+            bones: self.show_bones,
+            bodies: self.show_bodies,
+            joints: self.show_joints,
+            grid: self.show_grid,
+            edges: self.show_edges,
+            facing_only: self.vertex_tools.facing_only,
+            flat: self.camera.is_flat(),
+        }
+    }
+
+    fn put_show(&mut self, saved: SecondShow) {
+        let fov = saved.display.fov;
+        *self.settings.show_mut() = saved.display;
+        (self.show_bones, self.show_bodies, self.show_joints) = (saved.bones, saved.bodies, saved.joints);
+        (self.show_grid, self.show_edges) = (saved.grid, saved.edges);
+        self.vertex_tools.facing_only = saved.facing_only;
+        self.camera.set_flat_classic(saved.flat, fov);
     }
 
     pub(super) fn second_window(&mut self, ctx: &egui::Context) {
@@ -255,6 +295,9 @@ impl App {
         child.settings.one_window = self.settings.one_window;
         child.take_habits(&self.settings.habits);
         child.settings.language.clone_from(&self.settings.language);
+        // Наборы «Помощника выделения» у всех окон одни.
+        child.settings.guide_sets.clone_from(&self.settings.guide_sets);
+        child.settings.guide_forget = self.settings.guide_forget;
         let before = sabi_ui::classic::set_mark(ctx, 2);
         if before != 0 {
             sabi_ui::classic::set_mark(ctx, 6);
@@ -264,7 +307,14 @@ impl App {
         child.messages_ui(ctx);
         sabi_ui::classic::set_mark(ctx, before);
         child.share_selection(self);
+        self.settings.guide_sets.clone_from(&child.settings.guide_sets);
+        self.settings.guide_forget = child.settings.guide_forget;
+        if child.second_view.as_mut().is_some_and(|s| std::mem::take(&mut s.store)) {
+            self.settings.second_show = Some(child.own_show());
+            self.store_settings();
+        }
         self.second = Some(child);
+        self.forget_second_dialogs();
     }
 
     /// Отдать выбор главному окну или взять его оттуда.
@@ -280,9 +330,21 @@ impl App {
         if same && (second.give || (second.sync && changed)) {
             now.clone().put(theirs);
             main.reveal = true;
+            main.pass_bones(&now.bone);
         }
         second.give = false;
         second.given = Some(now);
+    }
+
+    /// Те же кости выбираются и в окне «Трансформации».
+    fn pass_bones(&mut self, bones: &Picked) {
+        let count = self.model.as_ref().map(|m| m.doc.pmx().bones.len());
+        let Some(stage) = self.transform_mut() else { return };
+        // Там могли просить не снимать выбор костей.
+        let keep = bones.all().is_empty() && stage.old.keep_bones;
+        if let Some(model) = stage.model.as_mut().filter(|m| !keep && Some(m.doc.pmx().bones.len()) == count) {
+            model.selection.bone = bones.clone();
+        }
     }
 
     /// Взять модель главного окна такой, какая она сейчас.
@@ -314,10 +376,8 @@ impl App {
     }
 
     fn second_ui(&mut self, ctx: &egui::Context, main: &App) {
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(t!("Дополнительное окно"))
-            .with_inner_size([800.0, 600.0])
-            .with_min_inner_size([420.0, 300.0]);
+        let mut builder =
+            egui::ViewportBuilder::default().with_title(t!("Дополнительное окно")).with_inner_size([800.0, 600.0]).with_taskbar(false);
         if let Some(frame) = ctx.input(|i| i.viewport().outer_rect) {
             let first = || frame.left_top() + egui::vec2(90.0, 90.0);
             builder = builder.with_position(crate::pane::place(ctx, second_window_id(ctx), first));
@@ -494,7 +554,9 @@ impl App {
     fn second_strip(&mut self, ui: &mut egui::Ui) {
         let button = |ui: &mut egui::Ui, text: &'static str, tip: &'static str, on: bool| {
             let tip = crate::i18n::tr(tip);
-            flat_button(ui, Face::Text(text), &t!("Дополнительное: {}", tip), tip, on, true).clicked()
+            // Полигонам старый редактор подсказки не дал, и всплывает сама подпись.
+            let hint = if tip == t!("Полигоны") { text } else { tip };
+            flat_button(ui, Face::Text(text), &t!("Дополнительное: {}", tip), hint, on, true).clicked()
         };
         strip(ui, |ui| {
             word(ui, t!("Выделение:"));

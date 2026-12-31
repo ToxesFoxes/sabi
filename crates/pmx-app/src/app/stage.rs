@@ -782,7 +782,7 @@ impl App {
     /// больше не откроются. Остальные окна вернутся, когда вернётся это.
     fn shut_windows(&mut self) {
         (self.dialogs.display, self.dialogs.mask) = (false, false);
-        self.shut_old_shadow();
+        self.close_old_shadow();
         let s = self.st();
         (s.form.physics, s.form.motions) = (false, false);
         s.sizes[0] = s.sizes[1];
