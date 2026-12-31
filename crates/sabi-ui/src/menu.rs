@@ -1,5 +1,6 @@
 //! Строки меню Windows: место для галочки, подчёркнутая буква доступа, клавиши у правого края.
 
+use egui::containers::menu::MenuState;
 use egui::{Color32, FontFamily, FontId, Key, Modifiers, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
 /// Правый край пункта, за которым открывается вложенное меню.
@@ -69,8 +70,14 @@ pub fn row(ui: &mut Ui, row: Row<'_>) -> Response {
         let at = pos2(rect.right() - 9.0, rect.center().y);
         painter.add(Shape::convex_polygon(vec![at + vec2(-2.0, -4.0), at + vec2(2.0, 0.0), at + vec2(-2.0, 4.0)], ink, Stroke::NONE));
     }
-    if enabled && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k))) {
+    // Пока открыто вложенное меню, буквы относятся к нему.
+    let deepest = MenuState::from_ui(ui, |state, _| state.open_item.is_none());
+    if enabled && deepest && key.is_some_and(|k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k))) {
         response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    if response.has_focus() && response.clicked() {
+        // Enter своё сделал: иначе им же ответили бы на вопрос, который задаст этот пункт.
+        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
     response
 }

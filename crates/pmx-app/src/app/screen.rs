@@ -92,7 +92,7 @@ impl App {
             // Клавиши без Ctrl — буквы и цифры — в тексте остаются текстом, как и правка самого текста.
             let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
             let text = (!modifiers.command && !function) || matches!(key, Key::A | Key::X | Key::Delete | Key::Backspace);
-            if (text && busy) || !self.offers(command) || !(command.ready)(self) {
+            if (text && busy) || !self.offers(command) || !self.can_run(command) {
                 continue;
             }
             // У старого редактора Ctrl+Shift+S — не Ctrl+S: лишний Shift делает сочетание чужим.
