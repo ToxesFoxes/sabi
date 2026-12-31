@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: in the 3D window Delete removes the selected bones, bodies, joints and anchors, and Shift+Delete the selected vertices; both ask first, as in PMX Editor. Before, Delete worked on one kind only and without a question. Deleting faces from the menu asks too.
 - Legacy look: plugins of PMX Editor stand in Edit → Plugins in their own folders, with their own names and access keys, as in the original. The 3D window has a light title and opens right next to the main one.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.
 - Legacy look: the "Sending" window of the transform window has the fields of PMX Editor — all bones or only the moved ones, bones and morphs together or apart, the pause between files, and chains sent without IK.

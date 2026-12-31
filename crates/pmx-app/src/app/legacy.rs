@@ -222,7 +222,7 @@ const VIEW: &[(&str, &[Entry])] = &[
             Sub(
                 "Объект",
                 &[
-                    Do("Удалить", "Удалить выбранное"),
+                    Do("Удалить", "Удалить объекты"),
                     Line,
                     Do("Создать зеркальный", "Зеркальная пара"),
                     Line,
@@ -488,6 +488,8 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Рисовать эффекты", "E", Scope::View),
     ("Кость для вершин", "Ctrl+W", Scope::View),
     ("Собрать в одну вершину", "Ctrl+J", Scope::Any),
+    ("Удалить выбранное", "Delete", Scope::Lists),
+    ("Удалить объекты", "Delete", Scope::View),
     ("Удалить вершины", "Shift+Delete", Scope::Any),
     ("Повернуть диагональ", "Ctrl+L", Scope::View),
     ("Оторвать грани", "Ctrl+E", Scope::Any),

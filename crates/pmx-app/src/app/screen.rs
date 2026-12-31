@@ -10,6 +10,10 @@ pub(super) use crate::pane::hold;
 /// Забрать нажатие. Ctrl+X и Ctrl+V система отдаёт готовыми событиями «вырезать» и «вставить».
 pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
     ctx.input_mut(|i| {
+        // Shift+Delete — своя команда: когда ей нечего делать, удалять что-то другое нельзя.
+        if key == egui::Key::Delete && i.modifiers.shift != modifiers.shift {
+            return false;
+        }
         let ready = |e: &egui::Event| match e {
             egui::Event::Cut => key == egui::Key::X,
             // Без Ctrl это ответ на просьбу о вставке из меню: она предназначена не клавише.

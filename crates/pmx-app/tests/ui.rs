@@ -2934,6 +2934,63 @@ fn legacy(harness: &mut Harness<'_, App>) {
     run(harness, "Вид как в PMX Editor");
 }
 
+/// Delete в 3D-окне убирает кости, тела и соединения, Shift+Delete — вершины; оба с вопросом, как в PMX Editor.
+#[test]
+fn delete_in_the_old_view_asks_first() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("удаление");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    // Щелчок в 3D-виде: клавиши теперь относятся к нему.
+    let place = at(&harness, [-9.0, 14.0, 0.0]);
+    let point = |h: &mut Harness<'_, App>| {
+        clicks(h, place, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+        h.run();
+    };
+    point(&mut harness);
+    run(&mut harness, "Работать с костями");
+    run(&mut harness, "Работать с телами");
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.state_mut().select(List::Bodies, Some(0));
+    harness.state_mut().select(List::Joints, Some(0));
+    harness.run();
+    // Вершины не выбраны: Shift+Delete ни о чём не спрашивает.
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+    harness.run();
+    assert!(harness.query_by_role_and_label(Role::Button, "Нет").is_none());
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(harness.query_by_label_contains("Удалить выбранные объекты?").is_some());
+    shot(&mut harness, "delete_objects");
+    press(&mut harness, Role::Button, "Нет");
+    assert_eq!(*pmx(&harness), before);
+    harness.key_press(Key::Delete);
+    harness.run();
+    press(&mut harness, Role::Button, "Да");
+    let p = pmx(&harness);
+    assert_eq!((p.bones.len(), p.rigid_bodies.len()), (before.bones.len() - 1, before.rigid_bodies.len() - 1));
+    assert_eq!(p.vertices.len(), before.vertices.len());
+    assert!(harness.state().selected_all(List::Bones).is_empty());
+    // Второе нажатие уже ни к чему не относится, а отменяется всё одним шагом.
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(harness.query_by_role_and_label(Role::Button, "Нет").is_none());
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before);
+
+    run(&mut harness, "Выбрать всё");
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+    harness.run();
+    assert!(harness.query_by_label_contains("Удалить выбранные вершины?").is_some());
+    shot(&mut harness, "delete_vertices");
+    press(&mut harness, Role::Button, "Да");
+    assert!(pmx(&harness).vertices.is_empty() && pmx(&harness).faces.is_empty());
+    assert_eq!(pmx(&harness).bones.len(), before.bones.len());
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before);
+}
+
 #[test]
 fn a_debug_archive_holds_the_model_with_its_edits() {
     let Some(_gpu) = gpu_slot() else { return };

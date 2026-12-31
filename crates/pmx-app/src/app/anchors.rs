@@ -992,21 +992,48 @@ impl App {
         (self.anchors.corner, self.anchors.target, self.anchors.masks) = (None, None, Default::default());
     }
 
-    /// Delete в 3D-виде: вместе с выбранными анкерами уходит и остальное выбранное.
-    pub(super) fn delete_anchors(&mut self, ctx: &egui::Context) -> bool {
-        let chosen = self.anchors.chosen_anchors();
-        if !self.legacy() || !self.view_focus || !self.anchors.pick || chosen.is_empty() {
-            return false;
+    /// Delete в 3D-виде: разом уходят выбранные кости, тела, соединения и анкеры, чьи кнопки включены.
+    /// Вершины так не удаляются: для них Shift+Delete.
+    pub(super) fn delete_objects(&mut self, ctx: &egui::Context) {
+        if !self.legacy() {
+            return self.remove_selected();
+        }
+        let points = if self.anchors.pick { self.anchors.chosen_anchors() } else { Vec::new() };
+        let [_, bones, bodies, joints] = self.old_chosen();
+        if [&points, &bones, &bodies, &joints].iter().all(|l| l.is_empty()) {
+            return;
         }
         self.confirm(t!("Удалить выбранные объекты?"), ctx, move |app, _| {
-            app.remove_anchors(&chosen);
-            for list in [List::Joints, List::Bodies, List::Bones] {
-                if !app.selected_all(list).is_empty() {
-                    app.list_action(list, ListAction::Remove);
-                }
+            if !points.is_empty() {
+                app.remove_anchors(&points);
+            }
+            let lists = [(List::Joints, joints), (List::Bodies, bodies), (List::Bones, bones)];
+            let lists: Vec<_> = lists.into_iter().filter(|(_, chosen)| !chosen.is_empty()).collect();
+            if let Some(model) = app.model.as_mut().filter(|_| !lists.is_empty()) {
+                let sections = lists.iter().fold(Sections::NONE, |all, (list, _)| all | list.sections());
+                model.doc.edit("Удалить объекты", sections, |p| {
+                    lists.iter().for_each(|(list, chosen)| drop(ops::remove(p, *list, chosen)));
+                });
+                lists.iter().for_each(|(list, _)| model.selection.of(*list).set(None));
+                model.reconcile();
+            }
+            app.show_old_handle();
+        });
+    }
+
+    /// Shift+Delete: выбранные вершины вместе с гранями на них.
+    pub(super) fn delete_vertices(&mut self, ctx: &egui::Context) {
+        // В прежнем виде выбор вершин действует, только пока включена их кнопка.
+        if self.legacy() && self.old_chosen()[0].is_empty() {
+            return;
+        }
+        let text = [t!("Удалить выбранные вершины?"), t!("Всё, что с ними связано, тоже будет удалено.")].join("\n");
+        self.confirm(text, ctx, |app, _| {
+            app.count_edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| ops::remove_vertices(p, v).1.vertices);
+            if app.legacy() {
+                app.show_old_handle();
             }
         });
-        true
     }
 
     fn mirror_chosen(&mut self, ctx: &egui::Context) {
