@@ -5819,9 +5819,9 @@ fn legacy_transform_window_poses_a_copy_and_gives_the_result_back() {
     shot(&mut harness, "трансформации-сдвиг");
     assert!(near(shift(&harness), [0.0, 2.0, 0.0], 1e-5));
     assert_eq!(*pmx(&harness), original, "сама модель не меняется");
-    press(&mut harness, Role::Button, "Трансформации: Отменить (Ctrl+Z)");
+    press(&mut harness, Role::Button, "Трансформации: Отменить");
     assert!(near(shift(&harness), [0.0; 3], 1e-5));
-    press(&mut harness, Role::Button, "Трансформации: Вернуть (Ctrl+Y)");
+    press(&mut harness, Role::Button, "Трансформации: Вернуть");
     assert!(near(shift(&harness), [0.0, 2.0, 0.0], 1e-5));
 
     // Поза переживает правку модели в главном окне.
@@ -5845,6 +5845,7 @@ fn legacy_transform_window_poses_a_copy_and_gives_the_result_back() {
     press(&mut harness, Role::Button, "Установить текущую позу...");
     shot(&mut harness, "трансформации-порог");
     press(&mut harness, Role::Button, "OK");
+    transform::recounted(&mut harness);
     let moved = pmx(&harness).bones[1].position[1] - original.bones[1].position[1];
     assert!((moved - 2.0).abs() < 1e-4, "{moved}");
     assert!(near(shift(&harness), [0.0; 3], 1e-5), "записанная поза начинается заново");
@@ -5901,19 +5902,19 @@ fn legacy_transform_window_plays_motions_and_drags_bones() {
     };
     let path = fixture.dir.join("шаг.vmd");
     fs::write(&path, motion.to_bytes()).unwrap();
-    assert!(harness.state_mut().transform_mut().unwrap().add_clip(path));
+    harness.state_mut().transform_mut().unwrap().drop_motion(path);
     let list = fixture.dir.join("список.txt");
     harness.state_mut().transform_mut().unwrap().save_clips(list.clone());
     harness.state_mut().transform_mut().unwrap().load_clips(list);
     press(&mut harness, Role::Button, "Трансформации: Режим");
-    press(&mut harness, Role::Button, "Загрузка движений VMD...");
+    press(&mut harness, Role::CheckBox, "Загрузка движений VMD...");
     press(&mut harness, Role::ListBoxOption, "0 : шаг.vmd");
     right_click(&mut harness, "0 : шаг.vmd");
     shot(&mut harness, "трансформации-движения");
     harness.key_press(Key::Escape);
     harness.run();
     press(&mut harness, Role::Button, "Трансформации: Режим");
-    press(&mut harness, Role::Button, "Параметры физики...");
+    press(&mut harness, Role::CheckBox, "Параметры физики...");
     shot(&mut harness, "трансформации-физика");
 
     // «Включить движения» и «Следующий кадр»: по кадру движения за раз.
@@ -6335,7 +6336,7 @@ fn legacy_sending_window_offers_what_pmx_editor_does() {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     run(&mut harness, "Трансформации");
-    press(&mut harness, Role::Button, "Трансформации: Отправить в MMD (F5)");
+    press(&mut harness, Role::Button, "Трансформации: Отправить в MMD");
     assert!(harness.query_all_by_label("Передача").next().is_some());
     let on = |harness: &Harness<'_, App>, name: &str| {
         harness

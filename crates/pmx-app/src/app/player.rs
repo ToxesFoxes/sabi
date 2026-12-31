@@ -342,9 +342,11 @@ impl App {
     /// Открыть проигрыватель с нынешней моделью; открытый берёт её заново вместе со своими движениями.
     pub(super) fn show_player(&mut self, slave: bool) {
         let Some(model) = &self.model else { return };
+        let first = self.player_app.is_none();
         let mut child = self.player_app.take().unwrap_or_else(|| {
             let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
             child.settings.recent.clear();
+            child.data_folder = self.data_folder.clone();
             child.enter_look();
             (child.show_bones, child.view.gizmo) = (false, false);
             *child.settings.show_mut() = fresh_look();
@@ -364,6 +366,9 @@ impl App {
         child.player_stop();
         child.copy_model(model);
         child.player_reload();
+        if first {
+            child.first_clips();
+        }
         self.player_app = Some(child);
     }
 
@@ -578,6 +583,7 @@ impl App {
             Act::Names => p.show_names,
             Act::ShowFps => p.show_fps,
             Act::Fps(fast) => p.fast == fast,
+            Act::List => self.stage.as_ref().is_some_and(|s| s.form.motions),
             _ => return (None, true),
         };
         (Some(on), true)

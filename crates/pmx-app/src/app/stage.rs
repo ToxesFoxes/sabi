@@ -5,6 +5,10 @@
 //! копия модели, камера, выбор и история. Главное окно узнаёт о просьбах этого —
 //! выбрать кость, добавить морф, заменить модель — после того, как оно нарисовано.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
 use pmx_doc::ops::skeleton::mirrored_bone;
 use pmx_render::glam::{Mat3, Mat4};
 
@@ -18,7 +22,8 @@ use crate::icons::Icon;
 /// О чём окно просит главное.
 pub(super) enum Wish {
     Select(List, Vec<usize>),
-    Vertices(Vec<usize>),
+    /// Вершины и грани.
+    Mesh(Vec<usize>, Vec<usize>),
     Morph(pmx::Morph),
     Replace(Box<Pmx>),
     Archive(Box<Pmx>, Option<PathBuf>),
@@ -30,9 +35,28 @@ pub(super) enum Wish {
 pub(super) struct Clip {
     pub path: PathBuf,
     pub name: String,
-    pub motion: Motion,
+    /// Файл читают, когда строку выбрали.
+    pub read: Option<Result<ReadClip, String>>,
+}
+
+pub(super) struct ReadClip {
+    motion: std::rc::Rc<Motion>,
+    /// Есть ключи костей или морфов, а не одна камера.
+    moves: bool,
     /// Версия и число ключей: кости, морфы, камеры, освещение, IK.
     pub about: [String; 7],
+}
+
+/// Что сделать с пересчитанной моделью.
+type Counted = dyn FnOnce(&mut App, Pmx);
+
+/// Пересчёт морфов вершин под позу, который идёт в фоне.
+pub(super) struct Recount {
+    pub done: Arc<AtomicUsize>,
+    pub stop: Arc<AtomicBool>,
+    pub total: usize,
+    found: Receiver<Option<Pmx>>,
+    then: Box<Counted>,
 }
 
 /// Посчитанное заранее движение: места костей на каждой шестидесятой доле секунды.
@@ -47,7 +71,6 @@ struct Key {
     ik_off: Vec<bool>,
     flags: [bool; 6],
     revision: u64,
-    clip: Option<usize>,
     gravity: [f32; 3],
 }
 
@@ -71,7 +94,7 @@ pub(super) struct Stage {
     pub sdef_scale: bool,
     pub sync: bool,
     pub centre: bool,
-    /// Двигать и вращать можно и те кости, которым это не разрешено.
+    /// Поля выбранной кости открыты, хотя двигаться ей не разрешено: до выбора следующей.
     pub unlock: bool,
     /// Тела «физика + кость» не сдвигают кость с её места.
     pub fit: bool,
@@ -88,7 +111,10 @@ pub(super) struct Stage {
     /// Поставить тела на места заново.
     pub again: bool,
     pub clips: Vec<Clip>,
-    pub clip: Option<usize>,
+    /// Движение, которое проигрывают: оно остаётся, даже если его строку убрали.
+    pub clip: Option<std::rc::Rc<Motion>>,
+    /// Его файл.
+    pub running: Option<PathBuf>,
     /// Время ведёт проигрыватель: считаются только моменты из `queue`.
     pub lead: bool,
     pub queue: Vec<u32>,
@@ -108,6 +134,7 @@ pub(super) struct Stage {
     /// Кость, которую сейчас тянут, и как она стояла.
     base: Option<(usize, BoneShift, Quat)>,
     pub wishes: Vec<Wish>,
+    pub recount: Option<Recount>,
     pub form: fields::Fields,
 }
 
@@ -142,6 +169,7 @@ impl Default for Stage {
             again: false,
             clips: Vec::new(),
             clip: None,
+            running: None,
             lead: false,
             queue: Vec::new(),
             own: None,
@@ -155,6 +183,7 @@ impl Default for Stage {
             longest: 0.0,
             base: None,
             wishes: Vec::new(),
+            recount: None,
             form: Default::default(),
         }
     }
@@ -171,7 +200,7 @@ pub(super) enum Act {
     Refresh,
     Undo,
     Redo,
-    OnlyBones,
+    KeepBone,
     Sync,
     SendSelection,
     Centre,
@@ -245,12 +274,12 @@ const MENU: &[(&str, &[Item])] = &[
     (
         "Правка|E",
         &[
-            Do("Обновить", "Ctrl+U", Act::Refresh),
+            Do("Обновить|U", "Ctrl+U", Act::Refresh),
             Line,
-            Do("Отменить", "Ctrl+Z", Act::Undo),
-            Do("Вернуть", "Ctrl+Y", Act::Redo),
+            Do("Отменить|U", "Ctrl+Z", Act::Undo),
+            Do("Вернуть|R", "Ctrl+Y", Act::Redo),
             Line,
-            Do("Выделение кости|T", "", Act::OnlyBones),
+            Do("Выделение кости|T", "", Act::KeepBone),
             Do("Синхронизировать с главным окном|B", "", Act::Sync),
             Line,
             Do("Обновить выделение|X", "Ctrl+X", Act::SendSelection),
@@ -271,10 +300,10 @@ const MENU: &[(&str, &[Item])] = &[
             Sub(
                 "Файлы поз VPD|V",
                 &[
-                    Do("Сохранить", "", Act::SaveVpd),
+                    Do("Сохранить|S", "", Act::SaveVpd),
                     Do("Расширенный формат|E", "", Act::VpdMorphs),
                     Line,
-                    Do("Загрузить", "", Act::LoadVpd),
+                    Do("Загрузить|L", "", Act::LoadVpd),
                 ],
             ),
         ],
@@ -282,29 +311,29 @@ const MENU: &[(&str, &[Item])] = &[
     (
         "Режим|M",
         &[
-            Do("Включить воспроизведение", "Ctrl+R", Act::Play),
+            Do("Включить воспроизведение|R", "Ctrl+R", Act::Play),
             Line,
             Sub(
-                "FPS",
+                "FPS|F",
                 &[
-                    Do("30", "", Act::Fps(false)),
-                    Do("60", "", Act::Fps(true)),
+                    Do("30|3", "", Act::Fps(false)),
+                    Do("60|6", "", Act::Fps(true)),
                     Line,
-                    Do("Показывать FPS", "", Act::ShowFps),
-                    Do("Время прорисовки", "", Act::ShowTime),
+                    Do("Показывать FPS|V", "", Act::ShowFps),
+                    Do("Время прорисовки|T", "", Act::ShowTime),
                 ],
             ),
             Line,
-            Do("Включить физику", "Ctrl+P", Act::Physics),
+            Do("Включить физику|P", "Ctrl+P", Act::Physics),
             Do("Параметры физики...|S", "", Act::PhysicsWindow),
             Line,
             Do("Автоматич. включение|C", "", Act::AutoPhysics),
             Line,
-            Do("Включить движения", "Ctrl+M", Act::Motion),
+            Do("Включить движения|M", "Ctrl+M", Act::Motion),
             Do("Отключить расчёт деформации|E", "", Act::Exclude),
             Line,
-            Do("Следующий кадр", "Ctrl+Space", Act::Next),
-            Do("В начало", "Ctrl+I", Act::Rewind),
+            Do("Следующий кадр|T", "Ctrl+Space", Act::Next),
+            Do("В начало|I", "Ctrl+I", Act::Rewind),
             Line,
             Do("Загрузка движений VMD...|L", "", Act::Motions),
         ],
@@ -312,27 +341,27 @@ const MENU: &[(&str, &[Item])] = &[
     (
         "Вид|V",
         &[
-            Do("Параметры отображения...", "F1", Act::Display),
+            Do("Параметры отображения...|S", "F1", Act::Display),
             Line,
             Sub(
-                "Центр вращения камеры",
+                "Центр вращения камеры|C",
                 &[
-                    Do("Сброс", "Ctrl+1", Act::AboutOrigin),
+                    Do("Сброс|I", "Ctrl+1", Act::AboutOrigin),
                     Line,
-                    Do("Выбранная вершина", "Ctrl+2", Act::AboutVertex),
-                    Do("Кость", "Ctrl+3", Act::AboutBone),
+                    Do("Выбранная вершина|V", "Ctrl+2", Act::AboutVertex),
+                    Do("Кость|B", "Ctrl+3", Act::AboutBone),
                 ],
             ),
             Line,
-            Do("Маскировка...", "F3", Act::Mask),
+            Do("Маскировка...|M", "F3", Act::Mask),
             Line,
-            Do("Отправить в MMD...", "F5", Act::Send),
-            Do("Управление позами...", "F6", Act::Poses),
-            Do("Управление морфом...", "F7", Act::Morphs),
+            Do("Отправить в MMD...|B", "F5", Act::Send),
+            Do("Управление позами...|P", "F6", Act::Poses),
+            Do("Управление морфом...|M", "F7", Act::Morphs),
             Line,
             Do("Показать анкер|A", "F10", Act::Anchors),
             Line,
-            Sub("Управление дочерним окном", &[Do("Следовать", "", Act::Follow), Do("Ограничить", "", Act::Inside)]),
+            Sub("Управление дочерним окном|U", &[Do("Следовать|S", "", Act::Follow), Do("Ограничить|L", "", Act::Inside)]),
             Line,
             Do("Отображать панели|O", "", Act::Panels),
             Line,
@@ -343,16 +372,19 @@ const MENU: &[(&str, &[Item])] = &[
 
 /// Меню правой половины.
 const SIDE: &[(&str, &[Item])] = &[
-    ("Сброс", &[Do("Поза", "Ctrl+B", Act::ResetBones), Do("Морф", "Ctrl+K", Act::ResetMorphs), Line, Do("Всё|Q", "Ctrl+Q", Act::ResetAll)]),
     (
-        "Списки",
+        "Сброс|I",
+        &[Do("Поза|B", "Ctrl+B", Act::ResetBones), Do("Морф|M", "Ctrl+K", Act::ResetMorphs), Line, Do("Всё|Q", "Ctrl+Q", Act::ResetAll)],
+    ),
+    (
+        "Списки|N",
         &[
-            Do("Обновить", "", Act::ListsFresh),
-            Do("Автообновление", "", Act::ListsAuto),
+            Do("Обновить|U", "", Act::ListsFresh),
+            Do("Автообновление|A", "", Act::ListsAuto),
             Line,
-            Do("Незарегистрированные", "", Act::ListsRest),
+            Do("Незарегистрированные|N", "", Act::ListsRest),
             Line,
-            Do("Развернуть", "", Act::ListsOpen),
+            Do("Развернуть|X", "", Act::ListsOpen),
         ],
     ),
 ];
@@ -368,16 +400,16 @@ fn each(items: &'static [Item], visit: &mut dyn FnMut(&'static str, Act)) {
 }
 
 const TOOLS: [(SelectTool, &str, &str); 6] = [
-    (SelectTool::Point, "・", "Точка (1)"),
-    (SelectTool::Rect, "□", "Квадрат (2)"),
-    (SelectTool::Lasso, "δ", "Свободное выделение (3)"),
-    (SelectTool::Circle, "○", "Круг (4)"),
-    (SelectTool::Face, "△", "Полигон (5)"),
-    (SelectTool::Ring, "Φ", "Выделение в центре круга и перетаскивание (6)"),
+    (SelectTool::Point, "・", "Точка"),
+    (SelectTool::Rect, "□", "Квадрат"),
+    (SelectTool::Lasso, "δ", "Свободное выделение"),
+    (SelectTool::Circle, "○", "Круг"),
+    (SelectTool::Face, "△", "Полигон"),
+    (SelectTool::Ring, "Φ", "Выделение в центре круга и перетаскивание"),
 ];
 
-const KINDS: [(&str, &str); 5] =
-    [("В", "Вершины (V)"), ("П", "Полигоны (F)"), ("К", "Кости (B)"), ("С", "Каркас (D)"), ("З", "Привязки (J)")];
+/// У кнопки граней в PMX Editor своей подсказки нет, и он показывает её букву.
+const KINDS: [(&str, &str); 5] = [("В", "Вершины"), ("П", "П"), ("К", "Кости"), ("С", "Каркас"), ("З", "Привязки")];
 
 pub(super) const SIZE: egui::Vec2 = egui::vec2(893.0, 639.0);
 
@@ -409,7 +441,8 @@ fn led_by_physics(pmx: &Pmx, bone: usize) -> bool {
 }
 
 /// Модель в показанной позе с обнулёнными морфами вершин; сами эти морфы пересчитаны под новую позу.
-fn normalized(source: &Pmx, pose: &Pose, least: f32) -> Pmx {
+/// `step` узнаёт, сколько морфов готово, и отвечает, продолжать ли.
+fn normalized(source: &Pmx, pose: &Pose, least: f32, step: impl Fn(usize) -> bool) -> Option<Pmx> {
     let vertex = |m: &pmx::Morph| matches!(m.offsets, MorphOffsets::Vertex(_));
     let mut bare = pose.clone();
     for (weight, _) in bare.morph_weights.iter_mut().zip(&source.morphs).filter(|(_, m)| vertex(m)) {
@@ -418,12 +451,15 @@ fn normalized(source: &Pmx, pose: &Pose, least: f32) -> Pmx {
     let rest = pmx_anim::deform(source, &bare);
     let mut out = source.clone();
     pose::bake(&mut out, &bare, &rest);
-    for (index, morph) in source.morphs.iter().enumerate().filter(|(_, m)| vertex(m)) {
+    for (index, morph) in source.morphs.iter().enumerate() {
+        if !step(index) {
+            return None;
+        }
+        let MorphOffsets::Vertex(rows) = &morph.offsets else { continue };
         let mut one = bare.clone();
         if let Some(weight) = one.morph_weights.get_mut(index) {
             *weight = 1.0;
         }
-        let MorphOffsets::Vertex(rows) = &morph.offsets else { continue };
         let moved = pmx_anim::deform(source, &one);
         let mut seen = std::collections::BTreeSet::new();
         let rows = rows.iter().map(|row| row.vertex as usize).filter(|v| *v < moved.len() && seen.insert(*v));
@@ -435,7 +471,7 @@ fn normalized(source: &Pmx, pose: &Pose, least: f32) -> Pmx {
             .collect();
         out.morphs[index].offsets = MorphOffsets::Vertex(offsets);
     }
-    out
+    step(source.morphs.len()).then_some(out)
 }
 
 // ───────────────────────────── главное окно ─────────────────────────────
@@ -520,7 +556,12 @@ impl App {
                 self.select_many(list, &found);
                 self.reveal = true;
             }
-            Wish::Vertices(found) => self.pick_vertices(found),
+            Wish::Mesh(vertices, faces) => {
+                self.pick_vertices(vertices);
+                if let Some(model) = &mut self.model {
+                    model.choose_faces(faces);
+                }
+            }
             Wish::Morph(morph) => {
                 let Some(model) = &mut self.model else { return };
                 model.doc.edit("Морф из позы", Sections::MORPHS, |p| form::morph::add_morph(p, morph));
@@ -585,6 +626,7 @@ impl App {
         stage.led.clear();
         stage.led_ik.clear();
         stage.key = None;
+        stage.unlock = false;
         stage.form.stale = true;
         if self.old.handle.at.is_some() && self.playback.as_ref().is_some_and(|p| p.bones.len() != bones) {
             self.old.handle.at = None;
@@ -640,7 +682,8 @@ impl App {
             }
             ctx.input(|i| i.viewport().close_requested()) && !inside
         });
-        if closed {
+        // Пока пересчитывают морфы, окно не закрывается.
+        if closed && self.st().recount.is_none() {
             self.st().shown = false;
         }
     }
@@ -653,12 +696,7 @@ impl App {
             let end = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             match end.as_str() {
                 "vpd" => self.load_pose(path),
-                "vmd" => {
-                    if self.add_clip(path) {
-                        let last = self.st().clips.len() - 1;
-                        self.start_clip(last);
-                    }
-                }
+                "vmd" => self.drop_motion(path),
                 _ => self.st().wishes.push(Wish::Open(path)),
             }
         }
@@ -710,7 +748,7 @@ impl App {
         let bone = self.selected(List::Bones).is_some();
         let habits = &self.settings.habits;
         let on = match act {
-            Act::OnlyBones => self.view.kinds == [false, false, true, false, false],
+            Act::KeepBone => self.old.keep_bones,
             Act::Sync => s.sync,
             Act::Centre => s.centre,
             Act::KeepIk => !s.reset_ik,
@@ -732,6 +770,12 @@ impl App {
             Act::OnTop => s.on_top,
             Act::ListsAuto => s.form.auto,
             Act::ListsRest => s.form.rest,
+            Act::PhysicsWindow => s.form.physics,
+            Act::Motions => s.form.motions,
+            Act::Mask => self.dialogs.mask,
+            Act::Send => self.send.shown,
+            Act::Poses => self.dialogs.poses,
+            Act::Morphs => self.dialogs.morphs,
             Act::Undo => return (None, self.undo_name().is_some()),
             Act::Redo => return (None, self.redo_name().is_some()),
             Act::AboutVertex => return (None, !self.selected_vertices().is_empty()),
@@ -744,31 +788,27 @@ impl App {
     pub(super) fn stage_do(&mut self, act: Act, ctx: &egui::Context) {
         match act {
             Act::Save => self.save_posed(),
-            Act::SaveAs => self.ask_least(|a, least| {
-                if let (Some(pmx), Some(path)) = (a.normalized_model(least), a.posed_path()) {
-                    a.write_posed(&pmx, &path);
+            Act::SaveAs => {
+                if let Some(path) = self.posed_path() {
+                    self.save_normalized(path);
                 }
-            }),
+            }
             Act::Push => {
                 if let Some(pmx) = self.posed_model() {
                     self.push_posed(pmx);
                 }
             }
-            Act::PushAs => self.ask_least(|a, least| {
-                if let Some(pmx) = a.normalized_model(least) {
-                    a.push_posed(pmx);
-                }
-            }),
+            Act::PushAs => self.ask_least(|a, least| a.recount(least, App::push_posed)),
             Act::Settle => self.ask_least(|a, least| {
-                if let Some(pmx) = a.normalized_model(least) {
+                a.recount(least, |a, pmx| {
                     a.st().wishes.push(Wish::Replace(Box::new(pmx)));
                     a.reset_pose(true);
-                }
+                });
             }),
             Act::Refresh => self.st().key = None,
             Act::Undo => self.undo(),
             Act::Redo => self.redo(),
-            Act::OnlyBones => (0..5).for_each(|at| self.set_old_kind(at, at == 2)),
+            Act::KeepBone => self.old.keep_bones ^= true,
             Act::Sync => self.st().sync ^= true,
             Act::SendSelection => self.send_selection(),
             Act::Centre => self.st().centre ^= true,
@@ -820,16 +860,11 @@ impl App {
                 s.physics ^= true;
                 s.again = true;
             }
-            Act::PhysicsWindow => self.st().form.physics = true,
+            Act::PhysicsWindow => self.st().form.physics ^= true,
             Act::AutoPhysics => self.st().auto_physics ^= true,
             Act::Motion => {
-                let s = self.st();
-                if s.clips.is_empty() {
-                    s.form.motions = true;
-                } else {
-                    s.motion ^= true;
-                    s.clip = s.clip.or(Some(0));
-                }
+                self.first_clips();
+                self.st().motion ^= true;
             }
             Act::Exclude => self.st().exclude ^= true,
             Act::Next => self.st().step = true,
@@ -837,7 +872,10 @@ impl App {
                 let s = self.st();
                 (s.time, s.again, s.key) = (0, true, None);
             }
-            Act::Motions => self.st().form.motions = true,
+            Act::Motions => {
+                self.first_clips();
+                self.st().form.motions ^= true;
+            }
             Act::Display => self.dialogs.display ^= true,
             Act::AboutOrigin => self.old.turn_about = Vec3::ZERO,
             Act::AboutVertex => self.old_turn_about(Some(Tab::Vertices)),
@@ -942,19 +980,19 @@ impl App {
             edge(ui);
             word(ui, t!("Операция:"));
             for (letter, tip, act) in [
-                (t!("О"), "Отправить в MMD (F5)", Act::Send),
-                (t!("П"), "Регулятор поз (F6)", Act::Poses),
-                (t!("М"), "Регуляторы морфа (F7)", Act::Morphs),
+                (t!("О"), "Отправить в MMD", Act::Send),
+                (t!("П"), "Регулятор поз", Act::Poses),
+                (t!("М"), "Регуляторы морфа", Act::Morphs),
             ] {
                 self.stage_button(ui, Face::Text(letter), tip, act);
             }
             edge(ui);
             word(ui, t!("Режим:"));
-            self.stage_button(ui, Face::Icon(Icon::Play), "Воспроизведение (P)", Act::Play);
-            self.stage_button(ui, Face::Text(t!("Ф")), "Физика (Ctrl+P)", Act::Physics);
-            self.stage_button(ui, Face::Text(t!("Д")), "Движения (M)", Act::Motion);
+            self.stage_button(ui, Face::Icon(Icon::Play), "Воспроизведение", Act::Play);
+            self.stage_button(ui, Face::Text(t!("Ф")), "Физика", Act::Physics);
+            self.stage_button(ui, Face::Text(t!("Д")), "Движения", Act::Motion);
             edge(ui);
-            let tip = t!("Манипулятор (H)");
+            let tip = t!("Манипулятор");
             if flat_button(ui, Face::Sign(12), &t!("Трансформации: {}", tip), tip, self.view.gizmo, true).clicked() {
                 self.toggle_handle();
             }
@@ -977,12 +1015,12 @@ impl App {
             egui::Panel::right("трансформации: поля").frame(frame).resizable(false).exact_size(fields::WIDTH).show(ui, |ui| {
                 self.stage_menu(ui, SIDE);
                 strip(ui, |ui| {
-                    self.stage_button(ui, Face::Text("<<"), "Отменить (Ctrl+Z)", Act::Undo);
-                    self.stage_button(ui, Face::Text(">>"), "Вернуть (Ctrl+Y)", Act::Redo);
+                    self.stage_button(ui, Face::Text("<<"), "Отменить", Act::Undo);
+                    self.stage_button(ui, Face::Text(">>"), "Вернуть", Act::Redo);
                     edge(ui);
-                    self.stage_button(ui, Face::Text(t!("Сброс:")), "Сбросить всё (Esc)", Act::ResetAll);
-                    self.stage_button(ui, Face::Text(t!("Кости")), "Сброс костей (Ctrl+B)", Act::ResetBones);
-                    self.stage_button(ui, Face::Text(t!("Морф")), "Сбросить морф (Ctrl+K)", Act::ResetMorphs);
+                    self.stage_button(ui, Face::Text(t!("Сброс:")), "Сбросить всё", Act::ResetAll);
+                    self.stage_button(ui, Face::Text(t!("Кости")), "Сброс костей", Act::ResetBones);
+                    self.stage_button(ui, Face::Text(t!("Морф")), "Сбросить морф", Act::ResetMorphs);
                     edge(ui);
                     self.stage_button(ui, Face::Text(t!("Отразить позу")), "Отразить позу на парную кость", Act::Mirror);
                 });
@@ -1077,7 +1115,6 @@ impl App {
             // Когда проигрыватель остановят, модель остаётся там, куда её привела физика.
             flags: [s.physics && !s.lead, s.motion, s.exclude, s.reset_ik, s.skip_ik, s.sdef_scale],
             revision,
-            clip: s.clip,
             gravity: self.settings.gravity,
         };
         if ticks == 0 && s.lead && s.physics {
@@ -1098,14 +1135,17 @@ impl App {
             let mut ik_off = s.ik_off.clone();
             skipped.iter().for_each(|b| ik_off[*b] = true);
             s.time = queue.get(tick).copied().unwrap_or(s.time);
-            let motion = if s.lead { s.own.as_ref() } else { s.clip.and_then(|at| s.clips.get(at)).map(|clip| &clip.motion) };
+            let motion = if s.lead { s.own.as_ref() } else { s.clip.as_deref() };
             if let Some(motion) = motion.filter(|_| s.motion) {
                 let frame = s.time as f32 / 2.0;
                 for (index, bone) in pmx.bones.iter().enumerate() {
                     let track = motion_name(&bone.name);
-                    if let Some(now) = motion.bone(&track, frame) {
-                        playback.driven[index] = Some(BoneShift { scale: Vec3::ONE, rotation: now.rotation, translation: now.translation });
-                    }
+                    // Кость, которую вело прошлое движение, а это не трогает, возвращается на место.
+                    playback.driven[index] = motion.bone(&track, frame).map(|now| BoneShift {
+                        scale: Vec3::ONE,
+                        rotation: now.rotation,
+                        translation: now.translation,
+                    });
                     if !s.lead {
                         ik_off[index] |= !motion.ik_enabled(&track, frame);
                     } else if let Some(on) = motion.ik_key(&track, frame).filter(|on| s.led_ik[index] != Some(*on)) {
@@ -1114,7 +1154,7 @@ impl App {
                     }
                 }
                 for (led, morph) in s.led.iter_mut().zip(&pmx.morphs) {
-                    *led = motion.morph(&motion_name(&morph.name), frame).or(*led);
+                    *led = motion.morph(&motion_name(&morph.name), frame);
                 }
                 if ticks > 0 && !s.lead {
                     s.time += if s.fps60 { 1 } else { 2 };
@@ -1185,6 +1225,7 @@ impl App {
         let stage = self.st();
         stage.form.reveal = true;
         stage.base = None;
+        stage.unlock = false;
         if stage.sync {
             stage.wishes.push(Wish::Select(List::Bones, bone.into_iter().collect()));
         }
@@ -1201,11 +1242,8 @@ impl App {
             let global = self.playback.as_ref()?.pose.as_ref()?.global.get(bone)?;
             let own = self.model.as_ref()?.doc.pmx().bones.get(bone)?;
             let stage = self.stage.as_ref()?;
-            let grip = Grip {
-                turn: turn_of(global) * own_axes(own),
-                moves: stage.unlock || own.flags.contains(pmx::BoneFlags::MOVABLE),
-                centre: stage.centre,
-            };
+            let grip =
+                Grip { turn: turn_of(global) * own_axes(own), moves: own.flags.contains(pmx::BoneFlags::MOVABLE), centre: stage.centre };
             Some((global.w_axis.truncate(), grip))
         };
         let found = place();
@@ -1321,10 +1359,11 @@ impl App {
     }
 
     fn send_selection(&mut self) {
-        let vertices = self.selected_vertices();
+        let Some(model) = &self.model else { return };
+        let mesh = Wish::Mesh(model.selected_vertices(), model.chosen_faces());
         let lists = [List::Bones, List::Bodies, List::Joints].map(|list| (list, self.selected_all(list)));
         let wishes = &mut self.st().wishes;
-        wishes.push(Wish::Vertices(vertices));
+        wishes.push(mesh);
         wishes.extend(lists.map(|(list, all)| Wish::Select(list, all)));
     }
 
@@ -1429,58 +1468,66 @@ impl App {
     /// Морфы нынешнего кадра движения становятся поставленными рукой.
     fn take_morphs(&mut self) {
         let Some((stage, model)) = self.stage.as_ref().zip(self.model.as_mut()) else { return };
-        let Some(clip) = stage.clip.and_then(|at| stage.clips.get(at)) else { return };
+        let Some(motion) = &stage.clip else { return };
         let frame = stage.time as f32 / 2.0;
         let morphs = &model.doc.pmx().morphs;
         for (weight, morph) in model.morph_weights.iter_mut().zip(morphs) {
-            *weight = clip.motion.morph(&motion_name(&morph.name), frame).unwrap_or(0.0);
+            *weight = motion.morph(&motion_name(&morph.name), frame).unwrap_or(0.0);
         }
     }
 
-    /// Прочитать движение в список.
-    pub fn add_clip(&mut self, path: PathBuf) -> bool {
-        let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Vmd::from_bytes(&b).map_err(|e| e.to_string()));
-        match read {
-            Ok(vmd) => {
-                let count = |n: Option<usize>| n.unwrap_or(0).to_string();
-                let about = [
-                    if vmd.model_name.len() < 20 { "1.0 (MMD2)" } else { "2.0 (MMD3)" }.to_owned(),
-                    vmd.bones.len().to_string(),
-                    vmd.morphs.len().to_string(),
-                    count(vmd.cameras.as_ref().map(Vec::len)),
-                    count(vmd.lights.as_ref().map(Vec::len)),
-                    count(vmd.ik.as_ref().map(Vec::len)),
-                    vmd.last_frame().to_string(),
-                ];
-                let clip = Clip { name: file_name(&path), motion: Motion::from_vmd(&vmd), about, path: path.clone() };
-                let stage = self.st();
-                stage.clips.push(clip);
-                stage.wishes.push(Wish::Touch(path));
-                true
-            }
-            Err(message) => {
-                self.error = Some(format!("{}: {message}", file_name(&path)));
-                false
-            }
-        }
+    /// Прочитать файл строки списка, если его ещё не читали.
+    pub(super) fn read_clip(&mut self, at: usize) {
+        let Some(clip) = self.st().clips.get_mut(at).filter(|clip| clip.read.is_none()) else { return };
+        let vmd = std::fs::read(&clip.path).map_err(|e| e.to_string()).and_then(|b| Vmd::from_bytes(&b).map_err(|e| e.to_string()));
+        let count = |n: Option<usize>| n.unwrap_or(0).to_string();
+        clip.read = Some(vmd.map(|vmd| ReadClip {
+            motion: std::rc::Rc::new(Motion::from_vmd(&vmd)),
+            moves: !vmd.bones.is_empty() || !vmd.morphs.is_empty(),
+            about: [
+                if vmd.model_name.len() < 20 { "1.0 (MMD2)" } else { "2.0 (MMD3)" }.to_owned(),
+                vmd.bones.len().to_string(),
+                vmd.morphs.len().to_string(),
+                count(vmd.cameras.as_ref().map(Vec::len)),
+                count(vmd.lights.as_ref().map(Vec::len)),
+                count(vmd.ik.as_ref().map(Vec::len)),
+                vmd.last_frame().to_string(),
+            ],
+        }));
     }
 
-    /// Проиграть движение из списка с начала.
+    /// Поставить движение из списка на начало. Воспроизведение и «Включить движения» остаются как были.
     pub fn start_clip(&mut self, at: usize) {
         let stage = self.st();
-        if at >= stage.clips.len() {
-            return;
-        }
+        let Some(clip) = stage.clips.get_mut(at) else { return };
         if stage.lead {
-            let path = stage.clips[at].path.clone();
-            stage.clip = Some(at);
+            let path = clip.path.clone();
+            stage.running = Some(path.clone());
             return self.player_load(path, None);
         }
-        (stage.clip, stage.motion, stage.time, stage.again) = (Some(at), true, 0, true);
-        if !stage.play {
-            stage.play = true;
-            stage.physics |= stage.auto_physics;
-            (stage.clock, stage.frames) = (0.0, (0, None, 0.0));
+        // Файл, который не прочитался, могли с тех пор поправить.
+        clip.read.take_if(|read| read.is_err());
+        self.read_clip(at);
+        let stage = self.st();
+        let clip = &stage.clips[at];
+        match &clip.read {
+            Some(Ok(read)) => {
+                if read.moves {
+                    (stage.clip, stage.running) = (Some(read.motion.clone()), Some(clip.path.clone()));
+                }
+                (stage.time, stage.key) = (0, None);
+            }
+            Some(Err(message)) => self.error = Some(format!("{}: {message}", clip.name)),
+            None => {}
+        }
+    }
+
+    /// Движение, брошенное в окно: встаёт в список, если его там ещё нет, и ставится на начало.
+    pub fn drop_motion(&mut self, path: PathBuf) {
+        self.first_clips();
+        if let Some(at) = self.list_clip(path.clone()) {
+            self.st().wishes.push(Wish::Touch(path));
+            self.start_clip(at);
         }
     }
 
@@ -1498,11 +1545,43 @@ impl App {
         Some(out)
     }
 
-    /// То же, но морфы вершин остаются морфами: пересчитываются под позу.
-    pub(super) fn normalized_model(&self, least: f32) -> Option<Pmx> {
-        let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
-        let pose = playback.pose.as_ref().filter(|pose| pose.global.len() == model.doc.pmx().bones.len())?;
-        Some(normalized(model.doc.pmx(), pose, least))
+    /// То же, но морфы вершин остаются морфами: пересчитываются под позу. Счёт идёт в фоне, `then` получает готовую модель.
+    fn recount(&mut self, least: f32, then: impl FnOnce(&mut App, Pmx) + 'static) {
+        let Some((playback, model)) = self.playback.as_ref().zip(self.model.as_ref()) else { return };
+        let source = model.doc.pmx().clone();
+        let Some(pose) = playback.pose.clone().filter(|pose| pose.global.len() == source.bones.len()) else { return };
+        let (done, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (sender, found) = channel();
+        let total = source.morphs.len();
+        self.st().recount = Some(Recount { done: done.clone(), stop: stop.clone(), total, found, then: Box::new(then) });
+        std::thread::spawn(move || {
+            let step = |n| {
+                done.store(n, Ordering::Relaxed);
+                !stop.load(Ordering::Relaxed)
+            };
+            // Окно могли закрыть вместе с программой: отдавать уже некому.
+            let _ = sender.send(normalized(&source, &pose, least, step));
+        });
+    }
+
+    /// Пересчитываются ли сейчас морфы под позу.
+    pub fn is_recounting(&self) -> bool {
+        self.stage.as_ref().is_some_and(|s| s.recount.is_some())
+    }
+
+    /// Забрать пересчитанную модель. Пока спрашивают об отмене, она ждёт ответа.
+    pub(super) fn take_recounted(&mut self, ctx: &egui::Context) {
+        let answered = self.messages.is_empty();
+        let Some(job) = &self.st().recount else { return };
+        let found = match job.found.try_recv() {
+            Ok(found) if answered => found,
+            Ok(_) | Err(TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(50)),
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let Some(job) = self.st().recount.take() else { return };
+        if let Some(pmx) = found.filter(|_| !job.stop.load(Ordering::Relaxed)) {
+            (job.then)(self, pmx);
+        }
     }
 
     fn ask_least(&mut self, then: impl FnOnce(&mut App, f32) + 'static) {
@@ -1518,7 +1597,7 @@ impl App {
         let model = self.model.as_ref()?;
         let stem = model.source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let name = format!("{stem}_{}.pmx", t!("Изменение формы"));
-        self.dialog_here().add_filter("PMX", &["pmx"]).set_file_name(name).save_file()
+        self.dialog_here().add_filter(t!("Модели PMX"), &["pmx"]).add_filter(t!("Все файлы"), &["*"]).set_file_name(name).save_file()
     }
 
     fn save_posed(&mut self) {
@@ -1527,9 +1606,15 @@ impl App {
         }
     }
 
-    fn write_posed(&mut self, pmx: &Pmx, path: &Path) {
-        if self.write_as(pmx, path, false) {
-            self.result(t!("Сохранено: {}", file_name(path)));
+    /// Спросить порог и записать модель в позе, пересчитав морфы.
+    pub fn save_normalized(&mut self, path: PathBuf) {
+        self.ask_least(move |a, least| a.recount(least, move |a, pmx| a.write_posed(&pmx, &path)));
+    }
+
+    /// Об удаче редактор молчит: сообщают только об ошибке.
+    pub fn write_posed(&mut self, pmx: &Pmx, path: &Path) {
+        if let Err(e) = pmx.save(path) {
+            self.error = Some(t!("Не сохранено: {}", e));
         }
     }
 

@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the transform window and the motion player treat motions as PMX Editor does. The player starts with the first motion of the standard list; "Enable motion" loads that list without opening its window; choosing a motion only puts it at its start and switches nothing on; a motion keeps playing after its row is removed, and a file dropped twice stands in the list once.
+- Legacy look, transform window: menus have all access keys and marks of open windows, choosing an open window closes it, "Bone selecting" and the unlock button work as in the original, and Ctrl+X hands the selected faces over too. Recounting morphs for a pose shows its progress and can be cancelled, and a posed model asks for the file first and is saved without an extra message.
 - Legacy look: in the 3D window Delete removes the selected bones, bodies, joints and anchors, and Shift+Delete the selected vertices; both ask first, as in PMX Editor. Before, Delete worked on one kind only and without a question. Deleting faces from the menu asks too.
 - Legacy look: plugins of PMX Editor stand in Edit → Plugins in their own folders, with their own names and access keys, as in the original. The 3D window has a light title and opens right next to the main one.
 - Tool windows open in the right colors, keep the size you give them and return to the window they were opened from when closed.

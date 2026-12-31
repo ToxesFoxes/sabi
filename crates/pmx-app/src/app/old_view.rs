@@ -762,6 +762,11 @@ impl App {
     /// Применить найденное к выбору списка: пустая находка без клавиш снимает выбор.
     fn old_pick(&mut self, list: List, found: Vec<usize>, mode: SelectMode) {
         if self.stage.is_some() && list == List::Bones {
+            if found.is_empty() && self.old.keep_bones {
+                return;
+            }
+            // Щелчок по той же кости тоже возвращает ей ограничения.
+            self.st().unlock &= found.is_empty();
             return self.stage_pick(found.first().copied());
         }
         let Some(model) = &mut self.model else { return };
@@ -1008,7 +1013,10 @@ impl App {
             model.select_vertices(vertices, SelectMode::Replace);
         }
         model.choose_faces(faces);
-        [&mut model.selection.bone, &mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
+        if !self.old.keep_bones {
+            model.selection.bone.set(None);
+        }
+        [&mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
     }
 
     // ───────────────────────────── отрисовка ─────────────────────────────

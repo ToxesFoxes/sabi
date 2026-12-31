@@ -1,13 +1,14 @@
 //! Поля окна «Трансформации»: кости, морфы, физика и список движений.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
 use mmd_format::pmx::{BoneFlags, FrameItem};
 use pmx_anim::BoneShift;
 use pmx_render::glam::Vec3;
 
 use super::super::legacy::menu_row;
-use super::super::stage::Act;
+use super::super::stage::{Act, Clip, Wish};
 use super::tool::{self, Item, drop_rows, fields, tool};
 use super::*;
 
@@ -78,7 +79,7 @@ pub(in crate::app) struct Fields {
     pub gravity: (f32, f32, [f32; 3]),
     chosen: Option<usize>,
     /// Обычный список уже прочитан.
-    listed: bool,
+    pub listed: bool,
 }
 
 impl Default for Fields {
@@ -462,7 +463,7 @@ impl App {
                     }
                 }),
             }
-            if f.toggle(155.0, 149.0, 65.0, 23.0, t!("Огранич."), stage.unlock) {
+            if f.press(155.0, 149.0, 65.0, 23.0, t!("Огранич.")) {
                 deeds.push(Deed::Unlock);
             }
             f.when(bone.is_some(), |f| {
@@ -477,7 +478,7 @@ impl App {
             let rect = f.at(151.0, 195.0, 134.0, 104.0 + half);
             let mut all = None;
             let mut menu = |ui: &mut Ui| {
-                for (label, on) in [("Включить всё", true), ("Выключить всё", false)] {
+                for (label, on) in [("Включить всё|E", true), ("Выключить всё|D", false)] {
                     if menu_row(ui, label, "", None, true).clicked() {
                         all = Some(on);
                         ui.close();
@@ -563,12 +564,7 @@ impl App {
             self.set_morph_weight(m, value);
         }
         for deed in deeds {
-            let Some(bone) = bone else {
-                if matches!(deed, Deed::Unlock) {
-                    self.stage_mut(|s| s.unlock ^= true);
-                }
-                continue;
-            };
+            let Some(bone) = bone else { continue };
             let mut now = self.shift_of(bone);
             match deed {
                 Deed::Nudge { axis, by, turns } => {
@@ -589,7 +585,7 @@ impl App {
                 }
                 Deed::Reset => now = BoneShift::default(),
                 Deed::Unlock => {
-                    self.stage_mut(|s| s.unlock ^= true);
+                    self.stage_mut(|s| s.unlock = true);
                     continue;
                 }
             }
@@ -608,34 +604,48 @@ impl App {
     pub(in crate::app) fn stage_dialogs(&mut self, ctx: &egui::Context) {
         self.physics_window(ctx);
         self.motions_window(ctx);
+        self.recount_window(ctx);
+    }
+
+    /// Ход пересчёта морфов: своего крестика у окна нет, его закрывает конец работы.
+    fn recount_window(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.stage.as_ref().and_then(|s| s.recount.as_ref()) else { return };
+        let (done, total, stop) = (job.done.load(Ordering::Relaxed), job.total, job.stop.clone());
+        let mut cancel = false;
+        tool::over(ctx, super::super::stage::stage_window_id(), t!("Прогресс"), vec2(251.0, 83.0), |f| {
+            f.progress(12.0, 12.0, 152.0, 23.0, done as f32 / total.max(1) as f32);
+            f.label(170.0, 20.0, 78.0, &format!("{done}/{total}"));
+            f.label(21.0, 49.0, 148.0, t!("Нормализация морфов"));
+            cancel = f.press(172.0, 49.0, 75.0, 23.0, t!("Отмена"));
+        });
+        if cancel && self.messages.is_empty() {
+            self.confirm(t!("Отменить?"), ctx, move |_, _| stop.store(true, Ordering::Relaxed));
+        }
+        self.take_recounted(ctx);
     }
 
     fn physics_window(&mut self, ctx: &egui::Context) {
         let Some(mut stage) = self.stage.take() else { return };
         let mut open = stage.form.physics;
-        let mut ask = false;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Ask {
+            Reset,
+            Fit,
+            Pull,
+        }
+        let mut ask = None;
         if open {
             let before = stage.form.gravity;
             let (acceleration, times, way) = &mut stage.form.gravity;
-            let (fit, pull, again) = (&mut stage.fit, &mut stage.pull, &mut stage.again);
+            let (fit, pull, again) = (stage.fit, stage.pull, &mut stage.again);
             tool(ctx, t!("Параметры физики"), vec2(226.0, 194.0), &mut open, |f| {
-                f.menus(226.0, |ui| {
-                    ui.menu_button(t!("Правка"), |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if menu_row(ui, "Сбросить физику|I", "", None, true).clicked() {
-                            ask = true;
-                            ui.close();
-                        }
-                        ui.separator();
-                        for (label, on) in [("Выравнивание костей|B", fit), ("Блокировать внутр. расчёт привязок|L", pull)]
-                        {
-                            if menu_row(ui, label, "", Some(*on), true).clicked() {
-                                *on ^= true;
-                                ui.close();
-                            }
-                        }
-                    });
-                });
+                let rows = [
+                    Item::Row("Сброс|I", "", None, true, Ask::Reset),
+                    Item::Line,
+                    Item::Row("Выравнивание костей|F", "", Some(fit), true, Ask::Fit),
+                    Item::Row("Блокировать внутр. расчёт привязок|L", "", Some(pull), true, Ask::Pull),
+                ];
+                f.menus(226.0, |ui| drop_rows(ui, "Правка|E", &rows, &mut ask));
                 if f.press(12.0, 29.0, 106.0, 23.0, t!("Обновить")) {
                     *again = true;
                 }
@@ -668,8 +678,10 @@ impl App {
             }
         }
         stage.form.physics = open;
+        stage.fit ^= ask == Some(Ask::Fit);
+        stage.pull ^= ask == Some(Ask::Pull);
         self.stage = Some(stage);
-        if ask {
+        if ask == Some(Ask::Reset) {
             self.confirm(t!("Это вызовет сброс физики. Продолжить?"), ctx, |a, _| {
                 if let Some(playback) = &mut a.playback {
                     playback.physics = None;
@@ -707,12 +719,12 @@ impl App {
         let Some(mut stage) = self.stage.take() else { return };
         let mut open = stage.form.motions;
         let (mut ask, mut dropped) = (None, Vec::<PathBuf>::new());
-        let first = open && !std::mem::replace(&mut stage.form.listed, true);
         if open {
             let names: Vec<String> = stage.clips.iter().enumerate().map(|(n, c)| format!("{n} : {}", c.name)).collect();
             let form = &mut stage.form;
             form.chosen = form.chosen.filter(|c| *c < names.len());
-            let running = stage.clip.filter(|_| stage.motion);
+            let running = stage.running.as_ref().filter(|_| stage.motion);
+            let running = running.and_then(|path| stage.clips.iter().position(|c| c.path == *path));
             tool(ctx, t!("Список движений VMD"), vec2(445.0, 261.0), &mut open, |f| {
                 f.menus(445.0, |ui| drop_rows(ui, "Файл|F", &FILE, &mut ask));
                 f.hot(&FILE, &mut ask);
@@ -762,7 +774,8 @@ impl App {
                 f.group(223.0, 36.0, 210.0, 213.0, t!("Информация VMD"));
                 let clip = form.chosen.and_then(|c| stage.clips.get(c));
                 f.label(228.0, 61.0, 60.0, t!("Имя:"));
-                f.name(294.0, 61.0, 132.0, clip.map_or("-", |c| c.name.as_str()));
+                let read = clip.and_then(|c| c.read.as_ref()?.as_ref().ok());
+                f.name(294.0, 61.0, 132.0, clip.filter(|_| read.is_some()).map_or("-", |c| c.name.as_str()));
                 let lines = [
                     (85.0, t!("Версия:"), 302.0),
                     (112.0, t!("Кости:"), 342.0),
@@ -774,16 +787,15 @@ impl App {
                 ];
                 for (n, (y, title, x)) in lines.into_iter().enumerate() {
                     f.label(228.0, y, x - 230.0, title);
-                    f.label(x, y, 80.0, clip.map_or(if n == 0 { "-" } else { "0" }, |c| c.about[n].as_str()));
+                    f.label(x, y, 80.0, read.map_or(if n == 0 { "-" } else { "0" }, |c| c.about[n].as_str()));
                 }
             });
         }
         stage.form.motions = open;
         let chosen = stage.form.chosen;
         self.stage = Some(stage);
-        // Список, сохранённый как обычный, открывается вместе с окном.
-        if first && let Some(path) = standard.clone().filter(|p| p.is_file()) {
-            self.load_clips(path);
+        if let Some(at) = chosen {
+            self.read_clip(at);
         }
         for path in dropped {
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
@@ -801,7 +813,8 @@ impl App {
             None => {}
             Some(Ask::Open) => {
                 if let Some(path) = self.dialog_here().add_filter(t!("Движения VMD"), &["vmd"]).pick_file() {
-                    self.list_clip(path);
+                    self.list_clip(path.clone());
+                    self.st().wishes.push(Wish::Touch(path));
                 }
             }
             Some(Ask::Save) => {
@@ -842,20 +855,14 @@ impl App {
                             Ask::Down => (at + 1).min(last),
                             _ => 0,
                         };
-                        // Играющее движение остаётся тем же, где бы ни стояла его строка.
-                        let mut order: Vec<usize> = (0..=last).collect();
-                        order.remove(at);
                         if what == Ask::Drop {
                             s.clips.remove(at);
                             s.form.chosen = (last > 0).then(|| at.min(last.saturating_sub(1)));
                         } else {
                             let clip = s.clips.remove(at);
                             s.clips.insert(to, clip);
-                            order.insert(to, at);
                             s.form.chosen = Some(to);
                         }
-                        s.clip = s.clip.and_then(|now| order.iter().position(|n| *n == now));
-                        s.motion &= s.clip.is_some();
                     });
                 }
             }
@@ -892,17 +899,38 @@ impl App {
         Some(self.data_folder.as_ref()?.join("VmdList.txt"))
     }
 
-    /// Добавить движение в список, если его там ещё нет.
-    fn list_clip(&mut self, path: PathBuf) {
-        if !self.stage.as_ref().is_some_and(|s| s.clips.iter().any(|c| c.path == path)) {
-            self.add_clip(path);
+    /// Прочитать обычный список, если его ещё не читали, и поставить первое движение.
+    pub(in crate::app) fn first_clips(&mut self) {
+        if std::mem::replace(&mut self.st().form.listed, true) {
+            return;
         }
+        if let Some(path) = self.motion_list().filter(|p| p.is_file()) {
+            self.load_clips(path);
+        }
+        // Об испорченном файле скажут, когда его выберут.
+        let told = self.error.take();
+        self.start_clip(0);
+        self.error = told;
     }
 
+    /// Строка движения в списке; если его там ещё нет, оно встаёт последним.
+    pub(in crate::app) fn list_clip(&mut self, path: PathBuf) -> Option<usize> {
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vmd")) || !path.is_file() {
+            return None;
+        }
+        let clips = &mut self.st().clips;
+        if let Some(at) = clips.iter().position(|c| c.path == path) {
+            return Some(at);
+        }
+        clips.push(Clip { name: file_name(&path), path, read: None });
+        Some(clips.len() - 1)
+    }
+
+    /// Движение, которое уже поставлено, остаётся.
     fn forget_clips(&mut self) {
         self.stage_mut(|s| {
             s.clips.clear();
-            (s.clip, s.motion, s.form.chosen) = (None, false, None);
+            s.form.chosen = None;
         });
     }
 }

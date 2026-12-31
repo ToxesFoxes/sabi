@@ -60,6 +60,7 @@ impl App {
                     || self.pending.is_some()
                     || self.form.mirror.open
                     || self.names.open
+                    || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()

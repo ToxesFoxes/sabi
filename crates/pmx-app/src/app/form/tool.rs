@@ -45,6 +45,16 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
         });
 }
 
+/// Окно посередине другого, без возможности закрыть его.
+pub(super) fn over(ctx: &egui::Context, owner: egui::ViewportId, title: &str, size: egui::Vec2, draw: impl FnOnce(&mut Form<'_>)) {
+    let place = ctx.content_rect().center() - size * 0.5;
+    let window = crate::pane::Window::new(title).over(owner).fixed_size(size).default_pos(place).frame(plain_frame(ctx));
+    window.show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        sized(ui, rect.min, size, size, draw);
+    });
+}
+
 /// Окно, которое тянется: `draw` получает ещё и нынешний размер, не меньше `size`.
 pub(super) fn stretch(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>, egui::Vec2)) {
     stretch_as(ctx, title, title, (size, size), None, open, draw);

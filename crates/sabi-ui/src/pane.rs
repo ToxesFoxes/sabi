@@ -249,6 +249,7 @@ pub struct Window<'a> {
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
     dialog: bool,
+    over: Option<ViewportId>,
 }
 
 impl<'a> Window<'a> {
@@ -266,12 +267,19 @@ impl<'a> Window<'a> {
             frame: None,
             wanted: None,
             dialog: false,
+            over: None,
         }
     }
 
     /// Диалог Windows: встаёт посередине экрана и всегда выше главного окна.
     pub fn dialog(mut self) -> Self {
         self.dialog = true;
+        self
+    }
+
+    /// Каждый раз открывается посередине этого окна.
+    pub fn over(mut self, owner: ViewportId) -> Self {
+        self.over = Some(owner);
         self
     }
 
@@ -394,12 +402,16 @@ impl<'a> Window<'a> {
             let shift = (self.title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
             parent + vec2(60.0 + shift * 24.0, 60.0 + shift * 24.0)
         });
-        if self.dialog
-            && !kept.settled
-            && let (Some(size), Some(middle)) = (kept.size, crate::native::middle())
+        let middle = match self.over {
+            Some(owner) => ctx.input(|i| i.raw.viewports.get(&owner)?.outer_rect).map(|r| r.center()),
+            None if self.dialog => crate::native::middle().map(|middle| Pos2::from(middle.map(|v| v / ctx.pixels_per_point()))),
+            None => None,
+        };
+        if !kept.settled
+            && let (Some(size), Some(middle)) = (kept.size, middle)
         {
             // Полоса с названием и кромки занимают ещё немного.
-            place = Pos2::from(middle.map(|v| v / ctx.pixels_per_point())) - (size + vec2(6.0, 29.0)) * 0.5;
+            place = middle - (size + vec2(6.0, 29.0)) * 0.5;
             ctx.data_mut(|d| {
                 if let Some(known) = d.get_temp_mut_or_default::<Places>(key("места")).0.get_mut(&viewport) {
                     (known.asked, known.seen) = (place, place);

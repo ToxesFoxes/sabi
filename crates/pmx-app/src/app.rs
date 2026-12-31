@@ -965,6 +965,11 @@ impl App {
         self.model.as_ref().map(OpenModel::selected_vertices).unwrap_or_default()
     }
 
+    /// Номера выбранных граней.
+    pub fn chosen_faces(&self) -> Vec<usize> {
+        self.model.as_ref().map(OpenModel::chosen_faces).unwrap_or_default()
+    }
+
     /// Что выбрано в списке. Из нескольких выбранных — главный: его свойства показаны справа.
     pub fn selected(&self, list: List) -> Option<usize> {
         self.model.as_ref()?.selection.get(list).primary()
