@@ -1110,6 +1110,7 @@ static class Program
         }
         var found = outside.Concat(plugins).FirstOrDefault(p => p.AssemblyPath == words[1] && p.ClassName == words[2]);
         if (found == null) return;
+        if (words[0] == "verify") { Verify(found, words[3]); return; }
         try
         {
             var args = new RunArgs { ModulePath = found.AssemblyPath, Host = host };
@@ -1139,6 +1140,18 @@ static class Program
             Link.Send("done", found.Menu);
         }
         catch (Exception e) { Link.Send("error", found.Menu, e.Message); }
+    }
+
+    // Для окна «Проверка состояния PMX». Об ошибке плагина старый редактор молчит.
+    static void Verify(Found found, string turn)
+    {
+        try
+        {
+            var notes = ((IPECheckerPlugin)found.Module).CheckPmx(Model.Current());
+            if (notes == null) return;
+            foreach (var note in notes) Link.Send("checked", turn, note.Filter.ToString(), note.Text ?? "");
+        }
+        catch (Exception) { }
     }
 
     public static void Run(Found found)
