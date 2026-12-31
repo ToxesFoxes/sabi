@@ -168,12 +168,24 @@ fn press(app: &mut App, c: &mut Classic, rect: Rect, text: &str, command: C) {
     }
 }
 
+/// Левее этого разделитель не ставится.
+const NARROWEST: f32 = 250.0;
+
+/// Какую долю окна занимает левая часть. Прежние версии хранили её ширину в точках.
+fn share(split: f32, w: f32) -> f32 {
+    match split {
+        _ if split <= 1.0 => split,
+        // Столько стояло, пока разделитель не трогали.
+        431.0 => crate::settings::Settings::default().split,
+        _ => (split + 2.0) / w,
+    }
+}
+
 fn window(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     let (w, h) = (area.width(), area.height());
     let colors = Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors });
-    let most = (w - 260.0).max(280.0);
-    let l = app.settings.split.clamp(270.0, most).round();
+    let l = (w * share(app.settings.split, w)).trunc().max(NARROWEST) - 2.0;
     let mut c = classic(ui, area.min, colors);
     // Сверху фон ровный, книзу темнеет только полоса с панелями.
     let bottom = h - 161.0;
@@ -185,7 +197,8 @@ fn window(app: &mut App, ui: &mut Ui) {
     c.ui.painter().rect(bar, 0.0, Color32::from_gray(220), Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
     let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
     if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged()) {
-        app.settings.split = (at.x - area.left() - 7.0).clamp(270.0, most);
+        // MMD ставит край разделителя прямо под указатель и помнит не точки, а долю ширины окна.
+        app.settings.split = (at.x - area.left()).floor().max(NARROWEST).min(w - 5.0).max(1.0) / w;
     }
 
     c.locked = app.play.is_some();
@@ -278,7 +291,7 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     let cells = c.at(97.0, 161.0, l - 114.0, h - 248.0 - 161.0);
     let painter = c.ui.painter();
     painter.rect(wave, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
-    timeline::wave(app, c.ui, wave, cells, 13.0, Color32::from_rgb(0, 60, 200));
+    timeline::wave(app, c.ui, wave, cells, cells.left() + timeline::CLASSIC_LINE, 13.0, Color32::from_rgb(0, 60, 200));
     c.ui.painter().hline(wave.x_range(), wave.center().y, Stroke::new(1.0, Color32::BLACK));
 
     let look = Look {

@@ -25,6 +25,8 @@ pub struct Timeline {
     last: Option<(usize, u32)>,
     /// Рамка прежнего вида: точка, где нажали.
     corner: Option<Pos2>,
+    /// Взятые мышью ключи прежнего вида: где нажали и на сколько кадров уже сдвинули.
+    grip: Option<(f32, i64)>,
     /// Сколько строк прокручивается: первые в прежнем виде стоят на месте.
     pub movable: usize,
     /// Поля «от» и «до».
@@ -69,6 +71,16 @@ pub struct Look {
     pub modern: bool,
 }
 
+impl Look {
+    /// Где черта первого видимого кадра: в новом виде посередине клетки, в MMD — в девяти точках от края.
+    fn line(&self, cells: Rect) -> f32 {
+        cells.left() + if self.modern { self.cell.x * 0.5 } else { CLASSIC_LINE }
+    }
+}
+
+/// Черта первого видимого кадра прежнего вида от левого края клеток.
+pub const CLASSIC_LINE: f32 = 9.0;
+
 impl Default for Timeline {
     fn default() -> Self {
         Self {
@@ -80,6 +92,7 @@ impl Default for Timeline {
             moving: None,
             last: None,
             corner: None,
+            grip: None,
             movable: 0,
             range: (None, None),
             kinds: HashMap::new(),
@@ -90,7 +103,8 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn home(&mut self) {
-        (self.row, self.from, self.moving, self.last, self.corner) = (0.0, None, None, None, None);
+        (self.row, self.from, self.moving, self.last) = (0.0, None, None, None);
+        (self.corner, self.grip) = (None, None);
         self.kinds.remove(&Target::Stage);
     }
 
@@ -273,7 +287,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     }
     let (first, top) = (time.first.floor(), time.row as usize);
     let now = app.studio.frame();
-    let column = |frame: f32| cells.left() + (frame - first + 0.5) * size.x;
+    let column = |frame: f32| look.line(cells) + (frame - first) * size.x;
     // Какая строка стоит на этом месте шкалы и где стоит эта строка.
     let index_of = |place: usize| if place < frozen { place } else { place + top };
     let line_of = |row: usize| cells.top() + (row as f32 - if row < frozen { 0.0 } else { top as f32 }) * size.y;
@@ -296,18 +310,21 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         painter.hline(cells.x_range(), y - 0.5, Stroke::new(1.0, look.cell_line));
         let Some(row) = row else { continue };
         let color = if row.chosen { look.chosen_name } else { look.name };
-        let mut x = names.left() + if row.inside { 20.0 } else { 12.0 };
-        if look.modern {
-            x += 4.0;
-        }
+        let x = names.left()
+            + match (look.modern, row.inside) {
+                (true, true) => 24.0,
+                (true, false) => 16.0,
+                (false, true) => 14.0,
+                (false, false) => 11.0,
+            };
         if let Some((_, open)) = row.group {
-            painter.text(
-                pos2(names.left() + 1.0, y + size.y * 0.5),
-                Align2::LEFT_CENTER,
-                if open { "-" } else { "+" },
-                look.font.clone(),
-                color,
-            );
+            let (at, sign) = (pos2(names.left(), y + size.y * 0.5), if open { "-" } else { "+" });
+            if look.gothic {
+                // Знак в MMD чёрный при любых цветах.
+                crate::theme::bold(&painter, at, Align2::LEFT_CENTER, sign, look.font.size, Color32::BLACK);
+            } else {
+                painter.text(at + vec2(1.0, 0.0), Align2::LEFT_CENTER, sign, look.font.clone(), color);
+            }
         }
         let clip = painter.with_clip_rect(names.intersect(painter.clip_rect()));
         let at = pos2(x, y + size.y * 0.5);
@@ -335,12 +352,14 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         }
         grid.vline(x, cells.y_range(), Stroke::new(1.0, if fifth { look.fifth } else { look.every }));
         if fifth || current {
-            let near = !current && (frame as f32 - now.floor()).abs() < if look.gothic { 2.0 } else { 24.0 / size.x };
+            // В прежнем виде числа пишутся все подряд, пусть и налезая друг на друга.
+            let near = !look.gothic && !current && (frame as f32 - now.floor()).abs() < 24.0 / size.x;
             if !near {
                 let color = if current { look.current } else { look.number };
                 let at = pos2(x, header.center().y);
                 if look.gothic {
-                    crate::theme::bold(&painter, at, Align2::CENTER_CENTER, &frame.to_string(), look.font.size, color);
+                    let at = pos2(x - 3.5, at.y);
+                    crate::theme::bold(&painter, at, Align2::LEFT_CENTER, &frame.to_string(), look.font.size, color);
                 } else {
                     if current {
                         painter.rect_filled(Rect::from_center_size(at, vec2(30.0, 15.0)), 4.0, look.current);
@@ -408,7 +427,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
     // ─── мышь ───
     let id = Id::unique("шкала");
     if !look.modern {
-        let place = Place { header, names, cells, size, first };
+        let place = Place { header, names, cells, size, first, line: look.line(cells) };
         classic_mouse(app, ui, id, &rows, &place, &row_at, &grid);
         return rows.len();
     }
@@ -554,20 +573,23 @@ struct Place {
     cells: Rect,
     size: egui::Vec2,
     first: f32,
+    /// Где черта первого видимого кадра.
+    line: f32,
 }
 
 /// Мышь на шкале, как в MMD: всё решает нажатие, а не щелчок, и важен только Shift.
 fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, row_at: &dyn Fn(f32) -> usize, grid: &egui::Painter) {
-    let Place { header, names, cells, size, first } = *place;
-    let response = ui.interact(cells, id, Sense::click_and_drag());
+    let Place { header, names, cells, size, first, line } = *place;
+    // Щелчки MMD ловит на точку левее и выше клеток.
+    let response = ui.interact(cells.with_min_x(cells.left() - 1.0).with_min_y(cells.top() - 1.0), id, Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("шкала кадров")));
     let (shift, ctrl, pressed, down, pointer) = ui
         .input(|i| (i.modifiers.shift, i.modifiers.command, i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.latest_pos()));
     let hit = |response: &egui::Response| pointer.filter(|_| pressed && response.contains_pointer());
-    let frame_at = |x: f32| (first + (x - cells.left()) / size.x).floor();
+    let frame_at = |x: f32| first as u32 + ((x.floor() - line + 6.0) / size.x).max(0.0) as u32;
     if let Some(at) = hit(&response) {
-        let frame = frame_at(at.x).max(0.0) as u32;
-        let under = rows.get(row_at(at.y)).filter(|r| r.group.is_none_or(|(_, open)| !open)).and_then(|r| {
+        let frame = frame_at(at.x);
+        let under = rows.get(row_at(at.y + 1.0)).filter(|r| r.group.is_none_or(|(_, open)| !open)).and_then(|r| {
             let found = r.channels.iter().filter_map(|c| app.studio.lane(*c)?.has(frame)).reduce(|a, b| a || b)?;
             Some((&r.channels, found))
         });
@@ -575,7 +597,7 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
             Some((_, true)) if !shift => {
                 // Выбранный ключ: дальше едут все выбранные.
                 app.studio.checkpoint();
-                app.timeline.moving = Some((frame, 0));
+                app.timeline.grip = Some((at.x.floor(), 0));
             }
             Some((channels, selected)) => {
                 if !shift {
@@ -589,46 +611,48 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
             None => {}
         }
         // Рамка тянется от любого нажатия, кроме того, что взяло ключи.
-        app.timeline.corner = app.timeline.moving.is_none().then_some(at);
+        app.timeline.corner = app.timeline.grip.is_none().then_some(at);
     }
-    if let (Some((from, done)), Some(at)) = (app.timeline.moving, pointer) {
-        let wanted = frame_at(at.x) as i64 - i64::from(from);
+    if let (Some((from, done)), Some(at)) = (app.timeline.grip, pointer) {
+        // Сдвиг считается от места нажатия, а не по клеткам.
+        let wanted = ((at.x.floor() - from) / size.x) as i64;
         if wanted != done && down {
             app.studio.drag_selected_keys(wanted);
-            app.timeline.moving = Some((from, wanted));
+            app.timeline.grip = Some((from, wanted));
         }
     }
     if let (Some(corner), Some(at)) = (app.timeline.corner, pointer) {
-        let zone = Rect::from_two_pos(corner, at.clamp(cells.min, cells.max - vec2(1.0, 1.0)));
+        let zone = Rect::from_two_pos(corner, at.clamp(response.rect.min, cells.max - vec2(1.0, 1.0)));
         if zone.size() != egui::Vec2::ZERO {
             if !shift {
                 app.studio.clear_key_selection();
             }
-            // Клетки рамки сдвинуты на четыре точки, как в MMD.
-            let (a, b) = (frame_at(zone.left() - 4.0).max(0.0) as u32, frame_at(zone.right() - 4.0).max(0.0) as u32);
+            // Клетки рамки сдвинуты от клеток щелчка на точку, как в MMD.
+            let cell = |x: f32| ((x.floor() - line + 5.0) / size.x).floor();
+            let (a, b) = (first + cell(zone.left()).max(0.0), first + cell(zone.right()));
             let wanted: Vec<Channel> = (row_at(zone.top())..=row_at(zone.bottom()))
                 .filter_map(|i| rows.get(i))
                 .filter(|r| r.group.is_none_or(|(_, open)| !open))
                 .flat_map(|r| r.channels.clone())
                 .collect();
             for (_, lane) in app.studio.lanes_mut().into_iter().filter(|(c, _)| wanted.contains(c)) {
-                lane.set_selected(!ctrl, &|f| (a..=b).contains(&f));
+                lane.set_selected(!ctrl, &|f| (a..=b).contains(&(f as f32)));
             }
             grid.rect_stroke(zone, 0.0, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Middle);
         }
     }
     if !down {
-        (app.timeline.moving, app.timeline.corner) = (None, None);
+        (app.timeline.grip, app.timeline.corner) = (None, None);
     }
     let response = ui.interact(header, id.with("кадры"), Sense::click());
     if let Some(at) = hit(&response) {
-        let frame = frame_at(at.x).max(0.0);
+        let frame = frame_at(at.x) as f32;
         app.go(frame);
         app.timeline.follow(frame);
     }
     let response = ui.interact(names, id.with("имена"), Sense::click());
     if let Some(at) = hit(&response)
-        && let Some(row) = rows.get(row_at(at.y))
+        && let Some(row) = rows.get(row_at(at.y + 1.0))
     {
         match row.group {
             Some((group, _)) if at.x < names.left() + 13.0 => toggle(app, group),
@@ -716,14 +740,15 @@ pub fn choose(app: &mut App, row: &Row, add: bool) {
 }
 
 /// Волна звука над шкалой: сверху левый канал, снизу правый.
-pub fn wave(app: &App, ui: &Ui, rect: Rect, cells: Rect, cell: f32, color: Color32) {
+/// `line` — где черта первого видимого кадра.
+pub fn wave(app: &App, ui: &Ui, rect: Rect, cells: Rect, line: f32, cell: f32, color: Color32) {
     let Some(player) = &app.player else { return };
     let painter = ui.painter_at(rect);
     let half = rect.height() * 0.25;
     let mut x = cells.left().max(rect.left()).round();
     while x < rect.right().min(cells.right()) {
-        let frame = app.timeline.first.floor() - 0.5 + (x - cells.left()) / cell + 0.5;
-        let [left, right] = player.wave.peak(frame - 0.5, frame - 0.5 + 1.0 / cell);
+        let frame = app.timeline.first.floor() + (x - line) / cell;
+        let [left, right] = player.wave.peak(frame, frame + 1.0 / cell);
         for (value, middle) in [(left, rect.top() + half), (right, rect.bottom() - half)] {
             let h = (value * half).max(0.5);
             painter.vline(x + 0.5, (middle - h)..=(middle + h), Stroke::new(1.0, color));

@@ -10,6 +10,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
 - The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
 - Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.
+- Cells, frame numbers and names of the timeline stand where MikuMikuDance draws them, and clicks, boxes and dragged keys count frames from the same points.
+- The splitter keeps its share of the window: a wider window gets a wider timeline. A width saved by an earlier version is converted.
 
 ## 0.1.1 — 2026-12-30
 

@@ -36,7 +36,7 @@ pub struct Settings {
     pub same_folder: bool,
     /// Цвета прежнего вида в порядке файла `Data\color.txt`; пусто — обычные цвета MMD.
     pub colors: Vec<[u8; 3]>,
-    /// Ширина левой части окна в прежнем виде.
+    /// Доля ширины окна под левой частью в прежнем виде.
     pub split: f32,
     pub volume: f32,
     pub sound_with_frame: bool,
@@ -72,7 +72,7 @@ impl Default for Settings {
             folders: BTreeMap::new(),
             same_folder: true,
             colors: Vec::new(),
-            split: 431.0,
+            split: 350.0 / 1280.0,
             volume: 0.5,
             sound_with_frame: false,
             sound_off: false,

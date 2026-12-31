@@ -258,3 +258,110 @@ fn a_touched_control_of_the_old_look_lights_its_row() {
     scroll(&mut h, pos2(900.0, 400.0), 1.0);
     assert_eq!(rows(&h), [Channel::Camera]);
 }
+
+/// Клетки шкалы вместе с точкой слева и сверху, которую MMD отдаёт щелчкам.
+fn cells(h: &Harness<App>) -> Rect {
+    h.get_by_role_and_label(Role::Unknown, "шкала кадров").rect()
+}
+
+#[test]
+fn the_splitter_keeps_its_share_of_the_window() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("разделитель");
+    let mut h = with_model(&folder, Look::Legacy);
+    // Клетки кончаются в девятнадцати точках от разделителя.
+    let split = |h: &Harness<App>| cells(h).right() + 19.0;
+    assert_eq!(split(&h), 433.0);
+    h.set_size(vec2(2544.0, 1300.0));
+    (0..3).for_each(|_| h.step());
+    assert_eq!(split(&h), 695.0, "в широком окне — как у MMD");
+    pull(&mut h, pos2(697.0, 400.0), pos2(1272.0, 400.0));
+    assert_eq!(split(&h), 1272.0);
+    h.set_size(vec2(1000.0, 961.0));
+    (0..3).for_each(|_| h.step());
+    assert_eq!(split(&h), 500.0);
+    // Влево — не уже 250 точек, вправо — почти до края окна.
+    pull(&mut h, pos2(502.0, 400.0), pos2(40.0, 400.0));
+    assert_eq!(split(&h), 250.0);
+    pull(&mut h, pos2(252.0, 400.0), pos2(1200.0, 400.0));
+    assert!((994.0..=995.0).contains(&split(&h)), "{}", split(&h));
+    h.set_size(vec2(1584.0, 961.0));
+    (0..3).for_each(|_| h.step());
+    drop(h);
+    // Прежняя версия хранила ширину в точках: нетронутая становится обычной долей.
+    for (old, now) in [(431.0, 433.0), (598.0, 600.0)] {
+        let settings = Settings { language: "ru".into(), look: Look::Legacy, split: old, ..Settings::default() };
+        let h = window(&folder, vec![folder.file("образец.pmx")], &settings);
+        assert_eq!(split(&h), now);
+    }
+}
+
+#[test]
+fn cells_of_the_old_timeline_stand_where_those_of_mmd_do() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("клетки");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    let corner = cells(&h).left_top();
+    assert_eq!(corner.x, 96.0);
+    let at = |x: f32, row: f32| pos2(x + 0.5, corner.y + row * 14.0 + 7.0);
+    let tap = |h: &mut Harness<App>, at: Pos2| {
+        pull(h, at, at);
+        chosen(h, Channel::Bone(0))
+    };
+    // Столбец кадра 5 — с 165-й точки по 177-ю.
+    for (x, on) in [(164.0, false), (165.0, true), (177.0, true), (178.0, false)] {
+        assert_eq!(tap(&mut h, at(x, 0.0)).contains(&5), on, "щелчок в точке {x}");
+        h.state_mut().studio_mut().clear_key_selection();
+    }
+    // Щелчок у самого левого края — ещё первый кадр.
+    assert_eq!(tap(&mut h, at(96.0, 0.0)), [0]);
+    // Строка начинается на точку выше нарисованной.
+    assert_eq!(tap(&mut h, pos2(171.0, corner.y + 0.5)), [5]);
+    // Ключ едет на кадр после тринадцати точек, откуда бы его ни взяли.
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    h.state_mut().studio_mut().select_key(&[Channel::Bone(0)], 5, false);
+    pull(&mut h, at(176.0, 0.0), at(188.0, 0.0));
+    assert_eq!(chosen(&h, Channel::Bone(0)), [5]);
+    pull(&mut h, at(166.0, 0.0), at(179.0, 0.0));
+    assert_eq!(chosen(&h, Channel::Bone(0)), [6]);
+    pull(&mut h, at(188.0, 0.0), at(176.0, 0.0));
+    assert_eq!(chosen(&h, Channel::Bone(0)), [6]);
+}
+
+#[test]
+fn the_old_timeline_is_drawn_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("вид шкалы");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 5.0);
+    h.state_mut().studio_mut().select_bones(|b| b == 1, false);
+    let corner = cells(&h).left_top();
+    for frame in [0.0, 4.0] {
+        h.state_mut().studio_mut().seek(frame);
+        (0..3).for_each(|_| h.step());
+        #[cfg(windows)]
+        shot_of(&mut h, &format!("шкала {frame}"));
+    }
+    let image = h.render().unwrap();
+    let pixel = |x: f32, y: f32| image.get_pixel(x as u32, y as u32).0;
+    let dark = |x: std::ops::Range<u32>, y: f32| {
+        let black = |x: u32, y: u32| image.get_pixel(x, y).0[..3].iter().all(|v| *v < 60);
+        x.flat_map(|x| (0..11).map(move |dy| (x, y as u32 + dy))).filter(|(x, y)| black(*x, *y)).count()
+    };
+    // Черта кадра 4 — на 106 + 4 · 13-й точке окна, ниже всех строк.
+    let low = corner.y + 14.0 * 12.0 + 7.0;
+    assert_ne!(pixel(158.0, low), pixel(157.0, low));
+    assert_eq!(pixel(157.0, low), pixel(159.0, low));
+    // Рядом с нынешним кадром число 5 не пропадает.
+    assert!(dark(168..176, corner.y - 14.0) > 0, "число 5");
+    // Знак группы чёрный, даже когда группа подсвечена, и стоит у левого края.
+    let group = corner.y + 14.0 * 3.0 + 1.0;
+    assert!(dark(7..15, group) > 3, "плюс у «тела»");
+    assert_eq!(dark(17..90, group), 0, "имя подсвеченной группы не чёрное");
+    // Имена строк начинаются с восемнадцатой точки.
+    let plain = corner.y + 14.0 + 1.0;
+    assert_eq!(dark(7..18, plain), 0);
+    assert!(dark(18..23, plain) > 0, "имя «показ»");
+}

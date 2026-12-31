@@ -905,7 +905,7 @@ fn lanes(app: &mut App, ui: &mut Ui, area: Rect) {
     if app.player.is_some() {
         let wave = Rect::from_min_max(header.left_bottom(), egui::pos2(header.right(), top + 26.0));
         ui.painter().rect_filled(wave, 0.0, v.extreme_bg_color);
-        timeline::wave(app, ui, wave, wave, look.cell.x, mark.gamma_multiply(0.8));
+        timeline::wave(app, ui, wave, wave, wave.left() + look.cell.x * 0.5, look.cell.x, mark.gamma_multiply(0.8));
         ui.painter().text(
             egui::pos2(area.left() + 14.0, wave.center().y),
             Align2::LEFT_CENTER,
