@@ -312,7 +312,9 @@ impl App {
     // ───────────────────────────── место выбранного ─────────────────────────────
 
     pub(super) fn copy_place(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.selection_centre() else { return };
+        // Прежний вид берёт середину всего выбранного, а без выбора — начало координат.
+        let centre = if self.legacy() { Some(self.old_taken().middle().unwrap_or_default()) } else { self.selection_centre() };
+        let Some(at) = centre else { return };
         self.dialogs.memory = Some(at.into());
         ctx.copy_text(format!("{},{},{}", at.x, at.y, at.z));
         self.say(t!("Место скопировано"));
@@ -320,11 +322,12 @@ impl App {
 
     /// Поставить всё выбранное в 3D-виде в одну точку по отмеченным осям.
     pub(super) fn put_at(&mut self, at: [f32; 3], axes: [bool; 3]) {
-        let (kinds, legacy) = (self.view_kinds(), self.legacy());
+        if self.legacy() {
+            return self.put_taken(at.into(), axes);
+        }
+        let kinds = self.view_kinds();
         let Some(model) = &mut self.model else { return };
-        // Прежнему виду одной кнопки «П» для этого мало.
-        let vertices =
-            if kinds.iter().any(|k| *k == Tab::Vertices || (*k == Tab::Faces && !legacy)) { model.selected_vertices() } else { Vec::new() };
+        let vertices = if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) { model.selected_vertices() } else { Vec::new() };
         let of = |tab: Tab, all: Vec<usize>| if kinds.contains(&tab) { all } else { Vec::new() };
         let bones = of(Tab::Bones, model.selection.bone.all());
         let bodies = of(Tab::Bodies, model.selection.body.all());
@@ -471,12 +474,16 @@ impl App {
 
     /// Собрать выбранные грани в один новый материал; `apart` — оторвав их от остальных.
     pub(super) fn truncate_faces(&mut self, apart: bool) {
-        let mut made = None;
+        let (mut made, legacy) = (None, self.legacy());
         let cut = |p: &mut Pmx, f: &[usize]| {
             if apart {
                 shape::detach(p, f, false);
             }
+            let name = legacy.then(|| build::fresh(t!("Новый материал"), p.materials.iter().map(|m| m.name.as_str())));
             made = classic::truncate(p, f);
+            if let (Some(at), Some(name)) = (made, name) {
+                p.materials[at].name = name;
+            }
         };
         if self.legacy() {
             // Старый редактор ни граней, ни вершин после этого не выбирает, да и материала тоже.
@@ -683,6 +690,12 @@ impl App {
     pub(super) fn copy_direction(&mut self, ctx: &egui::Context) {
         let Some(model) = &self.model else { return };
         let found = model.selection.bone.primary().and_then(|b| classic::direction(model.doc.pmx(), b));
+        if self.legacy() {
+            // Старый редактор копирует и нулевое направление; «Применить позицию» берёт эти же числа.
+            let [x, y, z] = found.unwrap_or_default();
+            self.dialogs.memory = Some([x, y, z]);
+            return ctx.copy_text(format!("{x},{y},{z}"));
+        }
         match found {
             Some([x, y, z]) => {
                 ctx.copy_text(format!("{x},{y},{z}"));

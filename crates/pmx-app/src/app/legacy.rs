@@ -706,6 +706,15 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
     TOOLS.iter().for_each(|title| visit(title, title));
 }
 
+/// Какие строки меню бывают серыми.
+#[derive(Clone, Copy)]
+enum Gray {
+    /// Все, чья команда сейчас недоступна: главное окно.
+    Unready,
+    /// Только отмена и возврат: 3D-окно.
+    Undo,
+}
+
 impl Entry {
     /// Клавиша доступа к пункту.
     fn letter(&self) -> Option<egui::Key> {
@@ -728,13 +737,13 @@ impl App {
     pub(super) fn legacy_menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in FORM {
-                self.top_menu(ui, title, entries, None);
+                self.top_menu(ui, title, entries, Gray::Unready, None);
             }
         });
     }
 
     /// Меню полосы: открывается щелчком или Alt с клавишей доступа. `told` — имя для средств чтения с экрана.
-    fn top_menu(&mut self, ui: &mut egui::Ui, title: &'static str, entries: &'static [Entry], told: Option<String>) {
+    fn top_menu(&mut self, ui: &mut egui::Ui, title: &'static str, entries: &'static [Entry], gray: Gray, told: Option<String>) {
         let (name, key) = split(title);
         let told = told.unwrap_or_else(|| name.to_owned());
         if entries.is_empty() {
@@ -743,7 +752,7 @@ impl App {
             shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, told.as_str()));
             return;
         }
-        let shown = ui.menu_button(titled(name, key, egui::Color32::BLACK), |ui| self.entries(ui, entries));
+        let shown = ui.menu_button(titled(name, key, egui::Color32::BLACK), |ui| self.entries(ui, entries, gray));
         shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, told.as_str()));
         if key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
@@ -752,12 +761,12 @@ impl App {
 
     /// Нажата буква, общая у нескольких пунктов: Windows её не исполняет, а отмечает их по очереди.
     /// Возвращает пункт, до которого дошла очередь.
-    fn shared_letter(&self, ui: &egui::Ui, entries: &'static [Entry]) -> Option<usize> {
+    fn shared_letter(&self, ui: &egui::Ui, entries: &'static [Entry], gray: Gray) -> Option<usize> {
         if !egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item.is_none()) {
             return None;
         }
         let ready = |entry: &Entry| match entry {
-            Do(_, title) => COMMANDS.iter().any(|c| c.title == *title && self.can_run(c)),
+            Do(_, title) => COMMANDS.iter().any(|c| c.title == *title && self.is_lit(c, gray)),
             _ => true,
         };
         let same = |key| (0..entries.len()).filter(|n| entries[*n].letter() == Some(key) && ready(&entries[*n])).collect::<Vec<_>>();
@@ -771,11 +780,19 @@ impl App {
         Some(next)
     }
 
-    fn entries(&mut self, ui: &mut egui::Ui, entries: &'static [Entry]) {
+    /// Чёрная ли строка меню. В 3D-окне серыми бывают лишь отмена, возврат и то, чему мешает занятая мышь.
+    fn is_lit(&self, command: &Command, gray: Gray) -> bool {
+        match gray {
+            Gray::Undo if !matches!(command.title, "Отменить" | "Повторить") => !self.is_busy_for(command),
+            _ => self.can_run(command),
+        }
+    }
+
+    fn entries(&mut self, ui: &mut egui::Ui, entries: &'static [Entry], gray: Gray) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let ctx = ui.ctx().clone();
         let ready = self.model.is_some();
-        let marked = self.shared_letter(ui, entries);
+        let marked = self.shared_letter(ui, entries, gray);
         for (at, entry) in entries.iter().enumerate() {
             let menu_row = |ui: &mut egui::Ui, label, keys: &str, on, enabled| {
                 let response = menu_row(ui, label, keys, on, enabled);
@@ -789,9 +806,12 @@ impl App {
                 Do(label, title) => {
                     let Some(command) = COMMANDS.iter().find(|c| c.title == *title) else { continue };
                     let on = command.on.map(|on| on(self));
-                    if menu_row(ui, label, self.keys.of(title), on, self.can_run(command)).clicked() {
+                    if menu_row(ui, label, self.keys.of(title), on, self.is_lit(command, gray)).clicked() {
                         ui.close();
-                        (command.run)(self, &ctx);
+                        // Без подходящего выбора чёрная строка просто ничего не делает.
+                        if self.can_run(command) {
+                            (command.run)(self, &ctx);
+                        }
                     }
                 }
                 Entry::Ask(label, what) => {
@@ -803,7 +823,7 @@ impl App {
                 Entry::Off(label) => drop(menu_row(ui, label, SUBMENU, None, false)),
                 Sub(label, inner) => {
                     let response = menu_row(ui, label, SUBMENU, None, true);
-                    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.entries(ui, inner));
+                    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.entries(ui, inner, gray));
                 }
                 Entry::Habit(label, of) | Entry::Slow(label, of) => {
                     let on = *of(&mut self.settings.habits);
@@ -842,7 +862,7 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in VIEW {
                 // Меню главного окна называются так же: в дереве доступности их различает приписка.
-                self.top_menu(ui, title, entries, Some(t!("3D: {}", split(title).0)));
+                self.top_menu(ui, title, entries, Gray::Undo, Some(t!("3D: {}", split(title).0)));
             }
         });
         self.view_focus &= focus;
@@ -957,16 +977,20 @@ impl App {
         self.strip_button(ui, face, title, on, told);
     }
 
-    /// Доступна ли команда. Пока в прежнем виде красят веса, режут или строят, выбирать нечем.
+    /// Доступна ли команда.
     pub(super) fn can_run(&self, command: &Command) -> bool {
+        !self.is_busy_for(command) && (command.ready)(self)
+    }
+
+    /// Пока в прежнем виде красят веса, режут или строят, выбирать нечем.
+    fn is_busy_for(&self, command: &Command) -> bool {
         let title = command.title;
         let painting = self.vertex_tools.brush;
-        let taken = self.legacy()
+        self.legacy()
             && (painting || self.knife.on || self.builder.on)
             && (TOOLS.contains(&title)
                 || title == "Показывать манипулятор"
-                || (painting && (title.starts_with("Работать с") || title == "Удерживать выбор костей")));
-        !taken && (command.ready)(self)
+                || (painting && (title.starts_with("Работать с") || title == "Удерживать выбор костей")))
     }
 
     fn strip_button(&mut self, ui: &mut egui::Ui, face: Face, title: &'static str, on: bool, told: Told) {

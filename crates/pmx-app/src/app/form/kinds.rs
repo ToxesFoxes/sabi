@@ -220,7 +220,7 @@ impl App {
                     }
                 });
             }
-            Each::Axis => drop(self.edit("Фиксированная ось", Sections::BONES, |p| pmx_doc::ops::skeleton::fix_axis(p, &bones))),
+            Each::Axis => drop(self.edit("Фиксированная ось", Sections::BONES, |p| pmx_doc::ops::classic::fix_axis(p, &bones))),
             Each::Local => drop(self.edit("Локальные оси", Sections::BONES, |p| pmx_doc::ops::skeleton::set_local_axes(p, &bones))),
         }
     }

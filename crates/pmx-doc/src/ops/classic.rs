@@ -166,7 +166,36 @@ fn axis(pmx: &Pmx, index: usize) -> Option<(Vec3, Vec3)> {
     Some((from, to))
 }
 
+/// Закрепить ось вращения вдоль кости. Кость без направления тоже закрепляется — с нулевой осью.
+pub fn fix_axis(pmx: &mut Pmx, bones: &[usize]) -> usize {
+    let mut done = 0;
+    for &index in bones {
+        let axis = direction(pmx, index).unwrap_or_default();
+        let Some(bone) = pmx.bones.get_mut(index) else { continue };
+        bone.fixed_axis = axis;
+        bone.flags.set(BoneFlags::FIXED_AXIS, true);
+        done += 1;
+    }
+    done
+}
+
 // ───────────────────────────── тела и соединения ─────────────────────────────
+
+/// Шар или коробка вокруг вершин. Шар достаёт до самой дальней из них, а кость у тела — первая в модели.
+pub fn body_around(pmx: &mut Pmx, vertices: &[usize], shape: BodyShape) -> Option<usize> {
+    let (low, high) = skeleton::bounds(pmx, vertices)?;
+    let middle = (low + high) * 0.5;
+    let size = if shape == BodyShape::Box {
+        (high - middle).into()
+    } else {
+        let places = vertices.iter().filter_map(|v| pmx.vertices.get(*v)).map(|v| Vec3::from(v.position));
+        // Остальные два числа у шара не действуют, но в полях видны.
+        [places.map(|p| p.distance(middle)).fold(0.0, f32::max), 2.0, 2.0]
+    };
+    let bone = if pmx.bones.is_empty() { NONE } else { 0 };
+    pmx.rigid_bodies.push(RigidBody { bone, shape, size, position: middle.into(), ..RigidBody::default() });
+    Some(pmx.rigid_bodies.len() - 1)
+}
 
 /// Тело на каждую кость: капсула от начала до конца, толщиной в пятую часть
 /// длины, а у кости без хвоста — шар радиуса 1.

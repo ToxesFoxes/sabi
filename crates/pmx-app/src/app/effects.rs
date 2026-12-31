@@ -491,15 +491,17 @@ impl App {
         use pmx_effect::Failure;
         self.effects.building = false;
         let wanted = self.effects.on && self.effects.list.iter().any(|i| i.on);
-        if !wanted
-            || self.model.is_none()
-            || self.shading != Shading::Mmd
-            || (self.settings.show().wire && self.settings.show().wire_only)
-            || (self.legacy() && !matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::SolidWire))
+        if !wanted || self.model.is_none() || self.shading != Shading::Mmd || (self.settings.show().wire && self.settings.show().wire_only)
         {
             return None;
         }
-        match self.draw_effects(ui, rect, size) {
+        let shown = !self.legacy() || matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::SolidWire);
+        // Прежний вид собирает эффект сразу, как его включили, даже если сейчас он не виден: об ошибке говорят тогда же.
+        let drawn = match self.load_effects(ui.ctx()) {
+            Ok(()) if shown => self.draw_effects(ui, rect, size),
+            other => other.map(|()| None),
+        };
+        match drawn {
             Ok(picture) => {
                 self.effects.problem = None;
                 picture
@@ -518,17 +520,15 @@ impl App {
         }
     }
 
-    fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
-        use pmx_effect::{Compiler, Control, EdgeSource, Engine, Failure, Frame, Object, Order, Paint};
-        let background = crate::theme::view_background(&self.settings, ui.visuals().dark_mode);
-        let options = self.prepare_options();
+    /// Собрать назначенные эффекты, которые ещё не собраны или изменились.
+    fn load_effects(&mut self, ctx: &egui::Context) -> Result<(), pmx_effect::Failure> {
+        use pmx_effect::{Compiler, Engine, Failure};
         let legacy = self.legacy();
-        let Some(model) = &self.model else { return Ok(None) };
-        let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
+        let live = &mut self.effects.live;
         if live.engine.is_none() {
             live.engine = Some(Compiler::shared().map_err(Failure::Problem).and_then(Engine::with)?);
         }
-        let Some(engine) = &mut live.engine else { return Ok(None) };
+        let Some(engine) = &mut live.engine else { return Ok(()) };
 
         // Изменившийся файл эффекта собирается заново сам.
         let check = self.effects.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
@@ -536,7 +536,7 @@ impl App {
             self.effects.checked = Some(Instant::now());
         }
         let compiler = Compiler::shared().map_err(Failure::Problem)?;
-        let ctx = ui.ctx().clone();
+        let ctx = ctx.clone();
         let wake: pmx_effect::Wake = std::sync::Arc::new(move || ctx.request_repaint());
         for item in self.effects.list.iter_mut().filter(|i| i.on) {
             // Большие эффекты собираются в стороне: до готовности рисует прежний.
@@ -550,6 +550,17 @@ impl App {
             }
             self.effects.building |= item.loaded.is_none();
         }
+        Ok(())
+    }
+
+    fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
+        use pmx_effect::{Control, EdgeSource, Frame, Object, Order, Paint};
+        let background = crate::theme::view_background(&self.settings, ui.visuals().dark_mode);
+        let options = self.prepare_options();
+        let legacy = self.legacy();
+        let Some(model) = &self.model else { return Ok(None) };
+        let (pmx, live) = (model.doc.pmx(), &mut self.effects.live);
+        let Some(engine) = &mut live.engine else { return Ok(None) };
 
         // Поза: движение, предпросмотр морфов или исходная.
         let playing = self.playback.as_ref().and_then(|p| Some((p.pose.as_ref()?, &p.posed)));

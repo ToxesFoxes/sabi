@@ -167,6 +167,7 @@ impl App {
             let log = crate::i18n::dynamic(&message);
             self.error = Some(t!("Не удалось включить рисование с эффектом.\n\n[Ошибка во время компиляции]\n{}", log));
         } else if self.effects.building() {
+            ctx.set_cursor_icon(egui::CursorIcon::Wait);
             tool::status(ctx, t!("Подготовка эффекта..."), 204.0);
         }
     }

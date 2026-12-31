@@ -1003,22 +1003,26 @@ impl App {
         if [&points, &bones, &bodies, &joints].iter().all(|l| l.is_empty()) {
             return;
         }
-        self.confirm(t!("Удалить выбранные объекты?"), ctx, move |app, _| {
-            if !points.is_empty() {
-                app.remove_anchors(&points);
-            }
-            let lists = [(List::Joints, joints), (List::Bodies, bodies), (List::Bones, bones)];
-            let lists: Vec<_> = lists.into_iter().filter(|(_, chosen)| !chosen.is_empty()).collect();
-            if let Some(model) = app.model.as_mut().filter(|_| !lists.is_empty()) {
-                let sections = lists.iter().fold(Sections::NONE, |all, (list, _)| all | list.sections());
-                model.doc.edit("Удалить объекты", sections, |p| {
-                    lists.iter().for_each(|(list, chosen)| drop(ops::remove(p, *list, chosen)));
-                });
-                lists.iter().for_each(|(list, _)| model.selection.of(*list).set(None));
-                model.reconcile();
-            }
-            app.show_old_handle();
-        });
+        self.confirm(
+            t!("Вы действительно хотите удалить выбранные объекты?"),
+            ctx,
+            move |app, _| {
+                if !points.is_empty() {
+                    app.remove_anchors(&points);
+                }
+                let lists = [(List::Joints, joints), (List::Bodies, bodies), (List::Bones, bones)];
+                let lists: Vec<_> = lists.into_iter().filter(|(_, chosen)| !chosen.is_empty()).collect();
+                if let Some(model) = app.model.as_mut().filter(|_| !lists.is_empty()) {
+                    let sections = lists.iter().fold(Sections::NONE, |all, (list, _)| all | list.sections());
+                    model.doc.edit("Удалить объекты", sections, |p| {
+                        lists.iter().for_each(|(list, chosen)| drop(ops::remove(p, *list, chosen)));
+                    });
+                    lists.iter().for_each(|(list, _)| model.selection.of(*list).set(None));
+                    model.reconcile();
+                }
+                app.show_old_handle();
+            },
+        );
     }
 
     /// Shift+Delete: выбранные вершины вместе с гранями на них.
@@ -1027,13 +1031,18 @@ impl App {
         if self.legacy() && self.old_chosen()[0].is_empty() {
             return;
         }
-        let text = [t!("Удалить выбранные вершины?"), t!("Всё, что с ними связано, тоже будет удалено.")].join("\n");
-        self.confirm(text, ctx, |app, _| {
-            app.count_edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| ops::remove_vertices(p, v).1.vertices);
-            if app.legacy() {
-                app.show_old_handle();
-            }
-        });
+        self.confirm(
+            t!("Удалить выбранную вершину?\n(Всё относящееся будет также удалено)"),
+            ctx,
+            |app, _| {
+                app.count_edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| {
+                    ops::remove_vertices(p, v).1.vertices
+                });
+                if app.legacy() {
+                    app.show_old_handle();
+                }
+            },
+        );
     }
 
     fn mirror_chosen(&mut self, ctx: &egui::Context) {

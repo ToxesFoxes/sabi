@@ -34,6 +34,11 @@ pub enum Pull {
     },
     /// Повернуть одни нормали вершин.
     Normals(Quat),
+    /// Поставить всё взятое в одну точку по отмеченным осям.
+    Put {
+        to: Vec3,
+        axes: [bool; 3],
+    },
 }
 
 impl Pull {
@@ -48,6 +53,7 @@ impl Pull {
             Self::Scale { centre, factors } => Self::Scale { centre: flip(centre), factors },
             Self::Along { shift, way } => Self::Along { shift, way: way.map(flip) },
             Self::Normals(turn) => Self::Normals(back(turn)),
+            Self::Put { to, axes } => Self::Put { to: flip(to), axes },
         }
     }
 
@@ -71,6 +77,7 @@ impl Pull {
             Self::Scale { centre, factors } => centre + (p - centre) * factors,
             Self::Along { shift, way } => p + way.unwrap_or_default() * shift,
             Self::Normals(_) => p,
+            Self::Put { to, axes } => Vec3::select(axes.into(), to, p),
         }
         .into()
     }
@@ -255,6 +262,20 @@ mod tests {
     }
 
     #[test]
+    fn everything_taken_is_put_in_one_place_by_the_marked_axes() {
+        let mut p = model();
+        let mut list = vec![Anchor::new(anchors::Shape::Sphere, vec![[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]])];
+        let taken = Taken::new(&p, [&[1], &[0], &[0], &[0]]).with_anchors(&list, [(0, 0)]);
+        let pull = Pull::Put { to: Vec3::new(7.0, 8.0, 9.0), axes: [true, false, true] };
+        taken.apply(&mut p, &pull);
+        taken.apply_anchors(&mut list, &pull);
+        assert_eq!((p.vertices[1].position, p.bones[0].position), ([7.0, 0.0, 9.0], [7.0, 6.0, 9.0]));
+        assert_eq!((p.rigid_bodies[0].position, p.joints[0].position), ([7.0, 0.0, 9.0], [7.0, 2.0, 9.0]));
+        assert_eq!(list[0].points[0], [7.0, 1.0, 9.0]);
+        assert_eq!(p.vertices[0].position, [0.0; 3]);
+    }
+
+    #[test]
     fn the_other_side_does_the_same_in_a_mirror() {
         let mut p = model();
         p.vertices[1].position = [-2.0, 0.0, 0.0];
@@ -270,6 +291,7 @@ mod tests {
             Pull::Along { shift: 0.5, way: None },
             Pull::Along { shift: 0.5, way: Some(Vec3::new(1.0, 1.0, 0.0)) },
             Pull::Normals(turn),
+            Pull::Put { to: Vec3::new(3.0, 4.0, 5.0), axes: [true, false, true] },
         ] {
             let mut now = start.clone();
             taken.apply(&mut now, &pull);

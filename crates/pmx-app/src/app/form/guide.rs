@@ -233,17 +233,17 @@ impl App {
     }
 
     /// Поставить выбранное в 3D-виде на позицию помощника или, с `first`, туда,
-    /// где первый собранный им объект того же вида.
+    /// где первый собранный им объект того же вида. Точек анкеров помощник не собирает.
     pub(in crate::app) fn put_by_guide(&mut self, axes: [bool; 3], first: bool) {
+        if !first {
+            return self.put_taken(self.form.guide.at.into(), axes);
+        }
         let shown = self.view_kinds();
         let Some(model) = &mut self.model else { return };
         let s = &mut self.form.guide;
         s.trim(model.doc.pmx());
         let p = model.doc.pmx();
-        let to = |page: usize| match first {
-            true => s.taken[page].first().and_then(|i| place_of(p, page, *i)),
-            false => Some(s.at),
-        };
+        let to = |page: usize| s.taken[page].first().and_then(|i| place_of(p, page, *i));
         let places: [Option<[f32; 3]>; 5] = std::array::from_fn(to);
         let of = |tab: Tab, all: Vec<usize>| if shown.contains(&tab) { all } else { Vec::new() };
         let vertices = of(Tab::Vertices, model.selected_vertices());

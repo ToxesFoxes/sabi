@@ -336,6 +336,24 @@ impl App {
         [vertices, bones, bodies, joints]
     }
 
+    /// Поставить всё выбранное, чьи кнопки включены, в одну точку по отмеченным осям.
+    pub(super) fn put_taken(&mut self, to: Vec3, axes: [bool; 3]) {
+        let taken = self.old_taken();
+        if taken == Taken::default() {
+            return;
+        }
+        let key = self.pull_key();
+        let Some(model) = &mut self.model else { return };
+        model.doc.pull("Поставить в точку", &taken, key, &pmx_doc::taken::Pull::Put { to, axes });
+        model.doc.seal();
+    }
+
+    /// Новый ключ шага истории для правки, которую тянут мышью.
+    fn pull_key(&mut self) -> u64 {
+        self.old.serial += 1;
+        0x6F6C_6470_0000_0000 | self.old.serial
+    }
+
     /// Поставить ручку посередине выбранного; без выбора она прячется.
     pub(super) fn show_old_handle(&mut self) {
         if self.stage.is_some() {
@@ -677,6 +695,9 @@ impl App {
                 self.drop_unused_choice();
             }
             if tool == SelectTool::Off {
+                // Выбирать нечем, но ручка вернётся, когда кнопку отпустят.
+                self.old.press = Some(Press::Select { from: now, path: vec![now] });
+                ui.ctx().request_repaint();
                 return;
             }
             if let Some(model) = &mut self.model {
@@ -698,8 +719,7 @@ impl App {
                 SelectTool::Ring => {
                     let taken = self.begin_taken();
                     if let Some(middle) = taken.middle() {
-                        self.old.serial += 1;
-                        let key = 0x6F6C_6470_0000_0000 | self.old.serial;
+                        let key = self.pull_key();
                         let unit = view.units_per_pixel(middle);
                         self.old.press = Some(Press::Slide { taken, moved: Vec2::ZERO, unit, key, changed: false });
                         return;
@@ -707,6 +727,9 @@ impl App {
                 }
                 SelectTool::Lasso => {}
                 _ => self.point_select(view, at, mode),
+            }
+            if tool == SelectTool::Rect && self.selected_vertices().is_empty() {
+                self.faces_by_vertices();
             }
             if tool == SelectTool::Point && self.stage.is_none() {
                 // Указатель прыгает на ручку и сразу берётся за её середину.
@@ -810,6 +833,8 @@ impl App {
                     SelectTool::Rect if moved => {
                         self.select_where(view, mode, !down, &inside);
                     }
+                    // Щелчок рамкой — тоже рамка, только без площади.
+                    SelectTool::Rect if !down => self.faces_by_vertices(),
                     SelectTool::Circle if moved && down => self.arc_select(view, b, mode, false),
                     SelectTool::Ring if moved && down => self.arc_select(view, b, mode, true),
                     SelectTool::Face if moved && down => self.point_face(view, b, mode),
@@ -1031,11 +1056,25 @@ impl App {
                 model.select_vertices(found, mode);
             }
         }
+        if done {
+            self.faces_by_vertices();
+        }
         for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
             if self.view.kinds[kind] {
                 let found = held(self.old_centres(kind, view));
                 self.old_pick(list, found, mode);
             }
+        }
+    }
+
+    /// При кнопке «П» рамка и обводка оставляют выбранными только грани, у которых выбраны все вершины.
+    fn faces_by_vertices(&mut self) {
+        if !self.view.kinds[1] || self.stage.is_some() {
+            return;
+        }
+        if let Some(model) = &mut self.model {
+            let faces = mesh::selected_triangles(model.doc.pmx(), &model.vertex_selection);
+            model.choose_faces(faces);
         }
     }
 
@@ -1077,7 +1116,7 @@ impl App {
     fn point_face(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
         let (positions, _) = self.shown_vertices();
         let found = self.face_under(view, at, &positions);
-        let with_vertices = self.view.kinds[0];
+        let (with_vertices, keep_bones) = (self.view.kinds[0], self.old.keep_bones);
         let Some(model) = &mut self.model else { return };
         let mut faces = model.chosen_faces();
         match (found, mode) {
@@ -1092,7 +1131,10 @@ impl App {
             model.select_vertices(vertices, SelectMode::Replace);
         }
         model.choose_faces(faces);
-        [&mut model.selection.bone, &mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
+        if !keep_bones {
+            model.selection.bone.set(None);
+        }
+        [&mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
     }
 
     // ───────────────────────────── отрисовка ─────────────────────────────

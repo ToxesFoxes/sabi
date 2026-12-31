@@ -2961,7 +2961,7 @@ fn delete_in_the_old_view_asks_first() {
     assert!(harness.query_by_role_and_label(Role::Button, "Нет").is_none());
     harness.key_press(Key::Delete);
     harness.run();
-    assert!(harness.query_by_label_contains("Удалить выбранные объекты?").is_some());
+    assert!(harness.query_by_label_contains("Вы действительно хотите удалить выбранные объекты?").is_some());
     shot(&mut harness, "delete_objects");
     press(&mut harness, Role::Button, "Нет");
     assert_eq!(*pmx(&harness), before);
@@ -2982,7 +2982,7 @@ fn delete_in_the_old_view_asks_first() {
     run(&mut harness, "Выбрать всё");
     harness.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
     harness.run();
-    assert!(harness.query_by_label_contains("Удалить выбранные вершины?").is_some());
+    assert!(harness.query_by_label_contains("Удалить выбранную вершину?\n(Всё относящееся будет также удалено)").is_some());
     shot(&mut harness, "delete_vertices");
     press(&mut harness, Role::Button, "Да");
     assert!(pmx(&harness).vertices.is_empty() && pmx(&harness).faces.is_empty());

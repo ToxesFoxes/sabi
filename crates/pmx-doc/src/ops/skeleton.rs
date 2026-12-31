@@ -275,7 +275,7 @@ pub fn chain(pmx: &mut Pmx, bones: &[usize]) -> usize {
     done
 }
 
-fn bounds(pmx: &Pmx, vertices: &[usize]) -> Option<(Vec3, Vec3)> {
+pub(super) fn bounds(pmx: &Pmx, vertices: &[usize]) -> Option<(Vec3, Vec3)> {
     let points = vertices.iter().filter_map(|v| pmx.vertices.get(*v)).map(|v| Vec3::from(v.position)).filter(|p| p.is_finite());
     let (low, high) = points.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(p), h.max(p)));
     low.is_finite().then_some((low, high))
