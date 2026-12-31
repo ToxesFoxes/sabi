@@ -149,6 +149,8 @@ impl App {
             return command == C::Play || command == C::FullScreen || command == C::Exit || view && self.export.is_none();
         }
         match command {
+            // Пока открыто окно тел, MMD не играет и не меняет модель.
+            C::Play | C::NextTarget | C::PreviousTarget | C::ToStage if crate::rig::Rig::opened(self).is_some() => false,
             // У MMD эти кнопки доступны всегда, а «растянуть» — только у модели.
             C::CopyKeys | C::DeleteKeys | C::DeleteAccessory if legacy => true,
             C::Stretch if legacy => model,

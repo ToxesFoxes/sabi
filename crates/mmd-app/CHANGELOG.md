@@ -17,6 +17,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The windows for the drawing order, calculation order and accessories change the scene only on "OK"; accessories are renamed with Enter.
 - Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
 - Random blinking and lip sync of the old look place keys by MikuMikuDance's rules: lips start at the times of the song, not at the current frame, and the timeline goes to the end of the last note.
+- The physics window of the old look works as in MikuMikuDance: bodies and joints are drawn on the model while it is open, the signs in the corner move and turn the chosen one, new ones get MikuMikuDance's names and values, limits around Y stay under 90°, and a copied body survives closing the window.
+- The physics window closes instead of changing another model when a different model is chosen.
 - While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
 

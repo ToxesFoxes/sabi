@@ -580,7 +580,8 @@ fn model_panel(app: &mut App, c: &mut Classic, h: f32) {
         Target::Stage => 0,
         Target::Model(id) => app.studio.project.models.iter().position(|m| m.id == id).map_or(0, |i| i + 1),
     };
-    if let Some(i) = c.combo(t!("что править"), c.at(225.0, h - 138.0, 125.0, 21.0), &names, Some(chosen), app.play.is_none()) {
+    let free = app.play.is_none() && crate::rig::Rig::opened(app).is_none();
+    if let Some(i) = c.combo(t!("что править"), c.at(225.0, h - 138.0, 125.0, 21.0), &names, Some(chosen), free) {
         let id = i.checked_sub(1).and_then(|i| app.studio.project.models.get(i)).map(|m| m.id);
         app.studio.set_target(id.map_or(Target::Stage, Target::Model));
         app.timeline.home();

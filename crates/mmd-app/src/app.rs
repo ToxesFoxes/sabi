@@ -96,6 +96,8 @@ pub struct App {
     /// Куда сохранить, если спросить некого: окна нет, программу ведёт тест.
     pub answer: Option<PathBuf>,
     pub(crate) kinect: crate::kinect::Kinect,
+    /// Скопированное в окне тел и соединений.
+    pub(crate) copied_rig: crate::rig::Copied,
     /// Идёт запись картинки или видео: кадр нужен целиком готовым.
     pub(crate) writing: bool,
     pub(crate) dialogs: Vec<Dialog>,
@@ -178,6 +180,7 @@ impl App {
             home,
             answer: None,
             kinect: Default::default(),
+            copied_rig: Default::default(),
             writing: false,
             dialogs: Vec::new(),
             job: None,

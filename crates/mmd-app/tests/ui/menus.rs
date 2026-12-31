@@ -821,3 +821,149 @@ fn keys_are_stretched_by_any_factor() {
         assert_eq!(last(&h), after);
     }
 }
+
+/// Окно тел: новые тела и соединения, наименьшие масса и размер, предел угла по Y — как в MMD.
+#[test]
+fn bodies_and_joints_are_edited_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::PhysicsModel);
+    rig_button(&mut h, "удалить");
+    for _ in 0..2 {
+        rig_button(&mut h, "добавить");
+    }
+    fill(&mut h, "масса", "0.01");
+    fill(&mut h, "радиус, тело", "0");
+    shot_of(&mut h, "rig-body");
+    joints(&mut h);
+    rig_button(&mut h, "добавить");
+    fill(&mut h, "угол Y до", "95");
+    fill(&mut h, "место X, 127", "1.23456");
+    shot_of(&mut h, "rig-joint");
+    assert!(!seen(&h, "Предел по оси Y"), "число в поле не поправляют на ходу");
+    rig_button(&mut h, "ОК");
+    assert!(seen(&h, "Предел по оси Y"));
+    rig_button(&mut h, "ОК");
+    assert!(seen(&h, "Сохраните итог"));
+    rig_button(&mut h, "ОК");
+    let pmx = &h.state().studio().model().unwrap().asset.pmx;
+    let names: Vec<_> = pmx.rigid_bodies.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["BODY_0", "BODY_1"]);
+    let [first, second] = &pmx.rigid_bodies[..] else { panic!() };
+    assert_eq!((first.bone, first.size, first.mass, first.collision_mask), (0, [2.0; 3], 1.0, 0xFFFF));
+    assert_eq!(first.position, pmx.bones[0].position);
+    assert_eq!((second.size, second.mass), ([0.1, 2.0, 2.0], 0.1));
+    let joint = &pmx.joints[0];
+    assert_eq!((joint.name.as_str(), joint.body_a, joint.body_b), ("JOINT_0", 0, 0));
+    assert!((joint.angular_upper[1].to_degrees() - 80.0).abs() < 1e-3);
+    assert!((joint.position[0] - 1.23456).abs() < 1e-3);
+}
+
+/// Без тел соединять нечего, а скопированное тело переживает закрытие окна и вставляется без группы и трения.
+#[test]
+fn a_copied_body_outlives_its_window() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("копия-тела");
+    let mut h = with_model(&folder, Look::Legacy);
+    remodel(&mut h, |pmx| {
+        let mut other = pmx.rigid_bodies[0].clone();
+        (other.group, other.friction, other.mass) = (5, 0.9, 7.0);
+        pmx.rigid_bodies[0].size = [3.0; 3];
+        pmx.rigid_bodies.insert(0, other);
+    });
+    run(&mut h, Command::PhysicsModel);
+    // Пока ничего не скопировано, кнопка ничего не меняет.
+    rig_button(&mut h, "встав.");
+    let before = h.state().studio().model().unwrap().asset.pmx.rigid_bodies.clone();
+    rig_button(&mut h, "копир.");
+    click(&mut h, "отмена");
+    assert_eq!(h.state().studio().model().unwrap().asset.pmx.rigid_bodies, before);
+
+    remodel(&mut h, |pmx| pmx.rigid_bodies.swap(0, 1));
+    run(&mut h, Command::PhysicsModel);
+    rig_button(&mut h, "встав.");
+    rig_button(&mut h, "ОК");
+    let bodies = h.state().studio().model().unwrap().asset.pmx.rigid_bodies.clone();
+    assert_eq!((bodies[0].mass, bodies[0].size), (7.0, before[0].size));
+    assert_eq!((bodies[0].group, bodies[0].friction), (before[1].group, before[1].friction));
+
+    rig_button(&mut h, "ОК");
+    remodel(&mut h, |pmx| pmx.rigid_bodies.clear());
+    run(&mut h, Command::PhysicsModel);
+    joints(&mut h);
+    rig_button(&mut h, "добавить");
+    assert!(seen(&h, "Тел нет."));
+}
+
+/// Нажать кнопку окна тел: такие же подписи есть и на панелях, но окно рисуется последним.
+fn rig_button(h: &mut Harness<App>, label: &str) {
+    h.query_all_by_role_and_label(Role::Button, label).last().unwrap().click();
+    (0..3).for_each(|_| h.step());
+}
+
+/// Набрать число и уйти из поля: Enter закрыл бы окно.
+fn fill(h: &mut Harness<App>, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, name).focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, name).type_text(text);
+    h.step();
+    let other = ["имя тела", "имя соединения"].into_iter().find_map(|n| h.query_by_role_and_label(Role::TextInput, n));
+    other.unwrap().focus();
+    (0..3).for_each(|_| h.step());
+}
+
+fn joints(h: &mut Harness<App>) {
+    h.get_by_role_and_label(Role::RadioButton, "соединения").click();
+    (0..3).for_each(|_| h.step());
+}
+
+/// Пока окно тел открыто, тела видны на модели, а значки в углу двигают выбранное; играть и менять модель нельзя.
+#[test]
+fn the_physics_window_is_edited_in_the_view() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела-на-модели");
+    let mut h = with_model(&folder, Look::Legacy);
+    let bare = h.render().unwrap();
+    run(&mut h, Command::PhysicsModel);
+    let command = |h: &Harness<App>, c| h.state().enabled(c);
+    assert!(!command(&h, Command::Play) && !command(&h, Command::ToStage));
+    let red = |image: &image::RgbaImage| image.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 40 && p.0[2] < 40).count();
+    let drawn = h.render().unwrap();
+    shot_of(&mut h, "rig-view");
+    assert!(red(&drawn) > red(&bare) + 20, "{} {}", red(&drawn), red(&bare));
+    // Правый нижний угол вида: значок сдвига по X, потом поворота вокруг Y; проект остаётся как был.
+    let revision = h.state().studio().revision();
+    pull(&mut h, pos2(1468.0, 697.0), pos2(1468.0, 677.0));
+    pull(&mut h, pos2(1510.0, 656.0), pos2(1510.0, 606.0));
+    assert_eq!(h.state().studio().revision(), revision);
+    rig_button(&mut h, "ОК");
+    let body = &h.state().studio().model().unwrap().asset.pmx.rigid_bodies[0];
+    assert!((body.position[0] - 1.0).abs() < 1e-3 && body.position[1] == 16.0, "{:?}", body.position);
+    assert!((body.rotation[1] - 0.5).abs() < 1e-3, "{:?}", body.rotation);
+    rig_button(&mut h, "ОК");
+    assert!(command(&h, Command::Play) && command(&h, Command::ToStage));
+}
+
+/// Соединения видны кубиками, а выбранное — осями; его тела розовые.
+#[test]
+fn joints_are_marked_on_the_model() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("метки");
+    let mut h = with_model(&folder, Look::Legacy);
+    remodel(&mut h, |pmx| {
+        let joint =
+            |y: f32| mmd_format::pmx::Joint { body_a: 0, body_b: 0, position: [4.0, y, 0.0], rotation: [0.3; 3], ..Default::default() };
+        pmx.joints = vec![joint(8.0), joint(14.0)];
+    });
+    run(&mut h, Command::PhysicsModel);
+    let count = |h: &mut Harness<App>, color: [u8; 3]| h.render().unwrap().pixels().filter(|p| p.0[..3] == color).count();
+    let (yellow, green) = ([255, 255, 0], [10, 255, 0]);
+    let cubes = count(&mut h, yellow);
+    assert!(cubes > 20 && count(&mut h, green) == 0, "{cubes}");
+    joints(&mut h);
+    shot_of(&mut h, "rig-joints");
+    assert!(count(&mut h, green) > 20 && count(&mut h, [255, 75, 75]) > 5);
+}
