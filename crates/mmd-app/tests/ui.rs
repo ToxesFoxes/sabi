@@ -20,6 +20,17 @@ use mmd_format::pmx::{
 use mmd_scene::{Lane, Target};
 use sabi_ui::dock::{Dock, Float, row, tabs};
 
+#[path = "ui/effects.rs"]
+mod effects;
+#[path = "ui/menus.rs"]
+mod menus;
+#[path = "ui/panels.rs"]
+mod panels;
+#[path = "ui/timeline.rs"]
+mod timeline;
+#[path = "ui/view.rs"]
+mod view;
+
 /// Видеокарта одна на все тесты: по очереди быстрее, чем все сразу.
 static GPU: Mutex<()> = Mutex::new(());
 

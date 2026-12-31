@@ -4597,6 +4597,27 @@ fn a_new_version_is_offered_loaded_and_put_in_place() {
 use eframe::egui::{Pos2, Rect, pos2, vec2};
 use pmx_doc::ops::List;
 
+#[path = "ui/dialogs.rs"]
+mod dialogs;
+#[path = "ui/edit.rs"]
+mod edit;
+#[path = "ui/lists_a.rs"]
+mod lists_a;
+#[path = "ui/lists_b.rs"]
+mod lists_b;
+#[path = "ui/main_window.rs"]
+mod main_window;
+#[path = "ui/plugins.rs"]
+mod plugins;
+#[path = "ui/select.rs"]
+mod select;
+#[path = "ui/settings.rs"]
+mod settings;
+#[path = "ui/transform.rs"]
+mod transform;
+#[path = "ui/view.rs"]
+mod view;
+
 /// Вкладка панели с таким названием.
 fn panel(harness: &Harness<'_, App>, name: &str) -> Option<Rect> {
     harness.query_by_role_and_label(Role::Tab, name).map(|n| n.rect())
