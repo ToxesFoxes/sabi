@@ -771,7 +771,7 @@ impl Studio {
     /// Движение камеры идёт в камеру и свет, что бы ни правилось.
     pub fn load_vmd(&mut self, vmd: &Vmd) -> (usize, usize) {
         let at = self.at();
-        if vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明" {
+        if self.target == Target::Stage || vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明" {
             let p = &mut self.project;
             for k in vmd.cameras.iter().flatten() {
                 let value = CameraValue {

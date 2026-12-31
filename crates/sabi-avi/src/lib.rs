@@ -28,6 +28,36 @@ impl Coding {
     }
 }
 
+/// Частота кадров дробью, как её хранят файлы видео: `rate / scale` кадров в секунду.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rate {
+    pub scale: u32,
+    pub rate: u32,
+}
+
+impl Rate {
+    /// Сколько единиц времени длится кадр, если их в секунде `units`.
+    fn step(self, units: u64) -> u64 {
+        units * u64::from(self.scale) / u64::from(self.rate)
+    }
+}
+
+impl From<u32> for Rate {
+    fn from(fps: u32) -> Self {
+        Self { scale: 1, rate: fps.max(1) }
+    }
+}
+
+impl From<f32> for Rate {
+    /// Дробная частота хранится до тысячных: 29,97 — это 29970/1000.
+    fn from(fps: f32) -> Self {
+        if fps.fract() == 0.0 {
+            return Self::from(fps as u32);
+        }
+        Self { scale: 1000, rate: ((f64::from(fps) * 1000.0).round() as u32).max(1) }
+    }
+}
+
 struct Entry {
     at: u64,
     size: u32,
@@ -65,19 +95,19 @@ pub struct Avi<W: Write + Seek> {
 
 impl<W: Write + Seek> Avi<W> {
     /// `sound` — частота и число каналов.
-    pub fn new(out: W, size: [u32; 2], fps: u32, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
-        Self::start(out, size, fps, coding, None, sound)
+    pub fn new(out: W, size: [u32; 2], fps: impl Into<Rate>, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
+        Self::start(out, size, fps.into(), coding, None, sound)
     }
 
     /// Файл для кадров, сжатых кодеком. `picture` — его описание картинки, начиная с BITMAPINFOHEADER.
-    pub fn packed(out: W, size: [u32; 2], fps: u32, picture: Vec<u8>, sound: Option<(u32, u16)>) -> Result<Self> {
+    pub fn packed(out: W, size: [u32; 2], fps: impl Into<Rate>, picture: Vec<u8>, sound: Option<(u32, u16)>) -> Result<Self> {
         if picture.len() < 40 {
             return Err(std::io::Error::other("BITMAPINFOHEADER"));
         }
-        Self::start(out, size, fps, Coding::Raw, Some(picture), sound)
+        Self::start(out, size, fps.into(), Coding::Raw, Some(picture), sound)
     }
 
-    fn start(out: W, [w, h]: [u32; 2], fps: u32, coding: Coding, packed: Option<Vec<u8>>, sound: Option<(u32, u16)>) -> Result<Self> {
+    fn start(out: W, [w, h]: [u32; 2], fps: Rate, coding: Coding, packed: Option<Vec<u8>>, sound: Option<(u32, u16)>) -> Result<Self> {
         let count = 1 + usize::from(sound.is_some());
         let mut avi = Self {
             out,
@@ -96,7 +126,7 @@ impl<W: Write + Seek> Avi<W> {
         let head = avi.open(b"LIST", Some(b"hdrl"))?;
         let whole = avi.stride(w) * h;
         let main = avi.open(b"avih", None)?;
-        avi.words(&[1_000_000 / fps.max(1), 0, 0, 0x910])?;
+        avi.words(&[fps.step(1_000_000).try_into().unwrap_or(u32::MAX), 0, 0, 0x910])?;
         avi.frames_at[0] = avi.out.stream_position()?;
         avi.words(&[0, 0, count as u32, whole, w, h, 0, 0, 0, 0])?;
         avi.close(main)?;
@@ -111,7 +141,7 @@ impl<W: Write + Seek> Avi<W> {
         };
         avi.out.write_all(b"vids")?;
         avi.out.write_all(&kind)?;
-        avi.words(&[0, 0, 0, 1, fps, 0])?;
+        avi.words(&[0, 0, 0, fps.scale, fps.rate, 0])?;
         avi.length_field(0)?;
         avi.words(&[whole, u32::MAX, 0, 0, w | h << 16])?;
         avi.close(strh)?;
@@ -325,9 +355,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fractional_rate_is_kept() {
+        assert_eq!((Rate::from(30.0), Rate::from(29.97)), (Rate::from(30u32), Rate { scale: 1000, rate: 29_970 }));
+        let avi = Avi::new(std::io::Cursor::new(Vec::new()), [4, 4], 23.976, Coding::Raw, None).unwrap();
+        let data = avi.finish().unwrap().into_inner();
+        let long = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let head = |name: &[u8]| data.windows(4).position(|w| w == name).unwrap() + 8;
+        assert_eq!(long(head(b"avih")), 41_708, "микросекунд на кадр");
+        assert_eq!((long(head(b"strh") + 20), long(head(b"strh") + 24)), (1000, 23_976));
+    }
+
+    #[test]
     fn chunks_add_up() {
         let sound = Some((48_000, 2));
-        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [5, 3], 30, Coding::Raw, sound).unwrap();
+        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [5, 3], 30u32, Coding::Raw, sound).unwrap();
         for i in 0..4 {
             avi.frame(&image::RgbaImage::from_pixel(5, 3, image::Rgba([i, 2, 3, 255]))).unwrap();
             avi.sound(&[7; 3200]).unwrap();
@@ -353,7 +394,7 @@ mod tests {
     fn frames_of_a_codec_keep_their_description() {
         let mut picture = vec![0; 43];
         picture[16..20].copy_from_slice(b"XVID");
-        let mut avi = Avi::packed(std::io::Cursor::new(Vec::new()), [16, 8], 30, picture.clone(), None).unwrap();
+        let mut avi = Avi::packed(std::io::Cursor::new(Vec::new()), [16, 8], 30u32, picture.clone(), None).unwrap();
         avi.ready(&[1, 2, 3], true).unwrap();
         avi.ready(&[4], false).unwrap();
         let data = avi.finish().unwrap().into_inner();
@@ -366,7 +407,7 @@ mod tests {
 
     #[test]
     fn transparent_frames_keep_the_fourth_byte() {
-        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [3, 1], 30, Coding::Alpha, None).unwrap();
+        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [3, 1], 30u32, Coding::Alpha, None).unwrap();
         avi.frame(&image::RgbaImage::from_pixel(3, 1, image::Rgba([1, 2, 3, 4]))).unwrap();
         let data = avi.finish().unwrap().into_inner();
         let movi = data.windows(4).position(|w| w == b"movi").unwrap();

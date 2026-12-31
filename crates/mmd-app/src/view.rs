@@ -8,14 +8,15 @@ use eframe::egui::{
     vec2,
 };
 use eframe::egui_wgpu::wgpu;
-use mmd_format::pmx::BoneFlags;
+use mmd_format::pmx::{BodyMode, BoneFlags, RigidBody};
 use mmd_scene::{BoneRef, CameraValue, Channel, PhysicsMode, Pivot, Target};
 use pmx_render::bones::{BoneKind, BoneView, bone_handles};
-use pmx_render::glam::{Mat3, Quat, Vec3};
+use pmx_render::glam::{Mat3, Mat4, Quat, Vec3};
 use pmx_render::{Lens, RenderTarget};
 
 use crate::app::App;
 use crate::hand::{self, Part};
+use crate::rig::Rig;
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -514,7 +515,9 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         } else {
             grab(app, rect, lens, origin)
         };
-        if matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
+        // Значки в углу правят открытое окно тел, а не проект.
+        let rig = Rig::opened(app).is_some() && matches!(drag, Some(Drag::Corner(..)));
+        if !rig && matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
             app.studio.checkpoint();
         }
         if matches!(drag, Some(Drag::Corner(..))) {
@@ -532,7 +535,10 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             _ => delta.y,
         };
         if by != 0.0 {
-            corner_drag(app, turns, axis, by, pace(modifiers));
+            match Rig::opened_mut(app) {
+                Some(rig) => rig.pull(turns, axis, by, modifiers.shift),
+                None => corner_drag(app, turns, axis, by, pace(modifiers)),
+            }
         }
     }
     let camera_units = lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height());
@@ -728,7 +734,9 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
     let painter = ui.painter_at(rect);
     let playing = app.play.is_some();
     let settings = &app.studio.project.settings;
-    if app.view.bodies {
+    if let Some(rig) = Rig::opened(app) {
+        shapes(app, rig, &painter, rect, lens);
+    } else if app.view.bodies {
         bodies(app, &painter, rect, lens);
     }
     let k = grade(app, rect);
@@ -934,36 +942,112 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     }
 }
 
+/// Место тела, которое идёт за костью.
+fn beside_bone(app: &App, model: &mmd_scene::Model, bone: usize, body: &RigidBody) -> Option<Mat4> {
+    let start = Mat4::from_rotation_translation(Quat::from_mat3(&pmx_render::shapes::rotation(body.rotation)), body.position.into());
+    let rest = Mat4::from_translation(model.asset.pmx.bones.get(bone)?.position.into());
+    Some(app.stage.bone(BoneRef { model: model.id, bone })? * rest.inverse() * start)
+}
+
+fn draw_body(painter: &egui::Painter, rect: Rect, lens: &Lens, body: &RigidBody, place: Mat4, color: [f32; 4]) {
+    let still = RigidBody { position: [0.0; 3], rotation: [0.0; 3], ..body.clone() };
+    let mut lines = Vec::new();
+    pmx_render::shapes::body_lines(&still, color, &mut lines);
+    let [r, g, b, _] = color.map(|c| (c * 255.0) as u8);
+    let stroke = Stroke::new(1.0, Color32::from_rgb(r, g, b));
+    for pair in lines.as_chunks::<2>().0 {
+        let ends = [&pair[0], &pair[1]].map(|v| spot(lens, rect, place.transform_point3(v.position.into())));
+        if let [Some(a), Some(b)] = ends {
+            painter.line_segment([a, b], stroke);
+        }
+    }
+}
+
 fn bodies(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     for model in app.studio.project.models.iter().filter(|m| m.now.show.visible) {
         for (i, body) in model.asset.pmx.rigid_bodies.iter().enumerate() {
             let placed = if app.physics() == PhysicsMode::Never { None } else { app.stage.body(model.id, i) };
-            let follow = || {
-                let bone = usize::try_from(body.bone).ok()?;
-                let start = pmx_render::glam::Mat4::from_rotation_translation(
-                    Quat::from_mat3(&pmx_render::shapes::rotation(body.rotation)),
-                    body.position.into(),
-                );
-                let rest = pmx_render::glam::Mat4::from_translation(model.asset.pmx.bones.get(bone)?.position.into());
-                Some(app.stage.bone(BoneRef { model: model.id, bone })? * rest.inverse() * start)
-            };
+            let follow = || beside_bone(app, model, usize::try_from(body.bone).ok()?, body);
             let Some(place) = placed.or_else(follow) else { continue };
-            let still = mmd_format::pmx::RigidBody { position: [0.0; 3], rotation: [0.0; 3], ..body.clone() };
-            let mut lines = Vec::new();
             let color = match body.mode {
-                mmd_format::pmx::BodyMode::Static => [0.61, 1.0, 0.0, 1.0],
-                mmd_format::pmx::BodyMode::Dynamic => [1.0, 0.0, 0.0, 1.0],
+                BodyMode::Static => [0.61, 1.0, 0.0, 1.0],
+                BodyMode::Dynamic => [1.0, 0.0, 0.0, 1.0],
                 _ => [1.0, 0.6, 0.0, 1.0],
             };
-            pmx_render::shapes::body_lines(&still, color, &mut lines);
-            for pair in lines.as_chunks::<2>().0 {
-                let [a, b] = [&pair[0], &pair[1]].map(|v| spot(lens, rect, place.transform_point3(v.position.into())));
-                if let (Some(a), Some(b)) = (a, b) {
-                    let [r, g, blue, _] = pair[0].color.map(|c| (c * 255.0) as u8);
-                    painter.line_segment([a, b], Stroke::new(1.0, Color32::from_rgb(r, g, blue)));
+            draw_body(painter, rect, lens, body, place, color);
+        }
+    }
+}
+
+/// Тела и соединения открытого окна прежнего вида поверх модели: тела — где их кости, соединения — где стоят в файле.
+fn shapes(app: &App, rig: &Rig, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+    let Some(model) = app.studio.model() else { return };
+    for (i, body) in rig.bodies.iter().enumerate() {
+        if let Some(place) = beside_bone(app, model, usize::try_from(body.bone).unwrap_or(0), body) {
+            draw_body(painter, rect, lens, body, place, rig.body_color(i));
+        }
+    }
+    let chosen = rig.chosen_joint();
+    let others = (0..rig.joints.len()).filter(|i| Some(*i) != chosen);
+    for i in others.chain(chosen) {
+        let Some(joint) = rig.joints.get(i) else { continue };
+        let turn = pmx_render::shapes::rotation(joint.rotation);
+        let mark = Mark { at: joint.position.into(), turn, painter, rect, lens };
+        if Some(i) == chosen { mark.axes() } else { mark.cube(0.15, 0.18) }
+    }
+}
+
+/// Метка соединения.
+struct Mark<'a> {
+    at: Vec3,
+    turn: Mat3,
+    painter: &'a egui::Painter,
+    rect: Rect,
+    lens: &'a Lens,
+}
+
+impl Mark<'_> {
+    /// Жёлтый кубик в чёрном: половина его стороны и половина стороны с каймой.
+    fn cube(&self, half: f32, edge: f32) {
+        // Кайма у MMD — изнанка кубика побольше.
+        for (half, front, color) in [(edge, false, Color32::BLACK), (half, true, Color32::from_rgb(255, 255, 0))] {
+            for axis in 0..3 {
+                for side in [-half, half] {
+                    let (mut middle, mut u, mut v) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                    (middle[axis], u[(axis + 1) % 3], v[(axis + 2) % 3]) = (side, half, half);
+                    let seen = (self.lens.eye - self.at - self.turn * middle).dot(self.turn * middle) > 0.0;
+                    let corners = [u + v, u - v, -u - v, v - u].map(|c| spot(self.lens, self.rect, self.at + self.turn * (middle + c)));
+                    if let ([Some(a), Some(b), Some(c), Some(d)], true) = (corners, seen == front) {
+                        self.painter.add(Shape::convex_polygon(vec![a, b, c, d], color, Stroke::NONE));
+                    }
                 }
             }
         }
+    }
+
+    /// Оси выбранного соединения: X красная, Y зелёная, Z синяя и смотрит назад.
+    fn axes(&self) {
+        const LONG: f32 = 3.8;
+        let size = 1.0 / self.lens.units_per_pixel(self.at, self.rect.height());
+        let away = |axis: Vec3| (self.at + axis - self.lens.eye).length();
+        let mut axes = [
+            (self.turn * Vec3::X * LONG, Color32::from_rgb(255, 0, 9)),
+            (self.turn * Vec3::Y * LONG, Color32::from_rgb(10, 255, 0)),
+            (self.turn * Vec3::NEG_Z * LONG, Color32::from_rgb(0, 11, 255)),
+        ];
+        axes.sort_by(|a, b| away(b.0).total_cmp(&away(a.0)));
+        let middle = (self.at - self.lens.eye).length();
+        let line = |axis: Vec3, color: Color32| {
+            if let (Some(from), Some(to)) = (spot(self.lens, self.rect, self.at), spot(self.lens, self.rect, self.at + axis)) {
+                for (width, color) in [(0.18, Color32::BLACK), (0.11, color)] {
+                    self.painter.line_segment([from, to], Stroke::new((width * size).max(1.0), color));
+                }
+            }
+        };
+        let (far, near): (Vec<_>, Vec<_>) = axes.into_iter().partition(|(axis, _)| away(*axis) >= middle);
+        far.into_iter().for_each(|(axis, color)| line(axis, color));
+        self.cube(0.18, 0.21);
+        near.into_iter().for_each(|(axis, color)| line(axis, color));
     }
 }
 

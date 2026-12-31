@@ -1,12 +1,10 @@
 //! Исполнение команд, их доступность и галочки в меню.
 
-use std::path::PathBuf;
-
 use eframe::egui;
 use mmd_scene::{Channel, Panel, PhysicsMode, Pivot, Project, RangeKind, Target};
 
 use crate::app::{APP_NAME, App};
-use crate::command::Command as C;
+use crate::command::{Command as C, in_old_menus};
 use crate::dialogs::{After, Dialog};
 use crate::files;
 use crate::settings::Look;
@@ -17,6 +15,49 @@ const ACCESSORIES: &[&str] = &["x", "vac"];
 const VIDEOS: &[&str] = &["avi", "mp4", "mkv", "webm", "mov", "wmv"];
 const PICTURES: &[&str] = &["png", "bmp", "jpg", "jpeg", "tga"];
 
+/// Пункты меню, которые у MMD серые, пока идёт проигрывание.
+const CLOSED_WHILE_PLAYING: &[C] = &[
+    C::New,
+    C::Open,
+    C::Save,
+    C::SaveAs,
+    C::ExportVideo,
+    C::ExportPicture,
+    C::LoadPose,
+    C::SavePose,
+    C::LoadMotion,
+    C::SaveMotion,
+    C::LoadSound,
+    C::ScreenSize,
+    C::LoadBackVideo,
+    C::LoadBackPicture,
+    C::DeleteUnused,
+    C::SelectCamera,
+    C::SelectLight,
+    C::SelectShadow,
+    C::SelectGravity,
+    C::SelectAccessory,
+    C::SelectBones,
+    C::SelectMorphs,
+    C::SelectShow,
+    C::ScaleCamera,
+    C::ScaleBones,
+    C::ScaleMorphs,
+    C::BiasCenter,
+    C::DeleteLips,
+    C::LipSync,
+    C::ShiftLips,
+    C::DeleteEyes,
+    C::Blink,
+    C::DeleteBrows,
+    C::ResetMorphs,
+    C::RegisterMorphs,
+    C::EnglishNames,
+    C::ToonTextures,
+    C::PhysicsModel,
+    C::SaveModel,
+];
+
 impl App {
     /// Команда с кнопки. В MMD нажатая кнопка правки костей отжимается повторным щелчком, а клавиша
     /// так действует только у «выбора».
@@ -25,51 +66,6 @@ impl App {
             self.view.tool = Tool::Off;
         } else {
             self.run(command, ctx);
-        }
-    }
-
-    /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
-    pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
-        if self.headless {
-            return None;
-        }
-        let mut dialog = sabi_ui::files::FileDialog::new().set_title(title).add_filter(title, extensions);
-        if let Some(folder) = self.settings.folders.get(kind).filter(|f| self.settings.same_folder && f.is_dir()) {
-            dialog = dialog.set_directory(folder);
-        }
-        let path = dialog.pick_file()?;
-        self.keep_folder(kind, &path);
-        Some(path)
-    }
-
-    pub(crate) fn pick_new(&mut self, kind: &str, title: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
-        if self.headless {
-            return self.answer.take();
-        }
-        let mut dialog = sabi_ui::files::FileDialog::new().set_title(title).set_file_name(name);
-        for extension in extensions {
-            dialog = dialog.add_filter(extension.to_uppercase(), &[*extension]);
-        }
-        if let Some(folder) = self.settings.folders.get(kind).filter(|f| f.is_dir()) {
-            dialog = dialog.set_directory(folder);
-        }
-        let mut path = dialog.save_file()?;
-        if path.extension().is_none() {
-            path.set_extension(extensions[0]);
-        }
-        self.keep_folder(kind, &path);
-        Some(path)
-    }
-
-    /// Указать файл вместо того, которого не нашёл проект.
-    pub(crate) fn pick_missing(&mut self, accessory: bool, name: &str) -> Option<PathBuf> {
-        let kinds: &[&str] = if accessory { &["x", "vac", "pmx", "pmd"] } else { &["pmx", "pmd"] };
-        self.pick(if accessory { "accessory" } else { "model" }, name, kinds)
-    }
-
-    fn keep_folder(&mut self, kind: &str, path: &std::path::Path) {
-        if let Some(folder) = path.parent() {
-            self.settings.folders.insert(kind.to_owned(), folder.to_owned());
         }
     }
 
@@ -99,14 +95,23 @@ impl App {
         match after {
             After::New => {
                 self.enhanced = false;
+                if self.is_legacy() {
+                    self.view.ghost = false;
+                }
                 self.reset(Project::default(), 0, Target::Stage);
+                self.recall_size();
             }
             After::Ask => {
                 if let Some(path) = self.pick("pmm", t!("открыть проект"), &["pmm"]) {
                     self.open_project(&path, ctx);
                 }
             }
-            After::Open(path) => self.open_project(&path, ctx),
+            After::Open(path) => {
+                if self.is_legacy() {
+                    self.keep_dropped("pmm", &path);
+                }
+                self.open_project(&path, ctx);
+            }
             After::Exit => {
                 self.leaving = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -118,7 +123,13 @@ impl App {
         let model = self.studio.target != Target::Stage;
         let stage = !model;
         let idle = self.play.is_none() && self.export.is_none();
-        if !idle {
+        let legacy = self.settings.look == Look::Legacy;
+        // MMD при проигрывании закрывает только часть пунктов меню, остальные живут по обычным правилам.
+        let own = legacy && self.export.is_none() && command != C::Exit && in_old_menus(command);
+        if !idle && own && CLOSED_WHILE_PLAYING.contains(&command) {
+            return false;
+        }
+        if !idle && !own {
             // Пока идёт проигрывание, можно менять только то, как оно выглядит.
             let view = matches!(
                 command,
@@ -137,8 +148,9 @@ impl App {
             );
             return command == C::Play || command == C::FullScreen || command == C::Exit || view && self.export.is_none();
         }
-        let legacy = self.settings.look == Look::Legacy;
         match command {
+            // Пока открыто окно тел, MMD не играет и не меняет модель.
+            C::Play | C::NextTarget | C::PreviousTarget | C::ToStage if crate::rig::Rig::opened(self).is_some() => false,
             // У MMD эти кнопки доступны всегда, а «растянуть» — только у модели.
             C::CopyKeys | C::DeleteKeys | C::DeleteAccessory if legacy => true,
             C::Stretch if legacy => model,
@@ -384,6 +396,26 @@ impl App {
     }
 }
 
+/// Почему не записалась модель: диск не дал или в файл она не укладывается.
+enum Unsaved {
+    Io(std::io::Error),
+    Format(String),
+}
+
+fn save_pmx(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, Unsaved> {
+    pmx.save(path).map(|()| Vec::new()).map_err(|e| match e {
+        mmd_format::pmx::SaveError::Io(e) => Unsaved::Io(e),
+        e => Unsaved::Format(e.to_string()),
+    })
+}
+
+/// Записать модель как PMD. Возвращает, что в него не поместилось.
+fn save_pmd(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<String>, Unsaved> {
+    let (pmd, lost) = mmd_format::pmd::from_pmx(pmx).map_err(Unsaved::Format)?;
+    mmd_format::write_file(path, &pmd.to_bytes()).map_err(Unsaved::Io)?;
+    Ok(lost)
+}
+
 fn flip(value: &mut bool) {
     *value = !*value;
 }
@@ -405,13 +437,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
     match command {
         C::New => app.ask_then(After::New, ctx),
         C::Open => app.ask_then(After::Ask, ctx),
-        C::Save => {
-            if app.save(false) && legacy {
+        C::Save | C::SaveAs => {
+            if app.save(command == C::SaveAs) && legacy {
                 sabi_ui::native::beep();
             }
-        }
-        C::SaveAs => {
-            app.save(true);
         }
         // MMD сперва спрашивает файл, а уже потом — что в него писать.
         C::ExportVideo if legacy && !app.headless => {
@@ -444,7 +473,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("vpd", t!("сохранить позу"), "pose.vpd", &["vpd"])
                 && let Err(e) = mmd_format::write_file(&path, &vpd.to_bytes())
             {
-                app.fail(t!("не удалось сохранить: {}", e));
+                app.unwritten(false, &e);
             }
         }
         C::LoadMotion => {
@@ -467,7 +496,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("vmd", t!("сохранить движение"), "motion.vmd", &["vmd"])
                 && let Err(e) = mmd_format::write_file(&path, &vmd.to_bytes())
             {
-                app.fail(t!("не удалось сохранить: {}", e));
+                app.unwritten(false, &e);
             }
         }
         C::LoadSound => {
@@ -602,20 +631,14 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::DeleteBrows => app.studio.edit(|s| s.delete_panel_keys(Panel::Brow)),
         C::LipSync => {
             if let Some(path) = app.pick("vsq", t!("движения губ по файлу VSQ"), &["vsq", "mid"]) {
-                match crate::lips::load(&path) {
-                    Ok(_) if legacy && crate::lips::lacks(&app.studio).is_some() => {
-                        let sound = crate::lips::lacks(&app.studio).unwrap_or_default();
-                        app.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
-                    }
-                    Ok(notes) => {
-                        let count = app.studio.edit(|s| crate::lips::apply(s, &notes));
-                        app.say(t!("поставлено ключей рта: {}", count));
-                    }
-                    Err(e) => app.fail(e),
-                }
+                app.load_lips(&path);
             }
         }
         C::ShiftLips => app.dialogs.push(Dialog::ShiftLips(0)),
+        // Без нужного морфа MMD окно не открывает.
+        C::Blink if legacy && app.studio.model().is_some_and(|m| m.asset.morph("まばたき").is_none()) => {
+            app.inform(C::Blink.label(), t!("Моргания не поставить: в модели нет морфа «まばたき»."));
+        }
         C::Blink => app.dialogs.push(Dialog::Blink(app.studio.at(), app.studio.project.last_frame().max(300))),
         C::ResetMorphs => app.studio.edit(|s| s.reset_morphs()),
         C::RegisterMorphs => app.studio.edit(|s| s.register_all_morphs()),
@@ -676,9 +699,20 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(path) = app.pick_new("model", t!("сохранить модель как"), &name, &["pmx"])
                 && let Some(m) = app.studio.model()
             {
-                match m.asset.pmx.save(&path) {
-                    Ok(()) => app.enhanced = false,
-                    Err(e) => app.fail(t!("не удалось сохранить: {}", e)),
+                let pmx = &m.asset.pmx;
+                // Прежний вид пишет PMD, как MMD, если не выбран PMX.
+                let whole = !legacy || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx"));
+                let written = if whole { save_pmx(pmx, &path) } else { save_pmd(pmx, &path) };
+                match written {
+                    Ok(lost) => {
+                        app.enhanced = false;
+                        if !lost.is_empty() {
+                            let lost = lost.iter().map(|l| crate::i18n::dynamic(l)).collect::<Vec<_>>().join("\n");
+                            app.inform(C::SaveModel.label(), format!("{}\n{lost}", t!("В этот формат поместилось не всё:")));
+                        }
+                    }
+                    Err(Unsaved::Io(e)) => app.unwritten(false, &e),
+                    Err(Unsaved::Format(e)) => app.fail(t!("не удалось сохранить: {}", crate::i18n::dynamic(&e))),
                 }
             }
         }

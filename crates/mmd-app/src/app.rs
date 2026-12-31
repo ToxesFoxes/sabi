@@ -14,6 +14,7 @@ use crate::backdrop;
 use crate::cast::{Cast, Ready, Shown};
 use crate::command::Command;
 use crate::dialogs::Dialog;
+use crate::fault::Kind;
 use crate::files::{self, Done, Job};
 use crate::settings::{Look, Settings};
 use crate::sound::{FPS, Player, Wave};
@@ -94,17 +95,23 @@ pub struct App {
     pub(crate) backs: crate::backdrop::Backs,
     pub(crate) effects: crate::effects::Effects,
     pub(crate) home: PathBuf,
-    /// Куда сохранить, если спросить некого: окна нет, программу ведёт тест.
+    /// Куда сохранить или что взять вместо ненайденного файла, если спросить некого: окна нет, программу ведёт тест.
     pub answer: Option<PathBuf>,
     pub(crate) kinect: crate::kinect::Kinect,
+    /// Скопированное в окне тел и соединений.
+    pub(crate) copied_rig: crate::rig::Copied,
     /// Идёт запись картинки или видео: кадр нужен целиком готовым.
     pub(crate) writing: bool,
     pub(crate) dialogs: Vec<Dialog>,
     pub(crate) job: Option<Job>,
+    /// Прежний вид: модель прочитана и ждёт, согласятся ли с условиями её автора.
+    guest: Option<Box<Ready>>,
     /// Что загрузить, когда освободится чтение.
     waiting: VecDeque<(PathBuf, bool)>,
     /// Аксессуар грузят кнопкой: MMD, подсветив его строку, тут же переходит на строку камеры.
     pub(crate) camera_after_load: bool,
+    /// Брошенные в окно файлы, до которых ещё не дошла очередь.
+    pub(crate) dropped: VecDeque<PathBuf>,
     /// Последнее сообщение и когда оно показано.
     pub(crate) notice: Option<(String, Instant)>,
     now: Option<Now>,
@@ -143,7 +150,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let gpu = cc.wgpu_render_state.clone().ok_or(t!("не удалось запустить отрисовку на видеокарте"))?;
-        let settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
+        let mut settings = launch.settings.as_deref().map(Settings::load).unwrap_or_default();
+        if settings.look == Look::Legacy {
+            settings.start_as_mmd();
+        }
         crate::i18n::set_language(&settings.language);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
@@ -174,11 +184,14 @@ impl App {
             home,
             answer: None,
             kinect: Default::default(),
+            copied_rig: Default::default(),
             writing: false,
             dialogs: Vec::new(),
             job: None,
+            guest: None,
             waiting: VecDeque::new(),
             camera_after_load: false,
+            dropped: VecDeque::new(),
             notice: None,
             now: None,
             awake: now,
@@ -207,10 +220,21 @@ impl App {
             let near = app.home.join("Data").join("color.txt");
             app.colors = Some(near).filter(|p| p.is_file()).and_then(|p| crate::colors::Colors::read(&p).ok()).unwrap_or_default();
         }
+        app.recall_size();
+        if app.is_legacy() {
+            (app.view.separate, app.view.on_top) = (app.settings.separate, app.settings.on_top);
+        }
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
         }
         Ok(app)
+    }
+
+    /// Размер картинки MMD помнит между запусками, и новый проект его не меняет.
+    pub(crate) fn recall_size(&mut self) {
+        if self.is_legacy() {
+            self.studio.project.settings.size = self.settings.screen;
+        }
     }
 
     /// Записывать всё, что поможет разобраться в вылете, и рассказать о прошлом.
@@ -292,6 +316,7 @@ impl App {
             "vmd" => self.load_motion(path),
             "vpd" => self.load_pose(path),
             "wav" => self.load_sound(path),
+            "vsq" if self.is_legacy() => self.load_lips(path),
             "fx" | "fxsub" => self.give_effect(path),
             "emm" => self.read_effects(path),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
@@ -332,16 +357,24 @@ impl App {
 
     fn next_load(&mut self, ctx: &egui::Context) {
         if self.job.is_none()
+            && self.guest.is_none()
             && let Some((path, accessory)) = self.waiting.pop_front()
         {
             self.job = Some(files::read(path, accessory, self.options(), ctx));
         }
     }
 
+    /// Модель, о которой ещё спрашивают, больше не нужна.
+    fn forget_guest(&mut self) {
+        self.guest = None;
+        self.dialogs.retain(|d| !matches!(d, Dialog::Box { ask: Some(crate::ask::Ask::Terms), .. }));
+    }
+
     pub(crate) fn open_project(&mut self, path: &Path, ctx: &egui::Context) {
         self.touch(path);
         self.stop();
         self.waiting.clear();
+        self.forget_guest();
         self.job = Some(files::open_project(path.to_owned(), self.options(), ctx));
     }
 
@@ -365,40 +398,30 @@ impl App {
             }
             return;
         };
-        if let Ok(question) = job.questions.try_recv() {
-            self.dialogs.push(Dialog::Missing(question));
+        let (question, result) = (job.questions.try_recv(), job.result.try_recv());
+        if let Ok(question) = question {
+            self.ask_for_missing(question);
         }
-        let Ok(result) = job.result.try_recv() else { return };
-        self.job = None;
+        let Ok(result) = result else { return };
+        let file = self.job.take().and_then(|j| j.file);
         let by_button = std::mem::take(&mut self.camera_after_load);
         sabi_ui::crash::note("прочитано");
         match result {
-            Err(message) => self.fail(message),
+            Err(message) => match file {
+                Some((kind, path)) => self.unread(kind, &path, message),
+                None => self.fail(message),
+            },
             Ok(Done::Cancelled) => {}
+            Ok(Done::Model(ready)) if self.is_legacy() => self.greet(ready),
             Ok(Done::Model(ready)) => {
-                let id = self.studio.add_model(ready.asset.clone());
-                // Кости новой модели видны, даже если у прежней их спрятали.
-                if self.view.tool == crate::view::Tool::Off {
-                    self.view.tool = crate::view::Tool::Select;
-                }
-                self.put(id, &ready);
-                self.effects.adopt(id, &ready.asset);
-                self.jump = true;
-                self.timeline.home();
-                if !ready.prepared.problems.is_empty() {
-                    self.say(ready.prepared.problems.iter().map(|p| crate::i18n::dynamic(p)).collect::<Vec<_>>().join("; "));
-                }
+                self.take_model(&ready);
                 let info = &ready.asset.pmx.info;
                 let (name, comment) = if crate::i18n::prefers_english() && !info.comment_en.trim().is_empty() {
                     (&info.name_en, &info.comment_en)
                 } else {
                     (&info.name, &info.comment)
                 };
-                // MMD при загрузке показывает условия автора модели.
-                if !comment.trim().is_empty() && self.is_legacy() {
-                    let text = comment.clone();
-                    self.question(t!("о модели"), text, crate::ask::Ask::Terms(id));
-                } else if !comment.trim().is_empty() {
+                if !comment.trim().is_empty() {
                     self.dialogs.push(Dialog::Terms { name: name.clone(), text: comment.clone() });
                 }
             }
@@ -438,6 +461,52 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Как MMD: условия автора спрашиваются, пока модели в сцене ещё нет.
+    fn greet(&mut self, ready: Box<Ready>) {
+        let info = &ready.asset.pmx.info;
+        let english = crate::i18n::prefers_english();
+        let bare = english && crate::files::lacks_english(&ready.asset.path);
+        let comment = if english && !info.comment_en.trim().is_empty() { &info.comment_en } else { &info.comment };
+        let comment = if comment.trim().is_empty() { t!("нет сведений").to_owned() } else { comment.clone() };
+        let silent = bare && info.comment.trim().is_empty();
+        if bare {
+            self.inform(
+                t!("внимание!"),
+                t!(
+                    "В этой модели нет английских данных.\n\nЕё имена показаны по-японски.\nЕсли на компьютере нет японского шрифта, они будут выглядеть неправильно."
+                ),
+            );
+        }
+        // О такой модели MMD говорит только это; наш вопрос остаётся, если автору есть что сказать.
+        if silent {
+            return self.take_model(&ready);
+        }
+        self.question(t!("о модели"), comment, crate::ask::Ask::Terms);
+        self.guest = Some(ready);
+    }
+
+    /// Ответ об условиях автора: без согласия модель в сцену не попадает.
+    pub(crate) fn admit(&mut self, yes: bool) {
+        if let Some(ready) = self.guest.take().filter(|_| yes) {
+            self.take_model(&ready);
+        }
+    }
+
+    fn take_model(&mut self, ready: &Ready) {
+        let id = self.studio.add_model(ready.asset.clone());
+        // Кости новой модели видны, даже если у прежней их спрятали.
+        if self.view.tool == crate::view::Tool::Off {
+            self.view.tool = crate::view::Tool::Select;
+        }
+        self.put(id, ready);
+        self.effects.adopt(id, &ready.asset);
+        self.jump = true;
+        self.timeline.home();
+        if !ready.prepared.problems.is_empty() {
+            self.say(ready.prepared.problems.iter().map(|p| crate::i18n::dynamic(p)).collect::<Vec<_>>().join("; "));
+        }
+    }
+
     fn set_project(&mut self, opened: Opened, ctx: &egui::Context) {
         let Opened { project, frame, target, bone_tool, notes } = opened;
         self.reset(project, frame, target);
@@ -457,7 +526,7 @@ impl App {
         }
         self.studio.project.settings = settings;
         self.studio.mark_saved();
-        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. } | Dialog::Box { ask: Some(crate::ask::Ask::Terms(_)), .. }));
+        self.dialogs.retain(|d| !matches!(d, Dialog::Terms { .. }));
         if !notes.is_empty() {
             self.fail(notes.iter().map(|n| crate::i18n::dynamic(n)).collect::<Vec<_>>().join("\n"));
         }
@@ -491,7 +560,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.fail(t!("не удалось сохранить: {}", e));
+                self.unwritten(true, &e);
                 false
             }
         }
@@ -502,7 +571,7 @@ impl App {
         let read = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e));
         let vmd = match read.and_then(|d| mmd_format::vmd::Vmd::from_bytes(&d).map_err(|e| e.to_string())) {
             Ok(vmd) => vmd,
-            Err(e) => return self.fail(e),
+            Err(e) => return self.unread(Kind::Motion, path, e),
         };
         if self.is_legacy() {
             if self.motion_suits(&vmd, path) {
@@ -540,6 +609,9 @@ impl App {
 
     pub(crate) fn load_pose(&mut self, path: &Path) {
         self.touch(path);
+        if self.studio.target == Target::Stage && self.is_legacy() {
+            return self.inform(t!("открыть позу"), t!("Модель не выбрана: позу загрузить некому!"));
+        }
         if self.studio.target == Target::Stage {
             return self.fail(t!("сначала выберите модель"));
         }
@@ -555,14 +627,42 @@ impl App {
         }
     }
 
+    /// Поставить модели движения губ по файлу VSQ.
+    pub(crate) fn load_lips(&mut self, path: &Path) {
+        self.touch(path);
+        if self.studio.model().is_none() {
+            return self.inform(t!("открыть файл vsq"), t!("Модель не выбрана: губы синхронизировать не у кого!"));
+        }
+        let notes = match crate::lips::load(path) {
+            Ok(notes) => notes,
+            Err(e) => return self.fail(e),
+        };
+        if self.is_legacy()
+            && let Some(sound) = crate::lips::lacks(&self.studio)
+        {
+            return self.inform(t!("синхронизация губ"), t!("Губы не синхронизировать: в модели нет морфа «{}»!", sound));
+        }
+        let count = if self.is_legacy() {
+            let (count, end) = self.studio.edit(|s| crate::lips::apply_classic(s, &notes));
+            // MMD встаёт на конец последней ноты, а шкалу показывает за шесть кадров до него.
+            self.go(end as f32);
+            self.timeline.start_at(end.saturating_sub(6) as f32);
+            count
+        } else {
+            self.studio.edit(|s| crate::lips::apply(s, &notes))
+        };
+        self.say(t!("поставлено ключей рта: {}", count));
+    }
+
     pub(crate) fn load_sound(&mut self, path: &Path) {
         self.touch(path);
         match Wave::load(path) {
             Ok(wave) => {
                 self.player = Some(Player::new(wave, self.settings.volume));
                 self.studio.project.settings.sound = Some(path.to_owned());
+                self.studio.touch();
             }
-            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+            Err(e) => self.unread(Kind::Sound, path, format!("{}: {e}", files::name(path))),
         }
     }
 
@@ -571,8 +671,9 @@ impl App {
             let size = self.backs.picture_size();
             let settings = &mut self.studio.project.settings;
             settings.picture = backdrop::fitted(path, size, settings.size);
+            self.studio.touch();
         } else {
-            self.fail(t!("{}: не удалось прочитать картинку", files::name(path)));
+            self.unread(Kind::Picture, path, t!("{}: не удалось прочитать картинку", files::name(path)));
         }
     }
 
@@ -583,8 +684,9 @@ impl App {
             Ok(size) => {
                 let settings = &mut self.studio.project.settings;
                 settings.video = backdrop::fitted(path, size, settings.size);
+                self.studio.touch();
             }
-            Err(e) => self.fail(format!("{}: {e}", files::name(path))),
+            Err(e) => self.unread(Kind::Video, path, format!("{}: {e}", files::name(path))),
         }
     }
 
@@ -694,9 +796,9 @@ impl App {
     }
 
     /// Начать запись видео в файл; вид файла — по расширению.
-    pub fn record(&mut self, path: &Path, frames: std::ops::RangeInclusive<u32>, fps: u32) -> Result<(), String> {
+    pub fn record(&mut self, path: &Path, frames: std::ops::RangeInclusive<u32>, fps: impl Into<f64>) -> Result<(), String> {
         let mut plan = crate::export::Plan::new(self);
-        (plan.from, plan.to, plan.fps) = (*frames.start(), *frames.end(), fps);
+        (plan.from, plan.to, plan.fps) = (*frames.start(), *frames.end(), fps.into() as f32);
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) {
             plan.format = crate::export::Format::Jpeg;
         }
@@ -714,7 +816,16 @@ impl App {
         self.effects.live.problems()
     }
 
+    /// Согласиться с условиями автора, не дожидаясь щелчка.
+    pub fn accept_terms(&mut self) {
+        let guest = self.guest.take();
+        self.forget_guest();
+        self.guest = guest;
+        self.admit(true);
+    }
+
     pub fn close_dialogs(&mut self) {
+        self.guest = None;
         self.dialogs.clear();
     }
 
@@ -1089,12 +1200,40 @@ impl App {
 
     pub(crate) fn drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if self.is_legacy() {
+            self.dropped.extend(dropped);
+            return self.next_dropped(ctx);
+        }
         for path in dropped {
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmm")) {
                 self.ask_then(crate::dialogs::After::Open(path), ctx);
             } else {
                 self.open_file(&path, ctx);
             }
+        }
+    }
+
+    /// Как MMD: брошенные файлы открываются по одному, каждый ждёт, пока прочитан прошлый и закрыт вопрос о нём.
+    /// Чего программа не открывает, то она молча пропускает.
+    fn next_dropped(&mut self, ctx: &egui::Context) {
+        while !self.is_loading() && !self.dialogs.iter().any(|d| d.waits(true)) {
+            let Some(path) = self.dropped.pop_front() else { return };
+            let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let kind = match extension.as_str() {
+                "pmm" => {
+                    self.ask_then(crate::dialogs::After::Open(path), ctx);
+                    continue;
+                }
+                "pmx" | "pmd" => "model",
+                "x" | "vac" => "accessory",
+                "vpd" if self.studio.target == Target::Stage => "",
+                "vpd" | "vmd" | "wav" => extension.as_str(),
+                "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" | "png" | "jpg" | "jpeg" | "bmp" | "tga" => "back",
+                "vsq" | "oni" | "fx" | "fxsub" | "emm" => "",
+                _ => continue,
+            };
+            self.keep_dropped(kind, &path);
+            self.open_file(&path, ctx);
         }
     }
 
@@ -1214,6 +1353,10 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && (self.is_dirty() || self.enhanced && self.is_legacy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_then(crate::dialogs::After::Exit, &ctx);
+        }
+        if self.is_legacy() {
+            self.settings.screen = self.studio.project.settings.size;
+            (self.settings.separate, self.settings.on_top) = (self.view.separate, self.view.on_top);
         }
         // Пока тянут границу или ползунок, настройки меняются каждый кадр: в файл уходит итог.
         if !pressed || ctx.input(|i| i.viewport().close_requested()) {

@@ -286,6 +286,11 @@ impl Vmd {
         frames.chain(extra).max().unwrap_or(0)
     }
 
+    /// Файл с подписью «0002»: прежняя на десять байт короче отводит место имени модели.
+    pub fn is_second(&self) -> bool {
+        self.magic.starts_with(MAGIC_V2)
+    }
+
     /// Движение камеры и света, а не модели.
     pub fn is_camera_motion(&self) -> bool {
         self.bones.is_empty() && self.morphs.is_empty() && self.cameras.as_ref().is_some_and(|c| !c.is_empty())

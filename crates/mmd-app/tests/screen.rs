@@ -32,6 +32,7 @@ fn shot() {
         .build_eframe(|cc| App::new(cc, launch).expect("отрисовка"));
     for _ in 0..3000 {
         harness.step();
+        harness.state_mut().accept_terms();
         if !harness.state().is_loading() {
             break;
         }

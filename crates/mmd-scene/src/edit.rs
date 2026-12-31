@@ -79,6 +79,9 @@ fn mirror(position: Vec3, rotation: Quat) -> (Vec3, Quat) {
     (Vec3::new(-position.x, position.y, position.z), Quat::from_xyzw(rotation.x, -rotation.y, -rotation.z, rotation.w))
 }
 
+/// Последний кадр, до которого можно растянуть движение: номера кадров в файлах MMD со знаком.
+const LAST: u32 = i32::MAX as u32;
+
 impl Studio {
     // ─────────────── выбор ключей ───────────────
 
@@ -665,10 +668,11 @@ impl Studio {
 
     /// Растянуть отрезок кадров в `factor` раз; ключи после него сдвигаются.
     pub fn stretch(&mut self, from: u32, to: u32, factor: f32, bones: bool, morphs: bool, show: bool) {
-        if to <= from || !factor.is_finite() || factor <= 0.0 {
+        // Как MMD: множитель, от которого весь отрезок сошёлся бы в точку, пропускается.
+        if to <= from || !factor.is_finite() || factor < 1e-5 {
             return;
         }
-        let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32);
+        let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32).min(LAST);
         let wanted = |c: Channel| match c {
             Channel::Morph(_) | Channel::Light => morphs,
             Channel::Show | Channel::Shadow | Channel::Gravity | Channel::Accessory(_) => show,
@@ -678,8 +682,8 @@ impl Studio {
             lane.shift(&|f, _| {
                 Some(match f {
                     f if f <= from => f,
-                    f if f <= to => from.saturating_add(((f - from) as f32 * factor).round() as u32),
-                    f => (f - to).saturating_add(new_end),
+                    f if f <= to => from.saturating_add(((f - from) as f32 * factor).round() as u32).min(LAST),
+                    f => (f - to).saturating_add(new_end).min(LAST),
                 })
             });
         }
@@ -801,6 +805,33 @@ impl Studio {
             frame += 6 + next(30, 180);
             count += 1;
         }
+        self.refresh();
+        Some(count)
+    }
+
+    /// То же, как в MMD: промежуток — случайные 51–230 кадров, а не чаще чем через три моргания модель
+    /// моргает дважды подряд. Последнее моргание может выйти за конец отрезка.
+    pub fn classic_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> Option<usize> {
+        let mut wait = self.blink_wait;
+        let m = self.model_mut()?;
+        let morph = m.asset.morph("まばたき")?;
+        let (mut frame, mut count) = (from, 0);
+        while frame < to {
+            seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+            let gap = (seed >> 16 & 0x7FFF) * 230 / 0x7FFF;
+            if gap < 90 && wait <= 0 {
+                (frame, wait) = (frame.saturating_add(7), 3);
+            } else if gap > 50 {
+                (frame, wait) = (frame.saturating_add(gap), wait.wrapping_sub(1));
+            } else {
+                continue;
+            }
+            for (offset, weight) in [(0, 0.0), (2, 1.0), (3, 1.0), (6, 0.0)] {
+                m.morphs[morph].set(frame.saturating_add(offset), weight);
+            }
+            count += 1;
+        }
+        self.blink_wait = wait;
         self.refresh();
         Some(count)
     }

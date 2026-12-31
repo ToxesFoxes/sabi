@@ -16,6 +16,24 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The timeline answers the mouse as in MikuMikuDance: a click below the names clears the selection, Shift on a group flips every member by itself, the strip with "+" and "-" only opens groups, a quick second press is ignored, and cells and frame numbers do not react while the scene is playing.
 - Scroll bars move by a page when clicked beside the thumb and repeat while the button is held.
 - "Select all accessory keys" takes every accessory, and the window for stretching frames opens with zeros for empty fields and with the cursor in the first one.
+- The picture size is remembered between runs and by "new"; a fresh start gives 640×360, as in MikuMikuDance. A size the graphics card cannot draw is refused with a message.
+- While the scene plays, the menu of the old look closes only what MikuMikuDance closes: view, physics, frame rate, background and other switches work during playback.
+- Loading sound or a background picture or video and changing the edge thickness count as unsaved changes. Leaving with an unsaved enhanced model asks one question, not two.
+- File windows of the old look have MikuMikuDance's titles and file types with "All Files", open in its `UserFile` folders, keep the last folder only when told to, and do not suggest a name when saving.
+- Pictures can be saved as BMP (the default in the old look), JPEG, PNG, DDS, DIB, PFM and HDR, and all of these and TGA can be the background.
+- The old look saves an enhanced model as PMD, as MikuMikuDance does, and lists what did not fit; PMX is still offered.
+- A `.vsq` file dropped on the window starts lip sync. Dropped files are opened one by one, and "Cancel" on the question about the project skips the rest.
+- The separate window and "to the fore" come back after a restart.
+- Random blinking for a model without the blink morph says so at once instead of opening its window.
+- The old look asks about a model's terms before adding it: the model appears only after "OK". Files that cannot be read or saved are reported in MikuMikuDance's own words.
+- The windows for the drawing order, calculation order and accessories change the scene only on "OK"; accessories are renamed with Enter.
+- Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
+- Random blinking and lip sync of the old look place keys by MikuMikuDance's rules: lips start at the times of the song, not at the current frame, and the timeline goes to the end of the last note.
+- The physics window of the old look works as in MikuMikuDance: bodies and joints are drawn on the model while it is open, the signs in the corner move and turn the chosen one, new ones get MikuMikuDance's names and values, limits around Y stay under 90°, and a copied body survives closing the window.
+- The physics window closes instead of changing another model when a different model is chosen.
+- When a project's accessory is missing, the old look opens MikuMikuDance's file window for accessories; cancelling it, or choosing a file that does not open, stops opening the project.
+- While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
+- At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
 
 ## 0.1.1 — 2026-12-30
 

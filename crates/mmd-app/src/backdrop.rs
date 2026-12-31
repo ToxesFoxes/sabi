@@ -108,7 +108,7 @@ pub struct Backs {
 
 impl Backs {
     pub fn load_picture(&mut self, path: &Path, gpu: &egui_wgpu::RenderState, renderer: &Renderer) -> bool {
-        let Some(pixels) = std::fs::read(path).ok().and_then(|d| image::load_from_memory(&d).ok()) else { return false };
+        let Some(pixels) = std::fs::read(path).ok().and_then(|d| crate::pictures::read(&d)) else { return false };
         let limit = gpu.device.limits().max_texture_dimension_2d;
         let pixels = if pixels.width() > limit || pixels.height() > limit { pixels.thumbnail(limit, limit) } else { pixels };
         let mut still = Still::new(pixels.to_rgba8());

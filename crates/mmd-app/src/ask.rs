@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use mmd_scene::{Id, Panel, Target};
+use mmd_scene::{Panel, Target};
 
 use crate::app::App;
 use crate::dialogs::{After, Dialog};
@@ -14,16 +14,14 @@ use crate::settings::Look;
 pub enum Ask {
     /// Закрыть проект, ничего больше не спрашивая.
     Go(After),
-    /// Выйти: про несохранённую модель уже спросили, про проект ещё нет.
-    Leave,
     /// Удалить модель (или аксессуар).
     Delete(bool),
     /// Удалить ключи морфов одной части лица.
     Face(Panel),
     /// Вставить ключи на выбранную сейчас кость или аксессуар.
     Elsewhere,
-    /// Условия автора модели: «отмена» убирает её обратно.
-    Terms(Id),
+    /// Условия автора прочитанной модели: в сцену она попадёт только по «ОК».
+    Terms,
     /// Взять движение другой модели.
     Motion(PathBuf),
 }
@@ -38,6 +36,21 @@ impl App {
         self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: None });
     }
 
+    /// Проект не нашёл файл. Об аксессуаре MMD сначала говорит, что с ним не так, а если не подошёл и указанный
+    /// взамен, больше не спрашивает: проект не открывается.
+    pub(crate) fn ask_for_missing(&mut self, question: crate::files::Question) {
+        let missing = &question.missing;
+        if missing.accessory && self.is_legacy() {
+            let (path, again) = (missing.path.clone(), missing.again);
+            self.unread(crate::fault::Kind::Accessory, &path, missing.reason.clone().unwrap_or_default());
+            if again {
+                let _ = question.answer.send(mmd_scene::Resolution::Cancel);
+                return;
+            }
+        }
+        self.dialogs.push(Dialog::Missing(question));
+    }
+
     /// Окно MMD с кнопками «ОК» и «отмена».
     pub(crate) fn question(&mut self, title: impl Into<String>, text: impl Into<String>, ask: Ask) {
         self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: Some(ask) });
@@ -48,9 +61,10 @@ impl App {
         let dirty = self.is_dirty();
         match after {
             After::New => self.question(t!("новый"), t!("Нынешняя сцена пропадёт.\n\nПродолжить?"), Ask::Go(after)),
+            // Вопрос один: после него о несохранённом проекте MMD уже не спрашивает.
             After::Exit if self.enhanced => {
                 let text = t!("Доработанная модель не сохранена через «сохранить модель как».\n\nВсё равно выйти?");
-                self.question(t!("выход"), text, Ask::Leave);
+                self.question(t!("выход"), text, Ask::Go(after));
             }
             After::Exit if dirty => {
                 self.question(t!("выход"), t!("В проекте есть несохранённые изменения.\n\nВсё равно выйти?"), Ask::Go(after));
@@ -101,18 +115,16 @@ impl App {
 
     pub(crate) fn answered(&mut self, ask: Ask, yes: bool, ctx: &egui::Context) {
         if !yes {
-            if let Ask::Terms(id) = ask {
-                self.studio.remove_model(id);
-                self.jump = true;
+            if let Ask::Terms = ask {
+                self.admit(false);
+            } else if let Ask::Go(After::Open(_)) = ask {
+                // Вместе с брошенным проектом MMD забывает и остальные брошенные файлы.
+                self.dropped.clear();
             }
             return;
         }
         match ask {
             Ask::Go(after) => self.after(after, ctx),
-            Ask::Leave => {
-                self.enhanced = false;
-                self.ask_to_leave(After::Exit, ctx);
-            }
             Ask::Delete(model) => {
                 match (model, self.studio.target, self.studio.accessory) {
                     (true, Target::Model(id), _) => self.studio.remove_model(id),
@@ -123,7 +135,7 @@ impl App {
             }
             Ask::Face(panel) => self.studio.change(|s| s.delete_panel_keys(panel)),
             Ask::Elsewhere => self.paste_elsewhere(),
-            Ask::Terms(_) => {}
+            Ask::Terms => self.admit(true),
             Ask::Motion(path) => self.take_motion(&path),
         }
     }
@@ -145,10 +157,16 @@ impl App {
     pub(crate) fn motion_suits(&mut self, vmd: &mmd_format::vmd::Vmd, path: &Path) -> bool {
         let title = t!("загрузить движение");
         let Some(model) = self.studio.model().filter(|_| self.studio.target != Target::Stage) else {
-            if !vmd.is_camera_motion() {
-                self.inform(title, t!("В этом движении нет ключей камеры и света!"));
-            }
-            return vmd.is_camera_motion();
+            // У нынешних файлов MMD смотрит на имя, у первых его не хватает: там видно только, чем файл кончился.
+            let text = if vmd.is_second() && vmd.model_name() != "カメラ・照明" {
+                t!("В этом движении нет камеры, света и теней!")
+            } else if vmd.cameras.is_none() {
+                t!("В этом движении нет ключей камеры и света!")
+            } else {
+                return true;
+            };
+            self.inform(title, text);
+            return false;
         };
         if vmd.is_camera_motion() {
             self.inform(title, t!("Это движение камеры и света!"));

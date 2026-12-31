@@ -8,6 +8,7 @@ use mmd_scene::{Asset, Missing, Opened, Project, Resolution, Vac};
 use pmx_render::PrepareOptions;
 
 use crate::cast::Ready;
+use crate::fault::Kind;
 
 /// Файл, сам проект и всё, что в нём надо показать.
 pub type Loaded = (PathBuf, Opened, Vec<(u32, Ready)>);
@@ -32,6 +33,8 @@ pub struct Question {
 pub struct Job {
     /// Что читается: показывается в окне.
     pub title: String,
+    /// Какого рода этот файл; у текстур его нет.
+    pub file: Option<(Kind, PathBuf)>,
     pub result: Receiver<Result<Done, String>>,
     pub questions: Receiver<Question>,
 }
@@ -46,20 +49,29 @@ fn job(title: String, ctx: &egui::Context, work: impl FnOnce(&Sender<Question>) 
         let _ = sender.send(done.unwrap_or_else(|_| Err(t!("загрузка прервалась из-за внутренней ошибки").to_owned())));
         ctx.request_repaint();
     });
-    Job { title, result, questions }
+    Job { title, file: None, result, questions }
 }
 
 pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// Модель PMD, в которой нет английских имён вовсе.
+pub fn lacks_english(path: &Path) -> bool {
+    let data = std::fs::read(path).ok().filter(|d| mmd_format::pmd::is_pmd(d));
+    let pmd = data.and_then(|d| mmd_format::pmd::Pmd::from_bytes(&d).ok());
+    pmd.is_some_and(|p| p.extensions.as_ref().is_none_or(|e| e.english.is_none()))
+}
+
 /// Прочитать модель или аксессуар.
 pub fn read(path: PathBuf, accessory: bool, options: PrepareOptions, ctx: &egui::Context) -> Job {
-    job(name(&path), ctx, move |_| {
+    let file = Some((if accessory { Kind::Accessory } else { Kind::Model }, path.clone()));
+    let job = job(name(&path), ctx, move |_| {
         let vac = if Vac::is(&path) { Some(Vac::read(&path)?) } else { None };
         let ready = Box::new(Ready::new(Asset::load(&path)?, &options));
         Ok(if accessory { Done::Accessory(ready, vac) } else { Done::Model(ready) })
-    })
+    });
+    Job { file, ..job }
 }
 
 /// Подготовить к показу уже прочитанные файлы: после отмены удаления или смены текстур.
@@ -73,7 +85,8 @@ fn all_ready(assets: Vec<(u32, std::sync::Arc<Asset>)>, options: &PrepareOptions
 
 pub fn open_project(path: PathBuf, options: PrepareOptions, ctx: &egui::Context) -> Job {
     let wake = ctx.clone();
-    job(name(&path), ctx, move |ask| {
+    let file = Some((Kind::Project, path.clone()));
+    let job = job(name(&path), ctx, move |ask| {
         let data = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
         let mut cancelled = false;
         let mut resolve = |missing: &Missing| {
@@ -94,5 +107,6 @@ pub fn open_project(path: PathBuf, options: PrepareOptions, ctx: &egui::Context)
         let assets = models.chain(p.accessories.iter().map(|a| (a.id, a.asset.clone()))).collect();
         let ready = all_ready(assets, &options);
         Ok(Done::Project(Box::new((path, opened, ready))))
-    })
+    });
+    Job { file, ..job }
 }

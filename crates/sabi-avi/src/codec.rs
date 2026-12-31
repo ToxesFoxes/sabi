@@ -298,12 +298,12 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32) -> std::result::Result<Self, Fault> {
+    pub fn new(name: &str, state: &[u8], [w, h]: [u32; 2], fps: impl Into<crate::Rate>) -> std::result::Result<Self, Fault> {
         let mut fault = Fault::Start;
-        Self::open(name, state, [w, h], fps, &mut fault).map_err(|_| fault)
+        Self::open(name, state, [w, h], fps.into(), &mut fault).map_err(|_| fault)
     }
 
-    fn open(name: &str, state: &[u8], [w, h]: [u32; 2], fps: u32, fault: &mut Fault) -> Result<Self> {
+    fn open(name: &str, state: &[u8], [w, h]: [u32; 2], fps: crate::Rate, fault: &mut Fault) -> Result<Self> {
         let com = Com::new();
         let filter = filter(name)?;
         if let Ok(dialogs) = filter.cast::<IAMVfwCompressDialogs>() {
@@ -312,7 +312,7 @@ impl Encoder {
         let graph: IFilterGraph = unsafe { CoCreateInstance(&GRAPH, None, CLSCTX_INPROC_SERVER)? };
         unsafe { graph.AddFilter(&filter, w!("codec"))? };
         let pins = pins(&filter)?;
-        let step = 10_000_000 / i64::from(fps.max(1));
+        let step = fps.step(10_000_000) as i64;
         let taken = Rc::new(Taken::default());
         let source: IPin = Pin { way: PINDIR_OUTPUT, owner: filter.clone(), taken: Rc::default() }.into();
         let sink: IPin = Pin { way: PINDIR_INPUT, owner: filter.clone(), taken: taken.clone() }.into();
@@ -475,7 +475,7 @@ mod tests {
         let mut good = 0;
         for name in &names {
             let size = [320, 240];
-            let encoder = match Encoder::new(name, &[], size, 30) {
+            let encoder = match Encoder::new(name, &[], size, 30u32) {
                 Ok(encoder) => encoder,
                 Err(e) => {
                     println!("{name}: {e:?}");

@@ -11,6 +11,7 @@ pub use nothing::{Movie, Mp4, sound};
 mod windows_part {
     use std::path::Path;
 
+    use sabi_avi::Rate;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -193,18 +194,24 @@ mod windows_part {
         video: u32,
         sound: Option<(u32, u32, u16)>,
         size: [u32; 2],
-        fps: u32,
+        fps: Rate,
         frame: u64,
         /// Записано отсчётов звука.
         heard: u64,
     }
 
     impl Mp4 {
-        pub fn create(path: &Path, size: [u32; 2], fps: u32, bits: u32, sound: Option<(u32, u16)>) -> std::result::Result<Self, String> {
-            Self::start(path, size, fps, bits, sound).map_err(|e| e.message())
+        pub fn create(
+            path: &Path,
+            size: [u32; 2],
+            fps: impl Into<Rate>,
+            bits: u32,
+            sound: Option<(u32, u16)>,
+        ) -> std::result::Result<Self, String> {
+            Self::start(path, size, fps.into(), bits, sound).map_err(|e| e.message())
         }
 
-        fn start(path: &Path, [w, h]: [u32; 2], fps: u32, bits: u32, sound: Option<(u32, u16)>) -> Result<Self> {
+        fn start(path: &Path, [w, h]: [u32; 2], fps: Rate, bits: u32, sound: Option<(u32, u16)>) -> Result<Self> {
             begin()?;
             // SAFETY: обычные вызовы COM; ссылки живут до конца вызова.
             unsafe {
@@ -217,7 +224,7 @@ mod windows_part {
                 let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, attributes.as_ref())?;
                 let frame = |kind: &IMFMediaType| -> Result<()> {
                     kind.SetUINT64(&MF_MT_FRAME_SIZE, pair(w, h))?;
-                    kind.SetUINT64(&MF_MT_FRAME_RATE, pair(fps, 1))?;
+                    kind.SetUINT64(&MF_MT_FRAME_RATE, pair(fps.rate, fps.scale))?;
                     kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
                     kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 };
@@ -273,7 +280,7 @@ mod windows_part {
         pub fn frame(&mut self, image: &image::RgbaImage) -> std::result::Result<(), String> {
             debug_assert_eq!([image.width(), image.height()], self.size);
             let data: Vec<u8> = image.as_raw().as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            let fps = f64::from(self.fps);
+            let fps = f64::from(self.fps.rate) / f64::from(self.fps.scale);
             self.write(self.video, &data, self.frame as f64 / fps, 1.0 / fps).map_err(|e| e.message())?;
             self.frame += 1;
             Ok(())
@@ -319,7 +326,7 @@ mod nothing {
     }
     pub struct Mp4;
     impl Mp4 {
-        pub fn create(_: &Path, _: [u32; 2], _: u32, _: u32, _: Option<(u32, u16)>) -> Result<Self, String> {
+        pub fn create(_: &Path, _: [u32; 2], _: impl Into<sabi_avi::Rate>, _: u32, _: Option<(u32, u16)>) -> Result<Self, String> {
             Err(NO.into())
         }
         pub fn frame(&mut self, _: &image::RgbaImage) -> Result<(), String> {

@@ -130,10 +130,24 @@ fn frames_are_inserted_removed_and_stretched() {
     assert_eq!(frames(&s), [0, 10, 20]);
     s.stretch(0, 10, 2.0, true, false, false);
     assert_eq!(frames(&s), [0, 20, 30]);
+    s.stretch(0, 20, 1e-6, true, false, false);
+    assert_eq!(frames(&s), [0, 20, 30], "отрезок в точку не сходится");
     turn(&mut s, 1, 25, 0.0);
     turn(&mut s, 1, 40, 0.0);
     assert_eq!(s.delete_unused_keys(), 2, "между одинаковыми ключами и после них лишние не нужны");
     assert_eq!(frames(&s), [0, 20, 25]);
+}
+
+/// Множитель в MMD ничем не ограничен; номера кадров при этом остаются такими, какие понимает файл.
+#[test]
+fn a_huge_stretch_stays_within_the_frames_of_a_file() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    turn(&mut s, 1, 20, 0.0);
+    s.stretch(0, 10, 250.0, true, false, false);
+    assert_eq!(s.project.last_frame(), 2510);
+    s.stretch(0, 2500, 1e9, true, false, false);
+    assert_eq!(s.project.last_frame(), i32::MAX as u32);
 }
 
 #[test]
@@ -653,4 +667,24 @@ fn a_pose_undone_by_the_rules_of_mmd_can_be_redone_on_another_frame() {
     assert_eq!(s.at(), 10);
     assert!((degrees(&s, 1) - 40.0).abs() < 0.01);
     assert!((degrees(&s, 2) - 60.0).abs() < 0.01, "прочие кости стоят по ключам этого кадра");
+}
+
+/// Моргания MMD: за двойным ждут не меньше трёх раз, прочие промежутки — 51–230 кадров, и последнее
+/// моргание может выйти за конец отрезка. Счёт до двойного идёт и между запусками.
+#[test]
+fn classic_blinks_keep_the_gaps_of_mmd() {
+    for seed in 0..20 {
+        let mut studio = studio();
+        let count = studio.classic_blinks(100, 20_000, seed).unwrap();
+        let morph = studio.model().unwrap().asset.morph("まばたき").unwrap();
+        let shut: Vec<u32> = studio.model().unwrap().morphs[morph].keys().filter(|(_, k)| k.value == 1.0).map(|(f, _)| f).collect();
+        assert_eq!(shut.len(), count * 2);
+        let starts: Vec<u32> = shut.as_chunks::<2>().0.iter().map(|[a, b]| (a + 1 == *b).then_some(a - 2).unwrap()).collect();
+        let gaps: Vec<u32> = std::iter::once(&100).chain(&starts).zip(&starts).map(|(a, b)| b - a).collect();
+        assert!(gaps.iter().all(|g| *g == 7 || (51..=230).contains(g)), "{gaps:?}");
+        let doubles: Vec<usize> = gaps.iter().enumerate().filter(|(_, g)| **g == 7).map(|(i, _)| i).collect();
+        assert!(doubles.len() > 5 && doubles.windows(2).all(|w| w[1] - w[0] > 3), "{gaps:?}");
+        assert!(starts[count - 1] >= 20_000 && starts[count - 2] < 20_000);
+        assert_eq!(studio.classic_blinks(5, 5, seed), Some(0));
+    }
 }

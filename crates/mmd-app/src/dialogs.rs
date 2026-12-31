@@ -153,7 +153,7 @@ impl Dialog {
             Dialog::ShiftLips(_) => t!("на сколько кадров сдвинуть").into(),
             Dialog::Video(_) => t!("вывод AVI").into(),
             Dialog::Stretch(_) => t!("растянуть или сжать").into(),
-            Dialog::Missing(q) if q.missing.accessory => t!("открыть файл").into(),
+            Dialog::Missing(q) if q.missing.accessory => t!("чтение файла").into(),
             Dialog::Missing(_) => t!("загрузка pmm").into(),
             _ => self.title(),
         }
@@ -256,6 +256,18 @@ fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
     }
 }
 
+/// Что MMD говорит о ненайденном аксессуаре.
+fn lost(question: &Question) -> String {
+    let path = &question.missing.path;
+    t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", path.display(), files::name(path))
+}
+
+/// Спросить файл вместо ненайденного аксессуара. Без него MMD проект не открывает.
+fn replace_accessory(app: &mut App, question: &Question) {
+    let name = files::name(&question.missing.path);
+    let _ = question.answer.send(app.pick_missing(true, &name).map_or(Resolution::Cancel, Resolution::Use));
+}
+
 /// Нарисовать окно. `false` — оно закрыто.
 fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) -> bool {
     let mut stay = true;
@@ -272,14 +284,10 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     if let Dialog::Missing(question) = dialog
         && question.missing.accessory
         && legacy
+        && sabi_ui::native::message(&title, &lost(question), false).is_some()
     {
-        let name = files::name(&question.missing.path);
-        let text = t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", question.missing.path.display(), name);
-        if sabi_ui::native::message(&title, &text, false).is_some() {
-            let answer = app.pick_missing(true, &name).map_or(Resolution::Skip, Resolution::Use);
-            let _ = question.answer.send(answer);
-            return false;
-        }
+        replace_accessory(app, question);
+        return false;
     }
     if let Some(yes) = shown {
         if let Dialog::Box { ask, .. } = dialog
@@ -336,9 +344,19 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         ctx.request_repaint();
     }
     if !(keep && stay) {
+        refuse(app, ctx, dialog);
         crate::sheets::forget(ctx, dialog);
     }
     keep && stay
+}
+
+/// Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
+fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
+    if let Dialog::Box { ask, .. } = dialog
+        && let Some(ask) = ask.take()
+    {
+        app.answered(ask, false, ctx);
+    }
 }
 
 /// То же отдельным окном Windows.
@@ -357,12 +375,7 @@ fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -
         keep &= !ui.input(|i| i.key_pressed(egui::Key::Escape));
     });
     if !(keep && stay) {
-        // Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
-        if let Dialog::Box { ask, .. } = dialog
-            && let Some(ask) = ask.take()
-        {
-            app.answered(ask, false, ctx);
-        }
+        refuse(app, ctx, dialog);
         crate::sheets::forget(ctx, dialog);
         if stretches(dialog).is_none() {
             sabi_ui::pane::forget(ctx, id);
@@ -408,6 +421,14 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
                 ui.label(text.as_str());
             });
             buttons(ui, &[t!("ОК")]).is_none()
+        }
+        Dialog::Missing(question) if app.is_legacy() && question.missing.accessory => {
+            ui.label(lost(question));
+            let open = buttons(ui, &[t!("ОК")]).is_none();
+            if !open {
+                replace_accessory(app, question);
+            }
+            open
         }
         Dialog::Missing(question) => {
             ui.set_max_width(520.0);
@@ -598,7 +619,9 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
                 return buttons(ui, &[close]).is_none();
             };
             ui.label(m.name.clone());
-            ui.add(egui::Slider::new(&mut m.edge_width, 0.0..=2.0));
+            if ui.add(egui::Slider::new(&mut m.edge_width, 0.0..=2.0)).changed() {
+                app.studio.touch();
+            }
             buttons(ui, &[close]).is_none()
         }
         Dialog::EdgeColor => {
@@ -879,7 +902,8 @@ pub fn register_attached(app: &mut App) {
 
 pub fn blink(app: &mut App, from: u32, to: u32) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-    let count = app.studio.edit(|s| s.random_blinks(from, to, seed));
+    let legacy = app.is_legacy();
+    let count = app.studio.edit(|s| if legacy { s.classic_blinks(from, to, seed) } else { s.random_blinks(from, to, seed) });
     match count {
         Some(count) if app.is_legacy() => app.inform(t!("моргание"), t!("Морганий поставлено: {}", count)),
         Some(_) => {}

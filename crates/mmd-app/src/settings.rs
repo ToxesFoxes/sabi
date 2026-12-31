@@ -58,6 +58,11 @@ pub struct Settings {
     #[serde(deserialize_with = "crate::layouts::Layouts::read")]
     pub layouts: crate::layouts::Layouts,
     pub window: Option<Place>,
+    /// Размер картинки прежнего вида.
+    pub screen: [u32; 2],
+    /// Прежний вид: открыто ли отдельное окно и стоит ли оно поверх других.
+    pub separate: bool,
+    pub on_top: bool,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
 }
@@ -73,10 +78,10 @@ impl Default for Settings {
             same_folder: true,
             colors: Vec::new(),
             split: 350.0 / 1280.0,
-            volume: 0.5,
+            volume: 1.0,
             sound_with_frame: false,
             sound_off: false,
-            auto_curve: false,
+            auto_curve: true,
             antialias: true,
             mipmap: true,
             fine_shadow: false,
@@ -89,6 +94,9 @@ impl Default for Settings {
             effects_save: true,
             layouts: Default::default(),
             window: None,
+            screen: [640, 360],
+            separate: false,
+            on_top: false,
             welcomed: false,
         }
     }
@@ -103,6 +111,12 @@ impl Settings {
 
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Забыть то, чего MMD между запусками не помнит: эти пункты меню у него каждый раз стоят как в первый.
+    pub fn start_as_mmd(&mut self) {
+        let Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, .. } = Self::default();
+        *self = Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, ..std::mem::take(self) };
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
