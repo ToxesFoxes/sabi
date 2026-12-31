@@ -33,7 +33,7 @@ impl Event {
     /// Прочитать кадры в том виде, в каком их пишет хозяин плагинов: числа кадров, костей и морфов,
     /// есть ли камера и освещение, затем сами кадры. `None` — кадров нет или файл испорчен.
     pub fn read(bytes: &[u8], count: u32) -> Option<Self> {
-        let mut words = bytes.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]);
+        let mut words = bytes.as_chunks::<4>().0.iter().copied();
         let mut head = || words.next().map(|b| u32::from_le_bytes(b) as usize);
         let (frames, bones, morphs, camera, light) = (head()?, head()?, head()?, head()? != 0, head()? != 0);
         let size = bones.checked_mul(10)?.checked_add(morphs)?.checked_add(usize::from(camera) * 10 + usize::from(light) * 6)?;
