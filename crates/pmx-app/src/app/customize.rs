@@ -42,13 +42,17 @@ impl KeyMap {
             (KeySet::Blender, _) => super::modern::BLENDER,
             _ => &[],
         };
+        let own = match (settings.key_set, settings.layout) {
+            (KeySet::PmxEditor | KeySet::ByLayout, Layout::Legacy) => legacy::OWN_KEYS,
+            _ => &[],
+        };
         let mut wanted: Vec<(u8, &'static Command, String, Scope)> = COMMANDS
             .iter()
             .map(|c| {
                 if let Some(own) = settings.keys.get(c.title) {
                     return (0, c, own.clone(), Scope::Any);
                 }
-                let old = set.iter().find(|(title, ..)| *title == c.title);
+                let old = set.iter().chain(own).find(|(title, ..)| *title == c.title);
                 match old {
                     Some((_, keys, scope)) => (1, c, (*keys).to_owned(), *scope),
                     None => (2, c, c.keys.to_owned(), Scope::Any),
@@ -485,13 +489,20 @@ mod tests {
             map.active(view).into_iter().filter(|(_, m, k)| (*m, *k) == wanted).map(|(c, ..)| c.title).collect::<Vec<_>>()
         };
         assert_eq!((run(false), run(true)), (vec!["Создать"], vec!["Оставить ближние к камере"]));
+        // Клавиши, которых у старого редактора не было, новому виду остаются.
+        let modern = Settings { layout: Layout::New, key_set: KeySet::PmxEditor, ..settings.clone() };
+        assert_eq!(KeyMap::new(&modern).of("Снять выбор"), "Escape");
+        let old = Settings { layout: Layout::Legacy, ..settings };
+        assert_eq!((KeyMap::new(&old).of("Снять выбор"), KeyMap::new(&old).of("Сохранить")), ("", "Ctrl+S"));
     }
 
     #[test]
     fn every_button_and_old_menu_row_is_a_command() {
         let known = |title: &str| title.is_empty() || COMMANDS.iter().any(|c| c.title == title);
-        for title in
-            TOOLBAR.iter().chain(legacy::TOOLBAR).chain(legacy::KEYS.iter().chain(super::super::modern::BLENDER).map(|(title, ..)| title))
+        for title in TOOLBAR
+            .iter()
+            .chain(legacy::TOOLBAR)
+            .chain(legacy::KEYS.iter().chain(legacy::OWN_KEYS).chain(super::super::modern::BLENDER).map(|(title, ..)| title))
         {
             assert!(known(title), "нет команды «{title}»");
         }

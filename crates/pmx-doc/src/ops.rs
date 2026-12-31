@@ -17,6 +17,7 @@ pub mod bone_kind;
 pub mod classic;
 pub mod material;
 pub mod mesh;
+pub mod reflect;
 pub mod shape;
 pub mod skeleton;
 pub mod uv;

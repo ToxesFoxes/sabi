@@ -272,6 +272,48 @@ fn representatives(pmx: &Pmx, vertices: &[usize], distance: f32, compatible: imp
     merged
 }
 
+/// Кучки прежнего редактора: вокруг каждой ещё свободной вершины из `seeds` собираются
+/// свободные вершины из `among`, стоящие ближе `distance`. Она в кучке первая;
+/// одиночки не возвращаются.
+pub(crate) fn clusters(pmx: &Pmx, seeds: &[usize], among: impl IntoIterator<Item = usize>, distance: f32) -> Vec<Vec<usize>> {
+    let place = |v: usize| u32::try_from(v).ok().and_then(|v| position(pmx, v));
+    let cell = distance.max(1e-6);
+    let key = |p: Vec3| (p / cell).floor().to_array().map(|k| k as i64);
+    let mut grid: HashMap<[i64; 3], Vec<(usize, Vec3)>> = HashMap::new();
+    for (vertex, at) in among.into_iter().filter_map(|v| Some((v, place(v)?))) {
+        grid.entry(key(at)).or_default().push((vertex, at));
+    }
+    let mut taken = HashSet::new();
+    let mut found = Vec::new();
+    for &seed in seeds {
+        let Some(at) = place(seed).filter(|_| !taken.contains(&seed)) else { continue };
+        let mut near = std::collections::BTreeSet::new();
+        for n in 0..27 {
+            let step = [n % 3 - 1, n / 3 % 3 - 1, n / 9 - 1];
+            let home = key(at);
+            let Some(there) = grid.get(&[0, 1, 2].map(|k| home[k].saturating_add(step[k]))) else { continue };
+            let close = |(v, p): &&(usize, Vec3)| *v != seed && p.distance_squared(at) < distance * distance && !taken.contains(v);
+            near.extend(there.iter().filter(close).map(|(v, _)| *v));
+        }
+        if !near.is_empty() {
+            let cluster: Vec<usize> = std::iter::once(seed).chain(near).collect();
+            taken.extend(cluster.iter().copied());
+            found.push(cluster);
+        }
+    }
+    found
+}
+
+/// Общая нормаль у всех вершин каждой кучки.
+pub(crate) fn share_normals(pmx: &mut Pmx, clusters: &[Vec<usize>]) {
+    let mut normals = HashMap::new();
+    for cluster in clusters {
+        let sum: Vec3 = cluster.iter().map(|v| Vec3::from(pmx.vertices[*v].normal)).sum();
+        normals.extend(cluster.iter().map(|v| (*v, sum)));
+    }
+    set_normals(pmx, normals);
+}
+
 /// Что должно совпадать у вершин, чтобы их можно было слить.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeldMatch {
@@ -294,15 +336,21 @@ pub fn weld(pmx: &mut Pmx, vertices: &[usize], distance: f32, matching: WeldMatc
     let same_normal = |a: usize, b: usize| Vec3::from(pmx.vertices[a].normal).dot(Vec3::from(pmx.vertices[b].normal)) > 0.999;
     let merged =
         representatives(pmx, vertices, distance, |a, b| (!matching.uv || same_uv(a, b)) && (!matching.normal || same_normal(a, b)));
+    absorb(pmx, &merged, |_, [a, b, c]| a == b || b == c || a == c)
+}
+
+/// Заменить вершины другими (`merged`: кого — кем) и удалить их вместе с гранями,
+/// которые от этого стали лишними: `spare` видит углы грани до замены и после.
+pub(crate) fn absorb(pmx: &mut Pmx, merged: &HashMap<usize, usize>, spare: impl Fn([u32; 3], [u32; 3]) -> bool) -> (Remap, Removal) {
     let mut collapsed = 0;
     if !merged.is_empty() {
         let kept = |v: u32| merged.get(&(v as usize)).map_or(v, |k| *k as u32);
-        rebuild(pmx, |_, [a, b, c], out| {
-            let (a, b, c) = (kept(a), kept(b), kept(c));
-            if a == b || b == c || a == c {
+        rebuild(pmx, |_, corners, out| {
+            let after = corners.map(kept);
+            if spare(corners, after) {
                 collapsed += 1;
             } else {
-                out.extend_from_slice(&[a, b, c]);
+                out.extend_from_slice(&after);
             }
         });
     }
@@ -317,12 +365,22 @@ pub fn weld(pmx: &mut Pmx, vertices: &[usize], distance: f32, matching: WeldMatc
 /// весит больше. Вершина без граней или с вырожденными гранями не меняется.
 /// Возвращает число изменённых вершин.
 pub fn recompute_normals(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    normals_of_faces(pmx, vertices, |normal| normal)
+}
+
+/// То же, но все грани весят поровну, как бы ни различались по величине.
+pub fn average_face_normals(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    normals_of_faces(pmx, vertices, Vec3::normalize_or_zero)
+}
+
+/// `weigh` получает векторное произведение сторон грани: его длина — удвоенная площадь.
+fn normals_of_faces(pmx: &mut Pmx, vertices: &[usize], weigh: fn(Vec3) -> Vec3) -> usize {
     let mut sums: HashMap<usize, Vec3> = vertices.iter().filter(|v| **v < pmx.vertices.len()).map(|v| (*v, Vec3::ZERO)).collect();
     for triangle in triangles(pmx) {
         let [a, b, c] = corners(pmx, triangle);
         let (Some(pa), Some(pb), Some(pc)) = (position(pmx, a), position(pmx, b), position(pmx, c)) else { continue };
         // Лицевая сторона в PMX обходится по часовой стрелке: так векторное произведение смотрит наружу.
-        let normal = (pb - pa).cross(pc - pa);
+        let normal = weigh((pb - pa).cross(pc - pa));
         for vertex in [a, b, c] {
             if let Some(sum) = sums.get_mut(&(vertex as usize)) {
                 *sum += normal;
@@ -580,6 +638,20 @@ mod tests {
         let mut pmx = square();
         pmx.vertices.push(pmx.vertices[0].clone());
         assert_eq!(weld(&mut pmx, &[1, 2, 3, 4], 0.5, loose).1.vertices, 0);
+    }
+
+    #[test]
+    fn faces_of_any_size_can_weigh_the_same_in_a_normal() {
+        // У первой вершины большая грань смотрит вперёд, а маленькая — вбок.
+        let at = |position| Vertex { position, normal: [0.0, 1.0, 0.0], ..Vertex::default() };
+        let vertices = [[0.0; 3], [0.0, 10.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]].map(at).to_vec();
+        let material = Material { index_count: 6, ..Material::default() };
+        let pmx = Pmx { vertices, faces: vec![0, 1, 2, 0, 3, 4], materials: vec![material], ..Pmx::default() };
+        let (mut even, mut by_size) = (pmx.clone(), pmx);
+        assert_eq!((average_face_normals(&mut even, &[0]), recompute_normals(&mut by_size, &[0])), (1, 1));
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(Vec3::from(even.vertices[0].normal).distance(Vec3::new(-half, 0.0, -half)) < 1e-6);
+        assert!(by_size.vertices[0].normal[2] < -0.99);
     }
 
     #[test]

@@ -548,6 +548,17 @@ pub fn set_qdef(pmx: &mut Pmx, vertices: &[usize], on: bool) -> usize {
     changed
 }
 
+/// То же, но вершины, которые держит один вес, получают BDEF1: двойной кватернион им ни к чему.
+pub fn set_qdef_where_shared(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    let shared = |v: &usize| {
+        let Some(vertex) = pmx.vertices.get(*v) else { return false };
+        let (_, weights, count) = vertex.skinning.influences();
+        weights.iter().take(count).filter(|w| **w != 0.0).count() > 1
+    };
+    let (many, one): (Vec<usize>, Vec<usize>) = vertices.iter().partition(|v| shared(v));
+    set_qdef(pmx, &many, true) + set_qdef(pmx, &one, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +703,9 @@ mod tests {
         assert!(matches!(pmx.vertices[3].skinning, Skinning::Qdef { .. }));
         assert_eq!(set_qdef(&mut pmx, &[3, 4], false), 2);
         assert!(matches!(pmx.vertices[4].skinning, Skinning::Bdef2 { .. }));
+        pmx.vertices[5].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 1.0 };
+        assert_eq!(set_qdef_where_shared(&mut pmx, &[0, 4, 5]), 2);
+        assert!(matches!(pmx.vertices[4].skinning, Skinning::Qdef { .. }));
+        assert_eq!([0, 5].map(|v| pmx.vertices[v].skinning), [0, 1].map(|bone| Skinning::Bdef1 { bone }));
     }
 }

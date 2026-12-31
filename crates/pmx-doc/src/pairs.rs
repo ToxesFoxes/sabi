@@ -55,7 +55,7 @@ fn places(pmx: &Pmx) -> [Vec<[f32; 3]>; 4] {
 }
 
 /// Имя тела с другой стороны: «左» и «右» только в начале или в конце.
-fn other_body(name: &str) -> Option<String> {
+pub(crate) fn other_body(name: &str) -> Option<String> {
     let swap = |c: char| match c {
         '左' => Some('右'),
         '右' => Some('左'),

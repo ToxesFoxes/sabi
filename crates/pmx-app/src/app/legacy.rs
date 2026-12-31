@@ -2,7 +2,7 @@
 //! сверху, кнопки 3D-окна и прежние клавиши. Действия — общие с новым видом.
 
 use super::asks::Ask;
-use super::commands::COMMANDS;
+use super::commands::{COMMANDS, Command};
 use super::customize::Scope;
 use super::select::KINDS;
 use super::*;
@@ -204,239 +204,246 @@ const FORM: &[(&str, &[Entry])] = &[
 ];
 
 const VIEW: &[(&str, &[Entry])] = &[
+    // Этот пункт старый редактор показывает, но открыть не даёт.
+    ("Файл|F", &[]),
     (
-        "Правка",
+        "Правка|E",
         &[
-            Do("Обновить", "Обновить списки"),
+            Do("Обновить|P", "Обновить списки"),
             Line,
-            Do("Отменить", "Отменить"),
-            Do("Вернуть", "Повторить"),
+            Do("Отменить|U", "Отменить"),
+            Do("Вернуть|R", "Повторить"),
             Line,
-            Do("Выбрать всё", "Выбрать всё"),
-            Do("Вернуть выбор", "Вернуть прежний выбор"),
+            Do("Выбрать всё|A", "Выбрать всё"),
+            Do("Вернуть выбор|U", "Вернуть прежний выбор"),
             Line,
-            Do("Инвертировать выделение", "Обратить выбор вершин"),
+            Do("Инвертировать выделение|R", "Обратить выбор вершин"),
             Line,
-            Do("Показать все вершины", "Показать всё скрытое"),
+            Do("Показать все вершины|J", "Показать всё скрытое"),
             Line,
             Sub(
-                "Объект",
+                "Объект|O",
                 &[
-                    Do("Удалить", "Удалить объекты"),
+                    Do("Удалить|R", "Удалить объекты"),
                     Line,
-                    Do("Создать зеркальный", "Зеркальная пара"),
+                    Do("Создать зеркальный|M", "Зеркальная пара"),
                     Line,
                     Sub(
-                        "Выровнять по первому элементу",
+                        "Выровнять по первому элементу|P",
                         &[
-                            Do("XYZ", "Поставить как главный"),
+                            Do("XYZ|A", "Поставить как главный"),
                             Line,
-                            Do("X", "Поставить как главный: X"),
-                            Do("Y", "Поставить как главный: Y"),
-                            Do("Z", "Поставить как главный: Z"),
+                            Do("X|X", "Поставить как главный: X"),
+                            Do("Y|Y", "Поставить как главный: Y"),
+                            Do("Z|Z", "Поставить как главный: Z"),
                         ],
                     ),
                     Sub(
-                        "Выровнять, основываясь на позиции",
+                        "Выровнять, основываясь на позиции|L",
                         &[
-                            Do("XYZ", "Поставить на позицию помощника"),
+                            Do("XYZ|A", "Поставить на позицию помощника"),
                             Line,
-                            Do("X", "Поставить на позицию помощника: X"),
-                            Do("Y", "Поставить на позицию помощника: Y"),
-                            Do("Z", "Поставить на позицию помощника: Z"),
+                            Do("X|X", "Поставить на позицию помощника: X"),
+                            Do("Y|Y", "Поставить на позицию помощника: Y"),
+                            Do("Z|Z", "Поставить на позицию помощника: Z"),
                         ],
                     ),
                     Line,
-                    Do("Копировать позицию", "Скопировать место"),
-                    Do("Применить позицию", "Поставить в скопированное место"),
-                    Do("Позиция из буфера", "Поставить в место из буфера"),
+                    Do("Копировать позицию|C", "Скопировать место"),
+                    Do("Применить позицию|O", "Поставить в скопированное место"),
+                    Do("Позиция из буфера|W", "Поставить в место из буфера"),
                     Line,
-                    Do("Выбрать ближайший", "Оставить самое близкое"),
-                    Do("Выбрать ближайшие", "Оставить ближние к камере"),
+                    Do("Выбрать ближайший|Q", "Оставить самое близкое"),
+                    Do("Выбрать ближайшие|N", "Оставить ближние к камере"),
                 ],
             ),
             Sub(
-                "Вершина",
+                "Вершина|V",
                 &[
-                    Do("Выбрать", "Показать только выбранное"),
-                    Do("Скрыть", "Скрыть выбранное"),
-                    Do("Показать полигон", "Выбрать грани вершин"),
+                    Do("Выбрать|K", "Показать только выбранное"),
+                    Do("Скрыть|H", "Скрыть выбранное"),
+                    Do("Показать полигон|F", "Выбрать грани вершин"),
                     Line,
                     Sub(
-                        "Добавить объект",
+                        "Добавить объект|C",
                         &[
-                            Do("Кость", "Кость посередине вершин"),
-                            Do("Кость с весом", "Кость для вершин"),
+                            Do("Кость|B", "Кость посередине вершин"),
+                            Do("Кость с весом|W", "Кость для вершин"),
                             Line,
-                            Do("Каркас — сфера", "Шар вокруг вершин"),
-                            Do("Каркас — куб", "Коробка вокруг вершин"),
+                            Do("Каркас — сфера|P", "Шар вокруг вершин"),
+                            Do("Каркас — куб|X", "Коробка вокруг вершин"),
                         ],
                     ),
                     Line,
                     Sub(
-                        "Размер контура",
-                        &[Do("0", "Вершины без контура"), Do("1", "Обычный контур вершин"), Line, Do("Другой…", "Толщина контура вершин…")],
-                    ),
-                    Line,
-                    Do("Создать UV-декаль", "UV-декаль"),
-                    Do("Диапазон декали…", "Область декали…"),
-                    Line,
-                    Do("Объединить вершины", "Собрать в одну вершину"),
-                    Do("Объединить ближние…", "Слить близкие вершины…"),
-                    Entry::Habit("Усреднять нормали", |h| &mut h.average_normals),
-                    Line,
-                    Do("Копировать UV…", "Скопировать UV между наборами…"),
-                    Line,
-                    Do("Удалить", "Удалить вершины"),
-                ],
-            ),
-            Sub(
-                "Полигон",
-                &[
-                    Do("Обратить", "Вывернуть грани"),
-                    Do("Обратить по диагонали", "Повернуть диагональ"),
-                    Do("Удалить", "Удалить грани"),
-                    Line,
-                    Do("Удалить дефектные", "Удалить вырожденные грани"),
-                    Do("Удалить похожие", "Удалить повторы среди выбранных"),
-                    Do("Удалить похожие в одном материале", "Удалить повторы в одном материале"),
-                    Line,
-                    Do("Усечение", "Усечь в новый материал"),
-                    Do("Раздельное усечение", "Усечь, оторвав вершины"),
-                    Line,
-                    Do("Исключить", "Оторвать грани"),
-                    Line,
-                    Do("Выбрать смежные вершины", "Связанный кусок"),
-                    Line,
-                    Do("Разделить на отдельные вершины", "Оторвать каждую грань"),
-                    Do("Нормаль полигона из вершин", "Нормали по граням"),
-                    Line,
-                    Do("Выделить соседние полигоны", "Расширить выбор"),
-                ],
-            ),
-            Sub(
-                "Кость",
-                &[
-                    Do("Выбрать", "Удерживать выбор костей"),
-                    Line,
-                    Do("Выбрать дочерние", "Кости с потомками"),
-                    Do("Отразить выделение", "Парные кости"),
-                    Line,
-                    Do("Создать ИК…", "IK к выбранной кости…"),
-                    Line,
-                    Do("Дублировать", "Дублировать над костью"),
-                    Do("Дублировать дочерние", "Дублировать под костью"),
-                    Do("Создать промежуточную", "Промежуточные кости"),
-                    Line,
-                    Do("Связать", "Соединить цепочкой"),
-                    Line,
-                    Entry::Habit("Создавать из видимых", |h| &mut h.shown_bones_only),
-                    Do("Создать каркас", "Тела на костях"),
-                    Do("Создать динамический каркас", "Динамические тела на костях"),
-                    Do("Создать привязку", "Соединения на костях"),
-                    Do("Создать каркас и привязку", "Тела и соединения на костях"),
-                    Line,
-                    Do("Корректировать ось", "Закрепить ось вращения"),
-                    Do("Копировать вектор направления", "Скопировать направление кости"),
-                    Line,
-                    Do("Установить локальную ось", "Локальные оси по направлению"),
-                    Do("Сбросить локальную ось", "Убрать локальные оси"),
-                ],
-            ),
-            Line,
-            Sub(
-                "Нормаль",
-                &[
-                    Do("Усреднить", "Общая нормаль"),
-                    Do("Усреднить ближние", "Сгладить нормали"),
-                    Line,
-                    Do("Усреднить нормали полигонов", "Пересчитать нормали"),
-                    Line,
-                    Do("Развернуть", "Развернуть нормали"),
-                ],
-            ),
-            Do("Показать вершины без контура", "Показать необычный контур"),
-            Line,
-            Sub("Наложение UV", &[Do("Создать...|M", "Морфы кадров…"), Line, Do("Привязать текстуры|J", "Картинка из кадров…")]),
-            Line,
-            Sub(
-                "Вес",
-                &[
-                    Do("Редактировать анкер…", "Редактировать анкер…"),
-                    Line,
-                    Do("Сбросить всё", "Сбросить все веса"),
-                    Do("Сбросить выделенное", "Сбросить веса выбранных"),
-                    Line,
-                    Do("Усреднить", "Выровнять вес кости"),
-                    Do("Сгладить", "Приблизить вес кости к среднему"),
-                    Do("Параметр сглаживания…", "Сила сглаживания веса…"),
-                    Line,
-                    Sub(
-                        "Применить всё",
+                        "Размер контура|E",
                         &[
-                            Do("По позиции", "Привязать к ближайшей кости"),
-                            Do("По оси", "Привязать к ближайшей кости по оси"),
+                            Do("0|0", "Вершины без контура"),
+                            Do("1 (1)", "Обычный контур вершин"),
                             Line,
-                            Entry::Habit("Только выбранная кость", |h| &mut h.chosen_bones_only),
-                            Entry::Habit("Положение полигона", |h| &mut h.weights_by_face),
+                            Do("Другой…|V", "Толщина контура вершин…"),
                         ],
                     ),
                     Line,
-                    Sub("Выбрать половину модели", &[Do("Правую", "Правая половина"), Do("Левую", "Левая половина")]),
-                    Do("Отразить вершину", "Отразить веса"),
+                    Do("Создать UV-декаль|D", "UV-декаль"),
+                    Do("Диапазон декали…|S", "Область декали…"),
                     Line,
-                    Do("SDEF", "Привязка SDEF"),
-                    Do("QDEF", "Привязка QDEF"),
-                    Do("BDEF", "Привязка BDEF"),
+                    Do("Объединить вершины|J", "Собрать в одну вершину"),
+                    Do("Объединить ближние|N", "Слить близкие вершины…"),
+                    Entry::Habit("Усреднять нормали|G", |h| &mut h.average_normals),
+                    Line,
+                    Do("Копировать UV…|U", "Скопировать UV между наборами…"),
+                    Line,
+                    Do("Удалить|R", "Удалить вершины"),
+                ],
+            ),
+            Sub(
+                "Полигон|F",
+                &[
+                    Do("Обратить|R", "Вывернуть грани"),
+                    Do("Обратить по диагонали|L", "Повернуть диагональ"),
+                    Do("Удалить|D", "Удалить грани"),
+                    Line,
+                    Do("Удалить дефектные|N", "Удалить вырожденные грани"),
+                    Do("Удалить похожие|P", "Удалить повторы среди выбранных"),
+                    Do("Удалить с похожим материалом|Q", "Удалить повторы в одном материале"),
+                    Line,
+                    Do("Усечение|T", "Усечь в новый материал"),
+                    Do("Раздельное усечение|K", "Усечь, оторвав вершины"),
+                    Line,
+                    Do("Исключить|E", "Оторвать грани"),
+                    Line,
+                    Do("Выбрать смежные вершины|S", "Вершины выбранных граней"),
+                    Line,
+                    Do("Разделить на отдельные вершины|V", "Оторвать каждую грань"),
+                    Do("Нормаль полигона из вершин|N", "Нормали по граням"),
+                    Line,
+                    Do("Выделить соседние полигоны|X", "Соседние грани"),
+                ],
+            ),
+            Sub(
+                "Кость|B",
+                &[
+                    Do("Выбрать|S", "Удерживать выбор костей"),
+                    Line,
+                    Do("Выбрать дочерние|C", "Кости с потомками"),
+                    Do("Отразить выделение|M", "Отразить кости на другую сторону"),
+                    Line,
+                    Do("Создать ИК|I", "Создать IK из выбранных костей"),
+                    Line,
+                    Do("Дублировать|D", "Дублировать над костью"),
+                    Do("Дублировать дочерние|C", "Дублировать под костью"),
+                    Do("Создать промежуточную|W", "Промежуточные кости"),
+                    Line,
+                    Do("Связать|A", "Операционные кости"),
+                    Line,
+                    Entry::Habit("Создавать из видимых|V", |h| &mut h.shown_bones_only),
+                    Do("Создать каркас|B", "Тела на костях"),
+                    Do("Создать динамический каркас|P", "Динамические тела на костях"),
+                    Do("Создать привязку|J", "Соединения на костях"),
+                    Do("Создать каркас и привязку|X", "Тела и соединения на костях"),
+                    Line,
+                    Do("Корректировать ось|F", "Закрепить ось вращения"),
+                    Do("Копировать вектор направления|U", "Скопировать направление кости"),
+                    Line,
+                    Do("Установить локальную ось|L", "Локальные оси по направлению"),
+                    Do("Сбросить локальную ось|K", "Убрать локальные оси"),
                 ],
             ),
             Line,
-            Do("Отразить модель", "Отзеркалить сетку"),
+            Sub(
+                "Нормаль|N",
+                &[
+                    Do("Усреднить|A", "Общая нормаль"),
+                    Do("Усреднить ближние|N", "Сгладить нормали"),
+                    Line,
+                    Do("Усреднить нормали полигонов|F", "Пересчитать нормали"),
+                    Line,
+                    Do("Развернуть|R", "Развернуть нормали"),
+                ],
+            ),
+            Do("Показать вершины без контура|V", "Показать необычный контур"),
             Line,
-            Do("Создать примитив…", "Создать фигуру…"),
+            Sub("Наложение UV|S", &[Do("Создать...|M", "Морфы кадров…"), Line, Do("Привязать текстуры|J", "Картинка из кадров…")]),
+            Line,
+            Sub(
+                "Вес|W",
+                &[
+                    Do("Редактировать анкер…|K", "Редактировать анкер…"),
+                    Line,
+                    Do("Сбросить всё|I", "Сбросить все веса"),
+                    Do("Сбросить выделенное|J", "Сбросить веса выбранных"),
+                    Line,
+                    Do("Усреднить|A", "Выровнять вес кости"),
+                    Do("Сгладить|B", "Приблизить вес кости к среднему"),
+                    Do("Параметр сглаживания…|C", "Сила сглаживания веса…"),
+                    Line,
+                    Sub(
+                        "Применить всё|P",
+                        &[
+                            Do("По позиции|P", "Привязать к ближайшей кости"),
+                            Do("По оси|X", "Привязать к ближайшей кости по оси"),
+                            Line,
+                            Entry::Habit("Только выбранная кость|B", |h| &mut h.chosen_bones_only),
+                            Entry::Habit("Положение полигона|F", |h| &mut h.weights_by_face),
+                        ],
+                    ),
+                    Line,
+                    Sub("Выбрать половину модели|S", &[Do("Правую|R", "Правая половина"), Do("Левую|L", "Левая половина")]),
+                    Do("Отразить вершину…|N", "Отразить веса"),
+                    Line,
+                    Do("SDEF|D", "Привязка SDEF"),
+                    Do("QDEF|Q", "Привязка QDEF"),
+                    Do("BDEF|B", "Привязка BDEF"),
+                ],
+            ),
+            Line,
+            Do("Отразить модель|M", "Отразить модель"),
+            Line,
+            Do("Создать примитив…|P", "Создать фигуру…"),
         ],
     ),
     (
-        "Вид",
+        "Вид|V",
         &[
-            Do("Параметры отображения…", "Параметры отображения…"),
+            Do("Параметры отображения…|S", "Параметры отображения…"),
             Line,
             Sub(
-                "Центр вращения камеры",
+                "Центр вращения камеры|C",
                 &[
-                    Do("Сброс", "Вращать вокруг модели"),
+                    Do("Сброс|I", "Вращать вокруг модели"),
                     Line,
-                    Do("Вершина", "Вращать вокруг вершин"),
-                    Do("Кость", "Вращать вокруг кости"),
-                    Do("Полигон", "Вращать вокруг граней"),
+                    Do("Вершина|V", "Вращать вокруг вершин"),
+                    Do("Кость|B", "Вращать вокруг кости"),
+                    Do("Полигон|F", "Вращать вокруг граней"),
                 ],
             ),
             Line,
-            Do("4-х оконный режим", "Четыре вида"),
+            Do("4-х оконный режим|M", "Четыре вида"),
             Sub(
-                "Вид",
+                "Вид|P",
                 &[
-                    Do("Сброс", "Границы видов на место"),
+                    Do("Сброс|I", "Границы видов на место"),
                     Line,
-                    Entry::Habit("Фиксировать границы", |h| &mut h.fixed_split),
+                    Entry::Habit("Фиксировать границы|F", |h| &mut h.fixed_split),
                     Line,
-                    Entry::Habit("Синхронизировать", |h| &mut h.linked_sides),
+                    Entry::Habit("Синхронизировать|C", |h| &mut h.linked_sides),
                 ],
             ),
             Line,
-            Do("Параметры выделения…", "Параметры выбора…"),
+            Do("Параметры выделения…|O", "Параметры выбора…"),
             Line,
-            Do("Маскировка…", "Маскировка…"),
-            Do("Параметры объекта…", "Параметры объекта…"),
-            Do("Расширенное редактирование…", "Построение щелчками…"),
+            Do("Маскировка…|M", "Маскировка…"),
+            Do("Параметры объекта…|E", "Параметры объекта…"),
+            Do("Расширенное редактирование…|X", "Построение щелчками…"),
             Line,
             Do("Рисование веса... (W)", "Кисть весов"),
             Line,
-            Do("Помощник выделения", "Наборы выбора…"),
-            Do("Дополнительное окно", "Дополнительное окно"),
+            Do("Помощник выделения|G", "Наборы выбора…"),
+            Do("Дополнительное окно|V", "Дополнительное окно"),
             Line,
-            Do("Рисование эффекта", "Рисовать эффекты"),
-            Do("Параметры эффекта…", "Эффекты (.fx)…"),
+            Do("Рисование эффекта|D", "Рисовать эффекты"),
+            Do("Параметры эффекта…|F", "Эффекты (.fx)…"),
             Line,
             Sub(
                 "Управление дочерним окном|U",
@@ -452,11 +459,11 @@ const VIEW: &[(&str, &[Entry])] = &[
         ],
     ),
     (
-        "Инфо",
+        "Инфо|I",
         &[
             Do("Показывать панели|O", "Показывать панели"),
             Line,
-            Do("Закрыть дополнительные окна|F", "Закрыть добавочные виды"),
+            Do("Закрыть дополнительные окна|R", "Закрыть добавочные виды"),
             Line,
             Entry::Sub(
                 "Проигрыватель движений|M",
@@ -493,7 +500,7 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Удалить вершины", "Shift+Delete", Scope::Any),
     ("Повернуть диагональ", "Ctrl+L", Scope::View),
     ("Оторвать грани", "Ctrl+E", Scope::Any),
-    ("Расширить выбор", "Ctrl+X", Scope::Any),
+    ("Соседние грани", "Ctrl+X", Scope::Any),
     ("Общая нормаль", "Ctrl+B", Scope::Any),
     ("Привязать к ближайшей кости по оси", "Ctrl+M", Scope::Any),
     ("Создать фигуру…", "Ctrl+P", Scope::View),
@@ -539,6 +546,7 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Нож", "", Scope::Any),
     ("Развёртка UV…", "", Scope::Any),
     ("Связанный кусок", "", Scope::Any),
+    ("Расширить выбор", "", Scope::Any),
     ("Спереди", "", Scope::Any),
     ("Сзади", "", Scope::Any),
     ("Справа", "", Scope::Any),
@@ -546,6 +554,18 @@ pub(super) const KEYS: &[(&str, &str, Scope)] = &[
     ("Сверху", "", Scope::Any),
     ("Показать модель целиком", "", Scope::Any),
     ("Показать выбранное", "", Scope::Any),
+];
+
+/// То же, но только для самого прежнего вида: новому с клавишами старого редактора они нужны.
+/// Файлы открывали и сохраняли с клавиатуры в одном главном окне.
+pub(super) const OWN_KEYS: &[(&str, &str, Scope)] = &[
+    ("Открыть…", "Ctrl+O", Scope::Lists),
+    ("Сохранить", "Ctrl+S", Scope::Lists),
+    ("Сохранить как…", "", Scope::Any),
+    ("Снять выбор", "", Scope::Any),
+    ("Сузить выбор", "", Scope::Any),
+    ("Только 3D-вид", "", Scope::Any),
+    ("Настройки…", "", Scope::Any),
 ];
 
 pub(super) const TOOLBAR: &[&str] =
@@ -686,40 +706,112 @@ pub(super) fn for_each_command(visit: &mut dyn FnMut(&'static str, &'static str)
     TOOLS.iter().for_each(|title| visit(title, title));
 }
 
+/// Какие строки меню бывают серыми.
+#[derive(Clone, Copy)]
+enum Gray {
+    /// Все, чья команда сейчас недоступна: главное окно.
+    Unready,
+    /// Только отмена и возврат: 3D-окно.
+    Undo,
+}
+
+impl Entry {
+    /// Клавиша доступа к пункту.
+    fn letter(&self) -> Option<egui::Key> {
+        match self {
+            Line => None,
+            Do(label, _)
+            | Entry::Ask(label, _)
+            | Sub(label, _)
+            | Entry::Off(label)
+            | Entry::Habit(label, _)
+            | Entry::Slow(label, _)
+            | Entry::Names(label, _)
+            | Entry::Plugins(label) => split(label).1,
+        }
+    }
+}
+
 impl App {
     /// Меню главного окна старого редактора.
     pub(super) fn legacy_menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in FORM {
-                self.top_menu(ui, title, entries, None);
+                self.top_menu(ui, title, entries, Gray::Unready, None);
             }
         });
     }
 
     /// Меню полосы: открывается щелчком или Alt с клавишей доступа. `told` — имя для средств чтения с экрана.
-    fn top_menu(&mut self, ui: &mut egui::Ui, title: &'static str, entries: &'static [Entry], told: Option<String>) {
+    fn top_menu(&mut self, ui: &mut egui::Ui, title: &'static str, entries: &'static [Entry], gray: Gray, told: Option<String>) {
         let (name, key) = split(title);
-        let shown = ui.menu_button(titled(name, key, egui::Color32::BLACK), |ui| self.entries(ui, entries));
         let told = told.unwrap_or_else(|| name.to_owned());
+        if entries.is_empty() {
+            let text = titled(name, key, egui::Color32::BLACK);
+            let shown = ui.add_enabled_ui(false, |ui| ui.menu_button(text, |_| {})).inner;
+            shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, told.as_str()));
+            return;
+        }
+        let shown = ui.menu_button(titled(name, key, egui::Color32::BLACK), |ui| self.entries(ui, entries, gray));
         shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, told.as_str()));
         if key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
         }
     }
 
-    fn entries(&mut self, ui: &mut egui::Ui, entries: &'static [Entry]) {
+    /// Нажата буква, общая у нескольких пунктов: Windows её не исполняет, а отмечает их по очереди.
+    /// Возвращает пункт, до которого дошла очередь.
+    fn shared_letter(&self, ui: &egui::Ui, entries: &'static [Entry], gray: Gray) -> Option<usize> {
+        if !egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item.is_none()) {
+            return None;
+        }
+        let ready = |entry: &Entry| match entry {
+            Do(_, title) => COMMANDS.iter().any(|c| c.title == *title && self.is_lit(c, gray)),
+            _ => true,
+        };
+        let same = |key| (0..entries.len()).filter(|n| entries[*n].letter() == Some(key) && ready(&entries[*n])).collect::<Vec<_>>();
+        let mut keys = entries.iter().filter_map(Entry::letter);
+        let key = keys.find(|k| same(*k).len() > 1 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k)))?;
+        let id = ui.scope_id().with("общая буква");
+        let last = ui.data(|d| d.get_temp::<usize>(id)).filter(|_| ui.memory(|m| m.focused().is_some()));
+        let same = same(key);
+        let next = same.iter().copied().find(|n| last.is_some_and(|last| *n > last)).unwrap_or(same[0]);
+        ui.data_mut(|d| d.insert_temp(id, next));
+        Some(next)
+    }
+
+    /// Чёрная ли строка меню. В 3D-окне серыми бывают лишь отмена, возврат и то, чему мешает занятая мышь.
+    fn is_lit(&self, command: &Command, gray: Gray) -> bool {
+        match gray {
+            Gray::Undo if !matches!(command.title, "Отменить" | "Повторить") => !self.is_busy_for(command),
+            _ => self.can_run(command),
+        }
+    }
+
+    fn entries(&mut self, ui: &mut egui::Ui, entries: &'static [Entry], gray: Gray) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let ctx = ui.ctx().clone();
         let ready = self.model.is_some();
-        for entry in entries {
+        let marked = self.shared_letter(ui, entries, gray);
+        for (at, entry) in entries.iter().enumerate() {
+            let menu_row = |ui: &mut egui::Ui, label, keys: &str, on, enabled| {
+                let response = menu_row(ui, label, keys, on, enabled);
+                if marked == Some(at) {
+                    response.request_focus();
+                }
+                response
+            };
             match entry {
                 Line => drop(ui.separator()),
                 Do(label, title) => {
                     let Some(command) = COMMANDS.iter().find(|c| c.title == *title) else { continue };
                     let on = command.on.map(|on| on(self));
-                    if menu_row(ui, label, self.keys.of(title), on, (command.ready)(self)).clicked() {
+                    if menu_row(ui, label, self.keys.of(title), on, self.is_lit(command, gray)).clicked() {
                         ui.close();
-                        (command.run)(self, &ctx);
+                        // Без подходящего выбора чёрная строка просто ничего не делает.
+                        if self.can_run(command) {
+                            (command.run)(self, &ctx);
+                        }
                     }
                 }
                 Entry::Ask(label, what) => {
@@ -731,7 +823,7 @@ impl App {
                 Entry::Off(label) => drop(menu_row(ui, label, SUBMENU, None, false)),
                 Sub(label, inner) => {
                     let response = menu_row(ui, label, SUBMENU, None, true);
-                    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.entries(ui, inner));
+                    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| self.entries(ui, inner, gray));
                 }
                 Entry::Habit(label, of) | Entry::Slow(label, of) => {
                     let on = *of(&mut self.settings.habits);
@@ -765,17 +857,21 @@ impl App {
 
     /// Меню и кнопки над 3D-видом, как в отдельном 3D-окне старого редактора.
     pub(super) fn legacy_view_top(&mut self, ui: &mut egui::Ui) {
+        // Строки этого меню относятся к 3D-окну, где бы ни щёлкали до того.
+        let focus = std::mem::replace(&mut self.view_focus, true);
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, entries) in VIEW {
                 // Меню главного окна называются так же: в дереве доступности их различает приписка.
-                self.top_menu(ui, title, entries, Some(t!("3D: {}", split(title).0)));
+                self.top_menu(ui, title, entries, Gray::Undo, Some(t!("3D: {}", split(title).0)));
             }
         });
+        self.view_focus &= focus;
         if !self.settings.show_view_tools {
             return;
         }
         strip(ui, |ui| {
-            word(ui, t!("Выделение:"));
+            let free = !self.vertex_tools.brush;
+            ui.add_enabled_ui(free, |ui| word(ui, t!("Выделение:")));
             for (kind, letter, title) in [
                 (KINDS[0], t!("В"), "Работать с вершинами"),
                 (KINDS[1], t!("П"), "Работать с гранями"),
@@ -787,7 +883,7 @@ impl App {
                 self.strip_button(ui, Face::Text(letter), title, on, Told::Button);
             }
             edge(ui);
-            word(ui, t!("Инструмент:"));
+            ui.add_enabled_ui(free, |ui| word(ui, t!("Инструмент:")));
             for (sign, title) in ["・", "□", "δ", "○", "△", "Φ", "×"].into_iter().zip(TOOLS) {
                 self.strip_switch(ui, Face::Text(sign), title, Told::Button);
             }
@@ -881,17 +977,28 @@ impl App {
         self.strip_button(ui, face, title, on, told);
     }
 
+    /// Доступна ли команда.
+    pub(super) fn can_run(&self, command: &Command) -> bool {
+        !self.is_busy_for(command) && (command.ready)(self)
+    }
+
+    /// Пока в прежнем виде красят веса, режут или строят, выбирать нечем.
+    fn is_busy_for(&self, command: &Command) -> bool {
+        let title = command.title;
+        let painting = self.vertex_tools.brush;
+        self.legacy()
+            && (painting || self.knife.on || self.builder.on)
+            && (TOOLS.contains(&title)
+                || title == "Показывать манипулятор"
+                || (painting && (title.starts_with("Работать с") || title == "Удерживать выбор костей")))
+    }
+
     fn strip_button(&mut self, ui: &mut egui::Ui, face: Face, title: &'static str, on: bool, told: Told) {
         let Some(command) = COMMANDS.iter().find(|c| c.title == title && self.offers(c)) else { return };
         let name = crate::i18n::tr(title);
         let tip = TIPS.iter().find(|(own, _)| *own == title).map_or(name, |(_, tip)| crate::i18n::tr(tip));
         let Told::Button = told;
-        // Пока красят веса, режут или строят, выбирать нечем.
-        let painting = self.vertex_tools.brush;
-        let taken = (painting || self.knife.on || self.builder.on)
-            && (TOOLS.contains(&title) || title == "Показывать манипулятор" || (painting && title.starts_with("Работать с")));
-        let enabled = (command.ready)(self) && !taken;
-        if flat_button(ui, face, &t!("Кнопка: {}", name), tip, on, enabled).clicked() {
+        if flat_button(ui, face, &t!("Кнопка: {}", name), tip, on, self.can_run(command)).clicked() {
             (command.run)(self, &ui.ctx().clone());
         }
     }

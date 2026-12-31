@@ -843,12 +843,23 @@ impl App {
         sections: Sections,
         apply: impl FnOnce(&mut Pmx, &[usize], &VertexTools) -> usize,
     ) {
+        self.counted_edit(label, sections, apply);
+    }
+
+    /// То же, но число ещё и возвращается.
+    pub(super) fn counted_edit(
+        &mut self,
+        label: &'static str,
+        sections: Sections,
+        apply: impl FnOnce(&mut Pmx, &[usize], &VertexTools) -> usize,
+    ) -> usize {
         let chosen = self.selected_vertices();
-        let Some(model) = &mut self.model else { return };
+        let Some(model) = &mut self.model else { return 0 };
         let tools = &self.vertex_tools;
         let count = model.doc.edit(label, sections, |p| apply(p, &chosen, tools));
         model.reconcile();
         self.say(t!("{}: {}", crate::i18n::tr(label), count));
+        count
     }
 
     /// То же для выбранных граней.

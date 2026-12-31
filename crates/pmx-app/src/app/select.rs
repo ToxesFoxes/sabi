@@ -401,6 +401,9 @@ impl App {
 
     /// Вернуть выбор вершин, который был до последнего изменения.
     pub(super) fn restore_selection(&mut self) {
+        if self.legacy() {
+            return self.restore_choice();
+        }
         let Some(model) = &mut self.model else { return };
         if model.past_selection.len() == model.vertex_selection.len() {
             std::mem::swap(&mut model.past_selection, &mut model.vertex_selection);

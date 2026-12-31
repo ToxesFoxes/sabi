@@ -67,6 +67,12 @@ impl App {
         Some(egui::pos2(rect.min.x + at.x, rect.min.y + at.y))
     }
 
+    /// Глаз и цель камеры вида: 0 — главный, дальше боковые. Для проверок.
+    pub fn camera_place(&self, pane: usize) -> [[f32; 3]; 2] {
+        let camera = if pane == 0 { &self.camera } else { &self.side_cameras[pane - 1] };
+        [camera.eye().into(), camera.target.into()]
+    }
+
     /// Сила морфа в предпросмотре.
     pub fn morph_weight(&self, morph: usize) -> f32 {
         self.model.as_ref().and_then(|m| m.morph_weights.get(morph)).copied().unwrap_or(0.0)
@@ -510,6 +516,7 @@ impl App {
         use crate::settings::OldMode as M;
         let colored = old.is_some_and(|show| show.old.mode == M::Wire);
         let wire = old.map_or(self.settings.show().wire, |show| show.old.mode.has_wire());
+        self.sync_face_choice();
         let Some(model) = &mut self.model else { return };
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let base_dir = model.base_dir();
@@ -537,7 +544,7 @@ impl App {
         model.reconcile();
         // После смены сетки маска и рёбра в видеопамяти сброшены: их надо задать заново.
         if changes.intersects(Sections::FACES) {
-            model.faces_serial += 1;
+            model.renew_faces();
         }
         if geometry || changes.intersects(Sections::MATERIALS) || model.mask_shown != model.mask_version {
             let hidden = model.hidden_faces(old.is_some());
@@ -667,7 +674,7 @@ impl App {
             if legacy {
                 // Главный вид слева сверху, правее — сверху, под ним — сбоку и спереди.
                 panes = [panes[1], panes[0], panes[3], panes[2]];
-                self.old_cross(ui, whole);
+                self.old_cross(ui, whole, &panes);
             }
             let (pointer, held) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_down() || i.pointer.any_released()));
             if !held && let Some(pane) = pointer.and_then(|at| panes.iter().position(|p| p.contains(at))) {

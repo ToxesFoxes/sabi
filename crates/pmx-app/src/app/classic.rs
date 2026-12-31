@@ -313,7 +313,9 @@ impl App {
     // ───────────────────────────── место выбранного ─────────────────────────────
 
     pub(super) fn copy_place(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.selection_centre() else { return };
+        // Прежний вид берёт середину всего выбранного, а без выбора — начало координат.
+        let centre = if self.legacy() { Some(self.old_taken().middle().unwrap_or_default()) } else { self.selection_centre() };
+        let Some(at) = centre else { return };
         self.dialogs.memory = Some(at.into());
         ctx.copy_text(format!("{},{},{}", at.x, at.y, at.z));
         self.say(t!("Место скопировано"));
@@ -321,6 +323,9 @@ impl App {
 
     /// Поставить всё выбранное в 3D-виде в одну точку по отмеченным осям.
     pub(super) fn put_at(&mut self, at: [f32; 3], axes: [bool; 3]) {
+        if self.legacy() {
+            return self.put_taken(at.into(), axes);
+        }
         let kinds = self.view_kinds();
         let Some(model) = &mut self.model else { return };
         let vertices = if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) { model.selected_vertices() } else { Vec::new() };
@@ -452,30 +457,50 @@ impl App {
         );
     }
 
-    /// Нормаль, с которой останется вершина, собранная из выбранных: общая, если так привыкли.
-    pub(super) fn average_before_join(&mut self) {
-        if self.settings.habits.average_normals {
-            self.on_vertices("Собрать в одну вершину", Sections::VERTICES, |p, v| {
-                classic::common_normal(p, v);
-            });
+    /// Собрать выбранные вершины в одну — одним шагом истории.
+    pub(super) fn join_vertices(&mut self) {
+        let label = "Собрать в одну вершину";
+        if self.legacy() {
+            let share = self.settings.habits.average_normals;
+            if self.selected_vertices().len() > 1 {
+                self.count_edit(label, mesh::SECTIONS, |p, v, _| classic::join_all(p, v, share));
+            }
+            return;
         }
+        self.count_edit(label, mesh::SECTIONS, |p, v, _| {
+            shape::align(p, v, [true; 3], None);
+            mesh::weld(p, v, 1e-5, mesh::WeldMatch { uv: false, normal: false }).1.vertices
+        });
     }
 
     /// Собрать выбранные грани в один новый материал; `apart` — оторвав их от остальных.
     pub(super) fn truncate_faces(&mut self, apart: bool) {
-        let mut made = None;
-        self.on_faces("Усечь в новый материал", |p, f| {
+        let (mut made, legacy) = (None, self.legacy());
+        let cut = |p: &mut Pmx, f: &[usize]| {
             if apart {
                 shape::detach(p, f, false);
             }
+            let name = legacy.then(|| build::fresh(t!("Новый материал"), p.materials.iter().map(|m| m.name.as_str())));
             made = classic::truncate(p, f);
-        });
+            if let (Some(at), Some(name)) = (made, name) {
+                p.materials[at].name = name;
+            }
+        };
+        if self.legacy() {
+            // Старый редактор ни граней, ни вершин после этого не выбирает, да и материала тоже.
+            return self.edit_faces("Усечь в новый материал", old_menu::After::Nothing, cut);
+        }
+        self.on_faces("Усечь в новый материал", cut);
         if let (Some(at), Some(model)) = (made, &mut self.model) {
             model.selection.material.set(Some(at));
         }
     }
 
     pub(super) fn remove_repeated(&mut self, same_material: bool) {
+        if self.legacy() {
+            let find = |p: &Pmx, f: &[usize]| classic::repeated_faces(p, f, same_material);
+            return self.remove_found("Удалить повторы среди выбранных", t!("Повторяющиеся полигоны не найдены."), find);
+        }
         self.count_faces("Удалить повторы среди выбранных", |p, f| {
             let extra = classic::repeated_faces(p, f, same_material);
             mesh::remove_triangles(p, &extra)
@@ -484,10 +509,12 @@ impl App {
 
     /// Оставить на виду вершины, у которых толщина контура не обычная.
     pub(super) fn mask_plain_edges(&mut self) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let mask: Vec<bool> = model.doc.pmx().vertices.iter().map(|v| v.edge_scale == 1.0).collect();
         let count = mask.iter().filter(|m| !**m).count();
-        if count > 0 {
+        // Старый редактор прячет и всю модель, если показать нечего.
+        if count > 0 || legacy {
             model.set_mask(mask);
         }
         self.say(t!("Вершин с необычным контуром: {}", count));
@@ -501,6 +528,9 @@ impl App {
     }
 
     pub(super) fn flatten_normals(&mut self) {
+        if self.legacy() {
+            return self.edit_faces("Нормали по граням", old_menu::After::Same, classic::flat_normals);
+        }
         self.count_faces("Нормали по граням", classic::flat_normals);
     }
 
@@ -645,6 +675,9 @@ impl App {
         } else {
             t!("Создано тел: {}, соединений: {}", bodies.len(), joints.len())
         });
+        if self.legacy() {
+            return;
+        }
         if let Some(model) = &mut self.model {
             if !bodies.is_empty() {
                 model.selection.body.set_many(bodies, None);
@@ -658,6 +691,12 @@ impl App {
     pub(super) fn copy_direction(&mut self, ctx: &egui::Context) {
         let Some(model) = &self.model else { return };
         let found = model.selection.bone.primary().and_then(|b| classic::direction(model.doc.pmx(), b));
+        if self.legacy() {
+            // Старый редактор копирует и нулевое направление; «Применить позицию» берёт эти же числа.
+            let [x, y, z] = found.unwrap_or_default();
+            self.dialogs.memory = Some([x, y, z]);
+            return ctx.copy_text(format!("{x},{y},{z}"));
+        }
         match found {
             Some([x, y, z]) => {
                 ctx.copy_text(format!("{x},{y},{z}"));
@@ -670,8 +709,11 @@ impl App {
     // ───────────────────────────── веса ─────────────────────────────
 
     pub(super) fn level_weights(&mut self, amount: Option<f32>) {
-        let amount = amount.unwrap_or(self.classic.leveling);
-        let Some(bone) = self.model.as_ref().and_then(|m| m.selection.bone.primary()) else {
+        let (legacy, amount) = (self.legacy(), amount.unwrap_or(self.classic.leveling));
+        let Some(bone) = self.model.as_ref().and_then(|m| {
+            let bone = &m.selection.bone;
+            if legacy { bone.first() } else { bone.primary() }
+        }) else {
             self.say(t!("Выберите кость, вес которой надо выровнять"));
             return;
         };
@@ -694,14 +736,21 @@ impl App {
         let habits = self.settings.habits.clone();
         let Some(model) = &self.model else { return };
         let bones = if habits.chosen_bones_only { model.selection.bone.all() } else { (0..model.doc.pmx().bones.len()).collect() };
+        if bones.is_empty() && self.legacy() {
+            self.error = Some(t!("Не выбрана кость.").to_owned());
+            return;
+        }
         if bones.is_empty() {
             self.say(t!("Выберите кости, между которыми делить вершины"));
             return;
         }
         let how = Nearest { along, by_face: habits.weights_by_face };
-        self.count_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
+        let count = self.counted_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
             classic::bind_to_nearest(p, v, &bones, how)
         });
+        if self.legacy() {
+            self.result(t!("{} вершин с применённым весом.", count));
+        }
     }
 
     // ───────────────────────────── окна ─────────────────────────────
