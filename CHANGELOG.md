@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: "Check PMX" prints the report of PMX Editor — sections, counts, ○ △ × lines and the numbers of the objects at fault — in a window that can be resized. The report is made when the window opens, by the "Check" button and by the filters; checker plugins add their lines to it.
+- Legacy look: memory cells of the object window keep only the kinds switched on in the toolbar, faces and anchor points included, and no longer touch materials and morphs. "Mirror weights" swaps only 左 and 右 at the ends of a bone name, takes the vertices when it opens and remembers the last number used.
+- Legacy look: the second 3D window shares the sets of the selection helper with the main one, passes chosen bones to the transform window, starts with a look of its own and can save it, and closes its tool windows with itself.
 - Legacy look: the "Create Primitive" window works as in PMX Editor: "New", "Edge" and "Name (auto)" boxes, its own material list, number fields with arrows, and values kept on every tab. Boxes, spheres, cylinders, tori and planes have the original vertices, the rope is a line with a soft body, and a new primitive is selected at once.
 - Legacy look: text is built from a font chosen in the Windows font dialog, with the size, deviation and thickness of PMX Editor.
 - Legacy look: the vertex editing mode of the object window (Ctrl+E) changes and restores only the six display settings PMX Editor does. In "Extended editing" the cursor position is shown before "Start", typed numbers take effect on Enter, and Alt+right-click no longer drops a bone chain.

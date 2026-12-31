@@ -529,6 +529,14 @@ impl App {
         (0..count).map(move |k| (anchor, k))
     }
 
+    /// Выбрать точки по памяти: анкеры с тех пор могли удалить.
+    pub(super) fn choose_known_points(&mut self, mut points: BTreeSet<(usize, usize)>) {
+        points.retain(|(anchor, k)| self.anchor_list().get(*anchor).is_some_and(|a| *k < a.free_points()));
+        if points != self.anchors.chosen {
+            self.choose_points(points);
+        }
+    }
+
     /// Выбрать точки анкеров; ручка, если она включена, встаёт к ним.
     pub(super) fn choose_points(&mut self, points: impl IntoIterator<Item = (usize, usize)>) {
         self.anchors.chosen = points.into_iter().collect();

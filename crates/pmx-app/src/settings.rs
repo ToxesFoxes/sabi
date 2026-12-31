@@ -465,12 +465,27 @@ pub struct Settings {
     pub display: Display,
     /// То же для прежнего вида.
     pub old_display: Display,
+    /// Показ «Дополнительного окна» прежнего вида, сохранённый как стандартный.
+    pub second_show: Option<SecondShow>,
     /// Ускорение свободного падения в единицах MMD.
     pub gravity: [f32; 3],
     /// Наборы «Помощника выделения» прежнего вида — общие для всех моделей.
     pub guide_sets: Vec<GuideSet>,
     /// Не сохранять их между запусками.
     pub guide_forget: bool,
+}
+
+/// Что показывает «Дополнительное окно»: `Display` и переключатели, которые живут отдельно от него.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SecondShow {
+    pub display: Display,
+    pub bones: bool,
+    pub bodies: bool,
+    pub joints: bool,
+    pub grid: bool,
+    pub edges: bool,
+    pub facing_only: bool,
+    pub flat: bool,
 }
 
 /// Набор «Помощника выделения»: вершины и грани по номерам, остальное по именам.
@@ -527,6 +542,7 @@ impl Default for Settings {
             habits: Habits::default(),
             display: Display::default(),
             old_display: Display::classic(),
+            second_show: None,
             gravity: [0.0, -98.0, 0.0],
             guide_sets: Vec::new(),
             guide_forget: false,
@@ -552,7 +568,8 @@ impl Settings {
     /// Прочитать настройки. Испорченный или отсутствующий файл даёт обычные.
     pub fn load(path: &Path) -> Self {
         let mut found: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        for (show, usual) in [(&mut found.display, 30.0), (&mut found.old_display, 25.0)] {
+        let second = found.second_show.as_mut().map(|s| (&mut s.display, 25.0));
+        for (show, usual) in [(&mut found.display, 30.0), (&mut found.old_display, 25.0)].into_iter().chain(second) {
             show.fov = if show.fov.is_finite() { show.fov.clamp(1.0, 180.0) } else { usual };
         }
         found.scale = if found.scale.is_finite() { found.scale.clamp(0.6, 2.5) } else { 1.0 };
@@ -624,6 +641,16 @@ mod tests {
             layout: Layout::Legacy,
             keys: [("Нож".to_owned(), "Ctrl+K".to_owned())].into(),
             toolbar: Some(vec!["Нож".to_owned(), String::new()]),
+            second_show: Some(SecondShow {
+                display: Display { fov: 40.0, ..Display::classic() },
+                bones: true,
+                bodies: false,
+                joints: true,
+                grid: false,
+                edges: true,
+                facing_only: false,
+                flat: true,
+            }),
             ..Settings::default()
         };
         for n in 0..20 {

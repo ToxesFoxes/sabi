@@ -7,7 +7,7 @@ use crate::selection::Picked;
 use crate::settings::GuideSet;
 
 /// Вершины, грани, кости, тела и соединения по порядку номеров.
-type Taken = [Vec<usize>; 5];
+pub(super) type Taken = [Vec<usize>; 5];
 
 pub(in crate::app) struct Guide {
     taken: Taken,
@@ -42,10 +42,8 @@ impl Guide {
 
     /// Уйти от номеров, которых в модели больше нет.
     fn trim(&mut self, p: &Pmx) {
-        let counts = [p.vertices.len(), p.faces.len() / 3, p.bones.len(), p.rigid_bodies.len(), p.joints.len()];
-        for all in [&mut self.taken, &mut self.before] {
-            all.iter_mut().zip(counts).for_each(|(own, count)| own.retain(|i| *i < count));
-        }
+        trim(&mut self.taken, p);
+        trim(&mut self.before, p);
         self.rows.iter_mut().zip(&self.taken).for_each(|(rows, own)| rows.truncate(own.len()));
     }
 }
@@ -278,8 +276,13 @@ impl App {
     }
 }
 
+pub(super) fn trim(all: &mut Taken, p: &Pmx) {
+    let counts = [p.vertices.len(), p.faces.len() / 3, p.bones.len(), p.rigid_bodies.len(), p.joints.len()];
+    all.iter_mut().zip(counts).for_each(|(own, count)| own.retain(|i| *i < count));
+}
+
 /// Прежнее вместе с новым, без него или только новое.
-fn joined(old: &Taken, new: Taken, mode: SelectMode) -> Taken {
+pub(super) fn joined(old: &Taken, new: Taken, mode: SelectMode) -> Taken {
     let mut all = old.clone();
     for (own, new) in all.iter_mut().zip(new) {
         match mode {
@@ -305,7 +308,7 @@ fn place_of(p: &Pmx, page: usize, i: usize) -> Option<[f32; 3]> {
 }
 
 /// Выбранное сейчас в 3D-виде — из видов `shown`, чьи кнопки нажаты.
-fn collect(model: &OpenModel, shown: &[Tab]) -> Taken {
+pub(super) fn collect(model: &OpenModel, shown: &[Tab]) -> Taken {
     let of = |list| {
         let mut all = model.selection.get(list).all();
         all.sort_unstable();
@@ -317,7 +320,7 @@ fn collect(model: &OpenModel, shown: &[Tab]) -> Taken {
 }
 
 /// Выбрать в 3D-виде ровно это; виды без списка остаются как были.
-fn choose(model: &mut OpenModel, kinds: [Option<Vec<usize>>; 5]) {
+pub(super) fn choose(model: &mut OpenModel, kinds: [Option<Vec<usize>>; 5]) {
     let [vertices, faces, bones, bodies, joints] = kinds;
     model.remember_selection();
     let faces = faces.or_else(|| model.own_faces());

@@ -5775,7 +5775,7 @@ fn legacy_second_window_has_its_own_view_and_shares_the_choice() {
     assert_eq!(harness.state().second().unwrap().selected_vertices().len(), count);
 
     // Своя камера и свой показ; правка модели доходит, выбор костей из главного окна — нет.
-    press(&mut harness, Role::Button, "Дополнительное: Кости (B)");
+    press(&mut harness, Role::Button, "Дополнительное: Кости");
     press(&mut harness, Role::Button, "Дополнительное: Вид");
     shot(&mut harness, "дополнительное-вид");
     press(&mut harness, Role::CheckBox, "Показывать панели");
@@ -6239,7 +6239,8 @@ fn legacy_check_window_has_its_background_menu() {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     run(&mut harness, "Проверка модели");
-    let text = harness.get_by_role_and_label(Role::TextInput, "Замечания").rect().center();
+    // Отчёт длиннее окна: середина текста за его краем.
+    let text = harness.get_by_role_and_label(Role::TextInput, "Замечания").rect().left_top() + vec2(60.0, 60.0);
     clicks(&mut harness, text, 1, Modifiers::NONE, eframe::egui::PointerButton::Secondary);
     shot(&mut harness, "проверка-меню");
     press(&mut harness, Role::Button, "Цвет фона…");

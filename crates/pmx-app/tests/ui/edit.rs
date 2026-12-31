@@ -523,3 +523,215 @@ fn the_selection_helper_takes_enabled_kinds_and_forgets_the_model() {
     h.state_mut().select(List::Bones, Some(0));
     assert_eq!(taken(h), (vec![], vec![]));
 }
+
+/// Окна второго вида: свои подсказки, общие наборы помощника, а после закрытия дочерние окна сами не возвращаются.
+#[test]
+fn the_second_window_shares_the_sets_and_forgets_its_dialogs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-наборы");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Дополнительное окно");
+    assert!(h.query_by_label("Дополнительное: Кости (B)").is_none(), "клавиш в подсказках нет");
+    let add = |h: &mut Harness<'_, App>, name: &str| {
+        press(h, Role::Button, "Загрузить");
+        press(h, Role::Button, " + ");
+        h.run();
+        shot(h, "второе-имя");
+        press(h, Role::Button, "OK");
+        assert!(h.state().settings().guide_sets.iter().any(|s| s.name == name), "{name}");
+        assert_eq!(h.state().second().map(|s| s.settings().guide_sets.clone()), Some(h.state().settings().guide_sets.clone()));
+    };
+    h.state_mut().second_mut().unwrap().pick_vertices([0, 1]);
+    press(h, Role::Button, "Дополнительное: Помощник выделения");
+    add(h, "Пресет1");
+    // Окно закрыли и открыли: помощник остаётся закрытым.
+    run(h, "Дополнительное окно");
+    run(h, "Дополнительное окно");
+    assert!(h.state().is_second_shown() && h.query_by_label("Готовый набор").is_none());
+    h.state_mut().pick_vertices([2]);
+    run(h, "Наборы выбора…");
+    add(h, "Пресет2");
+    shot(h, "второе-помощник");
+}
+
+/// Показ второго окна начинается со стандартного, а не с главного окна, и сохраняется отдельно по просьбе.
+#[test]
+fn the_second_window_keeps_a_look_of_its_own() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-показ");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры отображения…");
+    press(h, Role::CheckBox, "Норм");
+    run(h, "Параметры отображения…");
+    let normals = |h: &Harness<'_, App>| (h.state().settings().old_display.normals, second_normals(h));
+    fn second_normals(h: &Harness<'_, App>) -> bool {
+        h.state().second().unwrap().settings().old_display.normals
+    }
+    run(h, "Дополнительное окно");
+    assert_eq!(normals(h), (true, false));
+
+    press(h, Role::Button, "Дополнительное: Параметры отображения");
+    press(h, Role::CheckBox, "Норм");
+    press(h, Role::CheckBox, "Каркас1");
+    assert_eq!(h.state().settings().second_show, None, "сама перемена не запоминается");
+    press(h, Role::Button, "Файл");
+    press(h, Role::Button, "Сохранить");
+    press(h, Role::Button, "Да");
+    let saved = h.state().settings().second_show.clone().unwrap();
+    assert!(saved.display.normals && saved.bodies && !saved.bones && !saved.display.points);
+    press(h, Role::CheckBox, "Норм");
+    run(h, "Закрыть добавочные виды");
+    run(h, "Дополнительное окно");
+    assert!(second_normals(h), "новое окно берёт сохранённое");
+}
+
+/// Кость, выбранная во втором окне, выбирается и в «Трансформации».
+#[test]
+fn bones_chosen_in_the_second_window_reach_the_transform_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("второе-кости");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Трансформации");
+    run(h, "Дополнительное окно");
+    let there = |h: &Harness<'_, App>| h.state().transform().unwrap().selected_all(List::Bones);
+    let choose = |h: &mut Harness<'_, App>, bones: &[usize]| {
+        h.state_mut().second_mut().unwrap().select_many(List::Bones, bones);
+        h.run();
+    };
+    choose(h, &[1]);
+    assert_eq!((h.state().selected_all(List::Bones), there(h)), (vec![1], vec![1]));
+    // «Удерживать выделение костей» окна «Трансформации» пустой выбор не принимает.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().transform_mut().unwrap().run_command("Удерживать выбор костей", &ctx));
+    choose(h, &[]);
+    assert_eq!((h.state().selected_all(List::Bones), there(h)), (vec![], vec![1]));
+}
+
+/// Ячейка памяти держит только включённые виды, грани отдельно от вершин, а материалов не касается.
+#[test]
+fn memory_cells_keep_the_kinds_that_are_switched_on() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("ячейки");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры объекта…");
+    let ready = |h: &Harness<'_, App>, n: usize| !blocked(h, Role::Button, &format!("Выбрать из ячейки {n}"));
+    let with = |h: &mut Harness<'_, App>, label: &str, keys: Modifiers| {
+        let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+        clicks(h, at, 1, keys, LEFT);
+    };
+    h.state_mut().pick_vertices([0, 1]);
+    h.state_mut().select_many(List::Bones, &[1]);
+    h.state_mut().select_many(List::Materials, &[0]);
+    h.run();
+    press(h, Role::Button, "Запомнить в ячейку 1");
+    // Кости выключены: в ячейке их нет, и чтение снимает их выбор, а материал не трогает.
+    h.state_mut().pick_vertices([2]);
+    h.state_mut().select_many(List::Materials, &[1]);
+    h.run();
+    press(h, Role::Button, "Выбрать из ячейки 1");
+    let now = |h: &Harness<'_, App>| (h.state().selected_vertices(), h.state().selected_all(List::Bones));
+    assert_eq!((now(h), h.state().selected_all(List::Materials)), ((vec![0, 1], vec![]), vec![1]));
+    h.state_mut().pick_vertices([1, 2]);
+    h.run();
+    with(h, "Выбрать из ячейки 1", Modifiers::SHIFT);
+    assert_eq!(now(h).0, [0, 1, 2]);
+    with(h, "Выбрать из ячейки 1", Modifiers::COMMAND);
+    assert_eq!(now(h).0, [2]);
+    // Пустой выбор ячейку не трогает, а с Ctrl очищает.
+    h.state_mut().pick_vertices([]);
+    h.run();
+    press(h, Role::Button, "Запомнить в ячейку 1");
+    assert!(ready(h, 1) && !ready(h, 2));
+    with(h, "Запомнить в ячейку 1", Modifiers::COMMAND);
+    assert!(!ready(h, 1));
+}
+
+/// Окно отражения весов помнит вершины и число последнего законченного расчёта.
+#[test]
+fn the_weight_mirror_window_takes_its_vertices_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture =
+        Fixture::with("отражение-окно", |p| p.vertices[1].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let at = pmx(h).vertices[1].position;
+    let other = pmx(h).vertices.iter().position(|v| v.position[0] == -at[0] && v.position[1] == at[1]).unwrap();
+    h.state_mut().pick_vertices([other]);
+    run(h, "Отразить веса");
+    assert!(!blocked(h, Role::Button, "Отмена"));
+    shot(h, "отражение-окно");
+    // Закрытое без расчёта окно набранного не помнит.
+    fill(h, "Число соседей", "3");
+    h.get_by_label("Close window").click();
+    h.run();
+    run(h, "Отразить веса");
+    assert_eq!(value(h, "Число соседей"), "1");
+    fill(h, "Число соседей", "2");
+    // Выбор, сменившийся при открытом окне, расчёта не меняет.
+    h.state_mut().pick_vertices([1]);
+    press_now(h, "Пуск");
+    for _ in 0..200 {
+        h.step();
+        if h.query_by_label("Пуск").is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run();
+    assert_ne!(pmx(h).vertices[other].skinning, Skinning::Bdef1 { bone: 0 });
+    assert_eq!(pmx(h).vertices[1].skinning, Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    run(h, "Отразить веса");
+    assert_eq!(value(h, "Число соседей"), "2");
+}
+
+/// Отчёт собирается при открытии окна и по кнопкам, а не за каждой правкой.
+#[test]
+fn the_check_window_prints_the_report_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отчёт", |p| {
+        p.bones[1].name = p.bones[0].name.clone();
+        p.textures = vec!["рядом.png".into(), "нет.png".into()];
+        (p.materials[0].texture, p.materials[1].texture) = (0, 1);
+    });
+    std::fs::write(fixture.dir.join("рядом.png"), "есть").unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Проверка модели");
+    shot(h, "отчёт");
+    let text = value(h, "Замечания");
+    for part in [
+        "■ Формат\nДобавочных UV: 0 | ... ○ OK\n\n■ Модель\n",
+        "Без текстуры : 1 | ... × Надо исправить текстуру у материалов.\n(1)\n",
+        "Одинаковых имён : 1 | ... × Надо исправить одинаковые имена костей.\n(1)\n",
+        "\n■ Привязки\n",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    // Окно открывается больше своей основы 454×411: OK стоит у правого нижнего угла.
+    let place = h.get_by_role_and_label(Role::TextInput, "Замечания").rect().min;
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect().min - place;
+    assert!(ok.x > 440.0 && ok.y > 430.0, "{ok:?}");
+
+    h.state_mut().select(List::Bones, Some(1));
+    h.run();
+    press(h, Role::Button, "Кости: Удалить");
+    assert_eq!(value(h, "Замечания"), text, "до кнопки отчёт прежний");
+    press(h, Role::Button, "Проверить");
+    let after = value(h, "Замечания");
+    assert!(after != text && after.contains("Количество : 1 | ... ○ OK"), "{after}");
+    press(h, Role::Button, "○");
+    let bad = value(h, "Замечания");
+    assert!(!bad.contains("○") && !bad.contains("■ Формат") && bad.contains("Без текстуры : 1"), "{bad}");
+    press(h, Role::Button, "×");
+    assert!(!value(h, "Замечания").contains("×"));
+}

@@ -15,7 +15,22 @@ fn flipped(p: [f32; 3]) -> Vec3 {
     Vec3::new(-p[0], p[1], p[2])
 }
 
-/// Парная кость каждой кости; средние кости — пара самим себе.
+/// Имя парной кости. Старый редактор меняет только 左 и 右, стоящие первыми или последними.
+fn other_name(name: &str) -> Option<String> {
+    let other = |c: char| match c {
+        '左' => Some('右'),
+        '右' => Some('左'),
+        _ => None,
+    };
+    let (first, last) = (name.chars().next()?, name.chars().next_back()?);
+    if let Some(new) = other(first) {
+        return Some(format!("{new}{}", &name[first.len_utf8()..]));
+    }
+    other(last).map(|new| format!("{}{new}", &name[..name.len() - last.len_utf8()]))
+}
+
+/// Парная кость каждой кости; кость с другим именем — пара самой себе,
+/// а из костей с одинаковым именем — первая.
 fn pairs(pmx: &Pmx) -> Vec<Option<i32>> {
     let by_name: HashMap<&str, usize> = pmx.bones.iter().enumerate().rev().map(|(i, b)| (b.name.as_str(), i)).collect();
     let near = |own: usize| {
@@ -24,9 +39,9 @@ fn pairs(pmx: &Pmx) -> Vec<Option<i32>> {
         let far = others.map(|(i, b)| (i, Vec3::from(b.position).distance_squared(place)));
         far.filter(|(_, d)| *d < NEAR_BONE).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     };
-    let pair = |(i, bone): (usize, &mmd_format::pmx::Bone)| match crate::ops::mesh::other_side(&bone.name) {
+    let pair = |(i, bone): (usize, &mmd_format::pmx::Bone)| match other_name(&bone.name) {
         Some(name) => by_name.get(name.as_str()).copied().or_else(|| near(i)),
-        None => Some(i),
+        None => by_name.get(bone.name.as_str()).copied(),
     };
     pmx.bones.iter().enumerate().map(|b| pair(b).map(|i| i as i32)).collect()
 }
@@ -170,6 +185,14 @@ mod tests {
         let (_, Skinning::Bdef2 { bones, weight }) = two[0] else { panic!("две кости: {two:?}") };
         assert_eq!(bones, [2, 0]);
         assert!((weight - (0.75 + 0.25) / 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn only_japanese_sides_at_the_ends_of_a_name_are_swapped() {
+        let bone = |name: &str| Bone { name: name.into(), ..Bone::default() };
+        let names = ["左腕", "右腕", "Arm_L", "Arm_R", "腕左", "腕右", "中左中", "中右中", "ひじ", "ひじ"];
+        let p = Pmx { bones: names.map(bone).to_vec(), ..Pmx::default() };
+        assert_eq!(pairs(&p), [1, 0, 2, 3, 5, 4, 6, 7, 8, 8].map(Some));
     }
 
     #[test]

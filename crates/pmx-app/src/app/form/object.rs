@@ -9,7 +9,6 @@ use pmx_render::glam::{Quat, Vec2, Vec3};
 use super::tool::{self, drop_menu, sub, tool};
 use super::*;
 use crate::app::legacy::menu_row;
-use crate::sets::SelectionSet;
 use crate::settings::OldMode;
 
 /// Что делает ручка, которую тянут. Номер — ось; 3 — плоскость экрана или все оси сразу.
@@ -30,6 +29,20 @@ enum Act {
 enum Grabbed {
     Object(Taken),
     Uv(Vec<UvGrab>, Vec2),
+}
+
+/// Ячейка памяти: выбранное в 3D-виде вместе с точками анкеров.
+struct Kept {
+    taken: guide::Taken,
+    points: Points,
+}
+
+type Points = std::collections::BTreeSet<(usize, usize)>;
+
+impl Kept {
+    fn is_empty(&self) -> bool {
+        self.taken.iter().all(Vec::is_empty) && self.points.is_empty()
+    }
 }
 
 struct Held {
@@ -83,7 +96,7 @@ pub(in crate::app) struct Object {
     uv_auto: bool,
     bounds: UvBounds,
     mirror: Mirror,
-    memory: [Option<SelectionSet>; 5],
+    memory: [Option<Kept>; 5],
     held: Option<Held>,
     serial: u64,
     /// Как всё было показано до режима правки вершин.
@@ -455,6 +468,9 @@ impl App {
     pub(in crate::app) fn old_object(&mut self, ctx: &egui::Context) {
         let (mut open, mut wish, mut pulled) = (true, None, None);
         let undo = [self.undo_name().is_some(), self.redo_name().is_some()];
+        let shown = self.view_kinds();
+        let points = if self.anchors.pick { self.anchors.chosen.clone() } else { Points::new() };
+        let mut chosen = None;
         let Some(model) = &mut self.model else { return };
         let (shape, d) = (&mut self.form.object, &mut self.dialogs);
         tool(ctx, t!("Параметры объекта"), vec2(194.0, 327.0), &mut open, |f| {
@@ -474,9 +490,12 @@ impl App {
             if f.toggle(88.0, 218.0, 95.0, 22.0, t!("Фиксировать"), shape.mirror.fixed.is_some()) {
                 wish = Some(Wish::Fix);
             }
-            memory(f, shape, model);
+            chosen = memory(f, shape, model, &shown, &points);
         });
         self.dialogs.object = open;
+        if let Some(points) = chosen {
+            self.choose_known_points(points);
+        }
         if let Some((act, pull)) = pulled {
             self.pulled(act, pull);
         }
@@ -787,7 +806,9 @@ fn sheet(f: &mut Form<'_>, shape: &mut Object, pulled: &mut Pulled, wish: &mut O
     f.numbers(&names, &places, &mut shape.uv_origin, &[!shape.uv_auto; 2]);
 }
 
-fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel) {
+/// `shown` — виды, чьи кнопки нажаты, `points` — выбранные точки анкеров. Возвращает точки, которые надо выбрать.
+fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel, shown: &[Tab], points: &Points) -> Option<Points> {
+    let mut chosen = None;
     f.group(11.0, 248.0, 162.0, 72.0, t!("Ячейки памяти"));
     f.label(22.0, 269.0, 28.0, t!("Зап."));
     f.label(22.0, 294.0, 28.0, t!("Чт."));
@@ -800,12 +821,11 @@ fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel) {
         let ink = if shape.memory[n].is_some() { Color32::BLACK } else { Color32::from_gray(109) };
         f.c.ui.painter().text(place.center(), Align2::CENTER_CENTER, &sign, font(11.5), ink);
         if button.clicked() {
-            let set = SelectionSet::take(model, sign.clone());
-            let held = f.c.ui.input(|i| i.modifiers.command);
+            let now = Kept { taken: guide::collect(model, shown), points: points.clone() };
             // Пустое запоминается только с Ctrl: так ячейку очищают.
-            if set.count() > 0 {
-                shape.memory[n] = Some(set);
-            } else if held {
+            if !now.is_empty() {
+                shape.memory[n] = Some(now);
+            } else if f.c.ui.input(|i| i.modifiers.command) {
                 shape.memory[n] = None;
             }
         }
@@ -820,7 +840,15 @@ fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel) {
                 (_, true) => SelectMode::Remove,
                 _ => SelectMode::Replace,
             };
-            set.apply(model, mode);
+            let mut taken = guide::joined(&guide::collect(model, shown), set.taken.clone(), mode);
+            guide::trim(&mut taken, model.doc.pmx());
+            guide::choose(model, taken.map(Some));
+            chosen = Some(match mode {
+                SelectMode::Replace => set.points.clone(),
+                SelectMode::Add => points | &set.points,
+                SelectMode::Remove => points - &set.points,
+            });
         }
     }
+    chosen
 }

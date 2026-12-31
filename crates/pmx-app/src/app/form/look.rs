@@ -65,6 +65,10 @@ impl App {
     }
 
     /// «Параметры тени».
+    pub(in crate::app) fn close_old_shadow(&mut self) {
+        self.form.look.shadow = false;
+    }
+
     pub(in crate::app) fn old_shadow_ui(&mut self, ctx: &egui::Context) {
         if !self.form.look.shadow || !self.legacy() {
             return;
@@ -154,7 +158,13 @@ impl App {
                     self.error = Some(e.to_string());
                 }
             }
-            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| a.store_settings()),
+            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| {
+                match &mut a.second_view {
+                    // У добавочного окна стандартный показ свой, а файл настроек — у главного.
+                    Some(second) => second.store = true,
+                    None => a.store_settings(),
+                }
+            }),
             4 => {
                 *self.settings.show_mut() = Display::classic();
                 (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);
