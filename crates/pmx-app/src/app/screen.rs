@@ -674,6 +674,13 @@ impl App {
 
     /// Выполнить действие кнопки над списком.
     pub(super) fn list_action(&mut self, list: List, action: ListAction) {
+        if (list, action) == (List::Materials, ListAction::Remove) && self.legacy() {
+            let morphs = self.drop_materials();
+            if morphs > 0 {
+                self.result(t!("{} удалены из морфа.", morphs));
+            }
+            return;
+        }
         let Some(model) = &mut self.model else { return };
         let (one, several) = match list {
             List::Textures => (t!("текстуру"), t!("текстуры")),

@@ -183,6 +183,19 @@ pub fn shade_on(painter: &egui::Painter, rect: Rect, (top, bottom): Shade) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// Ширина полосы прокрутки списков и полей.
+pub const BAR: f32 = 13.0;
+
+/// Полоса прокрутки Windows: серая ручка на светлом.
+pub fn windows_bar(ui: &mut Ui) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: BAR, bar_inner_margin: 0.0, ..egui::style::ScrollStyle::solid() };
+    ui.visuals_mut().extreme_bg_color = Color32::from_gray(240);
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, shade) in [(&mut widgets.inactive, 205), (&mut widgets.hovered, 166), (&mut widgets.active, 96)] {
+        (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
+    }
+}
+
 /// Подпись, ужатая по ширине: у кнопок MMD размеры постоянные, а слова на других языках длиннее.
 pub fn fit(ui: &Ui, text: &str, font: FontId, width: f32) -> FontId {
     let wide = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::BLACK).size().x;
@@ -604,14 +617,7 @@ impl<'a, C> Classic<'a, C> {
         let mut child = self.ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.ui.clip_rect()));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        // Полоса прокрутки Windows: серая ручка на светлом.
-        child.spacing_mut().scroll =
-            egui::style::ScrollStyle { bar_width: 13.0, bar_inner_margin: 0.0, ..egui::style::ScrollStyle::solid() };
-        child.visuals_mut().extreme_bg_color = Color32::from_gray(240);
-        let widgets = &mut child.visuals_mut().widgets;
-        for (state, shade) in [(&mut widgets.inactive, 205), (&mut widgets.hovered, 166), (&mut widgets.active, 96)] {
-            (state.bg_fill, state.corner_radius) = (Color32::from_gray(shade), CornerRadius::ZERO);
-        }
+        windows_bar(&mut child);
         let mut asked = None;
         let (mut doubled, mut pressed) = (None, false);
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {

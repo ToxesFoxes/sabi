@@ -107,6 +107,10 @@ pub(super) struct FormState {
     keep_normals: bool,
     /// Окружение меняется вместе с основным цветом.
     sync_ambient: bool,
+    /// Материал, показанный последним: без выбора его поля остаются на экране.
+    material: Option<model::Shown>,
+    /// Что выбирали в списке «Обычный toon». За материалом он не следует.
+    toon: Option<usize>,
     /// Что добавляют в рамку и по каким признакам отбирают.
     add_morph: Option<usize>,
     add_bone: Option<usize>,
@@ -300,6 +304,11 @@ fn copied_vector() -> egui::Id {
     egui::Id::unique("скопированный ряд чисел")
 }
 
+/// Подпись ряда закрытых полей, который ждёт вставки из буфера.
+fn closed_row() -> egui::Id {
+    egui::Id::unique("закрытый ряд ждёт вставки")
+}
+
 /// Запомнить ряд чисел для «Вставить вектор» и положить его в буфер обмена.
 fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
     ctx.copy_text(values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","));
@@ -464,6 +473,7 @@ impl Form<'_> {
     fn cells(&mut self, cells: &[Cell], scale: f32, written: &dyn Fn(f32) -> String) -> Option<Typed> {
         let mut typed = Typed::default();
         let mut first = None;
+        self.paste_closed(cells, scale, &mut typed);
         let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
             let (rect, text) = (self.at(*x, *y, *w, 20.0), self.shown(written(value * scale)));
@@ -486,13 +496,40 @@ impl Form<'_> {
         let values: Vec<f32> = cells.iter().map(|c| c.value).collect();
         let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
         if let (Some(tag), Some((field, text))) = (self.tag.take().filter(|t| self.on && open(t)), first) {
-            self.vector_menu(&tag, &field, &text, &values, scale, &mut typed);
+            self.vector_menu(&tag, (&field, &text, cells[0].on), &values, scale, &mut typed);
         }
         typed.0.iter().any(Option::is_some).then_some(typed)
     }
 
+    /// Ряд из буфера для полей, закрытых для ввода: меню у их подписи действует и тогда.
+    fn paste_closed(&self, cells: &[Cell], scale: f32, typed: &mut Typed) {
+        let Some(tag) = self.tag.as_ref().filter(|_| self.on && cells.first().is_some_and(|c| !c.on)) else { return };
+        let ui = &*self.c.ui;
+        let Some(text) =
+            ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(text.clone()) } else { None }))
+        else {
+            return;
+        };
+        let mine = ui.data(|d| d.get_temp::<egui::Id>(closed_row())) == Some(tag.id);
+        let numbers = typed_numbers(&text);
+        if !mine || numbers.is_empty() {
+            return;
+        }
+        ui.data_mut(|d| d.remove::<egui::Id>(closed_row()));
+        for (n, (cell, place)) in cells.iter().zip(&mut typed.0).enumerate() {
+            *place = Some(numbers.get(n).map_or(cell.value, |v| v / scale));
+        }
+    }
+
     /// Меню правой кнопки у подписи ряда чисел: скопировать и вставить их все сразу.
-    fn vector_menu(&self, tag: &egui::Response, field: &egui::Response, text: &str, values: &[f32], scale: f32, typed: &mut Typed) {
+    fn vector_menu(
+        &self,
+        tag: &egui::Response,
+        (field, text, open): (&egui::Response, &str, bool),
+        values: &[f32],
+        scale: f32,
+        typed: &mut Typed,
+    ) {
         use super::legacy::menu_row;
         let ctx = field.ctx.clone();
         // Своё имя: у выпадающего списка и образца цвета по левой кнопке открывается другое.
@@ -520,7 +557,11 @@ impl Form<'_> {
             ui.separator();
             // Текст из буфера попадает в первое поле, а оттуда расходится по всему ряду.
             if menu_row(ui, "Вставить из буфера|L", "", None, true).clicked() {
-                self.c.enter_field(field, text);
+                if open {
+                    self.c.enter_field(field, text);
+                } else {
+                    ctx.data_mut(|d| d.insert_temp(closed_row(), tag.id));
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
             }
@@ -579,6 +620,35 @@ impl Form<'_> {
 
     /// Поле с несколькими строками.
     fn area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let (response, text) = self.paper(name, rect, value, false);
+        (response.changed() && self.on).then_some(text)
+    }
+
+    /// То же с полосой прокрутки, которая видна всегда.
+    fn long_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let (response, text) = self.paper(name, rect, value, true);
+        (response.changed() && self.on).then_some(text)
+    }
+
+    /// Поле с полосой прокрутки, которое отдаёт набранное, только когда из него вышли.
+    fn late_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
+        let draft = sabi_ui::classic::own(self.c.ui.ctx(), ("черновик", name));
+        let kept: Option<String> = self.c.ui.data(|d| d.get_temp(draft));
+        let (response, text) = self.paper(name, rect, kept.as_deref().unwrap_or(value), true);
+        if response.lost_focus() {
+            self.c.ui.data_mut(|d| d.remove::<String>(draft));
+            let cancelled = self.c.ui.input(|i| i.key_pressed(egui::Key::Escape));
+            return kept.filter(|t| !cancelled && self.on && t != value);
+        }
+        if response.has_focus() {
+            self.c.editing = true;
+            self.c.typed |= text != value;
+            self.c.ui.data_mut(|d| d.insert_temp(draft, text));
+        }
+        None
+    }
+
+    fn paper(&mut self, name: &str, rect: Rect, value: &str, bar: bool) -> (egui::Response, String) {
         let painter = self.c.ui.painter();
         let sheet = self.sheet.unwrap_or(Color32::WHITE);
         painter.rect(rect, 0.0, sheet, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
@@ -587,12 +657,20 @@ impl Form<'_> {
         child.set_clip_rect(inner.intersect(self.c.ui.clip_rect()));
         let mut text = value.to_owned();
         let on = self.live();
-        let response = egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        if bar {
+            // Когда всё помещается, на месте полосы пустой жёлоб.
+            let lane = Rect::from_min_max(pos2(inner.right() - sabi_ui::classic::BAR, inner.top()), inner.max);
+            child.painter().rect_filled(lane, 0.0, Color32::from_gray(240));
+            sabi_ui::classic::windows_bar(&mut child);
+            area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        }
+        let response = area.show(&mut child, |ui| {
             let edit = egui::TextEdit::multiline(&mut text)
                 .font(font(11.5))
                 .text_color(Color32::BLACK)
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(3, 2)));
-            ui.add_enabled(on, edit.desired_width(f32::INFINITY).min_size(inner.size()))
+            ui.add_enabled(on, edit.desired_width(f32::INFINITY).min_size(vec2(0.0, inner.height())))
         });
         let response = response.inner;
         self.c.stop(on, rect, response.id, sabi_ui::classic::Take::Text);
@@ -601,7 +679,7 @@ impl Form<'_> {
             info.label = Some(name.to_owned());
             info
         });
-        (response.changed() && self.on).then_some(text)
+        (response, text)
     }
 
     /// Поле «номер», счётчик строк, список и кнопки под ним. `left` — у левого края страницы.
@@ -969,7 +1047,7 @@ impl App {
             Tab::Info => model::info(&mut form, model, state, &mut wishes),
             Tab::Vertices => model::vertices(&mut form, model, state, index, sum),
             Tab::Faces => model::faces(&mut form, model, state, index),
-            Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited, &mut wishes),
+            Tab::Materials => model::material(&mut form, model, state, index, limited, &mut wishes),
             Tab::Bones => skeleton::bone(&mut form, model, state, index, marks, &mut wishes),
             Tab::Morphs => skeleton::morph(&mut form, model, state, index, &mut wishes),
             Tab::Frames => skeleton::frame(&mut form, model, state, index, &mut wishes),

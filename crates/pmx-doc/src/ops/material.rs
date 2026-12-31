@@ -101,6 +101,23 @@ pub fn merge(pmx: &mut Pmx, indices: &[usize]) -> Option<Remap> {
     batch::fold_materials(pmx, &leader)
 }
 
+/// Удалить материалы вместе с морфами, которые от этого опустели. Возвращает, куда попали материалы и морфы.
+pub fn remove_with_morphs(pmx: &mut Pmx, indices: &[usize]) -> (Remap, Remap) {
+    let rows = |pmx: &Pmx| -> Vec<usize> {
+        let count = |m: &Morph| match &m.offsets {
+            MorphOffsets::Vertex(rows) => rows.len(),
+            MorphOffsets::Uv { offsets, .. } => offsets.len(),
+            MorphOffsets::Material(rows) => rows.len(),
+            _ => 0,
+        };
+        pmx.morphs.iter().map(count).collect()
+    };
+    let before = rows(pmx);
+    let (map, _) = remove(pmx, List::Materials, indices);
+    let emptied: Vec<usize> = before.iter().zip(rows(pmx)).enumerate().filter(|(_, (a, b))| **a > 0 && *b == 0).map(|(i, _)| i).collect();
+    (map, remove(pmx, List::Morphs, &emptied).0)
+}
+
 /// Что копировать вместе с материалом.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Copy {
@@ -247,6 +264,28 @@ mod tests {
         assert_eq!(pmx.faces, [0, 1, 2, 6, 7, 8, 3, 4, 5]);
         assert_eq!((map.of(1), tinted(&pmx)), (Some(1), 0));
         assert!(merge(&mut pmx, &[1]).is_none());
+    }
+
+    #[test]
+    fn morphs_left_empty_go_with_the_materials() {
+        let mut pmx = model();
+        let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+        pmx.morphs.insert(0, morph("пустой", MorphOffsets::Vertex(Vec::new())));
+        let both = [0, 4].map(|vertex| VertexOffset { vertex, offset: [1.0; 3] }).to_vec();
+        pmx.morphs.push(morph("оба", MorphOffsets::Vertex(both)));
+        let group = [1, 2, 3].map(|morph| GroupOffset { morph, ratio: 1.0 }).to_vec();
+        pmx.morphs.push(morph("группа", MorphOffsets::Group(group)));
+        let items = [1, 2, 3].map(FrameItem::Morph).to_vec();
+        pmx.display_frames.push(DisplayFrame { name: "表情".into(), name_en: "Exp".into(), special: true, items });
+
+        let (map, morphs) = remove_with_morphs(&mut pmx, &[1, 2]);
+        assert_eq!((map.new_len(), pmx.materials.len(), pmx.vertices.len()), (1, 1, 3));
+        // Пустой и раньше остаётся; уходят сдвиг второго материала и цвет третьего.
+        assert_eq!(pmx.morphs.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["пустой", "оба", "группа"]);
+        assert_eq!((morphs.of(1), morphs.of(2), morphs.of(3)), (None, None, Some(1)));
+        let MorphOffsets::Group(rows) = &pmx.morphs[2].offsets else { panic!() };
+        assert_eq!(rows.iter().map(|r| r.morph).collect::<Vec<_>>(), [1]);
+        assert_eq!(pmx.display_frames[0].items, [FrameItem::Morph(1)]);
     }
 
     #[test]

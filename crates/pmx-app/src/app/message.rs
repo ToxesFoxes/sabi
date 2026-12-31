@@ -82,6 +82,11 @@ impl App {
         self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
     }
 
+    /// То же с заголовком «Отчёт».
+    pub(super) fn report(&mut self, text: impl Into<String>) {
+        self.post(Message { title: t!("Отчёт"), text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
+    }
+
     /// Вопрос «да — нет». Новый вид ни о чём таком не спрашивает: там всё отменяется.
     pub(super) fn confirm(&mut self, text: impl Into<String>, ctx: &egui::Context, then: impl FnOnce(&mut App, &egui::Context) + 'static) {
         if !self.legacy() {

@@ -80,7 +80,8 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
         List::Materials => {
             menu.extend([when(many, Do("Объединить|J", "Ctrl+J", Wish::MergeMaterials)), Line, remove(some), Line]);
             menu.extend(order(some, some));
-            menu.extend([Line, all(), Line, numbers(), Line]);
+            // Номера копируются и тогда, когда ничего не выбрано.
+            menu.extend([Line, all(), Line, Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list)), Line]);
             let copy = |title, what| Do(title, "", Wish::DuplicateMaterials(what));
             menu.extend([
                 Sub(
@@ -488,7 +489,9 @@ impl App {
                 Wish::DraftMorph => self.sculpt_morph(None),
                 Wish::Numbers(list) => {
                     let all = self.selected_all(list);
-                    ctx.copy_text(bridge::joined(&all));
+                    if !all.is_empty() {
+                        ctx.copy_text(bridge::joined(&all));
+                    }
                     self.form.copied = Some((list, all));
                 }
                 Wish::NewBone(how) => self.new_bone(how),
@@ -516,8 +519,8 @@ impl App {
                 Wish::Soft(ask) => self.soft_ask(ask, ctx),
                 Wish::Grow(by) => self.grow_window(ctx, by),
                 Wish::ShowVersion => {
-                    let version = self.document().map_or(2.0, |d| d.pmx().header.version);
-                    self.result(t!("Модель будет сохранена как PMX {}", format!("{version:.1}")));
+                    let version = self.document().map_or(2.0, |d| d.pmx().required_version());
+                    self.report(t!("При сохранении (при автовыборе) модель будет записана как PMX {}", format!("{version:.1}")));
                 }
                 Wish::FacesInCsv => self.faces_in_csv ^= true,
                 Wish::TakeMaterial(parts) if self.legacy() => {
@@ -569,7 +572,29 @@ impl App {
         true
     }
 
+    /// Удалить выбранные материалы, как старый редактор: вместе с опустевшими морфами и не выбирая ничего взамен.
+    /// Возвращает, сколько ушло морфов.
+    pub(super) fn drop_materials(&mut self) -> usize {
+        let Some(model) = &mut self.model else { return 0 };
+        let chosen = model.selection.material.all();
+        if chosen.is_empty() {
+            return 0;
+        }
+        let what = if chosen.len() > 1 { t!("материалы") } else { t!("материал") };
+        let sections = List::Materials.sections().union(List::Morphs.sections());
+        let (map, morphs) = model.doc.edit(&t!("Удалить {}", what), sections, |p| material::remove_with_morphs(p, &chosen));
+        map.apply(&mut model.hidden);
+        let before = model.morph_weights.len();
+        morphs.apply(&mut model.morph_weights);
+        // Вместе со списком материалов перечитывались списки морфов и рамок.
+        for list in [List::Materials, List::Morphs, List::Frames] {
+            model.selection.of(list).set(None);
+        }
+        before - morphs.new_len()
+    }
+
     fn merge_materials(&mut self) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.material.all();
         if chosen.len() < 2 {
@@ -578,7 +603,8 @@ impl App {
         }
         if let Some(map) = model.doc.edit("Объединить материалы", Sections::ALL, |p| material::merge(p, &chosen)) {
             map.apply(&mut model.hidden);
-            model.selection.material.set(chosen.first().copied());
+            // Старый редактор перечитывал список, и выбранным не оставалось ничего.
+            model.selection.material.set(chosen.first().copied().filter(|_| !legacy));
             self.say(t!("Объединено материалов: {}", chosen.len()));
         }
     }

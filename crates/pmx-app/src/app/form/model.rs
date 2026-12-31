@@ -14,7 +14,7 @@ pub(super) fn info(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     form.group(20.0, 11.0, 548.0, 46.0, t!("Формат"));
     // Версию выбирает сама программа или меню «Файл», здесь она только показана.
     form.label(30.0, 32.0, 73.0, t!("Версия PMX:"));
-    form.label(106.0, 32.0, 52.0, if header.is_v21() { "2.1" } else { "2.0" });
+    form.label(110.0, 32.0, 52.0, &format!("{:.2}", header.version));
     let caption = form.c.ui.interact(form.at(30.0, 32.0, 73.0, 13.0), form.c.ui.scope_id().with("версия"), egui::Sense::CLICK);
     caption.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t!("Версия PMX")));
     if caption.double_clicked() {
@@ -32,16 +32,16 @@ pub(super) fn info(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     if let Some(v) = form.combo(t!("Добавочные UV"), 500.0, 29.0, 48.0, &counts, Some(header.additional_uv_count.into())) {
         doc.edit("Число дополнительных UV", Sections::HEADER, |p| p.header.additional_uv_count = v as u8);
     }
-    form.group(20.0, 63.0, 548.0 + dx, 215.0 + form.low, t!("Модель"));
+    form.group(20.0, 63.0, 528.0 + dx, 213.0 + form.low, t!("Модель"));
     form.label(30.0, 91.0, 60.0, t!("Имя:"));
-    if let Some(v) = form.title(93.0, 88.0, 336.0 + dx, &info.name, &info.name_en, state.english) {
+    if let Some(v) = form.title(93.0, 88.0, 316.0 + dx, &info.name, &info.name_en, state.english) {
         doc.edit("Имя модели", Sections::INFO, |p| *if state.english { &mut p.info.name_en } else { &mut p.info.name } = v);
     }
-    form.language(462.0 + dx, 88.0, &mut state.english);
+    form.language(462.0 + dx, 89.0, &mut state.english);
     form.label(30.0, 118.0, 62.0, t!("Комменты:"));
     let comment = if state.english { &info.comment_en } else { &info.comment };
-    let rect = form.at(93.0, 115.0, 419.0 + dx, 150.0 + form.low);
-    if let Some(v) = form.area(t!("Комментарий"), rect, comment) {
+    let rect = form.at(93.0, 115.0, 419.0 + dx, 121.0 + form.low);
+    if let Some(v) = form.long_area(t!("Комментарий"), rect, comment) {
         let english = state.english;
         doc.edit_merged("Комментарий", Sections::INFO, u64::MAX - u64::from(english), |p| {
             *if english { &mut p.info.comment_en } else { &mut p.info.comment } = v;
@@ -77,13 +77,13 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
         set("Нормаль вершины", &mut |v| row.put(&mut v.normal));
     }
     form.group(533.0, 42.0, 95.0, 49.0, t!("Контур"));
-    form.label(537.0, 65.0, 50.0, t!("Толщина:"));
-    if let Some(n) = form.num(t!("Толщина контура вершины"), 588.0, 62.0, 36.0, v.edge_scale) {
+    form.label(535.0, 65.0, 53.0, t!("Толщина:"));
+    if let Some(n) = form.num(t!("Толщина контура вершины"), 590.0, 62.0, 25.0, v.edge_scale) {
         set("Толщина контура вершин", &mut |v| v.edge_scale = n);
     }
 
     form.group(186.0, 96.0, 442.0, 73.0, "UV");
-    form.vector(212.0, 116.0, 30.0, "UV:");
+    form.vector(215.0, 116.0, 30.0, "UV:");
     axes(form, &[261.0, 354.0], 113.0, "uv");
     if let Some(row) = form.row("UV", &[261.0, 354.0], 113.0, 70.0, &v.uv, 1.0) {
         set("Координаты UV", &mut |v| row.put(&mut v.uv));
@@ -107,8 +107,8 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
 
     form.group(186.0, 175.0, 442.0, 129.0, t!("Параметры деформации"));
     form.label(191.0, 193.0, 80.0, t!("Метод:"));
-    form.label(284.0, 192.0, 56.0, t!("Кость №"));
-    form.label(360.0, 192.0, 40.0, t!("Вес"));
+    form.label(296.0, 192.0, 74.0, t!("Кость №"));
+    form.label(376.0, 192.0, 32.0, t!("Вес"));
     // Меняется только то, что ввели, а вид привязки у каждой вершины остаётся свой.
     let mut bind = |label: &str, change: &mut dyn FnMut(&mut Places)| {
         doc.edit(label, Sections::VERTICES, |p| {
@@ -145,6 +145,7 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
     if state.sdef {
         form.part(!on || places.deform == Deform::Sdef, |form| {
             let xs = [444.0, 502.0, 560.0];
+            form.label(415.0, 218.0, 46.0, "-SDEF-");
             xs.iter().zip(["x", "y", "z"]).for_each(|(x, axis)| form.label(x + 42.0, 218.0, 12.0, axis));
             for (n, (title, value)) in ["C", "R0", "R1"].into_iter().zip(places.points).enumerate() {
                 let y = 233.0 + 21.0 * n as f32;
@@ -163,7 +164,7 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
         for (slot, bone) in places.bones.into_iter().enumerate() {
             let bone = if on { bone } else { NONE };
             let name = or_dash(item(&model.doc.pmx().bones, bone).map(|b| b.name.as_str())).to_owned();
-            form.link((411.0, 210.0 + 23.0 * slot as f32, 210.0), &name, Tab::Bones, bone);
+            form.link((415.0, 210.0 + 23.0 * slot as f32, 206.0), &name, Tab::Bones, bone);
         }
     }
 }
@@ -227,36 +228,55 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
 }
 
-/// Квадратик с картинкой; по нажатию она открывается в своём окне.
-#[allow(clippy::too_many_arguments)]
-fn picture(
-    form: &mut Form<'_>,
-    model: &OpenModel,
-    thumbs: &mut Thumbs,
-    (name, empty): (&str, Color32),
-    (x, y): (f32, f32),
-    index: i32,
-) -> bool {
+/// Закрашенный квадратик: по нажатию картинка открывается в своём окне.
+fn picture(form: &mut Form<'_>, name: &str, color: Color32, x: f32, y: f32) -> bool {
     let rect = form.at(x, y, 22.0, 22.0);
-    let on = form.on;
     let id = form.c.ui.scope_id().with(("картинка", x as i32, y as i32));
     let response = form.c.ui.interact(rect, id, egui::Sense::CLICK);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("{}: показать", name)));
-    form.c.ui.painter().rect(rect, 0.0, empty, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
-    let shown = usize::try_from(index).ok().filter(|_| on);
-    if let Some((image, _)) = shown.and_then(|i| thumbs.picture(form.c.ui.ctx(), model, i)) {
-        egui::Image::new(&image).fit_to_exact_size(rect.shrink(1.0).size()).paint_at(form.c.ui, rect.shrink(1.0));
-    }
+    form.c.ui.painter().rect(rect, 0.0, color, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
     response.clicked()
+}
+
+/// Что показывают поля материала: он сам и пути его текстуры, сферы и toon.
+#[derive(Clone)]
+pub(super) struct Shown {
+    m: Material,
+    files: [String; 3],
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        let none = Material::default();
+        let m = Material { diffuse: [0.0; 4], ambient: [0.0; 3], edge_color: [0.0; 4], specular_power: 0.0, edge_size: 0.0, ..none };
+        Self { m, files: Default::default() }
+    }
+}
+
+impl Shown {
+    fn of(p: &Pmx, m: &Material) -> Self {
+        let path = |t: i32| item(&p.textures, t).cloned().unwrap_or_default();
+        let toon = match m.toon {
+            Toon::Shared(n) => shared_name(n),
+            Toon::Texture(t) => path(t),
+        };
+        Self { m: m.clone(), files: [path(m.texture), path(m.sphere), toon] }
+    }
+}
+
+/// Имя общего toon по его номеру с нуля.
+fn shared_name(n: u8) -> String {
+    format!("toon{:02}.bmp", u32::from(n) + 1)
 }
 
 /// Образец цвета: нажатие открывает выбор.
 fn swatch(form: &mut Form<'_>, name: &str, x: f32, y: f32, color: [f32; 3]) -> Option<[f32; 3]> {
     let rect = form.at(x, y, 37.0, 19.0);
     let id = form.c.ui.scope_id().with(("образец", name));
+    let live = form.live();
     let mut next = sabi_ui::color::bytes(color);
     let response = sabi_ui::color::swatch(form.c.ui, id, rect, form.on, &mut next);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, name));
     form.c.last = Some(response.clone());
     response.changed().then(|| sabi_ui::color::shares(next))
 }
@@ -269,16 +289,17 @@ fn whole([r, g, b]: [f32; 3]) -> Typed {
 pub(super) fn material(
     form: &mut Form<'_>,
     model: &mut OpenModel,
-    thumbs: &mut Thumbs,
     state: &mut FormState,
     index: Option<usize>,
     limited: bool,
     wishes: &mut Vec<Wish>,
 ) {
     let limit = |v: f32| if limited { v.clamp(0.0, 1.0) } else { v };
-    let blank =
-        Material { diffuse: [0.0; 4], ambient: [0.0; 3], edge_color: [0.0; 4], specular_power: 0.0, edge_size: 0.0, ..Material::default() };
-    let m = index.and_then(|i| model.doc.pmx().materials.get(i)).cloned().unwrap_or(blank);
+    let p = model.doc.pmx();
+    if let Some(m) = index.and_then(|i| p.materials.get(i)) {
+        state.material = Some(Shown::of(p, m));
+    }
+    let Shown { m, files: [texture, sphere, toon] } = state.material.clone().unwrap_or_default();
     let i = index.unwrap_or(0);
     let chosen = state.chosen.clone();
     let s = Sections::MATERIALS;
@@ -292,26 +313,28 @@ pub(super) fn material(
     }
     form.language(444.0, 13.0, &mut state.english);
     form.label(500.0, 17.0, 72.0, t!("Полигонов:"));
-    form.label(576.0, 17.0, 60.0, &(m.index_count / 3).to_string());
+    form.label(580.0, 17.0, 56.0, &(m.index_count / 3).to_string());
 
-    form.group(176.0, 36.0, 452.0, 88.0, t!("Цвет"));
+    form.group(176.0, 36.0, 444.0, 88.0, t!("Цвет"));
     [(341.0, "R"), (403.0, "G"), (465.0, "B"), (593.0, "A")].iter().for_each(|(x, name)| form.bold(*x, 44.0, name));
     let sync = state.sync_ambient;
     let [r, g, b, alpha] = m.diffuse;
     let color = |form: &mut Form<'_>, doc: &mut Document, y: f32, title: &str, name: &str, value: [f32; 3], which: usize| {
         let label = ["Цвет материала", "Цвет блика", "Цвет окружения"][which];
-        let picked = swatch(form, name, 247.0, y - 1.0, value);
-        form.vector(181.0, y + 3.0, 62.0, title);
-        // Числа рассеянного цвета закрыты, пока он общий с фоновым: его берут из образца.
+        let open = which == 1 || !sync;
+        // Пока рассеянный и фоновый цвета общие, их числа закрыты: рассеянный берут из образца, а подпись действует и тогда.
+        let (square, caption) = [(-1.0, 2.0), (0.0, 3.0), (0.0, 3.0)][which];
+        let picked = form.part(which == 0 || open, |form| swatch(form, name, 247.0, y + square, value));
+        form.vector(181.0, y + caption, 62.0, title);
         let cell = |n: usize| Cell {
             name: format!("{name} {}", ["X", "Y", "Z"][n]),
             at: ([295.0, 357.0, 419.0][n], y, 60.0),
             value: value[n],
-            on: which != 0 || !sync,
+            on: open,
         };
         let mut cells: Vec<Cell> = (0..3).map(cell).collect();
         if which == 0 {
-            cells.push(Cell { name: t!("Непрозрачность").to_owned(), at: (558.0, 58.0, 62.0), value: alpha, on: true });
+            cells.push(Cell { name: t!("Непрозрачность").to_owned(), at: (558.0, 58.0, 49.0), value: alpha, on: true });
         }
         let typed = form.cells(&cells, 1.0, &number).map(|t| Typed(t.0.map(|v| v.map(limit))));
         let Some(row) = picked.map(whole).or(typed) else { return };
@@ -340,14 +363,14 @@ pub(super) fn material(
     };
     color(form, &mut model.doc, 58.0, t!("Рассеян:"), t!("Рассеянный"), [r, g, b], 0);
     color(form, &mut model.doc, 79.0, t!("Блик:"), t!("Блик"), m.specular, 1);
-    form.part(!sync, |form| color(form, &mut model.doc, 101.0, t!("Фоновый:"), t!("Фоновый"), m.ambient, 2));
+    color(form, &mut model.doc, 101.0, t!("Фоновый:"), t!("Фоновый"), m.ambient, 2);
     let doc = &mut model.doc;
-    form.label(482.0, 61.0, 74.0, t!("Прозрачность:"));
-    form.label(482.0, 82.0, 74.0, t!("Сила блика:"));
-    if let Some(v) = form.num(t!("Сила блика"), 558.0, 79.0, 62.0, m.specular_power) {
+    form.label(479.0, 61.0, 77.0, t!("Прозрачность:"));
+    form.label(479.0, 82.0, 77.0, t!("Сила блика:"));
+    if let Some(v) = form.num(t!("Сила блика"), 558.0, 79.0, 49.0, m.specular_power) {
         doc.edit("Степень блика", s, |p| p.materials[i].specular_power = v);
     }
-    if form.check(486.0, 102.0, 138.0, t!("Фоновый-Рассеян"), state.sync_ambient) {
+    if form.check(493.0, 102.0, 126.0, t!("Фоновый-Рассеян"), state.sync_ambient) {
         state.sync_ambient ^= true;
     }
 
@@ -367,7 +390,7 @@ pub(super) fn material(
     }
     let (points, lines) = (m.flags.contains(MaterialFlags::POINTS), m.flags.contains(MaterialFlags::LINES));
     let draws = [t!("Треуг."), t!("Точка"), t!("Линия")].map(str::to_owned);
-    if let Some(v) = form.combo(t!("Чем рисовать"), 332.0, 146.0, 62.0, &draws, Some(if points { 1 } else { usize::from(lines) * 2 }))
+    if let Some(v) = form.combo(t!("Чем рисовать"), 332.0, 146.0, 57.0, &draws, Some(if points { 1 } else { usize::from(lines) * 2 }))
     {
         doc.edit("Отрисовка материала", s, |p| {
             p.materials[i].flags.set(MaterialFlags::POINTS, v == 1);
@@ -383,11 +406,11 @@ pub(super) fn material(
         });
     }
     let tag = form.c.last.take();
-    form.label(512.0, 148.0, 58.0, t!("Толщина:"));
-    if let Some(v) = form.num(t!("Толщина контура"), 572.0, 145.0, 34.0, m.edge_size) {
+    form.label(520.0, 148.0, 60.0, t!("Толщина:"));
+    if let Some(v) = form.num(t!("Толщина контура"), 582.0, 145.0, 24.0, m.edge_size) {
         doc.edit("Толщина контура", s, |p| p.materials[i].edge_size = v);
     }
-    form.bold(612.0, 156.0, "A");
+    form.bold(610.0, 156.0, "A");
     form.tag = tag;
     if let Some(row) = form.row(t!("Контур"), &[415.0, 467.0, 519.0, 571.0], 170.0, 49.0, &edge, 1.0) {
         let row = Typed(row.0.map(|v| v.map(limit)));
@@ -399,25 +422,22 @@ pub(super) fn material(
         });
     }
 
-    form.group(176.0, 204.0, 452.0, 100.0, t!("Текстуры"));
+    form.group(176.0, 204.0, 452.0, 98.0, t!("Текстуры"));
     let both = s.union(Sections::TEXTURES);
-    let path = |model: &OpenModel, t: i32| item(&model.doc.pmx().textures, t).cloned().unwrap_or_default();
     form.label(181.0, 225.0, 43.0, t!("Основ.:"));
-    let old = path(model, m.texture);
-    if let Some(v) = form.slow(|f| f.line(t!("Текстура"), 225.0, 222.0, 161.0, &old)) {
+    if let Some(v) = form.slow(|f| f.line(t!("Текстура"), 225.0, 222.0, 161.0, &texture)) {
         model.doc.edit("Текстура материала", both, |p| p.materials[i].texture = texture_number(p, &v));
     }
     let blue = Color32::from_rgb(192, 255, 255);
-    if picture(form, model, thumbs, (t!("Текстура"), blue), (391.0, 221.0), m.texture) {
+    if picture(form, t!("Текстура"), blue, 391.0, 219.0) {
         wishes.push(Wish::Command("Просмотр текстуры…"));
     }
     form.label(181.0, 251.0, 43.0, t!("Сфера:"));
-    let old = path(model, m.sphere);
-    if let Some(v) = form.slow(|f| f.line(t!("Сфера"), 225.0, 249.0, 161.0, &old)) {
+    if let Some(v) = form.slow(|f| f.line(t!("Сфера"), 225.0, 249.0, 161.0, &sphere)) {
         model.doc.edit("Сфера материала", both, |p| p.materials[i].sphere = texture_number(p, &v));
     }
     let blue = Color32::from_rgb(192, 192, 255);
-    if picture(form, model, thumbs, (t!("Сфера"), blue), (391.0, 248.0), m.sphere) {
+    if picture(form, t!("Сфера"), blue, 391.0, 246.0) {
         wishes.push(Wish::Command("Просмотр сферы…"));
     }
     let modes = [t!("Откл. Сферу"), t!("Умножить"), t!("Добавить"), t!("Вычесть")].map(str::to_owned);
@@ -425,28 +445,24 @@ pub(super) fn material(
         model.doc.edit("Режим сферы", s, |p| p.materials[i].sphere_mode = SphereMode::from_byte(v as u8));
     }
     form.label(417.0, 225.0, 66.0, t!("Тун-шейдер:"));
-    let (shared, own) = match m.toon {
-        Toon::Shared(n) => (usize::from(n) + 1, -1),
-        Toon::Texture(t) => (0, t),
-    };
-    let names: Vec<String> = std::iter::once("-".to_owned()).chain((1..=10).map(|n| format!("toon{n:02}.bmp"))).collect();
-    let old = if shared > 0 { names.get(shared).cloned().unwrap_or_default() } else { path(model, own) };
-    if let Some(v) = form.slow(|f| f.line("Toon", 484.0, 222.0, 107.0, &old)) {
+    if let Some(v) = form.slow(|f| f.line("Toon", 484.0, 222.0, 107.0, &toon)) {
         model.doc.edit("Toon материала", both, |p| {
             p.materials[i].toon = shared_toon(&v).map_or_else(|| Toon::Texture(texture_number(p, &v)), Toon::Shared);
         });
     }
-    if picture(form, model, thumbs, ("Toon", Color32::from_gray(224)), (598.0, 221.0), own) {
+    if picture(form, "Toon", Color32::from_gray(224), 595.0, 219.0) {
         wishes.push(Wish::Command("Просмотр toon…"));
     }
-    if let Some(v) = form.combo(t!("Обычный toon"), 512.0, 248.0, 110.0, &names, Some(shared)) {
+    let names: Vec<String> = std::iter::once("-".to_owned()).chain((0..10).map(shared_name)).collect();
+    if let Some(v) = form.combo(t!("Обычный toon"), 512.0, 248.0, 110.0, &names, state.toon) {
+        state.toon = Some(v);
         model.doc.edit("Toon материала", s, |p| {
             p.materials[i].toon = if v == 0 { Toon::Texture(-1) } else { Toon::Shared(v as u8 - 1) };
         });
     }
     form.label(181.0, 280.0, 43.0, t!("Прим.:"));
-    let rect = form.at(225.0, 276.0, 397.0, 22.0);
-    if let Some(v) = form.area(t!("Заметка"), rect, &m.memo) {
-        model.doc.edit_merged("Заметка материала", s, 10 << 48 | i as u64, |p| p.materials[i].memo = v);
+    let rect = form.at(225.0, 277.0, 397.0, 19.0);
+    if let Some(v) = form.late_area(t!("Заметка"), rect, &m.memo) {
+        model.doc.edit("Заметка материала", s, |p| p.materials[i].memo = v);
     }
 }

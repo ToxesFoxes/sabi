@@ -236,6 +236,10 @@ fn what_is_entered_reaches_every_chosen_material() {
     row(&mut harness, "0 : ткань", false);
     row(&mut harness, "1 : кожа", true);
     fill(&mut harness, "Заметка", "шов");
+    // Примечание, как и имя, записывается, когда из поля ушли.
+    assert!(pmx(&harness).materials[..2].iter().all(|m| m.memo.is_empty()) && !is_dirty(&harness));
+    harness.get_by_role_and_label(Role::TextInput, "Имя").focus();
+    harness.run();
     assert!(pmx(&harness).materials[..2].iter().all(|m| m.memo == "шов"));
     // Имя записывается, когда из поля ушли, и достаётся тем, кто был выбран, а не новому выбору.
     fill(&mut harness, "Имя", "общее");
@@ -323,4 +327,149 @@ fn a_click_in_a_field_only_puts_the_caret() {
         left(&mut harness, field.right_center() - vec2(4.0, 0.0));
         assert_eq!(marked(&harness, "Кости: номер"), (0, 1));
     }
+}
+
+#[test]
+fn the_info_tab_names_the_version_the_model_needs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("версия-инфо", |p| {
+        p.header.version = 2.1;
+        p.info.comment = (1..90).map(|n| format!("строка {n}\n")).collect();
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    shot(&mut harness, "lists_a_info");
+    // Содержимому хватает 2.0, хотя в файле записано 2.1.
+    let caption = harness.get_by_role_and_label(Role::Label, "Версия PMX").rect().center();
+    double_click(&mut harness, caption);
+    harness.run();
+    assert!(harness.query_by_label_contains("При сохранении (при автовыборе) модель будет записана как PMX 2.0").is_some());
+    shot(&mut harness, "lists_a_version");
+}
+
+#[test]
+fn removed_materials_take_emptied_morphs_and_leave_nothing_chosen() {
+    use mmd_format::pmx::VertexOffset;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("пустые-морфы", |p| {
+        let row = VertexOffset { vertex: 3, offset: [1.0; 3] };
+        p.morphs.push(Morph { name: "край".into(), offsets: MorphOffsets::Vertex(vec![row]), ..p.morphs[0].clone() });
+        p.display_frames[1].items.push(FrameItem::Morph(1));
+        p.materials[1].memo = "шов".into();
+        p.materials.push(Material { index_count: 0, name: "сталь".into(), ..p.materials[1].clone() });
+    });
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let before = pmx(&harness).clone();
+    row(&mut harness, "1 : кожа", false);
+    material_menu(&mut harness, "1 : кожа", &["Удалить"]);
+    harness.run();
+    press(&mut harness, Role::Button, "Да");
+    assert!(harness.query_by_label_contains("1 удалены из морфа.").is_some());
+    press(&mut harness, Role::Button, "OK");
+    let p = pmx(&harness);
+    assert_eq!((p.materials.len(), p.vertices.len(), p.morphs.len()), (2, 3, 1));
+    assert_eq!(p.display_frames[1].items, [FrameItem::Morph(0)]);
+    assert!(harness.state().selected_all(List::Materials).is_empty());
+    // Поля помнят последний показанный материал, но править им нечего.
+    assert_eq!((value(&harness, "Имя"), value(&harness, "Заметка")), ("кожа".into(), "шов".into()));
+    let left = p.clone();
+    fill(&mut harness, "Блик X", "0.7");
+    assert_eq!(*pmx(&harness), left);
+    shot(&mut harness, "lists_a_none_chosen");
+    undo(&mut harness);
+    assert_eq!(*pmx(&harness), before);
+
+    // Нет опустевших морфов — нет и окна.
+    row(&mut harness, "2 : сталь", false);
+    material_menu(&mut harness, "2 : сталь", &["Удалить"]);
+    harness.run();
+    press(&mut harness, Role::Button, "Да");
+    assert!(harness.query_by_role_and_label(Role::Button, "OK").is_none());
+    row(&mut harness, "0 : ткань", false);
+    row(&mut harness, "1 : кожа", true);
+    material_menu(&mut harness, "0 : ткань", &["Объединить"]);
+    harness.run();
+    assert_eq!(pmx(&harness).materials.len(), 1);
+    assert!(harness.state().selected_all(List::Materials).is_empty());
+}
+
+#[test]
+fn the_numbers_of_no_material_can_be_copied() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("номер-без-выбора");
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "1 : кожа", false);
+    row(&mut harness, "1 : кожа", true);
+    assert!(harness.state().selected_all(List::Materials).is_empty());
+    // Меню открывается и на пустом выборе: щелчок с Ctrl снимает строку, которую выбрала правая кнопка.
+    harness.get_by_role_and_label(Role::ListBoxOption, "1 : кожа").click_secondary();
+    harness.run();
+    harness.state_mut().select(List::Materials, None);
+    harness.run();
+    let off =
+        |h: &Harness<'_, App>, title: &str| h.get_all_by_role_and_label(Role::Button, title).last().unwrap().accesskit_node().is_disabled();
+    assert!(off(&harness, "Поднять"));
+    assert!(!off(&harness, "Копировать номер"));
+}
+
+#[test]
+fn the_ambient_caption_works_while_it_follows_diffuse() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("фоновый-подпись", |p| p.materials[0].specular = [0.25, 0.5, 0.75]);
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    row(&mut harness, "0 : ткань", false);
+    press(&mut harness, Role::CheckBox, "Фоновый-Рассеян");
+    shot(&mut harness, "lists_a_material");
+    let closed = |h: &Harness<'_, App>, role, name: &str| h.get_by_role_and_label(role, name).accesskit_node().is_disabled();
+    assert!(closed(&harness, Role::TextInput, "Фоновый X") && closed(&harness, Role::Button, "Фоновый"));
+    assert!(!closed(&harness, Role::Button, "Рассеянный"));
+    let menu = |h: &mut Harness<'_, App>, caption: &str, title: &str| {
+        h.get_by_label(caption).click_secondary();
+        h.run();
+        click(h, title);
+    };
+    menu(&mut harness, "Блик:", "Копировать");
+    menu(&mut harness, "Фоновый:", "Вставить вектор");
+    assert_eq!(pmx(&harness).materials[0].ambient, [0.25, 0.5, 0.75]);
+    // Текст из буфера попадает и в закрытые поля, но только в те, чьё это меню.
+    menu(&mut harness, "Фоновый:", "Вставить из буфера");
+    harness.event(Event::Paste("0.1, 0.2, 0.3".into()));
+    harness.run();
+    assert_eq!((pmx(&harness).materials[0].ambient, pmx(&harness).materials[0].diffuse), ([0.1, 0.2, 0.3], [0.0, 0.0, 0.0, 1.0]));
+    harness.event(Event::Paste("0.9, 0.9, 0.9".into()));
+    harness.run();
+    assert_eq!(pmx(&harness).materials[0].ambient, [0.1, 0.2, 0.3]);
+}
+
+#[test]
+fn the_list_of_shared_toons_remembers_what_was_picked() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("общий-toon", |p| p.materials[1].toon = Toon::Shared(4));
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let picked = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::ComboBox, "Обычный toon").value().unwrap_or_default();
+    row(&mut harness, "1 : кожа", false);
+    assert_eq!((value(&harness, "Toon"), picked(&harness)), ("toon05.bmp".into(), String::new()));
+    pick(&mut harness, "Обычный toon", "toon03.bmp");
+    assert_eq!(pmx(&harness).materials[1].toon, Toon::Shared(2));
+    row(&mut harness, "0 : ткань", false);
+    assert_eq!((value(&harness, "Toon"), picked(&harness)), (String::new(), "toon03.bmp".into()));
+}
+
+#[test]
+fn the_vertex_tab_stands_as_in_the_original() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("вершины-вид", mixed);
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    row(&mut harness, CORNERS[3], false);
+    press(&mut harness, Role::CheckBox, "SDEF");
+    let field = |h: &Harness<'_, App>, name: &str| h.get_by_role_and_label(Role::TextInput, name).rect();
+    let (edge, first) = (field(&harness, "Толщина контура вершины"), field(&harness, "Вершина X"));
+    // Текст отступает от краёв поля на три точки.
+    assert_eq!((edge.left() - first.left(), edge.width() + 6.0), (331.0, 25.0));
+    shot(&mut harness, "lists_a_sdef");
 }
