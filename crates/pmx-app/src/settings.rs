@@ -150,6 +150,8 @@ pub struct OldShow {
     pub grid_behind: bool,
     pub grid_step: f32,
     pub smooth: bool,
+    /// Сколько точек на пиксель, когда сглаживание включено.
+    pub samples: u32,
     pub ambient: [f32; 3],
     pub normal_color: [f32; 3],
     pub chosen_normal_color: [f32; 3],
@@ -223,6 +225,7 @@ impl Default for OldShow {
             grid_behind: false,
             grid_step: 5.0,
             smooth: true,
+            samples: pmx_render::SAMPLES,
             ambient: [1.0; 3],
             normal_color: bytes(211, 211, 211),
             chosen_normal_color: bytes(255, 255, 128),

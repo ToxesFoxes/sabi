@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::gpu::{Quality, RenderTarget};
+use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, Quality, RenderTarget, SAMPLES};
 
 /// Сколько текстур пришлось уменьшить с начала работы.
 static SHRUNK: AtomicUsize = AtomicUsize::new(0);
@@ -22,10 +22,29 @@ pub fn caught<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, S
 
 type Describe = std::sync::Arc<dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> + Send + Sync>;
 
+/// Без этого wgpu разрешает сглаживание только в четыре точки, даже если видеокарта умеет больше.
+const MORE_SAMPLES: wgpu::Features = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+
 /// То же устройство, но память берётся мелкими кусками: иначе Vulkan сразу просит по четверти гигабайта про запас,
-/// а на старой видеокарте рядом ещё живут эффекты.
+/// а на старой видеокарте рядом ещё живут эффекты. Заодно открыто всё сглаживание, какое есть у видеокарты.
 pub fn frugal(usual: Describe) -> Describe {
-    std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..usual(adapter) })
+    std::sync::Arc::new(move |adapter| {
+        let usual = usual(adapter);
+        wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            required_features: usual.required_features | (adapter.features() & MORE_SAMPLES),
+            ..usual
+        }
+    })
+}
+
+/// Какое сглаживание держит это устройство: по скольку точек на пиксель, начиная с одной.
+pub fn sample_counts(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    if !device.features().contains(MORE_SAMPLES) {
+        return vec![1, SAMPLES];
+    }
+    let flags = [COLOR_FORMAT, DEPTH_FORMAT].map(|format| adapter.get_texture_format_features(format).flags);
+    [1, 2, 4, 8, 16].into_iter().filter(|n| flags.iter().all(|f| f.sample_count_supported(*n))).collect()
 }
 
 /// Дождаться, пока видеокарта закончит прошлые кадры и отпустит их память.
@@ -126,6 +145,31 @@ mod tests {
         assert!(smaller.width < size && smaller.width == smaller.height, "{}", smaller.width);
         clear(&device, &queue, &smaller);
         assert!(heard.lock().unwrap().is_empty(), "отказ пойман, а не показан");
+    }
+
+    /// Кадр с любым сглаживанием, которое обещано, рисуется без жалоб; остальное названо негодным.
+    #[test]
+    fn every_promised_sample_count_works() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let describe = frugal(Arc::new(|_| Default::default()));
+        let (device, queue) = pollster::block_on(adapter.request_device(&describe(&adapter))).unwrap();
+        let counts = sample_counts(&adapter, &device);
+        eprintln!("{counts:?}");
+        assert!(counts.starts_with(&[1]) && counts.contains(&4));
+        if adapter.features().contains(MORE_SAMPLES) {
+            let own = adapter.get_texture_format_features(COLOR_FORMAT).flags;
+            assert_eq!(counts.contains(&8), own.sample_count_supported(8));
+        }
+        for samples in counts {
+            let quality = Quality { samples, ..Default::default() };
+            let drawn = caught(&device, || {
+                crate::Renderer::with(&device, &queue, quality);
+                clear(&device, &queue, &RenderTarget::with(&device, 64, 64, quality));
+            });
+            assert_eq!(drawn, Ok(()), "{samples}");
+        }
     }
 
     #[test]

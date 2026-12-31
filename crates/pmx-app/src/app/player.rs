@@ -177,7 +177,7 @@ pub(super) enum Act {
     Edge,
     Toon(u8),
     Sphere,
-    Smooth(u8),
+    Smooth(u32),
     Shadow,
     OwnShadow,
     FloorShadow,
@@ -573,8 +573,10 @@ impl App {
             Act::Axes => self.show_grid,
             Act::Toon(kind) => kind == if show.old.toon > 2 { 1 } else { show.old.toon },
             Act::Sphere => show.old.sphere,
-            // Видеокарты рисуют либо без сглаживания, либо с четырьмя точками; остальное есть не у каждой.
-            Act::Smooth(count) => return (Some(count == if show.old.smooth { 4 } else { 0 }), matches!(count, 0 | 4)),
+            Act::Smooth(count) => {
+                let now = if show.old.smooth { show.old.samples } else { 0 };
+                return (Some(count == now), count == 0 || self.sample_counts().contains(&count));
+            }
             Act::OwnShadow => show.self_shadow,
             Act::FloorShadow => show.ground_shadow,
             Act::Bones => self.show_bones,
@@ -664,7 +666,11 @@ impl App {
             Act::Toon(kind) => self.settings.show_mut().old.toon = kind,
             Act::Sphere => self.settings.show_mut().old.sphere ^= true,
             Act::Smooth(count) => {
-                self.settings.show_mut().old.smooth = count > 0;
+                let old = &mut self.settings.show_mut().old;
+                old.smooth = count > 0;
+                if old.smooth {
+                    old.samples = count;
+                }
             }
             Act::Shadow => self.open_old_shadow(),
             Act::OwnShadow => self.settings.show_mut().self_shadow ^= true,
@@ -1087,6 +1093,8 @@ fn rgb(value: i32) -> [f32; 3] {
 }
 
 const SHADOW_SIDES: [u32; 4] = [512, 1024, 2048, 4096];
+/// Сглаживание в файле параметров: в одну точку на пиксель, в две, в четыре и так далее.
+const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
 
 impl App {
     fn write_view(&mut self, path: &Path) {
@@ -1115,7 +1123,7 @@ impl App {
             ("ViewY", show.fov.to_string()),
             ("ZNear", old.depth[0].to_string()),
             ("ZFar", old.depth[1].to_string()),
-            ("MultiSamples", if old.smooth { "FourSamples" } else { "None" }.to_owned()),
+            ("MultiSamples", SAMPLINGS[if old.smooth { old.samples.max(1).ilog2().min(4) as usize } else { 0 }].to_owned()),
             ("ToonMode", old.toon.to_string()),
             ("Sphere", old.sphere.to_string()),
             ("EdgeSize", show.edge_scale.to_string()),
@@ -1164,18 +1172,24 @@ impl App {
         let num = |name: &str, usual: f32| find(name).and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).unwrap_or(usual);
         let whole = |name: &str, usual: i32| find(name).and_then(|v| v.parse().ok()).unwrap_or(usual);
         let flag = |name: &str, usual: bool| find(name).map_or(usual, |v| v == "true" || v == "1");
+        // Чего видеокарта не держит, то не меняет сглаживания.
+        let power = find("MultiSamples").map_or(Some(2), |v| SAMPLINGS.iter().position(|name| *name == v));
+        let samples = power.map(|power| 1 << power).filter(|n| self.sample_counts().contains(n));
         let show = self.settings.show_mut();
         show.background = Some(rgb(whole("BackColor", -16_777_216)));
         show.light_color = rgb(whole("LightColor", -8_421_505));
         show.light = [num("LightDirX", 0.2), num("LightDirY", -0.8), num("LightDirZ", 0.8)];
         show.fov = num("ViewY", 45.0).clamp(1.0, 179.0);
-        show.edge_scale = num("EdgeSize", 1.0).clamp(0.0, 10.0);
+        show.edge_scale = num("EdgeSize", 1.0);
         show.self_shadow = flag("SelfShadow", false);
         show.ground_shadow = flag("FloorShadow", false);
         let old = &mut show.old;
         old.ambient = rgb(whole("AmbientColor", -1));
         old.depth = [num("ZNear", 1.0).max(1e-3), num("ZFar", 100_000.0).max(1.0)];
-        old.smooth = find("MultiSamples").is_none_or(|v| v != "None");
+        if let Some(samples) = samples {
+            old.smooth = samples > 1;
+            old.samples = samples.max(2);
+        }
         old.toon = whole("ToonMode", 1).clamp(0, 2) as u8;
         old.sphere = flag("Sphere", true);
         old.shaded = flag("MaterialType", true);

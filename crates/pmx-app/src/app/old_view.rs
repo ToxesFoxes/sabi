@@ -1235,18 +1235,31 @@ impl App {
     /// Сглаживание краёв и текстур: от него зависит весь отрисовщик.
     pub(super) fn apply_smoothing(&mut self) {
         let legacy = self.legacy();
-        let smooth = !legacy || self.settings.show().old.smooth;
+        let old = &self.settings.show().old;
+        let samples = match (legacy, old.smooth) {
+            (false, _) => pmx_render::SAMPLES,
+            (true, false) => 1,
+            // Файл мог прийти с другой видеокарты.
+            (true, true) => {
+                Some(old.samples).filter(|n| *n == pmx_render::SAMPLES || self.sample_counts().contains(n)).unwrap_or(pmx_render::SAMPLES)
+            }
+        };
         let mipmaps = !legacy || self.old.mipmaps;
-        if (smooth, mipmaps) == (self.quality.smooth, self.quality.mipmaps) {
+        if (samples, mipmaps) == (self.quality.samples, self.quality.mipmaps) {
             return;
         }
-        (self.quality.smooth, self.quality.mipmaps) = (smooth, mipmaps);
+        (self.quality.samples, self.quality.mipmaps) = (samples, mipmaps);
         self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, self.quality);
         if let Some(model) = &mut self.model {
             self.renderer.adopt(&self.gpu.device, &mut model.gpu, model.doc.pmx());
         }
         self.grid_step = 5.0;
         self.viewports.iter_mut().flatten().for_each(|v| v.asked = (0, 0));
+    }
+
+    /// Какое сглаживание держит видеокарта: по скольку точек на пиксель.
+    pub(super) fn sample_counts(&self) -> Vec<u32> {
+        pmx_render::sample_counts(&self.gpu.adapter, &self.gpu.device)
     }
 
     /// Место значков камеры в углу вида.

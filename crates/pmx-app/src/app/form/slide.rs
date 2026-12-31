@@ -1,6 +1,6 @@
 //! «Регулятор морфа» и «PoseSlider» прежнего вида.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mmd_format::vpd::{Vpd, VpdBone};
 use pmx_render::glam::{Quat, Vec3};
@@ -17,6 +17,8 @@ pub(in crate::app) struct Slides {
     top: f32,
     /// Отмеченные ползунки: вкладка и морф.
     marked: HashSet<(usize, usize)>,
+    /// Числа, набранные в полях: поле хранит их как есть, а сдвинутое ползунком — с двумя знаками.
+    typed: HashMap<String, f32>,
     poses: Between,
 }
 
@@ -150,17 +152,54 @@ impl Between {
     }
 }
 
+/// Что показать в строке с ползунком.
+struct Line<'l> {
+    key: &'l str,
+    name: &'l str,
+    value: f32,
+    marked: bool,
+    /// Можно ли двигать; галочка доступна и без этого.
+    free: bool,
+}
+
 /// Строка с галочкой, именем, ползунком и полем. Возвращает новое значение и щёлкнули ли галочку.
-fn slide(f: &mut Form<'_>, (x, y, w): (f32, f32, f32), key: &str, name: &str, value: f32, marked: bool) -> (Option<f32>, bool) {
+fn slide(f: &mut Form<'_>, (x, y, w): (f32, f32, f32), line: &Line, typed: &mut HashMap<String, f32>) -> (Option<f32>, bool) {
+    let Line { key, name, value, marked, free } = *line;
     let ticked = f.check(x + 3.0, y + 2.0, 15.0, "", marked);
     if let Some(mark) = &f.c.last {
         mark.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, marked, t!("Отметка: {}", key)));
     }
-    let ink = if f.live() { Color32::BLACK } else { Color32::from_gray(130) };
-    f.name_in(x + 24.0, y + 3.0, 96.0, name, ink);
-    let moved = f.track(&t!("Морф {}", key), (x + 121.0, y + 1.0, w - 163.0, 18.0), value.clamp(0.0, 1.0), (0.0, 1.0));
-    let typed = f.num_as(&t!("Сила: {}", key), x + w - 42.0, y, 40.0, format!("{value:.2}"));
-    (moved.map(|v| (v * 100.0).round() / 100.0).or(typed.map(|v| v.clamp(0.0, 1.0))), ticked)
+    let mut new = None;
+    f.when(free, |f| {
+        let ink = if f.live() { Color32::BLACK } else { Color32::from_gray(130) };
+        f.name_in(x + 24.0, y + 3.0, 96.0, name, ink);
+        let track = (x + 121.0, y + 1.0, w - 163.0, 18.0);
+        new = drag_or_type(f, [&t!("Морф {}", key), &t!("Сила: {}", key)], track, (x + w - 42.0, y), value, typed);
+    });
+    (new, ticked)
+}
+
+/// Ползунок от 0 до 1 и поле при нём. За края выходит только набранное в поле.
+fn drag_or_type(
+    f: &mut Form<'_>,
+    [track, field]: [&str; 2],
+    place: (f32, f32, f32, f32),
+    (x, y): (f32, f32),
+    value: f32,
+    typed: &mut HashMap<String, f32>,
+) -> Option<f32> {
+    let text = if typed.get(field) == Some(&value) { number(value) } else { format!("{value:.2}") };
+    if let Some(v) = f.track(track, place, value.clamp(0.0, 1.0), (0.0, 1.0)) {
+        typed.remove(field);
+        return Some(hundredths(v));
+    }
+    let v = f.num_as(field, x, y, 40.0, text)?;
+    typed.insert(field.to_owned(), v);
+    Some(v)
+}
+
+fn hundredths(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
 }
 
 /// Прокрутка строк: полоса справа, когда они не помещаются, и колесо мыши. Возвращает
@@ -183,16 +222,35 @@ fn scroll(f: &mut Form<'_>, name: &str, (x, y, w, h): (f32, f32, f32, f32), coun
     (top.round() as usize, fit as usize, w - 17.0)
 }
 
-/// Принадлежит ли морф вкладке: все, брови, глаза, губы, другое.
-fn on_page(page: usize, panel: pmx::MorphPanel) -> bool {
-    use pmx::MorphPanel::{Eye, Eyebrow, Mouth};
-    match page {
-        0 => true,
-        1 => panel == Eyebrow,
-        2 => panel == Eye,
-        3 => panel == Mouth,
-        _ => !matches!(panel, Eyebrow | Eye | Mouth),
+/// Морфы вкладки. На общей — все, как в модели; на остальных — те, что стоят в рамках
+/// отображения, в порядке рамок: брови, глаза, губы, другое.
+fn on_page(page: usize, p: &Pmx) -> Vec<usize> {
+    use pmx::MorphPanel::{Eye, Eyebrow, Mouth, Other};
+    let Some(panel) = page.checked_sub(1).map(|n| [Eyebrow, Eye, Mouth, Other][n.min(3)]) else {
+        return (0..p.morphs.len()).collect();
+    };
+    let mut found = Vec::new();
+    for item in p.display_frames.iter().flat_map(|frame| &frame.items) {
+        let pmx::FrameItem::Morph(index) = *item else { continue };
+        let Ok(index) = usize::try_from(index) else { continue };
+        if p.morphs.get(index).is_some_and(|m| m.panel == panel) && !found.contains(&index) {
+            found.push(index);
+        }
     }
+    found
+}
+
+/// Похож ли брошенный в окно файл на группы морфов: другие PMX Editor пропускает молча.
+fn is_group(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+        && std::fs::read(path).is_ok_and(|bytes| groups_in(&String::from_utf8_lossy(&bytes)).is_some())
+}
+
+/// Строки с группами, если это файл с ними.
+fn groups_in(text: &str) -> Option<std::str::Lines<'_>> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    lines.next().filter(|l| *l == GROUPS)?;
+    Some(lines)
 }
 
 #[derive(Clone, Copy)]
@@ -267,13 +325,14 @@ impl App {
                 s.top = 0.0;
             }
             let morphs = &model.doc.pmx().morphs;
-            let shown: Vec<usize> = (0..morphs.len()).filter(|i| on_page(s.page, morphs[*i].panel)).collect();
+            let shown = on_page(s.page, model.doc.pmx());
             let area = (7.0, 51.0, size.x - 14.0, size.y - 58.0);
             let (first, fit, w) = scroll(f, "ползунки морфов", area, shown.len(), &mut s.top);
             for (row, morph) in shown.into_iter().skip(first).take(fit).enumerate() {
                 let (name, own) = (&morphs[morph].name, (s.page, morph));
                 let value = model.morph_weights.get(morph).copied().unwrap_or(0.0);
-                let (new, ticked) = slide(f, (7.0, 51.0 + ROW * row as f32, w), name, name, value, s.marked.contains(&own));
+                let line = Line { key: name, name, value, marked: s.marked.contains(&own), free: true };
+                let (new, ticked) = slide(f, (7.0, 51.0 + ROW * row as f32, w), &line, &mut s.typed);
                 if ticked && !s.marked.remove(&own) {
                     s.marked.insert(own);
                 }
@@ -286,10 +345,13 @@ impl App {
         self.dialogs.morphs = open;
         if let Some((morph, v)) = moved {
             self.enter_pose();
-            let all = if marked.contains(&morph) { marked.clone() } else { vec![morph] };
-            all.into_iter().for_each(|m| self.set_morph_weight(m, v));
+            if marked.contains(&morph) {
+                marked.iter().for_each(|m| self.set_morph_weight(*m, hundredths(v)));
+            } else {
+                self.set_morph_weight(morph, v);
+            }
         }
-        if let Some(path) = dropped {
+        if let Some(path) = dropped.filter(|path| is_group(path)) {
             self.load_morph_group(&path);
         }
         let files = || sabi_ui::files::FileDialog::new().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
@@ -305,8 +367,7 @@ impl App {
                 let s = &mut self.form.slides;
                 s.marked.retain(|m| m.0 != page);
                 if on {
-                    let morphs = model.doc.pmx().morphs.iter().enumerate();
-                    s.marked.extend(morphs.filter(|(_, m)| on_page(page, m.panel)).map(|(i, _)| (page, i)));
+                    s.marked.extend(on_page(page, model.doc.pmx()).into_iter().map(|i| (page, i)));
                 }
             }
             Some(MorphWish::Load) => {
@@ -332,11 +393,11 @@ impl App {
 
     /// Имена отмеченных морфов: по строке на вкладку.
     fn morph_group(&self) -> String {
-        let morphs = self.model.as_ref().map_or(&[][..], |m| &m.doc.pmx().morphs);
+        let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return String::new() };
         let marked = &self.form.slides.marked;
         let line = |page: usize| {
-            let own = morphs.iter().enumerate().filter(|(i, m)| marked.contains(&(page, *i)) && !m.name.is_empty());
-            own.map(|(_, m)| m.name.as_str()).collect::<Vec<_>>().join(",")
+            let own = on_page(page, p).into_iter().filter(|i| marked.contains(&(page, *i)));
+            own.map(|i| p.morphs[i].name.as_str()).filter(|name| !name.is_empty()).collect::<Vec<_>>().join(",")
         };
         let lines: Vec<String> = std::iter::once(GROUPS.to_owned()).chain((0..5).map(line)).collect();
         lines.join("\r\n") + "\r\n"
@@ -349,18 +410,17 @@ impl App {
             return;
         };
         let text = String::from_utf8_lossy(&bytes);
-        let mut lines = text.trim_start_matches('\u{feff}').lines();
-        if lines.next() != Some(GROUPS) {
+        let Some(lines) = groups_in(&text) else {
             self.error = Some(t!("В файле не найдены группы.").to_owned());
             return;
-        }
-        let morphs = &model.doc.pmx().morphs;
+        };
+        let p = model.doc.pmx();
         let marked = &mut self.form.slides.marked;
         marked.clear();
         for (page, line) in lines.take(5).enumerate() {
             let names: HashSet<&str> = line.split(',').filter(|n| !n.is_empty()).collect();
-            let own = morphs.iter().enumerate().filter(|(_, m)| on_page(page, m.panel) && names.contains(m.name.as_str()));
-            marked.extend(own.map(|(i, _)| (page, i)));
+            let own = on_page(page, p).into_iter().filter(|i| names.contains(p.morphs[*i].name.as_str()));
+            marked.extend(own.map(|i| (page, i)));
         }
     }
 
@@ -370,14 +430,15 @@ impl App {
         }
         let (undo, redo) = (self.undo_name().is_some(), self.redo_name().is_some());
         let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return };
-        let poses = &mut self.form.slides.poses;
+        let Slides { poses, typed, .. } = &mut self.form.slides;
         let (mut open, mut wish, mut moved, mut dropped) = (true, None, false, None);
         let title = match &poses.path {
             Some(path) => format!("PoseSlider - {}", path.file_stem().unwrap_or_default().to_string_lossy()),
             None => "PoseSlider".to_owned(),
         };
-        let least = vec2(284.0, 378.0);
-        stretch_as(ctx, "PoseSlider", &title, (least, least), None, &mut open, |f, size| {
+        // Меньше всего окно с рамкой — 300 на 200.
+        let sizes = (vec2(284.0, 378.0), vec2(284.0, 161.0));
+        stretch_as(ctx, "PoseSlider", &title, sizes, None, &mut open, |f, size| {
             use PoseWish::*;
             let file = [
                 Item::Row("Открыть|O", "", None, true, Open),
@@ -424,11 +485,9 @@ impl App {
                 }
             }
             dropped = files.map(|path| (path, over));
-            if let Some(v) = f.track(t!("От А до Б"), (67.0, 42.0, size.x - 176.0, 18.0), poses.master, (0.0, 1.0)) {
-                (poses.master, moved) = ((v * 100.0).round() / 100.0, true);
-            }
-            if let Some(v) = f.num_as(t!("От А до Б"), size.x - 108.0, 41.0, 40.0, format!("{:.2}", poses.master)) {
-                (poses.master, moved) = (v.clamp(0.0, 1.0), true);
+            let track = (67.0, 42.0, size.x - 176.0, 18.0);
+            if let Some(v) = drag_or_type(f, [t!("От А до Б"); 2], track, (size.x - 108.0, 41.0), poses.master, typed) {
+                (poses.master, moved) = (v, true);
             }
             let rect = f.at(11.0, 80.0, size.x - 22.0, size.y - 90.0);
             f.c.ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
@@ -443,7 +502,10 @@ impl App {
                 let name = if known { format!("{sign}{}", part.name) } else { format!("△({sign}{})", part.name) };
                 f.when(known, |f| {
                     let at = (12.0, 81.0 + ROW * row as f32, w);
-                    let (new, ticked) = slide(f, at, &t!("поза, {}", part.name), &name, part.share, part.marked);
+                    // Своим ползунком ходит только отмеченная строка.
+                    let key = t!("поза, {}", part.name);
+                    let line = Line { key: &key, name: &name, value: part.share, marked: part.marked, free: part.marked };
+                    let (new, ticked) = slide(f, at, &line, typed);
                     part.marked ^= ticked;
                     if let Some(v) = new {
                         (part.share, moved) = (v, true);

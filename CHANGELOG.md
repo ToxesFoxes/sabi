@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the motion player smooths edges with 2, 4, 8 or 16 samples, whatever the video card supports, and accepts any edge size. Its AVI counter and captions look as in PMX Editor.
+- Legacy look: in the pose slider only ticked rows can be moved by hand and the window can be made lower. The morph sliders list the morphs of the display frames in their order, take typed values outside 0–1, and ignore dropped files that are not morph groups.
 - Legacy look, transform window: the bone trees show names, unfold and follow the bone chosen in the list as in PMX Editor, and "Auto update" of the lists works. IK chains are numbered in order, "Copy pose" always includes morphs, mirroring a pose keeps the scale of the other bone, morphs made from poses get numbered names, and losing the selection no longer clears it in the main window. The VMD motion list and the IK window can be stretched.
 - Legacy look: the motion player always shows its three file names and ignores the motion list while playing. File dialogs of the transform window, its sliders and the player open in the folders and with the filters of the original and suggest no names of ours.
 - Legacy look: the transform window and the motion player treat motions as PMX Editor does. The player starts with the first motion of the standard list; "Enable motion" loads that list without opening its window; choosing a motion only puts it at its start and switches nothing on; a motion keeps playing after its row is removed, and a file dropped twice stands in the list once.

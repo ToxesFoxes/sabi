@@ -110,13 +110,13 @@ impl App {
         let d = self.settings.show_mut();
         tool(ctx, t!("Параметры отображения"), vec2(211.0, 311.0), &mut open, |f| {
             let mut back = d.background.unwrap_or_default();
-            f.label(20.0, 22.0, 38.0, t!("Фон"));
+            f.label(20.0, 22.0, 38.0, &format!("{}:", t!("Фон")));
             if f.paint(t!("Цвет фона"), 59.0, 16.0, 41.0, 25.0, &mut back) {
                 d.background = Some(back);
             }
-            f.label(117.0, 22.0, 42.0, t!("Свет"));
+            f.label(117.0, 22.0, 42.0, &format!("{}:", t!("Свет")));
             f.paint(t!("Цвет окружения"), 160.0, 16.0, 41.0, 25.0, &mut d.old.ambient);
-            f.label(12.0, 60.0, 46.0, t!("Окруж"));
+            f.label(12.0, 60.0, 46.0, &format!("{}:", t!("Окруж")));
             f.paint(t!("Цвет света"), 59.0, 54.0, 41.0, 25.0, &mut d.light_color);
             if f.press(125.0, 61.0, 76.0, 23.0, t!("⬅ Сброс")) {
                 (d.light_color, d.light) = home;
@@ -165,7 +165,7 @@ impl App {
                 *size = (v * 10.0).round() / 10.0;
             }
             if let Some(v) = f.num_as(t!("Толщина контура"), 221.0, 12.0, 59.0, format!("{size:.2}")) {
-                *size = v.clamp(0.0, 10.0);
+                *size = v;
             }
         });
         self.pl().windows.edge = open;

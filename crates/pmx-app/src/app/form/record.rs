@@ -178,7 +178,7 @@ impl App {
                 }
             });
             let (done, whole) = r.run.as_ref().map_or((0, 0), |run| (run.done, run.whole));
-            f.label(175.0, 202.0, 120.0, &format!("{done}/{whole}"));
+            f.write(f.at(175.0, 202.0, 200.0, 13.0), &format!("{done}/{whole}"), Align2::RIGHT_CENTER, 11.5);
             let bar = f.at(11.0, 217.0, 364.0, 23.0);
             let painter = f.c.ui.painter();
             painter.rect(bar, 0.0, Color32::from_gray(230), Stroke::new(1.0, Color32::from_gray(188)), StrokeKind::Inside);

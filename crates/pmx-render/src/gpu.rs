@@ -31,13 +31,14 @@ pub(crate) use soft::bone_spheres;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Цель отрисовки хранит цвет в гамма-пространстве, как MMD.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const SAMPLES: u32 = 4;
+/// Обычное сглаживание: столько точек на пиксель держит любая видеокарта.
+pub const SAMPLES: u32 = 4;
 
 /// Качество картинки: выбирается при создании отрисовщика.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quality {
-    /// Сглаживание краёв.
-    pub smooth: bool,
+    /// Сглаживание краёв: сколько точек на пиксель, единица — без него. Какие числа держит видеокарта, говорит `sample_counts`.
+    pub samples: u32,
     /// Уменьшенные копии текстур и анизотропия вдали.
     pub mipmaps: bool,
     /// Карта теней вдвое подробнее.
@@ -46,7 +47,7 @@ pub struct Quality {
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { smooth: true, mipmaps: true, fine_shadow: false }
+        Self { samples: SAMPLES, mipmaps: true, fine_shadow: false }
     }
 }
 const SHADOW_SIZE: u32 = 2048;
@@ -248,7 +249,7 @@ impl RenderTarget {
 
     /// Текстура для отрисовщика с тем же качеством.
     pub fn with(device: &wgpu::Device, width: u32, height: u32, quality: Quality) -> Self {
-        let samples = if quality.smooth { SAMPLES } else { 1 };
+        let samples = quality.samples.max(1);
         let (width, height) = (width.max(1), height.max(1));
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = |label, format, sample_count, usage| {
@@ -265,7 +266,7 @@ impl RenderTarget {
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let color = texture("кадр", COLOR_FORMAT, 1, attachment | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let msaa = quality.smooth.then(|| texture("кадр со сглаживанием", COLOR_FORMAT, SAMPLES, attachment));
+        let msaa = (samples > 1).then(|| texture("кадр со сглаживанием", COLOR_FORMAT, samples, attachment));
         let depth = texture("глубина", DEPTH_FORMAT, samples, attachment);
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         Self { width, height, color_view: view(&color), msaa_view: msaa.as_ref().map(view), depth_view: view(&depth), color, mask: None }
@@ -492,7 +493,7 @@ impl Renderer {
     }
 
     pub fn with(device: &wgpu::Device, queue: &wgpu::Queue, quality: Quality) -> Self {
-        let samples = if quality.smooth { SAMPLES } else { 1 };
+        let samples = quality.samples.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("модель"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),

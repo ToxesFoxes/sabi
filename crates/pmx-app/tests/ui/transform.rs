@@ -669,3 +669,181 @@ fn the_player_names_its_files_and_keeps_the_motion_it_plays() {
     player(&mut harness, |a| a.start_clip(1));
     assert_eq!(texts(&harness)[0], "Движение - two.vmd");
 }
+
+fn value_of(harness: &Harness<'_, App>, name: &str) -> String {
+    harness.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
+}
+
+/// Набрать число и нажать Enter.
+fn enter(harness: &mut Harness<'_, App>, name: &str, text: &str) {
+    fill(harness, name, text);
+    harness.key_press(Key::Enter);
+    harness.run();
+}
+
+/// Файл, брошенный в окно.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl eframe::egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_file(harness: &mut Harness<'_, App>, path: &Path) {
+    harness.input_mut().dropped_files.push(Arc::new(Dropped(path.to_owned())));
+    harness.run();
+}
+
+#[test]
+fn morph_sliders_list_the_morphs_of_the_display_frames() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("ползунки-морфов", |p| {
+        let morph = |name: &str, panel| Morph { name: name.into(), panel, ..p.morphs[0].clone() };
+        let more = [
+            morph("первый", MorphPanel::Other),
+            morph("второй", MorphPanel::Other),
+            morph("вне рамок", MorphPanel::Other),
+            morph("системный", MorphPanel::System),
+        ];
+        p.morphs.extend(more);
+        p.display_frames[1].items = [2, 1, 4, 0, 2].map(FrameItem::Morph).to_vec();
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    harness.state_mut().set_physics(false);
+    run(&mut harness, "Регулятор морфа…");
+    let places = |harness: &Harness<'_, App>| {
+        let place = |name: &str| harness.query_by_role_and_label(Role::TextInput, &format!("Сила: {name}")).map(|n| n.rect().top() as i32);
+        ["улыбка", "первый", "второй", "вне рамок", "системный"].map(place)
+    };
+    assert!(places(&harness).iter().all(Option::is_some), "на общей вкладке стоят все");
+    press(&mut harness, Role::Tab, "Другое");
+    let [smile, first, second, stray, system] = places(&harness);
+    assert_eq!([smile, stray, system], [None; 3]);
+    assert!(second.unwrap() < first.unwrap(), "порядок — как в рамках");
+    shot(&mut harness, "ползунки-морфов");
+    press(&mut harness, Role::Tab, "Губы");
+    assert!(places(&harness)[0].is_some());
+
+    // Набранное число не обрезается; отмеченные получают его с двумя знаками.
+    press(&mut harness, Role::Tab, "Все");
+    enter(&mut harness, "Сила: первый", "1.255");
+    assert_eq!((harness.state().morph_weight(1), value_of(&harness, "Сила: первый").as_str()), (1.255, "1.255"));
+    press(&mut harness, Role::CheckBox, "Отметка: второй");
+    enter(&mut harness, "Сила: второй", "-0.504");
+    assert_eq!((harness.state().morph_weight(2), value_of(&harness, "Сила: второй").as_str()), (-0.5, "-0.50"));
+
+    // Из брошенных файлов читаются только группы, остальные пропускаются молча.
+    let marked = |harness: &Harness<'_, App>, name: &str| is_on(harness, Role::CheckBox, &format!("Отметка: {name}"));
+    for (name, text) in [("чужой.txt", "что-то"), ("группы.log", "[MSGROUP]\r\nпервый\r\n")] {
+        let path = fixture.dir.join(name);
+        fs::write(&path, text).unwrap();
+        drop_file(&mut harness, &path);
+        assert_eq!(harness.state().last_error(), None, "{name}");
+        assert!(marked(&harness, "второй") && !marked(&harness, "первый"), "{name}");
+    }
+    let path = fixture.dir.join("группы.TXT");
+    fs::write(&path, "[MSGROUP]\r\nпервый\r\n").unwrap();
+    drop_file(&mut harness, &path);
+    assert!(marked(&harness, "первый") && !marked(&harness, "второй"));
+}
+
+#[test]
+fn a_pose_slider_row_is_dead_until_it_is_ticked() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("ползунки-поз");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    harness.state_mut().set_physics(false);
+    run(&mut harness, "Регулятор поз…");
+    harness.state_mut().enter_pose();
+    harness.state_mut().set_pose(1, [2.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    press(&mut harness, Role::Button, "Правка");
+    press(&mut harness, Role::Button, "Применить позу Б");
+    press(&mut harness, Role::Button, "Да");
+    let row = "Сила: поза, голова";
+    let dead = |harness: &Harness<'_, App>| harness.get_by_role_and_label(Role::TextInput, row).accesskit_node().is_disabled();
+    let shift = |harness: &Harness<'_, App>| harness.state().pose_of(1).unwrap().0[0];
+    assert!(dead(&harness));
+    shot(&mut harness, "ползунки-поз");
+    // Общий ползунок ведёт и серые строки, а набранное в поле выходит за края.
+    enter(&mut harness, "От А до Б", "1.5");
+    assert_eq!((shift(&harness), value_of(&harness, row).as_str()), (3.0, "1.50"));
+    assert_eq!(value_of(&harness, "От А до Б"), "1.5");
+    press(&mut harness, Role::CheckBox, "Отметка: поза, голова");
+    assert!(!dead(&harness));
+}
+
+#[test]
+fn the_edge_of_the_player_takes_any_size() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("проигрыватель-толщина");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    press(&mut harness, Role::Button, "Проигрыватель: Вид");
+    press(&mut harness, Role::Button, "Контур...");
+    enter(&mut harness, "Толщина контура", "25");
+    assert_eq!(value_of(&harness, "Толщина контура"), "25.00");
+    let child = harness.state_mut().player_mut().unwrap();
+    let text = child.view_text();
+    assert!(text.contains("<EdgeSize>25</EdgeSize>"));
+    assert!(child.put_view(&text.replace("<EdgeSize>25<", "<EdgeSize>12.5<")));
+    assert!(child.view_text().contains("<EdgeSize>12.5</EdgeSize>"));
+    press(&mut harness, Role::Button, "Проигрыватель: Вид");
+    press(&mut harness, Role::Button, "Параметры отображения...");
+    shot(&mut harness, "проигрыватель-толщина");
+}
+
+#[test]
+fn the_player_smooths_edges_as_the_video_card_can() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = movable("проигрыватель-сглаживание");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    let kind = |harness: &Harness<'_, App>| {
+        let text = harness.state().player().unwrap().view_text();
+        text.split("<MultiSamples>").nth(1).unwrap().split('<').next().unwrap().to_owned()
+    };
+    let load = |harness: &mut Harness<'_, App>, name: &str| {
+        let child = harness.state_mut().player_mut().unwrap();
+        let text = child.view_text();
+        let now = text.split("MultiSamples>").nth(1).unwrap().trim_end_matches("</").to_owned();
+        let (from, to) = (format!("<MultiSamples>{now}<"), format!("<MultiSamples>{name}<"));
+        assert!(child.put_view(&text.replace(&from, &to)));
+        harness.run();
+    };
+    assert_eq!(kind(&harness), "FourSamples");
+    load(&mut harness, "None");
+    assert_eq!(kind(&harness), "None");
+    // Чего видеокарта не держит, то ничего не меняет, а пункта меню нажать нельзя.
+    for (item, name) in [("2х", "TwoSamples"), ("8х", "EightSamples"), ("16х", "SixteenSamples"), ("4х", "FourSamples")] {
+        let before = kind(&harness);
+        press(&mut harness, Role::Button, "Проигрыватель: Вид");
+        press(&mut harness, Role::Button, "Сглаживание");
+        let row = harness.get_all_by_role_and_label(Role::CheckBox, item).last().unwrap();
+        let able = !row.accesskit_node().is_disabled();
+        shot(&mut harness, "проигрыватель-сглаживание");
+        harness.key_press(Key::Escape);
+        harness.key_press(Key::Escape);
+        harness.run();
+        load(&mut harness, name);
+        assert_eq!(kind(&harness), if able { name.to_owned() } else { before }, "{item}");
+        assert_eq!(harness.state().last_error(), None);
+        load(&mut harness, "None");
+        if able {
+            press(&mut harness, Role::Button, "Проигрыватель: Вид");
+            press(&mut harness, Role::Button, "Сглаживание");
+            press(&mut harness, Role::CheckBox, item);
+            assert_eq!(kind(&harness), name, "{item}");
+        }
+    }
+}

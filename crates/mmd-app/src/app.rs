@@ -143,7 +143,7 @@ impl App {
         crate::i18n::set_language(&settings.language);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
-        let quality = Quality { smooth: settings.antialias, mipmaps: settings.mipmap, fine_shadow: settings.fine_shadow };
+        let quality = Quality { samples: samples(settings.antialias), mipmaps: settings.mipmap, fine_shadow: settings.fine_shadow };
         let renderer = Renderer::with(&gpu.device, &gpu.queue, quality);
         let now = Instant::now();
         let beside = || std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
@@ -895,7 +895,8 @@ impl App {
 
     /// Сменить качество: отрисовщик создаётся заново, модели загружаются в него ещё раз.
     pub(crate) fn set_quality(&mut self) {
-        let quality = Quality { smooth: self.settings.antialias, mipmaps: self.settings.mipmap, fine_shadow: self.settings.fine_shadow };
+        let quality =
+            Quality { samples: samples(self.settings.antialias), mipmaps: self.settings.mipmap, fine_shadow: self.settings.fine_shadow };
         if quality != self.quality {
             self.quality = quality;
             self.renderer = Renderer::with(&self.gpu.device, &self.gpu.queue, quality);
@@ -1211,4 +1212,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32)));
         }
     }
+}
+
+/// Сколько точек на пиксель: сглаживание у MMD либо есть, либо нет.
+fn samples(smooth: bool) -> u32 {
+    if smooth { pmx_render::SAMPLES } else { 1 }
 }

@@ -22,7 +22,7 @@ pub use gpu::ShadowLook;
 pub use gpu::floor_corners;
 pub use gpu::{
     Actor, Backcloth, COLOR_FORMAT, FrameSettings, Guest, GuestView, Layer, Lens, LineSet, ModelGpu, Picture, PointInstance, Quality,
-    RenderTarget, Renderer, Shading, StageFrame, Sun,
+    RenderTarget, Renderer, SAMPLES, Shading, StageFrame, Sun,
 };
 pub use headless::{Headless, read_back};
 pub use pick::PickView;
@@ -30,5 +30,5 @@ pub use prepare::{
     LineVertex, MaterialDesc, MeshVertex, NO_TINTS, PrepareOptions, PreparedModel, Strokes, TextureImage, TextureKey, describe_materials,
     geometry, load_texture, prepare, read_picture, visible_faces,
 };
-pub use refusal::{caught, frugal, shrunk};
+pub use refusal::{caught, frugal, sample_counts, shrunk};
 pub use wgpu;
