@@ -66,6 +66,8 @@ Your version is shown in Help → About.
 - Every list has a right-click menu, in both looks: add, duplicate, remove, move, copy the indices, CSV. The click selects the row first.
 - Materials can be merged, duplicated (faces only, with vertices, or with morphs too), and their properties copied to other materials, all together or one by one.
 - The masking window has a right-click menu too: select the faces of a material, show only the selected ones, invert, remove the hidden ones.
+- Legacy look: material properties are copied and pasted as text through the clipboard, in the format of PMX Editor, also between models and programs. Copies of materials go to the end of the list and get "+" in the Japanese name only.
+- Legacy look: names, notes, colors and face vertices typed in the tabs reach every selected row. The four bones and weights of a vertex are always shown and are kept when the kind of deformation changes; "Normalize" follows the weight setting. A click in a field puts the caret there instead of selecting everything.
 
 ## 0.6.0 — 2026-12-28
 

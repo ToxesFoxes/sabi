@@ -1,7 +1,8 @@
 //! Вкладки «Инфо», «Вершины», «Полигоны» и «Материалы».
 
-use mmd_format::pmx::{Encoding, Material, MaterialFlags, Pmx, Skinning, SphereMode, Toon, Vertex};
-use pmx_doc::{ops, weights};
+use mmd_format::pmx::{Encoding, Material, MaterialFlags, NONE, SphereMode, Toon, Vertex};
+pub(super) use pmx_doc::ops::material::{shared_toon, texture_number};
+use pmx_doc::places::{Deform, Places};
 
 use super::*;
 
@@ -48,54 +49,13 @@ pub(super) fn info(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     }
 }
 
-/// Поменять кость или вес в одном из мест привязки.
-fn put(skin: &mut Skinning, slot: usize, bone: Option<i32>, value: Option<f32>) {
-    match skin {
-        Skinning::Bdef1 { bone: own } => *own = bone.unwrap_or(*own),
-        Skinning::Bdef2 { bones, weight } | Skinning::Sdef { bones, weight, .. } => {
-            bones[slot] = bone.unwrap_or(bones[slot]);
-            if let Some(v) = value {
-                *weight = if slot == 0 { v } else { 1.0 - v };
-            }
-        }
-        Skinning::Bdef4 { bones, weights } | Skinning::Qdef { bones, weights } => {
-            bones[slot] = bone.unwrap_or(bones[slot]);
-            weights[slot] = value.unwrap_or(weights[slot]);
-        }
-    }
-}
-
-/// Перевести вершину на другой вид привязки. Кости остаются, лишние отбрасываются.
-fn convert(p: &mut Pmx, vertex: usize, kind: usize) {
-    let (mut bones, mut parts, count) = p.vertices[vertex].skinning.influences();
-    let first = bones[0];
-    bones[count..].fill(first);
-    let pair = parts[0] + parts[1];
-    let weight = if pair > 0.0 { parts[0] / pair } else { 1.0 };
-    let two = Skinning::Bdef2 { bones: [bones[0], bones[1]], weight };
-    if parts.iter().sum::<f32>() <= 0.0 {
-        parts = [1.0, 0.0, 0.0, 0.0];
-    }
-    p.vertices[vertex].skinning = match kind {
-        0 => Skinning::Bdef1 { bone: first },
-        2 => Skinning::Bdef4 { bones, weights: parts },
-        4 => Skinning::Qdef { bones, weights: parts },
-        _ => two,
-    };
-    if kind == 3 {
-        ops::shape::to_sdef(p, &[vertex]);
-        if !matches!(p.vertices[vertex].skinning, Skinning::Sdef { .. }) {
-            let c = p.vertices[vertex].position;
-            p.vertices[vertex].skinning = Skinning::Sdef { bones: [bones[0], bones[1]], weight, c, r0: c, r1: c };
-        }
-    }
-}
-
-pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>) {
+pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>, sum: bool) {
     let v = index.and_then(|i| model.doc.pmx().vertices.get(i)).cloned().unwrap_or(Vertex { edge_scale: 0.0, ..Vertex::default() });
     let chosen = state.vertices.all();
     let extra = usize::from(model.doc.pmx().header.additional_uv_count).min(4);
-    let doc = &mut model.doc;
+    model.kept.refresh(model.doc.revision(), model.doc.pmx());
+    let (doc, kept) = (&mut model.doc, &mut model.kept);
+    let places = index.map_or_else(|| Places::from(&v.skinning), |i| kept.places(i, &v.skinning));
     // Введённое получают все выбранные вершины.
     let mut set = |label: &str, change: &mut dyn FnMut(&mut Vertex)| {
         doc.edit(label, Sections::VERTICES, |p| chosen.iter().for_each(|i| change(&mut p.vertices[*i])));
@@ -149,66 +109,66 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
     form.label(191.0, 193.0, 80.0, t!("Метод:"));
     form.label(284.0, 192.0, 56.0, t!("Кость №"));
     form.label(360.0, 192.0, 40.0, t!("Вес"));
-    let kind = match v.skinning {
-        Skinning::Bdef1 { .. } => 0,
-        Skinning::Bdef2 { .. } => 1,
-        Skinning::Bdef4 { .. } => 2,
-        Skinning::Sdef { .. } => 3,
-        Skinning::Qdef { .. } => 4,
+    // Меняется только то, что ввели, а вид привязки у каждой вершины остаётся свой.
+    let mut bind = |label: &str, change: &mut dyn FnMut(&mut Places)| {
+        doc.edit(label, Sections::VERTICES, |p| {
+            for &i in &chosen {
+                let mut places = kept.places(i, &p.vertices[i].skinning);
+                change(&mut places);
+                if chosen.len() == 1 {
+                    places.complete();
+                }
+                p.vertices[i].skinning = kept.keep(i, places);
+            }
+        });
     };
-    let (bones, parts, count) = v.skinning.influences();
+    let count = places.deform.count();
     let on = form.on;
     for slot in 0..4 {
         let y = 207.0 + 23.0 * slot as f32;
-        let bone = if slot < count { bones[slot] } else { 0 };
+        let (bone, part) = if on { (places.bones[slot], places.weights[slot]) } else { (0, 0.0) };
         if let Some(bone) = form.part(!on || slot < count, |f| f.int(&t!("Кость вершины {}", slot + 1), 279.0, y, 58.0, bone)) {
-            set("Кость вершины", &mut |v| put(&mut v.skinning, slot, Some(bone), None));
+            bind("Кость вершины", &mut |p| p.bones[slot] = bone);
         }
         // Второй вес из двух дополняет первый, его не вводят.
         let own = !on || slot < count && (count > 2 || count == 2 && slot == 0);
-        let part = if on { parts[slot] } else { 0.0 };
         if let Some(part) = form.part(own, |f| f.num(&t!("Вес вершины {}", slot + 1), 343.0, y, 58.0, part)) {
-            set("Вес вершины", &mut |v| put(&mut v.skinning, slot, None, Some(part)));
+            bind("Вес вершины", &mut |p| p.weights[slot] = part);
         }
     }
     if form.press(196.0, 257.0, 76.0, 23.0, t!("Нормализ.")) {
-        set("Нормализовать веса", &mut |v| v.skinning = weights::normalize(&v.skinning));
+        bind("Нормализовать веса", &mut |p| p.normalize(sum));
     }
     if form.check(492.0, 187.0, 60.0, "SDEF", state.sdef) {
         state.sdef ^= true;
     }
     if state.sdef {
-        let [c, r0, r1] = if let Skinning::Sdef { c, r0, r1, .. } = v.skinning { [c, r0, r1] } else { [[0.0; 3]; 3] };
-        form.part(!on || kind == 3, |form| {
+        form.part(!on || places.deform == Deform::Sdef, |form| {
             let xs = [444.0, 502.0, 560.0];
             xs.iter().zip(["x", "y", "z"]).for_each(|(x, axis)| form.label(x + 42.0, 218.0, 12.0, axis));
-            for (n, (title, value)) in [("C", c), ("R0", r0), ("R1", r1)].into_iter().enumerate() {
+            for (n, (title, value)) in ["C", "R0", "R1"].into_iter().zip(places.points).enumerate() {
                 let y = 233.0 + 21.0 * n as f32;
                 form.vector(417.0, y + 3.0, 26.0, &format!("{title} :"));
                 if let Some(row) = form.row(&format!("SDEF {title}"), &xs, y, 55.0, &value, 1.0) {
-                    set("Точки SDEF", &mut |v| {
-                        if let Skinning::Sdef { c, r0, r1, .. } = &mut v.skinning {
-                            row.put([c, r0, r1][n]);
-                        }
-                    });
+                    bind("Точки SDEF", &mut |p| row.put(&mut p.points[n]));
                 }
             }
         });
     }
     let kinds = ["BDEF1", "BDEF2", "BDEF4", "SDEF", "QDEF"].map(str::to_owned);
-    if let Some(kind) = form.combo(t!("Вид привязки"), 196.0, 210.0, 75.0, &kinds, on.then_some(kind)) {
-        doc.edit("Вид привязки вершин", Sections::VERTICES, |p| chosen.iter().for_each(|i| convert(p, *i, kind)));
+    if let Some(kind) = form.combo(t!("Вид привязки"), 196.0, 210.0, 75.0, &kinds, on.then_some(places.deform as usize)) {
+        bind("Вид привязки вершин", &mut |p| p.deform = Deform::ALL[kind]);
     }
     if !state.sdef {
-        #[allow(clippy::needless_range_loop)]
-        for slot in 0..if on { count } else { 4 } {
-            let name = or_dash(item(&doc.pmx().bones, bones[slot]).map(|b| b.name.as_str()).filter(|_| on)).to_owned();
-            form.link((411.0, 210.0 + 23.0 * slot as f32, 210.0), &name, Tab::Bones, if on { bones[slot] } else { -1 });
+        for (slot, bone) in places.bones.into_iter().enumerate() {
+            let bone = if on { bone } else { NONE };
+            let name = or_dash(item(&model.doc.pmx().bones, bone).map(|b| b.name.as_str())).to_owned();
+            form.link((411.0, 210.0 + 23.0 * slot as f32, 210.0), &name, Tab::Bones, bone);
         }
     }
 }
 
-pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>, wishes: &mut Vec<Wish>) {
+pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>) {
     let p = model.doc.pmx();
     let face: [u32; 3] = index.and_then(|i| p.faces.get(i * 3..i * 3 + 3)).map_or([0; 3], |f| [f[0], f[1], f[2]]);
     let count = p.vertices.len();
@@ -217,14 +177,15 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         |n: usize| Cell {
             name: t!("Вершина грани {}", n + 1), at: (264.0 + 73.0 * n as f32, 36.0, 67.0), value: face[n] as f32, on: true
         };
-    if let (Some(row), Some(i)) = (form.cells(&[0, 1, 2].map(cell), 1.0, &|v| format!("{v:.0}")), index) {
-        let mut next = face.map(|v| v as f32);
-        row.put(&mut next);
-        if next.iter().all(|v| *v >= 0.0 && v.fract() == 0.0 && (*v as usize) < count) {
-            model
-                .doc
-                .edit("Вершины грани", Sections::FACES, |p| p.faces[i * 3..i * 3 + 3].copy_from_slice(&next.map(|v| v as u32)));
-        }
+    let typed = form.cells(&[0, 1, 2].map(cell), 1.0, &|v| format!("{v:.0}"));
+    let fits = |v: &f32| *v >= 0.0 && v.fract() == 0.0 && (*v as usize) < count;
+    if let Some(row) = typed.filter(|t| t.0.iter().flatten().all(fits)) {
+        let chosen = state.faces.all();
+        model.doc.edit("Вершины грани", Sections::FACES, |p| {
+            for i in chosen {
+                p.faces[i * 3..i * 3 + 3].iter_mut().zip(row.0).for_each(|(old, new)| *old = new.map_or(*old, |v| v as u32));
+            }
+        });
     }
     let p = model.doc.pmx();
     let point = |v: u32| p.vertices.get(v as usize).map_or(Vec3::ZERO, |v| Vec3::from(v.position));
@@ -250,7 +211,6 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
                     mesh::flip_normals(p, &vertices);
                 }
             });
-            wishes.push(Wish::Say(t!("Развёрнуто граней: {}", chosen.len())));
         } else {
             // Обход грани начинается с вершины с наименьшим номером; сторона при этом не меняется.
             model.doc.edit("Упорядочить вершины граней", Sections::FACES, |p| {
@@ -265,25 +225,6 @@ pub(super) fn faces(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     if form.press(213.0, 204.0, 180.0, 23.0, t!("Копировать вектор нормали")) {
         copy_vector(form.c.ui.ctx(), normal.to_array().to_vec());
     }
-}
-
-/// Номер текстуры с таким путём; новая дописывается в таблицу.
-pub(super) fn texture_number(p: &mut Pmx, path: &str) -> i32 {
-    let path = path.trim();
-    if path.is_empty() {
-        return -1;
-    }
-    let same = |t: &String| t.replace('/', "\\").to_lowercase() == path.replace('/', "\\").to_lowercase();
-    let found = p.textures.iter().position(same).unwrap_or_else(|| {
-        p.textures.push(path.to_owned());
-        p.textures.len() - 1
-    });
-    found as i32
-}
-
-pub(super) fn shared_toon(path: &str) -> Option<u8> {
-    let number = path.trim().to_lowercase().strip_prefix("toon")?.strip_suffix(".bmp")?.parse::<u8>().ok()?;
-    (1..=10).contains(&number).then(|| number - 1)
 }
 
 /// Квадратик с картинкой; по нажатию она открывается в своём окне.
@@ -320,6 +261,11 @@ fn swatch(form: &mut Form<'_>, name: &str, x: f32, y: f32, color: [f32; 3]) -> O
     response.changed().then(|| sabi_ui::color::shares(next))
 }
 
+/// Выбранный в окне цвет: прозрачность остаётся своей.
+fn whole([r, g, b]: [f32; 3]) -> Typed {
+    Typed([Some(r), Some(g), Some(b), None])
+}
+
 pub(super) fn material(
     form: &mut Form<'_>,
     model: &mut OpenModel,
@@ -334,6 +280,7 @@ pub(super) fn material(
         Material { diffuse: [0.0; 4], ambient: [0.0; 3], edge_color: [0.0; 4], specular_power: 0.0, edge_size: 0.0, ..Material::default() };
     let m = index.and_then(|i| model.doc.pmx().materials.get(i)).cloned().unwrap_or(blank);
     let i = index.unwrap_or(0);
+    let chosen = state.chosen.clone();
     let s = Sections::MATERIALS;
 
     form.label(190.0, 17.0, 44.0, t!("Имя:"));
@@ -366,26 +313,28 @@ pub(super) fn material(
         if which == 0 {
             cells.push(Cell { name: t!("Непрозрачность").to_owned(), at: (558.0, 58.0, 62.0), value: alpha, on: true });
         }
-        let typed = form.cells(&cells, 1.0, &number);
-        if let Some(v) = typed.and_then(|t| t.0[3]).filter(|_| which == 0) {
-            doc.edit("Непрозрачность материала", s, |p| p.materials[i].diffuse[3] = limit(v));
-        }
-        let next = picked.or_else(|| {
-            let row = typed.filter(|t| t.0[..3].iter().any(Option::is_some))?;
-            let mut next = value;
-            row.put(&mut next);
-            Some(next.map(limit))
-        });
-        let Some(next) = next else { return };
-        doc.edit_merged(label, s, (which as u64 + 1) << 48 | i as u64, |p| {
-            let m = &mut p.materials[i];
-            match which {
-                0 => m.diffuse[..3].copy_from_slice(&next),
-                1 => m.specular = next,
-                _ => m.ambient = next,
-            }
-            if sync && which == 0 {
-                m.ambient = next;
+        let typed = form.cells(&cells, 1.0, &number).map(|t| Typed(t.0.map(|v| v.map(limit))));
+        let Some(row) = picked.map(whole).or(typed) else { return };
+        // Одна непрозрачность — отдельный шаг истории.
+        let (label, step) =
+            if row.0[..3] == [None; 3] { ("Непрозрачность материала", 4) } else { (label, which as u64 + 1) };
+        // Введённое пишется всем выбранным прямо, даже если у первого оно такое и было.
+        doc.edit_merged(label, s, step << 48 | i as u64, |p| {
+            for &n in &chosen {
+                let m = &mut p.materials[n];
+                let color: &mut [f32] = match which {
+                    0 => &mut m.diffuse,
+                    1 => &mut m.specular,
+                    _ => &mut m.ambient,
+                };
+                row.put(color);
+                // У единственного выбранного старый редактор ограничивал и нетронутые числа.
+                if picked.is_none() && chosen.len() == 1 {
+                    color.iter_mut().for_each(|v| *v = limit(*v));
+                }
+                if sync && which == 0 && row.0[..3].iter().any(Option::is_some) {
+                    m.ambient.copy_from_slice(&m.diffuse[..3]);
+                }
             }
         });
     };
@@ -429,7 +378,9 @@ pub(super) fn material(
     form.group(405.0, 130.0, 223.0, 68.0, t!("Контур"));
     let edge = m.edge_color;
     if let Some(v) = swatch(form, t!("Цвет контура"), 467.0, 145.0, [edge[0], edge[1], edge[2]]) {
-        doc.edit_merged("Цвет контура", s, 9 << 48 | i as u64, |p| p.materials[i].edge_color[..3].copy_from_slice(&v));
+        doc.edit_merged("Цвет контура", s, 9 << 48 | i as u64, |p| {
+            chosen.iter().for_each(|n| whole(v).put(&mut p.materials[*n].edge_color));
+        });
     }
     let tag = form.c.last.take();
     form.label(512.0, 148.0, 58.0, t!("Толщина:"));
@@ -439,9 +390,12 @@ pub(super) fn material(
     form.bold(612.0, 156.0, "A");
     form.tag = tag;
     if let Some(row) = form.row(t!("Контур"), &[415.0, 467.0, 519.0, 571.0], 170.0, 49.0, &edge, 1.0) {
+        let row = Typed(row.0.map(|v| v.map(limit)));
         doc.edit("Цвет контура", s, |p| {
-            row.put(&mut p.materials[i].edge_color);
-            p.materials[i].edge_color = p.materials[i].edge_color.map(limit);
+            chosen.iter().for_each(|n| row.put(&mut p.materials[*n].edge_color));
+            if chosen.len() == 1 {
+                p.materials[i].edge_color = p.materials[i].edge_color.map(limit);
+            }
         });
     }
 

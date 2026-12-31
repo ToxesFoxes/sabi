@@ -255,6 +255,8 @@ pub(crate) struct OpenModel {
     pub hidden: Vec<bool>,
     /// Скопированные свойства материала.
     pub material_clip: Option<menus::MaterialClip>,
+    /// Кости и веса, которые вид привязки вершин не использует: их помнит форма прежнего вида.
+    pub kept: pmx_doc::places::Kept,
     /// Вершины, скрытые маской, и счётчик её изменений.
     pub masked: Vec<bool>,
     pub mask_version: u64,
@@ -305,6 +307,7 @@ impl OpenModel {
             texture_notes: Vec::new(),
             hidden: self.hidden.clone(),
             material_clip: None,
+            kept: Default::default(),
             masked: self.masked.clone(),
             mask_version: 1,
             mask_shown: 0,

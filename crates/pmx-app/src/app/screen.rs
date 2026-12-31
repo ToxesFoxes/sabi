@@ -118,6 +118,7 @@ impl App {
         }
         if let Some(text) = pasted
             && !self.place_from(&text)
+            && !self.material_from(&text)
         {
             self.paste_rows(&text);
         }

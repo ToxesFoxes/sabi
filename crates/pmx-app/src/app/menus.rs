@@ -1,6 +1,7 @@
 //! Меню правой кнопки у списков: те же действия, что в PMX Editor.
 
 use eframe::egui::Ui;
+use pmx_doc::material_text;
 use pmx_doc::ops::material::{self, Copy, Part};
 
 use super::classic::NewBone;
@@ -46,8 +47,6 @@ pub(super) enum Item {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Facts {
     pub chosen: usize,
-    /// Скопированы свойства материала.
-    pub clip: bool,
     pub with_faces: bool,
     /// Выбранные морфы: один вершинный или UV, все одного вида, все не группы.
     pub editable: bool,
@@ -118,7 +117,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
                     part("Примечание|M", Part::Memo),
                 ],
             ));
-            menu.push(when(facts.clip, Do("Вставить|P", "Ctrl+P", Wish::PutMaterial)));
+            menu.push(Do("Вставить|P", "Ctrl+P", Wish::PutMaterial));
             menu.push(Line);
             menu.extend(rows_csv(["Копировать CSV|C", "Вставить CSV|V"]));
             menu.extend([Line, Item::Check("Сохранять полигоны в CSV|F", facts.with_faces, Wish::FacesInCsv)]);
@@ -521,6 +520,14 @@ impl App {
                     self.result(t!("Модель будет сохранена как PMX {}", format!("{version:.1}")));
                 }
                 Wish::FacesInCsv => self.faces_in_csv ^= true,
+                Wish::TakeMaterial(parts) if self.legacy() => {
+                    let Some(model) = &self.model else { continue };
+                    let p = model.doc.pmx();
+                    if let Some(m) = model.selection.material.first().and_then(|i| p.materials.get(i)) {
+                        ctx.copy_text(material_text::write(p, m, &parts));
+                    }
+                }
+                Wish::PutMaterial if self.legacy() => self.classic.ask_material(ctx),
                 Wish::TakeMaterial(parts) => {
                     if let Some(model) = &mut self.model
                         && let Some(from) = model.selection.material.primary().and_then(|i| model.doc.pmx().materials.get(i))
@@ -544,6 +551,24 @@ impl App {
         }
     }
 
+    /// Нанести на выбранные материалы свойства из буфера обмена. `false` — вставляли не их.
+    pub(super) fn material_from(&mut self, text: &str) -> bool {
+        if !self.classic.takes_material() {
+            return false;
+        }
+        if let Some(model) = &mut self.model
+            && let Some(first) = model.selection.material.first()
+            && material_text::is_material(text)
+        {
+            let to = model.selection.material.all();
+            let sections = Sections::MATERIALS.union(Sections::TEXTURES);
+            model.doc.edit("Вставить свойства материала", sections, |p| material_text::paste(p, text, &to));
+            // Старый редактор оставлял выбранным только первый.
+            model.selection.material.set(Some(first));
+        }
+        true
+    }
+
     fn merge_materials(&mut self) {
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.material.all();
@@ -559,9 +584,10 @@ impl App {
     }
 
     fn duplicate_materials(&mut self, what: Copy) {
+        let repeat = if self.legacy() { material::duplicate_to_end } else { material::duplicate };
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.material.all();
-        let copies = model.doc.edit("Дублировать материалы", Sections::ALL, |p| material::duplicate(p, &chosen, what));
+        let copies = model.doc.edit("Дублировать материалы", Sections::ALL, |p| repeat(p, &chosen, what));
         for &at in &copies {
             model.hidden.insert(at.min(model.hidden.len()), false);
         }

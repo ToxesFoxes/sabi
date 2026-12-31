@@ -85,6 +85,8 @@ pub(super) struct FormState {
     pub bone_type: Option<usize>,
     /// Модель, какой её оставила форма: изменилась иначе — набранное в поле уже не то.
     revision: u64,
+    /// Строки, которым достаётся введённое в поля: все выбранные, когда поля были нарисованы.
+    chosen: Vec<usize>,
     /// Поле, в котором стоял курсор.
     field: Option<egui::Id>,
     /// Главное окно выше обычного: открыта справка о привязках или настройки мягкого тела.
@@ -473,7 +475,9 @@ impl Form<'_> {
                 [one] => typed.0[n] = Some(one / scale),
                 // Вставленный ряд расходится по всем полям.
                 ref all if pasted => {
-                    all.iter().zip(&mut typed.0).take(cells.len()).for_each(|(v, place)| *place = Some(v / scale));
+                    let own = cells.iter().map(|c| c.value).skip(all.len());
+                    let row = all.iter().map(|v| v / scale).chain(own).take(cells.len());
+                    row.zip(&mut typed.0).for_each(|(v, place)| *place = Some(v));
                     self.c.ui.memory_mut(|m| m.stop_text_input());
                 }
                 _ => {}
@@ -502,11 +506,13 @@ impl Form<'_> {
             ui.separator();
             let copied: Vec<f32> = ctx.data(|d| d.get_temp(copied_vector())).unwrap_or_default();
             // «Только вход» не трогает поля, для которых чисел не хватило, а обычная вставка их обнуляет.
+            // Остальным выбранным ряд достаётся целиком.
             for (title, reset) in [("Вставить вектор (только вход)|P", false), ("Вставить вектор|V", true)]
             {
                 if menu_row(ui, title, "", None, true).clicked() {
                     for (n, place) in typed.0.iter_mut().enumerate().take(values.len()) {
-                        *place = copied.get(n).copied().or(reset.then_some(0.0)).map(|v| v / scale);
+                        let new = copied.get(n).copied().or(reset.then_some(0.0));
+                        *place = Some(new.map_or(values[n], |v| v / scale));
                     }
                     ui.close();
                 }
@@ -611,9 +617,9 @@ impl Form<'_> {
         let on = std::mem::replace(&mut self.on, true);
         // Номер одной выбранной строки; у нескольких — прочерк. Набранный номер действует по Enter.
         let number = if rows.many { String::from("-") } else { rows.main.map_or(String::from("0"), |m| m.to_string()) };
-        self.c.by_enter = true;
+        (self.c.by_enter, self.c.jumps) = (true, true);
         let typed = self.c.field_aligned(&t!("{}: номер", name), jump, &number, true, Align2::RIGHT_CENTER);
-        self.c.by_enter = false;
+        (self.c.by_enter, self.c.jumps) = (false, false);
         let last = rows.count.checked_sub(1);
         let typed = typed.and_then(|t| t.trim().parse::<usize>().ok()).and_then(|i| Some(i.min(last?)));
         self.write(count, &rows.count.to_string(), Align2::RIGHT_CENTER, 11.5);
@@ -718,7 +724,7 @@ impl Facts {
     pub(super) fn of(model: &OpenModel, list: Option<List>) -> Self {
         let Some(list) = list else { return Self::default() };
         let (p, all) = (model.doc.pmx(), model.selection.get(list).all());
-        let mut facts = Self { chosen: all.len(), clip: model.material_clip.is_some(), ..Self::default() };
+        let mut facts = Self { chosen: all.len(), ..Self::default() };
         match list {
             List::Morphs => {
                 let kind = |i: &usize| p.morphs.get(*i).map(|m| m.offsets.kind_byte());
@@ -943,10 +949,16 @@ impl App {
             model.doc.seal();
         }
         model.doc.set_typing(focused.map(|id| id.value() ^ index.unwrap_or(0) as u64));
-        let mut others = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+        // Щелчок по другой строке уже сменил выбор, а набранное относится к прежнему.
+        if !late {
+            state.chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+        }
+        state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));
+        let mut others = state.chosen.clone();
         others.retain(|i| Some(*i) != index);
         let marks = self.settings.habits.mark_order;
         let limited = self.settings.habits.limit_colors;
+        let sum = self.settings.habits.sum_weights;
         let before = match (list, index) {
             (Some(list), Some(index)) if !others.is_empty() => spread::before(model.doc.pmx(), list, index),
             _ => None,
@@ -955,8 +967,8 @@ impl App {
         // Поля рисуются раньше списка: щелчок по строке не отнимает у них набранное.
         match tab {
             Tab::Info => model::info(&mut form, model, state, &mut wishes),
-            Tab::Vertices => model::vertices(&mut form, model, state, index),
-            Tab::Faces => model::faces(&mut form, model, state, index, &mut wishes),
+            Tab::Vertices => model::vertices(&mut form, model, state, index, sum),
+            Tab::Faces => model::faces(&mut form, model, state, index),
             Tab::Materials => model::material(&mut form, model, &mut self.thumbs, state, index, limited, &mut wishes),
             Tab::Bones => skeleton::bone(&mut form, model, state, index, marks, &mut wishes),
             Tab::Morphs => skeleton::morph(&mut form, model, state, index, &mut wishes),
@@ -969,7 +981,10 @@ impl App {
         if let (Some(before), Some(index)) = (before, index)
             && model.doc.revision() != revision
         {
-            model.doc.amend("Изменить выбранные", before.sections(), |p| spread::spread(p, &before, index, &others));
+            model.doc.amend("Изменить выбранные", before.sections(), |p| {
+                spread::spread(p, &before, index, &others);
+                spread::spread_names(p, &before, index, &others);
+            });
         }
         model.doc.set_typing(None);
         self.form.revision = model.doc.revision();

@@ -4895,6 +4895,13 @@ fn lists_have_a_right_click_menu() {
 
         menu(&mut harness, "ткань", if old { "Копировать (без имени)" } else { "Копировать свойства без имени" });
         menu(&mut harness, "кожа", if old { "Вставить" } else { "Вставить свойства" });
+        if old {
+            // Прежний вид берёт свойства из буфера обмена; в тесте его ответ приходит от нас.
+            use pmx_doc::{material_text, ops::material::Part};
+            let p = pmx(&harness);
+            harness.event(eframe::egui::Event::Paste(material_text::write(p, &p.materials[0], &Part::ALL[2..])));
+            harness.run();
+        }
         let p = pmx(&harness);
         assert_eq!((p.materials[1].name.as_str(), p.materials[1].ambient), ("кожа", [1.0, 0.0, 0.0]));
 

@@ -465,6 +465,7 @@ impl App {
         self.model = Some(OpenModel {
             hidden: vec![false; pmx.materials.len()],
             material_clip: None,
+            kept: Default::default(),
             doc: Document::new(pmx, (source_format == ModelFormat::Pmx && !fresh).then(|| path.clone())),
             source: path,
             source_format,

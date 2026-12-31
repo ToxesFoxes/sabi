@@ -52,9 +52,17 @@ pub fn leave(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Id>(under_keys()));
 }
 
+/// Поле, в которое пришли клавишей Tab: фокус у него уже есть, а текст ещё не выделен.
+fn entered() -> Id {
+    Id::unique("вошли клавишей")
+}
+
 /// Отдать клавиши этому месту. Списки фокуса egui не держат: стрелки в них разбираются сами.
 pub fn stand(ctx: &egui::Context, stop: Stop) {
-    ctx.data_mut(|d| d.insert_temp(under_keys(), stop.id));
+    ctx.data_mut(|d| {
+        d.insert_temp(under_keys(), stop.id);
+        d.insert_temp(entered(), stop.id);
+    });
     ctx.memory_mut(|m| match (stop.take, m.focused()) {
         (Take::Keys, Some(id)) => m.surrender_focus(id),
         (Take::Keys, None) => {}
@@ -89,6 +97,8 @@ pub struct Classic<'a, C = ()> {
     pub live: bool,
     /// Набранное отдаётся только по Enter, даже если это то же число.
     pub by_enter: bool,
+    /// Поле перехода по номеру: каждый щелчок выделяет в нём всё.
+    pub jumps: bool,
     /// Строка списка, по которой только что щёлкнули дважды.
     pub doubled: Option<usize>,
     /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
@@ -196,6 +206,7 @@ impl<'a, C> Classic<'a, C> {
             locked: false,
             live: false,
             by_enter: false,
+            jumps: false,
             doubled: None,
             pressed: false,
             tints: Vec::new(),
@@ -367,8 +378,22 @@ impl<'a, C> Classic<'a, C> {
             info
         });
         self.last = Some(response.response.clone());
-        if response.gained_focus() {
-            // Как в Windows: щелчок выделяет всё число, и новое можно набирать сразу.
+        // Tab выделяет в поле всё, а щелчок в окнах прежнего редактора только ставит курсор.
+        let clicked = self.ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+        let entered = self.ui.data_mut(|d| {
+            let here = d.get_temp::<Id>(entered()) == Some(id);
+            if here {
+                d.remove::<Id>(entered());
+            }
+            here
+        });
+        let whole = entered
+            || if self.jumps {
+                response.gained_focus() || clicked && (response.is_pointer_button_down_on() || response.clicked())
+            } else {
+                response.gained_focus() && !(self.boxed && clicked)
+            };
+        if whole {
             let mut state = output.state;
             let end = egui::text::CCursor::new(text.chars().count());
             state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
