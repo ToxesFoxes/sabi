@@ -130,10 +130,24 @@ fn frames_are_inserted_removed_and_stretched() {
     assert_eq!(frames(&s), [0, 10, 20]);
     s.stretch(0, 10, 2.0, true, false, false);
     assert_eq!(frames(&s), [0, 20, 30]);
+    s.stretch(0, 20, 1e-6, true, false, false);
+    assert_eq!(frames(&s), [0, 20, 30], "отрезок в точку не сходится");
     turn(&mut s, 1, 25, 0.0);
     turn(&mut s, 1, 40, 0.0);
     assert_eq!(s.delete_unused_keys(), 2, "между одинаковыми ключами и после них лишние не нужны");
     assert_eq!(frames(&s), [0, 20, 25]);
+}
+
+/// Множитель в MMD ничем не ограничен; номера кадров при этом остаются такими, какие понимает файл.
+#[test]
+fn a_huge_stretch_stays_within_the_frames_of_a_file() {
+    let mut s = studio();
+    turn(&mut s, 1, 10, 60.0);
+    turn(&mut s, 1, 20, 0.0);
+    s.stretch(0, 10, 250.0, true, false, false);
+    assert_eq!(s.project.last_frame(), 2510);
+    s.stretch(0, 2500, 1e9, true, false, false);
+    assert_eq!(s.project.last_frame(), i32::MAX as u32);
 }
 
 #[test]

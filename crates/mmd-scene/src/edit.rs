@@ -79,6 +79,9 @@ fn mirror(position: Vec3, rotation: Quat) -> (Vec3, Quat) {
     (Vec3::new(-position.x, position.y, position.z), Quat::from_xyzw(rotation.x, -rotation.y, -rotation.z, rotation.w))
 }
 
+/// Последний кадр, до которого можно растянуть движение: номера кадров в файлах MMD со знаком.
+const LAST: u32 = i32::MAX as u32;
+
 impl Studio {
     // ─────────────── выбор ключей ───────────────
 
@@ -622,10 +625,11 @@ impl Studio {
 
     /// Растянуть отрезок кадров в `factor` раз; ключи после него сдвигаются.
     pub fn stretch(&mut self, from: u32, to: u32, factor: f32, bones: bool, morphs: bool, show: bool) {
-        if to <= from || !factor.is_finite() || factor <= 0.0 {
+        // Как MMD: множитель, от которого весь отрезок сошёлся бы в точку, пропускается.
+        if to <= from || !factor.is_finite() || factor < 1e-5 {
             return;
         }
-        let new_end = from + ((to - from) as f32 * factor).round() as u32;
+        let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32).min(LAST);
         let wanted = |c: Channel| match c {
             Channel::Morph(_) | Channel::Light => morphs,
             Channel::Show | Channel::Shadow | Channel::Gravity | Channel::Accessory(_) => show,
@@ -635,8 +639,8 @@ impl Studio {
             lane.shift(&|f, _| {
                 Some(match f {
                     f if f <= from => f,
-                    f if f <= to => from + ((f - from) as f32 * factor).round() as u32,
-                    f => f - to + new_end,
+                    f if f <= to => from.saturating_add(((f - from) as f32 * factor).round() as u32).min(LAST),
+                    f => (f - to).saturating_add(new_end).min(LAST),
                 })
             });
         }
