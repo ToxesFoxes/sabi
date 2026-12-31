@@ -773,6 +773,14 @@ fn a_pose_slider_row_is_dead_until_it_is_ticked() {
     let shift = |harness: &Harness<'_, App>| harness.state().pose_of(1).unwrap().0[0];
     assert!(dead(&harness));
     shot(&mut harness, "ползунки-поз");
+    // Окно сжимается до 300 на 200 вместе с рамкой: внутри остаётся 161, а кнопка позы стоит на 35.
+    let corner = |harness: &Harness<'_, App>| harness.get_by_label("Resize window bottom-right corner").rect().center();
+    let from = corner(&harness);
+    drag(&mut harness, from, from - vec2(0.0, 350.0));
+    harness.run();
+    let inside = corner(&harness).y - harness.get_by_role_and_label(Role::Button, "Поза А").rect().top() + 35.0;
+    assert!((inside - 161.0).abs() < 2.0, "{inside}");
+    shot(&mut harness, "ползунки-поз-низкое");
     // Общий ползунок ведёт и серые строки, а набранное в поле выходит за края.
     enter(&mut harness, "От А до Б", "1.5");
     assert_eq!((shift(&harness), value_of(&harness, row).as_str()), (3.0, "1.50"));
