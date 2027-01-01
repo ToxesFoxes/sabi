@@ -284,6 +284,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pull_without_a_direction_is_aimed_up() {
+        let mut gravity = GravityValue { direction: Vec3::ZERO, ..GravityValue::default() };
+        assert_eq!(Pull::default().step(&gravity, 0.1), Vec3::ZERO);
+        gravity.aim();
+        assert_eq!(gravity.direction, Vec3::new(0.0, 0.1, 0.0));
+        assert!((Pull::default().step(&gravity, 0.1).y - 98.0).abs() < 1e-3, "сила полная, как ни мала стрелка");
+        let down = GravityValue::default();
+        gravity = down;
+        gravity.aim();
+        assert_eq!(gravity, down);
+    }
+
+    #[test]
     fn a_noisy_pull_changes_twice_a_second_and_never_weakens() {
         let calm = GravityValue { direction: Vec3::new(0.0, -2.0, 0.0), ..GravityValue::default() };
         let mut pull = Pull::default();

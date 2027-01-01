@@ -684,3 +684,86 @@ fn outlines_and_shadows_follow_mmd() {
         assert_eq!(at(&stand.stage(&objects, |f| f.ghost = ghost), 100, 100), color, "{name}, {ghost}");
     }
 }
+
+/// Сценарий без учёта регистра рисует в одну грань кубической картинки, а читаются все.
+const CUBE: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+float3 Way;
+textureCUBE Box : RENDERCOLORTARGET < int Width = 8; int Height = 4; string Format = "A8R8G8B8"; >;
+texture Z : RENDERDEPTHSTENCILTARGET < int Width = 8; int Height = 8; >;
+samplerCUBE S = sampler_state { texture = <Box>; MINFILTER = POINT; MAGFILTER = POINT; };
+float4 Red = float4(1, 0, 0, 1);
+float4 Green = float4(0, 1, 0, 1);
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 Seen() : COLOR { return float4(texCUBE(S, float3(1, 0, 0)).r, texCUBE(S, float3(0, 0, 1)).g, texCUBE(S, float3(-1, 0, 0)).r, 1); }
+technique A < string Script =
+    "rendercolortarget0=Box[0];renderdepthstenciltarget=Z;clearsetcolor=Red;clear=color;"
+    "RENDERCOLORTARGET=Box[4];ClearSetColor=Green;Clear=Color;RenderColorTarget0=;RenderDepthStencilTarget=;pass=P;"; > {
+    pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Seen(); }
+}
+"#;
+
+#[test]
+fn scripts_draw_into_faces_of_a_cube() {
+    let Some(mut stand) = Stand::new("cube") else { return };
+    stand.engine.check = Check::Device;
+    let effect = stand.engine.load(&stand.write("cube.fx", CUBE)).unwrap();
+    let picture = stand.draw(Paint::One(effect), None, |_| ());
+    assert_eq!(at(&picture, 100, 100), [255, 255, 0], "грань +X красная, +Z зелёная, а третья пуста");
+}
+
+/// Три техники одного цвета каждая; `list` — что о них сказано в `STANDARDSGLOBAL`.
+fn colored(list: &str, script: &str) -> String {
+    format!(
+        "float4x4 M : WORLDVIEWPROJECTION; float S : STANDARDSGLOBAL < {list} > = 0.8;
+        float4 VS(float4 p : POSITION) : POSITION {{ return mul(p, M); }}
+        float4 PS(uniform float4 c) : COLOR {{ return c; }}
+        technique Red < string MMDPass = \"object\"; string Script = \"{script}\"; > {{
+            pass P {{ VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(float4(1, 0, 0, 1)); }} }}
+        technique Green {{ pass P {{ VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(float4(0, 1, 0, 1)); }} }}"
+    )
+}
+
+#[test]
+fn only_listed_techniques_are_used() {
+    let Some(mut stand) = Stand::new("listed") else { return };
+    let plain = at(&stand.draw(Paint::Plain, None, |_| ()), 100, 100);
+    for (i, (list, wanted)) in [
+        ("string Script = \"technique = Green; Technique=Red;\";", [0, 255, 0]),
+        ("string Script = \"Technique=Technique?None:Red;\";", [255, 0, 0]),
+        ("string ScriptOutput = \"color\";", [255, 0, 0]),
+        // Список есть, но пуст: техник у эффекта нет, и рисует обычный вид.
+        ("string Script = \"\";", plain),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let effect = stand.engine.load(&stand.write(&format!("{i}.fx"), &colored(list, ""))).unwrap();
+        let warned = effect.story.contains("Warning: unknown technique name: None  (parameter: S)\n");
+        assert_eq!(warned, i == 1, "{}", effect.story);
+        assert_eq!(at(&stand.draw(Paint::One(effect), None, |_| ()), 100, 100), wanted, "{list}");
+    }
+}
+
+/// Там, где техники выбираются как в MME, эффект с ошибкой в сценарии не загружается; новый вид его берёт.
+#[test]
+fn an_effect_with_a_broken_script_is_refused_like_in_mme() {
+    let Some(mut stand) = Stand::new("refused") else { return };
+    for (i, (list, script, error)) in [
+        ("string Script = \"Technique=Blue;\";", "", "Error: unknown technique name: Blue  (parameter: S)"),
+        ("", "Pass=Q;", "Error: unknown pass name: Q  (technique: Red)"),
+        ("", "RenderColorTarget0=None;Pass=P;", "Error: unknown texture name: None  (technique: Red)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = stand.write(&format!("{i}.fx"), &colored(list, script));
+        stand.engine.check = Check::Device;
+        assert_eq!(stand.engine.load(&path).err().as_deref(), Some(error));
+        stand.engine.check = Check::Any;
+        assert!(stand.engine.load(&path).is_ok());
+    }
+    // Ошибка в технике, которой в списке нет, не мешает.
+    stand.engine.check = Check::Device;
+    assert!(stand.engine.load(&stand.write("unlisted.fx", &colored("string Script = \"Technique=Green;\";", "Pass=Q;"))).is_ok());
+}

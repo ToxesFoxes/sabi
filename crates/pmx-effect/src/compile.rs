@@ -11,7 +11,7 @@ use crate::d3dx::{Builder, Raw, decode};
 use crate::fx::{self, Order};
 
 /// Меняется, когда меняется вид сохранённых файлов или то, как собираются эффекты.
-const FORMAT: &[u8; 8] = b"SABIFX02";
+const FORMAT: &[u8; 8] = b"SABIFX03";
 /// Компилятор разбирает большие выражения рекурсией: обычного стека ему может не хватить.
 const STACK: usize = 16 << 20;
 /// Собранные эффекты, к которым давно не обращались, стираются.
@@ -39,11 +39,25 @@ pub struct Compiled {
     pub nested: Vec<PathBuf>,
     /// Рисует ли он материалы или обрабатывает весь кадр.
     pub order: Order,
+    /// Ошибки сценариев: компилятору они не мешают, но MME такой эффект не загружает.
+    pub wrong: String,
 }
 
 impl Compiled {
     fn broken(error: String, path: &Path) -> Self {
-        Self { code: Err(error), files: vec![(path.to_owned(), stamp(path))], nested: Vec::new(), order: Order::Object }
+        Self {
+            code: Err(error),
+            files: vec![(path.to_owned(), stamp(path))],
+            nested: Vec::new(),
+            order: Order::Object,
+            wrong: String::new(),
+        }
+    }
+
+    /// Код эффекта, который загрузил бы и MME.
+    pub fn checked(&self) -> Result<&[u8], String> {
+        let code = self.code.as_deref().map_err(Clone::clone)?;
+        if self.wrong.is_empty() { Ok(code) } else { Err(self.wrong.clone()) }
     }
 
     /// Изменился ли хоть один файл, из которых собран эффект.
@@ -62,6 +76,7 @@ impl Compiled {
             out.extend(bytes);
             Some(())
         };
+        text(&mut out, Path::new(&self.wrong))?;
         number(&mut out, self.files.len());
         for (file, stamp) in &self.files {
             text(&mut out, file)?;
@@ -93,19 +108,20 @@ impl Compiled {
         macro_rules! text {
             () => {{
                 let length = number!(u32) as usize;
-                PathBuf::from(std::str::from_utf8(take(length)?).ok()?)
+                std::str::from_utf8(take(length)?).ok()?
             }};
         }
         let order = *ORDERS.get(usize::from(number!(u8)))?;
+        let wrong = text!().to_owned();
         let mut files = Vec::new();
         for _ in 0..number!(u32) {
-            files.push((text!(), Some((number!(u64), number!(u128)))));
+            files.push((PathBuf::from(text!()), Some((number!(u64), number!(u128)))));
         }
         let mut nested = Vec::new();
         for _ in 0..number!(u32) {
-            nested.push(text!());
+            nested.push(PathBuf::from(text!()));
         }
-        Some(Self { code: Ok(rest.to_vec()), files, nested, order })
+        Some(Self { code: Ok(rest.to_vec()), files, nested, order, wrong })
     }
 }
 
@@ -245,10 +261,11 @@ impl Compiler {
             files: vec![(path.to_owned(), was)],
         };
         let at: Raw = std::ptr::from_mut(&mut include).cast();
-        let (mut nested, mut order) = (Vec::new(), Order::Object);
+        let (mut nested, mut order, mut wrong) = (Vec::new(), Order::Object, String::new());
         let code = self.builder.build(&text, at, |effect| {
             let parameters = effect.parameters();
-            order = fx::standards(effect, &parameters).0;
+            order = fx::standards(effect, &parameters, &mut fx::Remarks::default()).0;
+            wrong = fx::wrong(effect, &parameters);
             for parameter in parameters {
                 let notes = fx::Notes::new(effect, effect.annotations_of(&parameter));
                 let _ = fx::target(&parameter, &notes, &mut |name| {
@@ -261,7 +278,7 @@ impl Compiler {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tell = |line: &str| line.split_once("memory(").map_or_else(|| line.to_owned(), |(_, rest)| format!("{name}({rest}"));
         let code = code.map_err(|e| e.lines().map(tell).collect::<Vec<_>>().join("\n"));
-        let ready = Compiled { code, files: include.files, nested, order };
+        let ready = Compiled { code, files: include.files, nested, order, wrong };
         if let Some(saved) = saved {
             let _ = ready.save(&saved);
         }
@@ -301,7 +318,8 @@ impl Compiler {
         ready
     }
 
-    /// Что делает эффект, каким он сейчас лежит на диске. Если он не собран, собирает и ждёт.
+    /// Что делает эффект, каким он сейчас лежит на диске, или почему его не загрузил бы MME. Если он не собран,
+    /// собирает и ждёт.
     pub fn order(self: &Arc<Self>, path: &Path) -> Result<Order, String> {
         // Устаревшую сборку здесь не забыть: по ней рисующий узнаёт, что эффект пора загрузить заново.
         let old = self.state().done.get(path).is_some_and(|c| c.is_old());
@@ -312,7 +330,7 @@ impl Compiler {
             .spawn(move || if old { Arc::new(this.make(&path)) } else { this.get(&path) })
             .map_err(|e| e.to_string())?;
         let ready = made.join().map_err(|_| "сборка прервалась".to_owned())?;
-        ready.code.as_ref().map(|_| ready.order).map_err(Clone::clone)
+        ready.checked().map(|_| ready.order)
     }
 
     /// Готов ли эффект вместе с теми, что нужны ему для сторонних кадров. Чего нет, собирается в стороне,

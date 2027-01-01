@@ -354,6 +354,16 @@ pub enum Kind {
     Other,
 }
 
+/// Типы значений D3DX, которые MME различает.
+pub mod code {
+    pub const BOOL: u32 = 1;
+    pub const INT: u32 = 2;
+    pub const FLOAT: u32 = 3;
+    pub const TEXTURE: u32 = 5;
+    pub const TEXTURE_2D: u32 = 7;
+    pub const CUBE: u32 = 9;
+}
+
 /// Параметр эффекта или аннотация.
 #[derive(Clone, Debug)]
 pub struct Parameter {
@@ -361,12 +371,14 @@ pub struct Parameter {
     pub name: String,
     pub semantic: String,
     pub kind: Kind,
+    /// Тип, как его называет D3DX: см. [`code`].
+    pub code: u32,
     /// Сколько чисел в одном значении и сколько всего вместе с элементами массива.
     pub columns: u32,
     pub numbers: u32,
     /// Значение общее у всех эффектов, где есть параметр с таким именем.
     pub shared: bool,
-    annotations: u32,
+    pub(crate) annotations: u32,
 }
 
 /// Собранный эффект.
@@ -404,6 +416,7 @@ impl RawEffect {
                 (_, 9) => Kind::CubeTexture,
                 _ => Kind::Other,
             },
+            code: d.kind,
             columns: d.columns,
             numbers: d.rows * d.columns * d.elements.max(1),
             shared: d.flags & 1 != 0,

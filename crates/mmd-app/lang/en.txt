@@ -705,6 +705,11 @@ OpenNI не работает: похоже, он установлен неуда
 Не удалось загрузить назначение эффектов для объектов: = Failed to load effect mapping for the following objects:
 Этих файлов эффектов нет: = The following effect files do not exist:
 MikuMikuEffect 0.37 не знает файлов EMM такого вида: = MikuMikuEffect ver.0.37 cannot support this EMM file format:
+Ошибка: не удалось прочитать файл: {} (строка {}):\n  {} = Error: failed to load file: {} (line {}):\n  {}
+Ошибка: не удалось прочитать файл: {}:\n  {} = Error: failed to load file: {}:\n  {}
+нет раздела «{}» = section '{}' was not found
+нет ключа «{}» = key '{}' was not found
+неизвестный объект «{}» = unknown object '{}'
 Эффект после кадра назначить нельзя: {} = Post Effect cannot be specified: {}
 Эффект до кадра назначить нельзя: {} = PreEffect cannot be specified: {}
 Не удалось загрузить файл эффекта: = Failed to load effect file:

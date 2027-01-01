@@ -150,32 +150,17 @@ impl Effects {
     /// Эффекты нового объекта, как в MME: из `.emd` рядом с ним, иначе из `.fx`, названного в скобках, иначе из
     /// одноимённого `.fx`. Того, что в скобках, может и не быть: тогда об этом скажет загрузка.
     pub fn adopt(&mut self, id: Id, asset: &Asset) {
-        let stem = asset.path.file_stem().unwrap_or_default().to_string_lossy();
-        let near = |extension: &str| Some(asset.path.with_extension(extension)).filter(|p| p.is_file());
-        if let Some(path) = near("emd")
-            && let Ok(bytes) = std::fs::read(&path)
-        {
-            take(&mut self.main, id, &pmx_effect::read_emd(&bytes), &path);
-        } else if let Some(path) = named_inside(&stem).map(|name| asset.path.with_file_name(name)).or_else(|| near("fx")) {
-            self.main.row_mut(&id, None).effect = Some(Some(path));
-        }
+        bring(&mut self.main, id, asset);
     }
 
     /// Что назначено человеком. `None` — для этого кадра ничего не сказано, и решает эффект.
     pub fn chosen(&self, tab: &Tab, id: Id, part: Option<usize>) -> Option<Answer> {
-        let table = self.table(tab)?;
-        let (whole, own) = (table.row(&id, None), part.and_then(|p| table.row(&id, Some(p))));
-        let hidden = self.said_shown(tab, id, part) == Some(false);
-        let effect = own.and_then(|e| e.effect.clone()).or_else(|| whole.and_then(|e| e.effect.clone()));
-        let effect = effect.or_else(|| table.default.clone().map(Some));
-        (hidden || effect.is_some()).then(|| Answer { effect: effect.flatten(), hidden, scene: false })
+        told(self.table(tab)?, id, part)
     }
 
     /// Что человек сказал о видимости. Слово о материале, как в MME, важнее слова об объекте.
     pub fn said_shown(&self, tab: &Tab, id: Id, part: Option<usize>) -> Option<bool> {
-        let table = self.table(tab)?;
-        let of = |part| table.row(&id, part).and_then(|e| e.shown);
-        part.and_then(|p| of(Some(p))).or_else(|| of(None))
+        said_shown(self.table(tab)?, id, part)
     }
 
     /// Чем объект рисуется на самом деле.
@@ -184,7 +169,7 @@ impl Effects {
         #[cfg(windows)]
         if let Tab::Aside(owner, target) = tab
             && answer.as_ref().is_none_or(|a| a.hidden && a.effect.is_none())
-            && let Some(mut rule) = self.live.rule(*owner, target, &file_name(asset), *owner == id)
+            && let Some(mut rule) = self.live.rule(*owner, target, id, &file_name(asset), part)
         {
             rule.hidden &= self.said_shown(tab, id, part) != Some(true);
             answer.get_or_insert(rule);
@@ -372,6 +357,33 @@ impl Effects {
         #[cfg(not(windows))]
         Vec::new()
     }
+}
+
+/// Положить в таблицу то, что объект приносит сам: см. [`Effects::adopt`].
+pub(crate) fn bring(table: &mut Table<Id>, id: Id, asset: &Asset) {
+    let stem = asset.path.file_stem().unwrap_or_default().to_string_lossy();
+    let near = |extension: &str| Some(asset.path.with_extension(extension)).filter(|p| p.is_file());
+    if let Some(path) = near("emd")
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        take(table, id, &pmx_effect::read_emd(&bytes), &path);
+    } else if let Some(path) = named_inside(&stem).map(|name| asset.path.with_file_name(name)).or_else(|| near("fx")) {
+        table.row_mut(&id, None).effect = Some(Some(path));
+    }
+}
+
+/// Что таблица говорит об объекте или его материале.
+pub(crate) fn told(table: &Table<Id>, id: Id, part: Option<usize>) -> Option<Answer> {
+    let (whole, own) = (table.row(&id, None), part.and_then(|p| table.row(&id, Some(p))));
+    let hidden = said_shown(table, id, part) == Some(false);
+    let effect = own.and_then(|e| e.effect.clone()).or_else(|| whole.and_then(|e| e.effect.clone()));
+    let effect = effect.or_else(|| table.default.clone().map(Some));
+    (hidden || effect.is_some()).then(|| Answer { effect: effect.flatten(), hidden, scene: false })
+}
+
+fn said_shown(table: &Table<Id>, id: Id, part: Option<usize>) -> Option<bool> {
+    let of = |part| table.row(&id, part).and_then(|e| e.shown);
+    part.and_then(|p| of(Some(p))).or_else(|| of(None))
 }
 
 /// Назначить объекту то, что записано в файле модели.

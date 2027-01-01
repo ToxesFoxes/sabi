@@ -10,7 +10,7 @@
 mod emd;
 mod emm;
 pub use emd::{Emd, read_emd, write_emd};
-pub use emm::{Emm, EmmAside, Entry, Table, is_known_version, read_emm, write_emm};
+pub use emm::{Emm, EmmAside, Entry, Flaw, Table, check_emm, is_known_version, read_emm, write_emm};
 
 #[cfg(windows)]
 mod compile;
@@ -30,6 +30,6 @@ pub use engine::{
     Aside, Check, Cloth, Control, EdgeSource, Engine, Failure, Frame, Look, MoreUv, Object, Paint, Pointer, about_device, failed,
 };
 #[cfg(windows)]
-pub use fx::{Effect, OffscreenPlan, Order};
+pub use fx::{Effect, OffscreenPlan, Order, Ruled};
 #[cfg(windows)]
 pub use sensor::{Refusal, Sensor};
