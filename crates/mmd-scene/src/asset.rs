@@ -7,6 +7,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use mmd_format::pmd::kind;
 use mmd_format::pmx::{BodyMode, BoneFlags, FrameItem, MorphPanel, Pmx};
+use mmd_format::text::FixedText;
 use mmd_format::xfile;
 use pmx_anim::{Rig, motion_name};
 
@@ -174,8 +175,12 @@ impl Asset {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
-            for (i, name) in names.into_iter().enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 map.entry(motion_name(name)).or_insert(i);
+            }
+            // В движениях не из MMD длинное имя бывает обрезано и по целым знакам.
+            for (i, name) in names.iter().enumerate() {
+                map.entry(FixedText::<15>::new(name).text()).or_insert(i);
             }
             map
         };

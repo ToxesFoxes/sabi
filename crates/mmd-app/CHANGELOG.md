@@ -14,6 +14,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - `.pmm`: "physics off" and "changed but not registered" of the current pose were written in each other's place. A project saved by MikuMikuDance with a pose not yet registered opened with physics off on those bones, and the same happened the other way round.
 - `.pmx` bones with a fixed axis no longer take an outside parent, as in MikuMikuDance; the extra row made the lists in a saved `.pmm` differ from its own.
 - Legacy look: a key registered on a bone without physics never says "physics off".
+- `.vmd`: a bone name that does not fit is cut in the middle of a character, as in MikuMikuDance. Cut by whole characters, the hidden tip of a skirt took the name of the skirt bone itself and its keys replaced those of the skirt on loading. Motions saved by MikuMikuDance now find such bones too.
 - Untouched light is written into `.pmm` exactly as MikuMikuDance writes it.
 
 ## 0.2.0 — 2027-01-02

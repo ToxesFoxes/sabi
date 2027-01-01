@@ -976,7 +976,7 @@ pub fn model_vmd(model: &Model) -> Option<Vmd> {
     let mut vmd = Vmd { model_name: name_bytes(&model.name), ..Vmd::default() };
     for (track, bone) in model.bones.iter().zip(&model.asset.pmx.bones) {
         vmd.bones.extend(track.selected().map(|(frame, v)| vmd::BoneKey {
-            name: FixedText::new(&bone.name),
+            name: FixedText::cut(&bone.name),
             frame,
             position: v.position.to_array(),
             rotation: v.rotation.to_array(),
@@ -984,12 +984,12 @@ pub fn model_vmd(model: &Model) -> Option<Vmd> {
         }));
     }
     for (track, morph) in model.morphs.iter().zip(&model.asset.pmx.morphs) {
-        vmd.morphs.extend(track.selected().map(|(frame, v)| vmd::MorphKey { name: FixedText::new(&morph.name), frame, weight: *v }));
+        vmd.morphs.extend(track.selected().map(|(frame, v)| vmd::MorphKey { name: FixedText::cut(&morph.name), frame, weight: *v }));
     }
     let ik = model.show.selected().map(|(frame, v)| vmd::IkKey {
         frame,
         visible: flag(v.visible),
-        states: model.asset.ik.iter().zip(&v.ik).map(|(b, on)| (FixedText::new(&model.asset.pmx.bones[*b].name), flag(*on))).collect(),
+        states: model.asset.ik.iter().zip(&v.ik).map(|(b, on)| (FixedText::cut(&model.asset.pmx.bones[*b].name), flag(*on))).collect(),
     });
     vmd.ik = Some(ik.collect());
     let frames =

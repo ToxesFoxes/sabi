@@ -66,9 +66,10 @@ pub struct Motion {
 }
 
 /// Имя в том виде, в каком его хранит VMD: не длиннее 15 байт Shift-JIS.
-/// Имена модели сравниваются с именами движения именно так.
+/// Имена модели сравниваются с именами движения именно так. MMD обрывает длинное имя посреди знака, и обрывок
+/// раскодируется в знак замены: он и отличает такое имя от имени, которое кончается здесь само.
 pub fn motion_name(name: &str) -> String {
-    FixedText::<15>::new(name).text()
+    if name.ends_with(char::REPLACEMENT_CHARACTER) { name.to_owned() } else { FixedText::<15>::cut(name).text() }
 }
 
 /// Найти ключи вокруг кадра: последний не позже него и первый после.
@@ -371,7 +372,10 @@ mod tests {
     #[test]
     fn long_model_names_match_their_truncated_motion_names() {
         assert_eq!(motion_name("左足ＩＫ"), "左足ＩＫ");
-        assert_eq!(motion_name("とても長い名前のボーン"), "とても長い名前");
+        // Пятнадцатый байт — половина знака. Имя, которое раскодировано из движения, больше не меняется.
+        let cut = motion_name("とても長い名前のボーン");
+        assert_eq!(cut, "とても長い名前\u{FFFD}");
+        assert_eq!(motion_name(&cut), cut);
         // PMX Editor имён не режет; в ключах IK помещается двадцать байт.
         let name = "とても長い名前ＩＫ";
         let vmd = Vmd { ik: Some(vec![IkKey { frame: 0, visible: 1, states: vec![(name.into(), 0)] }]), ..Vmd::default() };

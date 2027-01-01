@@ -1588,6 +1588,28 @@ fn a_bone_with_a_fixed_axis_takes_no_outside_parent() {
     assert_eq!(left, [&all[..1], &all[2..]].concat());
 }
 
+/// Имя длиннее 15 байтов MMD обрывает посреди знака, и ключи скрытого конца не попадают на кость с коротким именем.
+#[test]
+fn a_cut_bone_name_does_not_become_the_name_of_its_neighbour() {
+    let mut pmx = limbs();
+    (pmx.bones[1].name, pmx.bones[2].name) = ("右前スカート裾".into(), "右前スカート裾先".into());
+    let mut s = Studio::new();
+    s.add_model(Asset::new("а.pmx".into(), pmx));
+    let m = s.model_mut().unwrap();
+    let turned = BoneValue { rotation: Quat::from_rotation_x(0.5), ..BoneValue::default() };
+    m.bones[2].insert(0, mmd_scene::Key { value: turned, selected: true });
+    m.bones[2].insert(9, mmd_scene::Key { value: turned, selected: true });
+    let vmd = mmd_scene::model_vmd(s.model().unwrap()).unwrap();
+    assert_eq!(vmd.bones[0].name.0[14], 0x90);
+    s.load_vmd(&vmd);
+    let keys = |s: &Studio, b: usize| s.model().unwrap().bones[b].keys().count();
+    assert_eq!((keys(&s, 1), keys(&s, 2)), (1, 2));
+    // Свои ключи скрытая кость из такого движения получает обратно.
+    s.model_mut().unwrap().bones[2].retain(|_, _| false);
+    s.load_vmd(&vmd);
+    assert_eq!((keys(&s, 1), keys(&s, 2)), (1, 2));
+}
+
 #[test]
 fn untouched_light_is_written_as_mmd_does() {
     assert_eq!(Studio::new().project.to_pmm(0, Target::Stage).light_now.color, [0.602; 3]);

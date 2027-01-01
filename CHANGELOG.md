@@ -5,6 +5,7 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - Motions in the new look: IK, lent rotation and bone morphs are counted exactly by the rules of MikuMikuDance, checked against the running program.
+- Motions saved by MikuMikuDance also move bones with long Japanese names: MMD cuts such names in the middle of a character, and they were not recognised.
 
 ## 0.7.0 — 2027-01-02
 
