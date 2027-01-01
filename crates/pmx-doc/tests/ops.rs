@@ -997,6 +997,77 @@ fn the_classic_paste_needs_the_rows_of_the_owners() {
     assert_eq!((whole.header.version, &whole.faces), (2.1, &original.faces));
 }
 
+/// Неполная строка в PMX Editor не разбирается вовсе: прежний объект цел, а новый не появляется.
+#[test]
+fn the_classic_paste_skips_rows_with_missing_fields() {
+    use pmx_doc::csv;
+    let original = model();
+    for (text, list) in [
+        ("Bone,\"плечо\"", List::Bones),
+        ("Bone,\"новая\",\"\",3", List::Bones),
+        ("Material,\"первый\",\"\",1,1,1", List::Materials),
+        ("Body,\"тело\",\"\"", List::Bodies),
+        ("Joint,\"связь\"", List::Joints),
+        ("Morph,\"вершины\"", List::Morphs),
+    ] {
+        let mut copy = original.clone();
+        let report = csv::paste_classic(&mut copy, text, Some(list));
+        assert_eq!((report.skipped, report.is_empty()), (1, true), "{text}");
+        assert_eq!(copy, original, "{text}");
+        assert!(!csv::paste(&mut copy, text, Some(list)).is_empty(), "{text}");
+    }
+    let mut copy = original.clone();
+    assert_eq!(csv::paste_vertices(&mut copy, "Vertex,1,5,5,5", true).skipped, 1);
+    assert_eq!(copy, original);
+    assert_eq!(csv::paste_vertices(&mut copy, "Vertex,1,5,5,5", false).vertices, 1);
+}
+
+/// В PMX Editor после вставки в список костей ни одна не стоит уровнем ниже своего предка.
+#[test]
+fn the_classic_paste_raises_layers_and_aligns_axes() {
+    use pmx_doc::csv;
+    let mut source = model();
+    (source.bones[0].layer, source.bones[1].layer) = (2, 1);
+    (source.bones[1].local_x, source.bones[1].local_z) = ([0.0, 2.0, 0.0], [0.0, 3.0, 4.0]);
+    let text = csv::rows(&source, List::Bones, &[0, 1]);
+    let layers = |p: &Pmx| p.bones.iter().map(|b| b.layer).collect::<Vec<_>>();
+
+    let mut target = model();
+    csv::paste_classic(&mut target, &text, Some(List::Bones));
+    assert_eq!(layers(&target), [2, 2, 2, 2]);
+    assert_eq!((target.bones[1].local_x, target.bones[1].local_z), ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
+
+    // CSV всей модели выравнивает только оси, а обычная вставка не трогает ничего.
+    let mut target = model();
+    csv::paste_classic(&mut target, &text, None);
+    assert_eq!((layers(&target), target.bones[1].local_z), (vec![2, 1, 0, 0], [0.0, 0.0, 1.0]));
+    let mut target = model();
+    csv::paste(&mut target, &text, Some(List::Bones));
+    assert_eq!((layers(&target), target.bones[1].local_z), (vec![2, 1, 0, 0], [0.0, 3.0, 4.0]));
+
+    // Родители замкнуты в круг — уровни остаются как есть.
+    source.bones[0].parent = 1;
+    let mut target = model();
+    csv::paste_classic(&mut target, &csv::rows(&source, List::Bones, &[0, 1]), Some(List::Bones));
+    assert_eq!(layers(&target), [2, 1, 0, 0]);
+}
+
+#[test]
+fn every_list_has_one_header_in_the_csv_text() {
+    use pmx_doc::csv;
+    let mut pmx = model();
+    pmx.bones.push(Bone { name: "после ИК".into(), ..Bone::default() });
+    let heads = |text: &str, tag: &str| text.lines().filter(|l| l.split(',').next() == Some(tag)).count();
+    let all = ["Vertex", "Material", "Bone", "Morph", "Node", "Body", "Joint", "SoftBody"].map(|tag| format!(";{tag}"));
+    let (full, empty) = (csv::model(&pmx), csv::model(&Pmx::default()));
+    for tag in &all {
+        assert_eq!((heads(&full, tag), heads(&empty, tag)), (1, 1), "{tag}");
+    }
+    assert_eq!(heads(&csv::rows(&pmx, List::Morphs, &[0, 1]), ";Morph"), 1);
+    assert_eq!(csv::rows(&pmx, List::Morphs, &[]), "");
+    assert_eq!(csv::rows(&pmx, List::Morphs, &[99]), "");
+}
+
 #[test]
 fn a_model_survives_the_trip_through_csv() {
     use pmx_doc::csv;

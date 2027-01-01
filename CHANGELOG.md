@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: CSV rows with missing fields are skipped instead of emptying the object, axes of pasted bones are aligned, and bones pasted into the list get at least the layer of their parents. CSV of the vertex list takes the rows chosen in the list. CSV text has one header for every list, and very small and large numbers look like in PMX Editor.
+- Legacy look: the archive window works with the top one of the chosen rows, and with none when the choice is cleared. "Cancel jump" is never grey, and unsaved changes are asked about in different words when opening, importing and leaving.
 - Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
 - Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.

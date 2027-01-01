@@ -5,6 +5,7 @@
 
 use mmd_format::pmx::*;
 
+use crate::csv::number;
 use crate::ops::material::{Part, shared_toon, texture_number};
 
 const HEADER: &str = "[PMX_MATERIAL_TEXT]";
@@ -30,7 +31,7 @@ const MODE: [MaterialFlags; 4] =
     [MaterialFlags::DOUBLE_SIDED, MaterialFlags::GROUND_SHADOW, MaterialFlags::CAST_SHADOW, MaterialFlags::RECEIVE_SHADOW];
 
 fn row(values: &[f32]) -> String {
-    values.iter().map(f32::to_string).collect::<Vec<_>>().join(",")
+    values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(",")
 }
 
 /// Записать свойства `parts` материала.
@@ -43,14 +44,14 @@ pub fn write(pmx: &Pmx, m: &Material, parts: &[Part]) -> String {
             Part::Name => m.name.clone(),
             Part::NameEn => m.name_en.clone(),
             Part::Diffuse => row(&m.diffuse),
-            Part::Specular => format!("{},{}", row(&m.specular), m.specular_power),
+            Part::Specular => format!("{},{}", row(&m.specular), number(m.specular_power)),
             Part::Ambient => row(&m.ambient),
             Part::Flags => {
                 let draws = if on(MaterialFlags::POINTS) == 1 { 1 } else { on(MaterialFlags::LINES) * 2 };
                 let [a, b, c, d] = MODE.map(on);
                 format!("{a},{b},{c},{d},{draws},{}", on(MaterialFlags::VERTEX_COLOR))
             }
-            Part::Edge => format!("{},{},{}", on(MaterialFlags::EDGE), m.edge_size, row(&m.edge_color)),
+            Part::Edge => format!("{},{},{}", on(MaterialFlags::EDGE), number(m.edge_size), row(&m.edge_color)),
             Part::Texture => format!("\"{}\"", path(m.texture)),
             Part::Sphere => format!("\"{}\",{}", path(m.sphere), m.sphere_mode.to_byte()),
             Part::Toon => match m.toon {

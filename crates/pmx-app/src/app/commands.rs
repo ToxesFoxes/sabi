@@ -410,7 +410,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Core, "Отложить в архив", "Запомнить модель такой, какая она сейчас", "", when::model, |a, _| { a.archive_push(); a.say(t!("Копия модели отложена в архив")); }),
     c(M::Classic, P::Core, "Стереть историю изменений…", "Освободить память: отменить уже сделанное будет нельзя", "", when::model, |a, x| if a.legacy() { a.ask_edit(super::asks::Ask::ClearUndo, x) } else { a.classic.clearing = true }),
     c(M::Classic, P::Core, "Обновить списки", "Перечитать картинки текстур и показать выбранную строку", "", when::model, |a, _| { a.reload_textures(); a.filter.clear(); a.reveal = true; }),
-    c(M::Classic, P::Core, "Вернуться после перехода", "Назад к объекту, от которого ушли двойным щелчком по имени", "", App::can_jump_back, |a, _| a.jump_back()),
+    c(M::Classic, P::Core, "Вернуться после перехода", "Назад к объекту, от которого ушли двойным щелчком по имени", "", |a| a.legacy() || a.can_jump_back(), |a, _| a.jump_back()),
     c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
     c(M::Classic, P::Core, "Объединить все материалы", "Вся модель становится одним материалом со свойствами первого", "", when::model, |a, _| a.merge_all_materials()),
     c(M::Classic, P::Core, "Выбрать видимые материалы", "Выбрать в списке материалы, не скрытые маской", "", when::model, |a, _| a.choose_shown_materials()),

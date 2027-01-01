@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use glam::{EulerRot, Mat3, Quat};
+use glam::{EulerRot, Mat3, Quat, Vec3};
 use mmd_format::pmx::*;
 
 use crate::Sections;
@@ -102,12 +102,46 @@ fn name_of<T>(items: &[T], index: i32, name: impl Fn(&T) -> &str) -> String {
     quoted(usize::try_from(index).ok().and_then(|i| items.get(i)).map_or("", name))
 }
 
+/// Число так, как его пишет .NET: значащие цифры `digits` («d.dddd») и степень десяти. Очень малые и большие — в виде 1E-05.
+fn dotnet(digits: &str) -> String {
+    let Some((digits, power)) = digits.split_once('e') else { return digits.to_owned() };
+    let power: i32 = power.parse().unwrap_or(0);
+    let (sign, digits) = digits.strip_prefix('-').map_or(("", digits), |rest| ("-", rest));
+    let digits = digits.replace('.', "");
+    let digits = digits.trim_end_matches('0');
+    let point = |digits: &str, at: usize| {
+        if digits.len() > at { format!("{}.{}", &digits[..at], &digits[at..]) } else { format!("{digits:0<at$}") }
+    };
+    match power {
+        -4..0 => format!("{sign}0.{}{digits}", "0".repeat((-power - 1) as usize)),
+        0..7 => format!("{sign}{}", point(digits, power as usize + 1)),
+        _ => format!("{sign}{}E{}{:02}", point(digits, 1), if power < 0 { '-' } else { '+' }, power.abs()),
+    }
+}
+
+/// Семь значащих цифр, как пишет оригинал, а если `back` по ним не узнаёт прежнего числа — столько, сколько
+/// нужно: вставка своего же текста не должна портить модель.
+fn exact(value: f32, back: impl Fn(f32) -> bool) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let short = dotnet(&format!("{value:.6e}"));
+    if short.parse().is_ok_and(back) { short } else { dotnet(&format!("{value:e}")) }
+}
+
+pub(crate) fn number(value: f32) -> String {
+    exact(value, |read| read == value)
+}
+
 fn numbers(out: &mut Vec<String>, values: &[f32]) {
-    out.extend(values.iter().map(|v| v.to_string()));
+    out.extend(values.iter().map(|v| number(*v)));
 }
 
 fn degrees(out: &mut Vec<String>, values: &[f32]) {
-    out.extend(values.iter().map(|v| v.to_degrees().to_string()));
+    out.extend(values.iter().map(|v| exact(v.to_degrees(), |read| read.to_radians() == *v)));
 }
 
 /// Текст, который собирается по строке.
@@ -145,7 +179,7 @@ fn vertex_row(w: &mut Writer, pmx: &Pmx, index: usize) {
     let mut row = vec!["Vertex".to_owned(), index.to_string()];
     numbers(&mut row, &v.position);
     numbers(&mut row, &v.normal);
-    row.push(v.edge_scale.to_string());
+    row.push(number(v.edge_scale));
     numbers(&mut row, &v.uv);
     for uv in &v.additional_uv {
         numbers(&mut row, uv);
@@ -161,7 +195,7 @@ fn vertex_row(w: &mut Writer, pmx: &Pmx, index: usize) {
     let (bones, weights, _) = v.skinning.influences();
     for slot in 0..4 {
         row.push(name_of(&pmx.bones, bones[slot], |b| &b.name));
-        row.push(weights[slot].to_string());
+        row.push(number(weights[slot]));
     }
     for part in sdef.unwrap_or([[0.0; 3]; 3]) {
         numbers(&mut row, &part);
@@ -173,7 +207,7 @@ fn material_row(w: &mut Writer, pmx: &Pmx, m: &Material) {
     let mut row = vec!["Material".to_owned(), quoted(&m.name), quoted(&m.name_en)];
     numbers(&mut row, &m.diffuse);
     numbers(&mut row, &m.specular);
-    row.push(m.specular_power.to_string());
+    row.push(number(m.specular_power));
     numbers(&mut row, &m.ambient);
     for bit in [
         MaterialFlags::DOUBLE_SIDED,
@@ -193,7 +227,7 @@ fn material_row(w: &mut Writer, pmx: &Pmx, m: &Material) {
     };
     row.push(draw.to_string());
     row.push(flag(m.flags.contains(MaterialFlags::EDGE)));
-    row.push(m.edge_size.to_string());
+    row.push(number(m.edge_size));
     numbers(&mut row, &m.edge_color);
     row.push(name_of(&pmx.textures, m.texture, String::as_str));
     row.push(name_of(&pmx.textures, m.sphere, String::as_str));
@@ -231,7 +265,7 @@ fn bone_rows(w: &mut Writer, pmx: &Pmx, b: &Bone, head: bool) {
     for bit in [BoneFlags::INHERIT_LOCAL, BoneFlags::INHERIT_ROTATION, BoneFlags::INHERIT_TRANSLATION] {
         row.push(has(bit));
     }
-    row.push(b.inherit_ratio.to_string());
+    row.push(number(b.inherit_ratio));
     row.push(bone(b.inherit_parent));
     row.push(has(BoneFlags::FIXED_AXIS));
     numbers(&mut row, &b.fixed_axis);
@@ -318,9 +352,9 @@ fn morph_rows(w: &mut Writer, pmx: &Pmx, m: &Morph, head: bool) {
                 ];
                 numbers(&mut row, &o.diffuse);
                 numbers(&mut row, &o.specular);
-                row.push(o.specular_power.to_string());
+                row.push(number(o.specular_power));
                 numbers(&mut row, &o.ambient);
-                row.push(o.edge_size.to_string());
+                row.push(number(o.edge_size));
                 for part in [o.edge_color, o.texture, o.sphere, o.toon] {
                     numbers(&mut row, &part);
                 }
@@ -330,7 +364,7 @@ fn morph_rows(w: &mut Writer, pmx: &Pmx, m: &Morph, head: bool) {
         MorphOffsets::Group(offsets) | MorphOffsets::Flip(offsets) => {
             block(w, H_GROUP_MORPH);
             for o in offsets {
-                w.row(vec!["GroupMorph".to_owned(), parent.clone(), name_of(&pmx.morphs, o.morph, |m| &m.name), o.ratio.to_string()]);
+                w.row(vec!["GroupMorph".to_owned(), parent.clone(), name_of(&pmx.morphs, o.morph, |m| &m.name), number(o.ratio)]);
             }
         }
     }
@@ -401,7 +435,6 @@ fn mask_from(text: &str) -> u16 {
 }
 
 fn soft_body_rows(w: &mut Writer, pmx: &Pmx, b: &SoftBody) {
-    w.head(H_SOFT_BODY);
     let has = |bit: SoftBodyFlags| flag(b.flags.contains(bit));
     let mut row = vec![
         "SoftBody".to_owned(),
@@ -490,73 +523,62 @@ fn soft_body_from(r: &Row, materials: &Table) -> SoftBody {
     }
 }
 
+/// Заголовок списка один на все его строки и стоит, даже если строк нет.
 fn list_rows(w: &mut Writer, pmx: &Pmx, list: List, indices: &[usize], faces: bool) {
-    let present = |len: usize| indices.iter().copied().filter(move |i| *i < len);
     match list {
         List::Textures => {}
-        List::SoftBodies => present(pmx.soft_bodies.len()).for_each(|i| soft_body_rows(w, pmx, &pmx.soft_bodies[i])),
+        List::SoftBodies => {
+            w.head(H_SOFT_BODY);
+            indices.iter().for_each(|&i| soft_body_rows(w, pmx, &pmx.soft_bodies[i]));
+        }
         List::Materials => {
-            let chosen: Vec<usize> = present(pmx.materials.len()).collect();
-            if !chosen.is_empty() {
-                w.head(H_MATERIAL);
-            }
-            chosen.iter().for_each(|&i| material_row(w, pmx, &pmx.materials[i]));
+            w.head(H_MATERIAL);
+            indices.iter().for_each(|&i| material_row(w, pmx, &pmx.materials[i]));
             if faces {
-                face_rows(w, pmx, &chosen);
+                face_rows(w, pmx, indices);
             }
         }
         List::Bones => {
-            // После блока звеньев заголовок костей повторяется, как в оригинале.
-            let mut head = true;
-            for i in present(pmx.bones.len()) {
-                if head {
-                    w.head(H_BONE);
-                }
-                bone_rows(w, pmx, &pmx.bones[i], true);
-                head = !pmx.bones[i].ik.links.is_empty();
-            }
+            w.head(H_BONE);
+            indices.iter().for_each(|&i| bone_rows(w, pmx, &pmx.bones[i], true));
         }
         List::Morphs => {
-            for i in present(pmx.morphs.len()) {
-                w.head(H_MORPH);
-                morph_rows(w, pmx, &pmx.morphs[i], true);
-            }
+            w.head(H_MORPH);
+            indices.iter().for_each(|&i| morph_rows(w, pmx, &pmx.morphs[i], true));
         }
         List::Frames => {
-            for i in present(pmx.display_frames.len()) {
-                w.head(H_NODE);
-                frame_rows(w, pmx, &pmx.display_frames[i], true);
-            }
+            w.head(H_NODE);
+            indices.iter().for_each(|&i| frame_rows(w, pmx, &pmx.display_frames[i], true));
         }
         List::Bodies => {
-            let mut chosen = present(pmx.rigid_bodies.len()).peekable();
-            if chosen.peek().is_some() {
-                w.head(H_BODY);
-            }
-            chosen.for_each(|i| body_row(w, pmx, &pmx.rigid_bodies[i]));
+            w.head(H_BODY);
+            indices.iter().for_each(|&i| body_row(w, pmx, &pmx.rigid_bodies[i]));
         }
         List::Joints => {
-            let mut chosen = present(pmx.joints.len()).peekable();
-            if chosen.peek().is_some() {
-                w.head(H_JOINT);
-            }
-            chosen.for_each(|i| joint_row(w, pmx, &pmx.joints[i]));
+            w.head(H_JOINT);
+            indices.iter().for_each(|&i| joint_row(w, pmx, &pmx.joints[i]));
         }
     }
 }
 
+/// Текст выбранных строк; без них нет и заголовка.
+fn chosen_rows(pmx: &Pmx, list: List, indices: &[usize], faces: bool) -> String {
+    let mut w = Writer { lines: Vec::new() };
+    let present: Vec<usize> = indices.iter().copied().filter(|i| *i < list.len(pmx)).collect();
+    if !present.is_empty() {
+        list_rows(&mut w, pmx, list, &present, faces);
+    }
+    w.finish()
+}
+
 /// Строки списка `list` с номерами `indices` вместе с их дочерними строками.
 pub fn rows(pmx: &Pmx, list: List, indices: &[usize]) -> String {
-    let mut w = Writer { lines: Vec::new() };
-    list_rows(&mut w, pmx, list, indices, false);
-    w.finish()
+    chosen_rows(pmx, list, indices, false)
 }
 
 /// Материалы с номерами `indices` вместе с их гранями.
 pub fn materials_with_faces(pmx: &Pmx, indices: &[usize]) -> String {
-    let mut w = Writer { lines: Vec::new() };
-    list_rows(&mut w, pmx, List::Materials, indices, true);
-    w.finish()
+    chosen_rows(pmx, List::Materials, indices, true)
 }
 
 /// Вершины с номерами `indices`.
@@ -575,14 +597,12 @@ pub fn model(pmx: &Pmx) -> String {
     let mut w = Writer { lines: Vec::new() };
     w.head(H_HEADER);
     let encoding = if pmx.header.encoding == Encoding::Utf8 { 1 } else { 0 };
-    w.row(vec!["Header".to_owned(), pmx.header.version.to_string(), encoding.to_string(), pmx.header.additional_uv_count.to_string()]);
+    w.row(vec!["Header".to_owned(), number(pmx.header.version), encoding.to_string(), pmx.header.additional_uv_count.to_string()]);
     w.head(H_INFO);
     let info = &pmx.info;
     w.row(vec!["ModelInfo".to_owned(), quoted(&info.name), quoted(&info.name_en), escaped(&info.comment), escaped(&info.comment_en)]);
-    if !pmx.vertices.is_empty() {
-        w.head(H_VERTEX);
-        (0..pmx.vertices.len()).for_each(|i| vertex_row(&mut w, pmx, i));
-    }
+    w.head(H_VERTEX);
+    (0..pmx.vertices.len()).for_each(|i| vertex_row(&mut w, pmx, i));
     let all = |len: usize| (0..len).collect::<Vec<_>>();
     list_rows(&mut w, pmx, List::Materials, &all(pmx.materials.len()), true);
     for list in [List::Bones, List::Morphs, List::Frames, List::Bodies, List::Joints, List::SoftBodies] {
@@ -867,6 +887,12 @@ fn bone_from(r: &Row, bones: &Table) -> Bone {
     }
 }
 
+/// Оси единичной длины, Z — под прямым углом к X: так оригинал выравнивает их у каждой прочитанной кости.
+fn align_axes(bone: &mut Bone) {
+    let (x, z) = (Vec3::from(bone.local_x).normalize_or_zero(), Vec3::from(bone.local_z).normalize_or_zero());
+    (bone.local_x, bone.local_z) = (x.into(), x.cross(z.cross(x)).normalize_or_zero().into());
+}
+
 fn body_from(r: &Row, bones: &Table) -> RigidBody {
     let mut mask = 0xFFFFu16;
     for group in r.text(6).split_whitespace().filter_map(|n| n.parse::<u32>().ok()).filter(|n| (1..=16).contains(n)) {
@@ -1026,10 +1052,13 @@ fn paste_vertex_rows(pmx: &mut Pmx, rows: Vec<Row>, report: &mut Pasted) {
     }
 }
 
-/// Применить к модели только строки вершин — вставка на вкладке вершин.
-pub fn paste_vertices(pmx: &mut Pmx, text: &str) -> Pasted {
+/// Применить к модели только строки вершин — вставка на вкладке вершин. С `classic` неполные строки пропускаются.
+pub fn paste_vertices(pmx: &mut Pmx, text: &str, classic: bool) -> Pasted {
     let mut report = Pasted::default();
-    let rows = text.lines().filter_map(split).filter(|fields| fields[0] == "Vertex").map(Row).collect();
+    let mut rows: Vec<Row> = text.lines().filter_map(split).filter(|fields| fields[0] == "Vertex").map(Row).collect();
+    if classic {
+        report.skipped += drop_short("Vertex", &mut rows);
+    }
     paste_vertex_rows(pmx, rows, &mut report);
     report
 }
@@ -1041,8 +1070,9 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
     paste_by(pmx, text, only, false)
 }
 
-/// То же по правилам PMX Editor: строка заголовка всегда ставит версию 2.1, а дочерние строки
-/// действуют, только если в тексте есть и строки их владельцев.
+/// То же по правилам PMX Editor: строка заголовка всегда ставит версию 2.1, дочерние строки действуют, только
+/// если в тексте есть и строки их владельцев, неполные строки пропускаются, а оси костей выравниваются. После
+/// вставки в список костей ни одна не считается раньше своего предка.
 pub fn paste_classic(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
     paste_by(pmx, text, only, true)
 }
@@ -1055,6 +1085,39 @@ const OWNERS: [(List, &str, &[&str]); 5] = [
     (List::Frames, "Node", &["NodeItem"]),
     (List::SoftBodies, "SoftBody", &["SoftBodyAnchor", "SoftBodyPin"]),
 ];
+
+/// Сколько полей, считая метку, нужно строке каждого вида.
+const WIDTHS: [(&str, usize); 21] = [
+    ("Header", 4),
+    ("ModelInfo", 5),
+    ("Vertex", 45),
+    ("Face", 6),
+    ("Material", 31),
+    ("Bone", 40),
+    ("IKLink", 10),
+    ("Morph", 5),
+    ("VertexMorph", 6),
+    ("UVMorph", 7),
+    ("BoneMorph", 9),
+    ("ImpulseMorph", 10),
+    ("MaterialMorph", 32),
+    ("GroupMorph", 4),
+    ("Node", 3),
+    ("NodeItem", 4),
+    ("Body", 22),
+    ("Joint", 30),
+    ("SoftBody", 40),
+    ("SoftBodyAnchor", 5),
+    ("SoftBodyPin", 3),
+];
+
+/// Убрать строки, где полей меньше, чем нужно. Возвращает, сколько их было.
+fn drop_short(tag: &str, rows: &mut Vec<Row>) -> usize {
+    let width = WIDTHS.iter().find(|(name, _)| *name == tag).map_or(0, |(_, width)| *width);
+    let before = rows.len();
+    rows.retain(|row| row.0.len() >= width);
+    before - rows.len()
+}
 
 fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pasted {
     let mut by_tag: HashMap<String, Vec<Row>> = HashMap::new();
@@ -1069,6 +1132,7 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
                 report.skipped += children.iter().filter_map(|tag| by_tag.remove(*tag)).map(|rows| rows.len()).sum::<usize>();
             }
         }
+        report.skipped += by_tag.iter_mut().map(|(tag, rows)| drop_short(tag, rows)).sum::<usize>();
     }
     let mut take = |tag: &str| by_tag.remove(tag).unwrap_or_default();
     // Строки без имени объектом не становятся.
@@ -1106,7 +1170,10 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
         let mut table = Table::of(&pmx.bones, |b| &b.name);
         // Сначала все имена получают номера: кость может ссылаться на ту, что стоит в тексте ниже.
         let targets: Vec<usize> = rows.iter().map(|r| table.reserve(r.text(1))).collect();
-        let made = targets.into_iter().zip(rows.iter().map(|r| bone_from(r, &table))).collect();
+        let mut made: Vec<(usize, Bone)> = targets.into_iter().zip(rows.iter().map(|r| bone_from(r, &table))).collect();
+        if classic {
+            made.iter_mut().for_each(|(_, bone)| align_axes(bone));
+        }
         place(&mut pmx.bones, List::Bones, made, |_, _| {}, &mut report);
         for row in take("IKLink") {
             let (parent, link) = (table.get(row.text(1)), table.get(row.text(2)));
@@ -1121,6 +1188,9 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
                 None => bone.ik.links.push(IkLink { bone: link, limit }),
             }
             report.details += 1;
+        }
+        if classic && only.is_some() {
+            crate::ops::classic::raise_layers(pmx);
         }
     }
 
@@ -1306,6 +1376,34 @@ mod tests {
         assert_eq!(fields, ["Bone", "a,b", "say \"hi\"", "1.5", "", ""]);
         assert_eq!(split(r#"Body,"",0"#).unwrap(), ["Body", "", "0"]);
         assert_eq!(split("Joint,1 2 16 ,x").unwrap(), ["Joint", "1 2 16", "x"]);
+    }
+
+    /// Запись чисел у .NET: семь цифр и степень, но не в ущерб самому числу.
+    #[test]
+    fn numbers_look_like_the_ones_of_the_original() {
+        for (value, text) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (-12.5, "-12.5"),
+            (100.0, "100"),
+            (0.1, "0.1"),
+            (0.0001, "0.0001"),
+            (0.000_123, "0.000123"),
+            (0.00001, "1E-05"),
+            (-0.000_012_5, "-1.25E-05"),
+            (1e-12, "1E-12"),
+            (1_234_567.0, "1234567"),
+            (1e7, "1E+07"),
+            (1.5e10, "1.5E+10"),
+            (1.0 / 3.0, "0.33333334"),
+        ] {
+            assert_eq!(number(value), text);
+            assert_eq!(text.parse::<f32>().unwrap(), value);
+        }
+        let mut out = Vec::new();
+        degrees(&mut out, &[90.0, -45.0, 30.0, 2.0, 0.1].map(f32::to_radians));
+        assert_eq!(out, ["90", "-45", "30", "2", "0.1"]);
     }
 
     #[test]
