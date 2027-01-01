@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
-use mmd_format::pmx::{BodyMode, BodyShape, Bone, ImpulseOffset, Joint, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody};
+use mmd_format::pmx::{BodyMode, BodyShape, Bone, ImpulseOffset, Joint, JointKind, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody};
 use pmx_anim::Rig;
 use pmx_physics::{World, pushes};
 
@@ -528,4 +528,109 @@ fn impulse_morphs_push_and_stop_bodies() {
     let turned = world.body(2).unwrap().transform_vector3(Vec3::X);
     assert!(turned.z < -0.01 && turned.y.abs() < 1e-3, "{turned}");
     assert!((place(&world, 2) - Vec3::from(pmx.rigid_bodies[2].position)).length() < 1e-3);
+}
+
+/// Мир, который считает соединения и тела без костей, как PMX Editor.
+fn editor_world(pmx: &Pmx, bones: &[Mat4]) -> World {
+    let mut world = World::empty(false);
+    world.editor = true;
+    world.add(pmx, bones);
+    world
+}
+
+/// У каждого вида соединений PMX 2.1 поля значат своё, и тела оно держит по-своему.
+#[test]
+fn joints_of_every_kind_work_as_in_pmx_editor() {
+    let anchor = Vec3::new(0.0, 10.0, 0.0);
+    let hung = |kind, change: &dyn Fn(&mut Joint)| {
+        let mut pmx = pendulum(FREE, FREE);
+        pmx.joints[0].kind = kind;
+        change(&mut pmx.joints[0]);
+        let bones = rest(&pmx);
+        let mut world = editor_world(&pmx, &bones);
+        assert_eq!(world.counts(), (2, 1), "{kind:?}");
+        run(&mut world, &bones, 2.0);
+        world
+    };
+    let arm = |world: &World| place(world, 1) - anchor;
+    let none = |_: &mut Joint| {};
+
+    // Свободные пределы держат только те виды, у которых сдвига нет вовсе.
+    for kind in [JointKind::PointToPoint, JointKind::ConeTwist, JointKind::Hinge] {
+        let arm = arm(&hung(kind, &none));
+        assert!((arm.length() - 3.0).abs() < 0.2, "{kind:?}: {arm}");
+    }
+    for kind in [JointKind::Spring6Dof, JointKind::SixDof] {
+        assert!(arm(&hung(kind, &none)).length() > 10.0, "{kind:?} без пределов не держит");
+    }
+
+    // Пружины есть только у первого вида; жёсткость по Z достаётся оси Y, если та сама с пружиной.
+    let sprung = |joint: &mut Joint| {
+        (joint.linear_lower, joint.linear_upper) = ([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
+        (joint.angular_lower, joint.angular_upper) = LOCKED;
+        joint.linear_spring = [0.0, 500.0, 49.0];
+    };
+    let sag = -3.0 - arm(&hung(JointKind::Spring6Dof, &sprung)).y;
+    assert!((sag - 2.0).abs() < 0.3, "пружина растянулась на {sag}");
+    assert!(arm(&hung(JointKind::SixDof, &sprung)).y < -10.0);
+
+    // Ползун ездит только вдоль своей оси X, здесь она смотрит вниз.
+    let slide = |joint: &mut Joint| {
+        joint.rotation = [0.0, 0.0, -std::f32::consts::FRAC_PI_2];
+        (joint.linear_lower[0], joint.linear_upper[0]) = (-1.0, 2.0);
+    };
+    let down = arm(&hung(JointKind::Slider, &slide));
+    assert!((down - Vec3::new(0.0, -5.0, 0.0)).length() < 0.2, "{down}");
+
+    // Мотор петли крутит груз вокруг оси Z, но только когда включён единицей.
+    let motor = |on: f32| move |joint: &mut Joint| joint.angular_spring = [on, 8.0, 1000.0];
+    let still = arm(&hung(JointKind::Hinge, &motor(0.5)));
+    assert!((still - Vec3::new(0.0, -3.0, 0.0)).length() < 0.1, "{still}");
+    let mut world = hung(JointKind::Hinge, &motor(1.0));
+    let bones = [Mat4::from_translation(anchor), Mat4::from_translation(Vec3::new(0.0, 7.0, 0.0))];
+    let top = (0..120).map(|_| (run(&mut world, &bones, 1.0 / 60.0), arm(&world).y).1).fold(f32::MIN, f32::max);
+    assert!(top > 2.0, "мотор переносит груз через верх: {top}");
+
+    // Мотор конуса поворачивает груз к заданному углу.
+    let twist = |joint: &mut Joint| {
+        (joint.angular_lower, joint.linear_lower[0]) = ([3.0; 3], 0.01);
+        (joint.linear_lower[2], joint.linear_upper[2]) = (1.0, 1000.0);
+        (joint.linear_spring, joint.angular_spring) = ([1.0, 0.3, 1.0], [0.0, 0.0, 1.0]);
+    };
+    let turned = arm(&hung(JointKind::ConeTwist, &twist));
+    assert!(turned.x.abs() > 1.0 && (turned.length() - 3.0).abs() < 0.3, "{turned}");
+
+    // Обычный мир знает один вид соединений.
+    let mut pmx = pendulum(FREE, FREE);
+    pmx.joints[0].kind = JointKind::PointToPoint;
+    let bones = rest(&pmx);
+    let mut world = World::new(&pmx, &bones);
+    run(&mut world, &bones, 2.0);
+    assert!(arm(&world).y < -10.0);
+}
+
+/// Тело без кости у PMX Editor ходит за первой костью, но само её не ведёт.
+#[test]
+fn a_body_without_a_bone_follows_the_first_one_in_pmx_editor() {
+    let mut pmx = Pmx::default();
+    pmx.bones.push(bone("корень", -1, [0.0, 10.0, 0.0]));
+    pmx.rigid_bodies.push(ball([1.0, 12.0, 0.0], BodyMode::Static, -1));
+    pmx.rigid_bodies.push(ball([5.0, 12.0, 0.0], BodyMode::Dynamic, 99));
+    let moved = [Mat4::from_translation(Vec3::new(3.0, 10.0, 0.0))];
+    let mut world = editor_world(&pmx, &rest(&pmx));
+    run(&mut world, &moved, 0.1);
+    assert!((place(&world, 0) - Vec3::new(4.0, 12.0, 0.0)).length() < 1e-3, "{}", place(&world, 0));
+    world.reset(&moved);
+    assert!((place(&world, 1) - Vec3::new(8.0, 12.0, 0.0)).length() < 1e-3, "{}", place(&world, 1));
+
+    run(&mut world, &moved, 0.5);
+    let rig = Rig::new(&pmx);
+    let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+    world.drive(&mut staged);
+    assert_eq!(staged.finish().bone_position(0), Vec3::new(0.0, 10.0, 0.0));
+
+    // В обычном мире такое тело стоит на месте.
+    let mut world = World::new(&pmx, &rest(&pmx));
+    run(&mut world, &moved, 0.1);
+    assert_eq!(place(&world, 0), Vec3::new(1.0, 12.0, 0.0));
 }

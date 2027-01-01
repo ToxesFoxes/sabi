@@ -6,14 +6,14 @@ use mmd_format::vmd::{BoneKey, Vmd};
 use pmx_doc::ops::List;
 
 /// Образец, в котором первую кость можно двигать, и настройки рядом: в той же папке лежит обычный список движений.
-fn movable(name: &str) -> Fixture {
+pub(super) fn movable(name: &str) -> Fixture {
     Fixture::with(name, |p| {
         p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE;
     })
 }
 
 /// Окно «Трансформации» прежнего вида.
-fn transforming(fixture: &Fixture) -> Harness<'static, App> {
+pub(super) fn transforming(fixture: &Fixture) -> Harness<'static, App> {
     let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
     legacy(&mut harness);
     run(&mut harness, "Трансформации");
@@ -21,7 +21,7 @@ fn transforming(fixture: &Fixture) -> Harness<'static, App> {
 }
 
 /// Движение, в котором первая кость за секунду уходит на `x`.
-fn motion(fixture: &Fixture, name: &str, x: f32) -> PathBuf {
+pub(super) fn motion(fixture: &Fixture, name: &str, x: f32) -> PathBuf {
     let bone = pmx_of(fixture).bones[0].name.clone();
     let key = |frame, x| BoneKey {
         name: bone.as_str().into(),
@@ -36,7 +36,7 @@ fn motion(fixture: &Fixture, name: &str, x: f32) -> PathBuf {
 }
 
 /// Обычный список движений.
-fn standard_list(fixture: &Fixture, paths: &[&PathBuf]) {
+pub(super) fn standard_list(fixture: &Fixture, paths: &[&PathBuf]) {
     let text: String = paths.iter().map(|p| format!("{}\r\n", p.display())).collect();
     fs::write(fixture.dir.join("VmdList.txt"), text).unwrap();
 }
@@ -55,26 +55,26 @@ fn mark(harness: &mut Harness<'_, App>, menu: &str, item: &str) -> bool {
     on
 }
 
-fn choose(harness: &mut Harness<'_, App>, menu: &str, item: &str) {
+pub(super) fn choose(harness: &mut Harness<'_, App>, menu: &str, item: &str) {
     press(harness, Role::Button, menu);
     press(harness, Role::CheckBox, item);
 }
 
 /// На сколько сдвинута первая кость.
-fn moved(harness: &Harness<'_, App>) -> f32 {
+pub(super) fn moved(harness: &Harness<'_, App>) -> f32 {
     harness.state().transform().unwrap().pose_of(0).map_or(0.0, |p| p.0[0])
 }
 
-fn next_frame(harness: &mut Harness<'_, App>, count: usize) {
+pub(super) fn next_frame(harness: &mut Harness<'_, App>, count: usize) {
     for _ in 0..count {
         harness.key_press_modifiers(Modifiers::COMMAND, Key::Space);
         harness.run();
     }
 }
 
-const MODE: &str = "Трансформации: Режим";
+pub(super) const MODE: &str = "Трансформации: Режим";
 const EDIT: &str = "Трансформации: Правка";
-const LOOK: &str = "Трансформации: Вид";
+pub(super) const LOOK: &str = "Трансформации: Вид";
 
 #[test]
 fn the_player_opens_with_the_first_motion_of_the_standard_list() {
@@ -938,7 +938,7 @@ fn a_posed_model_grows_its_bodies_with_the_bones() {
     let [a, b, c] = [0, 1, 2].map(|i| (before[i].size, posed[i].size));
     assert_eq!(a.1, [a.0[0] * 2.0, a.0[1] * 3.0, a.0[2]]);
     assert_eq!(b.1, [b.0[0] * 2.0, b.0[1] * 3.0, b.0[2]], "размер предка достаётся и потомку");
-    assert_eq!(c.1, c.0, "тело без кости остаётся как было");
+    assert_eq!(c.1, [c.0[0] * 2.0, c.0[1] * 3.0, c.0[2]], "тело без кости растёт с первой");
 }
 
 /// Можно ли нажать кнопку прежнего вида.

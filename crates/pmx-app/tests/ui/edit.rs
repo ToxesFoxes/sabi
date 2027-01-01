@@ -735,3 +735,475 @@ fn the_check_window_prints_the_report_of_pmx_editor() {
     press(h, Role::Button, "×");
     assert!(!value(h, "Замечания").contains("×"));
 }
+
+/// Файл позы с такими костями: имя, сдвиг и поворот.
+fn pose_file(fixture: &Fixture, name: &str, bones: &[(&str, [f32; 3])]) -> PathBuf {
+    let bone = |(name, translation): &(&str, [f32; 3])| mmd_format::vpd::VpdBone {
+        name: (*name).into(),
+        translation: *translation,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let path = fixture.dir.join(name);
+    let vpd = mmd_format::vpd::Vpd { bones: bones.iter().map(bone).collect(), ..Default::default() };
+    fs::write(&path, vpd.to_bytes()).unwrap();
+    path
+}
+
+/// Увеличить выбранную в «Трансформациях» кость в `by` раз.
+fn grow(harness: &mut Harness<'_, App>, bone: &str, by: &str) {
+    press(harness, Role::ListBoxOption, bone);
+    press(harness, Role::Tab, "Размер");
+    for axis in ["X", "Y", "Z"] {
+        fill(harness, &format!("Размер {axis}"), by);
+    }
+    press(harness, Role::Button, "ОК");
+}
+
+/// Сдвиг по X и размер кости в «Трансформациях».
+fn stands(harness: &Harness<'_, App>, bone: usize) -> (f32, f32) {
+    let shift = harness.state().transform().unwrap().shift_of(bone);
+    (shift.translation.x, shift.scale.x)
+}
+
+#[test]
+fn a_pose_file_moves_only_its_own_bones() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("правка-поза-из-файла");
+    let mut harness = transform::transforming(&fixture);
+    grow(&mut harness, "0 : центр", "2");
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let child = harness.state_mut().transform_mut().unwrap();
+    child.set_pose(1, [5.0, 0.0, 0.0], still);
+    child.set_morph_weight(0, 1.0);
+    child.load_pose(pose_file(&fixture, "поза.vpd", &[("центр", [3.0, 0.0, 0.0])]));
+    harness.run();
+    assert_eq!((stands(&harness, 0), stands(&harness, 1)), ((3.0, 2.0), (5.0, 1.0)));
+    assert_eq!(harness.state().transform().unwrap().morph_weight(0), 0.0, "морфы, которых нет в файле, обнуляются");
+
+    // Вне «Трансформаций» файл задаёт всю позу.
+    harness.state_mut().set_physics(false);
+    harness.state_mut().enter_pose();
+    harness.state_mut().set_pose(1, [5.0, 0.0, 0.0], still);
+    harness.state_mut().load_pose(fixture.dir.join("поза.vpd"));
+    harness.run();
+    assert_eq!(harness.state().pose_of(0).unwrap().0[0], 3.0);
+    assert!(harness.state().pose_of(1).is_none_or(|p| p.0 == [0.0; 3]));
+}
+
+#[test]
+fn a_broken_pose_file_is_named_only_when_chosen_in_the_slider_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("правка-чужая-поза");
+    let mut harness = transform::transforming(&fixture);
+    let bad = fixture.dir.join("чужая.vpd");
+    fs::write(&bad, "просто текст").unwrap();
+    let child = harness.state_mut().transform_mut().unwrap();
+    child.load_pose(bad.clone());
+    assert_eq!(child.last_error(), None);
+    child.stage_drop(vec![bad.clone()]);
+    harness.run();
+    assert_eq!(harness.state().transform().unwrap().last_error(), None);
+
+    transform::choose(&mut harness, transform::LOOK, "Управление позами...");
+    let over = harness.get_by_role_and_label(Role::Button, "Поза А").rect().center();
+    harness.event(eframe::egui::Event::PointerMoved(over));
+    harness.step();
+    transform::drop_file(&mut harness, &bad);
+    assert_eq!(harness.state().transform().unwrap().last_error(), None);
+
+    // Обычный вид о таком файле говорит.
+    harness.state_mut().load_pose(bad);
+    assert!(harness.state().last_error().is_some());
+}
+
+/// Движение первой кости до 30-го кадра, в котором ключи чужой кости идут до 90-го.
+fn long_motion(fixture: &Fixture, change: impl FnOnce(&mut mmd_format::vmd::Vmd)) -> PathBuf {
+    let path = transform::motion(fixture, "one.vmd", 3.0);
+    let mut vmd = mmd_format::vmd::Vmd::from_bytes(&fs::read(&path).unwrap()).unwrap();
+    let alien = mmd_format::vmd::BoneKey { name: "чужая".into(), frame: 90, ..vmd.bones[0] };
+    vmd.bones.push(alien);
+    change(&mut vmd);
+    fs::write(&path, vmd.to_bytes()).unwrap();
+    path
+}
+
+fn switch(harness: &mut Harness<'_, App>, button: &str) {
+    press(harness, Role::Button, &format!("Трансформации: {button}"));
+}
+
+#[test]
+fn a_new_round_starts_from_the_first_frame_with_bodies_in_place() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("правка-круг", |p| {
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE;
+        p.joints.clear();
+    });
+    transform::standard_list(&fixture, &[&long_motion(&fixture, |_| {})]);
+    let mut harness = transform::transforming(&fixture);
+    switch(&mut harness, "Физика");
+    switch(&mut harness, "Движения");
+    let body = |harness: &Harness<'_, App>| harness.state().transform().unwrap().shown_body(1).unwrap();
+    let frames = |harness: &Harness<'_, App>| harness.state().transform().unwrap().stage_counter();
+    transform::next_frame(&mut harness, 31);
+    assert!((transform::moved(&harness) - 3.0).abs() < 1e-3, "{}", transform::moved(&harness));
+    let counter = frames(&harness);
+    assert!(counter.is_none_or(|text| text.ends_with("Frame : 31")), "показан последний кадр");
+    transform::next_frame(&mut harness, 1);
+    assert_eq!(transform::moved(&harness), 0.0, "ключи костей, которых в модели нет, круг не продлевают");
+    let at = body(&harness);
+    assert!((at[0].abs() < 1e-3) && (at[1] - 8.0).abs() < 1e-3, "тело встало по первому кадру: {at:?}");
+    transform::next_frame(&mut harness, 1);
+    assert!((transform::moved(&harness) - 0.1).abs() < 1e-3);
+
+    // «В начало» меняет только номер кадра: поза остаётся до следующего.
+    transform::next_frame(&mut harness, 9);
+    let (x, at) = (transform::moved(&harness), body(&harness));
+    assert!((x - 1.0).abs() < 1e-3, "{x}");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    harness.run();
+    assert_eq!((transform::moved(&harness), body(&harness)), (x, at));
+    transform::next_frame(&mut harness, 1);
+    assert_eq!(transform::moved(&harness), 0.0);
+    assert!(body(&harness)[1] < 7.0, "тела на места не возвращаются");
+}
+
+#[test]
+fn ik_keys_of_a_motion_switch_the_ik_for_good() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("правка-ключи-ИК", |p| {
+        use mmd_format::pmx::BoneFlags as F;
+        let both = F::MOVABLE | F::ROTATABLE;
+        p.bones[0].flags |= both;
+        let mut add = |name: &str, parent, position| {
+            p.bones.push(Bone { name: name.into(), parent, position, ..Bone::default() });
+            p.bones.last_mut().unwrap().flags |= both;
+        };
+        add("бедро", -1, [0.0, 8.0, 0.0]);
+        add("голень", 2, [0.0, 4.0, -0.2]);
+        add("стопа", 3, [0.0, 0.0, 0.0]);
+        add("ИК", 0, [0.0, 0.0, 0.0]);
+        let link = |bone| mmd_format::pmx::IkLink { bone, limit: None };
+        p.bones[5].flags |= F::IK;
+        p.bones[5].ik = mmd_format::pmx::Ik { target: 4, loop_count: 40, limit_angle: 1.0, links: vec![link(3), link(2)] };
+    });
+    let path = long_motion(&fixture, |vmd| {
+        let key = |frame, on| mmd_format::vmd::IkKey { frame, visible: 1, states: vec![("ИК".into(), on)] };
+        vmd.ik = Some(vec![key(10, 0), key(40, 1)]);
+    });
+    transform::standard_list(&fixture, &[&path]);
+    let mut harness = transform::transforming(&fixture);
+    let foot = |harness: &Harness<'_, App>| harness.state().transform().unwrap().posed_bone(4).unwrap()[0];
+    harness.state_mut().transform_mut().unwrap().set_pose(5, [2.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    assert!(foot(&harness) > 1.5, "{}", foot(&harness));
+    switch(&mut harness, "Движения");
+    transform::next_frame(&mut harness, 10);
+    assert!(foot(&harness) > 1.5, "до первого ключа ИК включён: {}", foot(&harness));
+    transform::next_frame(&mut harness, 1);
+    assert_eq!(foot(&harness), 0.0);
+    // Движение выключили, а ИК остался таким, каким оно его сделало.
+    switch(&mut harness, "Движения");
+    assert_eq!(foot(&harness), 0.0);
+    // Ключи ИК продлевают круг: после сорокового кадра ИК снова включён.
+    switch(&mut harness, "Движения");
+    transform::next_frame(&mut harness, 30);
+    assert!(foot(&harness) > 1.5, "{}", foot(&harness));
+}
+
+#[test]
+fn a_bone_that_was_only_scaled_still_follows_the_motion() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("правка-размер-движение");
+    transform::standard_list(&fixture, &[&transform::motion(&fixture, "one.vmd", 3.0)]);
+    let mut harness = transform::transforming(&fixture);
+    grow(&mut harness, "0 : центр", "2");
+    switch(&mut harness, "Движения");
+    transform::next_frame(&mut harness, 11);
+    let (x, size) = stands(&harness, 0);
+    assert!((x - 1.0).abs() < 1e-3 && size == 2.0, "{x} {size}");
+    // Без движения кость ставят рукой, но оно её потом ведёт снова.
+    switch(&mut harness, "Движения");
+    harness.state_mut().transform_mut().unwrap().set_pose(0, [7.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    assert_eq!(stands(&harness, 0), (7.0, 2.0));
+    switch(&mut harness, "Движения");
+    transform::next_frame(&mut harness, 1);
+    let (x, size) = stands(&harness, 0);
+    assert!((x - 1.1).abs() < 1e-3 && size == 2.0, "{x} {size}");
+
+    // Сброшенную кость ведёт движение, а сдвинутую рукой — уже нет, сколько её ни увеличивай.
+    press(&mut harness, Role::Button, "Сброс");
+    transform::next_frame(&mut harness, 1);
+    let (x, size) = stands(&harness, 0);
+    assert!((x - 1.2).abs() < 1e-3 && size == 1.0, "{x} {size}");
+    harness.state_mut().transform_mut().unwrap().set_pose(0, [7.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    grow(&mut harness, "0 : центр", "2");
+    transform::next_frame(&mut harness, 1);
+    assert_eq!(stands(&harness, 0), (7.0, 2.0));
+}
+
+#[test]
+fn bodies_without_bones_go_with_the_first_bone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("правка-тела-без-костей", |p| {
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE;
+        p.rigid_bodies.push(RigidBody { bone: -1, position: [20.0, 60.0, 0.0], ..p.rigid_bodies[0].clone() });
+        p.joints.push(Joint { body_a: 2, body_b: -1, position: [20.0, 61.0, 0.0], ..Joint::default() });
+        p.joints.push(Joint { body_a: -1, body_b: 2, position: [20.0, 62.0, 0.0], ..Joint::default() });
+    });
+    let mut harness = transform::transforming(&fixture);
+    harness.state_mut().transform_mut().unwrap().set_pose(0, [5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    harness.run();
+    for physics in [false, true] {
+        if physics {
+            switch(&mut harness, "Физика");
+            transform::next_frame(&mut harness, 2);
+        }
+        let child = harness.state().transform().unwrap();
+        let posed = child.posed_model().unwrap();
+        let close = |a: [f32; 3], x: f32| assert!((a[0] - x).abs() < 1e-3, "физика {physics}: {a:?}");
+        close(child.shown_body(2).unwrap(), 25.0);
+        close(posed.rigid_bodies[2].position, 25.0);
+        close(posed.joints[1].position, 25.0);
+        // Соединение без первого тела остаётся где было.
+        close(posed.joints[2].position, 20.0);
+        assert_eq!((posed.rigid_bodies[2].bone, posed.joints[1].body_b, posed.joints[2].body_b), (-1, -1, 2));
+    }
+}
+
+#[test]
+fn the_physics_of_the_transform_window_is_that_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("правка-физика", |p| {
+        let free = RigidBody { linear_damping: 0.0, angular_damping: 0.0, collision_mask: 0, mass: 1.0, ..p.rigid_bodies[1].clone() };
+        p.rigid_bodies[0].collision_mask = 0;
+        p.joints.clear();
+        p.rigid_bodies[1] = RigidBody { linear_damping: 0.9, ..free.clone() };
+        p.rigid_bodies.push(RigidBody { position: [20.0, 60.0, 0.0], bone: -1, ..free });
+        // Пределы сдвига у точечного соединения ничего не значат.
+        p.joints.push(Joint {
+            kind: mmd_format::pmx::JointKind::PointToPoint,
+            body_a: 0,
+            body_b: 1,
+            position: [0.0, 2.0, 0.0],
+            linear_lower: [1.0; 3],
+            linear_upper: [-1.0; 3],
+            ..Joint::default()
+        });
+        p.header.version = 2.1;
+    });
+    let mut harness = transform::transforming(&fixture);
+    switch(&mut harness, "Физика");
+    let body = |harness: &Harness<'_, App>, body: usize| harness.state().transform().unwrap().shown_body(body).unwrap();
+    transform::next_frame(&mut harness, 15);
+    // Ускорение — 9,81 на множитель 10: по пройденному пути видно, сколько было шагов и какое оно.
+    let way = (60.0 - body(&harness, 2)[1]) * 120.0 * 120.0 * 2.0;
+    let steps = ((way / 98.1 + 0.25).sqrt() - 0.5).round();
+    assert!(steps > 30.0, "{steps}");
+    let pull = way / (steps * (steps + 1.0));
+    assert!((pull - 98.1).abs() < 0.03, "{pull}");
+    let held = body(&harness, 1);
+    let far = (held[0].powi(2) + (held[1] - 2.0).powi(2) + held[2].powi(2)).sqrt();
+    assert!((far - 6.0).abs() < 0.3, "соединение держит: {held:?}");
+}
+
+/// Без кости гаснут только поворот и сдвиг; остальные кнопки нажимаются и ничего не двигают.
+#[test]
+fn the_transform_window_without_a_bone_keeps_its_buttons() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("трансформации-без-кости");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    h.state_mut().transform_mut().unwrap().select(List::Bones, None);
+    h.run();
+    let origin = pmx(h).bones.len();
+    let still = |h: &Harness<'_, App>| {
+        let own = h.state().transform().unwrap();
+        (0..origin).all(|b| own.pose_of(b).is_none_or(|p| p.0 == [0.0; 3]) && own.shift_of(b).scale.x == 1.0)
+    };
+    let mirror = "Трансформации: Отразить позу на парную кость";
+    assert!(!blocked(h, Role::Button, "Сброс") && !blocked(h, Role::Button, mirror));
+    press(h, Role::Button, "Сброс");
+    press(h, Role::Button, mirror);
+    assert!(h.state().transform().unwrap().last_error().is_none());
+    press(h, Role::Tab, "Размер");
+    assert!(!blocked(h, Role::Button, "ОК") && !blocked(h, Role::CheckBox, "Добавить к текущ."));
+    fill(h, "Размер X", "2");
+    press(h, Role::Button, "ОК");
+    assert!(still(h));
+    shot(h, "трансформации-размер-без-кости");
+    // «Сброс» страницы ставит X во все три поля и без кости.
+    h.get_all_by_role_and_label(Role::Button, "Сброс").next().unwrap().click();
+    h.run();
+    assert_eq!(value(h, "Размер Z").parse::<f32>().unwrap(), 2.0);
+    press(h, Role::Tab, "Значения");
+    assert!(blocked(h, Role::Button, "Вращ") && blocked(h, Role::Button, "Движ"));
+    press(h, Role::Button, "Огранич.");
+    assert!(!blocked(h, Role::Button, "Вращ") && !blocked(h, Role::Button, "Движ"));
+    press(h, Role::Button, "Движ");
+    assert!(still(h));
+}
+
+#[test]
+fn a_pose_is_mirrored_only_onto_a_bone_with_the_other_sign() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-пара", |p| {
+        for (name, x) in [("前左髪", 2.0), ("前右髪", -2.0), ("足左", 3.0), ("足右", -3.0)] {
+            p.bones.push(mmd_format::pmx::Bone { name: name.into(), parent: 0, position: [x, 6.0, 0.0], ..Default::default() });
+        }
+    });
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    let pose = |h: &Harness<'_, App>, bone| h.state().transform().unwrap().pose_of(bone).map_or([0.0; 3], |p| p.0);
+    let mirror = "Трансформации: Отразить позу на парную кость";
+    for (bone, row) in [(2, "2 : 前左髪"), (4, "4 : 足左")] {
+        h.state_mut().transform_mut().unwrap().set_pose(bone, [1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        press(h, Role::ListBoxOption, row);
+        if bone == 4 {
+            press(h, Role::Button, mirror);
+            assert_eq!(pose(h, 5), [-1.0, 0.0, 0.0]);
+        } else {
+            press(h, Role::Button, mirror);
+            assert_eq!(h.state().transform().unwrap().last_error(), Some("Парная кость не найдена."));
+            assert_eq!(pose(h, 3), [0.0; 3], "знак в середине имени не считается");
+            press(h, Role::Button, "OK");
+        }
+    }
+}
+
+/// Окно «Расширенное редактирование» ставит типу нулевую кость и нулевую долю и не трогает ось.
+#[test]
+fn bone_types_of_the_building_window_have_their_own_numbers() {
+    use mmd_format::pmx::BoneFlags;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("расширенное-типы", |p| {
+        p.bones[0].flags |= BoneFlags::TAIL_IS_BONE | BoneFlags::FIXED_AXIS;
+        (p.bones[0].tail_bone, p.bones[0].fixed_axis) = (1, [1.0, 0.0, 0.0]);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    press(h, Role::Tab, "Кость");
+    press(h, Role::RadioButton, "Тип:");
+    press(h, Role::Button, "Пуск");
+    let spot = at(h, pmx(h).bones[0].position);
+    for (kind, parent, ratio) in [("8 : Кручения", NONE, 1.0), ("5 : Под влиянием вращения", 0, 1.0), ("9 : Вращение связи", 0, 0.0)]
+    {
+        press(h, Role::ComboBox, "Тип кости");
+        h.get_all_by_label_contains(kind).last().unwrap().click();
+        h.run();
+        clicks(h, spot, 1, Modifiers::NONE, LEFT);
+        let bone = &pmx(h).bones[0];
+        assert_eq!(bone.flags.contains(BoneFlags::FIXED_AXIS), kind.ends_with("Кручения"));
+        assert_eq!(bone.flags.contains(BoneFlags::INHERIT_ROTATION), !kind.ends_with("Кручения"));
+        if !kind.ends_with("Кручения") {
+            assert_eq!((bone.inherit_parent, bone.inherit_ratio), (parent, ratio), "{kind}");
+        }
+        assert_eq!(bone.fixed_axis, [1.0, 0.0, 0.0], "{kind}");
+    }
+}
+
+#[test]
+fn a_new_material_of_the_building_window_multiplies_its_sphere() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("расширенное-материал");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    press(h, Role::Button, "Создать");
+    let p = pmx(h);
+    assert_eq!((p.materials.len(), p.materials[2].sphere_mode), (3, mmd_format::pmx::SphereMode::Multiply));
+}
+
+/// Ослабление распыления копится: вершины на одном месте получают тем меньше, чем дальше они в списке.
+#[test]
+fn a_fading_spray_weakens_from_vertex_to_vertex() {
+    use eframe::egui::{Event, vec2};
+    use pmx_doc::weights::weight_of;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("распыление-затухание", |p| {
+        let place = p.vertices[0].position;
+        for _ in 0..2 {
+            let twin = p.vertices[0].clone();
+            p.vertices.push(mmd_format::pmx::Vertex { position: place, ..twin });
+        }
+        let last = p.vertices.len() as u32;
+        p.faces.extend([last - 2, 1, 2, last - 1, 1, 2]);
+        p.materials[1].index_count += 6;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices([]);
+    run(h, "Кисть весов");
+    press(h, Role::Button, "Пуск");
+    let head = at(h, pmx(h).bones[1].position);
+    clicks(h, head, 1, Modifiers::SHIFT, LEFT);
+    press(h, Role::Button, "Кисть, слабеющая к краю");
+    press(h, Role::Button, "25");
+    press(h, Role::Button, "Вкл");
+    let spot = at(h, pmx(h).vertices[0].position) + vec2(8.0, 0.0);
+    h.hover_at(spot);
+    h.run();
+    let button = |pressed| Event::PointerButton { pos: spot, button: LEFT, pressed, modifiers: Modifiers::NONE };
+    h.event(button(true));
+    for _ in 0..3 {
+        h.step();
+    }
+    h.event(button(false));
+    h.run();
+    let [a, b, c] = [0, 4, 5].map(|v| weight_of(&pmx(h).vertices[v].skinning, 1));
+    assert!(a < 1.0 && a > b && b > c && c > 0.0, "{a} {b} {c}");
+    assert!((b / a - c / b).abs() < 1e-3, "{a} {b} {c}");
+}
+
+/// Фиксы забывают вместе с убранным движением, а не при загрузке другого и не с новой моделью.
+#[test]
+fn the_list_of_fixes_outlives_another_motion_and_another_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("проигрыватель-история");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    let h = &mut harness;
+    let player = "Проигрыватель движений: подчинённый";
+    run(h, player);
+    let (one, two) = (transform::motion(&fixture, "one.vmd", 3.0), transform::motion(&fixture, "two.vmd", 9.0));
+    let load = |h: &mut Harness<'_, App>, path: &PathBuf| {
+        let ctx = h.ctx.clone();
+        h.state_mut().player_mut().unwrap().player_drop(path.clone(), &ctx);
+        h.run();
+    };
+    let fix = |h: &mut Harness<'_, App>| {
+        press(h, Role::Button, "Проигрыватель: Правка");
+        press(h, Role::Button, "Обновить фикс");
+        for _ in 0..200 {
+            h.step();
+        }
+        h.run();
+    };
+    let rows = |h: &Harness<'_, App>| {
+        let all: Vec<_> = h.query_all_by_role(Role::ListBoxOption).filter_map(|n| n.accesskit_node().label()).collect();
+        all.iter().filter_map(|l| Some(l.split_once(" | ")?.0.to_owned())).filter(|l| l.starts_with("Fix")).collect::<Vec<_>>()
+    };
+    press(h, Role::Button, "Проигрыватель: Правка");
+    press(h, Role::Button, "История фиксов...");
+    load(h, &one);
+    fix(h);
+    assert_eq!(rows(h), ["Fix1"]);
+    load(h, &two);
+    assert_eq!(rows(h), ["Fix1"]);
+    fix(h);
+    assert_eq!(rows(h), ["Fix2", "Fix1"]);
+    run(h, player);
+    assert_eq!(rows(h), ["Fix2", "Fix1"], "модель взята заново");
+    // Файла движения сейчас нет, но оно не убрано.
+    fs::remove_file(&two).unwrap();
+    run(h, player);
+    assert_eq!(rows(h), ["Fix2", "Fix1"]);
+    press(h, Role::Button, "Проигрыватель: Файл");
+    press(h, Role::Button, "Выгрузить движения VMD");
+    press(h, Role::Button, "Да");
+    assert_eq!(rows(h), Vec::<String>::new());
+}

@@ -140,6 +140,7 @@ impl App {
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &mut self.model) else { return };
         playback.hand = state.hand.clone();
         playback.hand.fit(model.doc.pmx());
+        playback.hand.forget_grown();
         if model.morph_weights.len() == state.weights.len() {
             model.morph_weights.clone_from(&state.weights);
         }

@@ -198,13 +198,17 @@ const FLOOR_HINT: &str = "Пол в плоскости Y = 0: тела, отда
 
 /// Тела и соединения там, куда их привели кости и физика: это рисуется в
 /// 3D-виде и в этом ищут щелчком, пока показана поза. Без мира физики тело
-/// стоит на своей кости.
-fn posed_physics(model: &Pmx, pose: &Pose, world: Option<&World>) -> Pmx {
+/// стоит на своей кости. В окнах прежнего вида (`staged`) тело без кости стоит на
+/// первой, а соединение без первого тела — на месте.
+fn posed_physics(model: &Pmx, pose: &Pose, world: Option<&World>, staged: bool) -> Pmx {
     use pmx_doc::transform::{euler_matrix, matrix_euler};
     use pmx_render::glam::{Mat3, Mat4};
     let matrix =
         |position: [f32; 3], rotation: [f32; 3]| Mat4::from_rotation_translation(Quat::from_mat3(&euler_matrix(rotation)), position.into());
-    let skin = |bone: i32| usize::try_from(bone).ok().and_then(|b| pose.skin.get(b)).copied().unwrap_or(Mat4::IDENTITY);
+    let skin = |bone: i32| {
+        let own = usize::try_from(bone).ok().and_then(|b| pose.skin.get(b));
+        own.or(pose.skin.first().filter(|_| staged)).copied().unwrap_or(Mat4::IDENTITY)
+    };
     let mut view = Pmx { rigid_bodies: model.rigid_bodies.clone(), joints: model.joints.clone(), ..Pmx::default() };
     // На сколько каждое тело ушло со своего исходного места.
     let mut moves: Vec<Option<Mat4>> = Vec::with_capacity(view.rigid_bodies.len());
@@ -221,8 +225,8 @@ fn posed_physics(model: &Pmx, pose: &Pose, world: Option<&World>) -> Pmx {
     }
     // Соединение едет за своим первым телом, а если его нет — за вторым.
     for joint in &mut view.joints {
-        let moved =
-            [joint.body_a, joint.body_b].into_iter().find_map(|b| usize::try_from(b).ok().and_then(|i| moves.get(i)).copied().flatten());
+        let bodies = [joint.body_a, if staged { joint.body_a } else { joint.body_b }];
+        let moved = bodies.into_iter().find_map(|b| usize::try_from(b).ok().and_then(|i| moves.get(i)).copied().flatten());
         let Some(now) = moved.map(|moved| moved * matrix(joint.position, joint.rotation)).filter(Mat4::is_finite) else { continue };
         joint.position = now.w_axis.truncate().into();
         joint.rotation = matrix_euler(Mat3::from_mat4(now));

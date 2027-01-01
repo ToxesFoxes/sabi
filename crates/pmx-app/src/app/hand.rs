@@ -10,11 +10,20 @@ use pmx_anim::BoneShift;
 
 use super::*;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Hand {
     names: Vec<String>,
     /// `None` — кость не трогали.
     shifts: Vec<Option<BoneShift>>,
+    /// Руку к кости приложили только ради размера: движение ведёт её и дальше, а размер остаётся.
+    grown: Vec<bool>,
+}
+
+/// Отметка о размере — не сама поза: шага истории она не заводит.
+impl PartialEq for Hand {
+    fn eq(&self, other: &Self) -> bool {
+        self.names == other.names && self.shifts == other.shifts
+    }
 }
 
 impl Hand {
@@ -24,12 +33,14 @@ impl Hand {
             return;
         }
         // Кости с одинаковыми именами получают свои положения по порядку.
-        let mut had: HashMap<String, VecDeque<Option<BoneShift>>> = HashMap::new();
-        for (name, shift) in self.names.drain(..).zip(self.shifts.drain(..)) {
-            had.entry(name).or_default().push_back(shift);
+        let mut had: HashMap<String, VecDeque<(Option<BoneShift>, bool)>> = HashMap::new();
+        for ((name, shift), grown) in self.names.drain(..).zip(self.shifts.drain(..)).zip(self.grown.drain(..)) {
+            had.entry(name).or_default().push_back((shift, grown));
         }
         for bone in &pmx.bones {
-            self.shifts.push(had.get_mut(&bone.name).and_then(VecDeque::pop_front).flatten());
+            let (shift, grown) = had.get_mut(&bone.name).and_then(VecDeque::pop_front).unwrap_or_default();
+            self.shifts.push(shift);
+            self.grown.push(grown);
             self.names.push(bone.name.clone());
         }
     }
@@ -47,11 +58,22 @@ impl Hand {
     pub fn clear(&mut self, bone: usize) {
         if let Some(place) = self.shifts.get_mut(bone) {
             *place = None;
+            self.grown[bone] = false;
         }
     }
 
     pub fn clear_all(&mut self) {
         self.shifts.fill(None);
+        self.forget_grown();
+    }
+
+    pub fn is_grown(&self, bone: usize) -> bool {
+        self.grown.get(bone) == Some(&true)
+    }
+
+    /// Считать кости, которым меняли только размер, тронутыми, как все остальные.
+    pub fn forget_grown(&mut self) {
+        self.grown.fill(false);
     }
 
     pub fn shifts(&self) -> &[Option<BoneShift>] {
@@ -76,8 +98,38 @@ pub(super) fn is_still(s: &BoneShift) -> bool {
 impl Playback {
     /// Как кость сдвинута в ручной позе: рукой или движением, которое её ведёт.
     pub fn shift(&self, bone: usize) -> Option<BoneShift> {
-        let driven = self.driven.get(bone).copied().flatten();
-        if self.led { driven.or(self.hand.get(bone)) } else { self.hand.get(bone).or(driven) }
+        let (hand, driven) = (self.hand.get(bone), self.driven.get(bone).copied().flatten());
+        let shift = if self.led || self.hand.is_grown(bone) { driven.or(hand) } else { hand.or(driven) }?;
+        // Размеров в движении нет: он всегда тот, что поставлен рукой.
+        Some(BoneShift { scale: hand.unwrap_or(shift).scale, ..shift })
+    }
+
+    /// Поставить кость рукой.
+    pub fn put(&mut self, bone: usize, shift: BoneShift) {
+        self.hand.set(bone, shift);
+        if self.hand.is_grown(bone)
+            && let Some(driven) = self.driven.get_mut(bone)
+        {
+            *driven = None;
+        }
+    }
+
+    /// Сменить размер кости. Если её ещё не трогали, движение будет вести её и дальше.
+    pub fn grow(&mut self, bone: usize, scale: Vec3) {
+        let shift = BoneShift { scale, ..self.shift(bone).unwrap_or_default() };
+        let first = self.hand.get(bone).is_none();
+        self.hand.set(bone, shift);
+        if first && let Some(grown) = self.hand.grown.get_mut(bone) {
+            *grown = true;
+        }
+    }
+
+    /// Вернуть кость на место, как будто её не трогали.
+    pub fn let_go(&mut self, bone: usize) {
+        self.hand.clear(bone);
+        if let Some(driven) = self.driven.get_mut(bone) {
+            *driven = None;
+        }
     }
 
     /// Сдвиг и поворот кости в показанном кадре или в ручной позе.

@@ -394,7 +394,7 @@ impl App {
             Work::BoneType => {
                 if let Some(found) = under(self, BONES) {
                     let kind = Work::KINDS[self.builder.bone_kind];
-                    self.build_edit(Sections::BONES, |p| set_kind(p, &[found], kind));
+                    self.build_edit(Sections::BONES, |p| set_kind(p, &[found], kind, 0));
                     self.choose_built(BONES, [found]);
                 }
             }
@@ -552,7 +552,7 @@ impl App {
         self.build_edit(Sections::BONES | Sections::FRAMES, |p| {
             let name = fresh(t!("Новая кость"), p.bones.iter().map(|b| b.name.as_str()));
             p.bones.push(pmx::Bone { name, position: place.into(), parent: pmx::NONE, ..pmx::Bone::default() });
-            set_kind(p, &[made], kind);
+            set_kind(p, &[made], kind, 0);
         });
         self.builder.edit = Some(made);
         self.choose_built(BONES, [made]);
@@ -637,7 +637,8 @@ impl App {
             return;
         }
         if work == Work::BoneType {
-            self.edit("Тип кости", Sections::BONES, |p| set_kind(p, &chosen, kind));
+            // В PMX Editor этот пункт не доделан: типы остаются прежними. Здесь он намеренно работает.
+            self.edit("Тип кости", Sections::BONES, |p| set_kind(p, &chosen, kind, 0));
         } else {
             self.edit("Изменить тело", Sections::BODIES, |p| {
                 chosen.iter().for_each(|i| change_body(&mut p.rigid_bodies[*i], work, body));

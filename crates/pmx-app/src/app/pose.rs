@@ -43,10 +43,10 @@ impl App {
     /// Отразить позу. С `copy` выбранные кости передают свою позу парным,
     /// иначе стороны меняются местами целиком.
     pub fn mirror_pose(&mut self, copy: bool) {
-        use pmx_doc::ops::skeleton::mirrored_bone;
+        use pmx_doc::{mirror_weights::named_pair, ops::skeleton::mirrored_bone};
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
         let pmx = model.doc.pmx();
-        // В «Трансформациях» размер парной кости остаётся её собственным, а кость без сдвига ставит пару на место.
+        // В «Трансформациях» пару ищут только по имени, размер парной кости остаётся её собственным, а кость без сдвига ставит пару на место.
         let staged = self.stage.is_some();
         let flip = |s: BoneShift, scale: Vec3| BoneShift {
             scale,
@@ -56,7 +56,7 @@ impl App {
         let chosen: Vec<usize> = if copy { model.selection.bone.all() } else { (0..pmx.bones.len()).collect() };
         let mut next = Vec::new();
         for bone in chosen {
-            let pair = mirrored_bone(pmx, bone);
+            let pair = if staged { named_pair(pmx, bone) } else { mirrored_bone(pmx, bone) };
             // Кость посередине при отражении всей позы отражается сама в себя.
             let Some(target) = pair.or((!copy).then_some(bone)) else { continue };
             if let Some(sample) = playback.shift(bone).or((staged || !copy && pair.is_some()).then(BoneShift::default)) {
@@ -65,7 +65,7 @@ impl App {
             }
         }
         for (bone, shift) in next {
-            playback.hand.set(bone, shift);
+            playback.put(bone, shift);
         }
         playback.shown = None;
         playback.physics = None;
@@ -134,7 +134,7 @@ impl App {
     pub fn set_pose(&mut self, bone: usize, translation: [f32; 3], rotation: [f32; 4]) {
         let Some(playback) = self.playback.as_mut().filter(|p| p.manual) else { return };
         let scale = playback.shift(bone).unwrap_or_default().scale;
-        playback.hand.set(bone, BoneShift { scale, translation: translation.into(), rotation: unit(rotation) });
+        playback.put(bone, BoneShift { scale, translation: translation.into(), rotation: unit(rotation) });
         playback.shown = None;
     }
 
@@ -147,10 +147,7 @@ impl App {
             model.morph_weights.fill(0.0);
         } else {
             for bone in model.selection.bone.all() {
-                playback.hand.clear(bone);
-                if let Some(driven) = playback.driven.get_mut(bone) {
-                    *driven = None;
-                }
+                playback.let_go(bone);
             }
         }
         // Тела возвращаются на места: иначе они рванулись бы за костями через всю сцену.
@@ -167,6 +164,8 @@ impl App {
         let vpd = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e)).and_then(|bytes| Vpd::from_bytes(&bytes));
         let vpd = match vpd {
             Ok(vpd) => vpd,
+            // «Трансформации» о негодном файле позы молчат.
+            Err(_) if self.stage.is_some() => return,
             Err(message) => {
                 self.error = Some(format!("{}: {message}", file_name(&path)));
                 return;
@@ -178,12 +177,16 @@ impl App {
 
     /// Поставить модель в позу из файла или буфера обмена.
     pub(super) fn put_vpd(&mut self, vpd: &Vpd, from: String) {
+        // В «Трансформациях» файл ставит только свои кости и размеров не трогает.
+        let staged = self.stage.is_some();
         self.enter_pose();
         let (Some(playback), Some(model)) = (&mut self.playback, &mut self.model) else { return };
         let pmx = model.doc.pmx();
         playback.hand.fit(pmx);
-        playback.hand.clear_all();
-        playback.driven.clear();
+        if !staged {
+            playback.hand.clear_all();
+            playback.driven.clear();
+        }
         let mut missing = 0;
         for bone in &vpd.bones {
             // Имя в файле целое; урезанным оно бывает у поз, прошедших через VMD.
@@ -195,7 +198,22 @@ impl App {
             };
             let shift = Vec3::from(bone.translation);
             let translation = if shift.is_finite() { shift } else { Vec3::ZERO };
-            playback.hand.set(index, BoneShift { translation, rotation: unit(bone.rotation), scale: Vec3::ONE });
+            let scale = playback.shift(index).unwrap_or_default().scale;
+            let shift = BoneShift { translation, rotation: unit(bone.rotation), scale };
+            if staged && hand::is_still(&shift) && playback.hand.get(index).is_none() {
+                playback.let_go(index);
+            } else {
+                playback.put(index, shift);
+            }
+        }
+        if staged {
+            // Сдвинутые кости, которые вело движение, с этих пор считаются поставленными рукой.
+            for bone in 0..pmx.bones.len() {
+                let free = playback.hand.get(bone).is_none();
+                if let Some(shift) = playback.shift(bone).filter(|s| free && !hand::is_still(s)) {
+                    playback.hand.set(bone, shift);
+                }
+            }
         }
         // Веса морфов из файла встают на ползунки вкладки «Морфы».
         model.morph_weights.fill(0.0);
@@ -323,7 +341,7 @@ impl App {
                 }
                 _ => continue,
             };
-            playback.hand.set(*index, shift);
+            playback.put(*index, shift);
             moved = true;
         }
         if moved {

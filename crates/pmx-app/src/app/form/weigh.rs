@@ -408,7 +408,13 @@ impl App {
         let mut touched: Vec<(usize, f32)> = Vec::new();
         for at in path {
             let near = places.iter().filter(|(_, place)| place.distance(*at) <= radius);
-            touched.extend(near.filter(|(i, _)| suits(*i)).map(|(i, place)| (*i, 1.0 - place.distance_squared(*at) / (radius * radius))));
+            let mut left = 1.0;
+            touched.extend(near.filter(|(i, _)| suits(*i)).map(|(i, place)| {
+                let force = 1.0 - place.distance_squared(*at) / (radius * radius);
+                // При распылении PMX Editor копит ослабление от вершины к вершине.
+                left *= force;
+                (*i, if puff.is_some() { left } else { force })
+            }));
         }
         if touched.is_empty() {
             return;

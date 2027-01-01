@@ -29,6 +29,14 @@ fn other_name(name: &str) -> Option<String> {
     other(last).map(|new| format!("{}{new}", &name[..name.len() - last.len_utf8()]))
 }
 
+/// Парная кость по одному лишь имени, как у «Отразить позу» старого редактора.
+/// Без знака стороны ищется тёзка: он тоже считается парой.
+pub fn named_pair(pmx: &Pmx, bone: usize) -> Option<usize> {
+    let own = &pmx.bones.get(bone)?.name;
+    let name = other_name(own).unwrap_or_else(|| own.clone());
+    pmx.bones.iter().position(|b| b.name == name).filter(|pair| *pair != bone)
+}
+
 /// Парная кость каждой кости; кость с другим именем — пара самой себе,
 /// а из костей с одинаковым именем — первая.
 fn pairs(pmx: &Pmx) -> Vec<Option<i32>> {
@@ -173,6 +181,19 @@ mod tests {
             ],
             ..Pmx::default()
         }
+    }
+
+    #[test]
+    fn a_named_pair_has_the_sign_first_or_last() {
+        let names = ["左腕", "右腕", "足左", "足右", "前左髪", "前右髪", "arm_L", "arm_R", "頭", "頭"];
+        let bones = names.iter().enumerate().map(|(i, name)| {
+            let x = if i % 2 == 0 { 1.0 } else { -1.0 };
+            Bone { name: (*name).into(), position: [x, 0.0, 0.0], ..Bone::default() }
+        });
+        let p = Pmx { bones: bones.collect(), ..Pmx::default() };
+        let pairs: Vec<_> = (0..names.len()).map(|b| named_pair(&p, b)).collect();
+        assert_eq!(pairs[..8], [Some(1), Some(0), Some(3), Some(2), None, None, None, None]);
+        assert_eq!((pairs[8], pairs[9], named_pair(&p, 10)), (None, Some(8), None));
     }
 
     #[test]

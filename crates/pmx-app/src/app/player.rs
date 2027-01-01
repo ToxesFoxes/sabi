@@ -71,6 +71,8 @@ pub(super) struct Player {
     pub now: u32,
     next: u32,
     range: [u32; 2],
+    /// Последний кадр движения для этой модели: камера и освещение отдельно.
+    length: u32,
     /// Последний кадр, показанный кадр и поля «от» и «до»: тридцатые доли секунды.
     pub last: u32,
     pub frame: u32,
@@ -117,6 +119,7 @@ impl Player {
             now: 0,
             next: 0,
             range: [0; 2],
+            length: 0,
             last: 0,
             frame: 0,
             ends: [0; 2],
@@ -162,17 +165,12 @@ impl Player {
 
     /// Последний момент, шестидесятые доли секунды.
     fn motion_end(&self) -> u32 {
-        self.vmd.as_ref().map_or(0, |v| last_key(v) * 2)
+        self.length * 2
     }
 
     fn fits(&self, fix: &Fix, bones: usize) -> bool {
         fix.0.len() == self.motion_end() as usize + 1 && fix.0[0].len() == bones
     }
-}
-
-/// Последний ключ костей и морфов: камера и освещение у проигрывателя отдельно.
-fn last_key(vmd: &Vmd) -> u32 {
-    vmd.bones.iter().map(|k| k.frame).chain(vmd.morphs.iter().map(|k| k.frame)).max().unwrap_or(0)
 }
 
 /// Пункты меню окна.
@@ -409,6 +407,7 @@ impl App {
             child.edge_shown(true);
             let mut stage = Stage::default();
             (stage.lead, stage.motion, stage.exclude) = (true, true, false);
+            child.settings.gravity = stage.form.pull_down();
             child.stage = Some(Box::new(stage));
             let view_file = self.settings_path.as_ref().map(|p| p.with_file_name(VIEW_FILE));
             let show = child.settings.show();
@@ -826,17 +825,21 @@ impl App {
     /// Поставить движение, камеру или освещение; без пути — убрать.
     fn player_put(&mut self, vmd: &Vmd, path: Option<PathBuf>, part: Part) {
         let here = path.is_some();
+        // Движение плагина без имени файла забывает фиксы, как и убранное.
+        let named = path.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
         self.pl().paths[part as usize] = path;
         match part {
             Part::Motion => {
+                let own = here.then(|| Motion::from_vmd(vmd));
+                let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
                 let p = self.pl();
-                (p.fixed, p.vmd) = (false, here.then(|| vmd.clone()));
-                if !here {
+                (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
+                if !named {
                     p.fix = None;
+                    p.fixes.clear();
                 }
-                p.fixes.clear();
                 let stage = self.st();
-                stage.own = here.then(|| Motion::from_vmd(vmd));
+                stage.own = own;
                 (stage.fix, stage.again) = (None, true);
                 stage.led.clear();
                 stage.led_ik.clear();
@@ -863,10 +866,18 @@ impl App {
         self.player_show(0);
     }
 
-    /// Прочитать файлы движений заново: модель сменилась.
+    /// Прочитать файлы движений заново: модель сменилась. Движение при этом не выгружают,
+    /// и фиксы остаются, а файл, которого сейчас нет, не забывается.
     fn player_reload(&mut self) {
-        let paths = std::mem::take(&mut self.pl().paths);
+        let p = self.pl();
+        let paths = p.paths.clone();
+        let kept = paths[Part::Motion as usize].is_some().then(|| (std::mem::take(&mut p.fixes), p.fix.take()));
         self.player_put(&Vmd::default(), None, Part::Motion);
+        let p = self.pl();
+        p.paths.clone_from(&paths);
+        if let Some(kept) = kept {
+            (p.fixes, p.fix) = kept;
+        }
         for (path, part) in paths.into_iter().zip(PARTS) {
             if let Some(path) = path.filter(|p| p.is_file())
                 && let Some(vmd) = self.player_read(&path)
@@ -1274,7 +1285,7 @@ impl App {
             [num("Gravity_DirX", 0.0), num("Gravity_DirY", -1.0), num("Gravity_DirZ", 0.0)],
         );
         self.st().form.gravity = gravity;
-        self.settings.gravity = gravity.2.map(|v| (v * gravity.0 * gravity.1).clamp(-10_000.0, 10_000.0));
+        self.settings.gravity = self.st().form.pull_down();
         let p = self.pl();
         p.light_home = light;
         p.show_names = flag("ShowVMDName", true);

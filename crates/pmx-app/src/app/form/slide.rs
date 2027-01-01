@@ -124,6 +124,11 @@ impl Between {
         self.parts.iter_mut().filter(|p| !some || p.marked == sync).for_each(|p| p.share = master);
     }
 
+    /// Различаются ли позы хоть одной костью: без этого PMX Editor их не сохраняет.
+    fn moves_bones(&self) -> bool {
+        self.parts.iter().any(|p| matches!(p.ends, Ends::Bone(..)))
+    }
+
     /// Текст файла `.spd`: сначала кости, затем морфы, по две строки на каждое имя.
     fn to_text(&self) -> String {
         let join = |all: &[f32]| all.iter().map(f32::to_string).collect::<Vec<_>>().join(",");
@@ -558,7 +563,7 @@ impl App {
         if let Some((path, over)) = dropped {
             match (path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase().as_str(), over) {
                 ("spd", None) => self.open_between(&path),
-                ("vpd", Some(second)) => self.load_end(&path, second),
+                ("vpd", Some(second)) => self.load_end(&path, second, true),
                 _ => {}
             }
         }
@@ -579,7 +584,7 @@ impl App {
             Some(PoseWish::Load(second)) => {
                 let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы поз"), &["vpd"]);
                 if let Some(path) = dialog.add_filter(t!("Все файлы"), &["*"]).pick_file() {
-                    self.load_end(&path, second);
+                    self.load_end(&path, second, false);
                 }
             }
             Some(PoseWish::Open) => {
@@ -587,7 +592,7 @@ impl App {
                     self.open_between(&path);
                 }
             }
-            Some(PoseWish::Save) if !self.form.slides.poses.parts.is_empty() => {
+            Some(PoseWish::Save) if self.form.slides.poses.moves_bones() => {
                 let Some(path) = self.between_dialog().save_file() else { return };
                 match std::fs::write(&path, self.form.slides.poses.to_text()) {
                     Ok(()) => self.form.slides.poses.path = Some(path),
@@ -611,11 +616,13 @@ impl App {
         dialog.set_directory(folder)
     }
 
-    fn load_end(&mut self, path: &Path, second: bool) {
+    /// В прежнем виде о негодном файле говорится, только если его выбрали в меню, а не бросили мышью.
+    fn load_end(&mut self, path: &Path, second: bool, dropped: bool) {
         let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| Vpd::from_bytes(&b));
         let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return };
         match read {
             Ok(vpd) => self.form.slides.poses.end(second, vpd, p),
+            Err(_) if dropped && self.legacy() => {}
             Err(e) => self.error = Some(format!("{}: {e}", file_name(path))),
         }
     }
@@ -683,10 +690,13 @@ mod tests {
         // Второй позы нет: сравнивают со стойкой без движения.
         poses.end(true, Vpd { bones: vec![bone], ..Vpd::default() }, &p);
         assert_eq!(poses.parts.len(), 1);
+        assert!(poses.moves_bones());
         poses.parts.push(Part { name: "あ".into(), ends: Ends::Morph(0.0, 0.75), share: 0.0, marked: false });
         let read = Between::from_text(&poses.to_text()).unwrap();
         assert_eq!((&read.parts[0], &read.parts[1]), (&poses.parts[1], &poses.parts[0]));
         assert!(Between::from_text("мусор").is_none());
+        poses.parts.remove(0);
+        assert!(!poses.parts.is_empty() && !poses.moves_bones(), "одни морфы не сохраняются");
     }
 
     #[test]

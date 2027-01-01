@@ -212,6 +212,7 @@ fn corners_page(f: &mut Form<'_>, shape: &mut Shape, b: &mut Builder, model: &mu
                 ambient: [1.0; 3],
                 specular_power: 5.0,
                 flags: pmx::MaterialFlags::EDGE,
+                sphere_mode: pmx::SphereMode::Multiply,
                 ..pmx::Material::default()
             });
         });

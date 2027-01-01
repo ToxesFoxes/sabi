@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use glam::{Quat, Vec3};
+use mmd_format::pmx::Pmx;
 use mmd_format::text::FixedText;
 use mmd_format::vmd::Vmd;
 
@@ -54,6 +55,8 @@ pub struct Motion {
     morphs: HashMap<String, Vec<(u32, f32)>>,
     /// Включён ли IK кости с данного кадра.
     ik: HashMap<String, Vec<(u32, bool)>>,
+    /// Кадры всех ключей IK по порядку, о чьих бы костях они ни были.
+    ik_frames: Vec<u32>,
     pub last_frame: u32,
 }
 
@@ -86,6 +89,7 @@ impl Motion {
             motion.morphs.entry(key.name.text()).or_default().push((key.frame, key.weight));
         }
         for key in vmd.ik.iter().flatten() {
+            motion.ik_frames.push(key.frame);
             for (name, enabled) in &key.states {
                 motion.ik.entry(motion_name(&name.text())).or_default().push((key.frame, *enabled != 0));
             }
@@ -94,6 +98,7 @@ impl Motion {
         motion.bones.values_mut().for_each(|keys| keys.sort_by_key(|k| k.frame));
         motion.morphs.values_mut().for_each(|keys| keys.sort_by_key(|k| k.0));
         motion.ik.values_mut().for_each(|keys| keys.sort_by_key(|k| k.0));
+        motion.ik_frames.sort_unstable();
         motion
     }
 
@@ -104,6 +109,8 @@ impl Motion {
         self.bones.extend(other.bones);
         self.morphs.extend(other.morphs);
         self.ik.extend(other.ik);
+        self.ik_frames.extend(other.ik_frames);
+        self.ik_frames.sort_unstable();
     }
 
     /// Поставить кость в неподвижное положение: один ключ на нулевом кадре.
@@ -172,6 +179,22 @@ impl Motion {
     /// Что ключи движения говорят об IK кости на кадре; до первого ключа — ничего.
     pub fn ik_key(&self, name: &str, frame: f32) -> Option<bool> {
         self.ik.get(name).and_then(|keys| around(keys, frame, |k| k.0).0).map(|key| key.1)
+    }
+
+    /// Каким PMX Editor делает IK кости на кадре: решает последний наставший ключ, а о костях,
+    /// которых в нём нет, он молчит. Пока ни один ключ не настал, весь IK включён.
+    pub fn ik_switch(&self, name: &str, frame: f32) -> Option<bool> {
+        let Some(latest) = around(&self.ik_frames, frame, |k| *k).0 else { return Some(true) };
+        let keys = self.ik.get(name)?;
+        around(keys, frame, |k| k.0).0.filter(|key| key.0 == *latest).map(|key| key.1)
+    }
+
+    /// Последний кадр движения для этой модели: ключи костей и морфов, которых в ней нет, не в счёт,
+    /// а ключи IK считаются все.
+    pub fn last_frame_of(&self, pmx: &Pmx) -> u32 {
+        let bones = pmx.bones.iter().filter_map(|b| Some(self.bones.get(&motion_name(&b.name))?.last()?.frame));
+        let morphs = pmx.morphs.iter().filter_map(|m| Some(self.morphs.get(&motion_name(&m.name))?.last()?.0));
+        bones.chain(morphs).chain(self.ik_frames.last().copied()).max().unwrap_or(0)
     }
 
     /// Включён ли IK кости на кадре. Если движение об этом молчит, IK включён.
@@ -267,6 +290,35 @@ mod tests {
         assert!(motion.ik_enabled("左足ＩＫ", 49.0));
         assert!(!motion.ik_enabled("左足ＩＫ", 50.0));
         assert!(motion.ik_enabled("右足ＩＫ", 50.0), "о чём движение молчит, то включено");
+    }
+
+    #[test]
+    fn the_latest_ik_key_decides_as_in_pmx_editor() {
+        let ik = |frame, name: &str, enabled| IkKey { frame, visible: 1, states: vec![(name.into(), enabled)] };
+        let vmd = Vmd { ik: Some(vec![ik(20, "右", 0), ik(10, "左", 0)]), ..Vmd::default() };
+        let motion = Motion::from_vmd(&vmd);
+        assert_eq!((motion.ik_switch("左", 9.0), motion.ik_switch("нет", 9.0)), (Some(true), Some(true)));
+        assert_eq!((motion.ik_switch("左", 15.0), motion.ik_switch("右", 15.0)), (Some(false), None));
+        assert_eq!((motion.ik_switch("左", 20.0), motion.ik_switch("右", 20.0)), (None, Some(false)));
+        assert_eq!(Motion::default().ik_switch("左", 0.0), Some(true));
+    }
+
+    #[test]
+    fn a_motion_ends_with_the_last_key_of_this_model() {
+        let linear = [20, 20, 107, 107];
+        let mut vmd = Vmd {
+            bones: vec![bone_key("кость", 30, 0.0, 0.0, linear), bone_key("чужая", 90, 0.0, 0.0, linear)],
+            morphs: vec![MorphKey { name: "あ".into(), frame: 40, weight: 0.0 }, MorphKey { name: "い".into(), frame: 80, weight: 0.0 }],
+            ..Vmd::default()
+        };
+        let named = |name: &str| mmd_format::pmx::Bone { name: name.into(), ..Default::default() };
+        let mut pmx = Pmx { bones: vec![named("кость")], ..Pmx::default() };
+        assert_eq!(Motion::from_vmd(&vmd).last_frame_of(&pmx), 30);
+        vmd.ik = Some(vec![IkKey { frame: 60, visible: 1, states: vec![("чужая".into(), 1)] }]);
+        assert_eq!(Motion::from_vmd(&vmd).last_frame_of(&pmx), 60, "ключи IK считаются все");
+        pmx.bones.clear();
+        vmd.ik = None;
+        assert_eq!(Motion::from_vmd(&vmd).last_frame_of(&pmx), 0);
     }
 
     #[test]
