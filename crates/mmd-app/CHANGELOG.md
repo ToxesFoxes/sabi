@@ -2,7 +2,7 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
-## Unreleased
+## 0.2.0 — 2027-01-02
 
 - New icon: a dancer with joints. The taskbar button is dark, and bright when the taskbar of Windows is light.
 

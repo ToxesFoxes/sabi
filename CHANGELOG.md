@@ -2,7 +2,7 @@
 
 Your version is shown in Help → About.
 
-## Unreleased
+## 0.7.0 — 2027-01-02
 
 - Legacy look: a click anywhere inside a list gives it the keyboard, also when the list is empty or the click is below its rows, so Ctrl+V fills an empty morph or frame. What is chosen stays as it was.
 - Legacy look: captions are checked one by one against PMX Editor. The Japanese texts of questions, the archive, the skeleton loading window, the anchors, the weight window and the UV range are its own words, and the hints missing on the texture window buttons and on "Follow the cursor" are there. Making anchors from weights warns that it may take long.
@@ -61,20 +61,14 @@ Your version is shown in Help → About.
 - Legacy look, transform window: a ring turns a bone around the ring that is shown, also when the bone has influence, IK or a morph.
 - Legacy look, transform window: mirroring, pasting, resetting and undoing a pose leave the physics bodies swinging, editing during playback no longer speeds physics up, every start of playback puts the bodies in place, and "Enable physics" starts from the rest position of the model.
 - Legacy look, motion player: after a pause, and when the frame is moved during playback, hair and clothes go on from where they are shown. Transform window: motion, IK and gravity settings of a paused pose act from the next frame, and "Update" and "Reset" of the physics settings start from the rest position of the model.
-- Legacy look, motion player: a motion fix starts from the rest position of the bodies, bodies and joints are hidden while a fix is shown, unloading the light keeps the last light, and a right double click on "-" measures only bones and morphs. Joined impulse morphs have one row for each body.
-- Legacy look, motion player: a motion fix starts from the rest position of the bodies and leaves its last frame in the "from" field, bodies and joints are hidden while a fix is shown, unloading the light keeps the last light, and a right double click on "-" measures only bones and morphs.
-- Legacy look, motion player: a motion fix starts from the rest position of the bodies and leaves its last frame in the "from" field, bodies and joints are hidden while a fix is shown, unloading the light keeps the last light, and a right double click on "-" measures only bones and morphs. Joined impulse morphs have one row for each body.
+- Legacy look, motion player: a motion fix starts from the rest position of the bodies, bodies and joints are hidden while a fix is shown, unloading the light keeps the last light, and a right double click on "-" measures only bones and morphs.
 - Legacy look, transform window and motion player: soft bodies are calculated by Bullet in one world with the rigid ones, with every setting of PMX 2.1, as in PMX Editor: cloth and ropes push bodies and are pushed by them, and pins and anchors hold. MT and VC, of which one does nothing there and the other crushes the body, keep its shape and volume here, and a reset or a new round puts the cloth back to the pose. After a pause the cloth goes on from where it hangs. A motion fix keeps the cloth too, shows it only with physics on, and is calculated anew for a model with other cloth.
 - Legacy look, transform window and motion player: the floor holds only bodies and cloth that collide with group 16, and is half as rough and a bit less springy, as in PMX Editor.
 - Legacy look, transform window: joints of every PMX 2.1 kind work as in PMX Editor, bodies without a bone go with the first bone, and gravity starts at 9.81 × 10.
 - Legacy look: the "Size", "Reset" and "Mirror pose" buttons of the transform window work without a chosen bone, and a pose is mirrored only onto the bone with the other 左/右 sign. Two poses that differ only in morphs are not saved, and the list of motion fixes stays when another motion or model is loaded.
 - Legacy look: bone types set in the building window take the bone 0 and leave the twist axis alone, and new materials of that window and of the primitives multiply their sphere map, as in PMX Editor.
 - Legacy look: the knife works with the selection frame and without the handle, draws a grey line, and leaves out everything hidden by "Bone weight", as in PMX Editor. Undo shows the handle again when something is chosen.
-- Legacy look: the building window shows all vertices while it works with them, and a click on a ready body also continues a chain. "Selection helper" remembers anchor points, and the texture window keeps its size and ignores files that are not pictures.
-- Legacy look: bone types set in the building window take the bone 0 and leave the twist axis alone, new materials of that window and of the primitives multiply their sphere map, and a fading spray of weights weakens from vertex to vertex, as in PMX Editor.
-- Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
-- Legacy look: the knife works with the selection frame and without the handle, draws a grey line, leaves out everything hidden by "Bone weight", and puts new vertices where the line crosses the edge on the screen, as in PMX Editor. Undo shows the handle again when something is chosen.
-- Legacy look: the building window shows all vertices while it works with them. Mirrored editing also reflects what is chosen on both sides, "Selection helper" remembers anchor points, and the texture window keeps its size and ignores files that are not pictures.
+- Legacy look: the building window shows all vertices while it works with them. "Selection helper" remembers anchor points, and the texture window keeps its size and ignores files that are not pictures.
 - Legacy look: tilting the camera goes around its rotation centre, and Alt can be pressed or released during the drag. A reversed side view changes sides as in PMX Editor, and the view from below keeps +Z at the top. The camera can rotate around faces chosen without vertices.
 - Legacy look: the selection frame also takes bones within 5 points of it, a held bone choice never becomes empty, parts hidden by a plugin cannot be chosen, and the face tool needs the "П" button. "Select near" compares projected depth, hiding vertices with the usual outline keeps the choice, and the copied direction is that of the first chosen bone.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
@@ -173,7 +167,6 @@ Your version is shown in Help → About.
 - Legacy look: Tab and Shift+Tab walk the fields of the main window and of the tool windows in the order of PMX Editor and skip menus, captions and toolbars; arrows move between buttons, Ctrl+Tab and Ctrl+PageUp/PageDown switch the tabs.
 - Legacy look: the pose slider adds the shift of pose B to pose A, and gray grid lines run under the axes, as in PMX Editor.
 - File dialogs belong to the window they were opened from and block it, as system dialogs do.
-- The program has its own icon.
 - The PMX Editor look is being made an exact copy of the original. The lists and the 3D view are two windows of the original size, other windows are windows of the system too. The menus have the original rows, order, access keys (Alt+F…) and check marks; whatever PMX Editor did not have is now in Help → About.
 - The ten tabs work like the original ones: fields change the model at every letter (one undo step per field), rows have the colour boxes of materials, bones, morphs, bodies and joints, and the menus have the original rows, access keys and greyed-out items. The menu for copying three numbers is on the caption of the row.
 - Lists keep their own selection. A single object picked in the 3D view is always shown in the list, several only for the kinds chosen in Edit → Lists.

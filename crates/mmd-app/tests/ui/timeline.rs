@@ -704,7 +704,8 @@ fn registering_takes_the_pose_found_by_physics() {
     let folder = Folder::new("ключ физики");
     let mut h = with_model(&folder, Look::Legacy);
     h.state_mut().studio_mut().project.settings.physics = mmd_scene::PhysicsMode::Anytime;
-    (0..60).for_each(|_| h.step());
+    h.state_mut().rest(0.5);
+    h.step();
     h.state_mut().studio_mut().select_bone(2, false);
     run(&mut h, Command::Register);
     let m = h.state().studio().model().unwrap();
