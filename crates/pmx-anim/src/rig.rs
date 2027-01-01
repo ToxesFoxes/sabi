@@ -141,6 +141,9 @@ pub struct Pose {
     /// Движение каждой кости от родителя — своё, влияние, морф и IK вместе, но без физики — и доля IK в повороте.
     /// Только при расчёте PMX Editor, иначе список пуст.
     pub whole: Vec<(Mat4, Quat)>,
+    /// Последний поворот IK каждой кости, и той, чей IK сейчас выключен: с ним начнётся следующий расчёт, если
+    /// повороты IK не сбрасываются (`Inputs::ik_from`).
+    pub ik_turns: Vec<Quat>,
 }
 
 impl Pose {
@@ -303,9 +306,10 @@ impl Staged<'_> {
         self.run(true);
         let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
         let skin = self.globals().iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
+        let ik_turns = self.ik_rotations();
         let whole = if self.editor { self.state.iter().map(editor::whole).collect() } else { Vec::new() };
         let Staged { morph_weights, editor, uses, morphed, .. } = self;
-        Pose { global, skin, morph_weights, sdef_scale: false, editor, uses, morphed, whole }
+        Pose { global, skin, morph_weights, sdef_scale: false, editor, uses, morphed, whole, ik_turns }
     }
 }
 

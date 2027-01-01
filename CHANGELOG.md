@@ -4,12 +4,13 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
-- Legacy look, transform window and motion player: compared with a running PMX Editor number by number. Bodies and joints now move the same way: damping, limits of all joint kinds, hinges and slider motors, thin capsules, bounces and the floor.
+- Legacy look, transform window and motion player: compared with a running PMX Editor number by number. Bodies and joints now move closer to it: damping, limits of all joint kinds, hinges and slider motors, thin capsules, bounces and the floor. Long chains, skirts and hair still drift apart from it after a while or after a jerk.
 - Legacy look: a body pulled back to its stretched chain stops there, as in PMX Editor, and no longer flies off again at once.
-- Legacy look: vertices with QDEF, with SDEF and with four weights that do not add up to one go where PMX Editor puts them. IK that is the target of another IK, and a material morph used both directly and through a group, work as there.
+- Legacy look: vertices with QDEF, with SDEF and with four weights that do not add up to one go where PMX Editor puts them. IK that is the target of another IK, and a material morph used both directly and through a group, work as there. QDEF also follows bones stretched unevenly.
+- Legacy look: with "Do not reset IK links" on, links keep their turn while their IK is switched off, as in PMX Editor. Every round of "Repeat" settles the bodies as the first one does.
 - Legacy look, motion player: of several keys in one frame the last one acts, and very steep curves are followed exactly.
 - Legacy look: a pose file with mistakes is read as far as possible, as in PMX Editor, and IK keeps its turn after physics.
-- Sabi Dance: bodies, joints and contacts follow the same physics engine version as MikuMikuDance more closely.
+- Sabi Dance: hair, skirts and tails at rest hang closer to where MikuMikuDance has them (measured on nine models; movement was not compared).
 
 ## 0.7.0 — 2027-01-02
 

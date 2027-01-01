@@ -2424,3 +2424,27 @@ fn an_empty_list_takes_the_keys_when_clicked() {
     h.run();
     assert!(matches!(pmx(&h).display_frames.last().unwrap().items[..], [FrameItem::Bone(1)]));
 }
+
+/// На каждом круге «Повтора» тела встают и оседают так же, как перед самым запуском: четыре шага, а пятый — сам кадр.
+#[test]
+fn every_round_of_the_repeat_settles_the_bodies_like_the_start() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-круг", |_| {});
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    fill(h, "Начало воспроизведения", "0");
+    fill(h, "Конец воспроизведения", "0");
+    press(h, Role::CheckBox, "Повтор");
+    let height = |h: &Harness<'_, App>| h.state().player().unwrap().shown_body(2).unwrap()[1];
+    h.state_mut().player_mut().unwrap().player_start();
+    h.step();
+    let first = height(h);
+    // Каждый шаг тело разгоняется: за пять шагов 1 + 2 + 3 + 4 + 5 долей, за шесть было бы ещё 6.
+    let fallen = (60.0 - first) / (98.1 / 3600.0);
+    assert!((14.0..16.0).contains(&fallen), "{fallen}");
+    for round in 0..3 {
+        h.step();
+        assert_eq!(height(h), first, "круг {round}");
+    }
+    h.state_mut().player_mut().unwrap().player_stop();
+}

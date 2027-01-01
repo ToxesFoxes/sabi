@@ -103,6 +103,33 @@ fn vertices_follow_bones_as_in_a_running_pmx_editor() {
     let stretched = deform(&pmx, &posed(&pmx, [1.5; 3]));
     near(stretched[0].position, [0.055192, 1.943827, -0.03], "BDEF4 у растянутой кости");
     near(stretched[2].position, [0.329036, 1.813452, -0.14587], "QDEF у растянутой кости");
+    // Размер по осям разный: оси верхних костей стоят не под прямым углом.
+    let askew = deform(&pmx, &posed(&pmx, [1.5, 1.25, 1.0]));
+    near(askew[0].position, [0.055192, 1.619856, -0.02], "BDEF4 у перекошенной кости");
+    near(askew[2].position, [0.299747, 1.604815, -0.106907], "QDEF у перекошенной кости");
+}
+
+/// «Сбрасывать повороты звеньев» выключено: звено помнит поворот и за то время, пока его IK выключен.
+#[test]
+fn links_keep_their_turns_while_ik_is_off_as_in_a_running_pmx_editor() {
+    let pmx = bent();
+    let rig = Rig::new(&pmx);
+    let mut shifts = vec![BoneShift::default(); pmx.bones.len()];
+    let mut turns = Vec::new();
+    let mut shown = |shifts: &[BoneShift], off: bool| {
+        let inputs = Inputs { shifts, ik_from: &turns, ik_off: &[off; 9], editor: true, ..Inputs::default() };
+        let pose = rig.begin_with(&pmx, &inputs).finish();
+        turns.clone_from(&pose.ik_turns);
+        pose.skin[6].w_axis.truncate()
+    };
+    shown(&shifts, false);
+    shifts[8].translation = Vec3::new(0.5, 0.0, 0.5);
+    // Кость 6 стоит за звеном, но сама не звено: она остаётся там, куда её привёл прошлый поворот.
+    for (off, theirs) in [(false, [-1.2591, 2.559443, 0.0]), (true, [0.0; 3]), (false, [0.777676, 1.940875, 2.918749])] {
+        let ours = shown(&shifts, off);
+        // Поворот прошёл через два подбора подряд: сдвиг позы на миллионную меняет ответ на тысячные.
+        assert!(ours.distance(theirs.into()) < 1e-2, "IK выключен: {off}: {ours}, а не {theirs:?}");
+    }
 }
 
 #[test]

@@ -29,7 +29,7 @@ fn deform_dual(bones: [i32; 4], weights: [f32; 4], skin: &[Mat4], position: Vec3
     let (mut real, mut dual, mut size, mut whole) = (Vec4::ZERO, Vec4::ZERO, Vec3::ZERO, 0.0);
     let mut first = None;
     for (bone, weight) in bones.into_iter().zip(weights).filter(|(_, w)| *w != 0.0) {
-        let (own, turn, place) = parted(&bone_matrix(skin, bone));
+        let (own, turn, place) = parted_askew(&bone_matrix(skin, bone));
         let shift = Quat::from_vec4(place.extend(0.0)) * turn;
         (size, whole) = (size + own * weight, whole + weight);
         // Кватернионы q и −q — один и тот же поворот: складывать надо те, что ближе к первому.
@@ -54,6 +54,32 @@ fn parted(m: &Mat4) -> (Vec3, Quat, Vec3) {
         return (Vec3::ONE, Quat::from_mat4(m), m.w_axis.truncate());
     }
     if size.min_element() < 1e-6 { (size, Quat::IDENTITY, m.w_axis.truncate()) } else { m.to_scale_rotation_translation() }
+}
+
+/// То же для QDEF. Под неравно растянутым родителем оси кости стоят не под прямым углом, и один поворот из них
+/// не следует: берётся тот, что выходит в PMX Editor из её осей, сделанных единичными. Его длина бывает не единица.
+fn parted_askew(m: &Mat4) -> (Vec3, Quat, Vec3) {
+    let (size, turn, place) = parted(m);
+    if size == Vec3::ONE || size.min_element() < 1e-6 {
+        return (size, turn, place);
+    }
+    let [x, y, z] = [m.x_axis.truncate() / size.x, m.y_axis.truncate() / size.y, m.z_axis.truncate() / size.z];
+    let (trace, most) = (x.x + y.y + z.z, x.x.max(y.y).max(z.z));
+    let root = |square: f32| (1.0 + square).max(1e-12).sqrt() * 2.0;
+    let turn = if trace > 0.0 {
+        let s = root(trace);
+        Quat::from_xyzw((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, s / 4.0)
+    } else if x.x == most {
+        let s = root(x.x - y.y - z.z);
+        Quat::from_xyzw(s / 4.0, (x.y + y.x) / s, (z.x + x.z) / s, (y.z - z.y) / s)
+    } else if y.y == most {
+        let s = root(y.y - x.x - z.z);
+        Quat::from_xyzw((x.y + y.x) / s, s / 4.0, (y.z + z.y) / s, (z.x - x.z) / s)
+    } else {
+        let s = root(z.z - x.x - y.y);
+        Quat::from_xyzw((z.x + x.z) / s, (y.z + z.y) / s, s / 4.0, (x.y - y.x) / s)
+    };
+    (size, turn, place)
 }
 
 /// Точка сгиба SDEF, какой её считает PMX Editor, открывая «Трансформации»: ближайшая к вершине на прямой между костями.
