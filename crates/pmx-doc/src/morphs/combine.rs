@@ -34,8 +34,9 @@ fn insert_after(pmx: &mut Pmx, after: usize, morph: Morph) -> usize {
 
 /// Объединить морфы одного вида в первый из них. С `sum` смещения одной и
 /// той же вершины, кости или тела складываются, иначе действует первое.
+/// С `classic` импульсы одного тела складываются, как в PMX Editor, даже если один в его осях, а другой — в общих.
 /// Остальные морфы удаляются. Возвращает число присоединённых.
-pub fn join(pmx: &mut Pmx, morphs: &[usize], sum: bool) -> usize {
+pub fn join(pmx: &mut Pmx, morphs: &[usize], sum: bool, classic: bool) -> usize {
     let mut chosen: Vec<usize> = morphs.iter().copied().filter(|m| *m < pmx.morphs.len()).collect();
     chosen.sort_unstable();
     chosen.dedup();
@@ -83,7 +84,7 @@ pub fn join(pmx: &mut Pmx, morphs: &[usize], sum: bool) -> usize {
                 let plus = |a: &mut ImpulseOffset, b: &ImpulseOffset| {
                     (a.velocity, a.torque) = (add(a.velocity, b.velocity), add(a.torque, b.torque));
                 };
-                merge(into, more, |o| (o.rigid_body, o.local), sum.then_some(&plus));
+                merge(into, more, |o| (o.rigid_body, o.local && !classic), sum.then_some(&plus));
             }
             (MorphOffsets::Group(into), MorphOffsets::Group(more)) | (MorphOffsets::Flip(into), MorphOffsets::Flip(more)) => {
                 let plus = |a: &mut GroupOffset, b: &GroupOffset| a.ratio += b.ratio;
@@ -337,16 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn pushes_of_one_body_are_one_row_only_as_in_pmx_editor() {
+        let push = |local, x| ImpulseOffset { rigid_body: 3, local, velocity: [x, 0.0, 0.0], torque: [0.0, x, 0.0] };
+        let joined = |sum, classic| {
+            let mut pmx = face();
+            pmx.morphs[0].offsets = MorphOffsets::Impulse(vec![push(true, 1.0)]);
+            pmx.morphs[1].offsets = MorphOffsets::Impulse(vec![push(false, 2.0)]);
+            assert_eq!(join(&mut pmx, &[0, 1], sum, classic), 1);
+            pmx.morphs[0].offsets.clone()
+        };
+        assert_eq!(joined(true, true), MorphOffsets::Impulse(vec![push(true, 3.0)]));
+        assert_eq!(joined(false, true), MorphOffsets::Impulse(vec![push(true, 1.0)]), "вторая строка отброшена");
+        for sum in [true, false] {
+            assert_eq!(joined(sum, false), MorphOffsets::Impulse(vec![push(true, 1.0), push(false, 2.0)]));
+        }
+    }
+
+    #[test]
     fn morphs_are_joined_split_and_scaled() {
         let mut pmx = face();
-        assert_eq!(join(&mut pmx, &[1, 0, 2], true), 1, "групповой морф — другого вида");
+        assert_eq!(join(&mut pmx, &[1, 0, 2], true, false), 1, "групповой морф — другого вида");
         assert_eq!(
             pmx.morphs[0].offsets,
             MorphOffsets::Vertex(vec![VertexOffset { vertex: 1, offset: [1.5, 2.0, 0.0] }, row(3, 0.25), row(2, 0.0)])
         );
         assert!(pmx.morphs[1].offsets.is_empty(), "ссылка на присоединённый морф убрана");
         let mut pmx = face();
-        join(&mut pmx, &[0, 1], false);
+        join(&mut pmx, &[0, 1], false, false);
         assert!(matches!(&pmx.morphs[0].offsets, MorphOffsets::Vertex(rows) if rows[0] == row(1, 0.5)));
 
         let mut pmx = face();

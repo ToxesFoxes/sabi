@@ -133,6 +133,9 @@ pub struct Pose {
     pub sdef_scale: bool,
     /// Поворот и сдвиг каждой кости от костных морфов. Только при расчёте PMX Editor, иначе список пуст.
     pub morphed: Vec<(Quat, Vec3)>,
+    /// Движение каждой кости от родителя — своё, влияние, морф и IK вместе, но без физики — и доля IK в повороте.
+    /// Только при расчёте PMX Editor, иначе список пуст.
+    pub whole: Vec<(Mat4, Quat)>,
 }
 
 impl Pose {
@@ -294,7 +297,8 @@ impl Staged<'_> {
         self.run(true);
         let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
         let skin = self.globals().iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
-        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false, morphed: self.morphed }
+        let whole = if self.editor { self.state.iter().map(editor::whole).collect() } else { Vec::new() };
+        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false, morphed: self.morphed, whole }
     }
 }
 

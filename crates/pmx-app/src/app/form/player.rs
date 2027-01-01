@@ -81,7 +81,7 @@ impl App {
             });
         });
         if whole {
-            p.ends = [0, p.last as i32];
+            p.ends = [0, p.motion_last() as i32];
         }
         if press {
             self.player_toggle();

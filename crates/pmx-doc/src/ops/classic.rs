@@ -527,7 +527,7 @@ pub fn merge_same_name_morphs(pmx: &mut Pmx) -> usize {
             super::remove(pmx, List::Morphs, &[extra]);
             joined += 1;
         } else {
-            joined += combine::join(pmx, &[first, extra], true);
+            joined += combine::join(pmx, &[first, extra], true, true);
         }
     }
     joined

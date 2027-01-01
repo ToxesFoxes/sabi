@@ -903,7 +903,7 @@ impl App {
         let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.morph.all();
-        let joined = model.doc.edit("Объединить морфы", List::Morphs.sections(), |p| combine::join(p, &chosen, sum));
+        let joined = model.doc.edit("Объединить морфы", List::Morphs.sections(), |p| combine::join(p, &chosen, sum, legacy));
         if legacy && joined == 0 {
             return;
         }

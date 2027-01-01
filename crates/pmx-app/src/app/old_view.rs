@@ -1442,9 +1442,9 @@ impl App {
         let show = self.settings.show();
         Classic {
             plane: plane(pane),
-            body_lines: self.show_bodies,
-            body_solids: show.old.solids,
-            joints: self.show_joints,
+            body_lines: self.show_bodies && !self.shows_fix(),
+            body_solids: show.old.solids && !self.shows_fix(),
+            joints: self.show_joints && !self.shows_fix(),
             faces: show.old.faces,
             uv: show.old.mode == OldMode::Uv,
             colored_wire: show.old.mode == OldMode::Wire,
