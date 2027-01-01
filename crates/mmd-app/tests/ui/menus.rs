@@ -1011,6 +1011,12 @@ fn a_project_does_not_open_without_its_accessory() {
         }
         wait(&mut h);
         assert_eq!(h.state().studio().project.accessories.len(), usize::from(opens), "{answer:?}");
+        if opens {
+            // Файл назначений лежит рядом с каждым проектом, а о взятом взамен аксессуаре он молчит: об этом говорит MME.
+            until(&mut h, "Не удалось загрузить назначение эффектов для объектов:");
+            click(&mut h, "ОК");
+            (0..3).for_each(|_| h.step());
+        }
         assert!(h.query_by_role_and_label(Role::Button, "ОК").is_none(), "лишних окон нет");
     }
 }
