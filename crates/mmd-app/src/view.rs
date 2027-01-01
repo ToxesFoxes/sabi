@@ -1017,6 +1017,50 @@ impl Beat {
     }
 }
 
+/// Цифры номера кадра и времени у надписи проигрывания MMD, каждая на своём месте в 12 точек, и место слова
+/// «кадр». Под номер отведено не меньше трёх мест, поэтому до тысячного кадра надпись не сдвигается.
+/// Минуты считаются внутри часа: MMD через час пять минут пишет 01:65:00, и это его ошибка.
+fn playing_digits(at: u32) -> (f32, Vec<(f32, char)>) {
+    let mut cells = Vec::new();
+    let mut x = 15.0;
+    let mut put = |x: &mut f32, text: String| {
+        for c in text.chars() {
+            if c != ' ' {
+                cells.push((*x, c));
+            }
+            *x += 12.0;
+        }
+    };
+    let seconds = at / 30;
+    put(&mut x, format!("{at:>3}"));
+    let word = x + 4.0;
+    x = word + 75.0;
+    put(&mut x, format!("{:02}", seconds / 3600));
+    x += 12.5;
+    put(&mut x, format!("{:02}", seconds / 60 % 60));
+    x += 12.5;
+    put(&mut x, format!("{:02}", seconds % 60));
+    (word, cells)
+}
+
+/// Номер кадра и время на картинке, пока сцена играет. Слово, скобки и двоеточия у MMD — один рисунок.
+fn playing_caption(ui: &Ui, painter: &egui::Painter, rect: Rect, k: f32, at: u32) {
+    let (start, cells) = playing_digits(at);
+    let word = t!("кадр");
+    let font = theme::title(word, 21.0 * k);
+    let small = crate::widgets::fit(ui, word, font.clone(), 62.0 * k);
+    let signs = [(75.0, Align2::RIGHT_CENTER, "("), (105.25, Align2::CENTER_CENTER, ":"), (141.75, Align2::CENTER_CENTER, ":")];
+    for (shift, color) in [(2.0, Color32::BLACK), (0.0, Color32::WHITE)] {
+        let put = |x: f32, align, text: &str, font: &egui::FontId| {
+            painter.text(rect.left_top() + vec2(x + shift, 17.0 + shift) * k, align, text, font.clone(), color);
+        };
+        cells.iter().for_each(|(x, c)| put(*x, Align2::LEFT_CENTER, &c.to_string(), &font));
+        put(start, Align2::LEFT_CENTER, word, &small);
+        signs.iter().for_each(|(x, align, text)| put(start + x, *align, text, &font));
+        put(start + 172.0, Align2::LEFT_CENTER, ")", &font);
+    }
+}
+
 /// Синяя надпись на светлой тени; каждой цифре отведено 12 точек.
 fn counter(painter: &egui::Painter, rect: Rect, k: f32, number: Option<String>) {
     let mut parts: Vec<(f32, String)> = Vec::new();
@@ -1062,7 +1106,9 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         let at = app.studio.at();
         let seconds = at / 30;
         let time = format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
-        if settings.information {
+        if settings.information && app.is_legacy() {
+            playing_caption(ui, &painter, rect, k, at);
+        } else if settings.information {
             let text = t!("кадр {} ({})", at, time);
             for (shift, color) in [(2.0, Color32::BLACK), (0.0, Color32::WHITE)] {
                 let place = rect.left_top() + vec2(17.0 + shift, 17.0 + shift) * k;
@@ -1651,7 +1697,7 @@ fn listen(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::Beat;
+    use super::{Beat, playing_digits};
 
     /// Число меняется раз в секунду, а недобранные до 30 и 60 округляются.
     #[test]
@@ -1669,5 +1715,21 @@ mod tests {
         beat.step(1.5);
         beat.step(1.5);
         assert_eq!(beat.text(true), None, "и без экономии, и с ней");
+    }
+
+    /// До тысячного кадра слово и время стоят на месте, а число прижато к ним. После часа минуты начинаются заново.
+    #[test]
+    fn the_caption_of_playback_stands_still() {
+        let read = |at| {
+            let (word, cells) = playing_digits(at);
+            (word, cells.iter().map(|c| c.1).collect::<String>(), cells[0].0)
+        };
+        assert_eq!(read(7), (55.0, "7000000".to_owned(), 39.0));
+        assert_eq!(read(45), (55.0, "45000001".to_owned(), 27.0));
+        assert_eq!(read(450), (55.0, "450000015".to_owned(), 15.0));
+        assert_eq!(read(1000), (67.0, "1000000033".to_owned(), 15.0));
+        assert_eq!(read(65 * 60 * 30).1, "117000010500");
+        let places: Vec<f32> = playing_digits(7).1[1..].iter().map(|c| c.0 - 55.0).collect();
+        assert_eq!(places, [75.0, 87.0, 111.5, 123.5, 148.0, 160.0]);
     }
 }
