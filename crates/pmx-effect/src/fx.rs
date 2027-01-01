@@ -299,8 +299,8 @@ pub enum Step {
 
 pub struct Pass {
     pub name: String,
-    /// Рисует прямоугольник на весь кадр, а не модель.
-    pub buffer: bool,
+    /// Сценарий прохода. Без него проход просто рисует модель, а сценарий без `Draw` не рисует ничего.
+    pub script: Option<Vec<Step>>,
 }
 
 pub struct Technique {
@@ -802,8 +802,7 @@ pub fn techniques(raw: &RawEffect, parameters: &[Parameter], listed: Option<&[St
             let script = words.read(&notes.text("Script").unwrap_or_default(), remarks);
             let passes = passes.into_iter().map(|(pass, notes)| {
                 let words = Words { parameters, passes: None, place: format!("pass: {pass}, technique: {name}") };
-                let steps = words.read(&Notes::new(raw, notes).text("Script").unwrap_or_default(), remarks);
-                Pass { name: pass, buffer: steps.contains(&Step::Draw { buffer: true }) }
+                Pass { name: pass, script: Notes::new(raw, notes).text("Script").map(|text| words.read(&text, remarks)) }
             });
             let passes = passes.collect();
             Technique {
