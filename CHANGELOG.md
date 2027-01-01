@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
 - Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.
 - Legacy look: adding a model from the archive joins nothing but display frames with the same name, and "Merge similar bones" of the import window works on the whole model. Files that cannot be read are skipped, each file goes to the import plugin of its own kind, and the outline grows together with a new X model. Materials of a PMD file are named as in PMX Editor.
