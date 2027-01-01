@@ -345,7 +345,7 @@ fn a_playing_model_leaves_only_the_camera() {
     release(&mut h, root, Modifiers::NONE);
     assert_eq!(chosen(&h), (vec![1], Some(1)));
     let local = h.state().checked(Command::LocalAxes);
-    let words = sign + vec2(0.0, 21.0) * (h.state().picture().unwrap().width() / 1141.0);
+    let words = sign - vec2(0.0, 39.0) * (h.state().picture().unwrap().width() / 1141.0);
     press(&mut h, words, Modifiers::NONE);
     release(&mut h, words, Modifiers::NONE);
     assert_eq!(h.state().checked(Command::LocalAxes), local);
@@ -408,7 +408,7 @@ fn a_double_right_click_throws_the_pointer() {
         })
     };
     let picture = h.state().picture().unwrap();
-    let k = picture.width() / 1141.0;
+    let k = unit(&h);
     let (away, corner) = (picture.left_top() + vec2(80.0, 80.0), picture.right_bottom() - vec2(110.0, 65.0) * k);
     let select = |h: &Harness<App>| h.state().checked(Command::ToolSelect) == Some(true);
     assert!(thrown(&mut h, away).unwrap().distance(corner) < 0.01 && !select(&h));
@@ -473,4 +473,286 @@ fn the_separate_window_takes_the_picture_away() {
     assert!(h.state().picture().unwrap().width() > 771.0);
     let place = written(&folder).apart.expect("место окна запомнено");
     assert_eq!((place.size, place.maximized), ([770.0, 480.0], false));
+}
+
+/// Единица, которой MMD меряет место значков в углу.
+fn unit(h: &Harness<App>) -> f32 {
+    h.state().picture().unwrap().width() * 1.2 / 1280.0
+}
+
+fn camera(h: &Harness<App>) -> mmd_scene::CameraValue {
+    h.state().studio().project.camera_now
+}
+
+/// Кость модели, за которой следит камера сцены.
+fn follow(h: &mut Harness<App>, distance: f32) {
+    let studio = h.state_mut().studio_mut();
+    let model = studio.project.models[0].id;
+    let camera = &mut studio.project.camera_now;
+    (camera.follow, camera.target, camera.distance) = (Some(mmd_scene::BoneRef { model, bone: 0 }), Vec3::ZERO, distance);
+    (0..2).for_each(|_| h.step());
+}
+
+/// Потянуть кнопкой, держа клавиши, на столько точек.
+fn tug(h: &mut Harness<App>, at: Pos2, which: egui::PointerButton, by: egui::Vec2, modifiers: Modifiers) {
+    rest(h);
+    h.hover_at(at);
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.step();
+    button(h, at, which, true, modifiers);
+    for part in [0.5, 1.0] {
+        h.hover_at(at + by * part);
+        h.step();
+    }
+    button(h, at + by, which, false, modifiers);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    (0..2).for_each(|_| h.step());
+}
+
+/// Середина лупы над картинкой; стрелки — правее на 28 точек.
+fn glass(h: &mut Harness<App>) -> Pos2 {
+    let hot = (0..40)
+        .map(|i| pos2(1584.0 - 48.0, 21.0 + i as f32))
+        .find(|at| cursor_at(h, *at) == egui::CursorIcon::PointingHand)
+        .expect("лупа нашлась");
+    hot + vec2(0.0, 10.0)
+}
+
+/// О слежении за костью говорят белым, а на попытку повернуть вид — ещё и красным поверх белого.
+#[test]
+fn the_trace_mode_reproaches_in_red() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("упрёк");
+    let mut h = posed(&folder, &[0]);
+    h.state_mut().studio_mut().project.settings.tracking = true;
+    follow(&mut h, -45.0);
+    // Точки такого цвета в полосе над картинкой.
+    let strip = |h: &mut Harness<App>, near: fn([u8; 4]) -> bool| {
+        let (view, scale) = (h.state().picture().unwrap(), h.ctx.pixels_per_point());
+        let inside = |y: u32| (view.top() - 24.0..view.top()).contains(&(y as f32 / scale));
+        h.render().unwrap().enumerate_pixels().filter(|(_, y, p)| inside(*y) && near(p.0)).count()
+    };
+    let red = |p: [u8; 4]| p[0] > 240 && p[1] < 90 && p[2] < 90;
+    let pink = |p: [u8; 4]| p[0] > 245 && p[1].abs_diff(170) < 6 && p[2].abs_diff(170) < 6;
+    shot_of(&mut h, "следит за костью");
+    assert_eq!((strip(&mut h, red), strip(&mut h, pink)), (0, 0));
+    let away = h.state().picture().unwrap().left_top() + vec2(80.0, 80.0);
+    h.hover_at(away);
+    h.step();
+    button(&mut h, away, egui::PointerButton::Secondary, true, Modifiers::NONE);
+    h.hover_at(away + vec2(30.0, 0.0));
+    (0..2).for_each(|_| h.step());
+    shot_of(&mut h, "следит за костью, упрёк");
+    assert!(strip(&mut h, red) > 40);
+    button(&mut h, away, egui::PointerButton::Secondary, false, Modifiers::NONE);
+    (0..2).for_each(|_| h.step());
+    assert_eq!(strip(&mut h, red), 0);
+}
+
+/// Shift и Ctrl меняют дело правой кнопки на ходу, и у модели Shift важнее.
+#[test]
+fn keys_change_the_right_button_on_the_way() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("клавиши на ходу");
+    let mut h = posed(&folder, &[0]);
+    let mut at = h.state().picture().unwrap().left_top() + vec2(80.0, 80.0);
+    h.hover_at(at);
+    h.step();
+    button(&mut h, at, egui::PointerButton::Secondary, true, Modifiers::NONE);
+    // Что изменилось: поворот, расстояние, место.
+    let mut part = |h: &mut Harness<App>, modifiers: Modifiers| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.step();
+        let before = camera(h);
+        at += vec2(0.0, 20.0);
+        h.hover_at(at);
+        h.step();
+        let now = camera(h);
+        (now.rotation != before.rotation, now.distance != before.distance, now.target.distance(before.target))
+    };
+    let (turned, _, _) = part(&mut h, Modifiers::NONE);
+    assert!(turned);
+    let (turned, zoomed, moved) = part(&mut h, Modifiers::COMMAND);
+    assert!(!turned && zoomed && moved < 1e-4);
+    for keys in [Modifiers::SHIFT, Modifiers::SHIFT | Modifiers::COMMAND] {
+        let (turned, zoomed, moved) = part(&mut h, keys);
+        assert!(!turned && !zoomed && (moved - 2.0).abs() < 1e-3, "{keys:?}: {moved}");
+    }
+    assert!(part(&mut h, Modifiers::NONE).0);
+    button(&mut h, at, egui::PointerButton::Secondary, false, Modifiers::NONE);
+    // У камеры Shift ничего не значит.
+    run(&mut h, Command::ToStage);
+    let before = camera(&h);
+    tug(&mut h, at, egui::PointerButton::Secondary, vec2(20.0, 0.0), Modifiers::SHIFT);
+    assert!(camera(&h).rotation != before.rotation && camera(&h).target == before.target);
+}
+
+/// Ctrl замедляет лупу только у следящей камеры, а сдвигается та тем медленнее, чем ближе к кости.
+#[test]
+fn a_following_camera_has_its_own_speeds() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("скорости");
+    let mut h = posed(&folder, &[0]);
+    run(&mut h, Command::ToStage);
+    let left = egui::PointerButton::Primary;
+    let at = glass(&mut h);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < b.abs() * 0.01 + 1e-5, "{a} вместо {b}");
+    let pulled = |h: &mut Harness<App>, keys| {
+        let before = camera(h).distance;
+        tug(h, at, left, vec2(0.0, 20.0), keys);
+        before - camera(h).distance
+    };
+    near(pulled(&mut h, Modifiers::NONE), 2.0);
+    near(pulled(&mut h, Modifiers::COMMAND), 2.0);
+    near(pulled(&mut h, Modifiers::SHIFT), 20.0);
+    follow(&mut h, -45.0);
+    near(pulled(&mut h, Modifiers::COMMAND), 0.2);
+    let middle = h.state().picture().unwrap().center();
+    for (distance, far) in [(-0.2, 10.0), (-0.5, 1.0), (-4.0, 4.0), (-45.0, 45.0)] {
+        for (at, which) in [(middle, egui::PointerButton::Middle), (at + vec2(28.0, 0.0), left)] {
+            follow(&mut h, distance);
+            let fov = camera(&h).fov;
+            tug(&mut h, at, which, vec2(-20.0, 0.0), Modifiers::NONE);
+            near(camera(&h).target.x, 20.0 * far * fov * 2e-5);
+        }
+    }
+}
+
+/// Значки в углу отвечают в тех же прямоугольниках, что и в MMD.
+#[test]
+fn corner_signs_answer_where_mmd_listens() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("зоны значков");
+    let mut h = posed(&folder, &[]);
+    run(&mut h, Command::ToStage);
+    let (end, k) = (h.state().picture().unwrap().right_bottom(), unit(&h));
+    let mut hot = |x: f32, y: f32| cursor_at(&mut h, end - vec2(x, y) * k) == egui::CursorIcon::PointingHand;
+    for right in [127.0, 86.0, 48.0] {
+        for bottom in [80.0, 40.0] {
+            assert!(hot(right - 1.5, bottom - 1.5) && hot(right - 33.5, bottom - 28.5), "{right} {bottom}");
+            assert!(!hot(right + 1.5, bottom - 15.0) && !hot(right - 36.5, bottom - 15.0), "{right} {bottom}");
+            assert!(!hot(right - 15.0, bottom - 31.5), "{right} {bottom}");
+        }
+    }
+}
+
+/// Буквы у чисел — кнопки: щелчок обнуляет одно число.
+#[test]
+fn letters_beside_the_numbers_put_zero() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("обнуление");
+    let mut h = posed(&folder, &[0]);
+    h.state_mut().studio_mut().model_mut().unwrap().now.bones[0].position = Vec3::new(1.0, 2.0, 3.0);
+    (0..2).for_each(|_| h.step());
+    let place = |h: &Harness<App>| h.state().studio().model().unwrap().now.bones[0].position;
+    click(&mut h, "место Y");
+    assert_eq!(place(&h), Vec3::new(1.0, 0.0, 3.0));
+    run(&mut h, Command::Undo);
+    assert_eq!(place(&h), Vec3::new(1.0, 2.0, 3.0));
+    run(&mut h, Command::ToStage);
+    h.state_mut().studio_mut().stage_rows.clear();
+    click(&mut h, "расстояние");
+    assert_eq!(camera(&h).distance, 0.0);
+    assert_eq!(h.state().studio().stage_rows, [mmd_scene::Channel::Camera]);
+}
+
+/// Без активной кости в полях прочерк, набранное и кнопки не действуют, а в заголовке одна модель.
+#[test]
+fn fields_are_dashed_without_an_active_bone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("прочерк");
+    let mut h = posed(&folder, &[0]);
+    let shown = |h: &Harness<App>, name: &str| h.get_by_role_and_label(Role::TextInput, name).accesskit_node().value().unwrap();
+    let names = ["место X", "место Y", "место Z", "угол X", "угол Y", "угол Z"];
+    assert!(names.iter().all(|n| shown(&h, n) != "-----"));
+    choose_bones(&mut h, &[]);
+    shot_of(&mut h, "прочерк");
+    assert!(names.iter().all(|n| shown(&h, n) == "-----"));
+    let pose = |h: &Harness<App>| h.state().studio().model().unwrap().now.bones.clone();
+    let (before, able) = (pose(&h), h.state().studio().can_undo());
+    enter(&mut h, "место X", "5");
+    click(&mut h, "угол Y");
+    assert!(pose(&h) == before && h.state().studio().can_undo() == able);
+    assert_eq!(shown(&h, "место X"), "-----");
+    choose_bones(&mut h, &[0]);
+    assert_eq!(shown(&h, "место X"), "0.00");
+}
+
+/// С Ctrl лупа и стрелки растягивают и двигают фоновую картинку, с Shift — видео, а камера стоит.
+#[test]
+fn the_glass_and_arrows_move_the_background() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("фон мышью");
+    let mut h = posed(&folder, &[0]);
+    let ctx = h.ctx.clone();
+    let film = folder.file("фон.avi");
+    h.state_mut().studio_mut().project.settings.size = [320, 180];
+    h.state_mut().record(&film, 0..=2, 30).unwrap();
+    for _ in 0..2000 {
+        h.step();
+        if !h.state().is_recording() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let picture = folder.file("фон.png");
+    image::RgbImage::from_pixel(400, 200, image::Rgb([20, 200, 40])).save(&picture).unwrap();
+    h.state_mut().answer = Some(picture);
+    h.state_mut().run(Command::LoadBackPicture, &ctx);
+    (0..3).for_each(|_| h.step());
+    let at = glass(&mut h);
+    let arrows = at + vec2(28.0, 0.0);
+    let left = egui::PointerButton::Primary;
+    let set = |h: &Harness<App>| h.state().studio().project.settings.clone();
+    let (before, still, k) = (set(&h).picture, camera(&h), unit(&h));
+    assert!(before.path.is_some(), "картинка загрузилась");
+    let close = |a: i32, b: f32| assert!((a as f32 - b).abs() <= 3.0, "{a} вместо {b}");
+    tug(&mut h, arrows, left, vec2(20.0, 10.0), Modifiers::COMMAND);
+    let moved = set(&h).picture;
+    close(moved.x - before.x, 100.0 * k);
+    close(moved.y - before.y, 50.0 * k);
+    assert_eq!(moved.scale, before.scale);
+    tug(&mut h, at, left, vec2(0.0, 20.0), Modifiers::COMMAND);
+    let grown = set(&h).picture;
+    assert!((moved.scale - grown.scale - 200.0 * k / 400.0).abs() < 1e-3, "{} после {}", grown.scale, moved.scale);
+    close(grown.x - moved.x, 100.0 * k);
+    close(grown.y - moved.y, 50.0 * k);
+    assert_eq!(camera(&h), still, "камера на месте");
+    shot_of(&mut h, "фон мышью");
+    // Видео ещё нет: Shift только ускоряет камеру.
+    tug(&mut h, at, left, vec2(0.0, 2.0), Modifiers::SHIFT);
+    assert_ne!(camera(&h).distance, still.distance);
+    assert_eq!(set(&h).picture, grown);
+
+    h.state_mut().answer = Some(film);
+    h.state_mut().run(Command::LoadBackVideo, &ctx);
+    (0..3).for_each(|_| h.step());
+    let (before, still) = (set(&h).video, camera(&h));
+    assert!(before.path.is_some(), "видео загрузилось");
+    tug(&mut h, arrows, left, vec2(20.0, 10.0), Modifiers::SHIFT);
+    let moved = set(&h).video;
+    assert_eq!((moved.x - before.x, moved.y - before.y, moved.scale), (100, 50, before.scale));
+    tug(&mut h, at, left, vec2(0.0, -20.0), Modifiers::SHIFT);
+    let grown = set(&h).video;
+    assert!((grown.scale - moved.scale - 0.2).abs() < 1e-4);
+    assert_eq!((grown.x - moved.x, grown.y - moved.y), (-32, -18));
+    assert_eq!((camera(&h), set(&h).picture.x), (still, set(&h).picture.x));
+}
+
+/// Значки камеры тянутся без шага отмены, а значки кости — с ним.
+#[test]
+fn camera_signs_leave_nothing_to_undo() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("отмена камеры");
+    let mut h = posed(&folder, &[0]);
+    run(&mut h, Command::ToStage);
+    let [sign, _] = corner_signs(&h);
+    let (before, able) = (camera(&h), h.state().studio().can_undo());
+    pull(&mut h, sign, sign - vec2(0.0, 30.0));
+    assert_ne!(camera(&h), before);
+    assert_eq!((able, h.state().studio().can_undo()), (false, false));
+    run(&mut h, Command::NextTarget);
+    choose_bones(&mut h, &[0]);
+    pull(&mut h, sign, sign - vec2(0.0, 30.0));
+    assert!(h.state().studio().can_undo());
 }

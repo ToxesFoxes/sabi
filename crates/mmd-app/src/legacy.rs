@@ -1,7 +1,7 @@
 //! Прежний вид: окно MMD с теми же местами кнопок. Числа сняты с окна MMD 9.31:
 //! верх и левая часть отсчитываются от верхнего края, панели — от нижнего.
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use mmd_scene::{BoneRef, Channel, Panel, Target};
 
 use crate::app::App;
@@ -439,8 +439,13 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32, slot: usize) {
         } else {
             t!("следит за костью камеры")
         };
-        let font = crate::widgets::fit(c.ui, text, theme::title(text, 20.0), (room - shift).max(40.0));
-        c.ui.painter().text(at + vec2(shift, 0.0), Align2::LEFT_CENTER, text, font, Color32::from_rgb(255, 170, 170));
+        let font = crate::widgets::fit(c.ui, text, theme::title(text, 16.0), (room - shift).max(40.0));
+        // Верх у надписи тот же, что у заголовка, а буквы мельче. Упрёк написан красным поверх белого.
+        let at = at + vec2(shift, -2.0);
+        c.ui.painter().text(at, Align2::LEFT_CENTER, text, font.clone(), Color32::WHITE);
+        if app.view.refused_turn {
+            c.ui.painter().text(at - vec2(1.0, 1.0), Align2::LEFT_CENTER, text, font, Color32::from_rgb(255, 50, 50));
+        }
     }
     let locked = std::mem::take(&mut c.locked);
     if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
@@ -520,19 +525,57 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
         if response.contains_pointer() && c.ui.input(|i| i.pointer.primary_pressed()) {
             crate::view::touch_camera(app);
         }
-        if response.dragged() && !crate::view::refuses(app) {
-            let (delta, keys) = c.ui.input(|i| (i.pointer.delta(), i.modifiers));
+        let keys = c.ui.input(|i| i.modifiers);
+        let back = back_at_hand(app, keys);
+        if response.dragged() && (back.is_some() || !crate::view::refuses(app)) {
+            let delta = c.ui.input(|i| i.pointer.delta());
             let delta = crate::view::tow(app, &response, delta);
             let pace = crate::view::pace(keys);
-            if i == 0 {
-                app.studio.project.camera_now.distance -= delta.y * 0.1 * pace;
+            let stage = app.studio.target == Target::Stage;
+            if let Some((film, size)) = back {
+                drag_back(app, film, size, i == 0, delta);
+            } else if i == 0 {
+                let camera = &mut app.studio.project.camera_now;
+                // Медленно, с Ctrl, приближается только следящая камера.
+                let pace = if stage && camera.follow.is_some() { pace } else { pace.max(1.0) };
+                camera.distance -= delta.y * 0.1 * pace;
             } else {
                 // Значком камера двигается вдвое быстрее, чем средней кнопкой.
-                let step = if app.studio.target == Target::Stage { 0.1 } else { 0.05 };
-                crate::view::slide(app, delta, step * pace, units);
+                crate::view::slide(app, delta, if stage { 0.1 } else { 0.05 }, pace, units);
             }
         }
     }
+}
+
+/// Какой фон тянут лупа и стрелки вместо камеры: с Shift — загруженное видео, с Ctrl — картинку. `true` — видео.
+fn back_at_hand(app: &App, keys: egui::Modifiers) -> Option<(bool, [u32; 2])> {
+    let [film, picture] = app.backs.sizes();
+    let film = film.filter(|_| keys.shift).map(|size| (true, size));
+    film.or_else(|| picture.filter(|_| keys.command).map(|size| (false, size)))
+}
+
+/// Растянуть фон лупой, оставив его середину на месте, или сдвинуть стрелками. Скорости и отброшенные дроби —
+/// как в MMD: картинка едет тем быстрее, чем шире кадр на экране.
+fn drag_back(app: &mut App, film: bool, size: [u32; 2], glass: bool, by: Vec2) {
+    if by == Vec2::ZERO {
+        return;
+    }
+    let k = if film { 1.0 } else { app.picture().map_or(1.0, crate::view::unit) };
+    let [w, h] = size.map(|v| v.max(1) as f32);
+    let set = &mut app.studio.project.settings;
+    let back = if film { &mut set.video } else { &mut set.picture };
+    let shift = if glass {
+        let grow = by.y * if film { 0.01 } else { 10.0 * k / w };
+        back.scale -= grow;
+        vec2(w, h) * grow * 0.5
+    } else {
+        by * 5.0 * k
+    };
+    // Малая прибавка не даёт целому числу превратиться в предыдущее.
+    let whole = |v: f32| (v + 0.001_f32.copysign(v)) as i32;
+    back.x = back.x.saturating_add(whole(shift.x));
+    back.y = back.y.saturating_add(whole(shift.y));
+    app.studio.touch();
 }
 
 /// Полоса с числами под картинкой.
@@ -561,6 +604,8 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
     word(c, 397.0, 42.0, t!("угол"));
     let mut changed = false;
+    // Без активной кости в полях прочерк, а набранное и кнопки ничего не меняют.
+    let empty = !stage && bone.is_none();
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let i_f = i as f32;
         for (dx, width, values, digits, kind) in
@@ -572,7 +617,10 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
                 values[i] = 0.0;
                 changed = true;
             }
-            if let Some(v) = c.number(&name, c.at(x + dx + 17.0, y + 11.0, width, 14.0), values[i], digits, true) {
+            let place = c.at(x + dx + 17.0, y + 11.0, width, 14.0);
+            if empty {
+                c.field(&name, place, "-----", true);
+            } else if let Some(v) = c.number(&name, place, values[i], digits, true) {
                 values[i] = v;
                 changed = true;
             }

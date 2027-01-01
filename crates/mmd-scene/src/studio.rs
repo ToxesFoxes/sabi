@@ -11,6 +11,8 @@ use crate::track::Lane;
 
 /// Сколько правок можно отменить.
 const UNDO: usize = 200;
+/// Сколько из них по правилам MMD остаются у каждой модели, сколько бы ни правили другие.
+const OWN_UNDO: usize = 30;
 
 /// Что правится: камера со светом и аксессуарами или модель.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -183,10 +185,21 @@ impl Studio {
     fn remember(&mut self, snapshot: Snapshot) {
         let (classic, target) = (self.classic, snapshot.target);
         self.undo.push_back(snapshot);
-        if self.undo.len() > UNDO {
-            self.undo.pop_front();
+        if self.undo.len() > UNDO
+            && let Some(extra) = self.extra()
+        {
+            self.undo.remove(extra);
         }
         self.redo.retain(|s| classic && s.before.target != target);
+    }
+
+    /// Какое состояние забыть, когда их стало слишком много.
+    fn extra(&self) -> Option<usize> {
+        if !self.classic {
+            return Some(0);
+        }
+        let count = |target| self.undo.iter().filter(|s| s.target == target).count();
+        self.undo.iter().position(|s| count(s.target) > OWN_UNDO)
     }
 
     /// Перед уходом с кадра MMD запоминает позу каждой модели, у которой есть незаписанные кости: отмена

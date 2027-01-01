@@ -121,6 +121,11 @@ impl Backs {
         self.picture.as_ref().map_or([1, 1], |s| s.pixels.dimensions().into())
     }
 
+    /// Размеры загруженного: кадр видео и картинка.
+    pub fn sizes(&self) -> [Option<[u32; 2]>; 2] {
+        [self.film.as_ref().map(|f| f.size), self.picture.as_ref().map(|s| s.pixels.dimensions().into())]
+    }
+
     /// Открыть видео. Возвращает размер его кадра.
     pub fn load_video(&mut self, path: &Path, ctx: &egui::Context) -> Result<[u32; 2], String> {
         self.film = None;

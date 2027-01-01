@@ -58,6 +58,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The signs in the corner and the "rotate" and "move" buttons are grey when MikuMikuDance does not let the chosen bones be turned or moved; a playing model leaves the mouse only the camera.
 - A black line joins every working IK to its bone, the pointer is a hand over everything that can be dragged, and it hides while the magnifier and the arrows are dragged. These two signs are visible again.
 - The axes of the grid are longer than the grid itself, as in MikuMikuDance.
+- The magnifier and the arrows move and stretch the background of the old look: the video with Shift, the picture with Ctrl. Shift and Ctrl change what the right button does while it is held, and a camera that follows a bone moves at MikuMikuDance's speeds.
+- Without an active bone the number fields under the picture show "-----". Dragging the camera by the corner signs leaves no undo step, and editing one model for long no longer uses up the last 30 undo steps of another.
 
 ## 0.1.1 — 2026-12-30
 

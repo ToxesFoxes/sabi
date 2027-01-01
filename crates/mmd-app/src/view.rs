@@ -371,11 +371,26 @@ fn grade(app: &App, rect: Rect) -> f32 {
     if app.is_legacy() { rect.width() / 1141.0 } else { 1.0 }
 }
 
+/// Единица, в которой MMD отмеряет от края кадра значки в углу и то, насколько тянется фоновая картинка.
+pub fn unit(rect: Rect) -> f32 {
+    rect.width() * 1.2 / 1280.0
+}
+
 /// Место значка в правом нижнем углу: верхний ряд поворачивает, нижний двигает.
 fn corner(rect: Rect, k: f32, turns: bool, axis: usize) -> Rect {
     let place = vec2([115.0, 73.0, 32.0][axis], if turns { 68.0 } else { 26.0 });
     Rect::from_center_size(rect.max - place * k, vec2(36.0, 32.0) * k)
 }
+
+/// Где значок отвечает мыши. В MMD это не то же место, где он нарисован.
+fn corner_zone(app: &App, rect: Rect, turns: bool, axis: usize) -> Rect {
+    if !app.is_legacy() {
+        return corner(rect, grade(app, rect), turns, axis);
+    }
+    let from = vec2([127.0, 86.0, 48.0][axis], if turns { 80.0 } else { 40.0 });
+    Rect::from_min_size(rect.max - from * unit(rect), vec2(35.0, 30.0) * unit(rect))
+}
+
 fn corner_words(rect: Rect, k: f32) -> Rect {
     Rect::from_center_size(rect.max - vec2(75.0, 107.0) * k, vec2(80.0, 24.0) * k)
 }
@@ -387,9 +402,7 @@ fn corner_at(app: &App, rect: Rect, at: Pos2) -> Option<Drag> {
         .into_iter()
         .filter(|(_, live)| *live)
         .flat_map(|(turns, _)| (0..3).map(move |axis| (turns, axis)));
-    all.into_iter()
-        .find(|(turns, axis)| corner(rect, grade(app, rect), *turns, *axis).contains(at))
-        .map(|(turns, axis)| Drag::Corner(turns, axis))
+    all.into_iter().find(|(turns, axis)| corner_zone(app, rect, *turns, *axis).contains(at)).map(|(turns, axis)| Drag::Corner(turns, axis))
 }
 
 fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
@@ -504,14 +517,20 @@ pub fn pace(keys: egui::Modifiers) -> f32 {
 }
 
 /// Сдвинуть камеру вслед за мышью. В прежнем виде шаг постоянный, как у MMD, в новом точка сцены остаётся
-/// под указателем: `step` — шаг MMD на одну точку, `units` — размер точки экрана в сцене.
-pub fn slide(app: &mut App, by: Vec2, step: f32, units: f32) {
+/// под указателем: `step` — шаг MMD на одну точку, `pace` — во сколько раз он крупнее от клавиш, `units` — размер
+/// точки экрана в сцене.
+pub fn slide(app: &mut App, by: Vec2, step: f32, pace: f32, units: f32) {
+    let stage = app.studio.target == Target::Stage;
     let camera = &mut app.studio.project.camera_now;
     let step = match app.settings.look {
-        crate::settings::Look::Modern => units * step / 0.05,
-        // Следящая камера сдвигается тем быстрее, чем она дальше.
-        _ if camera.follow.is_some() => camera.distance.abs().max(10.0) * camera.fov * 2e-5 * step / 0.05,
-        _ => step,
+        crate::settings::Look::Modern => units * step * pace / 0.05,
+        // Следящая камера сдвигается тем быстрее, чем она дальше, а у самой кости — как издалека.
+        _ if stage && camera.follow.is_some() => {
+            let far = camera.distance.abs();
+            let far = if far <= 0.3 { 10.0 } else { far.max(1.0) };
+            far * camera.fov * 2e-5 * pace
+        }
+        _ => step * pace,
     };
     camera.pan(-by.x * step, by.y * step);
 }
@@ -520,6 +539,18 @@ pub fn orbit(camera: &mut CameraValue, by: Vec2) {
     let speed = 0.01;
     camera.rotation.y -= by.x * speed;
     camera.rotation.x -= by.y * speed;
+}
+
+/// Что делает с видом правая кнопка. Из двух клавиш в прежнем виде важнее Shift, в новом — Ctrl.
+fn lead(app: &App, keys: egui::Modifiers) -> Drag {
+    let pan = keys.shift && app.studio.target != Target::Stage;
+    if keys.command && !(pan && app.is_legacy()) {
+        Drag::Zoom
+    } else if pan {
+        Drag::Pan
+    } else {
+        Drag::Turn
+    }
 }
 
 fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens: &Lens) {
@@ -559,13 +590,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         // Пока egui отличал щелчок от движения, мышь уже ушла: этот путь не теряется.
         delta = pointer.map_or(delta, |p| p - origin);
         let drag = if response.dragged_by(PointerButton::Secondary) {
-            Some(if modifiers.command {
-                Drag::Zoom
-            } else if modifiers.shift && app.studio.target != Target::Stage {
-                Drag::Pan
-            } else {
-                Drag::Turn
-            })
+            Some(lead(app, modifiers))
         } else if response.dragged_by(PointerButton::Middle) {
             Some(Drag::Pan)
         } else {
@@ -574,9 +599,21 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         // Значки в углу правят открытое окно тел, а не проект.
         let rig = Rig::opened(app).is_some() && matches!(drag, Some(Drag::Corner(..)));
         if !rig && matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
-            app.studio.checkpoint();
+            if app.is_legacy() && app.studio.target == Target::Stage {
+                // Камеру и аксессуар, которые тянут значками, MMD не отменяет.
+                app.studio.touch();
+            } else {
+                app.studio.checkpoint();
+            }
         }
         app.view.drag = drag;
+    }
+    // Клавиши в MMD можно нажать и отпустить на ходу.
+    if app.is_legacy()
+        && response.dragged_by(PointerButton::Secondary)
+        && matches!(app.view.drag, Some(Drag::Turn | Drag::Pan | Drag::Zoom))
+    {
+        app.view.drag = Some(lead(app, modifiers));
     }
     if response.dragged()
         && let Some(Drag::Corner(turns, axis)) = app.view.drag
@@ -600,8 +637,8 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         match app.view.drag.filter(|_| !held) {
             Some(Drag::Turn) => swing(app, delta),
             // Правая кнопка с Shift сдвигает вид вдвое быстрее средней.
-            Some(Drag::Pan) if response.dragged_by(PointerButton::Secondary) => slide(app, delta, 0.1, camera_units),
-            Some(Drag::Pan) => slide(app, delta, 0.05 * pace(modifiers), camera_units),
+            Some(Drag::Pan) if response.dragged_by(PointerButton::Secondary) => slide(app, delta, 0.1, 1.0, camera_units),
+            Some(Drag::Pan) => slide(app, delta, 0.05, pace(modifiers), camera_units),
             Some(Drag::Zoom) => camera(app, &|c| c.distance -= delta.y * 0.1),
             Some(Drag::Ring(axis, along)) => turn(
                 app,
@@ -693,7 +730,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
 /// Двойной щелчок правой кнопкой в MMD ещё и переносит указатель: без «выбора» — к значкам в углу, а от них,
 /// когда «выбор» включился, — к шкале главного окна.
 fn throw(app: &App, ctx: &egui::Context, rect: Rect, at: Pos2) {
-    let k = grade(app, rect);
+    let k = unit(rect);
     let (window, to) = if app.view.tool == Tool::Off {
         (ctx.viewport_id(), rect.max - vec2(110.0, 65.0) * k)
     } else if Rect::from_min_max(rect.max - vec2(127.0, 80.0) * k, rect.max).contains(at) {
@@ -1232,7 +1269,8 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     for (turns, able) in [(true, turning), (false, moving)].into_iter().filter(|_| !modern) {
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
             let place = corner(rect, k, turns, axis);
-            let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
+            let hot = pointer.is_some_and(|p| corner_zone(app, rect, turns, axis).contains(p))
+                || app.view.drag == Some(Drag::Corner(turns, axis));
             hand::draw_sign(painter, place.center(), k, &hand::Sign { turns, letter, color, hot, able, camera: stage });
         }
     }

@@ -669,6 +669,30 @@ fn a_pose_undone_by_the_rules_of_mmd_can_be_redone_on_another_frame() {
     assert!((degrees(&s, 2) - 60.0).abs() < 0.01, "прочие кости стоят по ключам этого кадра");
 }
 
+/// Отмена MMD у каждой модели своя: сколько ни правь одну, тридцать правок другой остаются.
+#[test]
+fn undo_by_the_rules_of_mmd_keeps_the_steps_of_every_model() {
+    let mut s = studio();
+    s.classic = true;
+    let first = s.target;
+    (0..40).for_each(|i| pose(&mut s, 1, i as f32));
+    s.add_model(asset());
+    assert_ne!(s.target, first);
+    (0..300).for_each(|i| pose(&mut s, 1, i as f32));
+    let steps = |s: &mut Studio| {
+        let mut count = 0;
+        while s.can_undo() {
+            s.undo();
+            count += 1;
+        }
+        count
+    };
+    // Ещё один шаг остался у сцены от загрузки первой модели.
+    assert_eq!(steps(&mut s), 169);
+    s.set_target(first);
+    assert_eq!(steps(&mut s), 30);
+}
+
 /// Моргания MMD: за двойным ждут не меньше трёх раз, прочие промежутки — 51–230 кадров, и последнее
 /// моргание может выйти за конец отрезка. Счёт до двойного идёт и между запусками.
 #[test]
