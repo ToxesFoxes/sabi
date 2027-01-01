@@ -207,6 +207,14 @@ pub fn fitted(path: &Path, [w, h]: [u32; 2], frame: [u32; 2]) -> Backdrop {
     Backdrop { path: Some(path.to_owned()), shown: true, x: middle(WIDE, w), y: middle(tall, h), scale }
 }
 
+/// То же, как это делает MMD: во всю ширину кадра, а лишнее по высоте обрезано поровну. Отступ сверху MMD
+/// считает в точках картинки на экране `screen`, хотя ставит фон в точках кадра.
+pub fn stretched(path: &Path, [w, h]: [u32; 2], screen: [f32; 2]) -> Backdrop {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let y = (screen[1] * 0.5).trunc() - h * screen[0] / w * 0.5;
+    Backdrop { path: Some(path.to_owned()), shown: true, x: 0, y: y as i32, scale: WIDE / w }
+}
+
 fn place<'a>(picture: Option<(&'a Picture, (u32, u32))>, back: &Backdrop, wide: f32) -> Option<Backcloth<'a>> {
     let (picture, size) = picture.filter(|_| back.shown && back.path.is_some())?;
     let (at, size) = spot(size, back, wide);

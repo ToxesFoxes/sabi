@@ -7,6 +7,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 ### Legacy look
 
 - The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
+- A project keeps the folded panels, the first visible frame, the last edited model and the chosen accessory, as in MikuMikuDance, and returns gravity that was changed but not registered.
+- A motion is loaded without a question only when its model name is exactly the same; a pose keeps bones only and is signed with the name of the model; camera motions of the oldest VMD files open; saving a motion with only gravity or accessory keys selected asks to select keys.
+- A new background picture or video takes the whole width of the frame, as in MikuMikuDance.
+- Scripts of effect passes run completely: targets, clearing, loops and drawing in the written order. A script that names no clear colour clears with the background of the frame.
 - "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
 - The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
 - Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.

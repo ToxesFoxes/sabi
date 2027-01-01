@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::{egui, egui_wgpu};
 use mmd_scene::{
-    Channel, Curve, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target,
+    Channel, Curve, Desk, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target,
 };
 use pmx_render::{PrepareOptions, Quality, Renderer};
 
@@ -25,6 +25,9 @@ pub const APP_NAME: &str = "Sabi Dance";
 
 /// Заголовок сообщений об эффектах: в MMD их показывает MME.
 pub(crate) const MME: &str = "MikuMikuEffect";
+
+/// Какой бит `folded` у каждой панели по порядку файла: камера, свет, аксессуары, кости, морфы, тень.
+const PANELS: [u8; 6] = [2, 3, 5, 0, 1, 4];
 
 /// Параметры запуска.
 #[derive(Default)]
@@ -544,8 +547,11 @@ impl App {
     }
 
     fn set_project(&mut self, opened: Opened, ctx: &egui::Context) {
-        let Opened { project, frame, target, bone_tool, notes } = opened;
+        let Opened { project, frame, target, bone_tool, desk, notes } = opened;
         self.reset(project, frame, target);
+        if self.is_legacy() {
+            self.restore(&desk);
+        }
         self.view.tool = crate::view::Tool::from_number(bone_tool);
         let settings = self.studio.project.settings.clone();
         if let Some(path) = &settings.sound {
@@ -568,6 +574,32 @@ impl App {
         }
     }
 
+    /// Вернуть окно, с каким сохранён проект. Ширину шкалы MMD тоже читает, но тут же считает заново по своей доле окна.
+    fn restore(&mut self, desk: &Desk) {
+        self.folded = PANELS.iter().zip(desk.panels).filter(|(_, open)| !open).fold(0, |folded, (bit, _)| folded | 1 << bit);
+        self.studio.accessory = desk.accessory.or(self.studio.accessory);
+        self.view.edited = desk.model;
+        self.timeline.start_at(desk.first as f32);
+    }
+
+    /// Проект для записи вместе с тем, что MMD помнит об окне.
+    pub(crate) fn pmm(&self, place: &dyn Fn(&Path) -> PathBuf) -> mmd_format::pmm::Pmm {
+        let (project, target) = (&self.studio.project, self.studio.target);
+        let mut pmm = project.to_pmm_with(self.studio.at(), target, place);
+        pmm.playback.bone_tool = self.view.tool.number();
+        if self.is_legacy() {
+            let desk = Desk {
+                panels: PANELS.map(|bit| self.folded & (1 << bit) == 0),
+                wide: self.timeline.wide,
+                first: self.timeline.first as u32,
+                model: if let Target::Model(id) = target { Some(id) } else { self.view.edited },
+                accessory: self.studio.accessory,
+            };
+            desk.put(project, &mut pmm);
+        }
+        pmm
+    }
+
     pub(crate) fn reset(&mut self, project: Project, frame: u32, target: Target) {
         self.stop();
         self.cast.clear();
@@ -584,14 +616,16 @@ impl App {
         self.backs.clear();
         self.effects.clear();
         self.desk.forget();
+        if self.is_legacy() {
+            self.folded = 0;
+        }
         self.timeline.home();
         self.timeline.kinds.clear();
         self.timeline.follow(frame as f32);
     }
 
     pub fn save_project(&mut self, path: &Path) -> bool {
-        let mut pmm = self.studio.project.to_pmm(self.studio.at(), self.studio.target);
-        pmm.playback.bone_tool = self.view.tool.number();
+        let pmm = self.pmm(&Path::to_owned);
         match mmd_format::write_file(path, &pmm.to_bytes()) {
             Ok(()) => {
                 self.studio.mark_saved();
@@ -710,11 +744,19 @@ impl App {
         }
     }
 
+    /// Куда поставить только что выбранный фон.
+    fn behind(&self, path: &Path, size: [u32; 2]) -> mmd_scene::Backdrop {
+        let frame = self.studio.project.settings.size;
+        if !self.is_legacy() {
+            return backdrop::fitted(path, size, frame);
+        }
+        let screen = self.view.last.map_or(frame.map(|v| v as f32), |(rect, _)| rect.size().into());
+        backdrop::stretched(path, size, screen)
+    }
+
     pub(crate) fn load_back_picture(&mut self, path: &Path) {
         if self.backs.load_picture(path, &self.gpu, &self.renderer) {
-            let size = self.backs.picture_size();
-            let settings = &mut self.studio.project.settings;
-            settings.picture = backdrop::fitted(path, size, settings.size);
+            self.studio.project.settings.picture = self.behind(path, self.backs.picture_size());
             self.studio.touch();
         } else {
             self.unread(Kind::Picture, path, t!("{}: не удалось прочитать картинку", files::name(path)));
@@ -726,8 +768,7 @@ impl App {
         let ctx = self.view.ctx.clone();
         match self.backs.load_video(path, &ctx.unwrap_or_default()) {
             Ok(size) => {
-                let settings = &mut self.studio.project.settings;
-                settings.video = backdrop::fitted(path, size, settings.size);
+                self.studio.project.settings.video = self.behind(path, size);
                 self.studio.touch();
             }
             Err(e) => self.unread(Kind::Video, path, format!("{}: {e}", files::name(path))),

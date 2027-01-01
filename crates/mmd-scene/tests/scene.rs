@@ -1218,3 +1218,35 @@ fn choices_of_mmd_touch_only_their_own_rows() {
     assert_eq!((m.selected.as_slice(), m.active), (&[false, false, false, true][..], mmd_scene::NO_BONE));
     assert!(m.show_row && m.morph_rows[0]);
 }
+
+/// Незаписанная сила тяжести и то, на чём было оставлено окно, возвращаются вместе с проектом.
+#[test]
+fn a_project_returns_gravity_and_the_window() {
+    let mut pmm = Studio::new().project.to_pmm(0, Target::Stage);
+    pmm.playback.gravity = mmd_format::pmm::GravityNow { acceleration: 3.5, noise: 7, direction: [1.0, 0.0, 0.0], noisy: 1 };
+    (pmm.layout.panels, pmm.layout.timeline_width, pmm.playback.scroll) = ([0, 1, 0, 1, 1, 0], 321, 40);
+    let opened = Project::from_pmm(&pmm, None, &mut |_| Resolution::Skip).unwrap();
+    let now = opened.project.gravity_now;
+    assert_eq!((now.acceleration, now.noise, now.direction, now.noisy), (3.5, 7, Vec3::X, true));
+    assert_eq!(opened.project.gravity.at(0.0).acceleration, 9.8, "ключ остался прежним");
+    assert_eq!((opened.desk.panels, opened.desk.wide, opened.desk.first), ([false, true, false, true, true, false], 321, 40));
+    let mut again = opened.project.to_pmm(0, Target::Stage);
+    opened.desk.put(&opened.project, &mut again);
+    assert_eq!((again.layout, again.playback), (pmm.layout, pmm.playback));
+}
+
+/// Поза MMD — одни кости, а подписана она именем модели.
+#[test]
+fn a_pose_of_mmd_has_no_morphs() {
+    for classic in [true, false] {
+        let mut s = studio();
+        s.classic = classic;
+        s.select_bone(1, false);
+        s.model_mut().unwrap().now.morphs[0] = 0.5;
+        let mut vpd = s.save_vpd().unwrap();
+        assert_eq!((vpd.model.as_str(), vpd.morphs.len()), if classic { ("проба.osm", 0) } else { ("проба.pmx", 1) });
+        vpd.morphs = vec![("まばたき".into(), 1.0)];
+        s.load_vpd(&vpd);
+        assert_eq!(s.model().unwrap().now.morphs[0], if classic { 0.5 } else { 1.0 });
+    }
+}

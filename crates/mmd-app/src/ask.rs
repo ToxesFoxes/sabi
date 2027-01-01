@@ -170,14 +170,16 @@ impl App {
             self.inform(title, text);
             return false;
         };
-        if vmd.is_camera_motion() {
+        // MMD сравнивает байты до нуля: имя, которое не поместилось в файл целиком, для него чужое.
+        let own = mmd_format::text::encode_sjis(&model.asset.pmx.info.name, 49);
+        let end = vmd.model_name.iter().position(|b| *b == 0);
+        if end.is_some_and(|end| vmd.model_name[..end] == own) {
+            return true;
+        }
+        let name = vmd.model_name();
+        if name == "カメラ・照明" {
             self.inform(title, t!("Это движение камеры и света!"));
             return false;
-        }
-        // В файле помещаются только первые буквы имени.
-        let (name, own) = (vmd.model_name(), &model.asset.pmx.info.name);
-        if own.starts_with(name.trim_end_matches('\u{FFFD}')) {
-            return true;
         }
         let text = t!("Это движение сделано для «{}».\nИз него возьмутся только кости с теми же именами.\nПродолжить?", name);
         self.question(title, text, Ask::Motion(path.to_owned()));

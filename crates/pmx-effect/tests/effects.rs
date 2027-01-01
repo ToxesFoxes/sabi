@@ -767,3 +767,40 @@ fn an_effect_with_a_broken_script_is_refused_like_in_mme() {
     stand.engine.check = Check::Device;
     assert!(stand.engine.load(&stand.write("unlisted.fx", &colored("string Script = \"Technique=Green;\";", "Pass=Q;"))).is_ok());
 }
+
+/// Проход выполняет весь свой сценарий: выбирает цели, очищает их, рисует там, где сказано, а без `Draw` — нигде.
+const STEPS: &str = r#"
+float Script : STANDARDSGLOBAL < string ScriptClass = "scene"; string ScriptOrder = "postprocess"; > = 0.8;
+float2 Size : VIEWPORTPIXELSIZE;
+float4 Red = { 1, 0, 0, 1 };
+int Count = 2;
+texture First : RENDERCOLORTARGET < float2 ViewPortRatio = {1.0, 1.0}; string Format = "A8R8G8B8"; >;
+texture Second : RENDERCOLORTARGET < float2 ViewPortRatio = {1.0, 1.0}; string Format = "A8R8G8B8"; >;
+sampler F = sampler_state { texture = <First>; MINFILTER = POINT; MAGFILTER = POINT; };
+sampler S = sampler_state { texture = <Second>; MINFILTER = POINT; MAGFILTER = POINT; };
+struct V { float4 p : POSITION; float2 uv : TEXCOORD0; };
+V VS(float4 p : POSITION, float2 uv : TEXCOORD0) { V o; o.p = p; o.uv = uv + 0.5 / Size; return o; }
+// Прозрачность очистки видна в зелёном.
+float4 Both(float2 uv : TEXCOORD0) : COLOR { float4 c = uv.x < 0.5 ? tex2D(F, uv) : tex2D(S, uv); return float4(c.r, c.a, c.b, 1); }
+float4 Dim() : COLOR { return float4(0.25, 0, 0, 1); }
+float4 White() : COLOR { return 1; }
+technique T {
+    pass Mix < string Script = "RenderColorTarget0=First;Clear=Color;ClearSetColor=Red;RenderColorTarget0=Second;Clear=Color;RenderColorTarget0=;Draw=Buffer;"; > {
+        AlphaBlendEnable = false; ZEnable = false; VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Both(); }
+    pass Twice < string Script = "LoopByCount=Count;Draw=Buffer;LoopEnd=;"; > {
+        AlphaBlendEnable = true; SrcBlend = ONE; DestBlend = ONE; ZEnable = false; VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 Dim(); }
+    pass Silent < string Script = "RenderColorTarget0=;"; > {
+        AlphaBlendEnable = false; ZEnable = false; VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 White(); }
+}
+"#;
+
+#[test]
+fn a_pass_follows_its_whole_script() {
+    let Some(mut stand) = Stand::new("steps") else { return };
+    let effect = stand.engine.load(&stand.write("steps.fx", STEPS)).unwrap();
+    assert!(effect.problems.is_empty(), "{:?}", effect.problems);
+    let picture = stand.draw(Paint::Plain, Some(effect), |_| ());
+    // Пока цвет не назван, очищает цвет самого кадра, прозрачный; потом — названный.
+    assert!(close(at(&picture, 50, 100), [128, 0, 255], 2), "{:?}", at(&picture, 50, 100));
+    assert!(close(at(&picture, 150, 100), [255, 255, 0], 2), "{:?}", at(&picture, 150, 100));
+}

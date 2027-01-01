@@ -335,10 +335,20 @@ pub struct Engine {
     smooth: Cell<bool>,
     /// Свет для объекта, который рисуется: окружающий, прямой и цвет бликов.
     lit: Cell<[Vec3; 3]>,
+    /// Чем очищен кадр: этим же очищает сценарий, который не назвал своего цвета.
+    cleared: Cell<[f32; 4]>,
     /// Цели, в которые рисуют сейчас: сглаженные ещё надо свести.
     drawn: RefCell<Vec<Target>>,
     // Библиотека хранит общие значения эффектов и потому уходит последней.
     d3dx: D3dx,
+}
+
+/// Общее для сценариев техники и её проходов: куда возвращаться и чем очищать.
+struct Course<'a> {
+    effect: &'a Effect,
+    home: Place,
+    color: Cell<[f32; 4]>,
+    depth: Cell<f32>,
 }
 
 /// Цели рисования: до четырёх картинок сразу и глубина к ним.
@@ -473,6 +483,7 @@ impl Engine {
                 moved: Cell::new(false),
                 smooth: Cell::new(true),
                 lit: Cell::new([Vec3::ONE, Vec3::ZERO, Vec3::ONE]),
+                cleared: Cell::new([0.0; 4]),
                 drawn: RefCell::default(),
                 d3dx,
                 device,
@@ -721,6 +732,8 @@ impl Engine {
     }
 
     fn draw_frame(&self, main: &Main, frame: &Frame, used: &[(usize, Rc<Effect>)], scene: &Scene) -> Result<(), Failure> {
+        let [r, g, b] = frame.background;
+        self.cleared.set([r, g, b, 0.0]);
         self.usual_states()?;
         self.hollow(false)?;
         self.set_frame(&self.basic, frame, scene)?;
@@ -745,8 +758,7 @@ impl Engine {
             }
         }
         self.aim(&main.color, &main.depth);
-        let [r, g, b] = frame.background;
-        self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, [r, g, b, 0.0], 1.0)?;
+        self.clear(D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, self.cleared.get(), 1.0)?;
         let of = |order: Order| -> Vec<(usize, &Rc<Effect>)> {
             let all = frame.objects.iter().enumerate().filter(|(_, o)| o.shown && !o.away);
             all.filter_map(|(i, o)| Some((i, o.scene.as_ref().filter(|e| e.order == order)?))).collect()
@@ -1162,28 +1174,53 @@ impl Engine {
         external: &dyn Fn() -> Result<(), Failure>,
         geometry: &dyn Fn(usize) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        let pass = |i: usize| {
+        let draw = |i: usize, buffer: bool| {
             self.bind()?;
             let mut result = Ok(());
-
-            effect.raw.with_pass(technique.handle, i, || {
-                result = if technique.passes[i].buffer { self.draw_quad() } else { geometry(i) };
-            });
+            effect.raw.with_pass(technique.handle, i, || result = if buffer { self.draw_quad() } else { geometry(i) });
             result
         };
-        if technique.script.is_empty() {
-            return (0..technique.passes.len()).try_for_each(pass);
+        let plain = technique.script.is_empty();
+        if plain && technique.passes.iter().all(|p| p.script.is_none()) {
+            return (0..technique.passes.len()).try_for_each(|i| draw(i, false));
         }
         let Some(home) = self.place.borrow().clone() else { return Ok(()) };
+        let course = Course { effect, home, color: Cell::new(self.cleared.get()), depth: Cell::new(1.0) };
+        // Проход начинается на самом рисовании, а остальные его команды выполняются до и после.
+        let pass = |i: usize| match &technique.passes[i].script {
+            None => draw(i, false),
+            Some(script) => self.follow(script, &course, &|step| match step {
+                Step::Draw { buffer } => draw(i, *buffer),
+                _ => Ok(()),
+            }),
+        };
+        if plain {
+            (0..technique.passes.len()).try_for_each(pass)?;
+        } else {
+            self.follow(&technique.script, &course, &|step| match step {
+                Step::External => {
+                    external()?;
+                    self.usual_states()
+                }
+                Step::Pass(name) => technique.passes.iter().position(|p| p.name == *name).map_or(Ok(()), pass),
+                _ => Ok(()),
+            })?;
+        }
+        self.turn(|p| *p = course.home);
+        Ok(())
+    }
+
+    /// Выполнить команды сценария. Те, что есть только у техники или только у прохода, выполняет `own`.
+    fn follow(&self, script: &[Step], course: &Course, own: &dyn Fn(&Step) -> Result<(), Failure>) -> Result<(), Failure> {
+        let Course { effect, home, .. } = course;
         let number = |name: &str| effect.raw.parameter(name).map(|p| effect.raw.numbers(&p)).unwrap_or_default();
         let spot = |spot: &Option<fx::Spot>| {
             let spot = spot.as_ref()?;
             effect.targets.borrow().get(&spot.name)?.at(spot.face)
         };
-        let (mut clear_color, mut clear_depth) = ([1.0; 4], 1.0);
         let mut loops: Vec<(usize, usize, usize)> = Vec::new();
         let mut at = 0;
-        while let Some(step) = technique.script.get(at) {
+        while let Some(step) = script.get(at) {
             at += 1;
             match step {
                 Step::Target(slot, name) => {
@@ -1197,29 +1234,19 @@ impl Engine {
                 }
                 Step::ClearColorFrom(name) => {
                     if let Some(c) = number(name).get(..4).and_then(|c| c.try_into().ok()) {
-                        clear_color = c;
+                        course.color.set(c);
                     }
                 }
-                Step::ClearDepthFrom(name) => clear_depth = number(name).first().copied().unwrap_or(1.0),
-                Step::ClearColor => self.clear(D3DCLEAR_TARGET, clear_color, 1.0)?,
-                Step::ClearDepth => self.clear(D3DCLEAR_ZBUFFER, [0.0; 4], clear_depth)?,
-                Step::External => {
-                    external()?;
-                    self.usual_states()?;
-                }
-                Step::Pass(name) => {
-                    if let Some(i) = technique.passes.iter().position(|p| p.name == *name) {
-                        pass(i)?;
-                    }
-                }
-                // Это команда прохода: её выполняет он сам.
-                Step::Draw { .. } => {}
+                Step::ClearDepthFrom(name) => course.depth.set(number(name).first().copied().unwrap_or(1.0)),
+                Step::ClearColor => self.clear(D3DCLEAR_TARGET, course.color.get(), 1.0)?,
+                Step::ClearDepth => self.clear(D3DCLEAR_ZBUFFER, [0.0; 4], course.depth.get())?,
+                Step::External | Step::Pass(_) | Step::Draw { .. } => own(step)?,
                 Step::LoopBy(name) => {
                     let count = number(name).first().map_or(0, |n| *n as usize).min(LOOPS);
                     if count == 0 {
                         // Пустой цикл пропускается вместе с вложенными.
                         let mut depth = 1;
-                        while let Some(step) = technique.script.get(at).filter(|_| depth > 0) {
+                        while let Some(step) = script.get(at).filter(|_| depth > 0) {
                             depth = match step {
                                 Step::LoopBy(_) => depth + 1,
                                 Step::LoopEnd => depth - 1,
@@ -1246,7 +1273,6 @@ impl Engine {
                 }
             }
         }
-        self.turn(|p| *p = home);
         Ok(())
     }
 

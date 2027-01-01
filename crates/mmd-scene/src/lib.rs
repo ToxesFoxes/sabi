@@ -16,7 +16,7 @@ mod vac;
 
 pub use asset::{Asset, Panel, RowGroup};
 pub use edit::{Channel, Clipboard, PoseClip, RangeKind, mirrored_name};
-pub use file::{Missing, Opened, Resolution, camera_vmd, find_file, model_vmd};
+pub use file::{Desk, Missing, Opened, Resolution, camera_vmd, find_file, model_vmd};
 pub use glam;
 pub use project::*;
 pub use stage::{Found, PhysicsMode, Stage, Staging};

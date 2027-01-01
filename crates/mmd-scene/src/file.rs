@@ -46,8 +46,33 @@ pub struct Opened {
     pub target: Target,
     /// Нажатая кнопка правки костей: 0 — выбор, 1 — рамка, 2 — никакая, 3 — поворот, 4 — сдвиг.
     pub bone_tool: i32,
+    pub desk: Desk,
     /// Что в проекте не удалось перенести.
     pub notes: Vec<String>,
+}
+
+/// Окно MMD, каким оно записано в проекте.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Desk {
+    /// Раскрытые панели: камера, свет, аксессуары, кости, морфы, тень.
+    pub panels: [bool; 6],
+    /// Ширина шкалы кадров в точках.
+    pub wide: i32,
+    /// Первый кадр, который видно на шкале.
+    pub first: u32,
+    /// Модель, которую правили последней: она записана, и когда правят камеру.
+    pub model: Option<Id>,
+    pub accessory: Option<Id>,
+}
+
+impl Desk {
+    /// Записать окно в файл проекта.
+    pub fn put(&self, project: &Project, pmm: &mut Pmm) {
+        (pmm.layout.panels, pmm.layout.timeline_width) = (self.panels.map(flag), self.wide);
+        pmm.playback.scroll = self.first as i32;
+        pmm.layout.selected_model = project.models.iter().position(|m| Some(m.id) == self.model).unwrap_or(0) as u8;
+        pmm.selected_accessory = project.listed().iter().position(|a| Some(a.id) == self.accessory).unwrap_or(0) as u8;
+    }
 }
 
 fn flag(value: bool) -> u8 {
@@ -380,6 +405,7 @@ impl Project {
         accessories.sort_by_key(|a| a.index);
         let mut drawn = Vec::new();
         let mut nows = Vec::new();
+        let mut chosen = None;
         for source in accessories {
             let Some(asset) = load(&source.path.text(), true, place, &|_| true, resolve)? else { continue };
             let id = project.add_accessory(asset);
@@ -390,6 +416,9 @@ impl Project {
             let keys = source.keys.chains().into_iter().next().unwrap_or_default();
             target.track = track(PlaceValue::default(), &keys, |k| (place_value(&k.place), k.selected != 0));
             nows.push((id, place_value(&source.now)));
+            if source.index == pmm.selected_accessory {
+                chosen = Some(id);
+            }
         }
 
         project.accessories.sort_by_key(|a| drawn.iter().find(|(_, id)| *id == a.id).map(|(order, _)| *order));
@@ -462,16 +491,27 @@ impl Project {
         project.camera_now.flat = now.flat != 0;
         project.camera_now.fov = pmm.layout.fov;
         project.light_now = LightValue { color: pmm.light_now.color.into(), direction: pmm.light_now.direction.into() };
+        let now = &p.gravity;
+        project.gravity_now =
+            GravityValue { acceleration: now.acceleration, direction: now.direction.into(), noise: now.noise, noisy: now.noisy != 0 };
         for (id, now) in nows {
             if let Some(accessory) = project.accessory_mut(id) {
                 accessory.now = now;
             }
         }
-        let target = match ids.get(&i32::from(pmm.layout.selected_model)) {
-            Some(id) if pmm.layout.camera_mode == 0 => Target::Model(*id),
+        let model = ids.get(&i32::from(pmm.layout.selected_model)).copied();
+        let target = match model {
+            Some(id) if pmm.layout.camera_mode == 0 => Target::Model(id),
             _ => Target::Stage,
         };
-        Ok(Opened { project, frame, target, bone_tool: p.bone_tool, notes })
+        let desk = Desk {
+            panels: pmm.layout.panels.map(|open| open != 0),
+            wide: pmm.layout.timeline_width,
+            first: p.scroll.max(0) as u32,
+            model,
+            accessory: chosen,
+        };
+        Ok(Opened { project, frame, target, bone_tool: p.bone_tool, desk, notes })
     }
 
     /// Собрать проект MMD.
@@ -776,10 +816,11 @@ fn put_loaded<T: crate::track::Blend>(track: &mut crate::track::Track<T>, frame:
 
 impl Studio {
     /// Влить движение, начиная с текущего кадра. Возвращает, сколько костей и морфов нашлось.
-    /// Движение камеры идёт в камеру и свет, что бы ни правилось.
+    /// Движение камеры идёт в камеру и свет, что бы ни правилось; у MMD — только при правке камеры.
     pub fn load_vmd(&mut self, vmd: &Vmd) -> (usize, usize) {
         let (at, classic) = (self.at(), self.classic);
-        if self.target == Target::Stage || vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明" {
+        let of_camera = !classic && (vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明");
+        if self.target == Target::Stage || of_camera {
             let p = &mut self.project;
             for k in vmd.cameras.iter().flatten() {
                 let value = CameraValue {
@@ -864,7 +905,8 @@ impl Studio {
                 None => lost += 1,
             }
         }
-        for (name, weight) in &vpd.morphs {
+        // О морфах в файле позы MMD не знает.
+        for (name, weight) in vpd.morphs.iter().filter(|_| !classic) {
             if let Some(morph) = m.asset.morph(name) {
                 m.now.morphs[morph] = *weight;
             }
@@ -886,8 +928,11 @@ impl Studio {
             VpdBone { name: m.asset.pmx.bones[b].name.clone(), translation: position.to_array(), rotation: rotation.to_array() }
         });
         let bones: Vec<_> = bones.collect();
-        let model = m.asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let morphs = m.asset.pmx.morphs.iter().zip(&m.now.morphs).filter(|(_, w)| **w != 0.0).map(|(m, w)| (m.name.clone(), *w)).collect();
+        let file = || m.asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // MMD подписывает позу именем модели и пишет одни кости.
+        let model = if self.classic { format!("{}.osm", m.name) } else { file() };
+        let morphs = m.asset.pmx.morphs.iter().zip(&m.now.morphs).filter(|(_, w)| **w != 0.0 && !self.classic);
+        let morphs = morphs.map(|(m, w)| (m.name.clone(), *w)).collect();
         (!bones.is_empty()).then_some(Vpd { model, bones, morphs })
     }
 }
