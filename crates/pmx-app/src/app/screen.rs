@@ -328,7 +328,7 @@ impl App {
         let legacy = self.legacy();
         let star = if legacy && self.is_dirty() { " *" } else { "" };
         let title = if legacy { format!("{}{star}", t!("3D Редактор PMX")) } else { "3D".to_owned() };
-        let size = if legacy { [800.0, 600.0] } else { [960.0, 720.0] };
+        let size = if legacy { self.bounds[0].sizes[0] } else { egui::vec2(960.0, 720.0) };
         let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([480.0, 360.0]);
         // Первый раз окно встаёт справа от главного.
         if let Some(main) = ctx.input(|i| i.viewport().outer_rect).filter(|_| legacy) {
@@ -342,6 +342,7 @@ impl App {
             let ctx = ui.ctx().clone();
             crate::pane::settle(&ctx);
             crate::pane::lead(&ctx, self.view_rules());
+            self.bounds[0].measure(&ctx);
             if class != egui::ViewportClass::EmbeddedWindow {
                 let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
                 if focused {
@@ -361,6 +362,9 @@ impl App {
             self.hold_window(&ctx);
             ctx.input(|i| i.viewport().close_requested()) && class != egui::ViewportClass::EmbeddedWindow
         });
+        if legacy {
+            self.bounds[0].settle(ctx, view_window_id());
+        }
         if closed && legacy {
             // Как и в старом редакторе, закрытое 3D-окно только прячется.
             (self.view_shown, self.view_focus) = (false, false);
@@ -955,6 +959,9 @@ impl App {
 fn morph_groups(pmx: &Pmx) -> Vec<usize> {
     pmx.morphs.iter().map(|m| props::panel_group(m.panel)).collect()
 }
+
+/// Размер 3D-окна прежнего вида, пока его не растянули.
+pub(super) const VIEW_SIZE: egui::Vec2 = egui::vec2(800.0, 600.0);
 
 pub(super) fn view_window_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("3D-вид")

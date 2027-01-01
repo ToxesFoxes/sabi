@@ -567,7 +567,7 @@ impl App {
         }
         let end = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match end.as_str() {
-            "pmd" | "pmx" if !self.pl().slave => self.loading = Some(loader::start(path, self.prepare_options(), ctx.clone())),
+            "pmd" | "pmx" if !self.pl().slave => self.loading = Some(loader::start(path, self.prepare_options(), true, ctx.clone())),
             "vmd" => self.player_load(path, None),
             _ => {}
         }

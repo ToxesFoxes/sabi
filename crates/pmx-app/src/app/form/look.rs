@@ -138,6 +138,21 @@ impl App {
         }
     }
 
+    /// «Сбросить всё».
+    pub(in crate::app) fn reset_look(&mut self) {
+        *self.settings.show_mut() = Display::classic();
+        (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);
+        (self.show_grid, self.show_edges) = (true, true);
+        self.vertex_tools.facing_only = false;
+        self.camera.set_flat_classic(false, self.settings.show().fov);
+        self.store_settings();
+    }
+
+    /// Открытая страница окна «Параметры отображения».
+    pub(in crate::app) fn look_page(&mut self) -> &mut usize {
+        &mut self.form.look.page
+    }
+
     fn display_menu(&mut self, wish: usize, ctx: &egui::Context) {
         let dialog = || sabi_ui::files::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
         match wish {
@@ -165,14 +180,7 @@ impl App {
                     None => a.keep_look(),
                 }
             }),
-            4 => {
-                *self.settings.show_mut() = Display::classic();
-                (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);
-                (self.show_grid, self.show_edges) = (true, true);
-                self.vertex_tools.facing_only = false;
-                self.camera.set_flat_classic(false, self.settings.show().fov);
-                self.store_settings();
-            }
+            4 => self.reset_look(),
             _ => self.toggle_mipmaps(),
         }
     }

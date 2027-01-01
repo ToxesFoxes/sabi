@@ -40,6 +40,15 @@ impl App {
         let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let mut notes = Vec::new();
         let written = match extension.as_str() {
+            // Прежний вид пишет числа как есть — так делал плагин старого редактора.
+            "obj" if self.legacy() => {
+                let library = path.with_extension("mtl");
+                let Some([obj, mtl]) = mmd_format::obj_plain::write(pmx, &file_name(&library)) else {
+                    self.alarm(t!("Нет вершины или материала."));
+                    return false;
+                };
+                std::fs::write(library, mtl).and_then(|()| std::fs::write(path, obj)).map_err(|e| e.to_string())
+            }
             "obj" => {
                 let library = path.with_extension("mtl");
                 let (obj, mtl) = mmd_format::obj::write(pmx, &file_name(&library));
@@ -246,9 +255,13 @@ impl App {
 
     /// Начать загрузку модели в фоне. Несохранённые изменения не проверяются.
     pub fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
-        self.touch(&path);
         self.error = None;
-        self.loading = Some(loader::start(path, self.prepare_options(), ctx.clone()));
+        // Старый редактор сначала спрашивал плагины, какое бы ни было расширение.
+        if self.legacy() && !self.plugins_for("import", &path).is_empty() {
+            return self.open_by_plugin(path);
+        }
+        self.touch(&path);
+        self.loading = Some(loader::start(path, self.prepare_options(), self.legacy(), ctx.clone()));
     }
 
     /// Выполнить действие, предварительно спросив про несохранённые изменения.

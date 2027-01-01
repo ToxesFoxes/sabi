@@ -2,6 +2,7 @@
 
 use super::tool::{Item, drop_rows, rows, stretch};
 use super::*;
+use crate::app::bridge::{joined, numbers};
 use pmx_doc::places::Kept;
 
 const SIZE: egui::Vec2 = vec2(209.0, 341.0);
@@ -426,6 +427,77 @@ impl App {
         if let Some(wish) = wish {
             self.mask_wish(wish, ctx);
         }
+    }
+
+    /// Вопрос плагина о «Маскировке»; `new` меняет ответ.
+    pub(in crate::app) fn mask_words(&mut self, what: &str, new: Option<&str>) -> Option<String> {
+        const ORDER: [MaskBy; 5] = [MaskBy::Nothing, MaskBy::Range, MaskBy::Materials, MaskBy::Bones, MaskBy::Morphs];
+        let model = self.model.as_mut()?;
+        let (mask, p) = (&mut self.form.mask, model.doc.pmx());
+        mask.fit(p);
+        let numbers = new.map(numbers::<i64>);
+        let first = numbers.as_ref().and_then(|n| n.first().copied());
+        let (what, kind) = what.split_once(':').unwrap_or((what, ""));
+        let kind = ["materials", "bones", "morphs"].iter().position(|k| *k == kind);
+        let mut changed = false;
+        let answer = match (what, kind) {
+            ("object", _) => {
+                if let Some(by) = first.and_then(|n| ORDER.get(usize::try_from(n).ok()?)) {
+                    (mask.by, changed) = (*by, true);
+                }
+                ORDER.iter().position(|by| *by == mask.by).unwrap_or(0).to_string()
+            }
+            ("from" | "to", _) => {
+                let end = &mut mask.range[usize::from(what == "to")];
+                if let Some(n) = first {
+                    (*end, changed) = (n.clamp(i32::MIN.into(), i32::MAX.into()) as i32, true);
+                }
+                end.to_string()
+            }
+            ("parts", _) => {
+                if let Some(n) = first {
+                    (mask.parts, changed) = (n != 0, true);
+                }
+                u8::from(mask.parts).to_string()
+            }
+            // Так у старого редактора: запись любого значения переключает.
+            ("sync", _) => {
+                mask.sync ^= first.is_some();
+                u8::from(mask.sync).to_string()
+            }
+            ("row", Some(kind)) => {
+                let count = [p.materials.len(), p.bones.len(), p.morphs.len()][kind];
+                if let Some(n) = first {
+                    mask.row[kind] = usize::try_from(n).ok().filter(|n| *n < count);
+                    if let Some(bone) = mask.row[1].filter(|_| kind == 1 && mask.sync) {
+                        model.selection.bone.set(Some(bone));
+                    }
+                }
+                mask.row[kind].filter(|n| *n < count).map_or_else(|| "-1".to_owned(), |n| n.to_string())
+            }
+            ("checks", Some(kind)) => {
+                let list = match kind {
+                    0 => &mut mask.materials,
+                    1 => &mut mask.bones,
+                    _ => &mut mask.morphs,
+                };
+                if let Some(picked) = numbers {
+                    list.fill(false);
+                    // На неверном номере старый редактор останавливался.
+                    for n in picked {
+                        let Some(on) = usize::try_from(n).ok().and_then(|n| list.get_mut(n)) else { break };
+                        *on = true;
+                    }
+                    changed = true;
+                }
+                joined(list.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i))
+            }
+            _ => return None,
+        };
+        if changed {
+            self.apply_mask();
+        }
+        Some(answer)
     }
 
     fn mask_wish(&mut self, wish: Wish, ctx: &egui::Context) {

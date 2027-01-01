@@ -697,6 +697,8 @@ pub struct App {
     port: form::port::Port,
     /// 3D-окно прежнего вида открыто, где было главное и что сохраняли в этом запуске.
     view_shown: bool,
+    /// Размеры 3D-окна, «Дополнительного окна» и «Трансформаций», пока те не открывали.
+    bounds: [links::Bounds; 3],
     saved_once: bool,
     close_allowed: bool,
     /// Заголовок окна, выставленный в последний раз.
@@ -905,6 +907,7 @@ impl App {
             faces_in_csv: false,
             port: Default::default(),
             view_shown: true,
+            bounds: [screen::VIEW_SIZE, second::SIZE, stage::SIZE].map(links::Bounds::new),
             saved_once: false,
             close_allowed: false,
             title: APP_NAME.to_owned(),
@@ -1104,6 +1107,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self) {
         self.finish_points();
+        self.stop_bridge();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1137,6 +1141,8 @@ impl eframe::App for App {
         } else if !self.settings.one_window && self.legacy() {
             if self.view_shown && self.settings.welcomed {
                 self.view_window(&ctx);
+            } else {
+                self.bounds[0].hide();
             }
         } else {
             egui::CentralPanel::no_frame().show(ui, |ui| self.viewport_ui(ui));

@@ -15,6 +15,7 @@ use pmx_render::glam::{Mat3, Mat4};
 use super::form::stage as fields;
 use super::handle::{BonePull, Grip};
 use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, word};
+use super::links::Bounds;
 use super::select::SelectTool;
 use super::*;
 use crate::icons::Icon;
@@ -106,10 +107,7 @@ pub(super) struct Stage {
     /// Ширина правой половины и доля костей в её высоте.
     side: f32,
     pub share: f32,
-    /// Размер окна: с каким оно открылось и какой у него сейчас.
-    pub sizes: [egui::Vec2; 2],
-    /// Каким плагин попросил сделать окно: обычным, свёрнутым или во весь экран.
-    pub state: Option<u8>,
+    pub bounds: Bounds,
     on_top: bool,
     vpd_morphs: bool,
     /// Время движения в шестидесятых долях секунды.
@@ -173,8 +171,7 @@ impl Default for Stage {
             wide: true,
             side: fields::WIDTH,
             share: fields::BONES,
-            sizes: [SIZE; 2],
-            state: None,
+            bounds: Bounds::new(SIZE),
             on_top: false,
             vpd_morphs: true,
             time: 0,
@@ -565,7 +562,7 @@ impl App {
             let usual = crate::settings::Display { marks: false, ..crate::settings::Display::classic() };
             *child.settings.show_mut() = usual;
             (child.show_grid, child.show_edges) = (true, true);
-            child.stage = Some(Box::default());
+            child.stage = Some(Box::new(Stage { bounds: self.bounds[2], ..Stage::default() }));
             child.data_folder = self.data_folder.clone();
             if let Some(text) = child.transform_look().and_then(|path| std::fs::read_to_string(path).ok()) {
                 child.put_look(&text);
@@ -718,7 +715,7 @@ impl App {
 
     fn stage_window(&mut self, ctx: &egui::Context, main: &App) {
         // Пока окно открыто, его размер меняют только рукой и кнопкой «<<».
-        let size = self.st().sizes[0];
+        let size = self.st().bounds.sizes[0];
         let level = if self.st().on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
         let mut builder = egui::ViewportBuilder::default()
             .with_title(t!("Трансформации"))
@@ -739,9 +736,8 @@ impl App {
             if inside {
                 let s = self.st();
                 ui.set_min_size(SIZE - egui::vec2(if s.wide { 0.0 } else { fields::WIDTH }, 0.0));
-            } else if let Some(now) = ctx.input(|i| i.viewport().inner_rect).filter(|r| r.is_positive()) {
-                self.st().sizes[1] = now.size();
             }
+            self.st().bounds.measure(&ctx);
             // Правки главного окна доходят сюда, когда в это окно переходят.
             if let Some(model) = main.model.as_ref().filter(|m| focused && self.st().copied != (m.serial, m.doc.revision())) {
                 self.copy_model(model, true);
@@ -766,11 +762,7 @@ impl App {
             }
             ctx.input(|i| i.viewport().close_requested()) && !inside
         });
-        if let Some(state) = self.st().state.take().filter(|_| crate::pane::is_apart(ctx)) {
-            let id = stage_window_id();
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(state == 1));
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Maximized(state == 2));
-        }
+        self.st().bounds.settle(ctx, stage_window_id());
         // Пока пересчитывают морфы, окно не закрывается.
         if closed && self.st().recount.is_none() {
             self.st().shown = false;
@@ -785,7 +777,7 @@ impl App {
         self.close_old_shadow();
         let s = self.st();
         (s.form.physics, s.form.motions) = (false, false);
-        s.sizes[0] = s.sizes[1];
+        s.bounds.hide();
     }
 
     /// Файлы, брошенные в окно. Смотрят только на первый: чужое целиком уходит главному окну.

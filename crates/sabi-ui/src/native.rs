@@ -219,6 +219,23 @@ impl Drop for Wait {
     }
 }
 
+/// Пока это живо, ни одно окно программы не принимает щелчков и клавиш: ответа ждёт окно другой программы.
+pub struct Frozen {
+    #[cfg(windows)]
+    _wait: Wait,
+}
+
+impl Frozen {
+    /// `None` — главного окна нет.
+    pub fn new() -> Option<Self> {
+        main()?;
+        Some(Self {
+            #[cfg(windows)]
+            _wait: Wait::new(Default::default()),
+        })
+    }
+}
+
 /// Все окна верхнего уровня этого потока, и невидимые тоже.
 #[cfg(windows)]
 fn own_windows() -> Vec<windows::Win32::Foundation::HWND> {

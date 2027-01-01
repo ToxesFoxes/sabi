@@ -1277,25 +1277,25 @@ fn plugins_reach_the_transform_window() {
     let ask = |harness: &mut Harness<'_, App>, words: &[&str]| harness.state_mut().answer_plugin(words, &ctx).unwrap().join("|");
 
     // Окно ещё не открывали, но оно уже есть, и настройки у него свои.
-    assert_eq!(ask(&mut harness, &["window", "visible"]), "0");
+    assert_eq!(ask(&mut harness, &["window", "transform", "visible"]), "0");
     ask(&mut harness, &["view", "background", "0,1,0", "transform"]);
     ask(&mut harness, &["view", "bodies", "1", "transform"]);
     assert_eq!(ask(&mut harness, &["view", "bodies", ""]), "0");
-    assert_eq!(ask(&mut harness, &["window", "place", "300,200"]), "300,200");
-    assert_eq!(ask(&mut harness, &["window", "size", "900,700"]), "900,700");
-    assert_eq!(ask(&mut harness, &["window", "visible", "1"]), "1");
+    assert_eq!(ask(&mut harness, &["window", "transform", "place", "300,200"]), "300,200");
+    assert_eq!(ask(&mut harness, &["window", "transform", "size", "900,700"]), "900,700");
+    assert_eq!(ask(&mut harness, &["window", "transform", "visible", "1"]), "1");
     harness.run_steps(3);
     assert!(harness.state().is_transforming());
     assert!(harness.state().transform().unwrap().look_text().contains("<BackColor>-16711936<"));
 
     // Короткий список тел остальных не трогает, а у соединений он говорит обо всех.
-    assert_eq!(ask(&mut harness, &["window", "bodies"]), "1,1");
+    assert_eq!(ask(&mut harness, &["window", "transform", "bodies"]), "1,1");
     let whole = harness.render().unwrap();
     shot(&mut harness, "трансформации_тела");
-    assert_eq!(ask(&mut harness, &["window", "bodies", "0"]), "0,1");
-    assert_eq!(ask(&mut harness, &["window", "bodies", "1,0"]), "1,0");
-    assert_eq!(ask(&mut harness, &["window", "joints", "0,0"]), "0,0");
-    assert_eq!(ask(&mut harness, &["window", "joints", "1"]), "1,1");
+    assert_eq!(ask(&mut harness, &["window", "transform", "bodies", "0"]), "0,1");
+    assert_eq!(ask(&mut harness, &["window", "transform", "bodies", "1,0"]), "1,0");
+    assert_eq!(ask(&mut harness, &["window", "transform", "joints", "0,0"]), "0,0");
+    assert_eq!(ask(&mut harness, &["window", "transform", "joints", "1"]), "1,1");
     harness.run_steps(3);
     let part = harness.render().unwrap();
     shot(&mut harness, "трансформации_тела_скрыты");
@@ -1303,10 +1303,10 @@ fn plugins_reach_the_transform_window() {
 
     // «UpdateView» обновляет копию, не сбивая позы.
     harness.state_mut().transform_mut().unwrap().set_pose(0, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
-    ask(&mut harness, &["window", "update"]);
+    ask(&mut harness, &["window", "transform", "update"]);
     assert_eq!(harness.state().transform().unwrap().pose_of(0).unwrap().0, [1.0, 2.0, 3.0]);
-    assert_eq!(ask(&mut harness, &["window", "bodies"]), "1,0");
-    assert_eq!(ask(&mut harness, &["window", "visible", "0"]), "0");
+    assert_eq!(ask(&mut harness, &["window", "transform", "bodies"]), "1,0");
+    assert_eq!(ask(&mut harness, &["window", "transform", "visible", "0"]), "0");
     assert!(!harness.state().is_transforming());
 }
 

@@ -92,6 +92,14 @@ pub fn blank() -> Pmx {
     pmx
 }
 
+/// Пустая модель, какой её получали плагины старого редактора: без имени и с одной центральной костью.
+pub fn cleared() -> Pmx {
+    let mut pmx = blank();
+    pmx.info = Default::default();
+    pmx.bones[0].tail_offset = [0.0; 3];
+    pmx
+}
+
 /// Увеличить модель в `scale` раз и сдвинуть на `offset`: вершины, кости,
 /// тела с их размерами, соединения с их линейными пределами, смещения в морфах.
 pub fn transform(pmx: &mut Pmx, scale: f32, offset: [f32; 3]) {

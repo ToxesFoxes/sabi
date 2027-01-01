@@ -583,22 +583,14 @@ impl App {
         }
     }
 
-    /// Пункты меню «Плагины» — найденные плагины.
-    /// Есть ли хоть один плагин: без них меню старого редактора серое.
-    pub(super) fn has_plugins(&mut self) -> bool {
-        if !self.plugins.loaded {
-            self.reload_plugins();
-        }
-        !self.plugins.found.is_empty() || self.settings.old_editor.is_some()
-    }
-
+    /// Пункты меню «Плагины» — найденные плагины. В прежнем виде там только плагины старого редактора,
+    /// а сценарии остаются в поиске команд и в консоли.
     pub(super) fn plugin_menu(&mut self, ui: &mut egui::Ui) {
+        if self.legacy() {
+            return self.plugin_shelves(ui);
+        }
         if !self.plugins.loaded {
             self.reload_plugins();
-        }
-        let old = self.legacy() && self.settings.old_editor.is_some();
-        if old {
-            self.plugin_shelves(ui);
         }
         let ready = self.model.is_some() && self.plugins.running.is_none();
         let mut start = None;
@@ -608,16 +600,14 @@ impl App {
                 start = Some(plugin.clone());
             }
         }
-        if self.plugins.found.is_empty() && !old {
+        if self.plugins.found.is_empty() {
             ui.weak(t!("Плагинов не найдено"));
         }
         for problem in &self.plugins.problems {
             ui.colored_label(WARNING_COLOR, problem);
         }
-        if !self.legacy() {
-            self.old_plugin_menu(ui);
-            ui.separator();
-        }
+        self.old_plugin_menu(ui);
+        ui.separator();
         if let Some(plugin) = start {
             // Плагин с параметрами сначала спрашивает о них.
             if plugin.parameters.is_empty() { self.run_plugin(&plugin) } else { self.plugins.asking = Some(plugin) }

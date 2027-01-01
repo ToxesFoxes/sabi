@@ -29,6 +29,8 @@ struct Place {
 struct Leader {
     at: Pos2,
     rules: Rules,
+    /// Сколько кадров ещё ждать, пока окно встанет туда, куда его поставила программа: дочерние уже сдвинуты.
+    due: u8,
 }
 
 #[derive(Clone, Default)]
@@ -96,11 +98,28 @@ pub fn lead(ctx: &egui::Context, rules: Rules) {
     else {
         return;
     };
-    let before = ctx.data_mut(|d| d.get_temp_mut_or_default::<Leaders>(key("ведущие")).0.insert(id, Leader { at, rules }));
-    let Some(by) = before.map(|b| at - b.at).filter(|by| *by != Vec2::ZERO && rules.follow && !shift) else { return };
-    let screen = screen.filter(|_| rules.inside);
+    let by = ctx.data_mut(|d| {
+        let leaders = &mut d.get_temp_mut_or_default::<Leaders>(key("ведущие")).0;
+        let leader = leaders.entry(id).or_insert(Leader { at, rules, due: 0 });
+        leader.rules = rules;
+        if leader.due > 0 && (at - leader.at).length() > 1.0 {
+            leader.due -= 1;
+            return None;
+        }
+        let by = at - leader.at;
+        let placed = std::mem::take(&mut leader.due) > 0;
+        leader.at = at;
+        (!placed && by != Vec2::ZERO && rules.follow && !shift).then_some(by)
+    });
+    if let Some(by) = by {
+        pull(ctx, id, by, screen.filter(|_| rules.inside));
+    }
+}
+
+/// Сдвинуть дочерние окна вслед за ведущим.
+fn pull(ctx: &egui::Context, leader: ViewportId, by: Vec2, screen: Option<Vec2>) {
     let places = ctx.data(|d| d.get_temp::<Places>(key("места"))).unwrap_or_default().0;
-    for (child, place) in places.into_iter().filter(|(_, place)| place.owner == Some(id)) {
+    for (child, place) in places.into_iter().filter(|(_, place)| place.owner == Some(leader)) {
         if place.closed {
             // Спрятанное окно сдвинется, когда его откроют.
             ctx.data_mut(|d| {
@@ -155,8 +174,32 @@ pub fn spot(ctx: &egui::Context, id: ViewportId) -> Option<Pos2> {
     ctx.data(|d| d.get_temp::<Places>(key("места")))?.0.get(&id).map(|place| place.seen)
 }
 
+/// Где главное окно. Свёрнутое своего места не знает, и тогда это последнее известное.
+pub fn root(ctx: &egui::Context) -> Option<Pos2> {
+    let now = ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)?.outer_rect).map(|r| r.min);
+    let leader = ctx.data(|d| d.get_temp::<Leaders>(key("ведущие"))).and_then(|l| l.0.get(&ViewportId::ROOT).copied());
+    leader.filter(|l| l.due > 0 || now.is_none()).map(|l| l.at).or(now)
+}
+
+/// Дочерние окна едут за ведущим сразу: им самим могут тут же назначить места.
+fn carry(ctx: &egui::Context, id: ViewportId, at: Pos2) {
+    let by = ctx.data_mut(|d| {
+        let leader = d.get_temp_mut_or_default::<Leaders>(key("ведущие")).0.get_mut(&id)?;
+        let by = at - leader.at;
+        (leader.at, leader.due) = (at, 30);
+        (leader.rules.follow && by != Vec2::ZERO).then_some(by)
+    });
+    if let Some(by) = by {
+        pull(ctx, id, by, None);
+    }
+}
+
 /// Поставить отдельное окно сюда; закрытое встанет, когда его откроют.
 pub fn put(ctx: &egui::Context, id: ViewportId, at: Pos2) {
+    carry(ctx, id, at);
+    if id == ViewportId::ROOT {
+        return ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(at));
+    }
     let open = ctx.data_mut(|d| {
         let places = &mut d.get_temp_mut_or_default::<Places>(key("места")).0;
         let place = places.entry(id).or_insert(Place { asked: at, seen: at, owner: None, closed: true, fresh: true });
@@ -265,6 +308,8 @@ pub struct Window<'a> {
     height: Option<f32>,
     fixed: Option<Vec2>,
     least: Option<Vec2>,
+    /// Растягивается только в ширину.
+    low: bool,
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
     dialog: bool,
@@ -285,6 +330,7 @@ impl<'a> Window<'a> {
             height: None,
             fixed: None,
             least: None,
+            low: false,
             frame: None,
             wanted: None,
             dialog: false,
@@ -359,6 +405,12 @@ impl<'a> Window<'a> {
         self
     }
 
+    /// Тянуть только в ширину: высота остаётся той, что задана в `least`.
+    pub fn low(mut self) -> Self {
+        self.low = true;
+        self
+    }
+
     /// Размер, который растягиваемое окно принимает сейчас же.
     pub fn wanted(mut self, size: Option<Vec2>) -> Self {
         self.wanted = size;
@@ -376,8 +428,11 @@ impl<'a> Window<'a> {
 
     fn show_inside<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
         let id = self.id.unwrap_or_else(|| crate::classic::own(ctx, &self.title));
-        let mut window =
-            egui::Window::new(self.title).id(id).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
+        let mut window = egui::Window::new(self.title)
+            .id(id)
+            .resizable([self.resizable, self.resizable && !self.low])
+            .collapsible(self.collapsible)
+            .default_pos(self.place);
         if let Some(at) = ctx.input(|i| i.pointer.latest_pos()).filter(|_| self.at_pointer) {
             window = window.current_pos(at);
         }
@@ -436,12 +491,7 @@ impl<'a> Window<'a> {
         if let Some(hand) = ctx.data(|d| d.get_temp::<Hand>(key("мышь"))).filter(|_| self.at_pointer) {
             put(ctx, viewport, hand.at);
         }
-        let mut place = place(ctx, viewport, || {
-            // Окна встают над главным, со сдвигом, чтобы не закрывать друг друга целиком.
-            let parent = ctx.input(|i| i.viewport().outer_rect).map_or(pos2(60.0, 60.0), |r| r.min);
-            let shift = (self.title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
-            parent + vec2(60.0 + shift * 24.0, 60.0 + shift * 24.0)
-        });
+        let mut place = place(ctx, viewport, || first_place(ctx, &self.title));
         let middle = match self.over {
             Some(owner) => ctx.input(|i| i.raw.viewports.get(&owner)?.outer_rect).map(|r| r.center()),
             None if self.dialog => crate::native::middle().map(|middle| Pos2::from(middle.map(|v| v / ctx.pixels_per_point()))),
@@ -470,6 +520,9 @@ impl<'a> Window<'a> {
             .with_visible(ready);
         if let Some(least) = self.least {
             builder = builder.with_min_inner_size(least);
+            if self.low {
+                builder = builder.with_max_inner_size(vec2(16384.0, least.y));
+            }
         }
         let mut draw = Some(draw);
         let (inner, size, real, closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
@@ -513,6 +566,13 @@ impl<'a> Window<'a> {
     }
 }
 
+/// Куда окно встанет, пока его никто не двигал: над главным, со сдвигом, чтобы не закрывать друг друга целиком.
+pub fn first_place(ctx: &egui::Context, title: &str) -> Pos2 {
+    let parent = ctx.input(|i| i.viewport().outer_rect).map_or(pos2(60.0, 60.0), |r| r.min);
+    let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
+    parent + vec2(60.0 + shift * 24.0, 60.0 + shift * 24.0)
+}
+
 /// Сдвинуть отдельное окно вслед за ведущим.
 fn shift_window(ctx: &egui::Context, window: ViewportId, by: Vec2, screen: Option<Vec2>) {
     let Some(rect) = ctx.input_for(window, |i| i.viewport().outer_rect) else { return };
@@ -528,6 +588,38 @@ fn shift_window(ctx: &egui::Context, window: ViewportId, by: Vec2, screen: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Плагин ставит главное окно и сразу же — дочернее: второе не должно уехать ещё раз, когда первое доедет.
+    #[test]
+    fn a_window_put_after_its_leader_stays_there() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let (child, other) = (ViewportId::from_hash_of("дочернее"), ViewportId::from_hash_of("соседнее"));
+        let frame = |at: Pos2| {
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().outer_rect = Some(egui::Rect::from_min_size(at, vec2(300.0, 200.0)));
+            let mut output = ctx.run_ui(input, |ui| {
+                begin(ui.ctx(), true);
+                lead(ui.ctx(), Rules { follow: true, ..Rules::default() });
+            });
+            output.textures_delta.clear();
+        };
+        frame(pos2(100.0, 100.0));
+        owned(&ctx, Some(ViewportId::ROOT));
+        place(&ctx, child, || pos2(10.0, 10.0));
+        place(&ctx, other, || pos2(20.0, 20.0));
+        frame(pos2(100.0, 100.0));
+        frame(pos2(100.0, 100.0));
+        put(&ctx, ViewportId::ROOT, pos2(400.0, 100.0));
+        assert_eq!(root(&ctx), Some(pos2(400.0, 100.0)));
+        put(&ctx, child, pos2(500.0, 500.0));
+        frame(pos2(100.0, 100.0));
+        frame(pos2(400.0, 100.0));
+        assert_eq!([child, other].map(|id| spot(&ctx, id)), [Some(pos2(500.0, 500.0)), Some(pos2(320.0, 20.0))]);
+        // Потом всё снова едет вместе.
+        frame(pos2(410.0, 100.0));
+        assert_eq!(spot(&ctx, child), Some(pos2(510.0, 500.0)));
+    }
 
     #[test]
     fn a_new_window_may_ask_where_its_parent_is() {

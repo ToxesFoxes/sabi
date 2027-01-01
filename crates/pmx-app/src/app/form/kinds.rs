@@ -140,6 +140,17 @@ pub(super) fn panels() -> Vec<Color32> {
     colors().panels[1..].iter().copied().map(rgb).collect()
 }
 
+/// Цвета, которые о своих списках спрашивают плагины.
+pub(in crate::app) fn asked(kind: &str) -> Option<&'static [[u8; 3]]> {
+    Some(match kind {
+        "groups" => &colors().groups,
+        "bones" => &colors().bones,
+        "modes" => &colors().modes,
+        "panels" => &colors().panels,
+        _ => return None,
+    })
+}
+
 pub(super) fn bones() -> Vec<Color32> {
     colors().bones.map(rgb).into()
 }

@@ -256,6 +256,52 @@ impl App {
         [&mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
     }
 
+    /// Вопрос плагина об окне рисования; `new` меняет ответ.
+    pub(in crate::app) fn weigher_words(&mut self, what: &str, new: Option<&str>) -> Option<String> {
+        let new = new.and_then(|n| n.trim().parse::<i32>().ok());
+        if let Some(on) = new.filter(|_| what == "draw") {
+            self.switch_weigher(on != 0);
+        }
+        let drawing = self.vertex_tools.brush;
+        let s = &mut self.form.weigher;
+        Some(
+            match what {
+                "draw" => i32::from(drawing),
+                // Ответ и запись у старого редактора противоположны друг другу.
+                "fade" => {
+                    if let Some(on) = new {
+                        s.way = if on != 0 { Way::Fill } else { Way::Fade };
+                    }
+                    i32::from(s.way == Way::Fade)
+                }
+                "weight" => {
+                    if let Some(v) = new {
+                        s.value = v as f32 * 0.01;
+                    }
+                    // Сотые доли в двоичной записи чуть меньше себя, и без добавки 29 читалось бы как 28.
+                    (s.value * 100.0 + 1e-3) as i32
+                }
+                "spray" => {
+                    s.spray = new.map_or(s.spray, |on| on != 0);
+                    i32::from(s.spray)
+                }
+                // Оба числа старый редактор писал в одно поле — время распыления.
+                "power" | "interval" => {
+                    if let Some(v) = new {
+                        s.time = v.clamp(1, if what == "power" { 30 } else { i32::MAX }) as u32;
+                    }
+                    s.time as i32
+                }
+                "plus" => {
+                    s.minus = new.map_or(s.minus, |on| on == 0);
+                    i32::from(!s.minus)
+                }
+                _ => return None,
+            }
+            .to_string(),
+        )
+    }
+
     /// Мышь в 3D-виде, пока красят.
     pub(in crate::app) fn weigh_mouse(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, view: &PickView) {
         let (now, pressed, held, right, keys, time) = ui.input(|i| {
