@@ -998,9 +998,10 @@ fn the_physics_of_the_transform_window_is_that_of_pmx_editor() {
     let body = |harness: &Harness<'_, App>, body: usize| harness.state().transform().unwrap().shown_body(body).unwrap();
     transform::next_frame(&mut harness, 15);
     // Ускорение — 9,81 на множитель 10: по пройденному пути видно, сколько было шагов и какое оно.
-    let way = (60.0 - body(&harness, 2)[1]) * 120.0 * 120.0 * 2.0;
+    // На 30 кадрах в секунду каждый кадр — два шага по одной шестидесятой, и ещё один тела делают при включении.
+    let way = (60.0 - body(&harness, 2)[1]) * 60.0 * 60.0 * 2.0;
     let steps = ((way / 98.1 + 0.25).sqrt() - 0.5).round();
-    assert!(steps > 30.0, "{steps}");
+    assert_eq!(steps, 31.0);
     let pull = way / (steps * (steps + 1.0));
     assert!((pull - 98.1).abs() < 0.03, "{pull}");
     let held = body(&harness, 1);
@@ -1861,4 +1862,166 @@ fn settings_of_a_paused_transform_window_wait_for_the_next_frame() {
     switch(h, "Физика");
     h.run();
     assert_eq!((stands(h, 0), faller(h)), shown, "физика выключена");
+}
+
+fn seek(h: &mut Harness<'_, App>, frame: &str) {
+    fill(h, "Показанный кадр", frame);
+    h.key_press(Key::Enter);
+    h.run();
+}
+
+/// После загрузки движения тела летят с исходных мест уже на первом кадре, а камера и свет картинку не трогают.
+#[test]
+fn a_loaded_motion_counts_its_first_frame_with_physics() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-первый-кадр", |_| {});
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    let height = |h: &Harness<'_, App>| h.state().player().unwrap().shown_body(2).unwrap()[1];
+    let fallen = height(h);
+    assert!(fallen < 59.999 && fallen > 59.5, "{fallen}");
+    let again = transform::motion(&fixture, "two.vmd", 9.0);
+    transform::drop_to_player(h, again.clone());
+    assert_eq!(height(h), fallen, "снова с исходных мест");
+
+    press(h, Role::Button, "Проигрыватель: Вид");
+    press(h, Role::CheckBox, "Включить физику");
+    transform::drop_to_player(h, again);
+    assert_eq!(height(h), 60.0, "физика выключена");
+}
+
+#[test]
+fn a_loaded_camera_or_light_waits_for_the_next_frame() {
+    use mmd_format::vmd::{LightKey, Vmd};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("проигрыватель-ждёт-кадра");
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    if !is_on(h, "Режиссёр") {
+        press(h, Role::CheckBox, "Режиссёр");
+    }
+    seek(h, "20");
+    let seen = |h: &Harness<'_, App>| {
+        let player = h.state().player().unwrap();
+        (player.posed_bone(0).unwrap(), player.view_text())
+    };
+    let before = seen(h);
+    assert!((before.0[0] - 2.0).abs() < 1e-3, "{:?}", before.0);
+    let light = LightKey { frame: 120, color: [0.1, 0.2, 0.9], direction: [1.0, 0.0, 0.0] };
+    let path = fixture.dir.join("другой.vmd");
+    fs::write(&path, Vmd { lights: Some(vec![light]), ..Vmd::default() }.to_bytes()).unwrap();
+    transform::drop_to_player(h, path);
+    assert_eq!(seen(h), before, "картинка прежняя");
+    assert_eq!((value(h, "Показанный кадр"), value(h, "Конец воспроизведения")), ("0".into(), "120".into()));
+    seek(h, "1");
+    assert!(seen(h).1.contains("<LightDirX>1<"), "{}", seen(h).1);
+
+    // Движение ставит модель на первый кадр, а свет и тут ждёт.
+    seek(h, "20");
+    h.state_mut().player_mut().unwrap().put_view(&before.1);
+    let motion = fixture.dir.join("one.vmd");
+    transform::drop_to_player(h, motion);
+    assert_eq!(seen(h).0[0], 0.0);
+    assert!(!seen(h).1.contains("<LightDirX>1<"));
+}
+
+#[test]
+fn switching_a_ready_fix_waits_for_the_next_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-смена-фикса", |p| p.rigid_bodies[1].collision_mask = 0);
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    make_fix(h);
+    seek(h, "20");
+    let head = |h: &Harness<'_, App>| h.state().player().unwrap().posed_bone(1).unwrap()[1];
+    let fallen = head(h);
+    assert!(fallen < 4.0, "{fallen}");
+    let switch = |h: &mut Harness<'_, App>| {
+        press(h, Role::Button, "Проигрыватель: Правка");
+        press(h, Role::CheckBox, "Фикс движений");
+    };
+    switch(h);
+    assert_eq!(head(h), fallen, "фикс выключен, а картинка прежняя");
+    seek(h, "19");
+    let still = head(h);
+    assert!((still - 8.0).abs() < 1e-3, "{still}");
+    switch(h);
+    assert_eq!(head(h), still);
+    seek(h, "20");
+    assert!((head(h) - fallen).abs() < 1e-4);
+}
+
+#[test]
+fn repeat_keeps_a_single_frame_playing() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("проигрыватель-один-кадр");
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    for name in ["Начало воспроизведения", "Конец воспроизведения"] {
+        transform::enter(h, name, "10");
+    }
+    let plays = |h: &mut Harness<'_, App>| {
+        h.state_mut().player_mut().unwrap().player_start();
+        h.run_steps(12);
+        h.query_by_role_and_label(Role::Button, "⏹").is_some()
+    };
+    assert!(!plays(h), "без «Повтора» кадр кончился");
+    press(h, Role::CheckBox, "Повтор");
+    assert!(plays(h));
+    assert_eq!(value(h, "Показанный кадр"), "10");
+    h.state_mut().player_mut().unwrap().player_stop();
+}
+
+/// IK, все звенья которого ведёт физика, проигрыватель не считает и на паузе, когда физика стоит.
+#[test]
+fn the_player_leaves_ik_of_physics_alone_without_physics_too() {
+    use mmd_format::pmx::BoneFlags as F;
+    let Some(_gpu) = gpu_slot() else { return };
+    for led in [false, true] {
+        let fixture = Fixture::with(&format!("проигрыватель-ИК-{led}"), |p| {
+            let both = F::MOVABLE | F::ROTATABLE;
+            p.bones[0].flags |= both;
+            for (name, parent, position) in
+                [("бедро", -1, [0.0, 8.0, 0.0]), ("голень", 2, [0.0, 4.0, -0.2]), ("стопа", 3, [0.0; 3]), ("ИК", 0, [0.0; 3])]
+            {
+                p.bones.push(Bone { name: name.into(), parent, position, ..Bone::default() });
+                p.bones.last_mut().unwrap().flags |= both;
+            }
+            let link = |bone| mmd_format::pmx::IkLink { bone, limit: None };
+            p.bones[5].flags |= F::IK;
+            p.bones[5].ik = mmd_format::pmx::Ik { target: 4, loop_count: 40, limit_angle: 1.0, links: vec![link(3), link(2)] };
+            if led {
+                for bone in [2, 3] {
+                    p.rigid_bodies.push(RigidBody { bone, collision_mask: 0, ..p.rigid_bodies[1].clone() });
+                }
+            }
+        });
+        let mut harness = playing(&fixture, 0.0);
+        let h = &mut harness;
+        seek(h, "20");
+        let foot = h.state().player().unwrap().posed_bone(4).unwrap()[0];
+        assert_eq!(foot.abs() < 1e-3, led, "{foot}");
+    }
+}
+
+#[test]
+fn the_frame_counter_comes_with_the_drawing_time() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("трансформации-время-прорисовки");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    for _ in 0..2 {
+        press(h, Role::Button, transform::MODE);
+        press(h, Role::Button, "FPS");
+        press(h, Role::CheckBox, "Показывать FPS");
+    }
+    press(h, Role::Button, transform::MODE);
+    press(h, Role::Button, "FPS");
+    assert!(is_on(h, "Время прорисовки"));
+    h.key_press(Key::Escape);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Трансформации: Воспроизведение").click();
+    h.run_steps(2);
+    let text = h.state().transform().unwrap().stage_counter().unwrap();
+    assert!(text.contains("(max:"), "{text}");
 }

@@ -67,8 +67,7 @@ pub(super) struct Player {
     /// Кадры сейчас уходят в файл.
     pub recording: bool,
     clock: f32,
-    /// Показанный момент и границы воспроизведения, шестидесятые доли секунды.
-    pub now: u32,
+    /// Следующий момент и границы воспроизведения, шестидесятые доли секунды.
     next: u32,
     range: [u32; 2],
     /// Последний кадр движения для этой модели: камера и освещение отдельно.
@@ -116,7 +115,6 @@ impl Player {
             playing: false,
             recording: false,
             clock: 0.0,
-            now: 0,
             next: 0,
             range: [0; 2],
             length: 0,
@@ -845,24 +843,31 @@ impl App {
                 }
                 let stage = self.st();
                 stage.own = own;
-                (stage.fix, stage.again) = (None, true);
+                (stage.fix, stage.again, stage.home) = (None, false, true);
+                stage.queue.clear();
                 stage.led.clear();
                 stage.led_ik.clear();
                 stage.ik_off.fill(false);
                 if let Some(playback) = &mut self.playback {
                     playback.driven.fill(None);
-                    playback.physics = None;
+                    (playback.physics, playback.soft) = (None, None);
                 }
+                // Первый кадр считается вместе с физикой, тела идут к нему с исходных мест модели.
+                self.player_pose(0, here);
+                let queue = &mut self.st().queue;
+                if queue.is_empty() {
+                    queue.push(0);
+                }
+                self.pass_stage(0.0);
             }
+            // Камеру и освещение только запоминают: картинку они меняют со следующим кадром.
             Part::Camera => self.pl().camera = CameraTrack::from_vmd(vmd),
             // Убранное освещение остаётся каким было: исходное возвращает «Сброс» в параметрах отображения.
             Part::Light => self.pl().light = LightTrack::from_vmd(vmd),
         }
         let p = self.pl();
         p.last = p.camera.last_frame().max(p.light.last_frame()).max(p.motion_end() / 2);
-        p.ends = [0, p.last as i32];
-        self.st().queue.push(0);
-        self.player_show(0);
+        (p.frame, p.ends) = (0, [0, p.last as i32]);
     }
 
     /// Прочитать файлы движений заново: модель сменилась. Движение при этом не выгружают,
@@ -890,25 +895,17 @@ impl App {
 
     /// Показать момент: поза, а с «Режиссёром» камера и освещение.
     pub(super) fn player_show(&mut self, at: u32) {
+        let moves = self.pl().playing || self.pl().recording;
+        let shot = self.player_pose(at, moves);
         let p = self.pl();
-        (p.now, p.frame) = (at, at / 2);
         // Идущее событие ведёт камеру и без «Режиссёра», а прошедшее уступает её загруженному движению.
         let runs = p.event.as_ref().is_some_and(|e| !e.collected);
-        let shot = p.event.as_mut().map(|e| e.show(at / 2));
-        let (moved, fix) = (p.has_motion() || shot.is_some(), p.fix.clone().filter(|_| p.fixed && shot.is_none()));
         let time = at as f32 / 2.0;
         let (camera, light) = match &shot {
             Some(shot) if runs || (p.directs && p.camera.is_empty()) => (shot.camera, shot.light),
             _ if p.directs && !runs => (p.camera.at(time), p.light.at(time)),
             _ => (None, None),
         };
-        let (physics, fast) = (p.physics && (p.playing || p.recording) && shot.is_none(), p.fast);
-        let stage = self.st();
-        stage.posing = shot.map(|shot| shot.posing);
-        (stage.fix, stage.physics, stage.fps60) = (fix, physics, fast);
-        if moved {
-            stage.queue.push(at);
-        }
         if let Some(camera) = camera {
             self.settings.show_mut().fov = camera.fov.clamp(1.0, 179.0);
             self.camera.set_fov(camera.fov.clamp(1.0, 179.0).to_radians());
@@ -918,6 +915,23 @@ impl App {
             let show = self.settings.show_mut();
             (show.light_color, show.light) = (color.into(), way.into());
         }
+    }
+
+    /// Поставить в очередь позу момента; `moves` — считать её вместе с физикой, если та включена.
+    /// Возвращает кадр события, если проигрывают его.
+    fn player_pose(&mut self, at: u32, moves: bool) -> Option<vme::Shot> {
+        let p = self.pl();
+        p.frame = at / 2;
+        let shot = p.event.as_mut().map(|e| e.show(at / 2));
+        let (moved, fix) = (p.has_motion() || shot.is_some(), p.fix.clone().filter(|_| p.fixed && shot.is_none()));
+        let (physics, fast) = (p.physics && moves && shot.is_none(), p.fast);
+        let stage = self.st();
+        stage.posing = shot.as_ref().map(|shot| shot.posing.clone());
+        (stage.fix, stage.physics, stage.fps60) = (fix, physics, fast);
+        if moved {
+            stage.queue.push(at);
+        }
+        shot
     }
 
     pub(super) fn player_toggle(&mut self) {
@@ -1026,8 +1040,12 @@ impl App {
                     self.end_event();
                     break;
                 }
-                if p.looped && p.range[1] > p.range[0] {
+                if p.looped {
                     p.next = p.range[0];
+                    // Тела встают заново на каждом круге, даже когда кругов за один показ несколько.
+                    if !self.st().queue.is_empty() {
+                        self.pass_stage(0.0);
+                    }
                     self.st().again = true;
                 } else {
                     let end = p.range[1];
@@ -1056,9 +1074,8 @@ impl App {
         if on && !p.fix.as_ref().is_some_and(|fix| p.fits(fix, bones)) {
             return self.make_fix(After::Play);
         }
+        // Картинка меняется со следующим кадром.
         p.fixed = on;
-        let now = p.now;
-        self.player_show(now);
     }
 
     fn make_fix(&mut self, after: After) {
@@ -1124,8 +1141,6 @@ impl App {
         let one = p.fixes.remove(at);
         p.fix = Some(one.1.clone());
         p.fixes.insert(0, one);
-        let now = p.now;
-        self.player_show(now);
     }
 
     /// Показан ли фикс: тогда тел и соединений не видно.

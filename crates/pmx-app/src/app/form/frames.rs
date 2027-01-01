@@ -318,8 +318,8 @@ impl App {
         let (mut open, mut deeds, mut dropped, mut resized) = (true, Vec::new(), Vec::new(), false);
         stretch(ctx, t!("Создание изображения для UV"), SIZE, &mut open, |f, size| {
             let grown = size - SIZE;
-            f.label(10.0, 11.0, 140.0, t!("Список изображений (до16)"));
-            f.label(155.0, 11.0, 90.0, t!("Просмотр"));
+            f.label(10.0, 11.0, 136.0, t!("Список изображений (до16)"));
+            f.label(149.0, 11.0, 90.0, t!("Просмотр"));
             let (count, chosen) = (s.files.len(), s.chosen);
             let rows = Rows {
                 count,

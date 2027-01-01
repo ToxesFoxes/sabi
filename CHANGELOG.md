@@ -10,6 +10,8 @@ Your version is shown in Help → About.
 - Legacy look: numbers copied in the fields and in the 3D window are the same ones, so "Apply position" takes a copied row and "Paste vector" a copied place. Missing numbers are 0. The "Material" tick of soft bodies goes off with every new model.
 - Legacy look: `_data.path` beside the program can name another data folder, as in PMX Editor, and the window for choosing a name dictionary suggests `EnTable.txt`. Of several header and model rows in CSV text the last one counts.
 - Legacy look: "Front" in the selection window is about faces again: with it, the face tool and the rotation centre leave out faces seen from behind. A masked face hides the one behind it from the face tool, a click takes the vertex drawn last within its square, and the circle, "Φ" and the lasso also take hidden bones. Bones in one place are walked by their numbers.
+- Legacy look, transform window and motion player: physics runs in steps of 1/60 s, as in PMX Editor, so hair and skirts swing the same way. "Show FPS" brings the drawing time along.
+- Legacy look, motion player: a loaded motion shows its first frame with physics; a loaded camera or light and a switched fix wait for the next frame. "Repeat" holds a single frame, and IK of bones led by physics is left alone when physics is off too.
 - Legacy look, transform window: bones are not chosen with Shift or Ctrl held, and a click prefers a bone that can be moved.
 - Legacy look: the weight brush paints only where the mouse came, with the chosen bone of the lowest number. The right and middle buttons together turn and move the camera at once.
 - Legacy look: the signs of the camera and of "Four views" look as in PMX Editor, and every row of the "Mode" menu has its hint.

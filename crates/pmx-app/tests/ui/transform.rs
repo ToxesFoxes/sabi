@@ -695,6 +695,13 @@ impl eframe::egui::DroppedFile for Dropped {
     }
 }
 
+/// Файл, брошенный в окно проигрывателя.
+pub(super) fn drop_to_player(harness: &mut Harness<'_, App>, path: PathBuf) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().player_mut().unwrap().player_drop(path, &ctx);
+    harness.run();
+}
+
 pub(super) fn drop_file(harness: &mut Harness<'_, App>, path: &Path) {
     harness.input_mut().dropped_files.push(Arc::new(Dropped(path.to_owned())));
     harness.run();

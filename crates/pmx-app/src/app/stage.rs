@@ -1002,7 +1002,11 @@ impl App {
                 (s.clock, s.frames, s.longest) = (0.0, (0, None, 0.0), 0.0);
             }
             Act::Fps(fast) => self.st().fps60 = fast,
-            Act::ShowFps => self.st().show_fps ^= true,
+            Act::ShowFps => {
+                // Вместе со счётчиком всегда включается и время прорисовки.
+                let s = self.st();
+                (s.show_fps, s.show_time) = (!s.show_fps, true);
+            }
             Act::ShowTime => self.st().show_time ^= true,
             Act::Physics => self.switch_physics(),
             Act::PhysicsWindow => self.st().form.physics ^= true,
@@ -1339,7 +1343,9 @@ impl App {
         // На паузе каждая правка позы ведёт движение на шаг вперёд.
         let nudged = !s.play && s.key.as_ref().is_some_and(|old| key.posed_since(old));
         s.key = Some(key);
-        let skipped: Vec<usize> = if s.physics && s.skip_ik {
+        // Движение проигрывателя не считает такие IK и без физики.
+        let skips = s.skip_ik && (s.physics || (s.lead && s.posing.is_none()));
+        let skipped: Vec<usize> = if skips {
             (0..count).filter(|b| pmx.bones[*b].flags.contains(pmx::BoneFlags::IK) && led_by_physics(pmx, *b)).collect()
         } else {
             Vec::new()
@@ -1420,23 +1426,28 @@ impl App {
                 again &= !home;
                 if let Some((world, _)) = &mut playback.physics {
                     world.set_gravity(self.settings.gravity);
-                    (world.fit, world.pull) = (s.fit, s.pull.then_some(2.0));
+                    (world.fit, world.pull) = (s.fit, None);
                     if home {
                         world.reset(&home_places(pmx));
                     }
-                    // Пока тела встают на места, импульсные морфы их не толкают.
-                    world.pushes = if again { Vec::new() } else { pmx_physics::pushes(pmx, staged.morph_weights()) };
                     if again {
+                        // Пока тела встают на места, импульсные морфы их не толкают.
+                        world.pushes = Vec::new();
                         // Тела встают по позе, посчитанной вовсе без физики, вместе с костями «после физики».
-                        let bones = rig.begin_with(pmx, &Inputs { ik_off: &s.ik_off, ..inputs }).finished_globals();
+                        let own = if s.lead { &ik_off } else { &s.ik_off };
+                        let bones = rig.begin_with(pmx, &Inputs { ik_off: own, ..inputs }).finished_globals();
                         world.reset(&bones);
                         // Проигрыватель даёт телам осесть, прежде чем показать первый кадр.
                         (0..if s.lead { 5 } else { 0 }).for_each(|_| {
                             world.advance(&bones, 1.0 / 60.0);
                         });
                     } else {
-                        world.advance(&bones, 1.0 / rate);
                         passed = Some(1.0 / rate);
+                    }
+                    if !again || s.lead {
+                        world.pull = s.pull.then_some(2.0);
+                        world.pushes = pmx_physics::pushes(pmx, staged.morph_weights());
+                        world.advance(&bones, 1.0 / rate);
                     }
                     world.drive(&mut staged);
                 }
