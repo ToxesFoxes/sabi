@@ -616,7 +616,7 @@ impl App {
                 (44.0, 32.0, "◎", t!("Кисть, слабеющая к краю"), Way::Fade),
                 (79.0, 32.0, "W4", t!("Четыре кости сразу"), Way::Four),
                 (114.0, 34.0, ">>>", t!("Переход вдоль линии"), line),
-                (157.0, 33.0, "UV", t!("Дополнительные UV"), Way::Uv),
+                (157.0, 33.0, "UV", t!("Рисование UV"), Way::Uv),
             ] {
                 // Пока красят, с весов на UV и обратно не переходят.
                 let live = !started || (way == Way::Uv) == by_uv;
@@ -888,8 +888,8 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
     let sort = [
         Item::Row("Довести вес до 100|C", "", None, true, Wish::Sum),
         Item::Line,
-        Item::Row("Поменять левые и правые|H", "", None, true, Wish::Across),
-        Item::Row("Поменять верхние и нижние|V", "", None, !two, Wish::Down),
+        Item::Row("Поменять левые и правые (←→)|H", "", None, true, Wish::Across),
+        Item::Row("Поменять верхние и нижние (↑↓)|V", "", None, !two, Wish::Down),
     ];
     egui::Popup::context_menu(&response).show(|ui| rows(ui, &sort, &mut wish));
     if let Some(v) = f.track(t!("Доли по ширине"), (56.0, 356.0, 84.0, 18.0), s.spot[0], (0.0, 1.0)) {

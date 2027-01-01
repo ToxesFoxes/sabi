@@ -518,7 +518,7 @@ fn the_uv_caption_resets_and_negates_with_keys() {
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     run(&mut harness, "Кисть весов");
-    press(&mut harness, Role::Button, "Дополнительные UV");
+    press(&mut harness, Role::Button, "Рисование UV");
     let row = |h: &Harness<'_, App>| {
         ["X", "Y", "Z", "W"].map(|k| h.get_by_role_and_label(Role::TextInput, &format!("Значение UV {k}")).value().unwrap_or_default())
     };
@@ -684,7 +684,7 @@ fn the_uv_brush_paints_what_is_typed_into_a_set_the_model_lacks() {
     let h = &mut harness;
     h.state_mut().pick_vertices([]);
     run(h, "Кисть весов");
-    press(h, Role::Button, "Дополнительные UV");
+    press(h, Role::Button, "Рисование UV");
     press(h, Role::Button, "Пуск");
     h.get_by_role_and_label(Role::ComboBox, "Набор UV кисти").click();
     h.run();

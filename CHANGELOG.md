@@ -5,6 +5,7 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - Legacy look: a click anywhere inside a list gives it the keyboard, also when the list is empty or the click is below its rows, so Ctrl+V fills an empty morph or frame. What is chosen stays as it was.
+- Legacy look: captions are checked one by one against PMX Editor. The Japanese texts of questions, the archive, the skeleton loading window, the anchors, the weight window and the UV range are its own words, and the hints missing on the texture window buttons and on "Follow the cursor" are there. Making anchors from weights warns that it may take long.
 - Legacy look, errors of PMX Editor that are no longer repeated: the weight and the children of a removed bone go to its parent, morph rows and soft bodies of merged materials follow the merged one, the knife cuts right under the line, with the mean weights and morph offsets of both ends, and "Outline" in the size window does what it says.
 - Legacy look: a vertex made by the knife has a plain skinning, heaviest bone first, without the SDEF points of its neighbour. "Show only selected" also shows chosen vertices that were hidden, and Ctrl+J of the morph editor shows all vertices.
 - Legacy look: vertex numbers copied in a vertex or UV morph can be pasted into another one (PMX Editor greyed that row out), and the menu of the camera signs offers the rotation centre only in the windows that had it.

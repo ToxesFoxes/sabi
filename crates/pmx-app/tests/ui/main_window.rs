@@ -174,7 +174,7 @@ fn the_camera_goes_home_when_a_file_is_opened_but_not_for_a_new_model() {
     reopen(&mut harness, &fixture.path);
     away(&mut harness);
     run(&mut harness, "Архив…");
-    click(&mut harness, "Заменить");
+    click(&mut harness, "Сменить");
     assert_eq!(harness.state().camera_place(0), home);
 }
 
@@ -713,7 +713,7 @@ fn a_model_from_the_archive_is_added_whole() {
     let inner = menus.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     clicks(&mut harness, inner, 1, Modifiers::NONE, eframe::egui::PointerButton::Primary);
     harness.run();
-    press(&mut harness, Role::Button, "Добавить к модели");
+    press(&mut harness, Role::Button, "Добавить выбранное к модели");
     press(&mut harness, Role::Button, "Да");
     assert_eq!(names(&harness), ["центр", "голова", "центр", "голова"]);
     let p = pmx(&harness);

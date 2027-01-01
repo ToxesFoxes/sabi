@@ -2126,6 +2126,15 @@ fn the_texture_window_keeps_its_size_and_ignores_what_is_not_a_picture() {
     drop_file(&mut harness, &fixture.dir.join("c.png"));
     assert_eq!(size(&harness), Some([64, 32]));
 
+    // Подсказки — как у кнопок PMX Editor.
+    for (button, hint) in [("Размер:", "Выбрать размер..."), ("50%", "Задать размер (50%)"), ("Применить", "Применить текстуру")]
+    {
+        assert!(harness.query_by_label(hint).is_none());
+        let at = harness.get_by_role_and_label(Role::Button, button).rect().center();
+        harness.hover_at(at);
+        harness.run_steps(60);
+        assert!(harness.query_by_label(hint).is_some(), "{hint}");
+    }
     material(&mut harness, 1);
     press(&mut harness, Role::Button, "200%");
     assert_eq!(size(&harness), Some([200, 100]));
@@ -2257,7 +2266,7 @@ fn swapped_shares_of_four_bones_move_the_sliders_only_with_their_mark() {
     let swap = |h: &mut Harness<'_, App>| {
         h.get_by_role_and_label(Role::Slider, "Доли четырёх костей").click_secondary();
         h.run();
-        press(h, Role::Button, "Поменять левые и правые");
+        press(h, Role::Button, "Поменять левые и правые (←→)");
     };
     clicks(h, pad.min + pad.size() * 0.25, 1, Modifiers::NONE, PRIMARY[0]);
     let before = slid(h, "Доли по ширине");

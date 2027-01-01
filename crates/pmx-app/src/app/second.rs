@@ -1,7 +1,7 @@
 //! «Дополнительное окно» прежнего вида: ещё один 3D-вид той же модели со своей
 //! камерой, показом и выбором. Править модель в нём нельзя, только смотреть и выбирать.
 
-use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, word};
+use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, told, word};
 use super::select::SelectTool;
 use super::*;
 use crate::selection::Picked;
@@ -536,7 +536,7 @@ impl App {
                 }
                 Habit(label, of) => {
                     let on = *of(&mut self.settings.habits);
-                    if menu_row(ui, label, "", Some(on), true).clicked() {
+                    if told(menu_row(ui, label, "", Some(on), true), label).clicked() {
                         ui.close();
                         *of(&mut self.settings.habits) ^= true;
                     }

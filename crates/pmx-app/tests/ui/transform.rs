@@ -415,7 +415,7 @@ fn the_trees_of_bones_look_and_follow_like_the_original() {
     let mut harness = transforming(&fixture);
     // Порядок раскрыт целиком, в нём есть номера, а пустой части нет.
     press(&mut harness, Role::Tab, ORDER);
-    assert!(row(&harness, "До физики") && row(&harness, "1 : голова") && !row(&harness, "После физики"));
+    assert!(row(&harness, "Деформация до физики") && row(&harness, "1 : голова") && !row(&harness, "Деформация после физики"));
     // Рамки свёрнуты, и номеров в них нет.
     press(&mut harness, Role::Tab, FRAMES);
     assert!(row(&harness, "центр") && row(&harness, "тело") && !row(&harness, "голова"));

@@ -1221,10 +1221,17 @@ impl App {
         if made.as_ref().is_some_and(|made| made.is_empty()) {
             return self.result(t!("В модели нет весов, по которым можно сделать анкеры."));
         }
-        let mut text = t!("Будут сделаны анкеры вокруг вершин каждой кости по нынешним весам. Продолжить?").to_owned();
-        if !model.doc.anchors().is_empty() {
-            text = format!("{text}\n\n{}", t!("Нынешние анкеры будут удалены."));
-        }
+        let any = !model.doc.anchors().is_empty();
+        let ask = t!("Будут сделаны анкеры вокруг вершин каждой кости по нынешним весам. Продолжить?");
+        let text = match (self.legacy(), any) {
+            (true, true) => t!("Все нынешние анкеры будут убраны. Продолжить?").to_owned(),
+            (true, false) => t!(
+                "Будут сделаны анкеры вокруг вершин каждой кости по нынешним весам.\nПродолжить?\n\n※Веса по этим анкерам выйдут не теми же.\nСчёт может занять очень много времени."
+            )
+            .to_owned(),
+            (false, true) => format!("{ask}\n\n{}", t!("Нынешние анкеры будут удалены.")),
+            (false, false) => ask.to_owned(),
+        };
         self.confirm(text, ctx, move |app, _| {
             app.busily(t!("Отправка"), move |app| {
                 let Some(model) = &app.model else { return };

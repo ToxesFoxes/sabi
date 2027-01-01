@@ -493,7 +493,7 @@ impl App {
                         continue;
                     }
                     let lost = t!("Связанные с ними вершины, полигоны и морфы тоже будут удалены.");
-                    let question = format!("{}\n※ {lost}", t!("Удалить выбранные материалы?"));
+                    let question = format!("{}\n※{lost}", t!("Удалить выбранные материалы?"));
                     self.confirm(question, ctx, |a, _| a.list_action(List::Materials, ListAction::Remove));
                 }
                 Wish::List(list, action) => self.list_action(list, action),
