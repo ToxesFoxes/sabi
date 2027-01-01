@@ -429,9 +429,12 @@ pub fn add_offset(pmx: &mut Pmx, morph: usize) -> Option<usize> {
 }
 
 /// Модель из файла X такой, какой её открывал PMX Editor: материалы без граней пропадают, у остальных сняты все
-/// признаки, а у материала без картинок стоит режим сферы «умножение». Имена материалов оригинал тоже не сохранял — `name`.
+/// признаки, а у материала без картинок стоит режим сферы «умножение»; хвост первой кости без смещения. Имена материалов оригинал тоже не сохранял — `name`.
 pub fn plain_x(pmx: &mut Pmx, name: impl Fn(usize) -> String) {
     pmx.materials.retain(|m| m.index_count > 0);
+    if let [bone] = pmx.bones.as_mut_slice() {
+        bone.tail_offset = [0.0; 3];
+    }
     super::remove_unused_textures(pmx);
     for (n, material) in pmx.materials.iter_mut().enumerate() {
         (material.name, material.flags) = (name(n + 1), MaterialFlags::empty());

@@ -34,6 +34,34 @@ struct Node {
     links: Vec<String>,
 }
 
+/// Слова самого текстового формата. Материал с таким именем (в любом регистре) Direct3D не разбирает. Перебраны
+/// запуском PMX Editor; имена шаблонов (`Mesh`, `Material`…) и прочие виды чисел (`BYTE`, `INT`…) он принимает.
+const RESERVED: [&str; 16] = [
+    "word",
+    "dword",
+    "float",
+    "double",
+    "char",
+    "uchar",
+    "sword",
+    "sdword",
+    "string",
+    "unicode",
+    "cstring",
+    "ulonglong",
+    "template",
+    "array",
+    "binary",
+    "binary_resource",
+];
+
+/// Прочтёт ли Direct3D имя: латиница, цифры и `_`, цифра не впереди, не слово формата.
+fn readable(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !RESERVED.iter().any(|word| word.eq_ignore_ascii_case(name))
+}
+
 pub fn is_x(data: &[u8]) -> bool {
     data.starts_with(b"xof ")
 }
@@ -262,6 +290,7 @@ impl<'a> Reader<'a> {
                 has_uv = true;
             }
         }
+        self.mesh.position_uvs.extend((0..points.len() / 3).map(|v| has_uv.then_some(uv_base + v)));
         let mut material_of: Vec<usize> = Vec::new();
         if let Some(list) = child("MeshMaterialList") {
             let indices: Vec<usize> = list.numbers.iter().skip(2).map(|v| *v as usize).collect();
@@ -344,6 +373,7 @@ impl<'a> Reader<'a> {
 /// Разобрать файл X. Вторым значением возвращаются замечания.
 pub fn read(data: &[u8], name: &str, scale: f32) -> Result<(Pmx, Vec<String>), String> {
     let (mut mesh, notes) = read_mesh(data, name, scale)?;
+    mesh.file_order = true;
     if mesh.normals.is_empty() {
         smooth(&mut mesh);
     }
@@ -471,9 +501,8 @@ pub fn write(pmx: &Pmx, scale: f32) -> Vec<u8> {
     }
     let texture = |i: i32| usize::try_from(i).ok().and_then(|i| pmx.textures.get(i)).cloned().unwrap_or_default();
     for (i, (m, name)) in pmx.materials.iter().zip(identifiers(pmx)).enumerate() {
-        // Имя не из латиницы, со знаками или с цифрой впереди Direct3D не разбирает: ни MMD, ни PMX Editor такой файл не откроют.
-        let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
-        let name = if plain { name } else { format!("material_{i}") };
+        // Из-за одного такого имени весь файл не откроют ни MMD, ни PMX Editor.
+        let name = if readable(&name) { name } else { format!("material_{i}") };
         let (d, s, a) = (m.diffuse, m.specular, m.ambient);
         let _ = write!(out, " Material {name} {{\r\n  {:.6};{:.6};{:.6};{:.6};;\r\n  {:.6};\r\n", d[0], d[1], d[2], d[3], m.specular_power);
         let _ = write!(out, "  {:.6};{:.6};{:.6};;\r\n  {:.6};{:.6};{:.6};;\r\n", s[0], s[1], s[2], a[0], a[1], a[2]);

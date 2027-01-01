@@ -74,6 +74,18 @@ fn an_x_file_opens_without_flags_and_empty_materials() {
     let m = &p.materials[0];
     assert_eq!((p.materials.len(), p.textures.len(), m.name.as_str(), m.index_count), (1, 0, "m1", 3));
     assert_eq!((m.flags, m.sphere_mode), (MaterialFlags::empty(), SphereMode::Multiply));
+    assert_eq!(p.bones[0].tail_offset, [0.0; 3]);
+}
+
+#[test]
+fn a_fraction_in_a_whole_column_is_zero() {
+    for (text, layer) in [("2", 2), ("-3", -3), ("2.0", 2), ("1.5", 0), ("2.9", 0), ("1e1", 0), ("", 0), ("два", 0)] {
+        let mut p = bones(1);
+        let mut row: Vec<String> = csv::rows(&p, List::Bones, &[0]).lines().last().unwrap().split(',').map(str::to_owned).collect();
+        row[3] = text.into();
+        csv::paste_classic(&mut p, &row.join(","), Some(List::Bones));
+        assert_eq!(p.bones[0].layer, layer, "{text}");
+    }
 }
 
 #[test]

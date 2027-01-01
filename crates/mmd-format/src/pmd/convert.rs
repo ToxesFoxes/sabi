@@ -147,8 +147,8 @@ fn bone(pmd: &Pmd, index: usize, has_ik_entry: bool) -> Bone {
         kind::TWIST => {
             // Ось скручивания — направление на кость хвоста.
             flags.set(BoneFlags::FIXED_AXIS, true);
+            // Номер этой кости остаётся: хвост выключен, но по нему кость пишется обратно в PMD и видна в CSV.
             flags.set(BoneFlags::TAIL_IS_BONE, false);
-            out.tail_bone = NONE;
             let target = pmd.bones.get(b.tail as usize).unwrap_or(&pmd.bones[0]).position;
             let axis = [target[0] - b.position[0], target[1] - b.position[1], target[2] - b.position[2]];
             let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -159,10 +159,9 @@ fn bone(pmd: &Pmd, index: usize, has_ik_entry: bool) -> Bone {
             flags.set(BoneFlags::INHERIT_ROTATION, true);
             flags.set(BoneFlags::TAIL_IS_BONE, false);
             flags.set(BoneFlags::VISIBLE, false);
-            out.tail_bone = NONE;
             out.inherit_parent = bone_ref(b.tail, count);
             // Доля со знаком: у PMX Editor это 16-битное число со знаком.
-            out.inherit_ratio = b.ik_parent as i16 as f32 / 100.0;
+            out.inherit_ratio = b.ik_parent as i16 as f32 * 0.01;
         }
         _ => {}
     }
@@ -191,6 +190,8 @@ pub fn to_pmx(pmd: &Pmd) -> (Pmx, Vec<String>) {
     };
     let mut pmx = Pmx { info, ..Pmx::default() };
 
+    // Тем же действием, что и оригинал: 0.99 и 99 × 0.01 в последнем знаке различаются.
+    let share = |percent: u8| f32::from(percent) * 0.01;
     pmx.vertices = pmd
         .vertices
         .iter()
@@ -202,9 +203,9 @@ pub fn to_pmx(pmd: &Pmd) -> (Pmx, Vec<String>) {
                 Skinning::Bdef1 { bone: bones[1] }
             } else if v.weight < 50 {
                 // Первой оригинал ставит кость с большим весом.
-                Skinning::Bdef2 { bones: [bones[1], bones[0]], weight: (100 - v.weight) as f32 / 100.0 }
+                Skinning::Bdef2 { bones: [bones[1], bones[0]], weight: 1.0 - share(v.weight) }
             } else {
-                Skinning::Bdef2 { bones, weight: v.weight as f32 / 100.0 }
+                Skinning::Bdef2 { bones, weight: share(v.weight) }
             };
             Vertex {
                 position: v.position,

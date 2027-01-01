@@ -697,9 +697,11 @@ impl Row {
         self.text(column).parse().unwrap_or(0.0)
     }
 
+    /// Целое число. «1.5» — ноль, как в оригинале; «1.0» он тоже читал нулём, но это ошибка: число целое.
     fn int(&self, column: usize) -> i32 {
-        let text = self.text(column);
-        text.parse().unwrap_or_else(|_| text.parse::<f32>().map_or(0, |v| v as i32))
+        let text = self.text(column).trim();
+        let whole = || text.split_once('.').filter(|(_, rest)| rest.bytes().all(|b| b == b'0')).and_then(|(n, _)| n.parse().ok());
+        text.parse().ok().or_else(whole).unwrap_or(0)
     }
 
     fn on(&self, column: usize) -> bool {

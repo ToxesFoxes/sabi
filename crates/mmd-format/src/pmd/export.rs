@@ -178,6 +178,13 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                 alpha if alpha >= 1.0 && m.flags.contains(MaterialFlags::DOUBLE_SIDED) => 0.99,
                 alpha => alpha,
             };
+            // Контур и тень на земле в PMD — один признак. Как и оригинал, сохраняем оба, раз есть хоть один.
+            let (edge, shadow) = (m.flags.contains(MaterialFlags::EDGE), m.flags.contains(MaterialFlags::GROUND_SHADOW));
+            if shadow && !edge {
+                losses.add("материалы с тенью на земле получили контур: в PMD это один признак");
+            } else if edge && !shadow {
+                losses.add("материалы с контуром получили тень на земле: в PMD это один признак");
+            }
             PmdMaterial {
                 diffuse: [m.diffuse[0], m.diffuse[1], m.diffuse[2]],
                 alpha,
@@ -185,8 +192,7 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                 specular: m.specular,
                 ambient: m.ambient,
                 toon,
-                // Контур и тень на земле в PMD — один признак.
-                edge: u8::from(m.flags.contains(MaterialFlags::EDGE) || m.flags.contains(MaterialFlags::GROUND_SHADOW)),
+                edge: u8::from(edge || shadow),
                 index_count: m.index_count.max(0) as u32,
                 texture: losses.name(&images, "имена текстур"),
             }
@@ -234,9 +240,11 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                     0
                 }
             } else if b.flags.contains(BoneFlags::FIXED_AXIS) {
-                // Ось в PMD — направление на кость хвоста. Если хвост не кость, им становится та, на которую смотрит ось.
+                // Ось в PMD — направление на кость хвоста. У кости из PMD она помнится и при выключенном хвосте;
+                // если её нет, ею становится та, на которую смотрит ось.
                 if !b.flags.contains(BoneFlags::TAIL_IS_BONE) {
-                    tail = along(pmx, i).map_or(0, |t| t as u16);
+                    let known = Some(bone16(b.tail_bone, bone_count)).filter(|t| *t != NO_BONE);
+                    tail = known.or_else(|| along(pmx, i).map(|t| t as u16)).unwrap_or(0);
                 }
                 8
             } else if let Some((kind, owner)) = chained[i] {

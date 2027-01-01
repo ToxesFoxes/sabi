@@ -391,6 +391,9 @@ fn pmd_is_written_the_way_pmx_editor_does() {
     assert_eq!(w.morphs[1].category, 0);
     assert_eq!((w.bones[2].kind, w.bones[2].ik_parent, w.bones[1].kind, w.bones[0].kind), (4, 4, 4, 6));
     assert_eq!((w.bones[5].kind, w.bones[5].tail), (8, 1));
+    // У кости, прочитанной из PMD, хвост помнится: ближайшая кость на оси не ищется.
+    p.bones[5].tail_bone = 3;
+    assert_eq!(pmd::from_pmx(&p).unwrap().0.bones[5].tail, 3);
     // Доля поворота бывает отрицательной: −1 записывается как 65436 и так же читается.
     p.bones[5] = Bone { flags: BoneFlags::INHERIT_ROTATION, inherit_parent: 1, inherit_ratio: -1.0, ..p.bones[5].clone() };
     let (w, _) = pmd::from_pmx(&p).unwrap();
@@ -400,12 +403,44 @@ fn pmd_is_written_the_way_pmx_editor_does() {
     assert_eq!(pmd::from_pmx(&p).unwrap().0.materials[0].texture.text(), "tex\\a.png");
 }
 
+/// Контур и тень на земле в PMD — один признак: оригинал ставит его, если есть хоть одно из двух. О том, чего в модели
+/// не было, сказано в потерях.
+#[test]
+fn an_outline_gained_in_pmd_is_reported() {
+    for (flags, edge, said) in [
+        (MaterialFlags::GROUND_SHADOW, 1, Some("получили контур")),
+        (MaterialFlags::EDGE, 1, Some("получили тень")),
+        (MaterialFlags::EDGE | MaterialFlags::GROUND_SHADOW, 1, None),
+        (MaterialFlags::empty(), 0, None),
+    ] {
+        let mut p = sample();
+        p.materials.iter_mut().for_each(|m| m.flags = flags);
+        let (w, lost) = pmd::from_pmx(&p).unwrap();
+        assert_eq!(w.materials[0].edge, edge);
+        let found: Vec<_> = lost.iter().filter(|l| l.contains("один признак")).collect();
+        assert_eq!(found.len(), usize::from(said.is_some()), "{lost:?}");
+        assert!(said.is_none_or(|s| found[0].contains(s)), "{lost:?}");
+    }
+}
+
+/// Direct3D оставляет вершинам места из файла, вершины другой нормали ставит в конец, а незанятые не выбрасывает.
+#[test]
+fn x_vertices_keep_the_order_of_the_file() {
+    let text = "xof 0302txt 0064\nMesh { 5; 0;0;0;, 1;0;0;, 2;0;0;, 3;1;0;, 4;0;0;; 2; 3;4,3,1;, 3;3,0,1;; \
+        MeshNormals { 2; 0;0;1;, 0;1;0;; 2; 3;0,0,0;, 3;1,0,0;; } }";
+    let (p, _) = xfile::read(text.as_bytes(), "", 1.0).unwrap();
+    assert_eq!(p.vertices.iter().map(|v| v.position[0]).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0, 3.0]);
+    assert_eq!(p.faces, [4, 3, 1, 5, 0, 1]);
+}
+
 /// Имена в файле X: те, на которых PMX Editor (Direct3D) отвечает «Parse error», заменяются.
 #[test]
 fn x_material_names_are_ones_direct3d_can_parse() {
     let mut p = sample();
     for (name, written) in
-        [("a_b1", "a_b1"), ("髪", "material_0"), ("1a", "material_0"), ("a-b.c(1)", "material_0"), ("a|b!@", "material_0")]
+        [("a_b1", "a_b1"), ("髪", "material_0"), ("1a", "material_0"), ("a-b.c(1)", "material_0"), ("a|b!@", "material_0"), ("Mesh", "Mesh"), ("BYTE", "BYTE"), ("floats", "floats")]
+            .into_iter()
+            .chain("word dword float double char uchar sword sdword string unicode cstring ulonglong template array binary binary_resource FLOAT String".split(' ').map(|w| (w, "material_0")))
     {
         p.materials[0].name = name.into();
         let text = String::from_utf8_lossy(&xfile::write(&p, 1.0)).into_owned();
