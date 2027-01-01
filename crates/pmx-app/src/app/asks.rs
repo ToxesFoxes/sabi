@@ -43,7 +43,7 @@ fn repeats<'n>(names: impl Iterator<Item = &'n str>) -> usize {
 impl App {
     pub(super) fn ask_edit(&mut self, what: Ask, ctx: &egui::Context) {
         if what == Ask::New {
-            return self.agree(t!("Очистить всё?"), |a, _| a.new_model());
+            return self.agree(t!("Инициализировать?"), |a, _| a.new_model());
         }
         let Some(model) = &self.model else { return };
         let p = model.doc.pmx();
@@ -52,7 +52,7 @@ impl App {
             Ask::New => {}
             Ask::RepairBones => self.confirm(t!("Вы хотите исправить кости без ссылок?"), ctx, |a, _| {
                 let fixed = a.edit("Исправить ссылки вершин на кости", Sections::VERTICES, batch::fix_vertex_bones).unwrap_or(0);
-                a.result(t!("{} исправлено веса костей", fixed));
+                a.result_marked(t!("{} исправлено веса костей", fixed));
             }),
             Ask::RepairNormals => {
                 let bad = batch::fix_normals(&mut p.clone());
@@ -159,7 +159,8 @@ impl App {
             Ask::SortBones => {
                 let layers: HashSet<i32> = p.bones.iter().map(|b| b.layer).collect();
                 if layers.len() <= 1 {
-                    return self.result(t!("Все кости уже на одном уровне деформации."));
+                    let text = t!("Все кости уже на одном уровне деформации.");
+                    return self.tell_as(t!("Подтверждение"), sabi_ui::native::Sign::Warning, text);
                 }
                 let question = t!("Переставить кости так, чтобы все они были на одном уровне деформации?");
                 self.confirm(question, ctx, move |a, _| {
@@ -226,7 +227,7 @@ impl App {
     fn join_same(&mut self, step: f32) {
         let merge = |p: &mut Pmx| batch::merge_similar_materials(p, step);
         if self.edit("Объединить схожие материалы", Sections::ALL, merge) == Some(0) {
-            self.result(t!("Похожий материал не найден."));
+            self.result_marked(t!("Похожий материал не найден."));
         }
         self.settle_selection();
     }

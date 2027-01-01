@@ -1,7 +1,8 @@
 //! Файлы: открытие, сохранение, импорт и экспорт, буфер обмена.
 
 use super::*;
-use mmd_format::pmx::{V21Features, VersionPolicy, WriteOptions};
+use mmd_format::pmx::{VersionPolicy, WriteOptions};
+use sabi_ui::native::Sign;
 
 /// Запасная копия рядом с самой моделью.
 fn beside(model: &Path) -> PathBuf {
@@ -380,18 +381,19 @@ impl App {
     /// Сохранить в указанный файл.
     pub fn save_as(&mut self, path: PathBuf) -> bool {
         self.fit_format();
-        if !self.flattens() {
+        let losses = self.losses();
+        if losses.is_empty() {
             return self.finish_save(path, VersionPolicy::Keep);
         }
         // Старый редактор переспрашивал, прежде чем потерять то, чего в 2.0 нет.
-        let question = t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4");
-        self.choose(question, move |app, yes| {
+        let question = format!("{}\n\n{}", t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?"), losses.join("\n"));
+        self.choose_as(t!("Предупреждение"), question, move |app, yes| {
             if !yes {
                 if let Some(model) = &mut app.model {
                     let count = model.doc.pmx().header.additional_uv_count;
                     model.doc.set_format(2.1, count);
                 }
-                app.result(t!("Модель будет сохранена как PMX 2.1."));
+                app.tell_as(t!("Подтверждение"), Sign::None, t!("Модель будет сохранена как PMX 2.1."));
             }
             app.finish_save(path, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
         });
@@ -404,11 +406,17 @@ impl App {
         self.save_as(path)
     }
 
-    /// Просят записать в 2.0 модель, у которой из 2.1 только QDEF.
-    fn flattens(&self) -> bool {
-        let Some(p) = self.document().map(Document::pmx).filter(|_| self.legacy()) else { return false };
+    /// Чего модель лишится в файле 2.0 — строками вопроса.
+    fn losses(&self) -> Vec<&'static str> {
+        let Some(p) = self.document().map(Document::pmx).filter(|p| self.legacy() && p.header.version < 2.05) else { return Vec::new() };
         let found = p.v21_features();
-        p.header.version < 2.05 && found.qdef_vertices > 0 && V21Features { qdef_vertices: 0, ..found }.required_version() < 2.05
+        let lines = [
+            (found.qdef_vertices, t!("Вес вершин: QDEF -> BDEF4")),
+            (found.flip_morphs + found.impulse_morphs, t!("Морф : Удалить")),
+            (found.extended_joints, t!("Joint : расширенный Joint -> обычный Joint (6DOF с пружиной)")),
+            (found.soft_bodies, t!("SoftBody : Удалить")),
+        ];
+        lines.into_iter().filter(|(count, _)| *count > 0).map(|(_, line)| line).collect()
     }
 
     fn finish_save(&mut self, path: PathBuf, version: VersionPolicy) -> bool {
@@ -587,8 +595,17 @@ impl App {
                 }
             }
             Ok(Outcome::Choice(models)) => self.choice = models,
-            Err(message) => self.error = Some(format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message))),
+            Err(message) => {
+                let message = format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message));
+                let Some(part) = crate::loader::read_part(&path).filter(|_| self.legacy()) else { return self.error = Some(message) };
+                self.ask_broken(move |a, yes| if yes { a.install_file(part, path) } else { a.error = Some(message) });
+            }
         }
+    }
+
+    /// Файл повреждён: открыть ли то, что из него прочиталось.
+    pub(super) fn ask_broken(&mut self, then: impl FnOnce(&mut App, bool) + 'static) {
+        self.choose(t!("Произошла ошибка при загрузке. Игнорировать?"), then);
     }
 
     pub(super) fn install(&mut self, loaded: Loaded) {
@@ -685,12 +702,10 @@ impl App {
 
     /// Создать пустую модель вместо открытой. На диске её нет, пока её не сохранят.
     pub fn new_model(&mut self) {
-        let mut blank = merge::blank();
-        if self.legacy() {
-            // У старого редактора новая модель без единой кости.
-            blank.bones.clear();
-            blank.info = Default::default();
-            blank.display_frames.iter_mut().for_each(|f| f.items.clear());
+        let mut blank = if self.legacy() { merge::cleared() } else { merge::blank() };
+        if self.legacy() && crate::i18n::is_russian() {
+            // Так кость новой модели зовётся в русском PMX Editor.
+            blank.bones[0].name = "Центр".to_owned();
         }
         self.install_new(blank, PathBuf::from(t!("Новая модель.pmx")));
     }

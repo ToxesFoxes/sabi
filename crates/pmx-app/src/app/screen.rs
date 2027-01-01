@@ -181,18 +181,20 @@ impl App {
         if busy {
             return;
         }
-        // Ctrl+C и Ctrl+V вне текстовых полей копируют и вставляют строки списка.
-        let (copy, pasted) = ctx.input(|i| {
+        // Ctrl+C и Ctrl+V вне текстовых полей копируют и вставляют строки списка. В прежнем виде — если в списке
+        // щёлкнули; вставка без Ctrl — ответ на просьбу из меню, её берут всегда.
+        let heard = !self.legacy() || self.form.focus == super::form::Focus::Main && !self.view_focus;
+        let (copy, pasted, asked) = ctx.input(|i| {
             let pasted = i.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) => Some(text.clone()),
                 _ => None,
             });
-            (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), pasted)
+            (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), pasted, !i.modifiers.command)
         });
-        if copy {
+        if copy && heard && !(self.legacy() && self.tab == Tab::Faces) {
             self.copy_rows_to_clipboard(ctx);
         }
-        if let Some(text) = pasted
+        if let Some(text) = pasted.filter(|_| heard || asked)
             && !self.model_from(&text)
             && !self.place_from(&text)
             && !self.material_from(&text)

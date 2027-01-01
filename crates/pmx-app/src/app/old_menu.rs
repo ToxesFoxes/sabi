@@ -217,7 +217,7 @@ impl App {
         let Some(model) = &mut self.model else { return };
         let extra = find(model.doc.pmx(), &model.chosen_faces());
         if extra.is_empty() {
-            return self.result(none);
+            return self.result_marked(none);
         }
         let vertices = model.selected_vertices();
         model.doc.edit(label, mesh::SECTIONS, |p| mesh::remove_triangles(p, &extra));

@@ -21,6 +21,7 @@ pub(super) struct Message {
     /// Подпись согласия и отказа; без отказа это просто сообщение.
     yes: &'static str,
     no: Option<&'static str>,
+    sign: Sign,
     then: Option<Then>,
     /// Поле ввода: что в нём набрано.
     typed: Option<String>,
@@ -32,19 +33,16 @@ impl Message {
         &self.text
     }
 
+    /// Заголовок и значок.
+    pub fn manner(&self) -> (&'static str, Sign) {
+        (self.title, self.sign)
+    }
+
     fn buttons(&self) -> Buttons {
         match self.no {
             None => Buttons::Ok,
             Some(_) if self.yes == "OK" => Buttons::OkCancel,
             Some(_) => Buttons::YesNo,
-        }
-    }
-
-    fn sign(&self) -> Sign {
-        match (self.no, &self.then) {
-            (Some(_), _) => Sign::Question,
-            (None, Some(_)) => Sign::Warning,
-            (None, None) => Sign::None,
         }
     }
 }
@@ -77,22 +75,31 @@ impl App {
 
     /// Сообщение с одной кнопкой. В новом виде его место — в строке состояния.
     pub(super) fn result(&mut self, text: impl Into<String>) {
+        self.tell_as(t!("Результат"), Sign::None, text);
+    }
+
+    /// То же с восклицательным знаком: так старый редактор говорил, что ничего не нашлось.
+    pub(super) fn result_marked(&mut self, text: impl Into<String>) {
+        self.tell_as(t!("Результат"), Sign::Warning, text);
+    }
+
+    pub(super) fn tell_as(&mut self, title: &'static str, sign: Sign, text: impl Into<String>) {
         if !self.legacy() {
             return self.say(text);
         }
-        let title = t!("Результат");
-        self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
+        self.post(Message { title, text: text.into(), yes: "OK", no: None, sign, then: None, typed: None, fresh: true });
     }
 
     /// Об этом надо сказать сразу, но работе оно не мешает: сообщений может быть несколько.
     pub(super) fn alarm(&mut self, text: impl Into<String>) {
-        let then = Some(Then::Yes(Box::new(|_: &mut App, _: &egui::Context| {})));
-        self.post(Message { title: t!("Ошибка"), text: text.into(), yes: "OK", no: None, then, typed: None, fresh: true });
+        let (title, sign) = (t!("Ошибка"), Sign::Warning);
+        self.post(Message { title, text: text.into(), yes: "OK", no: None, sign, then: None, typed: None, fresh: true });
     }
 
     /// То же с заголовком «Отчёт».
     pub(super) fn report(&mut self, text: impl Into<String>) {
-        self.post(Message { title: t!("Отчёт"), text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
+        let (title, sign) = (t!("Отчёт"), Sign::None);
+        self.post(Message { title, text: text.into(), yes: "OK", no: None, sign, then: None, typed: None, fresh: true });
     }
 
     /// Вопрос «да — нет». Новый вид ни о чём таком не спрашивает: там всё отменяется.
@@ -106,6 +113,7 @@ impl App {
             text: text.into(),
             yes,
             no,
+            sign: Sign::Question,
             then: Some(Then::Yes(Box::new(then))),
             typed: None,
             fresh: true,
@@ -114,9 +122,13 @@ impl App {
 
     /// Вопрос, на который и «нет» — ответ.
     pub(super) fn choose(&mut self, text: impl Into<String>, then: impl FnOnce(&mut App, bool) + 'static) {
-        let (yes, no) = (t!("Да"), Some(t!("Нет")));
+        self.choose_as(t!("Подтверждение"), text, then);
+    }
+
+    pub(super) fn choose_as(&mut self, title: &'static str, text: impl Into<String>, then: impl FnOnce(&mut App, bool) + 'static) {
+        let (yes, no, sign) = (t!("Да"), Some(t!("Нет")), Sign::Question);
         let then = Some(Then::Any(Box::new(then)));
-        self.post(Message { title: t!("Подтверждение"), text: text.into(), yes, no, then, typed: None, fresh: true });
+        self.post(Message { title, text: text.into(), yes, no, sign, then, typed: None, fresh: true });
     }
 
     /// Предупреждение: `then` выполняется, когда его прочли.
@@ -126,6 +138,7 @@ impl App {
             text: text.into(),
             yes: "OK",
             no: None,
+            sign: Sign::Warning,
             then: Some(Then::Yes(Box::new(then))),
             typed: None,
             fresh: true,
@@ -140,6 +153,7 @@ impl App {
             text: text.into(),
             yes: "OK",
             no,
+            sign: Sign::Question,
             then: Some(Then::Yes(Box::new(then))),
             typed: None,
             fresh: true,
@@ -168,7 +182,7 @@ impl App {
             then(app, agreed.then_some(typed));
         }));
         let no = Some(t!("Отмена"));
-        self.post(Message { title, text, yes: "OK", no, then: Some(then), typed: Some(value), fresh: true });
+        self.post(Message { title, text, yes: "OK", no, sign: Sign::None, then: Some(then), typed: Some(value), fresh: true });
     }
 
     pub(super) fn messages_ui(&mut self, ctx: &egui::Context) {
@@ -190,7 +204,7 @@ impl App {
         let Some(message) = self.messages.front_mut() else { return };
         let fresh = std::mem::take(&mut message.fresh);
         // Поля ввода у окна сообщения Windows нет.
-        let shown = message.typed.is_none().then(|| native::ask(message.title, &message.text, message.buttons(), message.sign())).flatten();
+        let shown = message.typed.is_none().then(|| native::ask(message.title, &message.text, message.buttons(), message.sign)).flatten();
         let shown = shown.or_else(|| show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh));
         let Some(answer) = shown else { return };
         let Some(message) = self.messages.pop_front() else { return };

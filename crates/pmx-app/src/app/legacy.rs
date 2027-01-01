@@ -52,7 +52,7 @@ const FORM: &[(&str, &[Entry])] = &[
                             Do("2.1|N", "Версия файла 2.1"),
                         ],
                     ),
-                    Entry::Habit("Автовыбор доп. UV|U", |h| &mut h.fits_uv),
+                    Entry::Habit("Автовыбор добав. UV|U", |h| &mut h.fits_uv),
                 ],
             ),
             Line,

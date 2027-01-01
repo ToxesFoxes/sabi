@@ -104,7 +104,32 @@ pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String>
         let pmx = mmd_format::obj_plain::load(pmx_doc::merge::cleared(), path)?;
         return Ok(mmd_format::OpenedModel { pmx, format: ModelFormat::Obj, notes: Vec::new() });
     }
-    mmd_format::open_model(path).map_err(|e| e.to_string())
+    let mut opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
+    if plain && opened.format == ModelFormat::Pmd {
+        // Имена, которые материалам PMD давал старый редактор.
+        for (n, material) in opened.pmx.materials.iter_mut().enumerate() {
+            material.name = t!("Материалы{}", n + 1);
+        }
+    }
+    Ok(opened)
+}
+
+/// Что удаётся прочитать из повреждённого PMX. `None` — файл не PMX, недоступен или цел.
+pub fn read_part(path: &Path) -> Option<Pmx> {
+    if !path.extension()?.eq_ignore_ascii_case("pmx") {
+        return None;
+    }
+    let (mut pmx, error) = Pmx::from_bytes_partly(&std::fs::read(path).ok()?);
+    error?;
+    pmx.faces.truncate(pmx.faces.len() / 3 * 3);
+    if pmx.display_frames.is_empty() {
+        // Системные рамки у модели есть всегда.
+        pmx.display_frames = pmx_doc::merge::blank().display_frames;
+        if pmx.bones.is_empty() {
+            pmx.display_frames[0].items.clear();
+        }
+    }
+    Some(pmx)
 }
 
 fn load(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Loaded, String> {

@@ -86,6 +86,8 @@ pub(super) struct FormState {
     mesh_seen: Vec<bool>,
     /// Строки списков костей, тел и привязок и то, с чем они сверены.
     own: [Picked; 3],
+    /// Строки, которые пришли по «Отобразить выделение»: вершины, грани, кости, тела, привязки.
+    brought: [Picked; 5],
     seen: [Picked; 3],
     /// Окно «Типы костей»: выбранная строка.
     pub bone_type: Option<usize>,
@@ -1057,6 +1059,27 @@ impl App {
         }
     }
 
+    /// «Отобразить выделение» прежнего вида: всё, что выбрано в 3D-виде, выбирается и в списках. Чего там не выбрано,
+    /// у того список остаётся как был.
+    pub(super) fn bring_choice(&mut self) {
+        if !self.legacy() {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        let own = OWN.map(|list| model.selection.get(list).all());
+        let form = &mut self.form;
+        form.mesh_seen.clone_from(&model.vertex_selection);
+        form.seen = OWN.map(|list| model.selection.get(list).clone());
+        let lists = [&mut form.vertices, &mut form.faces].into_iter().chain(&mut form.own);
+        let found = [model.selected_vertices(), model.chosen_faces()].into_iter().chain(own);
+        for ((list, all), brought) in lists.zip(found).zip(&mut form.brought) {
+            if let Some(first) = all.first().copied() {
+                list.set_many(all, Some(first));
+                brought.clone_from(list);
+            }
+        }
+    }
+
     /// Строка, показанная в списке вкладки: у костей, тел и соединений она своя, а не та, что выбрана в 3D-виде.
     pub(super) fn list_row(&self, list: List) -> Option<usize> {
         match OWN.iter().position(|own| *own == list) {
@@ -1250,6 +1273,15 @@ impl App {
             (_, Some(list)) => (model.selection.get(list).len(), model.selection.get(list).primary()),
             _ => (0, index),
         };
+        // После «Отобразить выделение» в поле номера стоит первая из строк, а не прочерк.
+        let brought = match (tab, list) {
+            (Tab::Vertices, _) => self.form.brought[0] == self.form.vertices,
+            (Tab::Faces, _) => self.form.brought[1] == self.form.faces,
+            (_, Some(list)) => {
+                OWN.iter().position(|own| *own == list).is_some_and(|n| self.form.brought[n + 2] == *model.selection.get(list))
+            }
+            _ => false,
+        };
         let rows = Rows {
             count,
             text: &text,
@@ -1259,7 +1291,7 @@ impl App {
             marked: None,
             checks: None,
             colors: colored.then_some(&colors),
-            many: chosen_count > 1,
+            many: chosen_count > 1 && !brought,
         };
         if matches!(tab, Tab::Vertices | Tab::Faces) {
             form.c.right = Right::Alone;

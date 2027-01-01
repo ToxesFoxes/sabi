@@ -440,8 +440,7 @@ impl App {
             "checked" => self.form.check.add(word(1), word(2), word(3)),
             "note" => self.bridge.notes.push(format!("{}: {}", word(1), word(2))),
             "error" | "empty" if self.waits_import() => {
-                self.drop_import();
-                self.error = Some(t!("Не удалось прочитать {}: {}", file_name(Path::new(word(2))), word(1)));
+                self.import_failed(t!("Не удалось прочитать {}: {}", file_name(Path::new(word(2))), word(1)));
             }
             "error" => self.error = Some(if word(1).is_empty() { word(2).to_owned() } else { format!("{}: {}", word(1), word(2)) }),
             "empty" => self.error = Some(t!("{}: плагин не смог прочитать файл {}", word(1), file_name(Path::new(word(2))))),
@@ -451,6 +450,7 @@ impl App {
                 match std::fs::read(word(1)).map_err(|e| e.to_string()).and_then(|b| Pmx::from_bytes(&b).map_err(|e| e.to_string())) {
                     Ok(pmx) if self.waits_import() => self.import_read(pmx),
                     Ok(pmx) => self.install_new(pmx, PathBuf::from(word(2))),
+                    Err(message) if self.waits_import() => self.import_failed(message),
                     Err(message) => self.error = Some(message),
                 }
             }

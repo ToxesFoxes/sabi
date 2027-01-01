@@ -4,6 +4,10 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
+- Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.
+- Legacy look: adding a model from the archive joins nothing but display frames with the same name, and "Merge similar bones" of the import window works on the whole model. Files that cannot be read are skipped, each file goes to the import plugin of its own kind, and the outline grows together with a new X model. Materials of a PMD file are named as in PMX Editor.
+- Legacy look: the program no longer looks for updates by itself at start, and opens the last PMX or PMD file among those given to it.
 - Legacy look: the program starts with a small picture and its two windows, without the welcome window, and the marks in the menus start anew every time; the modern look keeps its own. "3D PMX editor" and "Tag editor" in the menus show and hide their windows, and the title of the 3D window names the weight, knife or editing mode.
 - Legacy look: the spare copy of an unsaved model is kept in the settings folder instead of beside the model, and bringing it back is asked in a usual message box. Export to PMD no longer shows a list of what was left out, and a motion dropped on the main window does nothing.
 - Legacy look: the windows for import and export offer the file kinds of PMX Editor and start at the current file, size options of import are off when only vertices are replaced, and several CSV files are loaded as one undo step. "Open a copy of the program" works for PMD and X files too, and the warning about slow lists is shown once.

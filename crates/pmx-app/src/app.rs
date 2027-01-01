@@ -860,7 +860,7 @@ impl App {
         // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
         // Тому, кто уже работает в прежнем виде, выбирать нечего: у PMX Editor такого окна нет.
         app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
-        if app.settings.check_updates && app.screenshot.is_none() {
+        if app.settings.asks_for_updates() && app.screenshot.is_none() {
             app.check_updates(false, &cc.egui_ctx);
         }
         if app.settings_path.is_some() {
@@ -1083,6 +1083,11 @@ impl App {
     /// Текст окошка, которое ждёт ответа.
     pub fn asked(&self) -> Option<&str> {
         self.messages.front().map(|m| m.text())
+    }
+
+    /// Его заголовок и значок.
+    pub fn asked_as(&self) -> Option<(&'static str, sabi_ui::native::Sign)> {
+        self.messages.front().map(|m| m.manner())
     }
 
     pub fn last_error(&self) -> Option<&str> {

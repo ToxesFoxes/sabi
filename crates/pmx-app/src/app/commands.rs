@@ -191,7 +191,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Select, P::Core, "Снять выбор", "Ничего не выбрано", "Escape", when::model, |a, _| a.choose_none()),
     c(M::Select, P::Mesh, "Обратить выбор вершин", "Выбранные вершины становятся невыбранными и наоборот", "Ctrl+I", when::model, |a, _| if a.legacy() { a.invert_choice() } else { a.choose_vertices(|m| (0..m.vertex_selection.len()).filter(|v| !m.vertex_selection[*v]).collect()) }),
     c(M::Select, P::Mesh, "Вернуть прежний выбор", "Вершины, выбранные до последнего изменения выбора", "", when::model, |a, _| a.restore_selection()),
-    c(M::Select, P::Core, "Показать в списке", "Прокрутить список к выбранной строке", "", when::model, |a, _| { a.filter.clear(); a.reveal = true; }),
+    c(M::Select, P::Core, "Показать в списке", "Прокрутить список к выбранной строке", "", when::model, |a, _| { a.filter.clear(); a.reveal = true; a.bring_choice(); }),
     c(M::Select, P::Mesh, "Расширить выбор", "Добавить соседние вершины по граням", "Ctrl+Plus", when::vertices, |a, _| a.choose_vertices(|m| shape::grow(m.doc.pmx(), &m.selected_vertices()))).below(),
     c(M::Select, P::Mesh, "Сузить выбор", "Убрать вершины по краю выбранного", "Ctrl+Minus", when::vertices, |a, _| a.choose_vertices(|m| shape::shrink(m.doc.pmx(), &m.selected_vertices()))),
     c(M::Select, P::Mesh, "Связанный кусок", "Все вершины куска сетки, которого касается выбор", "L", when::vertices, |a, _| a.choose_vertices(|m| shape::linked(m.doc.pmx(), &m.selected_vertices()))),

@@ -250,7 +250,12 @@ impl App {
         let (Some(kept), Some(model)) = (self.classic.archive.get(at), &mut self.model) else { return };
         self.form.guide.forget();
         if join {
+            // Старый редактор при сложении моделей ничего не сращивал.
+            let apart = self.settings.layout == crate::settings::Layout::Legacy;
             let options = pmx_doc::merge::MergeOptions {
+                merge_bones: !apart,
+                merge_morphs: !apart,
+                frames_by_name: apart,
                 source_dir: kept.source.parent().map(Path::to_owned),
                 target_dir: Some(model.base_dir()),
                 ..Default::default()

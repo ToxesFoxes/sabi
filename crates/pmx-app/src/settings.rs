@@ -622,6 +622,11 @@ impl Settings {
         }
     }
 
+    /// Спрашивать ли о новой версии самой: PMX Editor при запуске этого не делал.
+    pub fn asks_for_updates(&self) -> bool {
+        self.check_updates && self.layout != Layout::Legacy
+    }
+
     /// Показаны ли морфы группами: в виде старого редактора списки идут только по номерам.
     pub fn groups_morphs(&self) -> bool {
         self.morph_groups && self.layout != Layout::Legacy
@@ -657,6 +662,12 @@ mod tests {
         assert_eq!(home(&base), base.join("Sabi"));
         assert!(base.join("Sabi/history/точка").exists() && base.join("PMX Rusted").exists());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_old_look_does_not_look_for_updates_itself() {
+        let asks = |layout| Settings { layout, check_updates: true, ..Settings::default() }.asks_for_updates();
+        assert!(!asks(Layout::Legacy) && asks(Settings::default().layout));
     }
 
     #[test]

@@ -87,8 +87,34 @@ pub(in crate::app) struct Port {
     export: Option<Export>,
     /// Файл умеют несколько плагинов: выбирают один.
     pick: Option<Pick>,
-    /// Файлы, которые читает плагин, и уже прочитанные модели.
-    reading: Option<(Import, OldPlugin, Vec<Pmx>)>,
+    /// Импорт, который ждёт ответа плагина.
+    reading: Option<Job>,
+}
+
+/// Импорт, прочитавший часть своих файлов.
+struct Job {
+    ask: Import,
+    found: Vec<(PathBuf, Pmx)>,
+    /// Номер файла, до которого дошла очередь.
+    at: usize,
+    /// Плагин, который читает. В новом виде он один на все файлы.
+    plugin: Option<OldPlugin>,
+}
+
+impl Job {
+    fn new(ask: Import) -> Self {
+        Self { ask, found: Vec::new(), at: 0, plugin: None }
+    }
+
+    fn file(&self) -> Option<PathBuf> {
+        self.ask.paths.get(self.at).cloned()
+    }
+
+    /// Файл прочитан: перейти к следующему.
+    fn took(&mut self, p: Pmx) {
+        self.found.extend(self.file().map(|path| (path, p)));
+        self.at += 1;
+    }
 }
 
 struct Pick {
@@ -98,7 +124,7 @@ struct Pick {
 }
 
 enum After {
-    Import(Import),
+    Import(Job),
     Export(Export),
 }
 
@@ -349,7 +375,7 @@ impl App {
         // Закрытое без ответа окно значит первый плагин.
         let plugin = pick.plugins.swap_remove(if done { pick.chosen } else { 0 });
         match pick.then {
-            After::Import(ask) => self.read_by_plugin(ask, plugin),
+            After::Import(job) => self.read_by_plugin(job, plugin),
             After::Export(ask) => self.write_by_plugin(&ask, &plugin),
         }
     }
@@ -373,36 +399,72 @@ impl App {
         self.error.take().map_or(Ok(()), Err)
     }
 
-    fn read_by_plugin(&mut self, ask: Import, plugin: OldPlugin) {
+    fn read_by_plugin(&mut self, job: Job, plugin: OldPlugin) {
+        let Some(file) = job.file() else { return };
         let (path, class) = plugin.place();
-        let file = ask.paths[0].clone();
         self.old_import(path, class, &file);
-        self.port.reading = Some((ask, plugin, Vec::new()));
+        self.port.reading = Some(Job { plugin: Some(plugin), ..job });
     }
 
     pub(in crate::app) fn waits_import(&self) -> bool {
         self.port.reading.is_some()
     }
 
-    pub(in crate::app) fn drop_import(&mut self) {
-        self.port.reading = None;
+    /// Плагин не справился со своим файлом.
+    pub(in crate::app) fn import_failed(&mut self, why: String) {
+        if let Some(job) = self.port.reading.take() {
+            self.pass_over(job, why);
+        }
     }
 
     /// Плагин прочитал очередной файл.
-    pub(in crate::app) fn import_read(&mut self, p: Pmx) {
-        let Some((ask, plugin, mut read)) = self.port.reading.take() else { return };
-        read.push(p);
-        if let Some(next) = ask.paths.get(read.len()).cloned() {
-            let (path, class) = plugin.place();
-            self.old_import(path, class, &next);
-            self.port.reading = Some((ask, plugin, read));
-            return;
+    pub(in crate::app) fn import_read(&mut self, mut p: Pmx) {
+        let Some(mut job) = self.port.reading.take() else { return };
+        if job.ask.way != Way::Uv {
+            job.ask.size.apply(&mut p);
         }
-        if ask.way != Way::Uv {
-            read.iter_mut().for_each(|p| ask.size.apply(p));
+        job.took(p);
+        self.read_next(job);
+    }
+
+    /// Прочитать файлы, до которых ещё не дошла очередь. Старый редактор о каждом спрашивал плагины заново.
+    fn read_next(&mut self, mut job: Job) {
+        while let Some(path) = job.file() {
+            let mut plugins = match job.plugin.take().filter(|_| !self.legacy()) {
+                Some(plugin) => vec![plugin],
+                None => self.plugins_for("import", &path),
+            };
+            if plugins.len() > 1 {
+                return self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Import(job) });
+            }
+            if let Some(plugin) = plugins.pop() {
+                return self.read_by_plugin(job, plugin);
+            }
+            match self.read_own(&job.ask, &path) {
+                Ok(p) => job.took(p),
+                Err(why) => {
+                    let Some(mut part) = crate::loader::read_part(&path) else { return self.pass_over(job, why) };
+                    return self.ask_broken(move |a, yes| {
+                        if !yes {
+                            return a.pass_over(job, why);
+                        }
+                        a.adapt(&job.ask, &path, ModelFormat::Pmx, &mut part);
+                        job.took(part);
+                        a.read_next(job);
+                    });
+                }
+            }
         }
-        let found = ask.paths.iter().cloned().zip(read).collect();
-        self.take_read(&ask, found);
+        self.take_read(&job.ask, job.found);
+    }
+
+    /// Файл не прочитался. Добавляя модели, старый редактор такие молча пропускал.
+    fn pass_over(&mut self, mut job: Job, why: String) {
+        if !self.legacy() || job.ask.way != Way::Add {
+            return self.error = Some(why);
+        }
+        job.at += 1;
+        self.read_next(job);
     }
 
     fn write_by_plugin(&mut self, ask: &Export, plugin: &OldPlugin) {
@@ -438,14 +500,21 @@ impl App {
         self.write_as(&p, &ask.path, ask.glow);
     }
 
-    fn take_in(&mut self, ask: Import) {
-        if self.legacy() || !is(&ask.paths[0], &mmd_format::MODEL_EXTENSIONS) && !is(&ask.paths[0], &["zip"]) {
+    fn take_in(&mut self, mut ask: Import) {
+        if self.legacy() {
+            // Вместо модели берётся только первый файл, остальные не нужны.
+            if ask.way != Way::Add {
+                ask.paths.truncate(1);
+            }
+            return self.read_next(Job::new(ask));
+        }
+        if !is(&ask.paths[0], &mmd_format::MODEL_EXTENSIONS) && !is(&ask.paths[0], &["zip"]) {
             let mut plugins = self.plugins_for("import", &ask.paths[0]);
             if plugins.len() > 1 {
-                self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Import(ask) });
+                self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Import(Job::new(ask)) });
                 return;
             } else if let Some(plugin) = plugins.pop() {
-                return self.read_by_plugin(ask, plugin);
+                return self.read_by_plugin(Job::new(ask), plugin);
             }
         }
         self.take_files(&ask);
@@ -455,45 +524,53 @@ impl App {
     fn take_files(&mut self, ask: &Import) {
         let mut found = Vec::new();
         for path in &ask.paths {
-            if is_picture(path) {
-                match picture_plane(path) {
-                    Ok(mut p) => {
-                        ask.size.apply(&mut p);
-                        found.push((path.clone(), p));
-                    }
-                    Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
-                }
-                continue;
-            }
-            match crate::loader::read(path, self.legacy()) {
-                Ok(opened) => {
-                    let mut p = opened.pmx;
-                    let mut size = ask.size;
-                    if opened.format == ModelFormat::X {
-                        let grown = mmd_format::xfile::ACCESSORY_SCALE;
-                        (size.typed, size.chosen, size.edge) = (size.factor() / grown, 0, false);
-                        if !ask.glow {
-                            p.materials.iter_mut().for_each(|m| m.ambient = [0.0; 3]);
-                        }
-                    }
-                    if ask.way != Way::Uv {
-                        size.apply(&mut p);
-                    }
-                    if let (ModelFormat::X, Way::Add, Some(_)) = (opened.format, ask.way, p.bones.first()) {
-                        if ask.name_bone {
-                            p.bones[0].name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        }
-                        if ask.place_bone && !p.vertices.is_empty() {
-                            let sum: Vec3 = p.vertices.iter().map(|v| Vec3::from(v.position)).sum();
-                            p.bones[0].position = (sum / p.vertices.len() as f32).into();
-                        }
-                    }
-                    found.push((path.clone(), p));
-                }
-                Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
+            match self.read_own(ask, path) {
+                Ok(p) => found.push((path.clone(), p)),
+                Err(why) => return self.error = Some(why),
             }
         }
         self.take_read(ask, found);
+    }
+
+    /// Прочитать один файл и подогнать его под выбранное в окне.
+    fn read_own(&self, ask: &Import, path: &Path) -> Result<Pmx, String> {
+        let problem = |e: String| t!("Не удалось прочитать {}: {}", file_name(path), e);
+        if is_picture(path) {
+            let mut p = picture_plane(path).map_err(problem)?;
+            ask.size.apply(&mut p);
+            return Ok(p);
+        }
+        let opened = crate::loader::read(path, self.legacy()).map_err(problem)?;
+        let mut p = opened.pmx;
+        self.adapt(ask, path, opened.format, &mut p);
+        Ok(p)
+    }
+
+    fn adapt(&self, ask: &Import, path: &Path, format: ModelFormat, p: &mut Pmx) {
+        let mut size = ask.size;
+        if format == ModelFormat::X {
+            let grown = mmd_format::xfile::ACCESSORY_SCALE;
+            (size.typed, size.chosen, size.edge) = (size.factor() / grown, 0, false);
+            if !ask.glow {
+                p.materials.iter_mut().for_each(|m| m.ambient = [0.0; 3]);
+            }
+            // Для старого редактора файл X вырастает только здесь, и контур новой модели — вместе с ним.
+            if self.legacy() && ask.way == Way::New && ask.size.edge {
+                p.materials.iter_mut().for_each(|m| m.edge_size *= ask.size.factor());
+            }
+        }
+        if ask.way != Way::Uv {
+            size.apply(p);
+        }
+        if let (ModelFormat::X, Way::Add, Some(_)) = (format, ask.way, p.bones.first()) {
+            if ask.name_bone {
+                p.bones[0].name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+            if ask.place_bone && !p.vertices.is_empty() {
+                let sum: Vec3 = p.vertices.iter().map(|v| Vec3::from(v.position)).sum();
+                p.bones[0].position = (sum / p.vertices.len() as f32).into();
+            }
+        }
     }
 
     fn take_read(&mut self, ask: &Import, found: Vec<(PathBuf, Pmx)>) {
@@ -511,16 +588,25 @@ impl App {
             }
             Way::Add => {
                 let Some(target) = self.model.as_ref().map(OpenModel::base_dir) else { return };
+                if found.is_empty() {
+                    return;
+                }
+                let legacy = self.legacy();
                 self.edit("Добавить модель", Sections::ALL, |p| {
                     for (path, other) in &found {
                         let options = MergeOptions {
-                            merge_bones: ask.merge_bones,
+                            merge_bones: ask.merge_bones && !legacy,
                             merge_morphs: false,
+                            frames_by_name: legacy,
                             source_dir: path.parent().map(Path::to_owned),
                             target_dir: Some(target.clone()),
                             ..MergeOptions::default()
                         };
                         merge::append(p, other, &options);
+                        // Старый редактор сращивал одноимённые кости всей модели, а не только добавленные.
+                        if ask.merge_bones && legacy {
+                            pmx_doc::ops::batch::merge_same_name_bones(p);
+                        }
                     }
                 });
             }
