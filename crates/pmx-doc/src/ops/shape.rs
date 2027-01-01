@@ -224,14 +224,21 @@ fn outer_vertices(pmx: &Pmx, chosen: &[(usize, [u32; 3])]) -> BTreeSet<u32> {
 }
 
 /// То же по правилу PMX Editor: каждый угол, чья вершина общая с остальной сеткой, получает
-/// собственную копию, так что по этому краю расходятся и сами выбранные грани.
-pub fn detach_corners(pmx: &mut Pmx, numbers: &[usize]) -> usize {
+/// собственную копию, так что по этому краю расходятся и сами выбранные грани. С `each` они
+/// расходятся везде: вершину без внешних граней оставляет себе первый из её углов.
+pub fn detach_corners(pmx: &mut Pmx, numbers: &[usize], each: bool) -> usize {
     let chosen = sound_faces(pmx, numbers);
-    let (before, outer) = (pmx.vertices.len(), outer_vertices(pmx, &chosen));
+    let (before, mut outer) = (pmx.vertices.len(), outer_vertices(pmx, &chosen));
     let mut copies: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut replaced: HashMap<usize, [u32; 3]> = HashMap::new();
     for (n, mut face) in chosen {
-        for corner in face.iter_mut().filter(|v| outer.contains(v)) {
+        for corner in &mut face {
+            if !outer.contains(corner) {
+                if each {
+                    outer.insert(*corner);
+                }
+                continue;
+            }
             let copy = pmx.vertices.len() as u32;
             pmx.vertices.push(pmx.vertices[*corner as usize].clone());
             copies.entry(*corner).or_default().push(copy);
@@ -486,7 +493,8 @@ pub fn cut(pmx: &mut Pmx, numbers: &[usize], origin: Vec3, normal: Vec3) -> Vec<
 
 /// Нож прежнего вида: разрезать рёбра граней там, где `crossed` даёт точку — долю пути от первой
 /// вершины ребра ко второй. Ребро идёт так, как его обходит первая из граней. Грань с одним таким
-/// ребром делится надвое, с двумя — натрое; нетронутые остаются. Возвращает новые вершины.
+/// ребром делится надвое, с двумя — натрое; первый кусок стоит на её месте, остальные — в конце
+/// её материала. Возвращает новые вершины.
 /// Привязка у них обычная, самая весомая кость первой: особые привязки концов не переходят.
 /// (PMX Editor прибавлял к весу общей кости саму долю и не давал вершине строк в морфах: это его ошибки.)
 pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f32; 3]) -> Option<f32>) -> Vec<usize> {
@@ -522,10 +530,25 @@ pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f
         };
         result.insert(n, pieces);
     }
-    rebuild(pmx, |n, face, out| match result.get(&n) {
-        Some(pieces) => out.extend(pieces),
-        None => out.extend(face),
+    let material: Vec<Option<usize>> = mesh::triangles(pmx).iter().map(|t| t.material).collect();
+    let mut rest: Vec<Vec<u32>> = vec![Vec::new(); pmx.materials.len()];
+    rebuild(pmx, |n, face, out| {
+        let Some(pieces) = result.get(&n) else { return out.extend(face) };
+        match material[n] {
+            Some(own) => {
+                out.extend(&pieces[..3]);
+                rest[own].extend(&pieces[3..]);
+            }
+            None => out.extend(pieces),
+        }
     });
+    // С конца: вставка не сдвигает участки материалов, до которых ещё не дошли.
+    for (own, range) in super::material_ranges(pmx).into_iter().enumerate().rev() {
+        // Обрывок грани в конце испорченного материала остаётся обрывком.
+        let end = range.start + range.len() / 3 * 3;
+        pmx.materials[own].index_count += rest[own].len() as i32;
+        pmx.faces.splice(end..end, std::mem::take(&mut rest[own]));
+    }
     (first..pmx.vertices.len()).collect()
 }
 
@@ -615,7 +638,8 @@ fn sdef_by(pmx: &mut Pmx, vertices: &[usize], classic: bool) -> usize {
     changed
 }
 
-/// Пересчитать точку C у вершин SDEF: она должна лежать на оси между костями.
+/// Пересчитать точку C у вершин SDEF: она должна лежать на оси между костями, а если обе кости
+/// в одном месте — в этом самом месте.
 pub fn normalize_sdef(pmx: &mut Pmx) -> usize {
     let mut changed = 0;
     for vertex in &mut pmx.vertices {
@@ -624,7 +648,7 @@ pub fn normalize_sdef(pmx: &mut Pmx) -> usize {
         let (Some(from), Some(to)) = (place(bones[0]), place(bones[1])) else { continue };
         let axis = (to - from).normalize_or_zero();
         let wanted = from + axis * axis.dot(Vec3::from(vertex.position) - from);
-        if axis != Vec3::ZERO && (wanted - Vec3::from(*c)).length() > 1e-4 {
+        if (wanted - Vec3::from(*c)).length() > 1e-4 {
             *c = wanted.into();
             changed += 1;
         }
@@ -652,17 +676,6 @@ pub fn set_qdef(pmx: &mut Pmx, vertices: &[usize], on: bool) -> usize {
         }
     }
     changed
-}
-
-/// То же, но вершины, которые держит один вес, получают BDEF1: двойной кватернион им ни к чему.
-pub fn set_qdef_where_shared(pmx: &mut Pmx, vertices: &[usize]) -> usize {
-    let shared = |v: &usize| {
-        let Some(vertex) = pmx.vertices.get(*v) else { return false };
-        let (_, weights, count) = vertex.skinning.influences();
-        weights.iter().take(count).filter(|w| **w != 0.0).count() > 1
-    };
-    let (many, one): (Vec<usize>, Vec<usize>) = vertices.iter().partition(|v| shared(v));
-    set_qdef(pmx, &many, true) + set_qdef(pmx, &one, false)
 }
 
 #[cfg(test)]
@@ -815,7 +828,7 @@ mod tests {
         let mut pmx = strip();
         pmx.morphs[0].offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 3, offset: [0.0, 1.0, 0.0] }]);
         let at_edge = pmx.faces[6..].iter().filter(|v| [2, 3].contains(*v)).count();
-        assert_eq!(detach_corners(&mut pmx, &[2, 3]), at_edge);
+        assert_eq!(detach_corners(&mut pmx, &[2, 3], false), at_edge);
         sound(&pmx);
         let apart: BTreeSet<u32> = pmx.faces[6..].iter().copied().filter(|v| *v >= 6).collect();
         assert_eq!((at_edge, apart.len()), (3, 3));
@@ -926,9 +939,5 @@ mod tests {
         assert!(matches!(pmx.vertices[3].skinning, Skinning::Qdef { .. }));
         assert_eq!(set_qdef(&mut pmx, &[3, 4], false), 2);
         assert!(matches!(pmx.vertices[4].skinning, Skinning::Bdef2 { .. }));
-        pmx.vertices[5].skinning = Skinning::Bdef2 { bones: [1, 0], weight: 1.0 };
-        assert_eq!(set_qdef_where_shared(&mut pmx, &[0, 4, 5]), 2);
-        assert!(matches!(pmx.vertices[4].skinning, Skinning::Qdef { .. }));
-        assert_eq!([0, 5].map(|v| pmx.vertices[v].skinning), [0, 1].map(|bone| Skinning::Bdef1 { bone }));
     }
 }

@@ -202,16 +202,13 @@ impl App {
     }
 
     pub(super) fn tear_faces(&mut self, label: &'static str, each: bool) {
-        let tear = move |p: &mut Pmx, f: &[usize]| {
-            shape::detach(p, f, each);
-        };
         if !self.legacy() {
-            return self.on_faces(label, tear);
+            return self.on_faces(label, move |p, f| _ = shape::detach(p, f, each));
         }
         if !each {
             return self.exclude_faces(label);
         }
-        self.edit_faces(label, After::Corners, tear);
+        self.edit_faces(label, After::Corners, |p, f| _ = shape::detach_corners(p, f, true));
     }
 
     /// «Исключить»: от выбранных граней отходит всё остальное, а щель закрывают полоски.

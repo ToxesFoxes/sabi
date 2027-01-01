@@ -374,20 +374,25 @@ pub fn average_face_normals(pmx: &mut Pmx, vertices: &[usize]) -> usize {
 }
 
 /// `weigh` получает векторное произведение сторон грани: его длина — удвоенная площадь.
+/// Вершина, грани которой смотрят навстречу и гасят друг друга, не меняется.
 fn normals_of_faces(pmx: &mut Pmx, vertices: &[usize], weigh: fn(Vec3) -> Vec3) -> usize {
-    let mut sums: HashMap<usize, Vec3> = vertices.iter().filter(|v| **v < pmx.vertices.len()).map(|v| (*v, Vec3::ZERO)).collect();
+    let mut sums: HashMap<usize, (Vec3, f32)> =
+        vertices.iter().filter(|v| **v < pmx.vertices.len()).map(|v| (*v, (Vec3::ZERO, 0.0))).collect();
     for triangle in triangles(pmx) {
         let [a, b, c] = corners(pmx, triangle);
         let (Some(pa), Some(pb), Some(pc)) = (position(pmx, a), position(pmx, b), position(pmx, c)) else { continue };
         // Лицевая сторона в PMX обходится по часовой стрелке: так векторное произведение смотрит наружу.
         let normal = weigh((pb - pa).cross(pc - pa));
         for vertex in [a, b, c] {
-            if let Some(sum) = sums.get_mut(&(vertex as usize)) {
+            if let Some((sum, whole)) = sums.get_mut(&(vertex as usize)) {
                 *sum += normal;
+                *whole += normal.length();
             }
         }
     }
-    set_normals(pmx, sums)
+    // Гасят не до нуля, а до ошибки округления.
+    let directions = sums.into_iter().filter(|(_, (sum, whole))| sum.length() > whole * 1e-5).map(|(v, (sum, _))| (v, sum));
+    set_normals(pmx, directions.collect())
 }
 
 /// Развернуть нормали вершин в обратную сторону.
