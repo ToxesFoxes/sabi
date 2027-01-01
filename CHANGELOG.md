@@ -2,6 +2,15 @@
 
 Your version is shown in Help → About.
 
+## Unreleased
+
+- Legacy look, transform window and motion player: compared with a running PMX Editor number by number. Bodies and joints now move the same way: damping, limits of all joint kinds, hinges and slider motors, thin capsules, bounces and the floor.
+- Legacy look: a body pulled back to its stretched chain stops there, as in PMX Editor, and no longer flies off again at once.
+- Legacy look: vertices with QDEF, with SDEF and with four weights that do not add up to one go where PMX Editor puts them. IK that is the target of another IK, and a material morph used both directly and through a group, work as there.
+- Legacy look, motion player: of several keys in one frame the last one acts, and very steep curves are followed exactly.
+- Legacy look: a pose file with mistakes is read as far as possible, as in PMX Editor, and IK keeps its turn after physics.
+- Sabi Dance: bodies, joints and contacts follow the same physics engine version as MikuMikuDance more closely.
+
 ## 0.7.0 — 2027-01-02
 
 - Legacy look: a click anywhere inside a list gives it the keyboard, also when the list is empty or the click is below its rows, so Ctrl+V fills an empty morph or frame. What is chosen stays as it was.

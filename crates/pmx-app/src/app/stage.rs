@@ -1299,7 +1299,8 @@ impl App {
         } else {
             world.reset(&bones)
         }
-        (0..5).for_each(|_| {
+        // PMX Editor просит пять шагов разом, но на пятый времени в Bullet не хватает на волос: проходит четыре.
+        (0..4).for_each(|_| {
             world.advance(&bones, 1.0 / 60.0);
         });
     }
@@ -1472,10 +1473,10 @@ impl App {
                     s.cloth = world.cloth();
                 }
             }
-            let turns = staged.ik_rotations();
             let mut pose = staged.finish();
             pose.sdef_scale = s.sdef_scale;
-            s.ik_turns = turns;
+            // Вместе с поворотами звеньев тех IK, что считаются после физики.
+            s.ik_turns = pose.whole.iter().map(|w| w.1).collect();
             ready = Some((pose, weights, passed));
         }
         ready
@@ -1753,7 +1754,7 @@ impl App {
 
     fn paste_pose(&mut self, text: &str) {
         // Чужой текст в буфере — не ошибка.
-        if let Ok(vpd) = Vpd::from_text(text) {
+        if let Some(vpd) = Vpd::from_text_loosely(text) {
             self.put_vpd(&vpd, t!("буфер обмена").to_owned());
         }
     }
