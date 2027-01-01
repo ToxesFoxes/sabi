@@ -157,6 +157,51 @@ impl Places {
         self.complete();
     }
 
+    /// Пункт «BDEF»: места по убыванию веса (у бывшей SDEF — по номеру кости), вид — по числу весов.
+    /// Веса трёх и больше костей остаются как есть.
+    pub fn plain(&mut self) {
+        let spherical = self.deform == Deform::Sdef;
+        if !spherical {
+            self.deform = Deform::Bdef4;
+        }
+        self.normalize(false);
+        if self.deform == Deform::Sdef {
+            self.deform = Deform::Bdef2;
+            self.choose();
+        }
+    }
+
+    /// Пункт «QDEF»: места по убыванию веса, веса как есть. Вершина с одним весом получает BDEF1:
+    /// двойной кватернион ей ни к чему. То же с вершиной, чей вес был только у несуществующей кости.
+    pub fn quaternion(&mut self) {
+        self.deform = Deform::Qdef;
+        self.normalize(false);
+        if self.weights == [0.0; 4] {
+            self.deform = Deform::Bdef1;
+        }
+    }
+
+    /// Распылить вес: до конца прохода места не переставляются и вид не меняется, иначе следующая
+    /// порция легла бы на другие два места. Точки SDEF чужой кости не подходят.
+    pub fn puff(&mut self, bone: i32, more: f32) {
+        let own = self.bones[..2].contains(&bone);
+        self.lay(bone, |weight| weight + more);
+        match self.deform {
+            Deform::Bdef1 => self.deform = Deform::Bdef2,
+            Deform::Sdef if !own => self.deform = Deform::Bdef2,
+            _ => {}
+        }
+    }
+
+    /// Закончить распыление. SDEF с прежними костями остаётся SDEF.
+    pub fn settle_puffs(&mut self, qdef: bool) {
+        if self.deform != Deform::Sdef {
+            return self.settle(qdef);
+        }
+        self.normalize(false);
+        self.complete();
+    }
+
     fn sort(&mut self) {
         let mut order = [0, 1, 2, 3];
         order.sort_by(|a: &usize, b| self.weights[*b].abs().total_cmp(&self.weights[*a].abs()));
