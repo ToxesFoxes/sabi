@@ -845,3 +845,142 @@ fn transparent_models_lose_their_outline_and_shadow() {
         }
     }
 }
+
+fn stored(path: &Path) -> mmd_format::pmm::Pmm {
+    mmd_format::pmm::Pmm::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Раскрытые панели, выбранные модель и аксессуар и первый кадр шкалы живут в проекте; новый вид их не трогает.
+#[test]
+fn a_project_keeps_the_window_of_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("окно проекта");
+    let mut h = with_model(&folder, Look::Legacy);
+    throw(&mut h, &folder.file(MODEL));
+    accessory(&mut h, &folder, "первый.x");
+    accessory(&mut h, &folder, "второй.x");
+    step(&mut h);
+    h.state_mut().studio_mut().set_target(Target::Stage);
+    step(&mut h);
+    let path = folder.file("проект.pmm");
+    assert!(h.state_mut().save_project(&path));
+    let mut pmm = stored(&path);
+    let window = |pmm: &mmd_format::pmm::Pmm| {
+        (pmm.layout.panels, pmm.layout.selected_model, pmm.selected_accessory, pmm.playback.scroll, pmm.layout.timeline_width)
+    };
+    assert_eq!((pmm.layout.panels, pmm.layout.camera_mode), ([1; 6], 1));
+    assert_eq!((pmm.layout.selected_model, pmm.selected_accessory), (1, 1), "модель записана, и когда правят камеру");
+    let wide = pmm.layout.timeline_width;
+    assert!((250..1584).contains(&wide), "{wide}");
+
+    pmm.layout.panels = [0, 1, 1, 0, 1, 1];
+    (pmm.playback.frame, pmm.playback.scroll, pmm.layout.timeline_width) = (50, 37, 600);
+    std::fs::write(&path, pmm.to_bytes()).unwrap();
+    for look in [Look::Legacy, Look::Modern] {
+        let mut h = super::window(&folder, vec![path.clone()], &Settings { language: "ru".into(), look, ..Settings::default() });
+        let again = folder.file("ещё.pmm");
+        assert!(h.state_mut().save_project(&again));
+        if look == Look::Modern {
+            assert_eq!(window(&stored(&again)), ([1; 6], 0, 0, 37, 250));
+            continue;
+        }
+        shot_of(&mut h, "окно из проекта");
+        assert_eq!(window(&stored(&again)), ([0, 1, 1, 0, 1, 1], 1, 1, 37, wide), "ширину MMD считает по своей доле окна");
+        click(&mut h, "к модели");
+        let studio = h.state().studio();
+        assert_eq!(studio.target, Target::Model(studio.project.models[1].id), "«к модели» ведёт к сохранённой");
+        // Новый проект раскрывает все панели.
+        assert!(h.state_mut().save_project(&again));
+        run(&mut h, Command::New);
+        click(&mut h, "ОК");
+        assert!(h.state_mut().save_project(&again));
+        assert_eq!(stored(&again).layout.panels, [1; 6]);
+    }
+}
+
+/// MMD сравнивает имя в файле с именем модели целиком и спрашивает о любом другом.
+#[test]
+fn a_motion_of_another_model_is_asked_about() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("чужое движение");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::Register);
+    let path = folder.file("движение.vmd");
+    answer(&mut h, &path);
+    run(&mut h, Command::SaveMotion);
+    let own = mmd_format::vmd::Vmd::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    let camera = mmd_format::vmd::CameraKey {
+        frame: 3,
+        distance: -45.0,
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+        interpolation: [20; 24],
+        fov: 30,
+        orthographic: 0,
+    };
+    for (name, lonely, text) in [
+        ("образец", false, None),
+        ("образ", false, Some("Это движение сделано для «образ»")),
+        ("", false, Some("Это движение сделано для «»")),
+        ("カメラ・照明", false, Some("Это движение камеры и света!")),
+        ("другая", true, Some("Это движение сделано для «другая»")),
+    ] {
+        let mut vmd = own.clone();
+        vmd.model_name = mmd_format::text::encode_sjis(name, 20);
+        vmd.model_name.resize(20, 0);
+        if lonely {
+            (vmd.bones, vmd.cameras) = (Vec::new(), Some(vec![camera]));
+        }
+        std::fs::write(&path, vmd.to_bytes()).unwrap();
+        throw(&mut h, &path);
+        assert_eq!(says(&h, "Это движение"), text.is_some(), "{name}");
+        if let Some(text) = text {
+            assert!(says(&h, text), "{text}");
+            click(&mut h, "ОК");
+        }
+        step(&mut h);
+    }
+    assert!(h.state().studio().project.camera.get(3).is_none(), "в модель ключи камеры не попадают");
+}
+
+/// Ключей силы тяжести в движении камеры нет: когда выбраны только они, MMD просит выбрать ключи.
+#[test]
+fn gravity_keys_alone_are_not_a_motion() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("одна тяжесть");
+    let mut h = with_model(&folder, Look::Legacy);
+    let studio = h.state_mut().studio_mut();
+    studio.set_target(Target::Stage);
+    studio.clear_key_selection();
+    studio.register_gravity();
+    assert!(studio.has_selected_keys());
+    let path = folder.file("камера.vmd");
+    answer(&mut h, &path);
+    run(&mut h, Command::SaveMotion);
+    assert!(says(&h, "Движение сохраняется только из выбранных ключей.") && !path.exists());
+}
+
+/// Новый фон MMD растягивает во всю ширину, даже если он не помещается по высоте.
+#[test]
+fn a_new_background_takes_the_whole_width() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("фон во всю ширину");
+    for look in [Look::Legacy, Look::Modern] {
+        let mut h = with_model(&folder, look);
+        h.state_mut().studio_mut().project.settings.size = [640, 360];
+        step(&mut h);
+        let path = folder.file("фон.png");
+        image::RgbImage::from_pixel(200, 400, image::Rgb([200, 0, 0])).save(&path).unwrap();
+        throw(&mut h, &path);
+        let back = h.state().studio().project.settings.picture.clone();
+        shot_of(&mut h, &format!("фон-{look:?}"));
+        if look == Look::Modern {
+            assert_eq!((back.x, back.y, back.scale), (460, 0, 1.8));
+            continue;
+        }
+        let size = h.state().picture().unwrap().size();
+        let y = ((size.y / 2.0).trunc() - 400.0 * size.x / 200.0 / 2.0) as i32;
+        assert_eq!((back.x, back.y, back.scale), (0, y, 6.4));
+        assert!(y < 0);
+    }
+}

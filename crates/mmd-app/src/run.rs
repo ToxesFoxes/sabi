@@ -513,7 +513,13 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                 Some(m) => mmd_scene::model_vmd(m),
                 None => mmd_scene::camera_vmd(&app.studio.project),
             };
-            let Some(vmd) = vmd else { return };
+            // Ключей силы тяжести и аксессуаров в движении не бывает: выбраны только они — для MMD не выбрано ничего.
+            let Some(vmd) = vmd else {
+                if legacy {
+                    app.inform(t!("сохранить движение"), t!("Движение сохраняется только из выбранных ключей.\nВыберите ключи."));
+                }
+                return;
+            };
             if let Some(path) = app.pick_new("vmd", t!("сохранить движение"), "motion.vmd", &["vmd"])
                 && let Err(e) = mmd_format::write_file(&path, &vmd.to_bytes())
             {

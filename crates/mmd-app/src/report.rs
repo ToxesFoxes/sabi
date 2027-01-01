@@ -63,8 +63,7 @@ fn now(app: &App) -> Draft {
 
     let places = files.places();
     let name = app.path.as_deref().map_or_else(|| "scene".to_owned(), stem);
-    let mut pmm = project.to_pmm_with(app.studio.at(), app.studio.target, &|p| places.relative(p));
-    pmm.playback.bone_tool = app.view.tool.number();
+    let pmm = app.pmm(&|p| places.relative(p));
     effects(&mut emm, &mut |path| *path = beside(&places, path));
     emm.objects.iter_mut().for_each(|(_, path)| *path = beside(&places, path));
     let mut scene = vec![(format!("{name}.pmm"), pmm.to_bytes()), (format!("{name}.emm"), write_emm(&emm))];

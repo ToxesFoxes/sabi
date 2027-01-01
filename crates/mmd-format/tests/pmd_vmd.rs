@@ -367,6 +367,27 @@ fn vmd_survives_writing_and_reading() {
     }
 }
 
+/// Ключ камеры первого вида короче: одна кривая на всё и никакого угла обзора. Теней и IK там нет.
+#[test]
+fn the_first_format_has_short_camera_keys() {
+    let second = Vmd { bones: Vec::new(), morphs: Vec::new(), shadows: None, ik: None, ..sample_vmd() };
+    let mut bytes = b"Vocaloid Motion Data file\0\0\0\0\0model\0\0\0\0\0".to_vec();
+    bytes.extend([0; 8]);
+    let data = second.to_bytes();
+    let camera = 50 + 8;
+    bytes.extend(&data[camera..camera + 4 + 32]);
+    bytes.extend([10, 20, 30, 40]);
+    bytes.extend(&data[camera + 4 + 61..]);
+    bytes.extend(b"tail");
+    let first = Vmd::from_bytes(&bytes).unwrap();
+    let key = &first.cameras.as_ref().unwrap()[0];
+    let curves: Vec<u8> = [10, 20, 30, 40].repeat(6);
+    let same = CameraKey { interpolation: curves.try_into().unwrap(), fov: 45, ..second.cameras.as_ref().unwrap()[0] };
+    assert_eq!(*key, same);
+    assert_eq!((&first.lights, &first.shadows, &first.ik), (&second.lights, &None, &None));
+    assert_eq!(first.to_bytes(), bytes);
+}
+
 #[test]
 fn damaged_vmd_files_are_rejected_without_panicking() {
     let bytes = sample_vmd().to_bytes();

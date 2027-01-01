@@ -17,6 +17,8 @@ pub struct Timeline {
     pub first: f32,
     /// Поставить этот кадр посередине.
     centre: Option<f32>,
+    /// Ширина шкалы прежнего вида в точках, пока картинка стоит рядом с ней.
+    pub wide: i32,
     /// Начало рамки: строка и кадр.
     from: Option<(usize, u32)>,
     /// Сдвиг выбранных ключей мышью: с какого кадра взяли и на сколько уже сдвинули.
@@ -96,6 +98,7 @@ impl Default for Timeline {
             row: 0.0,
             first: 0.0,
             centre: None,
+            wide: 250,
             from: None,
             moving: None,
             last: None,

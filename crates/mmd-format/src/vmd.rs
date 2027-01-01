@@ -181,22 +181,25 @@ impl Vmd {
         if c.at_end() {
             return Ok(vmd);
         }
-        vmd.cameras = Some(list(&mut c, "камера", 61, |c| {
-            Ok(CameraKey {
-                frame: c.u32()?,
-                distance: c.f32()?,
-                position: c.floats()?,
-                rotation: c.floats()?,
-                interpolation: c.array()?,
-                fov: c.u32()?,
-                orthographic: c.u8()?,
-            })
+        let second = vmd.is_second();
+        vmd.cameras = Some(list(&mut c, "камера", if second { 61 } else { 36 }, |c| {
+            let (frame, distance, position, rotation) = (c.u32()?, c.f32()?, c.floats()?, c.floats()?);
+            let (interpolation, fov, orthographic) = if second {
+                (c.array()?, c.u32()?, c.u8()?)
+            } else {
+                // Первый вид знал одну кривую на всё, а угла обзора у него не было: MMD берёт 45°.
+                let curve: [u8; 4] = c.array()?;
+                (std::array::from_fn(|i| curve[i % 4]), 45, 0)
+            };
+            Ok(CameraKey { frame, distance, position, rotation, interpolation, fov, orthographic })
         })?);
         if c.at_end() {
             return Ok(vmd);
         }
         vmd.lights = Some(list(&mut c, "свет", 28, |c| Ok(LightKey { frame: c.u32()?, color: c.floats()?, direction: c.floats()? }))?);
-        if c.at_end() {
+        if c.at_end() || !second {
+            // Теней и IK в первом виде не бывает: что бы ни шло дальше, MMD этого не читает.
+            vmd.trailing = c.rest().to_vec();
             return Ok(vmd);
         }
         vmd.shadows = Some(list(&mut c, "тень", 9, |c| Ok(ShadowKey { frame: c.u32()?, mode: c.u8()?, distance: c.f32()? }))?);
@@ -240,9 +243,13 @@ impl Vmd {
             s.f32(k.distance);
             s.floats(&k.position);
             s.floats(&k.rotation);
-            s.bytes(&k.interpolation);
-            s.u32(k.fov);
-            s.u8(k.orthographic);
+            if self.is_second() {
+                s.bytes(&k.interpolation);
+                s.u32(k.fov);
+                s.u8(k.orthographic);
+            } else {
+                s.bytes(&k.interpolation[..4]);
+            }
         }
         let Some(lights) = &self.lights else { return s.0 };
         s.u32(lights.len() as u32);
@@ -250,6 +257,10 @@ impl Vmd {
             s.u32(k.frame);
             s.floats(&k.color);
             s.floats(&k.direction);
+        }
+        if !self.is_second() {
+            s.bytes(&self.trailing);
+            return s.0;
         }
         let Some(shadows) = &self.shadows else { return s.0 };
         s.u32(shadows.len() as u32);

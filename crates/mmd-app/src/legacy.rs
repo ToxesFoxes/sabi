@@ -218,6 +218,9 @@ fn window(app: &mut App, ui: &mut Ui) {
     // Картинка в отдельном окне: разделитель стоит у правого края, и тянуть его нельзя.
     let apart = app.view.separate;
     let l = if apart { w - 3.0 } else { (w * share(app.settings.split, w)).trunc().max(NARROWEST) } - 2.0;
+    if !apart {
+        app.timeline.wide = l as i32 + 2;
+    }
     let mut c = classic(ui, area.min, colors);
     // Сверху фон ровный, книзу темнеет только полоса с панелями.
     let bottom = h - 161.0;
