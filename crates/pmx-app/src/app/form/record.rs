@@ -335,7 +335,11 @@ impl App {
         r.run = Some(Run { target, out, done: 0, whole: frames(&r.plan), fast, names, fps_shown, stop: false });
         (p.fast, p.recording, p.playing) = (r.plan.fps == 60, true, false);
         p.fixed &= p.fix.is_some();
-        self.st().again = true;
+        // Первый кадр считается и до записи, а тела встают по нему.
+        let at = (r.plan.ends[0].max(0) as u32 * 2).min(p.last * 2);
+        self.player_show(at);
+        self.pass_stage(0.0);
+        self.settle_bodies();
     }
 
     /// Записать столько кадров, сколько успеется, не останавливая окно.

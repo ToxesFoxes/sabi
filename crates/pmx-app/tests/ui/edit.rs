@@ -1272,11 +1272,14 @@ fn a_motion_takes_over_bones_and_morphs_without_keys() {
     assert!((x - 1.1).abs() < 1e-3, "{x}");
     assert_eq!((stands(h, 1).0, depth(h)), (0.0, 3.0));
 
-    // Движение выключили: кости остались в последней позе, а морфы снова слушаются ползунков.
+    // Движение выключили: картинка ждёт правки, кости остались в последней позе, а морфы снова слушаются ползунков.
     switch(h, "Движения");
     h.run();
     assert!((stands(h, 0).0 - x).abs() < 1e-3, "{}", stands(h, 0).0);
-    assert_eq!((stands(h, 1).0, depth(h)), (0.0, 5.0));
+    assert_eq!((stands(h, 1).0, depth(h)), (0.0, 3.0));
+    h.state_mut().transform_mut().unwrap().set_morph_weight(2, 0.5);
+    h.run();
+    assert_eq!((stands(h, 1).0, depth(h)), (0.0, 2.5));
     h.state_mut().transform_mut().unwrap().set_morph_weight(2, 0.0);
     h.run();
     assert_eq!(depth(h), 0.0, "морф из движения не застревает");
@@ -1678,4 +1681,184 @@ fn bodies_are_hidden_while_a_fix_is_shown() {
     make_fix(h);
     let [on, off] = pictures(h, "каркасы-фикс");
     assert!(on == off, "с фиксом их нет");
+}
+
+fn hidden(h: &Harness<'_, App>) -> Vec<bool> {
+    h.state().hidden().0.to_vec()
+}
+
+/// Три материала по одной грани, у среднего есть английское имя.
+fn three_materials(name: &str) -> Fixture {
+    Fixture::with(name, |p| {
+        p.materials.push(Material { name: "волосы".into(), name_en: "hair".into(), ..p.materials[1].clone() });
+        p.faces.extend([0, 1, 3]);
+    })
+}
+
+#[test]
+fn hidden_materials_stay_hidden_when_faces_get_a_new_one() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = three_materials("усечение-скрытые");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    view::only_kinds(h, [true, true, false, false, false]);
+    run(h, "Маскировка…");
+    press(h, Role::CheckBox, "0: ткань");
+    assert_eq!(hidden(h), [true, false, false]);
+    h.state_mut().pick_vertices([0, 1, 3]);
+    h.run();
+    run(h, "Усечь в новый материал");
+    answer(h, "Удаление выбранных граней на новый материал?", "Да");
+    assert_eq!(pmx(h).materials.len(), 4);
+    assert_eq!(pmx(h).materials[3].name_en, "hair", "английское имя — от исходного материала");
+    assert_eq!(hidden(h), [true, false, false, false]);
+    assert!(!is_on(h, "0: ткань") && is_on(h, &format!("3: {}", pmx(h).materials[3].name)));
+    undo(h);
+    assert_eq!(hidden(h), [true, false, false]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    h.run();
+    assert_eq!(hidden(h), [true, false, false, false]);
+}
+
+#[test]
+fn a_returned_material_does_not_shift_the_hidden_ones() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = three_materials("отмена-удаления-скрытые");
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Маскировка…");
+    press(h, Role::CheckBox, "2: волосы");
+    h.get_by_role_and_label(Role::ListBoxOption, "0 : ткань").click_secondary();
+    h.run();
+    press(h, Role::Button, "Удалить");
+    press(h, Role::Button, "Да");
+    assert_eq!(hidden(h), [false, true]);
+    undo(h);
+    assert_eq!(hidden(h), [false, false, true]);
+}
+
+/// Отделяют первый материал целиком, а последний скрыт: новый виден, последний — по-прежнему нет.
+#[test]
+fn a_whole_material_is_split_off_and_stays_in_sight() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = three_materials("отделить-целиком");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Маскировка…");
+    press(h, Role::CheckBox, "1: кожа");
+    press(h, Role::CheckBox, "2: волосы");
+    h.state_mut().pick_vertices([0, 1, 2]);
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "0: ткань").click_secondary();
+    h.run();
+    press(h, Role::Button, "Разделить на новый материал");
+    answer(h, "Разбивка выделения в новый материал. Продолжить?", "Да");
+    let found: Vec<_> = pmx(h).materials.iter().map(|m| (m.name.as_str(), m.name_en.as_str(), m.index_count)).collect();
+    assert_eq!(found, [("ткань", "cloth", 0), ("Новый", "cloth", 3), ("кожа", "skin", 3), ("волосы", "hair", 3)]);
+    assert_eq!(hidden(h), [false, false, true, true]);
+    assert!(is_on(h, "1: Новый") && !is_on(h, "3: волосы"));
+}
+
+/// После паузы и перемотки тела продолжают оттуда, где их видно, а не с исходных мест.
+#[test]
+fn resumed_playback_keeps_the_bodies_where_they_are_shown() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-пауза", |p| p.rigid_bodies[1].collision_mask = 0);
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    fn player(h: &mut Harness<'_, App>, act: fn(&mut App)) {
+        act(h.state_mut().player_mut().unwrap());
+    }
+    let head = |h: &Harness<'_, App>| h.state().player().unwrap().posed_bone(1).unwrap()[1];
+    player(h, App::player_start);
+    (0..40).for_each(|_| h.step());
+    let fallen = head(h);
+    assert!(fallen < 4.0, "{fallen}");
+    player(h, App::player_stop);
+    h.run();
+    let paused = head(h);
+    player(h, App::player_start);
+    (0..3).for_each(|_| h.step());
+    let resumed = head(h);
+    assert!(resumed <= paused && resumed > paused - 12.0, "{paused} → {resumed}");
+
+    // Время почти стоит, чтобы движение не кончилось, пока набирают номер кадра.
+    let soon = |h: &mut Harness<'_, App>| {
+        let now = h.ctx.input(|i| i.time);
+        h.input_mut().time = Some(now + 0.02);
+        h.step();
+    };
+    h.get_by_role_and_label(Role::TextInput, "Показанный кадр").focus();
+    soon(h);
+    h.get_by_role_and_label(Role::TextInput, "Показанный кадр").type_text("1");
+    soon(h);
+    h.key_press(Key::Enter);
+    (0..3).for_each(|_| soon(h));
+    assert!(value(h, "Показанный кадр").parse::<u32>().unwrap() < 10, "перемотано");
+    let sought = head(h);
+    assert!(sought <= resumed, "{resumed} → {sought}");
+    h.input_mut().time = None;
+    player(h, App::player_stop);
+}
+
+#[test]
+fn the_physics_window_puts_the_bodies_home_without_touching_the_picture() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("физика-обновить", |_| {});
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    h.state_mut().transform_mut().unwrap().set_pose(0, [5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    h.run();
+    switch(h, "Физика");
+    transform::choose(h, transform::MODE, "Параметры физики...");
+    for reset in [false, true] {
+        transform::next_frame(h, 20);
+        let shown = faller(h);
+        assert!(shown[1] < 50.0, "{shown:?}");
+        if reset {
+            press(h, Role::Button, "Правка");
+            h.key_press(Key::I);
+            h.run();
+            assert_eq!(h.state().transform().unwrap().asked(), Some("Это вызовет сброс физики. Продолжить?"));
+            press(h, Role::Button, "Да");
+        } else {
+            press(h, Role::Button, "Обновить");
+        }
+        h.run();
+        assert_eq!(faller(h), shown, "картинка ждёт следующего расчёта");
+        transform::next_frame(h, 1);
+        let at = faller(h);
+        assert!((at[0] - 20.0).abs() < 1e-3 && at[1] > 59.0 && at[1] < 60.0, "сброс {reset}: {at:?}");
+    }
+}
+
+/// Настройки на паузе только запоминаются: картинка и физика ждут следующего расчёта.
+#[test]
+fn settings_of_a_paused_transform_window_wait_for_the_next_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("пауза-настройки", |_| {});
+    transform::standard_list(&fixture, &[&transform::motion(&fixture, "one.vmd", 3.0)]);
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    switch(h, "Физика");
+    switch(h, "Движения");
+    transform::next_frame(h, 11);
+    let shown = (stands(h, 0), faller(h));
+    assert!((shown.0.0 - 1.0).abs() < 1e-3, "{shown:?}");
+    transform::choose(h, transform::MODE, "Параметры физики...");
+    for way in ["-0.5", "0.5", "1"] {
+        fill(h, "Тяжесть Y", way);
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!((stands(h, 0), faller(h)), shown, "тяжесть {way}");
+    }
+    switch(h, "Движения");
+    h.run();
+    assert_eq!((stands(h, 0), faller(h)), shown, "движение выключено");
+    switch(h, "Физика");
+    h.run();
+    assert_eq!((stands(h, 0), faller(h)), shown, "физика выключена");
 }

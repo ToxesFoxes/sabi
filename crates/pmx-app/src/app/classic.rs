@@ -694,8 +694,11 @@ impl App {
             }
             let name = legacy.then(|| build::fresh(t!("Новый материал"), p.materials.iter().map(|m| m.name.as_str())));
             made = classic::truncate(p, f);
-            if let (Some(at), Some(name)) = (made, name) {
-                p.materials[at].name = name;
+            match (made, name) {
+                (Some(at), Some(name)) => p.materials[at].name = name,
+                // Прежний вид оставляет английское имя исходного материала.
+                (Some(at), None) => p.materials[at].name_en.clear(),
+                _ => {}
             }
         };
         if self.legacy() {

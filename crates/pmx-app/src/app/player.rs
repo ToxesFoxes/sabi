@@ -940,11 +940,26 @@ impl App {
         let end = p.event.as_ref().map_or(p.last, |e| e.count) * 2;
         p.range = [(from.min(to) * 2).min(end), (from.max(to) * 2).min(end)];
         let here = p.frame * 2;
+        let stood = p.next;
         p.next = if p.resume && here < p.range[1] { here } else { p.range[0] };
         (p.clock, p.count) = (1.0, (0, None, 0));
         p.fixed &= p.fix.as_ref().is_some_and(|fix| p.fits(fix, bones));
         p.playing = true;
-        self.st().again = true;
+        if p.event.is_some() {
+            return;
+        }
+        let first = (p.physics && !p.fixed && p.has_motion() && p.next != stood).then_some(p.next);
+        // Кадр, который поставили и ещё не посчитали, остаётся без физики.
+        if !self.st().queue.is_empty() {
+            self.pass_stage(0.0);
+        }
+        self.settle_bodies();
+        // После паузы первый кадр считается вместе с физикой лишний раз, и тела встают уже по нему.
+        if let Some(at) = first {
+            self.player_show(at);
+            self.pass_stage(0.0);
+            self.settle_bodies();
+        }
     }
 
     /// Отдать проигрывателю события плагина. Пойдут они, когда нажмут на запуск.
@@ -976,7 +991,7 @@ impl App {
         p.frame = frame.min(p.last);
         p.next = p.frame * 2;
         if p.playing && !p.fixed {
-            self.st().again = true;
+            self.settle_bodies();
         } else {
             let at = p.next;
             self.player_show(at);

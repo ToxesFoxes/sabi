@@ -263,6 +263,9 @@ pub(crate) struct OpenModel {
     texture_notes: Vec<String>,
     /// Скрытые в 3D-виде материалы.
     pub hidden: Vec<bool>,
+    /// Имена материалов, к которым относится `hidden`. Есть только в прежнем виде: когда материалов стало
+    /// больше или меньше, по ним находят, какие из них были скрыты.
+    hidden_names: Option<Vec<String>>,
     /// Скопированные свойства материала.
     pub material_clip: Option<menus::MaterialClip>,
     /// Кости и веса, которые вид привязки вершин не использует: их помнит форма прежнего вида.
@@ -309,6 +312,27 @@ pub(crate) struct OpenModel {
     serial: u64,
 }
 
+fn material_names(pmx: &Pmx) -> Vec<String> {
+    pmx.materials.iter().map(|m| m.name.clone()).collect()
+}
+
+/// Какие материалы скрыты теперь, если раньше они звались `names`: совпавшие с начала и с конца списка
+/// остаются как были, а появившиеся между ними видны.
+fn carried(hidden: &[bool], names: &[String], pmx: &Pmx) -> Vec<bool> {
+    let now = &pmx.materials;
+    let mut next = vec![false; now.len()];
+    if names.len() != hidden.len() {
+        return next;
+    }
+    let least = names.len().min(now.len());
+    let head = names.iter().zip(now).take_while(|(was, m)| **was == m.name).count();
+    let tail = names.iter().rev().zip(now.iter().rev()).take(least - head).take_while(|(was, m)| **was == m.name).count();
+    next[..head].copy_from_slice(&hidden[..head]);
+    let from = now.len() - tail;
+    next[from..].copy_from_slice(&hidden[hidden.len() - tail..]);
+    next
+}
+
 impl OpenModel {
     /// То же самое для второго 3D-вида: правки одного другого не касаются.
     fn twin(&self, renderer: &Renderer, gpu: &eframe::egui_wgpu::RenderState) -> Self {
@@ -320,6 +344,7 @@ impl OpenModel {
             read_notes: Vec::new(),
             texture_notes: Vec::new(),
             hidden: self.hidden.clone(),
+            hidden_names: self.hidden_names.clone(),
             material_clip: None,
             kept: Default::default(),
             masked: self.masked.clone(),
@@ -363,15 +388,34 @@ impl OpenModel {
         self.read_notes.iter().chain(&self.texture_notes)
     }
 
+    /// Помнить имена материалов, чтобы скрытые оставались скрытыми, сколько бы материалов ни стало.
+    fn follow_names(&mut self, on: bool) {
+        let pmx = self.doc.pmx();
+        if !on {
+            self.hidden_names = None;
+        } else if self.hidden_names.is_none() && self.hidden.len() == pmx.materials.len() {
+            self.hidden_names = Some(material_names(pmx));
+        }
+    }
+
     /// Привести выбор и список скрытых материалов в соответствие с моделью.
     /// После отмены или повтора списки могут стать короче или длиннее, и
     /// номера, запомненные интерфейсом, перестают что-либо значить.
     fn reconcile(&mut self) {
         let pmx = self.doc.pmx();
         // Число материалов изменилось в обход операций со списком:
-        // какие из них были скрыты, уже не восстановить — показываются все.
-        if self.hidden.len() != pmx.materials.len() {
-            self.hidden = vec![false; pmx.materials.len()];
+        // новый вид показывает все, а прежний оставляет скрытыми те, что были скрыты.
+        let count = pmx.materials.len();
+        if self.hidden.len() != count {
+            self.hidden = match &self.hidden_names {
+                Some(names) => carried(&self.hidden, names, pmx),
+                None => vec![false; count],
+            };
+        }
+        if let Some(names) = &mut self.hidden_names
+            && !names.iter().eq(pmx.materials.iter().map(|m| &m.name))
+        {
+            *names = material_names(pmx);
         }
         // Вершин стало больше или меньше: прежние номера ничего не значат.
         if self.vertex_selection.len() != pmx.vertices.len() {

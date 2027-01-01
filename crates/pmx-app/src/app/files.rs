@@ -764,6 +764,7 @@ impl App {
         let vertex_count = pmx.vertices.len();
         self.model = Some(OpenModel {
             hidden: vec![false; pmx.materials.len()],
+            hidden_names: self.legacy().then(|| material_names(&pmx)),
             material_clip: None,
             kept: Default::default(),
             doc: Document::new(pmx, (source_format == ModelFormat::Pmx && !fresh).then(|| path.clone())),

@@ -181,7 +181,8 @@ impl App {
         if masked == model.masked {
             return;
         }
-        // Выбранные грани, у которых вершины остались видны, выбор сохраняют.
+        // Выбранные грани, у которых вершины остались видны, выбор сохраняют. PMX Editor здесь ошибался: номера
+        // углов граней он искал среди номеров видимых вершин, и от выбора оставалась случайная часть.
         let faces = model.own_faces().map(|mut faces| {
             let all = mesh::triangles(p);
             let on = |v: &u32| shown.as_ref().is_none_or(|s| s.get(*v as usize).copied().unwrap_or(false));
@@ -267,7 +268,11 @@ impl App {
 
     /// Держать маску в согласии с моделью и строку материала — с гранями, выбранными в 3D.
     pub(in crate::app) fn follow_mask(&mut self, ctx: &egui::Context) {
-        if !self.legacy() {
+        let legacy = self.legacy();
+        if let Some(model) = &mut self.model {
+            model.follow_names(legacy);
+        }
+        if !legacy {
             return;
         }
         let faces_on = self.view.kinds[1];
@@ -525,6 +530,7 @@ impl App {
             Wish::Follow => return mask.follow ^= true,
             Wish::Sync => return mask.sync ^= true,
             Wish::Weak => mask.weak ^= true,
+            // PMX Editor здесь ошибался: отметки костей пропадали, а маска держалась на прежних.
             Wish::Again => {}
             Wish::FromVertices | Wish::FromFaces | Wish::WithoutFaces => {
                 let faces = if wish == Wish::FromVertices {
@@ -611,12 +617,16 @@ impl App {
         let mut faces = mesh::selected_triangles(p, &model.vertex_selection);
         faces.retain(|n| all[*n].material == Some(at));
         let made = model.doc.edit("Отделить в новый материал", mesh::SECTIONS, |p| {
-            let made = mesh::split_material(p, &faces);
-            made.iter().for_each(|new| t!("Новый").clone_into(&mut p.materials[*new].name));
+            let made = pmx_doc::ops::classic::split_material(p, at, &faces);
+            if let Some(new) = made {
+                t!("Новый").clone_into(&mut p.materials[new].name);
+            }
             made
         });
-        for new in &made {
-            self.form.mask.materials.insert(*new, true);
+        // Новый материал отмечен и виден. PMX Editor здесь ошибался: отметки он возвращал по прежним номерам,
+        // и вместо отделённого показывал последний материал списка.
+        if let Some(new) = made {
+            self.form.mask.materials.insert(new, true);
         }
         model.reconcile();
         self.apply_mask();
