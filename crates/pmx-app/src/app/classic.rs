@@ -650,7 +650,7 @@ impl App {
         }
     }
 
-    /// Имена выбранных тел — по их костям, а соединений — по их второму телу.
+    /// Имена выбранных тел — по их костям, а соединений — по их второму телу. Английские остаются прежними.
     pub(super) fn name_by_links(&mut self, list: List) {
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.get(list).all();
@@ -658,13 +658,13 @@ impl App {
             for i in chosen {
                 if list == List::Bodies {
                     let bone = usize::try_from(p.rigid_bodies[i].bone).ok().and_then(|b| p.bones.get(b));
-                    if let Some(names) = bone.map(|b| (b.name.clone(), b.name_en.clone())) {
-                        (p.rigid_bodies[i].name, p.rigid_bodies[i].name_en) = names;
+                    if let Some(name) = bone.map(|b| b.name.clone()) {
+                        p.rigid_bodies[i].name = name;
                     }
                 } else {
                     let body = usize::try_from(p.joints[i].body_b).ok().and_then(|b| p.rigid_bodies.get(b));
-                    if let Some(names) = body.map(|b| (b.name.clone(), b.name_en.clone())) {
-                        (p.joints[i].name, p.joints[i].name_en) = names;
+                    if let Some(name) = body.map(|b| b.name.clone()) {
+                        p.joints[i].name = name;
                     }
                 }
             }

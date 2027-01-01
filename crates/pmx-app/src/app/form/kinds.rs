@@ -286,6 +286,7 @@ impl App {
     pub(in crate::app) fn fill_frame(&mut self, items: &[FrameItem]) {
         let Some(frame) = self.selected_all(List::Frames).first().copied() else { return };
         self.edit("Добавить в рамку", Sections::FRAMES, |p| p.display_frames[frame].items.extend_from_slice(items));
+        self.form.row.set(None);
     }
 }
 

@@ -66,6 +66,8 @@ pub(super) fn bone(
 ) {
     use super::kinds::Each;
     let chosen = model.selection.bone.all();
+    // Кому достаются ряды чисел: всем выбранным целиком, даже если у первого они такие и были.
+    let each = state.chosen.clone();
     let doc = &mut model.doc;
     let blank = Bone { flags: BoneFlags::empty(), local_x: [0.0; 3], local_z: [0.0; 3], ..Bone::default() };
     let b = index.and_then(|i| doc.pmx().bones.get(i)).cloned().unwrap_or(blank);
@@ -99,7 +101,7 @@ pub(super) fn bone(
     flag(form, doc, (572.0, 11.0, 56.0), t!("За физ."), BoneFlags::AFTER_PHYSICS);
     form.vector(181.0, 45.0, 36.0, t!("Поз.:"));
     if let Some(row) = form.row(t!("Позиция"), &[219.0, 279.0, 339.0], 42.0, 54.0, &b.position, 1.0) {
-        doc.edit("Позиция кости", S, |p| row.put(&mut p.bones[i].position));
+        doc.edit("Позиция кости", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].position)));
     }
     form.label(399.0, 45.0, 24.0, t!("Св.:"));
     flag(form, doc, (424.0, 40.0, 45.0), t!("Вращ."), BoneFlags::ROTATABLE);
@@ -135,7 +137,7 @@ pub(super) fn bone(
     form.tag = tag;
     let row = form.part(!on || !to_bone, |f| f.row(t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &b.tail_offset, 1.0));
     if let Some(row) = row {
-        doc.edit("Хвост кости", S, |p| row.put(&mut p.bones[i].tail_offset));
+        doc.edit("Хвост кости", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].tail_offset)));
     }
     if form.press(374.0, 113.0, 26.0, 19.0, "<<") {
         wishes.push(Wish::BonesEach(Each::Tail));
@@ -167,7 +169,7 @@ pub(super) fn bone(
     form.tag = tag;
     form.on = on && b.flags.contains(BoneFlags::FIXED_AXIS);
     if let Some(row) = form.row(t!("Ось"), &[245.0, 290.0, 335.0], 235.0, 40.0, &b.fixed_axis, 1.0) {
-        doc.edit("Фиксированная ось", S, |p| row.put(&mut p.bones[i].fixed_axis));
+        doc.edit("Фиксированная ось", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].fixed_axis)));
     }
     form.on = on;
     flag(form, doc, (174.0, 261.0, 68.0), t!("Локал. ось"), BoneFlags::LOCAL_AXES);
@@ -178,11 +180,11 @@ pub(super) fn bone(
     form.vector(247.0, 267.0, 18.0, "X :");
     let xs = [266.0, 314.0, 362.0];
     if let Some(row) = form.row(t!("Ось X"), &xs, 264.0, 42.0, &b.local_x, 1.0) {
-        doc.edit("Локальная ось X", S, |p| row.put(&mut p.bones[i].local_x));
+        doc.edit("Локальная ось X", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].local_x)));
     }
     form.vector(247.0, 288.0, 18.0, "Z :");
     if let Some(row) = form.row(t!("Ось Z"), &xs, 285.0, 42.0, &b.local_z, 1.0) {
-        doc.edit("Локальная ось Z", S, |p| row.put(&mut p.bones[i].local_z));
+        doc.edit("Локальная ось Z", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].local_z)));
     }
     form.on = on;
     flag(form, doc, (426.0, 279.0, 62.0), t!("Внешний"), BoneFlags::EXTERNAL_PARENT);
@@ -715,12 +717,6 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
     form.idle = idle;
 }
 
-/// Цвета костей или морфов в выпадающем списке.
-fn tints(p: &Pmx, items: &[FrameItem]) -> Vec<Color32> {
-    let bones = pmx_doc::ops::bone_kind::kinds(p);
-    items.iter().map(|i| super::kinds::of_item(p, &bones, *i)[0].unwrap_or(Color32::WHITE)).collect()
-}
-
 pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>, wishes: &mut Vec<Wish>) {
     let s = Sections::FRAMES;
     let doc = &mut model.doc;
@@ -779,14 +775,14 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         pick(&mut state.row, n, count, modifiers);
         state.focus = Focus::Rows;
     }
-    let mut pasted: Vec<FrameItem> = Vec::new();
+    let mut pasted = None;
     match asked.filter(|a| on && can.contains(a)) {
         Some(RowAct::Do(what)) => action = Some(what),
         Some(RowAct::All) => state.row.set_many(0..count, state.row.primary()),
         Some(RowAct::Numbers) => {
-            // Кости и морфы — разные списки: копируются номера того, что выбрано первым.
+            // Кости и морфы — разные списки: копируются номера тех, кого выбрано больше, а поровну — костей.
             let chosen: Vec<FrameItem> = state.row.all().into_iter().map(|n| f.items[n]).collect();
-            let of_morphs = matches!(chosen.first(), Some(FrameItem::Morph(_)));
+            let of_morphs = chosen.iter().filter(|i| matches!(i, FrameItem::Morph(_))).count() * 2 > chosen.len();
             let number = |item: &FrameItem| match *item {
                 FrameItem::Morph(m) if of_morphs => Some(m),
                 FrameItem::Bone(b) if !of_morphs => Some(b),
@@ -795,12 +791,7 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
             let numbers = chosen.iter().filter_map(number).collect();
             copy_numbers(form, state, if of_morphs { List::Morphs } else { List::Bones }, numbers);
         }
-        Some(RowAct::Paste) => {
-            if let Some((list, all)) = copied {
-                let item = |n: usize| if list == List::Morphs { FrameItem::Morph(n as i32) } else { FrameItem::Bone(n as i32) };
-                pasted = all.into_iter().map(item).filter(|new| !f.items.contains(new)).collect();
-            }
-        }
+        Some(RowAct::Paste) => pasted = copied,
         None => {}
     }
     form.dx = dx;
@@ -817,8 +808,10 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
             *used = true;
         }
     }
-    let kind_fits = |m: &Morph| state.by_kind.is_none_or(|k| usize::from(m.offsets.kind_byte()) == k);
-    let panel_fits = |m: &Morph| state.by_panel.is_none_or(|k| usize::from(m.panel.to_byte()) == k + 1);
+    // Отбирает только отмеченная маска, в которой уже что-то выбрано.
+    let ([kind_on, panel_on], [kind, panel]) = (state.masks, state.masked);
+    let kind_fits = |m: &Morph| !kind_on || kind.is_none_or(|k| usize::from(m.offsets.kind_byte()) == k);
+    let panel_fits = |m: &Morph| !panel_on || panel.is_none_or(|k| usize::from(m.panel.to_byte()) == k + 1);
     let free_morphs: Vec<usize> =
         (0..morphs.len()).filter(|i| !morphs[*i] && kind_fits(&p.morphs[*i]) && panel_fits(&p.morphs[*i])).collect();
     let shows = |b: &Bone| {
@@ -828,18 +821,22 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let morph_names: Vec<String> = free_morphs.iter().map(|i| format!("{i} : {}", p.morphs[*i].name)).collect();
     let bone_names: Vec<String> = free_bones.iter().map(|i| format!("{i} : {}", p.bones[*i].name)).collect();
 
-    let mut add = pasted;
+    // И скопированное вставляется так же: то, что уже стоит в какой-нибудь рамке, пропускается.
+    let mut add: Vec<FrameItem> = match pasted {
+        Some((List::Morphs, all)) => all.iter().filter(|n| morphs.get(**n) == Some(&false)).map(|n| FrameItem::Morph(*n as i32)).collect(),
+        Some((_, all)) => all.iter().filter(|n| bones.get(**n) == Some(&false)).map(|n| FrameItem::Bone(*n as i32)).collect(),
+        None => Vec::new(),
+    };
     let all = form.c.ui.input(|i| i.modifiers.command);
     form.label(393.0, 41.0, 46.0, t!("Морф:"));
     // Сначала ничего не выбрано, а после добавления в списке стоит следующий.
     let mut push = |hit: bool, free: &[FrameItem], now: Option<usize>| match (hit, now) {
-        (true, _) if all && !free.is_empty() => wishes.push(Wish::FillFrame(free.to_vec())),
+        (true, Some(_)) if all => wishes.push(Wish::FillFrame(free.to_vec())),
         (true, Some(n)) => add = vec![free[n]],
         _ => {}
     };
     let free: Vec<FrameItem> = free_morphs.iter().map(|m| FrameItem::Morph(*m as i32)).collect();
-    state.add_morph = state.add_morph.filter(|_| !free.is_empty()).map(|n| n.min(free.len() - 1));
-    form.c.tints = tints(p, &free);
+    state.add_morph = state.add_morph.filter(|n| *n < free.len());
     if let Some(v) = form.combo(t!("Морф в рамку"), 441.0, 38.0, 127.0, &morph_names, state.add_morph) {
         state.add_morph = Some(v);
     }
@@ -847,24 +844,21 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     push(hit, &free, state.add_morph);
     form.on = on;
     form.group(393.0, 67.0, 240.0, 82.0, t!("Морф - выбор по маске"));
-    for (y, title, list, chosen) in
-        [(88.0, t!("Тип:"), titles(&KINDS), &mut state.by_kind), (117.0, t!("Группа:"), titles(&PANELS), &mut state.by_panel)]
+    // Списки открыты и без галочки, а выбранное в них помнится. Видов после UV4 в этой маске не было.
+    for (n, (y, title, list)) in [(88.0, t!("Тип:"), titles(&KINDS[..8])), (117.0, t!("Группа:"), titles(&PANELS))].into_iter().enumerate()
     {
-        if form.check(409.0, y + 2.0, 76.0, title, chosen.is_some()) {
-            *chosen = if chosen.is_some() { None } else { Some(0) };
+        if form.check(409.0, y + 2.0, 76.0, title, state.masks[n]) {
+            state.masks[n] ^= true;
         }
-        form.on = chosen.is_some();
-        if let Some(v) = form.combo(&t!("Маска: {}", title), 490.0, y, 137.0, &list, *chosen) {
-            *chosen = Some(v);
+        if let Some(v) = form.combo(&t!("Маска: {}", title), 490.0, y, 137.0, &list, state.masked[n]) {
+            state.masked[n] = Some(v);
         }
-        form.on = on;
     }
     // У системной рамки с морфами костей не бывает.
     form.on = on && !faces_only;
     form.label(395.0, 173.0, 44.0, t!("Кость:"));
     let free: Vec<FrameItem> = free_bones.iter().map(|b| FrameItem::Bone(*b as i32)).collect();
-    state.add_bone = state.add_bone.filter(|_| !free.is_empty()).map(|n| n.min(free.len() - 1));
-    form.c.tints = tints(p, &free);
+    state.add_bone = state.add_bone.filter(|n| *n < free.len());
     if let Some(v) = form.combo(t!("Кость в рамку"), 441.0, 170.0, 127.0, &bone_names, state.add_bone) {
         state.add_bone = Some(v);
     }
@@ -885,7 +879,7 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
     if !add.is_empty() {
         doc.edit("Добавить в рамку", s, |p| p.display_frames[i].items.extend(add));
-        state.row.set(Some(count));
+        state.row.set(None);
     }
 }
 

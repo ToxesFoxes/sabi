@@ -700,7 +700,11 @@ impl App {
             List::SoftBodies => (t!("мягкое тело"), t!("мягкие тела")),
         };
         let selected = model.selection.get(list).primary();
-        let chosen = model.selection.get(list).all();
+        let mut chosen = model.selection.get(list).all();
+        // Системные рамки PMX Editor при удалении пропускал.
+        if legacy && (list, action) == (List::Frames, ListAction::Remove) {
+            chosen.retain(|i| !model.doc.pmx().display_frames[*i].special);
+        }
         let what = if chosen.len() > 1 { several } else { one };
         let len = list.len(model.doc.pmx());
         let sections = list.sections();
@@ -763,6 +767,7 @@ impl App {
                 let grouped = list == List::Morphs && self.settings.groups_morphs();
                 let groups = grouped.then(|| morph_groups(model.doc.pmx()));
                 let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| match &groups {
+                    _ if legacy && list == List::Frames => ops::classic::move_frames(p, &chosen, up || action == ListAction::Top, edge),
                     _ if legacy => ops::move_block(p, list, &chosen, up || action == ListAction::Top, edge),
                     _ if edge => ops::move_to_edge(p, list, &chosen, action == ListAction::Top),
                     Some(groups) => ops::move_grouped(p, list, &chosen, groups, up),

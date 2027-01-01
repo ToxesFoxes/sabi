@@ -49,6 +49,8 @@ fn axes(form: &Form<'_>, xs: &[f32], y: f32) {
 
 pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>) {
     let s = Sections::BODIES;
+    // Ряды чисел достаются всем выбранным целиком, даже если у первого они такие и были.
+    let each = state.chosen.clone();
     let doc = &mut model.doc;
     let blank = RigidBody { size: [0.0; 3], mass: 0.0, linear_damping: 0.0, angular_damping: 0.0, friction: 0.0, ..RigidBody::default() };
     let b = index.and_then(|i| doc.pmx().rigid_bodies.get(i)).cloned().unwrap_or(blank);
@@ -112,18 +114,18 @@ pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
         cells.push(Cell { name: t!("Размер {}", n + 1), at: (x, 123.0, 80.0), value: b.size[n], on: true });
     }
     if let Some(row) = form.cells(&cells, 1.0, &number) {
-        doc.edit("Размер тела", s, |p| row.put(&mut p.rigid_bodies[i].size));
+        doc.edit("Размер тела", s, |p| each.iter().for_each(|i| row.put(&mut p.rigid_bodies[*i].size)));
     }
     let xs = [402.0, 483.0, 564.0];
     axes(form, &xs, 149.0);
     axes(form, &xs, 174.0);
     form.vector(347.0, 152.0, 41.0, t!("Поз.:"));
     if let Some(row) = form.row(t!("Позиция"), &xs, 149.0, 62.0, &b.position, 1.0) {
-        doc.edit("Позиция тела", s, |p| row.put(&mut p.rigid_bodies[i].position));
+        doc.edit("Позиция тела", s, |p| each.iter().for_each(|i| row.put(&mut p.rigid_bodies[*i].position)));
     }
     form.vector(347.0, 177.0, 41.0, t!("Вращ.:"));
     if let Some(row) = form.row_as(t!("Поворот"), &xs, 174.0, 62.0, &b.rotation, DEGREES, &|v| rounded(v, 2, 4)) {
-        doc.edit("Поворот тела", s, |p| row.put(&mut p.rigid_bodies[i].rotation));
+        doc.edit("Поворот тела", s, |p| each.iter().for_each(|i| row.put(&mut p.rigid_bodies[*i].rotation)));
     }
 
     form.group(337.0, 205.0, 296.0, 97.0, t!("Параметры физики"));
@@ -230,7 +232,7 @@ fn help() -> String {
 
 pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>, wishes: &mut Vec<Wish>) {
     let s = Sections::JOINTS;
-    let all = model.selection.joint.all();
+    let each = state.chosen.clone();
     let doc = &mut model.doc;
     let j = index.and_then(|i| doc.pmx().joints.get(i)).cloned().unwrap_or_default();
     let i = index.unwrap_or(0);
@@ -265,28 +267,38 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     axes(form, &xs, 117.0);
     form.vector(188.0, 94.0, 40.0, t!("Поз.:"));
     if let Some(row) = form.row(t!("Позиция"), &xs, 91.0, 67.0, &j.position, 1.0) {
-        doc.edit("Позиция соединения", s, |p| row.put(&mut p.joints[i].position));
+        doc.edit("Позиция соединения", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].position)));
     }
     form.vector(188.0, 120.0, 40.0, t!("Вращ.:"));
     if let Some(row) = form.row(t!("Поворот"), &xs, 117.0, 67.0, &j.rotation, DEGREES) {
-        doc.edit("Поворот соединения", s, |p| row.put(&mut p.joints[i].rotation));
+        doc.edit("Поворот соединения", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].rotation)));
     }
     let bones = numbered(doc.pmx().bones.iter().map(|b| b.name.as_str()));
-    state.joint_bone = state.joint_bone.min(bones.len().saturating_sub(1));
-    if let Some(v) = form.combo(t!("Кость для привязки"), 508.0, 71.0, 125.0, &bones, (!bones.is_empty()).then_some(state.joint_bone))
-    {
-        state.joint_bone = v;
+    state.joint_bone = state.joint_bone.filter(|b| *b < bones.len());
+    if let Some(v) = form.combo(t!("Кость для привязки"), 508.0, 71.0, 125.0, &bones, state.joint_bone) {
+        state.joint_bone = Some(v);
     }
-    if form.press(508.0, 93.0, 125.0, 23.0, t!("← Позиция кости")) {
-        let place = doc.pmx().bones.get(state.joint_bone).map(|b| b.position);
-        doc.edit("Позиция соединения", s, |p| p.joints[i].position = place.unwrap_or(j.position));
+    // Пока кость не выбрана, кнопка ничего не делает.
+    if form.press(508.0, 93.0, 125.0, 23.0, t!("← Позиция кости"))
+        && let Some(place) = state.joint_bone.map(|b| doc.pmx().bones[b].position)
+    {
+        doc.edit("Позиция соединения", s, |p| each.iter().for_each(|i| p.joints[*i].position = place));
     }
     let look = if on { look(j.kind) } else { look(JointKind::Spring6Dof) };
     form.part(look.direction, |form| {
         form.label(503.0, 123.0, 50.0, t!("←Напр."));
         let directions = ["-", "X", "-X", "Y", "-Y", "Z", "-Z"].map(str::to_owned);
-        if let Some(v) = form.combo(t!("Направление оси"), 556.0, 120.0, 77.0, &directions, Some(0)).filter(|v| *v > 0) {
-            doc.edit("Поворот соединения", s, |p| p.joints[i].rotation = facing(j.kind, v).map(|a| a / DEGREES));
+        if let Some(v) = form.combo(t!("Направление оси"), 556.0, 120.0, 77.0, &directions, state.joint_axis) {
+            state.joint_axis = Some(v);
+            if v > 0 {
+                // У каждого вида привязки своя рабочая ось.
+                form.settled = true;
+                doc.edit("Поворот соединения", s, |p| {
+                    for i in &each {
+                        p.joints[*i].rotation = facing(p.joints[*i].kind, v).map(|a| a / DEGREES);
+                    }
+                });
+            }
         }
     });
 
@@ -315,19 +327,22 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
             let written = |v: f32| if n == 0 { number(v) } else { rounded(v, 2, 4) };
             if let Some(row) = form.cells(&cells, scale, &written) {
                 doc.edit(label, s, |p| {
-                    let j = &mut p.joints[i];
-                    let (a, b) =
-                        if n == 0 { (&mut j.linear_lower, &mut j.linear_upper) } else { (&mut j.angular_lower, &mut j.angular_upper) };
-                    let mut pair = [a[axis], b[axis]];
-                    row.put(&mut pair);
-                    (a[axis], b[axis]) = (pair[0], pair[1]);
+                    for i in &each {
+                        let j = &mut p.joints[*i];
+                        let (a, b) =
+                            if n == 0 { (&mut j.linear_lower, &mut j.linear_upper) } else { (&mut j.angular_lower, &mut j.angular_upper) };
+                        let mut pair = [a[axis], b[axis]];
+                        row.put(&mut pair);
+                        (a[axis], b[axis]) = (pair[0], pair[1]);
+                    }
                 });
             }
         }
     }
     if form.press(526.0, 226.0, 100.0, 23.0, t!("Сбросить ↑")) {
+        form.settled = true;
         doc.edit("Сбросить пределы", s, |p| {
-            for i in &all {
+            for i in &each {
                 let j = &mut p.joints[*i];
                 (j.angular_lower, j.angular_upper) = ([0.0; 3], [0.0; 3]);
                 // У конуса в сдвиге по X и Z лежат его собственные параметры.
@@ -343,18 +358,19 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     axes(form, &xs, 269.0);
     form.vector(188.0, 247.0, 40.0, look.spring[0]);
     if let Some(row) = form.row(t!("Упругость сдвига"), &xs, 244.0, 67.0, &j.linear_spring, 1.0) {
-        doc.edit("Пружина сдвига", s, |p| row.put(&mut p.joints[i].linear_spring));
+        doc.edit("Пружина сдвига", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].linear_spring)));
     }
     form.vector(188.0, 272.0, 40.0, look.spring[1]);
     // У конуса здесь углы, к которым тянет мотор.
     let scale = if j.kind == JointKind::ConeTwist { DEGREES } else { 1.0 };
     if let Some(row) = form.row(t!("Упругость вращения"), &xs, 269.0, 67.0, &j.angular_spring, scale) {
-        doc.edit("Пружина поворота", s, |p| row.put(&mut p.joints[i].angular_spring));
+        doc.edit("Пружина поворота", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].angular_spring)));
     }
     (form.on, form.idle) = (on, idle);
     if form.press(510.0, 255.0, 116.0, 23.0, t!("← Сбросить")) {
+        form.settled = true;
         doc.edit("Сбросить параметры", s, |p| {
-            for i in &all {
+            for i in &each {
                 let j: &mut Joint = &mut p.joints[*i];
                 match j.kind {
                     JointKind::ConeTwist => {
@@ -389,7 +405,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     let b = index.and_then(|i| model.doc.pmx().soft_bodies.get(i)).cloned().unwrap_or(blank);
     let i = index.unwrap_or(0);
     let on = form.on;
-    let several = model.selection.soft_body.all();
+    let each = state.chosen.clone();
     let doc = &mut model.doc;
     form.label(186.0, 17.0, 72.0, t!("Имя:"));
     let english = state.english;
@@ -438,10 +454,10 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     let count = b.anchors.len();
     state.row.truncate(count);
     let main = state.row.primary();
-    let bodies = numbered(doc.pmx().rigid_bodies.iter().map(|b| b.name.as_str()));
+    let bodies = choices(doc.pmx().rigid_bodies.iter().map(|b| b.name.as_str()));
     let text = |n: usize| {
         let a = &b.anchors[n];
-        let name = item(&doc.pmx().rigid_bodies, a.rigid_body).map_or("", |b| &b.name);
+        let name = or_dash(item(&doc.pmx().rigid_bodies, a.rigid_body).map(|b| b.name.as_str()).filter(|n| !n.is_empty()));
         format!("{n} : {}{} - {}", if a.near { "[N] " } else { "" }, name, a.vertex)
     };
     let rows = Rows {
@@ -466,8 +482,8 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         pick(&mut state.row, n, count, modifiers);
         state.focus = Focus::Rows;
         let a = &b.anchors[n];
-        (state.anchor_body, state.anchor_vertex) = (a.rigid_body.max(0) as usize, a.vertex as usize);
-        state.anchor_near = a.near;
+        state.anchor_body = usize::try_from(a.rigid_body).map_or(Some(0), |b| Some(b + 1));
+        (state.anchor_vertex, state.anchor_near) = (a.vertex.to_string(), a.near);
         wishes.push(Wish::Soft(soft::Ask::Anchor(*a)));
     }
     let asked = asked.filter(|a| on && can.contains(a));
@@ -482,14 +498,14 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         skeleton::follow(&mut state.row, &order);
     }
     form.label(459.0, 93.0, 38.0, t!("Кркс:"));
-    state.anchor_body = state.anchor_body.min(bodies.len().saturating_sub(1));
-    if let Some(v) = form.combo(t!("Каркас анкера"), 499.0, 90.0, 122.0, &bodies, (!bodies.is_empty()).then_some(state.anchor_body))
-    {
-        state.anchor_body = v;
+    state.anchor_body = state.anchor_body.filter(|b| *b < bodies.len());
+    if let Some(v) = form.combo(t!("Каркас анкера"), 499.0, 90.0, 122.0, &bodies, state.anchor_body) {
+        state.anchor_body = Some(v);
     }
     form.label(497.0, 120.0, 56.0, t!("Вершина:"));
-    if let Some(v) = form.int(t!("Вершина анкера"), 556.0, 117.0, 65.0, state.anchor_vertex as i32) {
-        state.anchor_vertex = v.max(0) as usize;
+    let (rect, live) = (form.at(556.0, 117.0, 65.0, 20.0), form.live());
+    if let Some(v) = form.c.field_aligned(t!("Вершина анкера"), rect, &state.anchor_vertex, live, Align2::RIGHT_CENTER) {
+        state.anchor_vertex = v;
     }
     if form.check(495.0, 145.0, 60.0, t!("Ближн."), state.anchor_near) {
         state.anchor_near ^= true;
@@ -497,21 +513,33 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     if form.press(556.0, 141.0, 65.0, 23.0, t!("Прим. ↑"))
         && let Some(v) = vertices.first()
     {
-        state.anchor_vertex = *v;
+        state.anchor_vertex = v.to_string();
     }
-    let anchor = SoftBodyAnchor { rigid_body: state.anchor_body as i32, vertex: state.anchor_vertex as u32, near: state.anchor_near };
-    let fits = !bodies.is_empty() && state.anchor_vertex < doc.pmx().vertices.len();
-    form.on = on && fits;
-    if form.press(451.0, 115.0, 43.0, 23.0, t!("Доб.")) {
-        doc.edit("Привязать вершины к телу", s, |p| p.soft_bodies[i].anchors.push(anchor));
-        state.row.set(Some(count));
+    // Кнопки доступны всегда, но без тела или с неверным номером вершины ничего не делают.
+    let vertex = state.anchor_vertex.trim().parse::<u32>().ok().filter(|v| (*v as usize) < doc.pmx().vertices.len());
+    let body = state.anchor_body.and_then(|b| b.checked_sub(1));
+    let anchor = body.zip(vertex).map(|(b, vertex)| SoftBodyAnchor { rigid_body: b as i32, vertex, near: state.anchor_near });
+    if form.press(451.0, 115.0, 43.0, 23.0, t!("Доб."))
+        && let Some(anchor) = anchor
+    {
+        doc.edit("Привязать вершины к телу", s, |p| {
+            for i in &each {
+                p.soft_bodies[*i].anchors.push(anchor);
+                softbody::tidy_anchors(&mut p.soft_bodies[*i]);
+            }
+        });
+        state.row.set(None);
     }
-    form.on = on && fits && main.is_some();
-    if form.press(451.0, 142.0, 43.0, 23.0, t!("Обн.")) {
-        let rows = state.row.all();
-        doc.edit("Привязать вершины к телу", s, |p| rows.iter().for_each(|n| p.soft_bodies[i].anchors[*n] = anchor));
+    let rows = state.row.all();
+    if form.press(451.0, 142.0, 43.0, 23.0, t!("Обн."))
+        && let (Some(anchor), false) = (anchor, rows.is_empty())
+    {
+        doc.edit("Привязать вершины к телу", s, |p| {
+            let b = &mut p.soft_bodies[i];
+            rows.iter().for_each(|n| b.anchors[*n] = anchor);
+            softbody::tidy_anchors(b);
+        });
     }
-    form.on = on;
 
     form.group(336.0, 176.0, 292.0, 80.0, t!("Pin Вершины"));
     let pins: Vec<String> = b.pins.iter().map(u32::to_string).collect();
@@ -522,33 +550,35 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     }
     let shown = state.soft.typed.clone().unwrap_or_else(|| pins.join(","));
     if let Some(typed) = form.area(t!("Закреплённые вершины"), rect, &shown) {
-        if typed.contains('\n') {
+        if form.c.ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            // Перевод строки от самого Enter мог попасть в середину числа.
             let total = doc.pmx().vertices.len() as u32;
-            let numbers = typed.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok());
-            let next: Vec<u32> = numbers.filter(|v| *v < total).collect();
-            doc.edit("Закрепить вершины", s, |p| p.soft_bodies[i].pins = next);
+            let text = typed.replace(['\r', '\n'], "");
+            let next: Vec<u32> = text.split(',').filter_map(|n| n.trim().parse().ok()).filter(|v| *v < total).collect();
+            doc.edit("Закрепить вершины", s, |p| {
+                for i in &each {
+                    p.soft_bodies[*i].pins.clone_from(&next);
+                    softbody::tidy_pins(&mut p.soft_bodies[*i]);
+                }
+            });
             state.soft.typed = None;
         } else {
-            state.soft.typed = Some(typed);
+            state.soft.typed = Some(typed.replace(['\r', '\n'], ","));
         }
     }
-    form.on = on && !vertices.is_empty();
-    if form.press(513.0, 194.0, 108.0, 23.0, t!("Добавить")) {
-        // Каждое из выбранных тел берёт только вершины своего материала.
-        let own: std::collections::BTreeSet<usize> = several.iter().flat_map(|b| softbody::vertices(doc.pmx(), *b)).collect();
-        let foreign = vertices.iter().filter(|v| !own.contains(v)).count();
-        doc.edit("Закрепить вершины", s, |p| several.iter().map(|b| softbody::pin(p, *b, &vertices, true)).sum::<usize>());
-        if foreign > 0 {
-            wishes.push(Wish::Say(t!("Вершин из других материалов: {}. Они не закреплены.", foreign)));
+    if form.press(513.0, 194.0, 108.0, 23.0, t!("Добавить")) && !vertices.is_empty() {
+        // Каждое из выбранных тел оставляет только вершины своего материала.
+        let gone = doc
+            .edit("Закрепить вершины", s, |p| each.iter().map(|b| softbody::pin_classic(p, *b, &vertices)).sum::<usize>());
+        if gone > 0 {
+            wishes.push(Wish::Say(t!("Вершин из других материалов: {}. Они не закреплены.", gone)));
         }
     }
-    form.on = on && !b.pins.is_empty();
     if form.press(513.0, 223.0, 56.0, 23.0, t!("Сброс")) {
-        doc.edit("Отпустить вершины", s, |p| p.soft_bodies[i].pins.clear());
+        doc.edit("Отпустить вершины", s, |p| each.iter().for_each(|i| p.soft_bodies[*i].pins.clear()));
     }
-    let select = form.press(571.0, 223.0, 55.0, 23.0, t!("Выбор"));
-    form.on = on;
-    soft::panel(form, doc, state, i, &b, wishes);
+    let select = form.press(571.0, 223.0, 55.0, 23.0, t!("Выбор")) && !b.pins.is_empty();
+    soft::panel(form, doc, state, &each, &b, wishes);
     if select {
         model.select_vertices(b.pins.iter().map(|v| *v as usize), SelectMode::Replace);
     }

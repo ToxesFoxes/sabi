@@ -115,6 +115,7 @@ fn sized(ui: &mut Ui, origin: egui::Pos2, size: egui::Vec2, now: egui::Vec2, dra
         tag: None,
         sheet: None,
         entered: false,
+        settled: false,
     };
     draw(&mut form);
     let stops = std::mem::take(&mut form.c.stops);

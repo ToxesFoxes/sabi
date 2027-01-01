@@ -118,18 +118,22 @@ pub(super) struct FormState {
     material: Option<model::Shown>,
     /// Что выбирали в списке «Обычный toon». За материалом он не следует.
     toon: Option<usize>,
-    /// Что добавляют в рамку и по каким признакам отбирают.
+    /// Что добавляют в рамку.
     add_morph: Option<usize>,
     add_bone: Option<usize>,
-    by_kind: Option<usize>,
-    by_panel: Option<usize>,
+    /// Маски вида и панели: отмечены ли и что в них выбрано.
+    masks: [bool; 2],
+    masked: [Option<usize>; 2],
     with_hidden: bool,
     with_disabled: bool,
     /// Вид, в который переводят морф. Каждому выбранному морфу его выбирают заново.
     kind: Option<u8>,
-    joint_bone: usize,
-    anchor_body: usize,
-    anchor_vertex: usize,
+    /// Кость и направление оси на странице привязок.
+    joint_bone: Option<usize>,
+    joint_axis: Option<usize>,
+    /// Поля анкера: строка списка тел, где первая — «-», и номер вершины, как он набран.
+    anchor_body: Option<usize>,
+    anchor_vertex: String,
     anchor_near: bool,
     help: bool,
     /// Главное окно ужато до формы; `full` — каким оно было.
@@ -300,6 +304,8 @@ pub(super) struct Form<'a> {
     sheet: Option<Color32>,
     /// Из поля ряда чисел вышли клавишей Enter.
     entered: bool,
+    /// Правку уже сделали у каждого из выбранных по-своему: переносить её с первого нельзя.
+    settled: bool,
 }
 
 /// Поле с числом в ряду: название, место, значение и можно ли его править.
@@ -314,7 +320,7 @@ fn copied_vector() -> egui::Id {
     egui::Id::unique("скопированный ряд чисел")
 }
 
-/// Подпись ряда закрытых полей, который ждёт вставки из буфера.
+/// Подпись ряда, который ждёт вставки из буфера.
 fn closed_row() -> egui::Id {
     egui::Id::unique("закрытый ряд ждёт вставки")
 }
@@ -502,6 +508,7 @@ impl Form<'_> {
         self.entered = false;
         let enter = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter));
         self.paste_closed(cells, scale, &mut typed);
+        let asked = self.asked_row();
         let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
             let (rect, text) = (self.at(*x, *y, *w, 20.0), self.shown(written(value * scale)));
@@ -523,12 +530,27 @@ impl Form<'_> {
                 _ => {}
             }
         }
+        // Ряд, вставленный из меню подписи, достаётся остальным выбранным целиком, даже если в буфере одно число.
+        if asked && typed.0.iter().any(Option::is_some) {
+            cells.iter().zip(&mut typed.0).for_each(|(c, place)| *place = place.or(Some(c.value)));
+        }
         let values: Vec<f32> = cells.iter().map(|c| c.value).collect();
         let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
         if let (Some(tag), Some((field, text))) = (self.tag.take().filter(|t| self.on && open(t)), first) {
             self.vector_menu(&tag, (&field, &text, cells[0].on), &values, scale, &mut typed);
         }
         typed.0.iter().any(Option::is_some).then_some(typed)
+    }
+
+    /// Пришла ли вставка, о которой просили в меню подписи этого ряда.
+    fn asked_row(&self) -> bool {
+        let ui = &*self.c.ui;
+        let mine = self.tag.as_ref().is_some_and(|tag| awaiting(ui.ctx()) == Some(tag.id));
+        let came = mine && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        if came {
+            ui.data_mut(|d| d.remove::<(egui::Id, Instant)>(closed_row()));
+        }
+        came
     }
 
     /// Ряд из буфера для полей, закрытых для ввода: меню у их подписи действует и тогда.
@@ -587,10 +609,9 @@ impl Form<'_> {
             ui.separator();
             // Текст из буфера попадает в первое поле, а оттуда расходится по всему ряду.
             if menu_row(ui, "Вставить из буфера|L", "", None, true).clicked() {
+                ctx.data_mut(|d| d.insert_temp(closed_row(), (tag.id, Instant::now())));
                 if open {
                     self.c.enter_field(field, text);
-                } else {
-                    ctx.data_mut(|d| d.insert_temp(closed_row(), (tag.id, Instant::now())));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
@@ -1049,7 +1070,20 @@ impl App {
         let idle = index.is_none();
         // У тел, привязок и мягких тел без выбранного поля пустые.
         let blank = idle && matches!(tab, Tab::Bodies | Tab::Joints | Tab::SoftBodies);
-        let mut form = Form { c: classic, dx, dy, low: dy, on: !idle, jump: None, idle, blank, tag: None, sheet: None, entered: false };
+        let mut form = Form {
+            c: classic,
+            dx,
+            dy,
+            low: dy,
+            on: !idle,
+            jump: None,
+            idle,
+            blank,
+            tag: None,
+            sheet: None,
+            entered: false,
+            settled: false,
+        };
         let focused = form.c.ui.memory(|m| m.focused());
         let state = &mut self.form;
         state.english = state.names.get(&tab).copied().unwrap_or(false);
@@ -1094,6 +1128,7 @@ impl App {
         }
         if let (Some(before), Some(index)) = (before, index)
             && model.doc.revision() != revision
+            && !form.settled
         {
             model.doc.amend("Изменить выбранные", before.sections(), |p| {
                 spread::spread(p, &before, index, &others);

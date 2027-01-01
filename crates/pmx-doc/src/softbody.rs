@@ -49,6 +49,47 @@ SoftBody,"Верёвка : Мягкий","",0,"",0,,0,2,0,0,0,1,0.05,0,1,0,0,0,0
 SoftBody,"Верёвка : Твёрдый","",0,"",0,,0,2,0,0,0,1,0.05,0,1,0,0,0,0,0,0.2,0,1,0.1,1,0.7,0.1,1,0.5,0.5,0.5,0.5,0,5,0,4,1,1,1
 "#;
 
+/// Мягкое тело с теми значениями, с какими его создаёт PMX Editor.
+pub fn fresh() -> SoftBody {
+    SoftBody { flags: SoftBodyFlags::B_LINK | SoftBodyFlags::LINK_CROSS, margin: 0.05, ..SoftBody::default() }
+}
+
+/// Строка файла шаблонов: имя и настройки тела, а всё остальное как у нового.
+pub fn template(body: &SoftBody) -> String {
+    let mut own = SoftBody { name: body.name.clone(), ..fresh() };
+    copy_config(body, &mut own);
+    let text = crate::csv::rows(&Pmx { soft_bodies: vec![own], ..Pmx::default() }, crate::ops::List::SoftBodies, &[0]);
+    text.lines().filter(|line| !line.starts_with(';')).collect()
+}
+
+/// Убрать повторы анкеров с тем же телом и вершиной: остаётся первый.
+pub fn tidy_anchors(body: &mut SoftBody) {
+    let mut seen = BTreeSet::new();
+    body.anchors.retain(|a| seen.insert((a.rigid_body, a.vertex)));
+}
+
+/// Закреплённые вершины по порядку, без повторов и без тех, что уже держит анкер.
+pub fn tidy_pins(body: &mut SoftBody) {
+    let pins: BTreeSet<u32> = body.pins.iter().copied().collect();
+    body.pins = pins.into_iter().filter(|v| body.anchors.iter().all(|a| a.vertex != *v)).collect();
+}
+
+/// Закрепить вершины, как PMX Editor: список приводится в порядок, а вершины не из материала тела убираются,
+/// в том числе закреплённые раньше. Возвращает, сколько их убрано. Тело без материала не меняется.
+pub fn pin_classic(pmx: &mut Pmx, body: usize, chosen: &[usize]) -> usize {
+    let has_material = pmx.soft_bodies.get(body).is_some_and(|b| usize::try_from(b.material).is_ok_and(|m| m < pmx.materials.len()));
+    if !has_material {
+        return 0;
+    }
+    let own: BTreeSet<usize> = vertices(pmx, body).into_iter().collect();
+    let soft = &mut pmx.soft_bodies[body];
+    soft.pins.extend(chosen.iter().map(|v| *v as u32));
+    tidy_pins(soft);
+    let all = soft.pins.len();
+    soft.pins.retain(|v| own.contains(&(*v as usize)));
+    all - soft.pins.len()
+}
+
 /// Перенести настройки, не трогая имени, вида, материала, массы, групп и креплений.
 pub fn copy_config(from: &SoftBody, to: &mut SoftBody) {
     *to = SoftBody {
@@ -60,7 +101,6 @@ pub fn copy_config(from: &SoftBody, to: &mut SoftBody) {
         collision_mask: to.collision_mask,
         total_mass: to.total_mass,
         margin: to.margin,
-        aero_model: to.aero_model,
         anchors: std::mem::take(&mut to.anchors),
         pins: std::mem::take(&mut to.pins),
         ..from.clone()
@@ -138,5 +178,34 @@ mod tests {
         apply_preset(&mut pmx.soft_bodies[0], Preset::Rope);
         let soft = &pmx.soft_bodies[0];
         assert_eq!((soft.shape, soft.name.as_str(), soft.pins.len(), soft.anchors.len()), (SoftBodyShape::Rope, "плащ", 1, 2));
+    }
+
+    #[test]
+    fn the_old_editor_keeps_pins_and_anchors_tidy() {
+        let mut pmx = Pmx { vertices: vec![Vertex::default(); 6], faces: vec![0, 1, 2, 2, 1, 3], ..Pmx::default() };
+        pmx.materials.push(Material { index_count: 6, ..Material::default() });
+        let anchor = |rigid_body, vertex, near| SoftBodyAnchor { rigid_body, vertex, near };
+        let anchors = vec![anchor(0, 3, false), anchor(1, 3, false), anchor(0, 3, true)];
+        pmx.soft_bodies = vec![SoftBody { material: 0, pins: vec![5, 2], anchors, ..fresh() }, SoftBody { pins: vec![5, 2], ..fresh() }];
+        tidy_anchors(&mut pmx.soft_bodies[0]);
+        assert_eq!(pmx.soft_bodies[0].anchors, [anchor(0, 3, false), anchor(1, 3, false)]);
+        // Вершины 5 и 4 — не из материала, вершину 3 держит анкер.
+        assert_eq!(pin_classic(&mut pmx, 0, &[4, 3, 1, 0, 1]), 2);
+        assert_eq!(pmx.soft_bodies[0].pins, [0, 1, 2]);
+        assert_eq!((pin_classic(&mut pmx, 1, &[0]), pmx.soft_bodies[1].pins.as_slice()), (0, &[5, 2][..]), "материала нет");
+    }
+
+    #[test]
+    fn a_template_holds_only_the_name_and_the_settings() {
+        let pins = vec![1];
+        let body =
+            SoftBody {
+                name: "плащ".into(), name_en: "cape".into(), material: 3, total_mass: 9.0, aero_model: 2, dp: 0.5, pins, ..fresh()
+            };
+        let text = template(&body);
+        assert_eq!(text.lines().count(), 1);
+        let mut pmx = Pmx::default();
+        crate::csv::paste(&mut pmx, &text, Some(crate::ops::List::SoftBodies));
+        assert_eq!(pmx.soft_bodies, [SoftBody { name: "плащ".into(), aero_model: 2, dp: 0.5, ..fresh() }]);
     }
 }

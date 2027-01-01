@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the system display frames can no longer be deleted or moved with the buttons under the list, and numbers pasted into a frame skip what already stands in any frame. The morph masks of that page remember their choice.
+- Legacy look: anchors, pinned vertices, presets and "Reset" of soft bodies apply to every selected soft body, pinned vertices are sorted and not repeated, and a preset sets the aero model too. Buttons of a joint and a vector pasted from a caption's menu set the whole value for every selected object.
 - Legacy look: copies of morphs keep their names, stand where PMX Editor puts them and are added to the display frames of the originals. A new morph is empty, "+" adds one offset that points at the first object, and a group or flip made of chosen morphs goes to the end of the list. The target of an offset changes in every chosen row, and the new kind of a morph has to be picked each time.
 - Legacy look: names beside closed fields of a bone stay visible in grey, turning on the axis limit or IK keeps the stored numbers, and the menus of the lists have the captions and the unavailable items of PMX Editor. Colours of the list marks can be replaced by the files of PMX Editor: put them in `_data/ListItemColor` next to the program.
 - Legacy look: "+" under the lists adds to the end, and new objects get the numbered names and values of PMX Editor. Copies of a bone keep its name, and "Link" leaves an offset tail alone. Deleting a body or a morph keeps the joints and morph rows that used it, with an empty reference; children of a deleted bone move to the bone above it in the list, and its bodies are left without a bone.

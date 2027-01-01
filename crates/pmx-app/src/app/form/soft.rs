@@ -16,9 +16,11 @@ pub(in crate::app) struct Soft {
     pub typed: Option<String>,
     /// Настройки раскрыты; можно ли править кластеры.
     open: bool,
+    /// Настройки уже закрывали: надпись кнопки с этого времени другая.
+    closed: bool,
     clusters: bool,
     presets: Option<Vec<SoftBody>>,
-    preset: usize,
+    preset: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -124,26 +126,29 @@ fn sunken(form: &Form<'_>, rect: Rect) {
     painter.vline(rect.left() + 0.5, rect.y_range(), dark);
 }
 
-pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, b: &SoftBody, wishes: &mut Vec<Wish>) {
+pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, each: &[usize], b: &SoftBody, wishes: &mut Vec<Wish>) {
     let s = Sections::SOFT_BODIES;
     let state = &mut state.soft;
     let presets = state.presets.get_or_insert_with(presets);
-    form.label(334.0, 277.0, 78.0, t!("Шаблоны:"));
+    form.vector(334.0, 277.0, 78.0, t!("Шаблоны:"));
+    let caption = form.tag.take();
     let names: Vec<String> =
         std::iter::once("-".to_owned()).chain(presets.iter().map(|b| crate::i18n::dynamic(&b.name).to_owned())).collect();
-    state.preset = state.preset.min(presets.len());
-    if let Some(v) = form.combo(t!("Шаблон мягкого тела"), 416.0, 274.0, 131.0, &names, Some(state.preset)) {
-        state.preset = v;
+    state.preset = state.preset.filter(|n| *n <= presets.len());
+    if let Some(v) = form.combo(t!("Шаблон мягкого тела"), 416.0, 274.0, 131.0, &names, state.preset) {
+        state.preset = Some(v);
         if let Some(preset) = v.checked_sub(1).and_then(|v| presets.get(v)) {
-            doc.edit("Заготовка мягкого тела", s, |p| softbody::copy_config(preset, &mut p.soft_bodies[i]));
+            doc.edit("Заготовка мягкого тела", s, |p| {
+                each.iter().for_each(|i| softbody::copy_config(preset, &mut p.soft_bodies[*i]));
+            });
         }
     }
-    if let Some(list) = form.c.last.take() {
-        egui::Popup::context_menu(&list).id(list.id.with("меню шаблонов")).show(|ui| {
+    if let Some(caption) = caption {
+        egui::Popup::context_menu(&caption).id(caption.id.with("меню шаблонов")).show(|ui| {
             use crate::app::legacy::menu_row;
             ui.spacing_mut().item_spacing.y = 0.0;
             if menu_row(ui, "Копировать|C", "", None, form.on).clicked() {
-                ui.ctx().copy_text(csv::rows(doc.pmx(), List::SoftBodies, &[i]));
+                ui.ctx().copy_text(softbody::template(b));
                 ui.close();
             }
             ui.separator();
@@ -152,23 +157,30 @@ pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormSta
                 ui.close();
             }
             if menu_row(ui, "Обновить|L", "", None, true).clicked() {
-                state.presets = None;
+                (state.presets, state.preset) = (None, None);
                 ui.close();
             }
         });
     }
     let on = std::mem::replace(&mut form.on, true);
-    if form.press(558.0, 273.0, 75.0, 23.0, if state.open { t!("Закрыть ↑") } else { t!("Ещё ↓") }) {
+    let sign = match (state.open, state.closed) {
+        (true, _) => t!("↑Закрыть"),
+        (_, true) => t!("↓Ещё"),
+        _ => t!("Ещё ↓"),
+    };
+    if form.press(558.0, 273.0, 75.0, 23.0, sign) {
+        state.closed = state.open;
         state.open ^= true;
         wishes.push(Wish::Grow(if state.open { 350.0 } else { -350.0 }));
     }
     form.on = on;
     if state.open {
-        config(form, doc, state, i, b);
+        config(form, doc, state, each, b);
     }
 }
 
-fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, i: usize, b: &SoftBody) {
+fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, each: &[usize], b: &SoftBody) {
+    let i = each.first().copied().unwrap_or(0);
     let s = Sections::SOFT_BODIES;
     let label = "Параметр мягкого тела";
     let (x, y) = (CORNER.x, CORNER.y);
@@ -194,7 +206,7 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, i: usize, b
         doc.edit(label, s, |p| p.soft_bodies[i].aero_model = v as i32);
     }
     if form.press(x + 397.0, y + 3.0, 55.0, 23.0, t!("Сброс")) {
-        doc.edit(label, s, |p| softbody::copy_config(&SoftBody::default(), &mut p.soft_bodies[i]));
+        doc.edit(label, s, |p| each.iter().for_each(|i| softbody::copy_config(&softbody::fresh(), &mut p.soft_bodies[*i])));
     }
     let on = std::mem::replace(&mut form.on, true);
     if form.toggle(x + 375.0, y + 26.0, 77.0, 23.0, t!("Вкл. отраж"), state.clusters) {
@@ -202,13 +214,13 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, i: usize, b
     }
     form.on = on;
     let captions = [
-        (94.0, 37.0, t!("- настройка -")),
-        (303.0, 37.0, t!("- кластер -")),
-        (296.0, 184.0, t!("- повтор -")),
-        (94.0, 307.0, t!("- материал -")),
+        (94.0, 37.0, t!("- настройка -"), true),
+        (303.0, 37.0, t!("- кластер -"), state.clusters),
+        (296.0, 184.0, t!("- повтор -"), true),
+        (94.0, 307.0, t!("- материал -"), true),
     ];
-    for (cx, cy, title) in captions {
-        form.label(x + cx, y + cy - 1.0, 80.0, title);
+    for (cx, cy, title, live) in captions {
+        form.part(live, |f| f.label(x + cx, y + cy - 1.0, 80.0, title));
     }
     let mut old = b.clone();
     for (title, row, digits, low, field) in LEFT {
@@ -246,11 +258,15 @@ impl App {
                 model.set_mask(mask);
             }
             Ask::Anchor(anchor) => {
+                // В 3D-виде выбирается только то, чья кнопка вида нажата.
+                let kinds = self.view_kinds();
                 let Some(model) = &mut self.model else { return };
-                if let Some(body) = usize::try_from(anchor.rigid_body).ok().filter(|b| *b < model.doc.pmx().rigid_bodies.len()) {
+                if kinds.contains(&Tab::Bodies)
+                    && let Some(body) = usize::try_from(anchor.rigid_body).ok().filter(|b| *b < model.doc.pmx().rigid_bodies.len())
+                {
                     model.selection.of(List::Bodies).set(Some(body));
                 }
-                if (anchor.vertex as usize) < model.vertex_selection.len() {
+                if kinds.contains(&Tab::Vertices) && (anchor.vertex as usize) < model.vertex_selection.len() {
                     model.select_vertices([anchor.vertex as usize], SelectMode::Replace);
                 }
             }

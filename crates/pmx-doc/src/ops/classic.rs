@@ -39,12 +39,29 @@ pub fn add(pmx: &mut Pmx, list: List, at: usize, base: &str) -> Option<usize> {
         }
         List::Joints => pmx.joints[at] = Joint { name, ..Joint::default() },
         List::SoftBodies => {
-            let flags = SoftBodyFlags::B_LINK | SoftBodyFlags::LINK_CROSS;
-            pmx.soft_bodies[at] = SoftBody { name, flags, margin: 0.05, ..SoftBody::default() };
+            pmx.soft_bodies[at] = SoftBody { name, ..crate::softbody::fresh() };
         }
         List::Textures | List::Materials => {}
     }
     Some(at)
+}
+
+/// Передвинуть рамки блоком, как [`super::move_block`]. Ничего не двигается, если среди выбранных или рядом
+/// с ними в сторону движения есть системная. Первые две рамки остаются первыми, кроме случая, когда одна
+/// рамка меняется местами с соседней.
+pub fn move_frames(pmx: &mut Pmx, indices: &[usize], up: bool, edge: bool) -> Option<Remap> {
+    let len = pmx.display_frames.len();
+    let system = |i: usize| pmx.display_frames.get(i).is_some_and(|f| f.special);
+    let beside = |i: usize| if up { i.checked_sub(1) } else { Some(i + 1) };
+    if indices.iter().any(|i| system(*i) || beside(*i).is_some_and(system)) {
+        return None;
+    }
+    let mut order = super::block_order(len, indices, up, edge)?;
+    if edge || indices.len() > 1 {
+        order.retain(|i| *i > 1);
+        order.splice(0..0, 0..len.min(2));
+    }
+    super::rearrange(pmx, List::Frames, &order)
 }
 
 /// Удалить объекты, оставив то, что на них ссылалось: у соединений, анкеров и строк морфов
@@ -1115,5 +1132,24 @@ mod tests {
         assert_eq!(bind_to_nearest(&mut p, &[0], &[], Nearest::default()), 0);
         reset_weights(&mut p, &[1, 77]);
         assert_eq!(p.vertices[1].skinning, Skinning::Bdef1 { bone: 0 });
+    }
+
+    #[test]
+    fn system_frames_hold_their_places() {
+        let moved = |chosen: &[usize], up: bool, edge: bool| {
+            let frame = |n: usize| DisplayFrame { name: n.to_string(), special: n < 2, ..DisplayFrame::default() };
+            let mut pmx = Pmx { display_frames: (0..6).map(frame).collect(), ..Pmx::default() };
+            move_frames(&mut pmx, chosen, up, edge)?;
+            Some(pmx.display_frames.into_iter().map(|f| f.name).collect::<String>())
+        };
+        for (chosen, up, edge) in
+            [(&[0][..], false, false), (&[1], false, true), (&[2], true, false), (&[2, 4], true, true), (&[5], false, false)]
+        {
+            assert_eq!(moved(chosen, up, edge), None, "{chosen:?}");
+        }
+        assert_eq!(moved(&[3], true, false).as_deref(), Some("013245"));
+        assert_eq!(moved(&[3, 5], true, false).as_deref(), Some("013524"));
+        assert_eq!(moved(&[4], true, true).as_deref(), Some("014235"));
+        assert_eq!(moved(&[2, 3], false, true).as_deref(), Some("014523"));
     }
 }
