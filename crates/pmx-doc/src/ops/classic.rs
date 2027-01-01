@@ -1020,22 +1020,26 @@ pub struct Nearest {
 pub fn bind_to_nearest(pmx: &mut Pmx, vertices: &[usize], bones: &[usize], how: Nearest) -> usize {
     let axes: Vec<(i32, Vec3, Vec3)> =
         bones.iter().filter_map(|b| axis(pmx, *b).map(|(from, to)| (*b as i32, from, if how.along { to } else { from }))).collect();
-    // Место на прямой кости и ближайшее место самой кости. За её краем это точно конец: у костей
-    // с общим концом расстояния равны, и берётся первая.
-    let places_on = |point: Vec3, from: Vec3, to: Vec3| {
+    // Ближайшее место кости. За её краем это точно конец: у костей с общим концом расстояния
+    // равны, и берётся первая.
+    let nearest_on = |point: Vec3, from: Vec3, to: Vec3| {
         let along = (to - from).normalize_or_zero();
         let way = (point - from).dot(along);
-        let side = along * way + from;
-        let inside = way >= 0.0 && way * way < from.distance_squared(to);
-        let end = if point.distance_squared(from) < point.distance_squared(to) { from } else { to };
-        (side, if inside { side } else { end })
+        if way >= 0.0 && way * way < from.distance_squared(to) {
+            along * way + from
+        } else if point.distance_squared(from) < point.distance_squared(to) {
+            from
+        } else {
+            to
+        }
     };
     // `outward` — наружная сторона грани: кость перед гранью стоит снаружи и подходит в 25 раз хуже.
-    // Как и в PMX Editor, сторону задаёт вся прямая кости, даже если ближе всего её конец.
+    // Сторону задаёт то же место, до которого меряется расстояние. PMX Editor брал её по
+    // бесконечной прямой кости: штраф получала и кость позади грани. Это его ошибка.
     let choose = |point: Vec3, outward: Vec3| {
         let cost = |(_, from, to): &(i32, Vec3, Vec3)| {
-            let (side, near) = places_on(point, *from, *to);
-            near.distance_squared(point) * if (side - point).dot(outward) > 0.0 { 25.0 } else { 1.0 }
+            let way = nearest_on(point, *from, *to) - point;
+            way.length_squared() * if way.dot(outward) > 0.0 { 25.0 } else { 1.0 }
         };
         axes.iter().map(|a| (a.0, cost(a))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(bone, _)| bone)
     };

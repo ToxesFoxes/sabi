@@ -1,6 +1,7 @@
 //! Числа здесь получены от самого PMX Editor 0.2.3.6: его методы запущены на этих же моделях.
+//! Где он ошибается, это сказано у проверки, а верное число посчитано.
 
-use mmd_format::pmx::{Bone, Material, Morph, MorphOffsets, MorphPanel, Pmx, Skinning, Vertex, VertexOffset};
+use mmd_format::pmx::{Bone, BoneFlags, Material, Morph, MorphOffsets, MorphPanel, Pmx, Skinning, Vertex, VertexOffset};
 use pmx_doc::ops::{classic, mesh, shape};
 use pmx_doc::places::Places;
 
@@ -112,19 +113,46 @@ fn the_centre_of_an_sdef_vertex_with_bones_in_one_place_is_that_place() {
 }
 
 #[test]
-fn a_bone_is_in_front_of_a_face_by_its_whole_line() {
-    let mut p = Pmx::default();
-    for position in [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 2.0, 0.0]] {
-        p.vertices.push(Vertex { position, ..Vertex::default() });
+fn a_bone_is_in_front_of_a_face_by_its_nearest_point() {
+    use classic::Nearest;
+    let bones = |p: &mut Pmx, all: &[([f32; 3], [f32; 3])]| {
+        p.bones =
+            all.iter().map(|(position, tail_offset)| Bone { position: *position, tail_offset: *tail_offset, ..Bone::default() }).collect();
+    };
+    let mut p = Pmx {
+        vertices: [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 2.0, 0.0]].map(|position| Vertex { position, ..Vertex::default() }).to_vec(),
+        faces: vec![0, 1, 2],
+        materials: vec![Material { index_count: 3, ..Material::default() }],
+        ..Pmx::default()
+    };
+    // Запущенный PMX Editor ошибается в обоих случаях: он судит о стороне по продолжению кости
+    // за её начало. Числа здесь посчитаны руками.
+    // Обе кости позади грани, продолжение первой проходит перед ней: 26 против 36.
+    // Первая перед гранью, её продолжение позади: 26 · 25 против 36.
+    for (z, nearest) in [(-1.0, 0), (1.0, 1)] {
+        bones(&mut p, &[([5.0, 0.0, z], [4.0, 0.0, z]), ([0.0, 0.0, -6.0], [0.0; 3])]);
+        assert_eq!(classic::bind_to_nearest(&mut p, &[0, 1, 2], &[0, 1], Nearest { along: true, by_face: true }), 3);
+        assert_eq!(skins(&p), [Skinning::Bdef1 { bone: nearest }; 3], "{z}");
     }
-    // Обе кости позади грани, но прямая первой проходит перед ней.
-    for (position, tail_offset) in [([5.0, 0.0, -1.0], [4.0, 0.0, -1.0]), ([0.0, 0.0, -6.0], [0.0; 3])] {
-        p.bones.push(Bone { position, tail_offset, ..Bone::default() });
+}
+
+#[test]
+fn of_bones_with_a_common_end_the_first_is_taken() {
+    let mut p = strip();
+    let joint = [0.1, 0.2, -5.3];
+    for n in 1..100 {
+        let n = n as f32;
+        let from = [0.37 * n, -0.73 * n, -5.3 - 0.19 * n];
+        p.bones = vec![Bone { position: from, tail_bone: 1, ..Bone::default() }, Bone { position: joint, ..Bone::default() }];
+        p.bones[0].flags |= BoneFlags::TAIL_IS_BONE;
+        p.bones[1].tail_offset = [0.3, 0.1, -2.0];
+        classic::bind_to_nearest(&mut p, &[0], &[0, 1], classic::Nearest { along: true, by_face: false });
+        assert_eq!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }, "{n}");
     }
-    p.faces = vec![0, 1, 2];
-    p.materials = vec![Material { index_count: 3, ..Material::default() }];
-    assert_eq!(classic::bind_to_nearest(&mut p, &[0, 1, 2], &[0, 1], classic::Nearest { along: true, by_face: true }), 3);
-    assert_eq!(skins(&p), [Skinning::Bdef1 { bone: 1 }; 3]);
+}
+
+#[test]
+fn only_the_chosen_bones_are_taken_by_their_own_numbers() {
     // С выбранными костями 2 и 3 PMX Editor брал по номеру в списке выбранных кость 0.
     for by_face in [false, true] {
         let mut p = strip();

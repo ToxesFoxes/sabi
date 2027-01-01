@@ -7,7 +7,7 @@ Your version is shown in Help → About.
 - Legacy look, compared by running PMX Editor itself on the same models: "BDEF" and "QDEF" sort the bones by weight, leave the sums as they are and make BDEF1 of a vertex with one bone.
 - Legacy look: a spray sorts the bones of a vertex and picks its kind only when the stroke ends, so a long stroke keeps adding to the same bone.
 - Legacy look: separating faces one by one gives every corner its own vertex, and the knife leaves the first piece of a face in place and puts the others at the end of the material, as PMX Editor does.
-- Legacy look: "nearest bone" by faces takes the side of a bone from its whole line, and bones with a common end no longer differ by rounding.
+- Legacy look: in "nearest bone", bones with a common end no longer differ by rounding: the first of them is taken, as in PMX Editor.
 - SDEF: the centre of a vertex whose two bones are in one place is that place.
 - Averaging the normals of faces that look at each other leaves the normal alone instead of turning it at random.
 
