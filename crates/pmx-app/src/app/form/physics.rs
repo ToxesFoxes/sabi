@@ -76,10 +76,13 @@ pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
         (347.0, 101.0, t!("Динамический"), BodyMode::Dynamic),
         (462.0, 90.0, t!("Оба типа"), BodyMode::DynamicWithBone),
     ] {
-        form.c.ui.painter().rect_filled(form.at(x - 2.0, 50.0, w, 17.0), 0.0, super::kinds::mode(mode));
         if form.radio(x, 51.0, w, title, on && b.mode == mode) {
             doc.edit("Режим тела", s, |p| p.rigid_bodies[i].mode = mode);
         }
+    }
+    // Черта цвета, которым вид тела помечен в списке.
+    for (x, w, mode) in [(270.0, 60.0, BodyMode::Static), (362.0, 55.0, BodyMode::Dynamic), (449.0, 120.0, BodyMode::DynamicWithBone)] {
+        form.c.ui.painter().rect_filled(form.at(x, 66.0, w, 2.0), 0.0, super::kinds::mode(mode));
     }
     form.group(180.0, 86.0, 151.0, 46.0, t!("Форма"));
     for (x, w, title, shape) in [
@@ -176,9 +179,19 @@ struct Look {
     captions: [bool; 2],
     springs: bool,
     direction: bool,
+    words: Words,
+}
+
+/// Подписи, которые меняются с видом: ряд сдвига у пределов, ряды упругости и её рамка.
+struct Words {
     moves: &'static str,
     spring: [&'static str; 2],
     title: &'static str,
+}
+
+/// Подписи, пока ни одной привязки ещё не показывали.
+fn unseen() -> Words {
+    Words { moves: t!("Движ.:"), spring: [t!("Движ.:"), t!("Вращ.:")], title: t!("Параметры упругости") }
 }
 
 fn look(kind: JointKind) -> Look {
@@ -188,9 +201,7 @@ fn look(kind: JointKind) -> Look {
         captions: [true; 2],
         springs: true,
         direction: false,
-        moves: t!("Движ:"),
-        spring: [t!("Движ:"), t!("Вращ:")],
-        title: t!("Упругость"),
+        words: Words { moves: t!("Движ:"), spring: [t!("Движ:"), t!("Вращ:")], title: t!("Упругость") },
     };
     match kind {
         JointKind::Spring6Dof | JointKind::Unknown(_) => usual,
@@ -199,18 +210,17 @@ fn look(kind: JointKind) -> Look {
         JointKind::ConeTwist => Look {
             limits: [[[true, false, true]; 2], [all, none]],
             direction: true,
-            moves: "dp :",
-            spring: ["fc :", "MtA :"],
-            title: t!("Параметры / угол мотора"),
+            words: Words { moves: "dp :", spring: ["fc :", "MtA :"], title: t!("Параметры / угол мотора") },
             ..usual
         },
-        JointKind::Slider => Look { limits: [[x; 2]; 2], direction: true, title: t!("Мотор"), ..usual },
+        JointKind::Slider => {
+            Look { limits: [[x; 2]; 2], direction: true, words: Words { title: t!("Мотор"), ..usual.words }, ..usual }
+        }
         JointKind::Hinge => Look {
             limits: [[none; 2], [x; 2]],
             captions: [false, true],
             direction: true,
-            spring: ["fc :", t!("Вращ:")],
-            title: t!("Параметры / мотор"),
+            words: Words { spring: ["fc :", t!("Вращ:")], title: t!("Параметры / мотор"), ..usual.words },
             ..usual
         },
     }
@@ -259,10 +269,10 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         doc.edit("Вид соединения", s, |p| p.joints[i].kind = JointKind::from_byte(v as u8));
     }
     let bodies = choices(doc.pmx().rigid_bodies.iter().map(|b| b.name.as_str()));
-    for (x, title, body, second) in [(200.0, t!("Каркас А:"), j.body_a, false), (406.0, t!("Каркас Б:"), j.body_b, true)] {
-        form.guide((x, 47.0, 57.0), title, Tab::Bodies, body);
+    for (x, title, body, second) in [(258.0, t!("Каркас А:"), j.body_a, false), (466.0, t!("Каркас Б:"), j.body_b, true)] {
+        form.guide((x - 60.0, 47.0, 57.0), title, Tab::Bodies, body);
         let now = chosen(form, body, bodies.len() - 1);
-        if let Some(v) = form.combo(title.trim_end_matches(':'), x + 60.0, 44.0, 122.0, &bodies, now) {
+        if let Some(v) = form.combo(title.trim_end_matches(':'), x, 44.0, 122.0, &bodies, now) {
             doc.edit(if second { "Тело B соединения" } else { "Тело A соединения" }, s, |p| {
                 *if second { &mut p.joints[i].body_b } else { &mut p.joints[i].body_a } = v as i32 - 1;
             });
@@ -283,20 +293,24 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
     let bones = numbered(doc.pmx().bones.iter().map(|b| b.name.as_str()));
     state.joint_bone = state.joint_bone.filter(|b| *b < bones.len());
-    if let Some(v) = form.combo(t!("Кость для привязки"), 508.0, 71.0, 125.0, &bones, state.joint_bone) {
+    if let Some(v) = form.combo(t!("Кость для привязки"), 508.0, 71.0, 108.0, &bones, state.joint_bone) {
         state.joint_bone = Some(v);
     }
     // Пока кость не выбрана, кнопка ничего не делает.
-    if form.press(508.0, 93.0, 125.0, 23.0, t!("← Позиция кости"))
+    if form.press(508.0, 93.0, 109.0, 23.0, t!("← Позиция кости"))
         && let Some(place) = state.joint_bone.map(|b| doc.pmx().bones[b].position)
     {
         doc.edit("Позиция соединения", s, |p| each.iter().for_each(|i| p.joints[*i].position = place));
     }
-    let look = if on { look(j.kind) } else { look(JointKind::Spring6Dof) };
+    if on {
+        state.joint_kind = Some(j.kind);
+    }
+    let words = state.joint_kind.map_or_else(unseen, |kind| look(kind).words);
+    let look = look(if on { j.kind } else { JointKind::Spring6Dof });
     form.part(look.direction, |form| {
-        form.label(503.0, 123.0, 50.0, t!("←Напр."));
+        form.label(503.0, 123.0, 47.0, t!("←Напр."));
         let directions = ["-", "X", "-X", "Y", "-Y", "Z", "-Z"].map(str::to_owned);
-        if let Some(v) = form.combo(t!("Направление оси"), 556.0, 120.0, 77.0, &directions, state.joint_axis) {
+        if let Some(v) = form.combo(t!("Направление оси"), 551.0, 120.0, 75.0, &directions, state.joint_axis) {
             state.joint_axis = Some(v);
             if v > 0 {
                 // У каждого вида привязки своя рабочая ось.
@@ -310,10 +324,11 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         }
     });
 
-    form.group(186.0, 153.0, 440.0, 67.0, t!("Ограничения"));
+    // Рамка закрыта целиком, только когда закрыты оба ряда.
+    form.part(look.captions.contains(&true), |f| f.group(186.0, 153.0, 440.0, 67.0, t!("Ограничения")));
     for (n, (y, title, name, lower, upper, label)) in [
-        (168.0, look.moves, t!("Движ."), j.linear_lower, j.linear_upper, "Пределы сдвига"),
-        (193.0, t!("Вращ:"), t!("Вращ."), j.angular_lower, j.angular_upper, "Пределы поворота"),
+        (168.0, words.moves, t!("Движ."), j.linear_lower, j.linear_upper, "Пределы сдвига"),
+        (193.0, t!("Вращ.:"), t!("Вращ."), j.angular_lower, j.angular_upper, "Пределы поворота"),
     ]
     .into_iter()
     .enumerate()
@@ -359,23 +374,23 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
             }
         });
     }
-    form.group(186.0, 229.0, 318.0, 67.0, look.title);
     let idle = form.idle;
     (form.on, form.idle) = (on && look.springs, idle && look.springs);
+    form.group(186.0, 229.0, 318.0, 67.0, words.title);
     axes(form, &xs, 244.0);
     axes(form, &xs, 269.0);
-    form.vector(188.0, 247.0, 40.0, look.spring[0]);
+    form.vector(188.0, 247.0, 40.0, words.spring[0]);
     if let Some(row) = form.row(t!("Упругость сдвига"), &xs, 244.0, 67.0, &j.linear_spring, 1.0) {
         doc.edit("Пружина сдвига", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].linear_spring)));
     }
-    form.vector(188.0, 272.0, 40.0, look.spring[1]);
+    form.vector(188.0, 272.0, 40.0, words.spring[1]);
     // У конуса здесь углы, к которым тянет мотор.
     let scale = if j.kind == JointKind::ConeTwist { DEGREES } else { 1.0 };
     if let Some(row) = form.row(t!("Упругость вращения"), &xs, 269.0, 67.0, &j.angular_spring, scale) {
         doc.edit("Пружина поворота", s, |p| each.iter().for_each(|i| row.put(&mut p.joints[*i].angular_spring)));
     }
     (form.on, form.idle) = (on, idle);
-    if form.press(510.0, 255.0, 116.0, 23.0, t!("← Сбросить")) {
+    if form.press(510.0, 255.0, 107.0, 23.0, t!("← Сбросить")) {
         form.settled = true;
         doc.edit("Сбросить параметры", s, |p| {
             for i in &each {
@@ -427,7 +442,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     form.label(465.0, 17.0, 50.0, t!("Форма:"));
     let shapes = [t!("Треуг. сетка"), t!("Верёвка")].map(str::to_owned);
     let shape = on.then_some(usize::from(b.shape == SoftBodyShape::Rope));
-    if let Some(v) = form.combo(t!("Вид мягкого тела"), 517.0, 14.0, 111.0, &shapes, shape) {
+    if let Some(v) = form.combo(t!("Вид мягкого тела"), 517.0, 14.0, 91.0, &shapes, shape) {
         doc.edit("Вид мягкого тела", s, |p| p.soft_bodies[i].shape = SoftBodyShape::from_byte(v as u8));
     }
     form.guide((196.0, 46.0, 64.0), t!("Материал:"), Tab::Materials, b.material);
@@ -438,7 +453,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     }
     let on_screen = state.soft.only;
     let material = if on { b.material } else { -1 };
-    if form.c.check(461.0 + form.dx, 46.0, 115.0, t!("Материал"), on_screen, true) {
+    if form.c.check(500.0 + form.dx, 46.0, 76.0, t!("Материал"), on_screen, true) {
         state.soft.only ^= true;
         wishes.push(Wish::Soft(soft::Ask::Only(material)));
     } else if on_screen && state.soft.shown != material {
