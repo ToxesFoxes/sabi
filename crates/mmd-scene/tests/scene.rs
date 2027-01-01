@@ -713,6 +713,18 @@ fn classic_blinks_keep_the_gaps_of_mmd() {
     }
 }
 
+/// Поставленные ключи морганий сразу выбраны, и прежний выбор остаётся.
+#[test]
+fn classic_blinks_are_chosen() {
+    let mut s = studio();
+    s.select_key(&[Channel::Bone(0)], 0, false);
+    s.classic_blinks(100, 101, 1).unwrap();
+    let m = s.model().unwrap();
+    assert!(m.bones[0].get(0).unwrap().selected);
+    let chosen: Vec<_> = m.morphs[0].keys().map(|(f, k)| (f > 0, k.selected)).collect();
+    assert_eq!(chosen, [(false, false), (true, true), (true, true), (true, true), (true, true)]);
+}
+
 /// Поставить ключ: активная кость сдвинута по X и Y.
 fn place(s: &mut Studio, frame: u32, x: f32, y: f32) {
     s.seek(frame as f32);

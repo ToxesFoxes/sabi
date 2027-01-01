@@ -24,6 +24,11 @@ const PUSH_EVERY: usize = 2;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
 pub(crate) const GRAVITY: f32 = 9.8 * 10.0;
 
+/// Половина толщины плиты пола.
+const THICKNESS: f32 = 50.0;
+/// Куда опускается убранный пол.
+const SUNK: f32 = -1e7;
+
 /// Как тело связано с костью.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -68,8 +73,11 @@ pub struct World {
     /// Время, ещё не превращённое в шаги.
     pending: f32,
     gravity: [f32; 3],
-    /// Какие группы столкновений уже лежат полом; `None` — пола нет.
-    floor: Option<u16>,
+    floor: bool,
+    /// Плиты пола и группа столкновений каждой. Убранный пол лежит далеко внизу.
+    slabs: Vec<(u16, RigidBodyHandle)>,
+    /// С чем сталкиваются тела, отданные физике: под них кладётся пол.
+    masks: Vec<u16>,
     /// Тела «физика + кость» отдают кости только поворот, а место у неё своё.
     pub fit: bool,
     /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
@@ -152,33 +160,6 @@ fn holds(joint: &Joint) -> bool {
     }
 }
 
-/// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
-/// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
-/// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
-fn lay_floor(world: &mut BulletWorld, pmx: &Pmx, laid: &mut u16) {
-    const THICKNESS: f32 = 50.0;
-    for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static && b.collision_mask != 0) {
-        if body.collision_mask & *laid != 0 {
-            continue;
-        }
-        let group = body.collision_mask.trailing_zeros() as u16;
-        *laid |= 1 << group;
-        let _ = world.add_rigidbody(RigidBodyDesc {
-            shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
-            position: [0.0, -THICKNESS, 0.0],
-            rotation_euler: [0.0; 3],
-            mass: 0.0,
-            linear_damping: 0.0,
-            angular_damping: 0.0,
-            // Трение и упругость пары — произведение: единица оставляет их такими, как у тела.
-            friction: 1.0,
-            restitution: 1.0,
-            collision_group: group,
-            collision_mask: 0xFFFF,
-        });
-    }
-}
-
 impl World {
     /// Построить мир по телам и соединениям модели. `bones` — текущие
     /// положения костей: тела сразу встают туда, где им место в этой позе.
@@ -202,6 +183,52 @@ impl World {
         world
     }
 
+    /// Положить или убрать пол. Тела остаются, где были, и не теряют скорости.
+    pub fn set_floor(&mut self, floor: bool) {
+        if floor == self.floor {
+            return;
+        }
+        self.floor = floor;
+        if floor {
+            self.lay_floor();
+        }
+        let place = Transform::from_translation([0.0, if floor { -THICKNESS } else { SUNK }, 0.0]);
+        if let Some(world) = &mut self.physics {
+            for (_, slab) in &self.slabs {
+                let _ = world.set_rigidbody_transform(*slab, place);
+            }
+        }
+    }
+
+    /// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
+    /// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
+    /// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
+    fn lay_floor(&mut self) {
+        let Some(world) = &mut self.physics else { return };
+        for mask in &self.masks {
+            if self.slabs.iter().any(|(group, _)| mask & 1 << group != 0) {
+                continue;
+            }
+            let group = mask.trailing_zeros() as u16;
+            let slab = world.add_rigidbody(RigidBodyDesc {
+                shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
+                position: [0.0, -THICKNESS, 0.0],
+                rotation_euler: [0.0; 3],
+                mass: 0.0,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+                // Трение и упругость пары — произведение: единица оставляет их такими, как у тела.
+                friction: 1.0,
+                restitution: 1.0,
+                collision_group: group,
+                collision_mask: 0xFFFF,
+            });
+            if let Ok(slab) = slab {
+                self.slabs.push((group, slab));
+            }
+        }
+    }
+
     /// Мир без моделей.
     pub fn empty(floor: bool) -> Self {
         let mut world = Self {
@@ -209,7 +236,9 @@ impl World {
             models: Vec::new(),
             pending: 0.0,
             gravity: [0.0; 3],
-            floor: floor.then_some(0),
+            floor,
+            slabs: Vec::new(),
+            masks: Vec::new(),
             fit: true,
             pull: None,
             editor: false,
@@ -326,8 +355,13 @@ impl World {
                 }
             }));
         }
-        if let (Some(world), Some(laid)) = (physics.as_mut(), &mut self.floor) {
-            lay_floor(world, pmx, laid);
+        for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static && b.collision_mask != 0) {
+            if !self.masks.contains(&body.collision_mask) {
+                self.masks.push(body.collision_mask);
+            }
+        }
+        if self.floor {
+            self.lay_floor();
         }
 
         let mut drivers: Vec<usize> =

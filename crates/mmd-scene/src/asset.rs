@@ -50,8 +50,8 @@ pub struct Asset {
     pub groups: Vec<RowGroup>,
     /// Служебный первый морф PMD: в PMX его нет, но MMD считает его и ждёт в проекте.
     pub base: Option<String>,
-    /// Виды костей, записанные в PMD; у PMX список пуст.
-    pmd_kinds: Vec<u8>,
+    /// Виды костей, записанные в PMD; `None` — модель не из PMD.
+    pmd_kinds: Option<Vec<u8>>,
     /// Вид каждой кости, каким его считает MMD: числа PMD.
     kinds: Vec<u8>,
     /// Кость ведут тела физики.
@@ -127,7 +127,7 @@ impl Asset {
             .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok())
             .flatten();
         let base = pmd.as_ref().and_then(|p| p.morphs.first()).map(|m| m.name.text());
-        let kinds = pmd.iter().flat_map(|p| &p.bones).map(|b| b.kind).collect();
+        let kinds = pmd.map(|p| p.bones.iter().map(|b| b.kind).collect());
         Ok(Self::with(path.to_owned(), opened.pmx, base, kinds))
     }
 
@@ -141,16 +141,21 @@ impl Asset {
         self.parentable.contains(&bone) && (self.bone_flag(bone, BoneFlags::IK) || !self.bone_flag(bone, BoneFlags::FIXED_AXIS))
     }
 
+    /// Модель из файла PMD: только такие MMD даёт дорабатывать.
+    pub fn is_pmd(&self) -> bool {
+        self.pmd_kinds.is_some()
+    }
+
     /// Файл X: MMD освещает его не так, как модели.
     pub fn is_accessory(&self) -> bool {
         is_x(&self.path)
     }
 
     pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {
-        Self::with(path, pmx, None, Vec::new())
+        Self::with(path, pmx, None, None)
     }
 
-    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, pmd_kinds: Vec<u8>) -> Arc<Self> {
+    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, pmd_kinds: Option<Vec<u8>>) -> Arc<Self> {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
@@ -195,7 +200,7 @@ impl Asset {
             morphs,
             groups,
             base,
-            kinds: if pmd_kinds.len() == pmx.bones.len() { pmd_kinds.clone() } else { kinds(&pmx) },
+            kinds: pmd_kinds.clone().filter(|k| k.len() == pmx.bones.len()).unwrap_or_else(|| kinds(&pmx)),
             pmd_kinds,
             physical,
             path,
@@ -268,7 +273,7 @@ impl Asset {
     /// Кости, которые MMD предлагает камере и аксессуару: скрытых среди них нет.
     pub fn listed(&self) -> Vec<usize> {
         (0..self.pmx.bones.len())
-            .filter(|b| self.bone_flag(*b, BoneFlags::VISIBLE) || self.pmd_kinds.get(*b) == Some(&kind::IK_TARGET))
+            .filter(|b| self.bone_flag(*b, BoneFlags::VISIBLE) || self.pmd_kinds.as_ref().and_then(|k| k.get(*b)) == Some(&kind::IK_TARGET))
             .collect()
     }
 

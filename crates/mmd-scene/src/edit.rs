@@ -1200,7 +1200,7 @@ impl Studio {
     }
 
     /// То же, как в MMD: промежуток — случайные 51–230 кадров, а не чаще чем через три моргания модель
-    /// моргает дважды подряд. Последнее моргание может выйти за конец отрезка.
+    /// моргает дважды подряд. Последнее моргание может выйти за конец отрезка. Новые ключи прибавляются к выбранным.
     pub fn classic_blinks(&mut self, from: u32, to: u32, mut seed: u32) -> Option<usize> {
         let mut wait = self.blink_wait;
         let m = self.model_mut()?;
@@ -1217,7 +1217,7 @@ impl Studio {
                 continue;
             }
             for (offset, weight) in [(0, 0.0), (2, 1.0), (3, 1.0), (6, 0.0)] {
-                m.morphs[morph].set(frame.saturating_add(offset), weight);
+                m.morphs[morph].set_chosen(frame.saturating_add(offset), weight);
             }
             count += 1;
         }

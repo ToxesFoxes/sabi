@@ -14,6 +14,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The splitter keeps its share of the window: a wider window gets a wider timeline. A width saved by an earlier version is converted.
 - Leaving a frame with an unregistered pose no longer loses it: undo brings back the pose and the frame. Undoing or redoing a change of keys returns to the frame it was made on, and going to the current frame again drops the unregistered pose and scrolls the timeline to it, as in MikuMikuDance.
 - The timeline answers the mouse as in MikuMikuDance: a click below the names clears the selection, Shift on a group flips every member by itself, the strip with "+" and "-" only opens groups, a quick second press is ignored, and cells and frame numbers do not react while the scene is playing.
+- A click on the name of a group in the old timeline chooses its bones but keeps the active one, and the keys set by random blinking and lip sync are chosen right away.
 - Scroll bars move by a page when clicked beside the thumb and repeat while the button is held.
 - "Select all accessory keys" takes every accessory, and the window for stretching frames opens with zeros for empty fields and with the cursor in the first one.
 - The picture size is remembered between runs and by "new"; a fresh start gives 640×360, as in MikuMikuDance. A size the graphics card cannot draw is refused with a message.
@@ -22,6 +23,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - File windows of the old look have MikuMikuDance's titles and file types with "All Files", open in its `UserFile` folders, keep the last folder only when told to, and do not suggest a name when saving.
 - Pictures can be saved as BMP (the default in the old look), JPEG, PNG, DDS, DIB, PFM and HDR, and all of these and TGA can be the background.
 - The old look saves an enhanced model as PMD, as MikuMikuDance does, and lists what did not fit; PMX is still offered.
+- "Enhance model" of the old look opens only for PMD models, as in MikuMikuDance, and the edge thickness window closes when the camera is chosen.
 - A `.vsq` file dropped on the window starts lip sync. Dropped files are opened one by one, and "Cancel" on the question about the project skips the rest.
 - The separate window and "to the fore" come back after a restart.
 - Random blinking for a model without the blink morph says so at once instead of opening its window.
@@ -53,6 +55,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The mapping window has the menus, group of buttons, tree of materials and file windows of MikuMikuEffect: letters choose menu items, a dropped `.fx` goes to the selected lines and a dropped `.emm` is opened, and a model mapping can be opened for several objects. The Tool menu disassembles an effect and skips the check by the graphics card.
 - The effect log tells everything since the start, as in MikuMikuEffect: the graphics card, every loaded and unloaded effect, textures and errors. An effect that fails to load is reported in a message. The frame counter shows whole seconds, in the place and colours of MikuMikuDance.
 - Physics of the old look runs as in MikuMikuDance: it never falls asleep while nothing plays, "trace" moves bodies only when the frame changes, and the frame rate limit holds all the time. Gravity noise comes in gusts twice a second and only adds to the pull.
+- Loading a pose and going to a frame, even the current one, put the bodies of the old look back on the pose at once; only the one-frame steps do not. Switching the floor leaves the bodies where they are.
 - The scene is painted in MikuMikuDance's order: outlines go on after the surfaces of all models, models with added colour have none, and the ground shadow is there for any light from above. In the old look, transparent models have no outline or ground shadow, and the wireframe keeps the colours of materials.
 - Scripts of effects are read by the rules of MikuMikuEffect: commands in any case, faces of cube maps, only the techniques an effect lists, and `main_default`, which draws an object in an extra picture with the effect it brought itself. An effect whose script names something it does not have is refused with MikuMikuEffect's message.
 - An `.emm` file with a mistake is refused as a whole, and the message names the line or what is missing. The mapping is saved with every project, even an empty one, and "Auto Reload" is on at every start, as in MikuMikuEffect.

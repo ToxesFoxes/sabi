@@ -220,6 +220,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut index = 0;
     let legacy = app.is_legacy();
     let mut busy = false;
+    // Окно толщины контура MMD закрывает, когда выбирают камеру.
+    if legacy && app.studio.model().is_none() {
+        open.retain(|dialog| {
+            let stay = !matches!(dialog, Dialog::EdgeWidth);
+            if !stay {
+                crate::sheets::forget(ctx, dialog);
+            }
+            stay
+        });
+    }
     // Сообщение стоит поверх окна, которое его вызвало.
     if legacy {
         open.retain_mut(|dialog| {

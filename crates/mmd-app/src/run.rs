@@ -686,7 +686,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::Floor => {
             set!(floor);
-            app.jump = true;
+            // В MMD тела остаются, где были.
+            app.jump |= !legacy;
         }
         C::SelectPhysical => app.studio.select_physical_bones(),
         C::SelectPhysicsKeys => app.studio.select_physics_keys(),
@@ -821,8 +822,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ToolRotate => app.view.tool = Tool::Rotate,
         C::ToolMove => app.view.tool = Tool::Move,
         C::LocalAxes => view::next_axes(app),
-        C::PreviousFrame => app.go(app.studio.frame() - 1.0),
-        C::NextFrame => app.go(app.studio.frame() + 1.0),
+        C::PreviousFrame => app.step(app.studio.frame() - 1.0),
+        C::NextFrame => app.step(app.studio.frame() + 1.0),
         C::PreviousKey => {
             if let Some(frame) = app.studio.previous_key() {
                 app.go(frame as f32);

@@ -634,3 +634,35 @@ fn a_body_without_a_bone_follows_the_first_one_in_pmx_editor() {
     run(&mut world, &moved, 0.1);
     assert_eq!(place(&world, 0), Vec3::new(1.0, 12.0, 0.0));
 }
+
+/// Пол кладут и убирают на ходу: тело не возвращается на место и не теряет скорости.
+#[test]
+fn the_floor_comes_and_goes_under_moving_bodies() {
+    let mut pmx = Pmx::default();
+    pmx.rigid_bodies.push(RigidBody { size: [0.5, 0.0, 0.0], ..ball([0.0, 20.0, 0.0], BodyMode::Dynamic, -1) });
+    let bones = rest(&pmx);
+    let height = |world: &World| world.body(0).unwrap().w_axis.y;
+    let run = |world: &mut World, frames: usize| {
+        for _ in 0..frames {
+            world.advance(&bones, 1.0 / 60.0);
+        }
+    };
+
+    let (mut switched, mut still) = (World::new(&pmx, &bones), World::new(&pmx, &bones));
+    [&mut switched, &mut still].into_iter().for_each(|w| run(w, 15));
+    switched.set_floor(true);
+    assert_eq!(height(&switched), height(&still));
+    [&mut switched, &mut still].into_iter().for_each(|w| run(w, 5));
+    assert!((height(&switched) - height(&still)).abs() < 1e-3, "падает так же быстро");
+    run(&mut switched, 120);
+    assert!((height(&switched) - 0.5).abs() < 0.05, "лёг на пол: {}", height(&switched));
+    switched.set_floor(false);
+    run(&mut switched, 60);
+    assert!(height(&switched) < -20.0, "пола больше нет: {}", height(&switched));
+
+    let mut laid = World::with_floor(&pmx, &bones, true);
+    laid.set_floor(false);
+    laid.set_floor(true);
+    run(&mut laid, 180);
+    assert!((height(&laid) - 0.5).abs() < 0.05, "пол вернулся на место: {}", height(&laid));
+}

@@ -146,7 +146,7 @@ pub fn lacks(studio: &Studio) -> Option<&'static str> {
 }
 
 /// Поставить ключи рта, как в MMD: секунды нот — это кадры сцены, а кадры дробью не округляются.
-/// Прежний выбор ключей снимается. Возвращает, сколько ключей поставлено и где кончается последняя нота.
+/// Вместо прежних выбранными становятся новые ключи. Возвращает, сколько ключей поставлено и где кончается последняя нота.
 pub fn apply_classic(studio: &mut Studio, notes: &[Note]) -> (usize, u32) {
     studio.clear_key_selection();
     let frame = |seconds: f32| (seconds * crate::sound::FPS) as u32;
@@ -168,7 +168,7 @@ pub fn apply_classic(studio: &mut Studio, notes: &[Note]) -> (usize, u32) {
         for (name, weight) in mouths {
             let Some(morph) = asset.morph(name) else { continue };
             for (at, value) in [(from.saturating_sub(2), 0.0), (from, *weight), (to.saturating_sub(2), *weight), (to, 0.0)] {
-                m.morphs[morph].set(at, value);
+                m.morphs[morph].set_chosen(at, value);
                 count += 1;
             }
         }
@@ -210,7 +210,7 @@ pub fn apply(studio: &mut Studio, notes: &[Note]) -> usize {
 mod tests {
     use super::*;
 
-    /// Кадры, громкости и «э» — как в MMD; текущий кадр ни при чём, а прежний выбор ключей снят.
+    /// Кадры, громкости и «э» — как в MMD; текущий кадр ни при чём, а выбраны вместо прежних новые ключи.
     #[test]
     fn mouths_open_as_in_mmd() {
         use mmd_format::pmx::{Morph, MorphOffsets, MorphPanel, Pmx};
@@ -234,7 +234,8 @@ mod tests {
         assert_eq!(keys(0), [(0, 0.7), (17, 0.7), (19, 0.0), (28, 0.0), (30, 0.5), (58, 0.5), (60, 0.0)]);
         assert_eq!(keys(1), [(0, 0.0), (28, 0.0), (30, 0.3), (58, 0.3), (60, 0.0)]);
         assert_eq!(keys(2), [(0, 0.0), (5, 1.0)], "свой «э» MMD не трогает");
-        assert!(m.morphs.iter().all(|t| !t.has_selected()));
+        let chosen = |i: usize| m.morphs[i].keys().filter(|(_, k)| k.selected).map(|(f, _)| f).collect::<Vec<_>>();
+        assert_eq!([0, 1, 2].map(chosen), [vec![0, 17, 19, 28, 30, 58, 60], vec![28, 30, 58, 60], vec![]]);
     }
 
     #[test]

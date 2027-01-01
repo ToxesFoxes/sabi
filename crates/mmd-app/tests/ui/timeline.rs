@@ -712,3 +712,96 @@ fn registering_takes_the_pose_found_by_physics() {
     assert!(key.y < -0.1, "волосы упали: {key}");
     assert_eq!(m.now.bones[2].position, key);
 }
+
+/// Где сейчас единственное тело образца.
+fn body(h: &Harness<App>) -> f32 {
+    let id = h.state().studio().project.models[0].id;
+    h.state().stage().body(id, 0).unwrap().w_axis.y
+}
+
+/// Дать волосам упасть; после этого тело ниже восьми, а на месте оно у шестнадцати.
+fn fall(h: &mut Harness<App>) {
+    h.state_mut().rest(0.5);
+    assert!(body(h) < 8.0, "{}", body(h));
+}
+
+#[test]
+fn going_to_a_frame_seats_the_bodies_of_the_old_look() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела и кадр");
+    let mut h = with_model(&folder, Look::Legacy);
+    // Шаг на соседний кадр тела не трогает.
+    for button in [">", "<"] {
+        fall(&mut h);
+        click(&mut h, button);
+        assert!(body(&h) < 9.0, "«{button}»: {}", body(&h));
+    }
+    // А поле кадра, номер на шкале и «|<» ставят их на позу, даже если кадр тот же.
+    fall(&mut h);
+    enter(&mut h, "кадр", "0");
+    assert!(body(&h) > 12.0, "поле: {}", body(&h));
+    fall(&mut h);
+    let number = pos2(107.0, cells(&h).top() - 8.0);
+    tap(&mut h, number, false);
+    assert!(h.state().studio().at() <= 1 && body(&h) > 12.0, "шкала: {}", body(&h));
+    fall(&mut h);
+    run(&mut h, Command::FirstFrame);
+    assert!(body(&h) > 12.0, "«|<»: {}", body(&h));
+}
+
+#[test]
+fn a_loaded_pose_seats_the_bodies_of_the_old_look() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела и поза");
+    let mut h = with_model(&folder, Look::Legacy);
+    let (good, bad, ctx) = (folder.file("поза.vpd"), folder.file("не поза.vpd"), h.ctx.clone());
+    std::fs::write(&good, h.state().studio().save_vpd_with(&[]).unwrap().to_bytes()).unwrap();
+    std::fs::write(&bad, b"?").unwrap();
+    for path in [good, bad] {
+        fall(&mut h);
+        h.state_mut().open_file(&path, &ctx);
+        (0..2).for_each(|_| h.step());
+        assert!(body(&h) > 12.0, "{}: {}", path.display(), body(&h));
+    }
+}
+
+#[test]
+fn the_floor_of_the_old_look_leaves_the_bodies_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела и пол");
+    for (look, stays) in [(Look::Legacy, true), (Look::Modern, false)] {
+        let mut h = with_model(&folder, look);
+        fall(&mut h);
+        run(&mut h, Command::Floor);
+        assert_eq!(body(&h) < 9.0, stays, "{look:?}: {}", body(&h));
+        h.state_mut().rest(2.0);
+        assert!(body(&h) < -20.0, "{look:?}: пола нет, {}", body(&h));
+    }
+}
+
+#[test]
+fn a_group_name_keeps_the_active_bone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("группа и активная кость");
+    let mut h = with_model(&folder, Look::Legacy);
+    let state = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        (m.active, m.selected.clone(), m.morph_rows.clone())
+    };
+    h.state_mut().studio_mut().select_bone(0, false);
+    let panels = h.state().studio().model().unwrap().panel_morphs;
+    let at = spot(&h, 50.0, 3.0);
+    tap(&mut h, at, false);
+    assert_eq!(state(&h), (0, vec![false, true, true], vec![false; 4]));
+    let at = spot(&h, 50.0, 2.0);
+    tap(&mut h, at, false);
+    assert_eq!(state(&h), (0, vec![false; 3], vec![true; 4]));
+    assert_eq!(h.state().studio().model().unwrap().panel_morphs, panels);
+    // Строка самой кости активную меняет.
+    h.state_mut().studio_mut().model_mut().unwrap().open.fill(true);
+    h.step();
+    // center, показ, лицо с четырьмя морфами, тело, голова, волосы.
+    let at = spot(&h, 50.0, 9.0);
+    tap(&mut h, at, false);
+    assert_eq!(state(&h), (2, vec![false, false, true], vec![false; 4]));
+}

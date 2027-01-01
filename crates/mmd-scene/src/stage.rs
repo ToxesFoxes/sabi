@@ -83,7 +83,7 @@ pub struct Stage {
     poses: HashMap<Id, Pose>,
     world: Option<World>,
     /// Для каких моделей и с какими выключенными костями построен мир.
-    built_for: (Vec<Id>, bool),
+    built_for: Vec<Id>,
     held: Vec<Vec<bool>>,
     pull: Pull,
 }
@@ -155,7 +155,7 @@ impl Stage {
 
     /// Положение тела физики в сцене: номер модели считается по порядку расчёта.
     pub fn body(&self, model: Id, body: usize) -> Option<Mat4> {
-        let index = self.built_for.0.iter().position(|m| *m == model)?;
+        let index = self.built_for.iter().position(|m| *m == model)?;
         self.world.as_ref()?.body_of(index, body)
     }
 
@@ -191,7 +191,7 @@ impl Stage {
 
     /// Сдвинуть тела. Ложь — они стоят, и кости за ними не идут.
     fn simulate(&mut self, project: &Project, models: &[&Model], bones: &[&[Mat4]], mode: PhysicsMode, staging: Staging) -> bool {
-        let key = (models.iter().map(|m| m.id).collect::<Vec<_>>(), project.settings.floor);
+        let key: Vec<Id> = models.iter().map(|m| m.id).collect();
         let held: Vec<Vec<bool>> = models
             .iter()
             .map(|m| if mode == PhysicsMode::Anytime { Vec::new() } else { m.now.bones.iter().map(|b| b.physics_off).collect() })
@@ -208,6 +208,7 @@ impl Stage {
             (self.world, self.built_for, self.held) = (Some(world), key, held);
         }
         let Some(world) = &mut self.world else { return false };
+        world.set_floor(project.settings.floor);
         let seconds = if let Staging::Advance(seconds) = staging { seconds } else { 0.0 };
         world.set_gravity(self.pull.step(&project.gravity_now, seconds).to_array());
         match staging {

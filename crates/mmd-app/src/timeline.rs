@@ -694,7 +694,7 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
 }
 
 /// Подсветить строку, как в MMD: с Shift — вдобавок к прежним, а подсвеченную — погасить. У группы с Shift
-/// каждая кость и каждый морф меняются сами по себе.
+/// каждая кость и каждый морф меняются сами по себе. Активную кость и морф панели меняет только их собственная строка.
 fn mark(app: &mut App, row: &Row, shift: bool) {
     let bones: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Bone(b) = c { Some(*b) } else { None }).collect();
     let morphs: Vec<usize> = row.channels.iter().filter_map(|c| if let Channel::Morph(m) = c { Some(*m) } else { None }).collect();
@@ -714,10 +714,18 @@ fn mark(app: &mut App, row: &Row, shift: bool) {
         }
         return;
     }
-    if shift && let Some(m) = studio.model_mut() {
+    if (shift || row.group.is_some())
+        && let Some(m) = studio.model_mut()
+    {
+        if !shift {
+            m.selected.fill(false);
+            m.morph_rows.fill(false);
+            m.show_row = false;
+        }
         bones.iter().for_each(|b| m.selected[*b] ^= true);
         morphs.iter().for_each(|i| m.morph_rows[*i] ^= true);
         match row.channels[..] {
+            _ if row.group.is_some() => {}
             [Channel::Show] => m.show_row ^= true,
             [Channel::Bone(bone)] if m.selected[bone] => m.active = bone,
             [Channel::Morph(morph)] if m.morph_rows[morph] => {
@@ -734,14 +742,10 @@ fn mark(app: &mut App, row: &Row, shift: bool) {
         if let Some(m) = studio.model_mut() {
             m.show_row = true;
         }
-    } else if bones.is_empty() {
-        studio.select_morphs(&morphs, false);
+    } else if let [bone] = bones[..] {
+        studio.select_bone(bone, false);
     } else {
-        studio.select_bones(|b| bones.contains(&b), false);
-        studio.select_morphs(&morphs, true);
-        if let (Some(m), [bone]) = (studio.model_mut(), bones.as_slice()) {
-            m.active = *bone;
-        }
+        studio.select_morphs(&morphs, false);
     }
 }
 

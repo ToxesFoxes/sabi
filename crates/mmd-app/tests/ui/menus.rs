@@ -1032,3 +1032,41 @@ fn until(h: &mut Harness<App>, text: &str) {
     }
     panic!("нет окна «{text}»");
 }
+
+/// Доработка модели в MMD открыта только для модели PMD.
+#[test]
+fn only_a_pmd_model_is_enhanced_in_the_old_look() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("доработка");
+    let mut h = with_model(&folder, Look::Legacy);
+    let open_menu = |h: &mut Harness<App>| {
+        click(h, "справка");
+        let able = !h.get_by_role_and_label(Role::Button, "доработка модели").accesskit_node().is_disabled();
+        h.key_press(Key::Escape);
+        (0..3).for_each(|_| h.step());
+        able
+    };
+    assert!(!open_menu(&mut h), "модель PMX");
+    let (pmd, _) = mmd_format::pmd::from_pmx(&h.state().studio().model().unwrap().asset.pmx).unwrap();
+    let path = folder.file("образец.pmd");
+    std::fs::write(&path, pmd.to_bytes()).unwrap();
+    open(&mut h, &path);
+    assert!(open_menu(&mut h), "модель PMD");
+    run(&mut h, Command::ToStage);
+    assert!(!open_menu(&mut h), "камера");
+}
+
+/// Окно толщины контура уходит, когда выбирают камеру.
+#[test]
+fn the_edge_window_leaves_with_the_model() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("толщина и камера");
+    let mut h = with_model(&folder, Look::Legacy);
+    let shown = |h: &Harness<App>| h.query_by_role_and_label(Role::TextInput, "толщина").is_some();
+    run(&mut h, Command::EdgeWidth);
+    assert!(shown(&h));
+    run(&mut h, Command::ToStage);
+    assert!(!shown(&h) && !seen(&h, "сначала выберите модель"));
+    run(&mut h, Command::NextTarget);
+    assert!(!shown(&h), "само окно не возвращается");
+}

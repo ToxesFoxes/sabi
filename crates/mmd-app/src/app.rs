@@ -297,6 +297,11 @@ impl App {
         &self.studio
     }
 
+    /// Позы и тела, какими их видно в окне.
+    pub fn stage(&self) -> &Stage {
+        &self.stage
+    }
+
     pub fn studio_mut(&mut self) -> &mut Studio {
         &mut self.studio
     }
@@ -662,6 +667,8 @@ impl App {
             }
             Err(e) => self.fail(crate::i18n::dynamic(&e)),
         }
+        // MMD ставит тела на места, даже если файл не прочитался.
+        self.jump |= self.is_legacy();
     }
 
     /// Поставить модели движения губ по файлу VSQ.
@@ -682,7 +689,7 @@ impl App {
         let count = if self.is_legacy() {
             let (count, end) = self.studio.edit(|s| crate::lips::apply_classic(s, &notes));
             // MMD встаёт на конец последней ноты, а шкалу показывает за шесть кадров до него.
-            self.go(end as f32);
+            self.step(end as f32);
             self.timeline.start_at(end.saturating_sub(6) as f32);
             count
         } else {
@@ -989,8 +996,14 @@ impl App {
         }
     }
 
-    /// Перейти на кадр руками.
+    /// Перейти на кадр руками. MMD при этом ставит тела на места, даже если кадр тот же.
     pub fn go(&mut self, frame: f32) {
+        self.jump |= self.is_legacy();
+        self.step(frame);
+    }
+
+    /// То же, но тела встают на места, только если кадр не соседний: так ходят кнопки «<» и «>».
+    pub(crate) fn step(&mut self, frame: f32) {
         let frame = frame.max(0.0).round();
         // MMD встаёт на кадр заново, даже если уже стоит на нём: незаписанная поза пропадает, шкала едет к нему.
         if frame == self.studio.frame() && !self.is_legacy() {

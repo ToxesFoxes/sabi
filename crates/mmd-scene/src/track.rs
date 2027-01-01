@@ -97,6 +97,11 @@ impl<T: Blend> Track<T> {
         Arc::make_mut(&mut self.keys).insert(frame, Key { value, selected });
     }
 
+    /// Записать ключ и выбрать его.
+    pub fn set_chosen(&mut self, frame: u32, value: T) {
+        self.insert(frame, Key { value, selected: true });
+    }
+
     pub fn insert(&mut self, frame: u32, key: Key<T>) {
         Arc::make_mut(&mut self.keys).insert(frame, key);
     }
