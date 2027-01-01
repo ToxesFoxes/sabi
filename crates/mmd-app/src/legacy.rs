@@ -947,7 +947,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
     }
     c.text_in(368.0, h - 110.0, 100.0, t!("угол обзора"));
     let fov = app.studio.project.camera_now.fov;
-    if let Some(v) = c.integer(t!("угол обзора"), c.at(477.0, h - 111.0, 30.0, 14.0), fov.round() as i32) {
+    if let Some(v) = c.integer(t!("угол обзора"), c.at(477.0, h - 111.0, 30.0, 14.0), fov as i32) {
         // Набрать MMD даёт любой угол, в пределах держится только ползунок.
         app.studio.project.camera_now.fov = v as f32;
         touched = true;

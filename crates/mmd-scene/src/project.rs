@@ -695,13 +695,18 @@ impl Project {
 
     /// То же для камеры, света и аксессуаров.
     pub fn seek_stage(&mut self, frame: f32, classic: bool) {
+        self.seek_view(frame, classic);
+        for accessory in &mut self.accessories {
+            accessory.now = accessory.track.at_by(frame, classic);
+        }
+    }
+
+    /// То же для камеры, света, тени и притяжения.
+    pub fn seek_view(&mut self, frame: f32, classic: bool) {
         self.camera_now = self.camera.at_by(frame, classic);
         self.light_now = self.light.at_by(frame, classic);
         self.shadow_now = self.shadow.at_by(frame, classic);
         self.gravity_now = self.gravity.at_by(frame, classic);
-        for accessory in &mut self.accessories {
-            accessory.now = accessory.track.at_by(frame, classic);
-        }
     }
 
     pub fn last_frame(&self) -> u32 {

@@ -14,6 +14,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A new background picture or video takes the whole width of the frame, as in MikuMikuDance.
 - Scripts of effect passes run completely: targets, clearing, loops and drawing in the written order. A script that names no clear colour clears with the background of the frame.
 - "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
+- A camera key keeps a whole view angle, and the field shows its whole part between keys. Loading a camera motion leaves moved accessories where they are, and closing the gravity window between two keys brings back the same noise.
+- A key that switches the physics of a bone no longer stops the hair and clothes of other bones for a moment.
 - The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
 - Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.
 - A double right click works everywhere above the lower panels, the timeline and the strips around the picture included: it leads from the camera to the model and, with a model, switches "select", so the same click goes to the timeline and back. Over the lower panels it only leads from the model to the camera.

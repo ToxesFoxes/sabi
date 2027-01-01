@@ -1070,3 +1070,59 @@ fn the_edge_window_leaves_with_the_model() {
     run(&mut h, Command::NextTarget);
     assert!(!shown(&h), "само окно не возвращается");
 }
+
+/// Угол обзора между ключами дробный, а в поле и в записанном ключе MMD — только его целая часть.
+#[test]
+fn the_view_angle_between_keys_is_cut_to_a_whole_number() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("дробный угол обзора");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let studio = h.state_mut().studio_mut();
+    for (frame, fov) in [(0, 30.0), (100, 45.0)] {
+        studio.project.camera.set(frame, mmd_scene::CameraValue { fov, ..Default::default() });
+    }
+    studio.seek(51.0);
+    (0..2).for_each(|_| h.step());
+    assert!((h.state().studio().project.camera_now.fov - 37.65).abs() < 1e-3);
+    assert_eq!(value(&h, "угол обзора").trim(), "37");
+    h.state_mut().studio_mut().stage_rows = vec![mmd_scene::Channel::Camera];
+    run(&mut h, Command::Register);
+    assert_eq!(h.state().studio().project.camera.get(51).unwrap().value.fov, 37.0);
+}
+
+/// Отказ в окне притяжения читает ключи так же, как переход на кадр: шум между ними меняется плавно.
+#[test]
+fn refusing_the_gravity_window_between_keys_returns_the_same_noise() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("шум между ключами");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let studio = h.state_mut().studio_mut();
+    for (frame, noise) in [(0, 10), (10, 30)] {
+        studio.project.gravity.set(frame, mmd_scene::GravityValue { noise, noisy: true, ..Default::default() });
+    }
+    studio.seek(5.0);
+    let noise = |h: &Harness<App>| h.state().studio().project.gravity_now.noise;
+    assert_eq!(noise(&h), 20);
+    run(&mut h, Command::Gravity);
+    enter(&mut h, "дрожание", "250");
+    assert_eq!(noise(&h), 250);
+    h.key_press(Key::Escape);
+    (0..2).for_each(|_| h.step());
+    assert_eq!(noise(&h), 20);
+}
+
+/// «Вставить другой кости» MMD открывает и после копирования одних морфов, хотя щелчок там ничего не делает, а
+/// при смене модели сам же закрывает. Это его ошибка: у нас пункт открыт, только когда есть что вставить.
+#[test]
+fn pasting_to_another_bone_needs_copied_bones() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("вставка одних морфов");
+    let mut h = with_model(&folder, Look::Legacy);
+    for (kind, wanted) in [(mmd_scene::RangeKind::AllMorphs, false), (mmd_scene::RangeKind::AllBones, true)] {
+        h.state_mut().studio_mut().select_range(kind, 0, 0, false);
+        run(&mut h, Command::CopyKeys);
+        assert_eq!(h.state().enabled(Command::PasteElsewhere), wanted);
+    }
+}

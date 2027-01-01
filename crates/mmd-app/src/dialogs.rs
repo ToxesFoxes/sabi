@@ -402,7 +402,7 @@ fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
         && app.is_legacy()
     {
         let (frame, project) = (app.studio.frame(), &mut app.studio.project);
-        project.gravity_now = project.gravity.at(frame);
+        project.gravity_now = project.gravity.at_by(frame, true);
     }
 }
 

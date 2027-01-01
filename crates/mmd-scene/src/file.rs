@@ -845,7 +845,12 @@ impl Studio {
             for k in vmd.shadows.iter().flatten() {
                 put_loaded(&mut p.shadow, at + k.frame, ShadowValue { mode: k.mode, distance: k.distance }, classic);
             }
-            self.refresh();
+            // Аксессуаров в движении нет, и незаписанные их места MMD не трогает.
+            if classic {
+                self.project.seek_view(self.frame, classic);
+            } else {
+                self.refresh();
+            }
             return (0, 0);
         }
         // По правилам MMD выбранными остаются одни загруженные ключи; у сцены к ним добавляется прежний выбор.
