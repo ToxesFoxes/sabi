@@ -1006,3 +1006,204 @@ fn the_physics_of_the_transform_window_is_that_of_pmx_editor() {
     let far = (held[0].powi(2) + (held[1] - 2.0).powi(2) + held[2].powi(2)).sqrt();
     assert!((far - 6.0).abs() < 0.3, "соединение держит: {held:?}");
 }
+
+/// Без кости гаснут только поворот и сдвиг; остальные кнопки нажимаются и ничего не двигают.
+#[test]
+fn the_transform_window_without_a_bone_keeps_its_buttons() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("трансформации-без-кости");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    h.state_mut().transform_mut().unwrap().select(List::Bones, None);
+    h.run();
+    let origin = pmx(h).bones.len();
+    let still = |h: &Harness<'_, App>| {
+        let own = h.state().transform().unwrap();
+        (0..origin).all(|b| own.pose_of(b).is_none_or(|p| p.0 == [0.0; 3]) && own.shift_of(b).scale.x == 1.0)
+    };
+    let mirror = "Трансформации: Отразить позу на парную кость";
+    assert!(!blocked(h, Role::Button, "Сброс") && !blocked(h, Role::Button, mirror));
+    press(h, Role::Button, "Сброс");
+    press(h, Role::Button, mirror);
+    assert!(h.state().transform().unwrap().last_error().is_none());
+    press(h, Role::Tab, "Размер");
+    assert!(!blocked(h, Role::Button, "ОК") && !blocked(h, Role::CheckBox, "Добавить к текущ."));
+    fill(h, "Размер X", "2");
+    press(h, Role::Button, "ОК");
+    assert!(still(h));
+    shot(h, "трансформации-размер-без-кости");
+    // «Сброс» страницы ставит X во все три поля и без кости.
+    h.get_all_by_role_and_label(Role::Button, "Сброс").next().unwrap().click();
+    h.run();
+    assert_eq!(value(h, "Размер Z").parse::<f32>().unwrap(), 2.0);
+    press(h, Role::Tab, "Значения");
+    assert!(blocked(h, Role::Button, "Вращ") && blocked(h, Role::Button, "Движ"));
+    press(h, Role::Button, "Огранич.");
+    assert!(!blocked(h, Role::Button, "Вращ") && !blocked(h, Role::Button, "Движ"));
+    press(h, Role::Button, "Движ");
+    assert!(still(h));
+}
+
+#[test]
+fn a_pose_is_mirrored_only_onto_a_bone_with_the_other_sign() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("трансформации-пара", |p| {
+        for (name, x) in [("前左髪", 2.0), ("前右髪", -2.0), ("足左", 3.0), ("足右", -3.0)] {
+            p.bones.push(mmd_format::pmx::Bone { name: name.into(), parent: 0, position: [x, 6.0, 0.0], ..Default::default() });
+        }
+    });
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    let pose = |h: &Harness<'_, App>, bone| h.state().transform().unwrap().pose_of(bone).map_or([0.0; 3], |p| p.0);
+    let mirror = "Трансформации: Отразить позу на парную кость";
+    for (bone, row) in [(2, "2 : 前左髪"), (4, "4 : 足左")] {
+        h.state_mut().transform_mut().unwrap().set_pose(bone, [1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        press(h, Role::ListBoxOption, row);
+        if bone == 4 {
+            press(h, Role::Button, mirror);
+            assert_eq!(pose(h, 5), [-1.0, 0.0, 0.0]);
+        } else {
+            press(h, Role::Button, mirror);
+            assert_eq!(h.state().transform().unwrap().last_error(), Some("Парная кость не найдена."));
+            assert_eq!(pose(h, 3), [0.0; 3], "знак в середине имени не считается");
+            press(h, Role::Button, "OK");
+        }
+    }
+}
+
+/// Окно «Расширенное редактирование» ставит типу нулевую кость и нулевую долю и не трогает ось.
+#[test]
+fn bone_types_of_the_building_window_have_their_own_numbers() {
+    use mmd_format::pmx::BoneFlags;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("расширенное-типы", |p| {
+        p.bones[0].flags |= BoneFlags::TAIL_IS_BONE | BoneFlags::FIXED_AXIS;
+        (p.bones[0].tail_bone, p.bones[0].fixed_axis) = (1, [1.0, 0.0, 0.0]);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    press(h, Role::Tab, "Кость");
+    press(h, Role::RadioButton, "Тип:");
+    press(h, Role::Button, "Пуск");
+    let spot = at(h, pmx(h).bones[0].position);
+    for (kind, parent, ratio) in [("8 : Кручения", NONE, 1.0), ("5 : Под влиянием вращения", 0, 1.0), ("9 : Вращение связи", 0, 0.0)]
+    {
+        press(h, Role::ComboBox, "Тип кости");
+        h.get_all_by_label_contains(kind).last().unwrap().click();
+        h.run();
+        clicks(h, spot, 1, Modifiers::NONE, LEFT);
+        let bone = &pmx(h).bones[0];
+        assert_eq!(bone.flags.contains(BoneFlags::FIXED_AXIS), kind.ends_with("Кручения"));
+        assert_eq!(bone.flags.contains(BoneFlags::INHERIT_ROTATION), !kind.ends_with("Кручения"));
+        if !kind.ends_with("Кручения") {
+            assert_eq!((bone.inherit_parent, bone.inherit_ratio), (parent, ratio), "{kind}");
+        }
+        assert_eq!(bone.fixed_axis, [1.0, 0.0, 0.0], "{kind}");
+    }
+}
+
+#[test]
+fn a_new_material_of_the_building_window_multiplies_its_sphere() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("расширенное-материал");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Построение щелчками…");
+    press(h, Role::Button, "Создать");
+    let p = pmx(h);
+    assert_eq!((p.materials.len(), p.materials[2].sphere_mode), (3, mmd_format::pmx::SphereMode::Multiply));
+}
+
+/// Ослабление распыления копится: вершины на одном месте получают тем меньше, чем дальше они в списке.
+#[test]
+fn a_fading_spray_weakens_from_vertex_to_vertex() {
+    use eframe::egui::{Event, vec2};
+    use pmx_doc::weights::weight_of;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("распыление-затухание", |p| {
+        let place = p.vertices[0].position;
+        for _ in 0..2 {
+            let twin = p.vertices[0].clone();
+            p.vertices.push(mmd_format::pmx::Vertex { position: place, ..twin });
+        }
+        let last = p.vertices.len() as u32;
+        p.faces.extend([last - 2, 1, 2, last - 1, 1, 2]);
+        p.materials[1].index_count += 6;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices([]);
+    run(h, "Кисть весов");
+    press(h, Role::Button, "Пуск");
+    let head = at(h, pmx(h).bones[1].position);
+    clicks(h, head, 1, Modifiers::SHIFT, LEFT);
+    press(h, Role::Button, "Кисть, слабеющая к краю");
+    press(h, Role::Button, "25");
+    press(h, Role::Button, "Вкл");
+    let spot = at(h, pmx(h).vertices[0].position) + vec2(8.0, 0.0);
+    h.hover_at(spot);
+    h.run();
+    let button = |pressed| Event::PointerButton { pos: spot, button: LEFT, pressed, modifiers: Modifiers::NONE };
+    h.event(button(true));
+    for _ in 0..3 {
+        h.step();
+    }
+    h.event(button(false));
+    h.run();
+    let [a, b, c] = [0, 4, 5].map(|v| weight_of(&pmx(h).vertices[v].skinning, 1));
+    assert!(a < 1.0 && a > b && b > c && c > 0.0, "{a} {b} {c}");
+    assert!((b / a - c / b).abs() < 1e-3, "{a} {b} {c}");
+}
+
+/// Фиксы забывают вместе с убранным движением, а не при загрузке другого и не с новой моделью.
+#[test]
+fn the_list_of_fixes_outlives_another_motion_and_another_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("проигрыватель-история");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    let h = &mut harness;
+    let player = "Проигрыватель движений: подчинённый";
+    run(h, player);
+    let (one, two) = (transform::motion(&fixture, "one.vmd", 3.0), transform::motion(&fixture, "two.vmd", 9.0));
+    let load = |h: &mut Harness<'_, App>, path: &PathBuf| {
+        let ctx = h.ctx.clone();
+        h.state_mut().player_mut().unwrap().player_drop(path.clone(), &ctx);
+        h.run();
+    };
+    let fix = |h: &mut Harness<'_, App>| {
+        press(h, Role::Button, "Проигрыватель: Правка");
+        press(h, Role::Button, "Обновить фикс");
+        for _ in 0..200 {
+            h.step();
+        }
+        h.run();
+    };
+    let rows = |h: &Harness<'_, App>| {
+        let all: Vec<_> = h.query_all_by_role(Role::ListBoxOption).filter_map(|n| n.accesskit_node().label()).collect();
+        all.iter().filter_map(|l| Some(l.split_once(" | ")?.0.to_owned())).filter(|l| l.starts_with("Fix")).collect::<Vec<_>>()
+    };
+    press(h, Role::Button, "Проигрыватель: Правка");
+    press(h, Role::Button, "История фиксов...");
+    load(h, &one);
+    fix(h);
+    assert_eq!(rows(h), ["Fix1"]);
+    load(h, &two);
+    assert_eq!(rows(h), ["Fix1"]);
+    fix(h);
+    assert_eq!(rows(h), ["Fix2", "Fix1"]);
+    run(h, player);
+    assert_eq!(rows(h), ["Fix2", "Fix1"], "модель взята заново");
+    // Файла движения сейчас нет, но оно не убрано.
+    fs::remove_file(&two).unwrap();
+    run(h, player);
+    assert_eq!(rows(h), ["Fix2", "Fix1"]);
+    press(h, Role::Button, "Проигрыватель: Файл");
+    press(h, Role::Button, "Выгрузить движения VMD");
+    press(h, Role::Button, "Да");
+    assert_eq!(rows(h), Vec::<String>::new());
+}

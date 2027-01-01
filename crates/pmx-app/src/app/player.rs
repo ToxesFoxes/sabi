@@ -825,6 +825,8 @@ impl App {
     /// Поставить движение, камеру или освещение; без пути — убрать.
     fn player_put(&mut self, vmd: &Vmd, path: Option<PathBuf>, part: Part) {
         let here = path.is_some();
+        // Движение плагина без имени файла забывает фиксы, как и убранное.
+        let named = path.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
         self.pl().paths[part as usize] = path;
         match part {
             Part::Motion => {
@@ -832,10 +834,10 @@ impl App {
                 let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
                 let p = self.pl();
                 (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
-                if !here {
+                if !named {
                     p.fix = None;
+                    p.fixes.clear();
                 }
-                p.fixes.clear();
                 let stage = self.st();
                 stage.own = own;
                 (stage.fix, stage.again) = (None, true);
@@ -864,10 +866,18 @@ impl App {
         self.player_show(0);
     }
 
-    /// Прочитать файлы движений заново: модель сменилась.
+    /// Прочитать файлы движений заново: модель сменилась. Движение при этом не выгружают,
+    /// и фиксы остаются, а файл, которого сейчас нет, не забывается.
     fn player_reload(&mut self) {
-        let paths = std::mem::take(&mut self.pl().paths);
+        let p = self.pl();
+        let paths = p.paths.clone();
+        let kept = paths[Part::Motion as usize].is_some().then(|| (std::mem::take(&mut p.fixes), p.fix.take()));
         self.player_put(&Vmd::default(), None, Part::Motion);
+        let p = self.pl();
+        p.paths.clone_from(&paths);
+        if let Some(kept) = kept {
+            (p.fixes, p.fix) = kept;
+        }
         for (path, part) in paths.into_iter().zip(PARTS) {
             if let Some(path) = path.filter(|p| p.is_file())
                 && let Some(vmd) = self.player_read(&path)

@@ -495,7 +495,7 @@ impl App {
             }
             f.dx = grown;
             let own = bone.map(|b| &p.bones[b]);
-            let can = |flag: BoneFlags| own.is_some_and(|b| stage.unlock || b.flags.contains(BoneFlags::ENABLED | flag));
+            let can = |flag: BoneFlags| stage.unlock || own.is_some_and(|b| b.flags.contains(BoneFlags::ENABLED | flag));
             let (turns, moves) = (can(BoneFlags::ROTATABLE), can(BoneFlags::MOVABLE));
             let rect = f.at(151.0, 7.0, 134.0, 136.0);
             f.tabs(rect, &[t!("Операции"), t!("Значения"), t!("Размер")], &mut form.page);
@@ -535,7 +535,7 @@ impl App {
                         });
                     }
                 }
-                _ => f.when(bone.is_some(), |f| {
+                _ => {
                     if f.press(x + 3.0, y + 4.0, 56.0, 23.0, t!("ОК")) {
                         deeds.push(Deed::Scale);
                     }
@@ -550,16 +550,14 @@ impl App {
                     if f.check(x + 5.0, y + 80.0, 118.0, t!("Добавить к текущ."), form.grow) {
                         form.grow ^= true;
                     }
-                }),
+                }
             }
             if f.press(155.0, 149.0, 65.0, 23.0, t!("Огранич.")) {
                 deeds.push(Deed::Unlock);
             }
-            f.when(bone.is_some(), |f| {
-                if f.press(231.0, 149.0, 49.0, 23.0, t!("Сброс")) {
-                    deeds.push(Deed::Reset);
-                }
-            });
+            if f.press(231.0, 149.0, 49.0, 23.0, t!("Сброс")) {
+                deeds.push(Deed::Reset);
+            }
             f.label(152.0, 180.0, 40.0, t!("ИК"));
             let chains: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::IK)).collect();
             let names: Vec<String> = chains.iter().enumerate().map(|(n, b)| format!("{n} : {}", p.bones[*b].name)).collect();
@@ -660,7 +658,19 @@ impl App {
             self.set_morph_weight(m, value);
         }
         for deed in deeds {
-            let Some(bone) = bone else { continue };
+            // Без выбранной кости кнопки нажимаются, но кость не двигают.
+            let bone = match (deed, bone) {
+                (Deed::Same, _) => {
+                    self.stage_mut(|s| s.form.scale = [scale[0]; 3]);
+                    continue;
+                }
+                (Deed::Unlock, _) => {
+                    self.stage_mut(|s| s.unlock = true);
+                    continue;
+                }
+                (_, Some(bone)) => bone,
+                _ => continue,
+            };
             let mut now = self.shift_of(bone);
             match deed {
                 Deed::Nudge { axis, by, turns } => {
@@ -681,20 +691,13 @@ impl App {
                     }
                     continue;
                 }
-                Deed::Same => {
-                    self.stage_mut(|s| s.form.scale = [scale[0]; 3]);
-                    continue;
-                }
                 Deed::Reset => {
                     if let Some(playback) = &mut self.playback {
                         playback.let_go(bone);
                     }
                     continue;
                 }
-                Deed::Unlock => {
-                    self.stage_mut(|s| s.unlock = true);
-                    continue;
-                }
+                Deed::Same | Deed::Unlock => continue,
             }
             self.put_shift(bone, now);
         }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use pmx_doc::ops::skeleton::mirrored_bone;
+use pmx_doc::mirror_weights::named_pair;
 use pmx_render::glam::{Mat3, Mat4};
 
 use super::form::stage as fields;
@@ -861,7 +861,6 @@ impl App {
     /// Включён ли пункт и можно ли его нажать.
     fn stage_state(&self, act: Act) -> (Option<bool>, bool) {
         let Some(s) = &self.stage else { return (None, false) };
-        let bone = self.selected(List::Bones).is_some();
         let habits = &self.settings.habits;
         let on = match act {
             Act::KeepBone => self.old.keep_bones,
@@ -896,7 +895,6 @@ impl App {
             Act::Redo => return (None, self.redo_name().is_some()),
             // В PMX Editor этот пункт серый всегда.
             Act::AboutVertex => return (None, false),
-            Act::AboutBone | Act::Mirror => return (None, bone),
             _ => return (None, true),
         };
         (Some(on), true)
@@ -1314,7 +1312,8 @@ impl App {
             let inputs = Inputs { shifts: &shifts, ik_from, morphs: &weights, ik_off: &ik_off, ..Inputs::default() };
             let mut staged = rig.begin_with(pmx, &inputs);
             let mut passed = None;
-            if let Some(frame) = s.fix.as_ref().and_then(|fix| fix.0.get(s.time as usize)) {
+            // Фикс другого движения бывает короче: дальше стоит его последний кадр.
+            if let Some(frame) = s.fix.as_ref().and_then(|fix| fix.0.get(s.time as usize).or(fix.0.last())) {
                 for (bone, (at, turn)) in frame.iter().enumerate().take(count) {
                     staged.set_global(bone, Mat4::from_rotation_translation(*turn, *at));
                 }
@@ -1513,7 +1512,7 @@ impl App {
 
     fn mirror_bone(&mut self, _ctx: &egui::Context) {
         let (Some(bone), Some(model)) = (self.selected(List::Bones), &self.model) else { return };
-        if mirrored_bone(model.doc.pmx(), bone).is_none() {
+        if named_pair(model.doc.pmx(), bone).is_none() {
             self.error = Some(t!("Парная кость не найдена.").to_owned());
             return;
         }

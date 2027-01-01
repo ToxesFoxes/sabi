@@ -391,6 +391,7 @@ pub fn create(pmx: &mut Pmx, blank: &Blank, options: &Options) -> Created {
             ambient: color.into(),
             specular_power: 5.0,
             flags,
+            sphere_mode: SphereMode::Multiply,
             ..Material::default()
         });
         pmx.materials.len() - 1
@@ -517,6 +518,7 @@ mod tests {
         let (material, bone) = (&pmx.materials[made.material], &pmx.bones[made.bone.unwrap()]);
         assert_eq!((material.name.as_str(), material.flags, material.toon), ("м", MaterialFlags::EDGE, Toon::Texture(NONE)));
         assert_eq!((material.diffuse, material.ambient, material.specular_power), ([1.0; 4], [1.0; 3], 5.0));
+        assert_eq!(material.sphere_mode, SphereMode::Multiply);
         assert_eq!((bone.name.as_str(), bone.parent, bone.position), ("к", NONE, [1.0, 2.0, 3.0]));
         assert_eq!((pmx.bones.len(), &pmx.display_frames, pmx.soft_bodies.len()), (bones + 2, &frames, 0));
         let body = &pmx.rigid_bodies[made.body.unwrap()];

@@ -43,10 +43,10 @@ impl App {
     /// Отразить позу. С `copy` выбранные кости передают свою позу парным,
     /// иначе стороны меняются местами целиком.
     pub fn mirror_pose(&mut self, copy: bool) {
-        use pmx_doc::ops::skeleton::mirrored_bone;
+        use pmx_doc::{mirror_weights::named_pair, ops::skeleton::mirrored_bone};
         let (Some(playback), Some(model)) = (self.playback.as_mut().filter(|p| p.manual), &self.model) else { return };
         let pmx = model.doc.pmx();
-        // В «Трансформациях» размер парной кости остаётся её собственным, а кость без сдвига ставит пару на место.
+        // В «Трансформациях» пару ищут только по имени, размер парной кости остаётся её собственным, а кость без сдвига ставит пару на место.
         let staged = self.stage.is_some();
         let flip = |s: BoneShift, scale: Vec3| BoneShift {
             scale,
@@ -56,7 +56,7 @@ impl App {
         let chosen: Vec<usize> = if copy { model.selection.bone.all() } else { (0..pmx.bones.len()).collect() };
         let mut next = Vec::new();
         for bone in chosen {
-            let pair = mirrored_bone(pmx, bone);
+            let pair = if staged { named_pair(pmx, bone) } else { mirrored_bone(pmx, bone) };
             // Кость посередине при отражении всей позы отражается сама в себя.
             let Some(target) = pair.or((!copy).then_some(bone)) else { continue };
             if let Some(sample) = playback.shift(bone).or((staged || !copy && pair.is_some()).then(BoneShift::default)) {

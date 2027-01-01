@@ -258,7 +258,7 @@ impl App {
         if let (true, Some((_, kind))) = (ok, TYPES.get(chosen)) {
             self.in_list(|a| {
                 let bones = a.selected_all(List::Bones);
-                a.edit("Тип кости", Sections::BONES, |p| bone_kind::set_kind(p, &bones, *kind));
+                a.edit("Тип кости", Sections::BONES, |p| bone_kind::convert(p, &bones, *kind));
                 // Выбранной остаётся только первая.
                 if let Some(model) = &mut a.model {
                     model.selection.bone.set(bones.first().copied());
