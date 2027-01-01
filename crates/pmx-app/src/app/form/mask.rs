@@ -249,6 +249,13 @@ impl App {
         self.apply_mask();
     }
 
+    /// Показывать по отметкам материалов, какими бы они ни были, или показывать всё.
+    pub(in crate::app) fn switch_materials(&mut self, on: bool) {
+        let mask = &mut self.form.mask;
+        (mask.by, mask.parts) = (if on { MaskBy::Materials } else { MaskBy::Nothing }, on);
+        self.apply_mask();
+    }
+
     /// Отметить все материалы, если прячут именно по ним.
     pub(in crate::app) fn tick_all_materials(&mut self) {
         let mask = &mut self.form.mask;

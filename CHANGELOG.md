@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: rows of the lists are chosen by dragging the mouse over them, and the menu of a list also opens below its rows. A soft body without a material no longer hides the whole model.
+- Legacy look: captions of closed morph offsets and joint limits are grey and have no menu, the numbers of a bone's tail and axis can be copied while their fields are closed, and the offset fields show -1 for an empty morph and the first row when several morphs are chosen.
 - Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
 - Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.

@@ -25,7 +25,10 @@ pub(in crate::app) struct Soft {
 
 #[derive(Clone, Copy)]
 pub(in crate::app) enum Ask {
+    /// Галочку нажали: показать только этот материал или снова всё.
     Only(i32),
+    /// Галочка стоит, а материал уже другой.
+    Follow(i32),
     Anchor(SoftBodyAnchor),
     OpenPresets,
 }
@@ -245,18 +248,22 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, each: &[usi
 }
 
 impl App {
+    /// Оставить на виду материал мягкого тела. Материала с таким номером нет — видно то же, что и было.
+    fn follow_soft(&mut self, material: i32) {
+        self.form.soft.shown = material;
+        let count = self.model.as_ref().map_or(0, |m| m.doc.pmx().materials.len());
+        if let Some(material) = usize::try_from(material).ok().filter(|m| self.form.soft.only && *m < count) {
+            self.mask_to_materials((0..count).map(|m| m == material).collect());
+        }
+    }
+
     pub(in crate::app) fn soft_ask(&mut self, ask: Ask, _: &egui::Context) {
         match ask {
             Ask::Only(material) => {
-                let only = self.form.soft.only;
-                self.form.soft.shown = material;
-                let Some(model) = &mut self.model else { return };
-                let mut mask = vec![only; model.masked.len()];
-                if let (true, Ok(material)) = (only, usize::try_from(material)) {
-                    pmx_doc::ops::uv::material_vertices(model.doc.pmx(), material).into_iter().for_each(|v| mask[v] = false);
-                }
-                model.set_mask(mask);
+                self.switch_materials(self.form.soft.only);
+                self.follow_soft(material);
             }
+            Ask::Follow(material) => self.follow_soft(material),
             Ask::Anchor(anchor) => {
                 // В 3D-виде выбирается только то, чья кнопка вида нажата.
                 let kinds = self.view_kinds();

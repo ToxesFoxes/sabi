@@ -73,7 +73,10 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
         [when(up, act("Поднять|U", "Ctrl+Up", ListAction::Up)), when(down, act("Опустить|D", "Ctrl+Down", ListAction::Down))]
     };
     let all = || run("Выбрать всё|A", "Ctrl+A", "Выбрать всё");
-    let numbers = || when(some, Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list)));
+    // У материалов, тел и привязок эти пункты доступны и тогда, когда ничего не выбрано.
+    let free_numbers = || Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list));
+    let by_links = |title| Do(title, "Ctrl+N", Wish::NameByLinks(list));
+    let numbers = || when(some, free_numbers());
     let add = |tail| {
         let new = |title, keys, tail| when(!many, Do(title, keys, Wish::AddAt(list, tail)));
         [new("Добавить|I", "Ctrl+I", false), new(tail, "Ctrl+P", true)]
@@ -82,8 +85,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
         List::Materials => {
             menu.extend([when(many, Do("Объединить|J", "Ctrl+J", Wish::MergeMaterials)), Line, remove(some), Line]);
             menu.extend(order(some, some));
-            // Номера копируются и тогда, когда ничего не выбрано.
-            menu.extend([Line, all(), Line, Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list)), Line]);
+            menu.extend([Line, all(), Line, free_numbers(), Line]);
             let copy = |title, what| Do(title, "", Wish::DuplicateMaterials(what));
             menu.extend([
                 Sub(
@@ -191,9 +193,9 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
             menu.extend([Line, all()]);
             match list {
                 List::Bodies => {
-                    menu.extend([Line, when(some, Do("Имя из связанной кости|N", "Ctrl+N", Wish::NameByLinks(list))), Line, numbers()]);
+                    menu.extend([Line, by_links("Имя из связанной кости|N"), Line, free_numbers()]);
                 }
-                List::Joints => menu.extend([Line, when(some, Do("Имя из названия тела Б|N", "Ctrl+N", Wish::NameByLinks(list)))]),
+                List::Joints => menu.extend([Line, by_links("Имя из названия тела Б|N")]),
                 _ => {}
             }
         }
@@ -514,6 +516,8 @@ impl App {
                 Wish::LoadRows => self.load_rows_dialog(),
                 Wish::Jump(tab, index) => self.jump(tab, index),
                 Wish::MergeMaterials => self.merge_materials(),
+                // Без выбора старый редактор и не спрашивал.
+                Wish::DuplicateMaterials(_) if self.legacy() && self.selected_all(List::Materials).is_empty() => {}
                 Wish::DuplicateMaterials(what) => {
                     let affects = match what {
                         Copy::Faces => t!("※Это затронет полигоны"),
