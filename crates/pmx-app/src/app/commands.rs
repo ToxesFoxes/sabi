@@ -357,7 +357,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::View, P::Core, "Вращать вокруг модели", "Середина вращения камеры — середина модели", "", when::model, |a, _| a.orbit_around(None)).below(),
     c(M::View, P::Core, "Вращать вокруг вершин", "Середина вращения камеры — выбранные вершины", "", when::vertices, |a, _| a.orbit_around(Some(Tab::Vertices))),
     c(M::View, P::Core, "Вращать вокруг кости", "Середина вращения камеры — выбранные кости", "", when::bones, |a, _| a.orbit_around(Some(Tab::Bones))),
-    c(M::View, P::Core, "Вращать вокруг граней", "Середина вращения камеры — выбранные грани", "", when::vertices, |a, _| a.orbit_around(Some(Tab::Faces))),
+    c(M::View, P::Core, "Вращать вокруг граней", "Середина вращения камеры — выбранные грани", "", when::faces, |a, _| a.orbit_around(Some(Tab::Faces))),
     c(M::View, P::Core, "Как в MMD", "Свет, toon, сферы и контур", "", when::always, |a, _| a.shading = Shading::Mmd).switch(|a| a.shading == Shading::Mmd).below(),
     c(M::View, P::Core, "Без света", "Чистые цвета текстур", "", when::always, |a, _| a.shading = Shading::Unlit).switch(|a| a.shading == Shading::Unlit),
     c(M::View, P::Core, "Нормали цветом", "Видно вывернутые и слипшиеся нормали", "", when::always, |a, _| a.shading = Shading::Normals).switch(|a| a.shading == Shading::Normals),

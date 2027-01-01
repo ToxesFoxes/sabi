@@ -192,6 +192,13 @@ impl Camera {
         }
     }
 
+    /// Наклон кадра вокруг точки: камера описывает дугу вокруг неё, а смотрит туда же. Угол в радианах.
+    pub fn roll_about(&mut self, centre: Vec3, angle: f32) {
+        let turn = glam::Quat::from_axis_angle(self.axes().2, angle);
+        self.target = centre + turn * (self.target - centre);
+        self.roll += angle;
+    }
+
     /// Сдвиг в плоскости экрана в единицах модели: на столько уедет изображение.
     pub fn slide(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.axes();
@@ -309,6 +316,16 @@ mod tests {
         assert!(camera.axes().1.distance(Vec3::Z) < 1e-4 && camera.axes().0.distance(Vec3::X) < 1e-4);
         camera.place(Vec3::Y * -42.0, Vec3::Y * 10.0, Vec3::NEG_Z);
         assert!(camera.axes().1.distance(Vec3::NEG_Z) < 1e-4, "{:?}", camera.axes());
+    }
+
+    #[test]
+    fn rolling_about_a_point_keeps_it_in_its_place() {
+        let mut camera = Camera { yaw: 0.3, pitch: 0.4, ..Camera::default() };
+        let (centre, ahead) = (Vec3::new(1.0, 2.0, 3.0), camera.axes().2);
+        let (before, target) = (project(&camera, 1.5, centre), camera.target);
+        camera.roll_about(centre, 0.8);
+        assert!(project(&camera, 1.5, centre).distance(before) < 1e-4);
+        assert!(camera.target.distance(target) > 1.0 && camera.axes().2.distance(ahead) < 1e-6);
     }
 
     #[test]

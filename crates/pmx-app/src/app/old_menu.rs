@@ -88,9 +88,11 @@ impl App {
             model.choose_faces(faces);
         }
         let s = &mut model.selection;
-        for (list, chosen) in [(&mut s.bone, bones), (&mut s.body, bodies), (&mut s.joint, joints)] {
-            list.set_many(chosen, None);
+        if !bones.is_empty() || !self.old.keep_bones {
+            s.bone.set_many(bones, None);
         }
+        s.body.set_many(bodies, None);
+        s.joint.set_many(joints, None);
         let count = |a: usize| self.anchor_list().get(a).map_or(0, Anchor::free_points);
         self.anchors.chosen = choice.points.into_iter().filter(|(a, k)| pick && *k < count(*a)).collect();
         self.note_choice();
@@ -110,6 +112,9 @@ impl App {
             all(4, p.joints.len()),
         ];
         kinds[0].retain(|v| shown[*v]);
+        for (chosen, unseen) in kinds[3..].iter_mut().zip(&self.unseen) {
+            chosen.retain(|i| !unseen.contains(i));
+        }
         let anchors = if self.anchors.pick { self.anchor_list().len() } else { 0 };
         Choice { kinds, points: (0..anchors).flat_map(|n| self.all_points(n)).collect() }
     }

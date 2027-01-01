@@ -181,17 +181,22 @@ fn numpad_camera(digit: u8, flat: bool) -> Option<Camera> {
     Some(camera)
 }
 
+/// У каких координат камеры и цели разворот бокового вида меняет знак. Верх кадра остаётся прежним.
+fn turned_side(pane: usize) -> Vec3 {
+    if pane == 3 { Vec3::new(-1.0, -1.0, 1.0) } else { Vec3::new(-1.0, 1.0, -1.0) }
+}
+
 /// Камера бокового вида прежнего редактора: 1 — спереди, 2 — сбоку, 3 — сверху.
 pub(super) fn side_camera(pane: usize, reversed: bool, fov: f32) -> Camera {
     let target = Vec3::Y * 10.0;
-    let side = if reversed { -1.0 } else { 1.0 };
     let (away, up) = match pane {
         1 => (Vec3::NEG_Z, Vec3::Y),
         2 => (Vec3::NEG_X, Vec3::Y),
-        _ => (Vec3::Y, Vec3::Z * side),
+        _ => (Vec3::Y, Vec3::Z),
     };
+    let side = if reversed { turned_side(pane) } else { Vec3::ONE };
     let mut camera = Camera::classic();
-    camera.place(target + away * side * 52.0, target, up);
+    camera.place((target + away * 52.0) * side, target * side, up);
     camera.set_flat_classic(true, fov);
     camera
 }
@@ -262,7 +267,7 @@ impl App {
     fn reverse_side(&mut self, pane: usize) {
         self.old.reversed[pane - 1] ^= true;
         let turned = side_camera(pane, self.old.reversed[pane - 1], self.settings.show().fov);
-        self.camera = Camera { target: self.camera.target, distance: self.camera.distance, ..turned };
+        self.camera = Camera { target: self.camera.target * turned_side(pane), distance: self.camera.distance, ..turned };
     }
 
     /// Показывается ли вид объектов: флажок окна «Параметры отображения».
@@ -552,9 +557,7 @@ impl App {
         let turns = pane == 0 && !self.old.no_turn;
         match deed {
             CameraDeed::Turn if turns => self.camera.turn_about(self.old.turn_about, -by.x.to_radians(), by.y.to_radians()),
-            CameraDeed::Roll if turns => {
-                self.camera.roll += by.x.to_radians();
-            }
+            CameraDeed::Roll if turns => self.camera.roll_about(self.old.turn_about, by.x.to_radians()),
             CameraDeed::Slide => self.camera.slide(by.x * 0.1, by.y * 0.1),
             CameraDeed::Zoom => self.camera.step(by.y, Camera::flat_scale(fov)),
             _ => return,
@@ -568,11 +571,12 @@ impl App {
     pub(super) fn sync_sides(&mut self) {
         let Some(pane) = self.old.leader.take().filter(|_| self.settings.habits.linked_sides) else { return };
         let lead = self.side_cameras[pane - 1];
+        // Если развёрнут только один из видов спереди и сверху, вбок они смотрят зеркально.
+        let mirror = if self.old.reversed[0] == self.old.reversed[2] { 1.0 } else { -1.0 };
         for (at, camera) in self.side_cameras.iter_mut().enumerate().filter(|(at, _)| at + 1 != pane) {
             camera.distance = lead.distance;
             match (pane, at + 1) {
-                // Обе камеры смотрят в одни и те же координаты, поэтому и повёрнутый вид остаётся рядом.
-                (1, 3) | (3, 1) => camera.target.x = lead.target.x,
+                (1, 3) | (3, 1) => camera.target.x = lead.target.x * mirror,
                 (1, 2) | (2, 1) => camera.target.y = lead.target.y,
                 _ => {}
             }
@@ -649,16 +653,16 @@ impl App {
         if over && self.old.camera_drag.is_none() {
             let on_handle = self.old.handle.hovered.is_some() && free;
             self.old.camera_drag = match pressed {
-                [_, true, _] if !on_handle => Some(if keys.alt { CameraDeed::Roll } else { CameraDeed::Turn }),
+                [_, true, _] if !on_handle => Some(CameraDeed::Turn),
                 [_, _, true] => Some(CameraDeed::Slide),
                 _ => None,
             };
         }
         match self.old.camera_drag {
             Some(CameraDeed::Slide) if !down[2] => self.old.camera_drag = None,
-            Some(CameraDeed::Turn | CameraDeed::Roll) if !down[1] => self.old.camera_drag = None,
+            Some(CameraDeed::Turn) if !down[1] => self.old.camera_drag = None,
             Some(deed) => {
-                self.old_camera(deed, travel * scale * rate, pane);
+                self.old_camera(with_alt(deed, keys), travel * scale * rate, pane);
                 if travel != Vec2::ZERO {
                     ui.ctx().request_repaint();
                 }
@@ -880,19 +884,23 @@ impl App {
                 let moved = path.len() > 1;
                 let (a, b) = (local(*from), local(now));
                 let (low, high) = (a.min(b), a.max(b));
-                let inside = |p: Vec2| p.cmpge(low).all() && p.cmple(high).all();
+                let size = Vec2::new(rect.width(), rect.height());
+                let inside = |p: Vec2| framed(p, [low, high], 0.0);
+                // Кости берутся и рядом с рамкой, но не за краем вида.
+                let bone = |p: Vec2| framed(p, [low, high], 5.0) && framed(p, [Vec2::ZERO, size], 0.0);
+                // При кнопке «П» щелчок рамкой — тоже рамка, только без площади.
+                let click = !down && self.view.kinds[1] && self.stage.is_none();
                 match tool {
-                    SelectTool::Rect if moved => {
-                        self.select_where(view, mode, !down, &inside);
+                    SelectTool::Rect if moved || click => {
+                        self.select_where(view, mode, !down, [&inside, &bone]);
                     }
-                    // Щелчок рамкой — тоже рамка, только без площади.
-                    SelectTool::Rect if !down => self.faces_by_vertices(),
                     SelectTool::Circle if moved && down => self.arc_select(view, b, mode, false),
                     SelectTool::Ring if moved && down => self.arc_select(view, b, mode, true),
                     SelectTool::Face if moved && down => self.point_face(view, b, mode),
                     SelectTool::Lasso if !down => {
                         let points: Vec<Vec2> = path.iter().map(|p| local(*p)).collect();
-                        self.select_where(view, mode, true, &|p| wound(&points, p));
+                        let inside = |p: Vec2| wound(&points, p);
+                        self.select_where(view, mode, true, [&inside, &inside]);
                     }
                     _ => {}
                 }
@@ -940,6 +948,9 @@ impl App {
             SelectMode::Add => picked.add(found),
             SelectMode::Remove => {
                 let kept: Vec<usize> = picked.all().into_iter().filter(|i| !found.contains(i)).collect();
+                if list == List::Bones && kept.is_empty() && self.old.keep_bones {
+                    return;
+                }
                 picked.set_many(kept, None);
             }
         }
@@ -1041,15 +1052,15 @@ impl App {
         shown
     }
 
-    /// Середины костей, тел или соединений на экране.
+    /// Середины костей, тел или соединений на экране. Тех, что скрыл плагин, среди них нет.
     pub(super) fn old_centres(&self, at: usize, view: &PickView) -> Vec<(usize, Vec2)> {
         let Some(model) = &self.model else { return Vec::new() };
         let place = |(i, p): (usize, [f32; 3])| Some((i, view.project(p)?));
         let (bodies, joints) = shown_physics(model.doc.pmx(), self.playback.as_ref());
         match at {
             2 => self.bones.iter().map(|h| (h.bone, h.head.into())).filter_map(place).collect(),
-            3 => bodies.iter().map(|b| b.position).enumerate().filter_map(place).collect(),
-            _ => joints.iter().map(|j| j.position).enumerate().filter_map(place).collect(),
+            3 => bodies.iter().map(|b| b.position).enumerate().filter(|(i, _)| !self.unseen[0].contains(i)).filter_map(place).collect(),
+            _ => joints.iter().map(|j| j.position).enumerate().filter(|(i, _)| !self.unseen[1].contains(i)).filter_map(place).collect(),
         }
     }
 
@@ -1105,15 +1116,17 @@ impl App {
         }
     }
 
-    /// Выбор областью. Вершины выбираются, только когда кнопку отпустили.
-    fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, inside: &dyn Fn(Vec2) -> bool) {
-        let held = |list: Vec<(usize, Vec2)>| -> Vec<usize> { list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect() };
+    /// Выбор областью; у костей она своя. Вершины выбираются, только когда кнопку отпустили.
+    fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, [inside, bone]: [&dyn Fn(Vec2) -> bool; 2]) {
+        let held = |list: Vec<(usize, Vec2)>, inside: &dyn Fn(Vec2) -> bool| -> Vec<usize> {
+            list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect()
+        };
         if self.anchors.show && self.anchors.pick {
             let found = self.anchor_points(view).into_iter().filter(|(_, p)| inside(*p)).map(|f| f.0).collect();
             self.pick_points(found, mode);
         }
         if self.view.kinds[0] && done {
-            let found = held(self.old_vertices(view));
+            let found = held(self.old_vertices(view), inside);
             if let Some(model) = &mut self.model {
                 model.select_vertices(found, mode);
             }
@@ -1123,7 +1136,7 @@ impl App {
         }
         for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
             if self.view.kinds[kind] {
-                let found = held(self.old_centres(kind, view));
+                let found = held(self.old_centres(kind, view), if kind == 2 { bone } else { inside });
                 self.old_pick(list, found, mode);
             }
         }
@@ -1174,10 +1187,11 @@ impl App {
         }
     }
 
-    /// Грань под мышью; её вершины выбираются вместе с ней, а кости и физика — нет.
+    /// Грань под мышью, если нажата «П»; её вершины выбираются вместе с ней, а кости и физика — нет.
     fn point_face(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
         let (positions, _) = self.shown_vertices();
-        let found = self.face_under(view, at, &positions);
+        let picks = self.view.kinds[1];
+        let found = if picks { self.face_under(view, at, &positions) } else { None };
         let (with_vertices, keep_bones) = (self.view.kinds[0], self.old.keep_bones);
         let Some(model) = &mut self.model else { return };
         let mut faces = model.chosen_faces();
@@ -1185,7 +1199,7 @@ impl App {
             (Some(face), SelectMode::Replace) => faces = vec![face],
             (Some(face), SelectMode::Add) if !faces.contains(&face) => faces.push(face),
             (Some(face), SelectMode::Remove) => faces.retain(|f| *f != face),
-            (None, SelectMode::Replace) => faces.clear(),
+            (None, SelectMode::Replace) if picks => faces.clear(),
             _ => {}
         }
         if with_vertices {
@@ -1547,7 +1561,7 @@ impl App {
                 });
                 let by = Vec2::new(by.x, by.y) * rate;
                 let by = if *deed == CameraDeed::Zoom { Vec2::new(0.0, -by.y * 0.25) } else { by };
-                self.old_camera(*deed, by, pane);
+                self.old_camera(with_alt(*deed, ui.input(|i| i.modifiers)), by, pane);
             }
             response.context_menu(|ui| self.camera_menu(ui, pane));
         }
@@ -1663,6 +1677,17 @@ fn side_sign(pane: usize, reversed: bool) -> (&'static str, Color32, Color32) {
     (sign, Color32::from_rgb(ink.0, ink.1, ink.2), Color32::from_gray(if reversed { 198 } else { 235 }))
 }
 
+/// Пока держат Alt, вращение камеры становится наклоном кадра: нажать и отпустить его можно и на ходу.
+fn with_alt(deed: CameraDeed, keys: egui::Modifiers) -> CameraDeed {
+    if deed == CameraDeed::Turn && keys.alt { CameraDeed::Roll } else { deed }
+}
+
+/// Стоит ли точка в рамке, раздвинутой на `reach` точек: места сравниваются с точностью до точки экрана.
+fn framed(p: Vec2, [low, high]: [Vec2; 2], reach: f32) -> bool {
+    let margin = Vec2::splat(reach + 0.5);
+    p.cmpge(low - margin).all() && p.cmplt(high + margin).all()
+}
+
 /// Рисунок на значке камеры.
 fn camera_sign(painter: &egui::Painter, at: egui::Pos2, deed: CameraDeed) {
     use egui::{Stroke, vec2};
@@ -1773,5 +1798,9 @@ mod tests {
         let top = side_camera(3, false, 25.0);
         assert!(top.axes().2.distance(Vec3::NEG_Y) < 1e-3 && top.axes().0.distance(Vec3::X) < 1e-3);
         assert!(side_camera(1, true, 25.0).axes().2.distance(Vec3::NEG_Z) < 1e-3);
+        // Снизу +Z остаётся вверху кадра, поэтому +X уходит влево, а цель — под пол.
+        let below = side_camera(3, true, 25.0);
+        assert!(below.axes().1.distance(Vec3::Z) < 1e-3 && below.axes().0.distance(Vec3::NEG_X) < 1e-3, "{:?}", below.axes());
+        assert!(below.target.distance(Vec3::Y * -10.0) < 1e-3);
     }
 }

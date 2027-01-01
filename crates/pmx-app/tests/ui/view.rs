@@ -442,13 +442,21 @@ fn side_views_of_the_old_look_keep_their_place_and_name_their_side() {
     for pane in 1..=3 {
         let [eye, target] = harness.state().camera_place(pane);
         press(&mut harness, Role::Button, &format!("Камера: сторона {pane}"));
-        let [turned, same] = harness.state().camera_place(pane);
-        assert!(target == same && near([0, 1, 2].map(|k| target[k] * 2.0 - eye[k]), turned, 1e-2), "{pane}: {eye:?} {turned:?}");
+        let now = harness.state().camera_place(pane);
+        // Знак меняют две координаты: сверху — X и Y, спереди и сбоку — X и Z.
+        let side = if pane == 3 { [-1.0, -1.0, 1.0] } else { [-1.0, 1.0, -1.0] };
+        let mirrored = [eye, target].map(|p| [0, 1, 2].map(|k| p[k] * side[k]));
+        assert!(near(mirrored[0], now[0], 1e-2) && near(mirrored[1], now[1], 1e-2), "{pane}: {mirrored:?} {now:?}");
     }
     assert_eq!(harness.state().camera_place(0), main, "главный вид стоит на месте");
     shot(&mut harness, "legacy_four_views_reversed");
     // Запрет сброса — дело главного вида.
     press(&mut harness, Role::Button, "Камера: сторона 1");
+    // Развёрнут только вид сверху: вбок он едет навстречу виду спереди.
+    let slide = harness.get_by_role_and_label(Role::Button, "Камера: сдвиг 1").rect().center();
+    drag(&mut harness, slide, slide + vec2(30.0, 0.0));
+    let [front, below] = [1, 3].map(|pane| harness.state().camera_place(pane)[1][0]);
+    assert!(front.abs() > 1.0 && (front + below).abs() < 1e-3, "{front} {below}");
     camera_row(&mut harness, 0, Some("Сброс"), "Сброс крепления");
     camera_row(&mut harness, 1, None, "Сброс");
     assert_eq!(harness.state().camera_place(1), first);
@@ -874,9 +882,11 @@ fn halves_and_masks_of_the_old_menu_follow_what_is_seen() {
     run(&mut harness, "Выбрать грани вершин");
     assert!(harness.state().chosen_faces().is_empty());
 
-    // У всех вершин обычный контур: прячется вся модель.
+    // У всех вершин обычный контур: прячется вся модель, но выбор остаётся.
     only_kinds(&mut harness, [true, false, false, false, false]);
+    harness.state_mut().pick_vertices([1, 2]);
     run(&mut harness, "Показать необычный контур");
+    assert_eq!(chosen(&harness), [1, 2]);
     run(&mut harness, "Выбрать всё");
     run(&mut harness, "Левая половина");
     assert!(chosen(&harness).is_empty());
@@ -1258,5 +1268,240 @@ fn rows_of_the_old_view_menu_stay_black_without_a_choice() {
         run(&mut harness, title);
         assert!(harness.state().asked().is_some_and(|q| q.starts_with(question)), "{title}");
         press(&mut harness, Role::Button, "Нет");
+    }
+}
+
+/// Правая кнопка нажата в `from`, и мышь прошла по местам; с каждым — держат ли Alt.
+fn turn_camera(harness: &mut Harness<'_, App>, from: eframe::egui::Pos2, path: &[(eframe::egui::Vec2, bool)]) -> Vec<[[f32; 3]; 2]> {
+    use eframe::egui::{Event, PointerButton};
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    harness.hover_at(from);
+    harness.run();
+    harness.event(button(from, true));
+    harness.run();
+    let (mut now, mut places) = (from, Vec::new());
+    for (by, alt) in path {
+        harness.event(Event::ModifiersChanged(if *alt { Modifiers::ALT } else { Modifiers::NONE }));
+        now += *by;
+        harness.hover_at(now);
+        harness.run();
+        places.push(harness.state().camera_place(0));
+    }
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    harness.event(button(now, false));
+    harness.run();
+    places
+}
+
+#[test]
+fn alt_rolls_the_old_camera_about_its_centre_even_halfway_through_a_drag() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("наклон-камеры");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let ahead = |[eye, target]: [[f32; 3]; 2]| [0, 1, 2].map(|k| target[k] - eye[k]);
+    let start = harness.state().camera_place(0);
+    let void = at(&harness, [-9.0, 14.0, 0.0]);
+    let by = vec2(30.0, 0.0);
+    let places = turn_camera(&mut harness, void, &[(by, true), (by, false), (by, true)]);
+    // Центр вращения — начало координат: цель описывает дугу вокруг него, взгляд не меняется.
+    let angle = (30.0 * harness.ctx.pixels_per_point()).to_radians();
+    let target = places[0][1];
+    assert!((target[0].abs() - 10.0 * angle.sin()).abs() < 0.2, "{target:?}");
+    assert!((target.iter().map(|c| c * c).sum::<f32>().sqrt() - 10.0).abs() < 1e-2, "{target:?}");
+    assert!(near(ahead(places[0]), ahead(start), 1e-2));
+    assert!(!near(ahead(places[1]), ahead(places[0]), 1.0), "Alt отпустили: камера вращается");
+    assert!(near(ahead(places[2]), ahead(places[1]), 1e-2), "и снова наклоняется");
+    assert!(!near(places[2][1], places[1][1], 1.0));
+}
+
+#[test]
+fn the_camera_turns_to_faces_chosen_without_vertices() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("центр-без-вершин");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [false, true, false, false, false]);
+    run(&mut harness, "Выбор по граням");
+    let place = at(&harness, [-4.0, 9.0, 0.0]);
+    drag(&mut harness, place, place);
+    assert!(harness.state().selected_vertices().is_empty());
+    run(&mut harness, "Вращать вокруг граней");
+    let [_, target] = harness.state().camera_place(0);
+    assert!(near(target, [-5.0 / 3.0, 20.0 / 3.0, 0.0], 1e-3), "{target:?}");
+}
+
+#[test]
+fn a_frame_takes_bones_near_it_and_a_held_choice_never_becomes_empty() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("рамка-и-кости");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [false, false, true, false, false]);
+    run(&mut harness, "Выбор рамкой");
+    let bones = |h: &Harness<App>| h.state().selected_all(List::Bones);
+    let none = |h: &mut Harness<App>| {
+        h.state_mut().select(List::Bones, None);
+        h.run();
+        enter_view(h);
+    };
+    let head = at(&harness, [0.0, 8.0, 0.0]);
+    drag(&mut harness, head, head + vec2(3.0, 2.0));
+    assert_eq!(bones(&harness), [1], "мышь дрогнула при щелчке");
+    none(&mut harness);
+    drag(&mut harness, head - vec2(40.0, 30.0), head - vec2(4.0, 4.0));
+    assert_eq!(bones(&harness), [1], "кость у края рамки");
+    none(&mut harness);
+    drag(&mut harness, head - vec2(40.0, 30.0), head - vec2(8.0, 8.0));
+    assert!(bones(&harness).is_empty());
+
+    // Ctrl убирает кости, но последнюю «Удерживать выбор костей» не отдаёт.
+    for to in [vec2(0.0, 0.0), vec2(20.0, 20.0)] {
+        for (held, left) in [(true, vec![1]), (false, vec![])] {
+            none(&mut harness);
+            harness.state_mut().select(List::Bones, Some(1));
+            harness.run();
+            if harness.state().is_command_on("Удерживать выбор костей") != held {
+                run(&mut harness, "Удерживать выбор костей");
+            }
+            drag_with(&mut harness, Modifiers::COMMAND, head, head + to);
+            assert_eq!(bones(&harness), left, "{to} {held}");
+        }
+    }
+}
+
+#[test]
+fn a_click_of_the_frame_with_the_face_button_is_a_frame_of_one_point() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("щелчок-рамкой");
+    for (faces, left) in [(false, vec![0]), (true, vec![])] {
+        let mut harness = open(&fixture.path, "info");
+        legacy(&mut harness);
+        only_kinds(&mut harness, [false, faces, true, true, false]);
+        run(&mut harness, "Выбор рамкой");
+        // Щелчок по краю тела: его середина не под мышью.
+        let side = at(&harness, [1.2, 2.0, 0.0]);
+        drag(&mut harness, side, side);
+        assert_eq!(harness.state().selected_all(List::Bodies), left, "{faces}");
+        enter_view(&mut harness);
+        // А кость берётся и рядом.
+        let head = at(&harness, [0.0, 8.0, 0.0]) + eframe::egui::vec2(3.0, 0.0);
+        drag(&mut harness, head, head);
+        assert_eq!(harness.state().selected_all(List::Bones), [1], "{faces}");
+    }
+}
+
+#[test]
+fn bodies_and_joints_hidden_by_a_plugin_are_never_chosen_in_the_old_view() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("скрытые-тела");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [false, false, false, true, true]);
+    let ctx = harness.ctx.clone();
+    let chosen = |h: &Harness<App>| [List::Bodies, List::Joints].map(|list| h.state().selected_all(list));
+    let hide = |h: &mut Harness<App>, bodies: &str, joints: &str| {
+        h.state_mut().answer_plugin(&["window", "view", "bodies", bodies], &ctx).unwrap();
+        h.state_mut().answer_plugin(&["window", "view", "joints", joints], &ctx).unwrap();
+        h.run();
+    };
+    hide(&mut harness, "0,1", "0");
+    enter_view(&mut harness);
+    run(&mut harness, "Выбрать всё");
+    assert_eq!(chosen(&harness), [vec![1], vec![]]);
+    enter_view(&mut harness);
+    let body = at(&harness, [0.0, 2.0, 0.0]);
+    drag(&mut harness, body, body);
+    assert_eq!(chosen(&harness), [Vec::<usize>::new(), vec![]], "щелчок");
+    let corner = at(&harness, [-4.0, 9.5, 0.0]);
+    drag(&mut harness, corner, body + vec2(60.0, 30.0));
+    assert_eq!(chosen(&harness), [vec![1], vec![]], "рамка");
+    enter_view(&mut harness);
+    hide(&mut harness, "1,1", "1");
+    drag(&mut harness, body, body);
+    assert_eq!(chosen(&harness), [vec![0], vec![]]);
+}
+
+#[test]
+fn the_face_tool_takes_no_face_without_the_face_button() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("грань-без-кнопки");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    run(&mut harness, "Выбор по граням");
+    let place = at(&harness, [-4.0, 9.0, 0.0]);
+    drag(&mut harness, place, place);
+    assert_eq!((harness.state().chosen_faces(), harness.state().selected_vertices()), (vec![0], vec![0, 1, 2]));
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        harness.state_mut().pick_vertices([1, 3]);
+        harness.run();
+        drag_with(&mut harness, modifiers, place, place);
+        assert!(harness.state().chosen_faces().is_empty() && harness.state().selected_vertices().is_empty(), "{modifiers:?}");
+    }
+}
+
+#[test]
+fn normals_by_faces_choose_the_corners_only_with_the_vertex_button() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("нормали-граней");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    for (vertices, chosen) in [(false, vec![]), (true, vec![0, 1, 2])] {
+        only_kinds(&mut harness, [false, true, false, false, false]);
+        run(&mut harness, "Выбор по граням");
+        let place = at(&harness, [-4.0, 9.0, 0.0]);
+        drag(&mut harness, place, place);
+        only_kinds(&mut harness, [vertices, true, false, false, false]);
+        assert!(harness.state().selected_vertices().is_empty());
+        run(&mut harness, "Нормали по граням");
+        agree(&mut harness, "Направить нормали выбранных граней по самим граням?");
+        assert_eq!((harness.state().selected_vertices(), harness.state().chosen_faces()), (chosen, vec![0]));
+    }
+}
+
+#[test]
+fn the_copied_direction_is_of_the_first_chosen_bone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("направление-первой", |p| p.bones[1].tail_offset = [2.0, 0.0, 0.0]);
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, false, true, false, false]);
+    enter_view(&mut harness);
+    run(&mut harness, "Выбрать всё");
+    assert_eq!(harness.state().selected_all(List::Bones), [0, 1]);
+    run(&mut harness, "Скопировать направление кости");
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    harness.state_mut().pick_vertices([0]);
+    run(&mut harness, "Поставить в скопированное место");
+    assert_eq!(pmx(&harness).vertices[0].position, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn nearest_objects_of_the_old_view_are_found_by_projected_depth() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("ближние", |p| {
+        for (v, z) in p.vertices.iter_mut().zip([-40.0, 0.0, 50.0, 50.0]) {
+            v.position[2] = z;
+        }
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    // С перспективой глубина у дальних вершин почти одинакова.
+    for (flat, near, pair) in [(false, vec![0], vec![1]), (true, vec![0, 1], vec![1])] {
+        if harness.state().is_command_on("Без перспективы") != flat {
+            run(&mut harness, "Без перспективы");
+        }
+        harness.state_mut().pick_vertices(0..4);
+        run(&mut harness, "Оставить ближние к камере");
+        assert_eq!(harness.state().selected_vertices(), near, "{flat}");
+        harness.state_mut().pick_vertices([1]);
+        run(&mut harness, "Оставить ближние к камере");
+        assert_eq!(harness.state().selected_vertices(), pair, "пустой итог выбора не меняет");
     }
 }
