@@ -1478,6 +1478,19 @@ fn a_bone_leaves_physics_from_where_it_was_held() {
     assert!(!hair(&s).physics_off, "новый вид отпускает на самом ключе");
 }
 
+/// После прыжка на кадр MMD трижды ставит тела на кости: волосы почти не успевают упасть.
+#[test]
+fn hair_hardly_falls_after_a_jump() {
+    let fallen = |classic: bool| {
+        let (s, mut stage) = (studio(), Stage::new());
+        stage.classic = classic;
+        stage.update(&s.project, PhysicsMode::OnOff, Staging::Jump);
+        16.0 - stage.pose(s.model().unwrap().id).unwrap().global[3].w_axis.y
+    };
+    let (old, new) = (fallen(true), fallen(false));
+    assert!(old > 0.0 && old < 0.04 && new > 0.2, "{old} {new}");
+}
+
 /// Новый ключ показа из движения начинается с исходного, а стоявший хранит то, чего в файле нет.
 #[test]
 fn a_show_key_of_a_motion_starts_afresh() {

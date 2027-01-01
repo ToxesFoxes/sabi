@@ -788,7 +788,7 @@ fn a_film_takes_a_fractional_rate() {
     h.state_mut().studio_mut().project.settings.size = [64, 36];
     h.state_mut().studio_mut().project.settings.to = 30;
     for (typed, kept, (scale, rate), frames) in
-        [("29.97", "29.97", (1000, 29_970), 30), ("-5", "30", (1, 30), 31), ("480", "480", (1, 480), 481)]
+        [("29.97", "29.97", (1000, 29_970), 31), ("-5", "30", (1, 30), 31), ("480", "480", (1, 480), 496)]
     {
         let path = folder.file(&format!("{typed}.avi"));
         h.state_mut().answer = Some(path.clone());

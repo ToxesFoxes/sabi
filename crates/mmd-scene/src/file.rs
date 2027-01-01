@@ -27,6 +27,8 @@ pub struct Missing {
     pub differs: bool,
     /// Файл уже указан вместо прежнего.
     pub again: bool,
+    /// Имя модели, если проект прежнего вида: о ней MMD спрашивает иначе.
+    pub old: Option<String>,
 }
 
 /// Что делать с ненайденным файлом.
@@ -142,6 +144,7 @@ pub fn find_file(saved: &str, project: Option<&Path>) -> Option<PathBuf> {
 fn load(
     saved: &str,
     accessory: bool,
+    old: Option<&str>,
     project: Option<&Path>,
     fits: &dyn Fn(&Asset) -> bool,
     resolve: &mut dyn FnMut(&Missing) -> Resolution,
@@ -158,7 +161,7 @@ fn load(
             }
         }
         let path = found.take().unwrap_or_else(|| saved.into());
-        match resolve(&Missing { path, accessory, reason: reason.take(), differs: other.is_some(), again }) {
+        match resolve(&Missing { path, accessory, reason: reason.take(), differs: other.is_some(), again, old: old.map(str::to_owned) }) {
             Resolution::Use(path) => (found, again) = (Some(path), true),
             Resolution::Fit if other.is_some() => return Ok(other),
             Resolution::Fit => {}
@@ -234,7 +237,7 @@ impl Project {
         }
         // Модели нужны уже при чтении. Ответ о каждой помнится, чтобы не спрашивать дважды.
         let mut known: HashMap<PathBuf, PathBuf> = HashMap::new();
-        let pmm = Pmm::from_old(data, &mut |saved| match load(saved, false, place, &|_| true, resolve)? {
+        let pmm = Pmm::from_old(data, &mut |name, saved| match load(saved, false, Some(name), place, &|_| true, resolve)? {
             Some(asset) => {
                 known.insert(saved.into(), asset.path.clone());
                 skeleton(&asset.path)
@@ -260,7 +263,7 @@ impl Project {
         let mut sorted: Vec<&pmm::Model> = pmm.models.iter().collect();
         sorted.sort_by_key(|m| m.draw_order);
         for source in sorted {
-            if let Some(asset) = load(&source.path.text(), false, place, &|asset| same(source, asset), resolve)? {
+            if let Some(asset) = load(&source.path.text(), false, None, place, &|asset| same(source, asset), resolve)? {
                 let id = project.add_model(asset);
                 ids.insert(source.index.into(), id);
                 loaded.push((id, source));
@@ -407,7 +410,7 @@ impl Project {
         let mut nows = Vec::new();
         let mut chosen = None;
         for source in accessories {
-            let Some(asset) = load(&source.path.text(), true, place, &|_| true, resolve)? else { continue };
+            let Some(asset) = load(&source.path.text(), true, None, place, &|_| true, resolve)? else { continue };
             let id = project.add_accessory(asset);
             drawn.push((source.draw_order, id));
             let target = project.accessory_mut(id).expect("только что добавлен");

@@ -50,10 +50,10 @@ impl<T> Keys<T> {
     }
 }
 
-fn model(c: &mut Cursor<'_>, skeleton: &mut dyn FnMut(&str) -> Result<Skeleton, String>) -> Result<Model, FormatError> {
+fn model(c: &mut Cursor<'_>, skeleton: &mut dyn FnMut(&str, &str) -> Result<Skeleton, String>) -> Result<Model, FormatError> {
     c.what = "модель";
-    let (index, _name, path): (u8, FixedText<20>, FixedText<256>) = (c.u8()?, c.fixed()?, c.fixed()?);
-    let own = skeleton(&path.text()).map_err(|message| c.error(message))?;
+    let (index, name, path): (u8, FixedText<20>, FixedText<256>) = (c.u8()?, c.fixed()?, c.fixed()?);
+    let own = skeleton(&name.text(), &path.text()).map_err(|message| c.error(message))?;
     let (draw_order, visible, selected_bone) = (c.u8()?, c.u8()?, i32::read(c)?);
     let selected_morphs = Field::read(c)?;
     let rows = c.u8()?;
@@ -131,8 +131,8 @@ impl Pmm {
         data.starts_with(MAGIC)
     }
 
-    /// Прочитать проект прежнего вида. `skeleton` по записанному пути модели говорит, что в ней есть.
-    pub fn from_old(data: &[u8], skeleton: &mut dyn FnMut(&str) -> Result<Skeleton, String>) -> Result<Self, FormatError> {
+    /// Прочитать проект прежнего вида. `skeleton` по имени модели и записанному пути говорит, что в ней есть.
+    pub fn from_old(data: &[u8], skeleton: &mut dyn FnMut(&str, &str) -> Result<Skeleton, String>) -> Result<Self, FormatError> {
         let c = &mut Cursor::new(data);
         let _magic: [u8; 30] = c.array()?;
         let (width, height, timeline_width, fov) = (i32::read(c)?, i32::read(c)?, i32::read(c)?, c.f32()?);

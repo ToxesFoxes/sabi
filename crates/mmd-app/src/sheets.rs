@@ -435,7 +435,7 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         Dialog::Outside(o) => outside(app, ui, o),
         Dialog::Names(_) => names(app, ui),
         Dialog::Toons => toons(app, ui),
-        Dialog::Missing(question) if app.is_legacy() && !question.missing.accessory => missing(app, ui, question),
+        Dialog::Missing(question) if app.is_legacy() && !question.is_blunt() => missing(app, ui, question),
         Dialog::Video(plan) if app.is_legacy() => crate::export::sheet(app, ui, plan),
         Dialog::EffectLog if app.is_legacy() => crate::mapping::journal(app, ui),
         Dialog::EffectCode(text) => crate::mapping::listing(ui, text),

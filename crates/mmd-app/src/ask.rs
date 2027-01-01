@@ -36,14 +36,21 @@ impl App {
         self.dialogs.push(Dialog::Box { title: title.into(), text: text.into(), ask: None });
     }
 
-    /// Проект не нашёл файл. Об аксессуаре MMD сначала говорит, что с ним не так, а если не подошёл и указанный
-    /// взамен, больше не спрашивает: проект не открывается.
+    /// Проект не нашёл файл. Об аксессуаре и о модели проекта «0001» MMD сначала говорит, что с ними не так, а если
+    /// не подошёл и указанный взамен, больше не спрашивает: проект не открывается.
     pub(crate) fn ask_for_missing(&mut self, question: crate::files::Question) {
         let missing = &question.missing;
-        if missing.accessory && self.is_legacy() {
-            let (path, again) = (missing.path.clone(), missing.again);
-            self.unread(crate::fault::Kind::Accessory, &path, missing.reason.clone().unwrap_or_default());
+        if question.is_blunt() && self.is_legacy() {
+            let (path, again, accessory) = (missing.path.clone(), missing.again, missing.accessory);
+            let kind = if accessory { crate::fault::Kind::Accessory } else { crate::fault::Kind::Model };
+            // О модели, которой нет вовсе, отдельного сообщения нет.
+            if accessory || path.is_file() {
+                self.unread(kind, &path, missing.reason.clone().unwrap_or_default());
+            }
             if again {
+                if !accessory {
+                    self.inform(t!("чтение файла"), t!("Не удалось прочитать файл модели."));
+                }
                 let _ = question.answer.send(mmd_scene::Resolution::Cancel);
                 return;
             }

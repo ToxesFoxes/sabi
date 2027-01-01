@@ -44,6 +44,18 @@ fn place(world: &World, body: usize) -> Vec3 {
     world.body(body).expect("тело в расчёте").w_axis.truncate()
 }
 
+/// MMD считает шагом 1/60 секунды, самое большее десять шагов за вызов.
+#[test]
+fn a_world_of_mmd_makes_its_steps() {
+    let mut pmx = Pmx::default();
+    pmx.rigid_bodies.push(ball([0.0, 100.0, 0.0], BodyMode::Dynamic, -1));
+    let mut world = World::new(&pmx, &[]);
+    assert_eq!([1.0 / 60.0, 0.5].map(|s| world.advance(&[], s)), [2, 8]);
+    world.reset(&[]);
+    world.mmd = true;
+    assert_eq!([1.0 / 120.0, 1.0 / 120.0, 0.101, 0.5].map(|s| world.advance(&[], s)), [0, 1, 6, 10]);
+}
+
 /// Соединение в точке `position`; пределы и пружины задаёт вызывающий.
 fn joint(a: i32, b: i32, position: [f32; 3]) -> Joint {
     Joint { body_a: a, body_b: b, position, ..Joint::default() }

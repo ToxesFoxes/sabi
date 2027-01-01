@@ -31,39 +31,7 @@ impl Wave {
     }
 
     pub fn parse(data: &[u8]) -> Result<Self, String> {
-        let bad = || t!("это не звук WAV").to_owned();
-        let word = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-        let long = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
-            return Err(bad());
-        }
-        let (mut at, mut format, mut body) = (12, None, None);
-        while let (Some(name), Some(size)) = (data.get(at..at + 4), long(at + 4)) {
-            let start = at + 8;
-            match name {
-                b"fmt " => {
-                    let mut kind = word(start).ok_or_else(bad)?;
-                    if kind == 0xFFFE {
-                        // Расширенное описание: настоящий вид записан в начале GUID.
-                        kind = word(start + 24).ok_or_else(bad)?;
-                    }
-                    let (channels, rate, bits) =
-                        (word(start + 2).ok_or_else(bad)?, long(start + 4).ok_or_else(bad)?, word(start + 14).ok_or_else(bad)?);
-                    format = Some((kind, usize::from(channels), rate, bits));
-                }
-                b"data" => {
-                    // Длина в заголовке бывает больше файла: запись оборвали.
-                    let end = start.saturating_add(size as usize).min(data.len());
-                    body = data.get(start..end);
-                }
-                _ => {}
-            }
-            at = start.saturating_add(size as usize).saturating_add(size as usize & 1);
-        }
-        let ((kind, channels, rate, bits), body) = format.zip(body).ok_or_else(bad)?;
-        if channels == 0 || rate == 0 {
-            return Err(bad());
-        }
+        let Sheet { kind, channels, rate, bits, body, .. } = Sheet::of(data)?;
         let read: fn(&[u8]) -> f32 = match (kind, bits) {
             (1, 8) => |b| (f32::from(b[0]) - 128.0) / 128.0,
             (1, 16) => |b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0,
@@ -94,6 +62,97 @@ impl Wave {
         // Длинный отрезок читается через шаг: для картинки этого хватает.
         let step = (part.len() / 256).max(1);
         part.iter().step_by(step).fold([0.0; 2], |p, s| [p[0].max(s[0].abs()), p[1].max(s[1].abs())])
+    }
+}
+
+/// Из чего состоит файл WAV.
+struct Sheet<'a> {
+    kind: u16,
+    channels: usize,
+    rate: u32,
+    bits: u16,
+    /// Описание звука целиком, как оно записано.
+    format: &'a [u8],
+    body: &'a [u8],
+}
+
+impl<'a> Sheet<'a> {
+    fn of(data: &'a [u8]) -> Result<Self, String> {
+        let bad = || t!("это не звук WAV").to_owned();
+        let word = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+        let long = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
+            return Err(bad());
+        }
+        let (mut at, mut found, mut body) = (12, None, None);
+        while let (Some(name), Some(size)) = (data.get(at..at + 4), long(at + 4)) {
+            let start = at + 8;
+            match name {
+                b"fmt " => {
+                    let mut kind = word(start).ok_or_else(bad)?;
+                    if kind == 0xFFFE {
+                        // Расширенное описание: настоящий вид записан в начале GUID.
+                        kind = word(start + 24).ok_or_else(bad)?;
+                    }
+                    let (channels, rate, bits) =
+                        (word(start + 2).ok_or_else(bad)?, long(start + 4).ok_or_else(bad)?, word(start + 14).ok_or_else(bad)?);
+                    let format = &data[start..start.saturating_add(size as usize).min(data.len())];
+                    found = Some((kind, usize::from(channels), rate, bits, format));
+                }
+                b"data" => {
+                    // Длина в заголовке бывает больше файла: запись оборвали.
+                    let end = start.saturating_add(size as usize).min(data.len());
+                    body = data.get(start..end);
+                }
+                _ => {}
+            }
+            at = start.saturating_add(size as usize).saturating_add(size as usize & 1);
+        }
+        let ((kind, channels, rate, bits, format), body) = found.zip(body).ok_or_else(bad)?;
+        if channels == 0 || rate == 0 {
+            return Err(bad());
+        }
+        Ok(Self { kind, channels, rate, bits, format, body })
+    }
+}
+
+/// Звук файла WAV нетронутым: таким MMD кладёт его в AVI.
+pub struct Original {
+    pub pcm: sabi_avi::Pcm,
+    body: Vec<u8>,
+}
+
+impl Original {
+    /// `None` — это не WAV или сжатый: такой звук приходится переводить.
+    pub fn load(path: &Path) -> Option<Self> {
+        Self::parse(&std::fs::read(path).ok()?)
+    }
+
+    fn parse(data: &[u8]) -> Option<Self> {
+        let sheet = Sheet::of(data).ok()?;
+        let pcm = sabi_avi::Pcm::new(sheet.format)?;
+        let whole = pcm.block() as usize == sheet.channels * usize::from(sheet.bits / 8);
+        (whole && matches!((sheet.kind, sheet.bits), (1, 8 | 16 | 24 | 32) | (3, 32))).then(|| Self { pcm, body: sheet.body.to_vec() })
+    }
+
+    /// Отсчёты с одного по другой; после конца файла — тишина.
+    pub fn part(&self, from: u64, to: u64) -> Vec<u8> {
+        let block = u64::from(self.pcm.block());
+        let [start, end] = [from, to].map(|at| usize::try_from(at * block).unwrap_or(usize::MAX));
+        let length = self.body.len();
+        let mut part = self.body[start.min(length)..end.min(length)].to_vec();
+        part.resize(end.saturating_sub(start), if self.pcm.bits() == 8 { 128 } else { 0 });
+        part
+    }
+}
+
+/// Какой отрывок звучит при переходе на кадр. У MMD — 33 мс, и начинаются они кадром раньше.
+fn blip(frame: f32, classic: bool) -> [f32; 2] {
+    if classic {
+        let from = (frame - 1.0).max(0.0);
+        [from, from + 0.033 * FPS]
+    } else {
+        [frame, frame + 3.0]
     }
 }
 
@@ -181,8 +240,9 @@ impl Player {
     }
 
     /// Коротко озвучить один кадр: при переходах по шкале.
-    pub fn blip(&mut self, frame: f32) {
-        self.start(frame, Some(frame + 3.0));
+    pub fn blip(&mut self, frame: f32, classic: bool) {
+        let [from, to] = blip(frame, classic);
+        self.start(from, Some(to));
     }
 
     pub fn stop(&self) {
@@ -198,6 +258,15 @@ mod tests {
     fn half_of_the_slider_is_ten_decibels_down() {
         assert_eq!([0.0, 1.0].map(loudness), [0.0, 1.0]);
         assert!((20.0 * loudness(0.5).log10() + 9.994).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_old_look_sounds_one_frame_from_the_previous_one() {
+        assert_eq!(blip(10.0, false), [10.0, 13.0]);
+        for (frame, start) in [(10.0, 9.0), (1.0, 0.0), (0.0, 0.0)] {
+            let [from, to] = blip(frame, true);
+            assert!(from == start && ((to - from) / FPS - 0.033).abs() < 1e-6, "{frame}: {from}–{to}");
+        }
     }
 
     #[test]

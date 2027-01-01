@@ -58,6 +58,41 @@ impl From<f32> for Rate {
     }
 }
 
+/// Вид несжатого звука: описание из файла WAV, начиная с WAVEFORMAT.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pcm(Vec<u8>);
+
+impl Pcm {
+    /// Описание, каким оно записано в файле. `None` — оно оборвано или в нём нули.
+    pub fn new(format: &[u8]) -> Option<Self> {
+        let pcm = (format.len() >= 16).then(|| Self(format.to_vec()))?;
+        (pcm.rate() > 0 && pcm.block() > 0).then_some(pcm)
+    }
+
+    pub fn rate(&self) -> u32 {
+        u32::from_le_bytes([self.0[4], self.0[5], self.0[6], self.0[7]])
+    }
+
+    /// Байт в одном отсчёте всех каналов.
+    pub fn block(&self) -> u32 {
+        u16::from_le_bytes([self.0[12], self.0[13]]).into()
+    }
+
+    /// Разрядность отсчёта.
+    pub fn bits(&self) -> u16 {
+        u16::from_le_bytes([self.0[14], self.0[15]])
+    }
+}
+
+impl From<(u32, u16)> for Pcm {
+    /// Частота и число каналов по 16 бит.
+    fn from((rate, channels): (u32, u16)) -> Self {
+        let block = u32::from(channels) * 2;
+        let words = [1 | u32::from(channels) << 16, rate, rate * block, block | 16 << 16];
+        Self(words.iter().flat_map(|w| w.to_le_bytes()).collect())
+    }
+}
+
 struct Entry {
     at: u64,
     size: u32,
@@ -82,7 +117,7 @@ pub struct Avi<W: Write + Seek> {
     coding: Coding,
     /// Описание картинки от кодека: кадры приходят уже сжатыми.
     packed: Option<Vec<u8>>,
-    sound: Option<(u32, u16)>,
+    sound: Option<Pcm>,
     tracks: Vec<Track>,
     riff: u64,
     movi: u64,
@@ -94,26 +129,25 @@ pub struct Avi<W: Write + Seek> {
 }
 
 impl<W: Write + Seek> Avi<W> {
-    /// `sound` — частота и число каналов.
-    pub fn new(out: W, size: [u32; 2], fps: impl Into<Rate>, coding: Coding, sound: Option<(u32, u16)>) -> Result<Self> {
+    pub fn new(out: W, size: [u32; 2], fps: impl Into<Rate>, coding: Coding, sound: Option<Pcm>) -> Result<Self> {
         Self::start(out, size, fps.into(), coding, None, sound)
     }
 
     /// Файл для кадров, сжатых кодеком. `picture` — его описание картинки, начиная с BITMAPINFOHEADER.
-    pub fn packed(out: W, size: [u32; 2], fps: impl Into<Rate>, picture: Vec<u8>, sound: Option<(u32, u16)>) -> Result<Self> {
+    pub fn packed(out: W, size: [u32; 2], fps: impl Into<Rate>, picture: Vec<u8>, sound: Option<Pcm>) -> Result<Self> {
         if picture.len() < 40 {
             return Err(std::io::Error::other("BITMAPINFOHEADER"));
         }
         Self::start(out, size, fps.into(), Coding::Raw, Some(picture), sound)
     }
 
-    fn start(out: W, [w, h]: [u32; 2], fps: Rate, coding: Coding, packed: Option<Vec<u8>>, sound: Option<(u32, u16)>) -> Result<Self> {
+    fn start(out: W, [w, h]: [u32; 2], fps: Rate, coding: Coding, packed: Option<Vec<u8>>, sound: Option<Pcm>) -> Result<Self> {
         let count = 1 + usize::from(sound.is_some());
         let mut avi = Self {
             out,
             coding,
             packed,
-            sound,
+            sound: sound.clone(),
             tracks: (0..count).map(|_| Track::default()).collect(),
             riff: 0,
             movi: 0,
@@ -155,17 +189,18 @@ impl<W: Write + Seek> Avi<W> {
         avi.table(0)?;
         avi.close(list)?;
 
-        if let Some((rate, channels)) = sound {
-            let block = u32::from(channels) * 2;
+        if let Some(pcm) = sound {
+            let (rate, block) = (pcm.rate(), pcm.block());
             let list = avi.open(b"LIST", Some(b"strl"))?;
             let strh = avi.open(b"strh", None)?;
             avi.out.write_all(b"auds\0\0\0\0")?;
-            avi.words(&[0, 0, 0, block, rate * block, 0])?;
+            let second = rate.saturating_mul(block);
+            avi.words(&[0, 0, 0, block, second, 0])?;
             avi.length_field(1)?;
-            avi.words(&[rate * block, u32::MAX, block, 0, 0])?;
+            avi.words(&[second, u32::MAX, block, 0, 0])?;
             avi.close(strh)?;
             let strf = avi.open(b"strf", None)?;
-            avi.words(&[1 | u32::from(channels) << 16, rate, rate * block, block | 16 << 16])?;
+            avi.out.write_all(&pcm.0)?;
             avi.close(strf)?;
             avi.table(1)?;
             avi.close(list)?;
@@ -286,11 +321,11 @@ impl<W: Write + Seek> Avi<W> {
         self.chunk(0, data, 1, key)
     }
 
-    /// Звук этого кадра: каналы вперемежку.
-    pub fn sound(&mut self, samples: &[i16]) -> Result<()> {
-        let Some((_, channels)) = self.sound.filter(|_| !samples.is_empty()) else { return Ok(()) };
-        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.chunk(1, &data, (samples.len() / usize::from(channels)) as u32, true)
+    /// Звук этого кадра: каналы вперемежку, в том виде, с каким файл начат.
+    pub fn sound(&mut self, data: &[u8]) -> Result<()> {
+        let Some(pcm) = self.sound.as_ref().filter(|_| !data.is_empty()) else { return Ok(()) };
+        let length = data.len() as u32 / pcm.block();
+        self.chunk(1, data, length, true)
     }
 
     fn finish_part(&mut self) -> Result<()> {
@@ -306,7 +341,7 @@ impl<W: Write + Seek> Avi<W> {
             }
             self.close(at)?;
             let size = (self.out.stream_position()? - place) as u32;
-            let block = self.sound.map_or(2, |(_, c)| u32::from(c) * 2);
+            let block = self.sound.as_ref().map_or(2, Pcm::block);
             let length = if track == 0 { fresh.len() as u32 } else { fresh.iter().map(|e| e.size / block).sum() };
             self.tracks[track].done.push((place, size, length));
         }
@@ -367,11 +402,11 @@ mod tests {
 
     #[test]
     fn chunks_add_up() {
-        let sound = Some((48_000, 2));
+        let sound = Some((48_000, 2).into());
         let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [5, 3], 30u32, Coding::Raw, sound).unwrap();
         for i in 0..4 {
             avi.frame(&image::RgbaImage::from_pixel(5, 3, image::Rgba([i, 2, 3, 255]))).unwrap();
-            avi.sound(&[7; 3200]).unwrap();
+            avi.sound(&[7; 6400]).unwrap();
         }
         let data = avi.finish().unwrap().into_inner();
         let long = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
@@ -390,6 +425,27 @@ mod tests {
         let first = movi + long(index + 16) as usize;
         assert_eq!((long(first + 4), &data[first + 8..first + 11]), (48, [3, 2, 0].as_slice()));
     }
+
+    /// Описание звука ложится в файл байт в байт, а длина считается его отсчётами.
+    #[test]
+    fn sound_keeps_its_own_format() {
+        let mut format = [1, 0, 1, 0].to_vec();
+        format.extend([22_050u32.to_le_bytes(), 22_050u32.to_le_bytes()].concat());
+        format.extend([1, 0, 8, 0, 0, 0]);
+        let pcm = Pcm::new(&format).unwrap();
+        assert_eq!((pcm.rate(), pcm.block(), pcm.bits()), (22_050, 1, 8));
+        assert!(Pcm::new(&format[..15]).is_none() && Pcm::new(&[0; 16]).is_none());
+        let mut avi = Avi::new(std::io::Cursor::new(Vec::new()), [4, 4], 30u32, Coding::Raw, Some(pcm)).unwrap();
+        avi.frame(&image::RgbaImage::new(4, 4)).unwrap();
+        avi.sound(&[128; 735]).unwrap();
+        let data = avi.finish().unwrap().into_inner();
+        let long = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let head = data.windows(4).position(|w| w == b"auds").unwrap();
+        assert_eq!([20, 24, 32, 44].map(|at| long(head + at)), [1, 22_050, 735, 1], "единица, частота, длина, отсчёт");
+        let found = data.windows(4).rposition(|w| w == b"strf").unwrap();
+        assert_eq!((long(found + 4), &data[found + 8..found + 26]), (18, &format[..]));
+    }
+
     #[test]
     fn frames_of_a_codec_keep_their_description() {
         let mut picture = vec![0; 43];
