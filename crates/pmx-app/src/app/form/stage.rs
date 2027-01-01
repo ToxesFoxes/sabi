@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use mmd_format::pmx::{BoneFlags, FrameItem};
-use pmx_anim::BoneShift;
 use pmx_render::glam::Vec3;
 
 use super::super::legacy::menu_row;
@@ -162,6 +161,12 @@ impl Default for Fields {
 }
 
 impl Fields {
+    /// Сила тяжести, заданная окном «Параметры физики».
+    pub fn pull_down(&self) -> [f32; 3] {
+        let (acceleration, times, way) = self.gravity;
+        way.map(|v| (v * acceleration * times).clamp(-10_000.0, 10_000.0))
+    }
+
     /// Развернуть дерево, которое сейчас открыто.
     pub fn open_all(&mut self) {
         if let Some(tree) = self.list.checked_sub(1).and_then(|at| self.trees.get_mut(at)) {
@@ -669,12 +674,23 @@ impl App {
                     continue;
                 }
                 Deed::Shift => now.translation += Vec3::from(shift),
-                Deed::Scale => now.scale = if grow { now.scale * Vec3::from(scale) } else { scale.into() },
+                Deed::Scale => {
+                    let scale = if grow { now.scale * Vec3::from(scale) } else { scale.into() };
+                    if let Some(playback) = &mut self.playback {
+                        playback.grow(bone, scale);
+                    }
+                    continue;
+                }
                 Deed::Same => {
                     self.stage_mut(|s| s.form.scale = [scale[0]; 3]);
                     continue;
                 }
-                Deed::Reset => now = BoneShift::default(),
+                Deed::Reset => {
+                    if let Some(playback) = &mut self.playback {
+                        playback.let_go(bone);
+                    }
+                    continue;
+                }
                 Deed::Unlock => {
                     self.stage_mut(|s| s.unlock = true);
                     continue;
@@ -764,8 +780,7 @@ impl App {
                 }
             });
             if stage.form.gravity != before {
-                let (acceleration, times, way) = stage.form.gravity;
-                self.settings.gravity = way.map(|v| (v * acceleration * times).clamp(-10_000.0, 10_000.0));
+                self.settings.gravity = stage.form.pull_down();
             }
         }
         stage.form.physics = open;

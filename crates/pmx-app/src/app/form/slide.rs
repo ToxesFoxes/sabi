@@ -558,7 +558,7 @@ impl App {
         if let Some((path, over)) = dropped {
             match (path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase().as_str(), over) {
                 ("spd", None) => self.open_between(&path),
-                ("vpd", Some(second)) => self.load_end(&path, second),
+                ("vpd", Some(second)) => self.load_end(&path, second, true),
                 _ => {}
             }
         }
@@ -579,7 +579,7 @@ impl App {
             Some(PoseWish::Load(second)) => {
                 let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы поз"), &["vpd"]);
                 if let Some(path) = dialog.add_filter(t!("Все файлы"), &["*"]).pick_file() {
-                    self.load_end(&path, second);
+                    self.load_end(&path, second, false);
                 }
             }
             Some(PoseWish::Open) => {
@@ -611,11 +611,13 @@ impl App {
         dialog.set_directory(folder)
     }
 
-    fn load_end(&mut self, path: &Path, second: bool) {
+    /// В прежнем виде о негодном файле говорится, только если его выбрали в меню, а не бросили мышью.
+    fn load_end(&mut self, path: &Path, second: bool, dropped: bool) {
         let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| Vpd::from_bytes(&b));
         let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return };
         match read {
             Ok(vpd) => self.form.slides.poses.end(second, vpd, p),
+            Err(_) if dropped && self.legacy() => {}
             Err(e) => self.error = Some(format!("{}: {e}", file_name(path))),
         }
     }

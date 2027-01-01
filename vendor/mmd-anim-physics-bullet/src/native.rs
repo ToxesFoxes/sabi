@@ -278,6 +278,25 @@ impl BulletWorld {
         Ok(ConstraintHandle(index))
     }
 
+    /// Sabi: add a joint of any kind of PMX 2.1 the way PMX Editor does. `kind` is the number in the file.
+    pub fn add_editor_joint(
+        &mut self,
+        kind: u8,
+        desc: SixDofSpringJointDesc,
+    ) -> Result<ConstraintHandle, BulletError> {
+        let ffi_desc = desc.to_ffi();
+        let mut index = -1;
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_add_editor_joint(
+                self.raw.as_ptr(),
+                i32::from(kind),
+                &ffi_desc,
+                &mut index,
+            )
+        })?;
+        Ok(ConstraintHandle(index))
+    }
+
     pub fn constraint_count(&self) -> Result<usize, BulletError> {
         let count = unsafe { ffi::mmd_anim_bullet_world_get_constraint_count(self.raw.as_ptr()) };
         if count < 0 {
@@ -496,6 +515,12 @@ mod ffi {
         ) -> i32;
         pub fn mmd_anim_bullet_world_add_6dof_spring_joint(
             world: *mut World,
+            desc: *const SixDofSpringJointDesc,
+            out_index: *mut i32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_add_editor_joint(
+            world: *mut World,
+            kind: i32,
             desc: *const SixDofSpringJointDesc,
             out_index: *mut i32,
         ) -> i32;

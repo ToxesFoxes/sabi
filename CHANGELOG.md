@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look, transform window: a VPD file moves only the bones it names and keeps every scale, and a file that is not a pose is skipped without a word. A bone that was only scaled still follows the motion, and keeps its scale.
+- Legacy look, transform window: a motion ends with the last key of this model, its next round shows the first frame with the bodies in place, and its IK keys switch the IK as in PMX Editor. "To the start" changes only the frame number.
+- Legacy look, transform window: joints of every PMX 2.1 kind work as in PMX Editor, bodies without a bone go with the first bone, and gravity starts at 9.81 × 10.
 - Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
 - Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.

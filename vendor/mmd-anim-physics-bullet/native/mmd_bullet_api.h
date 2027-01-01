@@ -122,6 +122,13 @@ MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_set_gravity(
     mmd_anim_bullet_world *world,
     const float gravity_xyz[3]);
+// Sabi: joints of every kind of PMX 2.1, as PMX Editor builds them. `kind` is the number in the file.
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_add_editor_joint(
+    mmd_anim_bullet_world *world,
+    int32_t kind,
+    const mmd_anim_bullet_6dof_spring_joint_desc *desc,
+    int32_t *out_index);
 // Sabi: impulse morphs of PMX 2.1.
 MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_push_rigidbody(

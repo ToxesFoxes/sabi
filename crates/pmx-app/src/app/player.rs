@@ -71,6 +71,8 @@ pub(super) struct Player {
     pub now: u32,
     next: u32,
     range: [u32; 2],
+    /// Последний кадр движения для этой модели: камера и освещение отдельно.
+    length: u32,
     /// Последний кадр, показанный кадр и поля «от» и «до»: тридцатые доли секунды.
     pub last: u32,
     pub frame: u32,
@@ -117,6 +119,7 @@ impl Player {
             now: 0,
             next: 0,
             range: [0; 2],
+            length: 0,
             last: 0,
             frame: 0,
             ends: [0; 2],
@@ -162,17 +165,12 @@ impl Player {
 
     /// Последний момент, шестидесятые доли секунды.
     fn motion_end(&self) -> u32 {
-        self.vmd.as_ref().map_or(0, |v| last_key(v) * 2)
+        self.length * 2
     }
 
     fn fits(&self, fix: &Fix, bones: usize) -> bool {
         fix.0.len() == self.motion_end() as usize + 1 && fix.0[0].len() == bones
     }
-}
-
-/// Последний ключ костей и морфов: камера и освещение у проигрывателя отдельно.
-fn last_key(vmd: &Vmd) -> u32 {
-    vmd.bones.iter().map(|k| k.frame).chain(vmd.morphs.iter().map(|k| k.frame)).max().unwrap_or(0)
 }
 
 /// Пункты меню окна.
@@ -409,6 +407,7 @@ impl App {
             child.edge_shown(true);
             let mut stage = Stage::default();
             (stage.lead, stage.motion, stage.exclude) = (true, true, false);
+            child.settings.gravity = stage.form.pull_down();
             child.stage = Some(Box::new(stage));
             let view_file = self.settings_path.as_ref().map(|p| p.with_file_name(VIEW_FILE));
             let show = child.settings.show();
@@ -829,14 +828,16 @@ impl App {
         self.pl().paths[part as usize] = path;
         match part {
             Part::Motion => {
+                let own = here.then(|| Motion::from_vmd(vmd));
+                let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
                 let p = self.pl();
-                (p.fixed, p.vmd) = (false, here.then(|| vmd.clone()));
+                (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
                 if !here {
                     p.fix = None;
                 }
                 p.fixes.clear();
                 let stage = self.st();
-                stage.own = here.then(|| Motion::from_vmd(vmd));
+                stage.own = own;
                 (stage.fix, stage.again) = (None, true);
                 stage.led.clear();
                 stage.led_ik.clear();
@@ -1274,7 +1275,7 @@ impl App {
             [num("Gravity_DirX", 0.0), num("Gravity_DirY", -1.0), num("Gravity_DirZ", 0.0)],
         );
         self.st().form.gravity = gravity;
-        self.settings.gravity = gravity.2.map(|v| (v * gravity.0 * gravity.1).clamp(-10_000.0, 10_000.0));
+        self.settings.gravity = self.st().form.pull_down();
         let p = self.pl();
         p.light_home = light;
         p.show_names = flag("ShowVMDName", true);

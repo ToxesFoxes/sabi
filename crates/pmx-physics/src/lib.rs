@@ -10,7 +10,7 @@ pub mod soft;
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use mmd_anim_physics_bullet::{BulletWorld, RigidBodyDesc, RigidBodyHandle, RigidBodyShape, SixDofSpringJointDesc, Transform};
-use mmd_format::pmx::{BodyMode, BodyShape, MorphOffsets, Pmx};
+use mmd_format::pmx::{BodyMode, BodyShape, Joint, JointKind, MorphOffsets, Pmx};
 use pmx_anim::Staged;
 
 /// Шаг расчёта, секунды. Мельче кадра: цепочки лёгких тел на тугих соединениях
@@ -38,6 +38,8 @@ enum Kind {
 struct Body {
     handle: RigidBodyHandle,
     bone: Option<usize>,
+    /// Тело может вести свою кость: оно правда к ней привязано.
+    tied: bool,
     kind: Kind,
     /// Тело относительно своей кости: положение тела = положение кости × `offset`.
     offset: Mat4,
@@ -72,6 +74,9 @@ pub struct World {
     pub fit: bool,
     /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
     pub pull: Option<f32>,
+    /// Считать, как PMX Editor: соединения каждого вида PMX 2.1 — свои, а тело без
+    /// кости ходит за первой костью. Ставится до того, как добавлены модели.
+    pub editor: bool,
     /// Толчки импульсных морфов первой модели: тела получают их шестьдесят раз в секунду.
     pub pushes: Vec<Push>,
     /// Сколько шагов сделано с тех пор, как тела стояли на местах.
@@ -136,6 +141,17 @@ fn bone_global(bones: &[Mat4], bone: Option<usize>) -> Mat4 {
     bone.and_then(|b| bones.get(b)).copied().unwrap_or(Mat4::IDENTITY)
 }
 
+/// Соединение не пускает тела друг от друга: разрешён только поворот.
+fn holds(joint: &Joint) -> bool {
+    let still = |axis: usize| joint.linear_lower[axis] == 0.0 && joint.linear_upper[axis] == 0.0;
+    match joint.kind {
+        JointKind::PointToPoint | JointKind::ConeTwist | JointKind::Hinge => true,
+        JointKind::Slider => still(0),
+        JointKind::Spring6Dof | JointKind::SixDof => (0..3).all(still),
+        JointKind::Unknown(_) => false,
+    }
+}
+
 /// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
 /// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
 /// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
@@ -196,6 +212,7 @@ impl World {
             floor: floor.then_some(0),
             fit: true,
             pull: None,
+            editor: false,
             pushes: Vec::new(),
             beat: 0,
         };
@@ -218,13 +235,14 @@ impl World {
                 continue;
             }
             let rest = Mat4::from_rotation_translation(rotation(body.rotation), body.position.into());
-            let bone = usize::try_from(body.bone).ok().filter(|b| *b < pmx.bones.len());
+            let own = usize::try_from(body.bone).ok().filter(|b| *b < pmx.bones.len());
+            let bone = own.or((self.editor && !pmx.bones.is_empty()).then_some(0));
             // В исходной позе кость стоит без поворота в своей точке.
             let bind = bone.map_or(Mat4::IDENTITY, |b| Mat4::from_translation(pmx.bones[b].position.into()));
             let offset = bind.inverse() * rest;
             let start = bone_global(bones, bone) * offset;
             let kind = match body.mode {
-                _ if bone.is_some_and(|b| held.get(b) == Some(&true)) => Kind::Follow,
+                _ if own.is_some_and(|b| held.get(b) == Some(&true)) => Kind::Follow,
                 BodyMode::Static | BodyMode::Unknown(_) => Kind::Follow,
                 BodyMode::Dynamic => Kind::Free,
                 BodyMode::DynamicWithBone => Kind::FreeKeepPosition,
@@ -257,7 +275,15 @@ impl World {
                 continue;
             };
 
-            bodies.push(Some(Body { handle, bone, kind, offset, inverse_offset: offset.inverse(), last_target: start }));
+            bodies.push(Some(Body {
+                handle,
+                bone,
+                tied: own.is_some(),
+                kind,
+                offset,
+                inverse_offset: offset.inverse(),
+                last_target: start,
+            }));
         }
 
         let (mut joints, mut locked) = (0, Vec::new());
@@ -268,7 +294,7 @@ impl World {
             if a == b || !finite(&joint.position) || !finite(&joint.rotation) {
                 continue;
             }
-            if joint.linear_lower == [0.0; 3] && joint.linear_upper == [0.0; 3] {
+            if holds(joint) {
                 let away = |body: usize| Vec3::from(pmx.rigid_bodies[body].position).distance(joint.position.into());
                 locked.push((a, b, away(a) + away(b)));
             }
@@ -284,17 +310,28 @@ impl World {
                 translation_upper_limit: sane(joint.linear_upper, -1.0),
                 rotation_lower_limit: sane(joint.angular_lower, 1.0),
                 rotation_upper_limit: sane(joint.angular_upper, -1.0),
-                spring_translation_factor: sane(joint.linear_spring, 0.0).map(f32::abs),
-                spring_rotation_factor: sane(joint.angular_spring, 0.0).map(f32::abs),
+                spring_translation_factor: sane(joint.linear_spring, 0.0),
+                spring_rotation_factor: sane(joint.angular_spring, 0.0),
             };
-            joints += usize::from(physics.as_mut().is_some_and(|world| world.add_6dof_spring_joint(desc).is_ok()));
+            joints += usize::from(physics.as_mut().is_some_and(|world| {
+                match self.editor {
+                    true => world.add_editor_joint(joint.kind.to_byte(), desc).is_ok(),
+                    false => world
+                        .add_6dof_spring_joint(SixDofSpringJointDesc {
+                            spring_translation_factor: desc.spring_translation_factor.map(f32::abs),
+                            spring_rotation_factor: desc.spring_rotation_factor.map(f32::abs),
+                            ..desc
+                        })
+                        .is_ok(),
+                }
+            }));
         }
         if let (Some(world), Some(laid)) = (physics.as_mut(), &mut self.floor) {
             lay_floor(world, pmx, laid);
         }
 
         let mut drivers: Vec<usize> =
-            (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.bone.is_some())).collect();
+            (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.tied)).collect();
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
         self.models.push(Group { bodies, drivers, joints, locked });
         self.place(self.models.len() - 1, bones);

@@ -377,6 +377,126 @@ mmd_anim_bullet_status mmd_anim_bullet_world_add_6dof_spring_joint(
     }
 }
 
+// Sabi: joints of every kind of PMX 2.1, as PMX Editor builds them: the fields of a joint mean other things
+// for each kind, and a motor is on when its number is at least one.
+static std::unique_ptr<btTypedConstraint> make_editor_joint(
+    int32_t kind,
+    const mmd_anim_bullet_6dof_spring_joint_desc &desc,
+    btRigidBody &body_a,
+    btRigidBody &body_b) {
+    const btTransform place = make_transform(desc.position, desc.rotation_euler);
+    const btTransform frame_a = body_a.getWorldTransform().inverse() * place;
+    const btTransform frame_b = body_b.getWorldTransform().inverse() * place;
+    const float *low = desc.translation_lower_limit;
+    const float *high = desc.translation_upper_limit;
+    const float *angle_low = desc.rotation_lower_limit;
+    const float *angle_high = desc.rotation_upper_limit;
+    const float *move = desc.spring_translation_factor;
+    const float *turn = desc.spring_rotation_factor;
+
+    switch (kind) {
+    case 1: {
+        auto joint = std::make_unique<btGeneric6DofConstraint>(body_a, body_b, frame_a, frame_b, true);
+        joint->setLinearLowerLimit(btVector3(low[0], low[1], low[2]));
+        joint->setLinearUpperLimit(btVector3(high[0], high[1], high[2]));
+        joint->setAngularLowerLimit(btVector3(angle_low[0], angle_low[1], angle_low[2]));
+        joint->setAngularUpperLimit(btVector3(angle_high[0], angle_high[1], angle_high[2]));
+        joint->setUseFrameOffset(false);
+        return joint;
+    }
+    case 2:
+        return std::make_unique<btPoint2PointConstraint>(body_a, body_b, frame_a.getOrigin(), frame_b.getOrigin());
+    case 3: {
+        auto joint = std::make_unique<btConeTwistConstraint>(body_a, body_b, frame_a, frame_b);
+        joint->setLimit(angle_low[2], angle_low[1], angle_low[0], move[0], move[1], move[2]);
+        joint->setDamping(low[0]);
+        joint->setFixThresh(high[0]);
+        joint->enableMotor(low[2] >= 1.0f);
+        if (low[2] >= 1.0f) {
+            joint->setMaxMotorImpulse(high[2]);
+            btQuaternion target;
+            target.setEulerZYX(turn[2], turn[1], turn[0]);
+            joint->setMotorTarget(target);
+        }
+        return joint;
+    }
+    case 4: {
+        auto joint = std::make_unique<btSliderConstraint>(body_a, body_b, frame_a, frame_b, true);
+        joint->setLowerLinLimit(low[0]);
+        joint->setUpperLinLimit(high[0]);
+        joint->setLowerAngLimit(angle_low[0]);
+        joint->setUpperAngLimit(angle_high[0]);
+        joint->setPoweredLinMotor(move[0] >= 1.0f);
+        if (move[0] >= 1.0f) {
+            joint->setTargetLinMotorVelocity(move[1]);
+            joint->setMaxLinMotorForce(move[2]);
+        }
+        joint->setPoweredAngMotor(turn[0] >= 1.0f);
+        if (turn[0] >= 1.0f) {
+            joint->setTargetAngMotorVelocity(turn[1]);
+            joint->setMaxAngMotorForce(turn[2]);
+        }
+        joint->setUseFrameOffset(false);
+        return joint;
+    }
+    case 5: {
+        auto joint = std::make_unique<btHingeConstraint>(body_a, body_b, frame_a, frame_b, true);
+        joint->setLimit(angle_low[0], angle_high[0], move[0], move[1], move[2]);
+        if (turn[0] >= 1.0f) {
+            joint->enableAngularMotor(true, turn[1], turn[2]);
+        }
+        joint->setUseFrameOffset(false);
+        return joint;
+    }
+    default: {
+        auto joint = std::make_unique<btGeneric6DofSpringConstraint>(body_a, body_b, frame_a, frame_b, true);
+        set_vec3_limit(*joint, low, high);
+        set_angular_limit(*joint, angle_low, angle_high);
+        for (int axis = 0; axis < 3; ++axis) {
+            if (move[axis] != 0.0f) {
+                joint->enableSpring(axis, true);
+                // The editor gives the stiffness along Z to the axis Y, so a spring along Z never pulls.
+                joint->setStiffness(axis == 2 ? 1 : axis, move[axis]);
+            }
+            joint->enableSpring(axis + 3, true);
+            joint->setStiffness(axis + 3, turn[axis]);
+        }
+        joint->setUseFrameOffset(false);
+        joint->setEquilibriumPoint();
+        return joint;
+    }
+    }
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_add_editor_joint(
+    mmd_anim_bullet_world *world,
+    int32_t kind,
+    const mmd_anim_bullet_6dof_spring_joint_desc *desc,
+    int32_t *out_index) {
+    if (!world || !desc || !out_index) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world, desc, or out_index is null");
+    }
+    if (desc->rigidbody_index_a < 0 || desc->rigidbody_index_b < 0 ||
+        static_cast<size_t>(desc->rigidbody_index_a) >= world->rigidbodies.size() ||
+        static_cast<size_t>(desc->rigidbody_index_b) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "joint rigidbody index out of range");
+    }
+
+    try {
+        auto &body_a = *world->rigidbodies[static_cast<size_t>(desc->rigidbody_index_a)].body;
+        auto &body_b = *world->rigidbodies[static_cast<size_t>(desc->rigidbody_index_b)].body;
+        auto constraint = make_editor_joint(kind, *desc, body_a, body_b);
+        // The editor lets the joined bodies collide with each other.
+        world->dynamics_world->addConstraint(constraint.get(), false);
+        world->constraints.push_back(std::move(constraint));
+        *out_index = static_cast<int32_t>(world->constraints.size() - 1);
+        g_last_error.clear();
+        return MMD_ANIM_BULLET_OK;
+    } catch (const std::exception &err) {
+        return fail(MMD_ANIM_BULLET_INTERNAL_ERROR, err.what());
+    }
+}
+
 int32_t mmd_anim_bullet_world_get_constraint_count(const mmd_anim_bullet_world *world) {
     if (!world) {
         g_last_error = "world is null";

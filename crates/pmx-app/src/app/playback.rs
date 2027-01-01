@@ -257,7 +257,7 @@ impl App {
         show_pose(&self.renderer, &self.gpu, &mut model.gpu, pmx, &pose, &playback.posed);
         // Тела и соединения рисуются там, куда их привели кости и физика.
         let world = playback.physics.as_ref().filter(|_| self.physics_enabled).map(|(world, _)| world);
-        let view = posed_physics(pmx, &pose, world);
+        let view = posed_physics(pmx, &pose, world, self.stage.is_some());
         self.renderer.sync_physics(&self.gpu.device, &mut model.gpu, &view);
         playback.physics_view = Some(view);
         self.pose_serial += 1;

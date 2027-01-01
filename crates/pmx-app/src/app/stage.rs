@@ -465,7 +465,8 @@ impl Led {
     fn put(&self, p: &mut Pmx, pose: &Pose) {
         let Some(view) = &self.view else {
             for body in &mut p.rigid_bodies {
-                let Some(bone) = usize::try_from(body.bone).ok().and_then(|b| pose.global.get(b)) else { continue };
+                let own = usize::try_from(body.bone).ok().and_then(|b| pose.global.get(b));
+                let Some(bone) = own.or(pose.global.first()) else { continue };
                 let grown = [bone.x_axis, bone.y_axis, bone.z_axis].map(|axis| axis.truncate().length());
                 for (size, by) in body.size.iter_mut().zip(grown).filter(|(_, by)| (by - 1.0).abs() > 1e-4) {
                     *size *= by;
@@ -480,6 +481,21 @@ impl Led {
             (joint.position, joint.rotation) = (now.position, now.rotation);
         }
     }
+}
+
+/// Поставить модель в позу, как PMX Editor: тело без кости едет за первой костью, а соединение — только за первым телом.
+fn bake(p: &mut Pmx, pose: &Pose, posed: &[Deformed]) {
+    let bodies: Vec<i32> = p.rigid_bodies.iter().map(|body| body.bone).collect();
+    let joints: Vec<i32> = p.joints.iter().map(|joint| joint.body_b).collect();
+    for body in &mut p.rigid_bodies {
+        if usize::try_from(body.bone).map_or(true, |bone| bone >= pose.skin.len()) {
+            body.bone = 0;
+        }
+    }
+    p.joints.iter_mut().for_each(|joint| joint.body_b = joint.body_a);
+    pose::bake(p, pose, posed);
+    p.rigid_bodies.iter_mut().zip(bodies).for_each(|(body, bone)| body.bone = bone);
+    p.joints.iter_mut().zip(joints).for_each(|(joint, body)| joint.body_b = body);
 }
 
 /// Обнуляется ли морф перед пересчётом: морфы вершин и всё, что ведёт к другим морфам.
@@ -500,7 +516,7 @@ fn normalized(source: &Pmx, pose: &Pose, led: &Led, least: f32, step: impl Fn(us
     for (vertex, now) in &led.soft {
         posed[*vertex] = *now;
     }
-    pose::bake(&mut out, &bare, &posed);
+    bake(&mut out, &bare, &posed);
     led.put(&mut out, &bare);
     for (index, morph) in source.morphs.iter().enumerate() {
         if !step(index) {
@@ -562,7 +578,9 @@ impl App {
             let usual = crate::settings::Display { marks: false, ..crate::settings::Display::classic() };
             *child.settings.show_mut() = usual;
             (child.show_grid, child.show_edges) = (true, true);
-            child.stage = Some(Box::new(Stage { bounds: self.bounds[2], ..Stage::default() }));
+            let stage = Stage { bounds: self.bounds[2], ..Stage::default() };
+            child.settings.gravity = stage.form.pull_down();
+            child.stage = Some(Box::new(stage));
             child.data_folder = self.data_folder.clone();
             if let Some(text) = child.transform_look().and_then(|path| std::fs::read_to_string(path).ok()) {
                 child.put_look(&text);
@@ -970,7 +988,7 @@ impl App {
             Act::Next => self.st().step = true,
             Act::Rewind => {
                 let s = self.st();
-                (s.time, s.again, s.key) = (0, true, None);
+                s.time = 0;
             }
             Act::Motions => {
                 self.first_clips();
@@ -1237,12 +1255,16 @@ impl App {
         } else {
             Vec::new()
         };
+        // Движение без последних своих ключей здесь короче: костей и морфов, о которых они, в модели нет.
+        let last = s.clip.as_ref().filter(|_| s.motion && !s.lead).map(|motion| motion.last_frame_of(pmx) * 2);
         let mut ready = None;
         for tick in 0..ticks.clamp(1, 4) {
             let mut again = std::mem::take(&mut s.again);
-            let mut ik_off = s.ik_off.clone();
-            skipped.iter().for_each(|b| ik_off[*b] = true);
             s.time = queue.get(tick).copied().unwrap_or(s.time);
+            if last.is_some_and(|last| s.time > last) {
+                // Новый круг: тела встают по первому его кадру.
+                (s.time, again) = (0, true);
+            }
             let motion = if s.lead { s.own.as_ref() } else { s.clip.as_deref() };
             if let Some(posing) = &s.posing {
                 for (driven, shift) in playback.driven.iter_mut().zip(&posing.bones) {
@@ -1262,10 +1284,12 @@ impl App {
                         translation: now.translation,
                     });
                     if !s.lead {
-                        ik_off[index] |= !motion.ik_enabled(&track, frame);
+                        if let Some(on) = motion.ik_switch(&track, frame) {
+                            s.ik_off[index] = !on;
+                        }
                     } else if let Some(on) = motion.ik_key(&track, frame).filter(|on| s.led_ik[index] != Some(*on)) {
                         // Между ключами IK остаётся таким, каким его сделали в окне «Настройки ИК».
-                        (s.led_ik[index], s.ik_off[index], ik_off[index]) = (Some(on), !on, !on);
+                        (s.led_ik[index], s.ik_off[index]) = (Some(on), !on);
                     }
                 }
                 for (led, morph) in s.led.iter_mut().zip(&pmx.morphs) {
@@ -1273,11 +1297,10 @@ impl App {
                 }
                 if ticks > 0 && !s.lead {
                     s.time += if s.fps60 { 1 } else { 2 };
-                    if s.time > motion.last_frame * 2 {
-                        (s.time, again) = (0, true);
-                    }
                 }
             }
+            let mut ik_off = s.ik_off.clone();
+            skipped.iter().for_each(|b| ik_off[*b] = true);
             let shifts = playback.shifts(count);
             let by_motion = s.motion && !s.exclude;
             let weights: Vec<f32> = model
@@ -1298,7 +1321,10 @@ impl App {
             } else if s.physics {
                 let bones = staged.globals();
                 if playback.physics.as_ref().is_none_or(|(_, built)| *built != revision) {
-                    playback.physics = Some((World::with_floor(pmx, &bones, self.floor_enabled), revision));
+                    let mut world = World::empty(self.floor_enabled);
+                    world.editor = true;
+                    world.add(pmx, &bones);
+                    playback.physics = Some((world, revision));
                     again = true;
                 }
                 if let Some((world, _)) = &mut playback.physics {
@@ -1325,7 +1351,7 @@ impl App {
             s.ik_turns = turns;
             ready = Some((pose, weights, passed));
         }
-        if let Some(key) = s.key.as_mut().filter(|_| s.lead) {
+        if let Some(key) = &mut s.key {
             key.ik_off.clone_from(&s.ik_off);
         }
         ready
@@ -1385,7 +1411,7 @@ impl App {
 
     pub(super) fn put_shift(&mut self, bone: usize, shift: BoneShift) {
         if let Some(playback) = &mut self.playback {
-            playback.hand.set(bone, BoneShift { rotation: shift.rotation.normalize(), ..shift });
+            playback.put(bone, BoneShift { rotation: shift.rotation.normalize(), ..shift });
         }
     }
 
@@ -1548,7 +1574,7 @@ impl App {
                 let mut shift = playback.shift(bone).unwrap_or_default();
                 shift.rotation = (shift.rotation * Quat::IDENTITY.slerp(unit(row.rotation), *weight)).normalize();
                 shift.translation += Vec3::from(row.translation) * *weight;
-                playback.hand.set(bone, shift);
+                playback.put(bone, shift);
             }
         }
         let gone = |m: i32| active.iter().any(|(i, _)| *i as i32 == m);
@@ -1666,7 +1692,7 @@ impl App {
         if playback.posed.len() != out.vertices.len() {
             return None;
         }
-        pose::bake(&mut out, pose, &playback.posed);
+        bake(&mut out, pose, &playback.posed);
         self.led()?.put(&mut out, pose);
         Some(out)
     }
