@@ -262,6 +262,23 @@ fn a_bone_left_on_the_ground_stays_and_is_kept_in_the_project() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// Отрезок нынешней привязки MMD отмеряет по ключам, которые её меняют: прочие не в счёт.
+#[test]
+fn a_project_tells_how_long_an_outside_parent_holds() {
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let m = s.model_mut().unwrap();
+    for (frame, held) in [(0, Outer::Own), (20, Outer::World), (51, Outer::World), (54, Outer::Own)] {
+        let mut show = m.now.show.clone();
+        show.parents[1] = held;
+        m.show.set(frame, show);
+    }
+    let spans = |frame| s.project.to_pmm(frame, s.target).models[0].parents_now.iter().map(|p| [p.from, p.to]).collect::<Vec<_>>();
+    assert_eq!(spans(7), [[0, 0], [0, 0], [0, 20], [0, 0]]);
+    assert_eq!(spans(23)[2], [20, 54]);
+    assert_eq!(spans(54)[2], [54, 0]);
+}
+
 /// Строка «root» везёт всю модель: кости без родителя встают в кость-цель со своим исходным местом.
 #[test]
 fn a_model_held_by_its_root_row_follows_the_bone() {
@@ -284,6 +301,44 @@ fn a_model_held_by_its_root_row_follows_the_bone() {
     s.remove_model(other);
     let m = s.project.model(id).unwrap();
     assert_eq!((m.now.show.root, m.show.get(0).unwrap().value.root), (Outer::Own, Outer::Own));
+}
+
+/// Модель, привязанная к той, что считается позже, на стоящем кадре не отстаёт: MMD пересчитывает позы всё время.
+#[test]
+fn a_model_held_by_a_later_one_stands_right_at_once() {
+    let mut s = Studio::new();
+    let ids = ["а", "б", "в"].map(|name| s.add_model(Asset::new(format!("C:/нет/{name}.pmx").into(), limbs())));
+    for pair in ids.windows(2) {
+        s.project.model_mut(pair[0]).unwrap().now.show.root = Outer::Bone(BoneRef { model: pair[1], bone: 2 });
+    }
+    let mut stage = Stage::new();
+    for z in [3.0, 8.0] {
+        s.project.model_mut(ids[2]).unwrap().now.bones[0].position = Vec3::Z * z;
+        stage.update(&s.project, PhysicsMode::Never, if z == 3.0 { Staging::Jump } else { Staging::Hold });
+        let root = stage.pose(ids[0]).unwrap().global[0].w_axis.truncate();
+        assert!(close(root, Vec3::new(0.0, 32.0, z)), "{root}");
+    }
+    // На ходу порядок расчёта остаётся за тем, кто его выбрал.
+    s.project.model_mut(ids[2]).unwrap().now.bones[0].position = Vec3::ZERO;
+    stage.update(&s.project, PhysicsMode::Never, Staging::Advance(1.0 / 30.0));
+    assert!(close(stage.pose(ids[0]).unwrap().global[0].w_axis.truncate(), Vec3::new(0.0, 32.0, 8.0)));
+}
+
+/// Две модели привязаны друг к другу: в MMD они разлетаются, а здесь такой круг не действует.
+#[test]
+fn models_held_by_each_other_stay_where_they_are() {
+    let mut s = Studio::new();
+    let ids = ["а", "б"].map(|name| s.add_model(Asset::new(format!("C:/нет/{name}.pmx").into(), limbs())));
+    s.project.model_mut(ids[0]).unwrap().now.show.root = Outer::Bone(BoneRef { model: ids[1], bone: 2 });
+    s.project.model_mut(ids[1]).unwrap().now.show.parents[2] = Outer::Bone(BoneRef { model: ids[0], bone: 1 });
+    s.project.model_mut(ids[1]).unwrap().now.show.root = Outer::Bone(BoneRef { model: ids[0], bone: 1 });
+    let mut stage = Stage::new();
+    for _ in 0..5 {
+        stage.update(&s.project, PhysicsMode::Never, Staging::Hold);
+        for id in ids {
+            assert!(close(stage.pose(id).unwrap().global[0].w_axis.truncate(), Vec3::ZERO));
+        }
+    }
 }
 
 /// Рука идёт за головой той же модели без отставания, хотя голова считается позже; круг не действует.

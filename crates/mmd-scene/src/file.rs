@@ -619,7 +619,11 @@ impl Project {
                         .iter()
                         .chain(&m.now.show.parents)
                         .map(outer)
-                        .map(|[model, bone]| pmm::ParentNow { from: 0, to: 0, model, bone })
+                        .enumerate()
+                        .map(|(slot, [model, bone])| {
+                            let (from, to) = span(&m.show, frame, |show| if slot == 0 { show.root } else { show.parents[slot - 1] });
+                            pmm::ParentNow { from, to, model, bone }
+                        })
                         .collect(),
                     parentable,
                     additive: flag(m.additive),
@@ -703,6 +707,8 @@ impl Project {
                         let place = camera.turn().inverse() * (camera.target - self.pivot);
                         [place.x, place.y, place.z + camera.distance]
                     }
+                    // У следящей первые два числа повторены, как и расстояние.
+                    _ if camera.follow.is_some() => camera.stored(),
                     _ => [0.0, 0.0, camera.distance],
                 },
                 rotation: camera.rotation.to_array(),
@@ -1022,4 +1028,19 @@ pub fn camera_vmd(project: &Project) -> Option<Vmd> {
     l.iter_mut().for_each(|k| k.frame -= first);
     s.iter_mut().for_each(|k| k.frame -= first);
     Some(vmd)
+}
+
+/// Кадры, на которых нынешняя привязка началась и сменится: ключи, которые её не меняют, не в счёт. Ноль — таких нет.
+fn span(track: &Track<ShowValue>, frame: u32, outer: impl Fn(&ShowValue) -> Outer) -> (i32, i32) {
+    let (mut from, mut held) = (0, outer(track.rest()));
+    for (at, key) in track.keys() {
+        let next = outer(&key.value);
+        if at > frame && next != held {
+            return (from, at as i32);
+        }
+        if next != held {
+            (from, held) = (at as i32, next);
+        }
+    }
+    (from, 0)
 }

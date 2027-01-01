@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
-use pmx_anim::bezier;
+use pmx_anim::bezier_in;
 
 use crate::asset::Asset;
 use crate::track::{Blend, Key, Track};
@@ -25,7 +25,7 @@ pub type Curve = [u8; 4];
 pub const LINEAR: Curve = [20, 20, 107, 107];
 
 fn ease(curve: Curve, t: f32) -> f32 {
-    bezier(curve.map(|v| f32::from(v) / 127.0), t)
+    bezier_in(curve.map(|v| f32::from(v) / 127.0), t, 12)
 }
 
 fn mix(a: Vec3, b: Vec3, curves: &[Curve], t: f32) -> Vec3 {
