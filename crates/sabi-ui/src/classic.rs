@@ -110,6 +110,8 @@ pub struct Classic<'a, C = ()> {
     pub doubled: Option<usize>,
     /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
     pub pressed: bool,
+    /// В список, нарисованный последним, только что пришли: щёлкнули по нему, хоть мимо строк, или встали клавишей Tab.
+    pub taken: bool,
     /// Следующий список строк серый и не отвечает.
     pub dim: bool,
     /// Что делает правая кнопка в следующем списке.
@@ -331,6 +333,7 @@ impl<'a, C> Classic<'a, C> {
             right: Right::Join,
             drag: Drag::Off,
             bare: false,
+            taken: false,
             dragged: None,
             tints: Vec::new(),
             stops: Vec::new(),
@@ -905,7 +908,8 @@ impl<'a, C> Classic<'a, C> {
         {
             area = area.vertical_scroll_offset(offset);
         }
-        let blank = (live && bare).then(|| self.ui.interact(inner, id.with("пустое место"), Sense::CLICK));
+        // Щелчок мимо строк отдаёт списку клавиши, а выбор не меняет: так делает список Windows.
+        let blank = live.then(|| self.ui.interact(inner, id.with("пустое место"), Sense::CLICK));
         // Имена строк не зависят от того, что нарисовано раньше: иначе открытое у строки меню терялось бы.
         let mut child = self.ui.new_child(egui::UiBuilder::new().scope_id(id.with("строки")).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.ui.clip_rect()));
@@ -915,7 +919,19 @@ impl<'a, C> Classic<'a, C> {
         }
         windows_bar(&mut child);
         let opens = |r: &Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("popup"));
-        let mut asked = blank.filter(opens);
+        let mut came = live
+            && self.ui.data_mut(|d| {
+                let here = d.get_temp::<Id>(active) == Some(id) && d.get_temp::<Id>(entered()) == Some(id);
+                if here {
+                    d.remove::<Id>(entered());
+                }
+                here
+            });
+        if blank.as_ref().is_some_and(Response::clicked) {
+            self.ui.data_mut(|d| d.insert_temp(active, id));
+            came = true;
+        }
+        let mut asked = blank.filter(|r| bare && opens(r));
         let chosen = |i: usize| match (led, drag) {
             (Some(led), Drag::Range(anchor)) => {
                 let inside = led.span(anchor).contains(&i);
@@ -1006,6 +1022,7 @@ impl<'a, C> Classic<'a, C> {
             None => d.remove::<Led>(leading),
         });
         (self.doubled, self.pressed) = (doubled, pressed);
+        self.taken = came || picked.is_some();
         self.ui.data_mut(|d| d.insert_temp(place, shown.state.clamped_offset().y));
         if let (Some(menu), Some(response)) = (menu, asked) {
             egui::Popup::context_menu(&response).show(menu);

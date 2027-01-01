@@ -75,7 +75,7 @@ impl App {
                         let shown = ui.menu_button(titled(name, key, Color32::BLACK), |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for (label, deed) in
-                                [("Очистить список|I", Deed::Clear), ("", Deed::Cancel), ("Добавить к модели|S", Deed::Join)]
+                                [("Очистить список|I", Deed::Clear), ("", Deed::Cancel), ("Добавить выбранное к модели|S", Deed::Join)]
                             {
                                 if label.is_empty() {
                                     ui.separator();
@@ -106,8 +106,8 @@ impl App {
                     let mut menu = |ui: &mut Ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (label, keys, on, deed) in [
-                            ("Выше|U", "Ctrl+Up", one && first != Some(0), Deed::Up),
-                            ("Ниже|D", "Ctrl+Down", one && first.is_none_or(|n| n + 1 < count), Deed::Down),
+                            ("Передвинуть выше|U", "Ctrl+Up", one && first != Some(0), Deed::Up),
+                            ("Передвинуть ниже|D", "Ctrl+Down", one && first.is_none_or(|n| n + 1 < count), Deed::Down),
                             ("", "", true, Deed::Cancel),
                             ("Удалить|R", "Delete", true, Deed::Remove),
                         ] {
@@ -123,7 +123,7 @@ impl App {
                     if let Some((n, keys)) = f.c.list(t!("Архив"), list, &rows, Some(&mut menu)) {
                         deeds.push(Deed::Choose(n, keys));
                     }
-                    if f.press(376.0 + grown.x, 341.0 + grown.y, 75.0, 23.0, t!("Заменить")) {
+                    if f.press(376.0 + grown.x, 341.0 + grown.y, 75.0, 23.0, t!("Сменить")) {
                         deeds.push(Deed::Swap);
                     }
                     if f.press(457.0 + grown.x, 341.0 + grown.y, 75.0, 23.0, t!("Отмена")) {

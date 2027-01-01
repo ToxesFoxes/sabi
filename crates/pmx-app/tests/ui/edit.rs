@@ -2361,3 +2361,66 @@ fn vertex_numbers_are_pasted_into_another_morph() {
     h.run();
     assert_eq!(pmx(h).bones[0].ik.links.len(), 2, "а номера костей вставляются");
 }
+
+/// Щёлкнуть по списку мимо строк: чуть выше кнопок под ним.
+fn click_blank(h: &mut Harness<'_, App>, button: &str) {
+    let at = h.get_by_role_and_label(Role::Button, button).rect().center_top() - eframe::egui::vec2(0.0, 12.0);
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        let button = eframe::egui::PointerButton::Primary;
+        h.event(eframe::egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+        h.run();
+    }
+}
+
+#[test]
+fn an_empty_list_takes_the_keys_when_clicked() {
+    use mmd_format::pmx::{DisplayFrame, FrameItem, GroupOffset, MorphPanel};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("пустой-список", |p| {
+        let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+        p.morphs = vec![morph("а", MorphOffsets::Vertex(Vec::new())), morph("группа", MorphOffsets::Group(Vec::new()))];
+        p.display_frames.iter_mut().for_each(|f| f.items.clear());
+        p.display_frames.push(DisplayFrame { name: "пустая".into(), name_en: String::new(), special: false, items: Vec::new() });
+    });
+    let mut h = open(&fixture.path, "morphs");
+    legacy(&mut h);
+    let row = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by(|n| n.role() == Role::ListBoxOption && n.label().is_some_and(|l| l.ends_with(name))).click();
+        h.run();
+    };
+    let group = |h: &Harness<'_, App>| match &pmx(h).morphs[1].offsets {
+        MorphOffsets::Group(all) => all.iter().map(|o: &GroupOffset| o.morph).collect::<Vec<_>>(),
+        _ => panic!("не группа"),
+    };
+    row(&mut h, "| а");
+    command_key(&mut h, Key::X);
+    row(&mut h, "| группа");
+    click_blank(&mut h, "Смещения: В начало");
+    command_key(&mut h, Key::V);
+    h.run();
+    assert_eq!(group(&h), [0]);
+
+    // Под строками неполного списка — то же, а выбор от такого щелчка не меняется.
+    row(&mut h, "| а");
+    row(&mut h, "| группа");
+    row(&mut h, "0 : 0 | V | а [ 1 ]");
+    click_blank(&mut h, "Смещения: В начало");
+    command_key(&mut h, Key::D);
+    h.run();
+    assert_eq!(group(&h), [0, 0]);
+    row(&mut h, "| а");
+    click_blank(&mut h, "Морф: В начало");
+    assert_eq!(h.state().selected_all(List::Morphs), [0]);
+
+    press(&mut h, Role::Tab, "Кости");
+    row(&mut h, "голова");
+    command_key(&mut h, Key::X);
+    press(&mut h, Role::Tab, "Контроллеры");
+    row(&mut h, "пустая");
+    click_blank(&mut h, "Состав рамки: В начало");
+    command_key(&mut h, Key::V);
+    h.run();
+    assert!(matches!(pmx(&h).display_frames.last().unwrap().items[..], [FrameItem::Bone(1)]));
+}

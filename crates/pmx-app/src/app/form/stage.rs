@@ -250,7 +250,8 @@ fn frames(p: &Pmx, rest: bool) -> Vec<Node> {
 /// Дерево костей в том порядке, в котором они считаются.
 fn order(p: &Pmx) -> Vec<Node> {
     let mut tree = vec![head(0, "Root", Kind::Root)];
-    for (late, title) in [(false, t!("До физики")), (true, t!("После физики"))] {
+    for (late, title) in [(false, t!("Деформация до физики")), (true, t!("Деформация после физики"))]
+    {
         let mut bones: Vec<usize> = (0..p.bones.len()).filter(|b| p.bones[*b].flags.contains(BoneFlags::AFTER_PHYSICS) == late).collect();
         if bones.is_empty() {
             continue;

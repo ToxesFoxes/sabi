@@ -249,12 +249,13 @@ impl App {
             f.hot(&head, &mut wish);
             f.hot(&edit, &mut wish);
             let mut x = 4.0;
-            for (title, w, what) in [
-                (t!("Размер:"), 48.0, Any),
-                ("100%", 38.0, Scale(1.0)),
-                ("50%", 32.0, Scale(0.5)),
-                ("200%", 38.0, Scale(2.0)),
-                (t!("Применить"), 60.0, Apply),
+            let sized = |share: &str| t!("Задать размер ({})", share);
+            for (title, w, tip, what) in [
+                (t!("Размер:"), 48.0, t!("Выбрать размер...").to_owned(), Any),
+                ("100%", 38.0, sized("100%"), Scale(1.0)),
+                ("50%", 32.0, sized("50%"), Scale(0.5)),
+                ("200%", 38.0, sized("200%"), Scale(2.0)),
+                (t!("Применить"), 60.0, t!("Применить текстуру").to_owned(), Apply),
             ] {
                 let last = matches!(what, Apply);
                 if last {
@@ -265,6 +266,9 @@ impl App {
                 f.when(!last || own, |f| {
                     if f.press(x, 27.0, w, 21.0, title) {
                         wish = Some(what);
+                    }
+                    if let Some(button) = f.c.last.take() {
+                        button.on_hover_text(tip);
                     }
                 });
                 x += w + 1.0;

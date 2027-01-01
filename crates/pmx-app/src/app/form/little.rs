@@ -519,7 +519,7 @@ impl App {
         }
         let d = s.decal.get_or_insert_with(|| Decal::new(self.classic.decal, s.image.clone(), ctx));
         let (mut open, mut done, mut cancel, mut dropped) = (true, false, false, None);
-        stretch(ctx, t!("Область декали"), SIZE, &mut open, |f, size| {
+        stretch(ctx, t!("Диапазон UV"), SIZE, &mut open, |f, size| {
             let grown = size - SIZE;
             for (n, title, lx, ly, x, y) in [
                 (0, "U-", 8.0, 8.0, 33.0, 12.0),
@@ -532,7 +532,7 @@ impl App {
                     d.area[n] = v;
                 }
             }
-            if f.press(253.0 + grown.x, 8.0, 80.0, 23.0, t!("Сброс")) {
+            if f.press(253.0 + grown.x, 8.0, 80.0, 23.0, t!("Сброс UV")) {
                 d.area = [0.0, 1.0, 0.0, 1.0];
             }
             let rect = f.at(12.0, 37.0, 321.0 + grown.x, 199.0 + grown.y);
@@ -563,7 +563,7 @@ impl App {
             if !response.dragged() {
                 d.corner = None;
             }
-            f.label(10.0, 257.0 + grown.y, 165.0, t!("※Можно тянуть рамку."));
+            f.label(10.0, 257.0 + grown.y, 165.0, t!("※Можно перетаскивать."));
             done = f.press(174.0 + grown.x, 278.0 + grown.y, 75.0, 23.0, "OK");
             cancel = f.press(258.0 + grown.x, 278.0 + grown.y, 75.0, 23.0, t!("Отмена"));
             dropped = f.c.ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).first().map(|d| d.path().to_owned());

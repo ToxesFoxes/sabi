@@ -851,13 +851,13 @@ fn the_archive_takes_the_top_one_of_the_chosen_rows() {
     h.key_press(Key::Delete);
     h.run_steps(3);
     assert_eq!(h.state().asked(), None);
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     assert_eq!((pmx(h).info.name.as_str(), chosen(h).len()), ("третья", 0), "окно закрылось, модель прежняя");
 
     run(h, "Архив…");
     click(h, "вторая", Modifiers::NONE);
     click(h, "третья", Modifiers::COMMAND);
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     assert_eq!(pmx(h).info.name, "вторая");
 }
 
@@ -983,7 +983,7 @@ fn a_model_from_the_archive_brings_its_own_anchors() {
     };
     let (count, steps) = (rows(h), h.state().document().unwrap().undo_steps());
     kept_last(h, "первая");
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     assert_eq!((pmx(h).info.name.as_str(), names(h)), ("первая", edited.map(str::to_owned).to_vec()));
     assert_eq!(h.state().document().unwrap().undo_steps(), steps + 1);
     undo(h);
@@ -992,13 +992,13 @@ fn a_model_from_the_archive_brings_its_own_anchors() {
     assert!(count > 1);
     run(h, "Архив…");
     kept_row(h, "первая", Modifiers::NONE);
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     assert_eq!((pmx(h).info.name.as_str(), names(h).len()), ("первая", 0), "анкеров у копии не было");
 
     // Копия второй модели отложена уже с анкерами.
     run(h, "Архив…");
     kept_last(h, "вторая");
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     assert_eq!(names(h), ["вторая0", "вторая1"]);
 }
 
@@ -1110,7 +1110,7 @@ fn a_posed_copy_in_the_archive_has_posed_anchors() {
     run(h, "Трансформации");
     run(h, "Архив…");
     kept_last(h, "образец");
-    press(h, Role::Button, "Заменить");
+    press(h, Role::Button, "Сменить");
     let now = first(h);
     assert!((now[1] - 5.0).abs() < 1e-3 && (now[0] - 1.0).abs() < 1e-3, "{now:?}");
 }

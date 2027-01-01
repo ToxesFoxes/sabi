@@ -324,6 +324,8 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     }
     if let Some((n, modifiers)) = picked {
         pick_from(&mut state.row, form.c.dragged.take(), n, links.len(), modifiers);
+    }
+    if picked.is_some() || form.c.taken {
         state.focus = Focus::Rows;
     }
     match asked.filter(|a| on && open && can.contains(a)) {
@@ -612,6 +614,8 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
     if let Some((n, modifiers)) = picked {
         pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
+    }
+    if picked.is_some() || form.c.taken {
         state.focus = Focus::Rows;
     }
     match asked.filter(|a| on && can.contains(a)) {
@@ -895,6 +899,8 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
     if let Some((n, modifiers)) = picked {
         pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
+    }
+    if picked.is_some() || form.c.taken {
         state.focus = Focus::Rows;
     }
     let mut pasted = None;

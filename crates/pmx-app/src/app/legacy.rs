@@ -270,8 +270,8 @@ const VIEW: &[(&str, &[Entry])] = &[
                             Do("Кость|B", "Кость посередине вершин"),
                             Do("Кость с весом|W", "Кость для вершин"),
                             Line,
-                            Do("Каркас — сфера|P", "Шар вокруг вершин"),
-                            Do("Каркас — куб|X", "Коробка вокруг вершин"),
+                            Do("Каркас - Сфера|P", "Шар вокруг вершин"),
+                            Do("Каркас - Куб|X", "Коробка вокруг вершин"),
                         ],
                     ),
                     Line,
@@ -624,12 +624,12 @@ const SHOWN: &[Shown] = &[
     Edge,
     Flag("Ось", "Оси и сетка", None, |a| &mut a.show_grid),
     Flag("Тун-шейдер", "Тун-шейдер", Some(11), |a| &mut a.settings.show_mut().old.shaded),
-    Flag("Контур", "Контур", None, |a| &mut a.show_edges),
+    Flag("Контур", "Показать контур", None, |a| &mut a.show_edges),
     Edge,
     Shown::Mode,
     Edge,
     Flag("Тень", "Падающая тень", None, |a| &mut a.settings.show_mut().ground_shadow),
-    Flag("Своя тень", "Своя тень", None, |a| &mut a.settings.show_mut().self_shadow),
+    Flag("Своя тень", "Показать тень на самой модели", None, |a| &mut a.settings.show_mut().self_shadow),
     Edge,
     Shown::Flat,
     Edge,
@@ -835,7 +835,8 @@ impl App {
                 }
                 Entry::Habit(label, of) | Entry::Slow(label, of) => {
                     let on = *of(&mut self.settings.habits);
-                    if menu_row(ui, label, "", Some(on), true).clicked() {
+                    let row = told(menu_row(ui, label, "", Some(on), true), label);
+                    if row.clicked() {
                         ui.close();
                         let of = *of;
                         if matches!(entry, Entry::Slow(..)) && !on && !self.slow_agreed {
@@ -1010,6 +1011,17 @@ impl App {
         if flat_button(ui, face, &t!("Кнопка: {}", name), tip, on, self.can_run(command)).clicked() {
             (command.run)(self, &ui.ctx().clone());
         }
+    }
+}
+
+/// Подсказка есть только у той строки, что выводит вперёд окно под курсором.
+pub(super) fn told(row: egui::Response, label: &str) -> egui::Response {
+    match label {
+        "Перемещение мыши|U" => row.on_hover_text(t!("Дочернее окно отображается при перемещении мыши")),
+        "Следовать за курсором|U" | "Активировать движением курсора|U" => {
+            row.on_hover_text(t!("Окно под курсором выходит вперёд, пока нажата правая кнопка"))
+        }
+        _ => row,
     }
 }
 

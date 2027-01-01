@@ -3241,7 +3241,7 @@ fn old_menu_actions_change_the_model() {
     run(&mut harness, "Архив…");
     harness.run();
     shot(&mut harness, "legacy_archive");
-    click(&mut harness, "Заменить");
+    click(&mut harness, "Сменить");
     assert_eq!(*pmx(&harness), kept);
     undo(&mut harness);
     assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 1.0));
@@ -5330,7 +5330,7 @@ fn legacy_weight_window_paints_picks_and_draws_a_transition() {
     press(&mut harness, Role::Button, "50");
     shot(&mut harness, "вес-4");
     press(&mut harness, Role::Button, "Пуск");
-    press(&mut harness, Role::Button, "Дополнительные UV");
+    press(&mut harness, Role::Button, "Рисование UV");
     shot(&mut harness, "вес-uv");
     press(&mut harness, Role::Button, "Переход вдоль линии");
     press(&mut harness, Role::Button, "Пуск");
@@ -6287,7 +6287,7 @@ fn legacy_archive_shows_copies_and_swaps_them() {
         harness.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | "))).collect();
     rows[0].click();
     harness.run_steps(3);
-    press(&mut harness, Role::Button, "Заменить");
+    press(&mut harness, Role::Button, "Сменить");
     assert_eq!(*pmx(&harness), first);
     undo(&mut harness);
     assert_eq!(*pmx(&harness), second);
