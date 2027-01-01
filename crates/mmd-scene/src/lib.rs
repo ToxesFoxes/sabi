@@ -20,7 +20,7 @@ pub use file::{Desk, Missing, Opened, Resolution, camera_vmd, find_file, model_v
 pub use glam;
 pub use pmx_physics::MMD_STEP;
 pub use project::*;
-pub use stage::{Found, PhysicsMode, Stage, Staging};
+pub use stage::{Found, PhysicsMode, Places, Stage, Staging};
 pub use studio::{Studio, Target};
 pub use track::{Blend, Key, Lane, Track};
 pub use vac::Vac;

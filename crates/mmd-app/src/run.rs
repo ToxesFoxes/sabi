@@ -889,7 +889,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::DeleteModel => app.dialogs.push(Dialog::Delete(true)),
         C::DeleteAccessory if app.studio.accessory.is_none() => {}
         C::DeleteAccessory => app.dialogs.push(Dialog::Delete(false)),
-        C::OutsideParent => app.dialogs.push(Dialog::outside(app)),
+        C::OutsideParent => app.dialogs.extend(Dialog::outside(app)),
         C::Stretch => app.dialogs.push(Dialog::stretch(app)),
         C::LegacyView | C::ModernView => {
             // Отпущенные у сцены кнопки и пустая строка кривых — порядки MMD, новый вид их не знает.

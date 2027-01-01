@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, DragValue, Ui, vec2};
-use mmd_scene::{BoneRef, Id, Resolution, Target};
+use mmd_scene::{BoneRef, Id, Outer, Places, Resolution, ShowValue, Target};
 use pmx_render::glam::Vec3;
 
 use sabi_ui::layouts;
@@ -28,9 +28,33 @@ pub enum After {
 /// Куда привязать кость и как она потом стоит.
 #[derive(Clone)]
 pub struct Outside {
-    pub slot: usize,
-    pub model: Option<Id>,
-    pub bone: usize,
+    /// Чья это таблица.
+    pub model: Id,
+    /// Строка таблицы: ноль — «root», дальше кости по `Asset::parentable`.
+    pub row: usize,
+    /// Таблица внешних родителей, пока её не записали, — только копия.
+    pub show: ShowValue,
+    /// Где всё стояло, когда окно открылось.
+    pub places: Places,
+    /// Что-то записали: закрываясь, окно вернёт позу по ключам.
+    pub written: bool,
+}
+
+impl Outside {
+    fn new(app: &App) -> Option<Self> {
+        let m = app.studio.model()?;
+        let row = m.asset.slot(m.active).map_or(usize::from(!m.asset.parentable.is_empty()), |slot| slot + 1);
+        Some(Self { model: m.id, row, show: m.now.show.clone(), places: app.stage.places(), written: false })
+    }
+
+    pub fn outer(&self) -> Outer {
+        self.row.checked_sub(1).map_or(self.show.root, |slot| self.show.parents.get(slot).copied().unwrap_or_default())
+    }
+
+    pub fn set_outer(&mut self, outer: Outer) {
+        let place = self.row.checked_sub(1).map_or(Some(&mut self.show.root), |slot| self.show.parents.get_mut(slot));
+        place.into_iter().for_each(|p| *p = outer);
+    }
 }
 
 #[derive(Clone)]
@@ -133,10 +157,8 @@ impl Dialog {
         Dialog::Stretch(Stretch { from: from.unwrap_or(0), to: to.unwrap_or(last), by: 1.0, kinds: [true; 3] })
     }
 
-    pub fn outside(app: &App) -> Self {
-        let slot = app.studio.model().and_then(|m| m.asset.parentable.iter().position(|b| *b == m.active)).unwrap_or(0);
-        let parent = app.studio.model().and_then(|m| m.now.show.parents.get(slot).copied().flatten());
-        Dialog::Outside(Outside { slot, model: parent.map(|p| p.model), bone: parent.map_or(0, |p| p.bone) })
+    pub fn outside(app: &App) -> Option<Self> {
+        Outside::new(app).map(Dialog::Outside)
     }
 
     pub fn video(app: &App) -> Self {
@@ -399,6 +421,12 @@ fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
     }
     if let Dialog::Effects(mapping) = dialog {
         mapping.cancel(app);
+    }
+    if let Dialog::Outside(o) = dialog
+        && app.is_legacy()
+        && o.written
+    {
+        app.studio.refresh();
     }
     // Незаписанное притяжение пропадает вместе с окном.
     if let Dialog::Gravity = dialog
@@ -882,6 +910,12 @@ fn order(app: &mut App, ui: &mut Ui, calc: bool) {
 
 fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     let Some(own) = app.studio.model().map(|m| m.id) else { return false };
+    if o.model != own {
+        let Some(new) = Outside::new(app) else { return false };
+        *o = new;
+    }
+    // Строки «root» у этого вида нет.
+    o.row = o.row.max(1);
     let project = &app.studio.project;
     let bone_name = |model: Id, bone: usize| {
         project.model(model).and_then(|m| m.asset.pmx.bones.get(bone)).map_or_else(String::new, |b| shown(&b.name, &b.name_en).to_owned())
@@ -891,32 +925,38 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
         ui.label(t!("кость этой модели"));
         egui::ComboBox::from_id_salt("чья")
             .width(220.0)
-            .selected_text(asset.parentable.get(o.slot).map_or_else(String::new, |b| bone_name(own, *b)))
+            .selected_text(asset.parentable.get(o.row - 1).map_or_else(String::new, |b| bone_name(own, *b)))
             .show_ui(ui, |ui| {
                 for (slot, bone) in asset.parentable.iter().enumerate() {
-                    ui.selectable_value(&mut o.slot, slot, bone_name(own, *bone));
+                    ui.selectable_value(&mut o.row, slot + 1, bone_name(own, *bone));
                 }
             });
         ui.end_row();
         ui.label(t!("к какой модели"));
-        let name = o.model.and_then(|id| project.model(id)).map_or(t!("ни к какой"), |m| shown(&m.name, &m.name_en)).to_owned();
+        let held = o.outer().bone();
+        let none = if o.outer() == Outer::World { t!("земля") } else { t!("ни к какой") };
+        let name = held.and_then(|p| project.model(p.model)).map_or(none, |m| shown(&m.name, &m.name_en)).to_owned();
         egui::ComboBox::from_id_salt("к чему").width(220.0).selected_text(name).show_ui(ui, |ui| {
-            ui.selectable_value(&mut o.model, None, t!("ни к какой"));
+            if ui.selectable_label(o.outer() == Outer::Own, t!("ни к какой")).clicked() {
+                o.set_outer(Outer::Own);
+            }
             for m in project.models.iter().filter(|m| m.id != own) {
-                if ui.selectable_value(&mut o.model, Some(m.id), shown(&m.name, &m.name_en)).changed() {
-                    o.bone = 0;
+                let chosen = held.is_some_and(|p| p.model == m.id);
+                if ui.selectable_label(chosen, shown(&m.name, &m.name_en)).clicked() && !chosen {
+                    o.set_outer(Outer::Bone(BoneRef { model: m.id, bone: 0 }));
                 }
             }
         });
         ui.end_row();
         ui.label(t!("к какой кости"));
-        if let Some(target) = o.model {
-            let bones = project.model(target).map_or(0, |m| m.asset.pmx.bones.len());
-            egui::ComboBox::from_id_salt("к кости").width(220.0).selected_text(bone_name(target, o.bone)).show_ui(ui, |ui| {
+        if let Some(mut target) = o.outer().bone() {
+            let (model, bones) = (target.model, project.model(target.model).map_or(0, |m| m.asset.pmx.bones.len()));
+            egui::ComboBox::from_id_salt("к кости").width(220.0).selected_text(bone_name(model, target.bone)).show_ui(ui, |ui| {
                 for bone in 0..bones {
-                    ui.selectable_value(&mut o.bone, bone, bone_name(target, bone));
+                    ui.selectable_value(&mut target.bone, bone, bone_name(model, bone));
                 }
             });
+            o.set_outer(Outer::Bone(target));
         }
         ui.end_row();
     });
@@ -935,17 +975,15 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
     }
 }
 
-pub fn attach(app: &mut App, o: &Outside) {
-    let Some((own, asset)) = app.studio.model().map(|m| (m.id, m.asset.clone())) else { return };
-    let parent = o.model.map(|model| BoneRef { model, bone: o.bone });
-    let place = parent.and_then(|p| app.stage.bone(p)).unwrap_or_default();
-    if let (Some(bone), Some(pose)) = (asset.parentable.get(o.slot), app.stage.pose(own)) {
-        app.studio.checkpoint();
-        app.studio.attach(*bone, parent, pose, place);
+fn attach(app: &mut App, o: &Outside) {
+    let bone = app.studio.model().and_then(|m| m.asset.parentable.get(o.row.checked_sub(1)?).copied());
+    if let Some(bone) = bone {
+        let places = app.stage.places();
+        app.studio.edit(|s| s.attach(bone, o.outer(), &places));
     }
 }
 
-pub fn register_attached(app: &mut App) {
+fn register_attached(app: &mut App) {
     let curves = app.curves_for_key();
     let found = app.found_by_physics();
     app.studio.edit(|s| {

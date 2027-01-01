@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use mmd_scene::{Id, Resolution, Target};
+use mmd_scene::{BoneRef, Id, Outer, Resolution, Target};
 
 use crate::app::App;
 use crate::colors::Colors;
@@ -733,44 +733,72 @@ fn accessories(app: &mut App, ui: &mut Ui) -> bool {
 }
 
 fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
+    /// Так MMD пишет в окне, что показывать нечего.
+    const NOTHING: &str = "------";
+    let Some(own) = app.studio.model().filter(|m| m.id == o.model) else { return false };
     let project = &app.studio.project;
-    let Some((own, asset)) = app.studio.model().map(|m| (m.id, m.asset.clone())) else { return false };
-    let bones = |asset: &mmd_scene::Asset| asset.pmx.bones.iter().map(|b| shown(&b.name, &b.name_en).to_owned()).collect::<Vec<_>>();
-    let all = bones(&asset);
-    let subjects: Vec<String> = asset.parentable.iter().map(|b| all[*b].clone()).collect();
-    let others: Vec<(Id, String)> =
-        project.models.iter().filter(|m| m.id != own).map(|m| (m.id, shown(&m.name, &m.name_en).to_owned())).collect();
-    let mut targets = vec![t!("ни к какой").to_owned()];
-    targets.extend(others.iter().map(|m| m.1.clone()));
-    let target_bones = o.model.and_then(|id| project.model(id)).map(|m| bones(&m.asset)).unwrap_or_default();
+    let asset = own.asset.clone();
+    let title = |bone: &mmd_format::pmx::Bone| shown(&bone.name, &bone.name_en).to_owned();
+    let mut subjects = vec![t!("корень").to_owned()];
+    subjects.extend(asset.parentable.iter().map(|b| title(&asset.pmx.bones[*b])));
+    let mut targets = vec![t!("ни к какой").to_owned(), t!("земля").to_owned()];
+    targets.extend(project.models.iter().map(|m| {
+        let name = shown(&m.name, &m.name_en);
+        if m.id == o.model { format!("({name})") } else { name.to_owned() }
+    }));
+    let offered = |id: Id| -> Vec<usize> {
+        project.model(id).map_or_else(Vec::new, |m| (0..m.asset.pmx.bones.len()).filter(|b| m.asset.is_target(*b)).collect())
+    };
 
     let mut s = Sheet::new(ui, 210.0, 175.0).japanese(&[([20.0, 25.0], [20.0, 25.0, 0.0, 13.0]), ([94.0, 25.0], [94.0, 25.0, 0.0, 13.0])]);
     s.group(5.0, 5.0, 200.0, 90.0, if japanese() { "外部親設定" } else { t!("привязка к чужой кости") });
     s.text(15.0, 15.0, 90.0, t!("кость этой модели"));
-    let last = subjects.len().saturating_sub(1);
-    if s.button([20.0, 25.0, 10.0, 12.0], "<", o.slot > 0) {
-        o.slot -= 1;
+    if s.button([20.0, 25.0, 10.0, 12.0], "<", o.row > 0) {
+        o.row -= 1;
     }
-    if s.button([94.0, 25.0, 10.0, 12.0], ">", o.slot < last) {
-        o.slot += 1;
+    if s.button([94.0, 25.0, 10.0, 12.0], ">", o.row + 1 < subjects.len()) {
+        o.row += 1;
     }
-    if let Some(i) = s.combo(t!("кость этой модели"), 31.0, 25.0, 62.0, &subjects, Some(o.slot), true) {
-        o.slot = i;
+    if let Some(i) = s.combo(t!("кость этой модели"), 31.0, 25.0, 62.0, &subjects, Some(o.row), true) {
+        o.row = i;
     }
     s.text(26.0, 45.0, 80.0, t!("к какой модели"));
-    let chosen = o.model.and_then(|id| others.iter().position(|m| m.0 == id)).map_or(0, |i| i + 1);
-    if let Some(i) = s.combo(t!("к какой модели"), 31.0, 55.0, 62.0, &targets, Some(chosen), true) {
-        (o.model, o.bone) = (i.checked_sub(1).map(|i| others[i].0), 0);
+    let chosen = match o.outer() {
+        Outer::Own => Some(0),
+        Outer::World => Some(1),
+        Outer::Bone(at) => project.models.iter().position(|m| m.id == at.model).map(|i| i + 2),
+    };
+    if let Some(i) = s.combo(t!("к какой модели"), 31.0, 55.0, 62.0, &targets, chosen, true) {
+        o.set_outer(match i.checked_sub(2).map(|i| project.models[i].id) {
+            // Если первая кость скрыта, MMD привязывает к ней, а показывает другую: это огрех, и он не повторён.
+            Some(model) => Outer::Bone(BoneRef { model, bone: offered(model).first().copied().unwrap_or(0) }),
+            None if i == 1 => Outer::World,
+            None => Outer::Own,
+        });
     }
     s.text(120.0, 45.0, 80.0, t!("к какой кости"));
-    if let Some(i) = s.combo(t!("к какой кости"), 125.0, 55.0, 62.0, &target_bones, Some(o.bone), !target_bones.is_empty()) {
-        o.bone = i;
+    let held = o.outer().bone().and_then(|at| Some((at, project.model(at.model)?)));
+    let (bones, names, chosen) = held.map_or_else(
+        || (Vec::new(), vec![NOTHING.to_owned()], Some(0)),
+        |(at, m)| {
+            let bones = offered(at.model);
+            let names = bones.iter().map(|b| title(&m.asset.pmx.bones[*b])).collect();
+            // Скрытой кости из файла в списке нет, но привязка к ней остаётся.
+            let chosen = bones.iter().position(|b| *b == at.bone);
+            (bones, names, chosen)
+        },
+    );
+    if let Some(i) = s.combo(t!("к какой кости"), 125.0, 55.0, 62.0, &names, chosen, true)
+        && let Some((at, _)) = held
+    {
+        o.set_outer(Outer::Bone(BoneRef { bone: bones[i], ..at }));
     }
     let attach = s.button([80.0, 75.0, 50.0, 15.0], t!("привязать"), true);
     s.group(5.0, 105.0, 200.0, 70.0, t!("место относительно чужой кости (считается само)"));
-    let bone = asset.parentable.get(o.slot).copied();
-    let now = bone.and_then(|b| app.studio.model()?.now.bones.get(b).copied());
-    let (place, turn) = now.map_or(([0.0; 3], [0.0; 3]), |b| (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation)));
+    let bone = o.row.checked_sub(1).and_then(|slot| asset.parentable.get(slot).copied());
+    let seat = bone.and_then(|b| o.places.seat(own, &o.show, b));
+    let place = seat.map(|(place, _)| place.to_array());
+    let turn = seat.map(|(_, turn)| mmd_scene::rotation_to_angles(turn));
     for (values, y, name) in [(place, 120.0, t!("место")), (turn, 135.0, if japanese() { "回転" } else { t!("угол") })] {
         for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
             let x = 35.0 + 55.0 * i as f32;
@@ -781,15 +809,22 @@ fn outside(app: &mut App, ui: &mut Ui, o: &mut Outside) -> bool {
                 &if i == 0 { format!("{name} {axis}") } else { axis.to_owned() },
             );
             let rect = s.at(x, y, 45.0, 12.0);
-            s.c.number(&format!("{name} {axis}, {}", t!("относительно")), rect, values[i], 6, false);
+            let name = format!("{name} {axis}, {}", t!("относительно"));
+            match values {
+                Some(values) => _ = s.c.number(&name, rect, values[i], 6, false),
+                None => _ = s.c.field(&name, rect, NOTHING, false),
+            }
         }
     }
-    let write = s.button([80.0, 155.0, 50.0, 15.0], if japanese() { "ﾌﾚｰﾑ登録" } else { t!("записать") }, true);
+    let write = s.button([80.0, 155.0, 50.0, 15.0], if japanese() { "ﾌﾚｰﾑ登録" } else { t!("записать") }, bone.is_some());
     if attach {
-        crate::dialogs::attach(app, o);
+        app.studio.edit(|s| s.register_outer(&o.show));
+        o.written = true;
     }
-    if write {
-        crate::dialogs::register_attached(app);
+    if write && let Some(bone) = bone {
+        let curves = app.curves_for_key();
+        app.studio.edit(|s| s.register_seat(bone, &o.show, &o.places, curves));
+        o.written = true;
     }
     true
 }

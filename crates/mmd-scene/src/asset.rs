@@ -139,9 +139,19 @@ impl Asset {
         Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone(), self.screens.clone())
     }
 
+    /// Строка кости в списке тех, кому дают внешнего родителя.
+    pub fn slot(&self, bone: usize) -> Option<usize> {
+        self.parentable.binary_search(&bone).ok()
+    }
+
+    /// Предлагает ли MMD привязать что-нибудь к этой кости: скрытых и служебных в его списке нет.
+    pub fn is_target(&self, bone: usize) -> bool {
+        matches!(self.kinds[bone], 0..=6 | 8)
+    }
+
     /// Кость, которую MMD двигает рукояткой: IK или видимая подвижная, но не звено IK и не с заданной осью.
     pub fn is_movable(&self, bone: usize) -> bool {
-        self.parentable.contains(&bone) && (self.bone_flag(bone, BoneFlags::IK) || !self.bone_flag(bone, BoneFlags::FIXED_AXIS))
+        self.slot(bone).is_some() && (self.bone_flag(bone, BoneFlags::IK) || !self.bone_flag(bone, BoneFlags::FIXED_AXIS))
     }
 
     /// Модель из файла PMD: только такие MMD даёт дорабатывать.

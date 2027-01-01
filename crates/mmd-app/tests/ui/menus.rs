@@ -1,5 +1,7 @@
 //! Прежний вид Sabi Dance ведёт себя как MMD: menus.
 
+use mmd_scene::{BoneRef, Outer};
+
 use super::*;
 
 fn seen(h: &Harness<App>, text: &str) -> bool {
@@ -1128,5 +1130,147 @@ fn pasting_to_another_bone_needs_copied_bones() {
         h.state_mut().studio_mut().select_range(kind, 0, 0, false);
         run(&mut h, Command::CopyKeys);
         assert_eq!(h.state().enabled(Command::PasteElsewhere), wanted);
+    }
+}
+
+/// Окно внешнего родителя: вторая модель, в которой кость 1 скрыта, а выбрана — первая кость первой модели.
+fn parents(folder: &Folder, language: &str) -> (Harness<'static, App>, [u32; 2]) {
+    let paths = ["один", "два"].map(|name| folder.file(&format!("{name}.pmx")));
+    paths.iter().for_each(|p| sample(p));
+    let settings = Settings { language: language.into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(folder, paths.to_vec(), &settings);
+    let ids = [0, 1].map(|i| h.state().studio().project.models[i].id);
+    let s = h.state_mut().studio_mut();
+    s.set_target(Target::Model(ids[1]));
+    remodel(&mut h, |pmx| {
+        pmx.bones[0].name = "隠".into();
+        pmx.bones[0].name_en = "hidden".into();
+        pmx.bones[0].flags = BoneFlags::ROTATABLE;
+    });
+    let s = h.state_mut().studio_mut();
+    s.set_target(Target::Model(ids[0]));
+    s.select_bone(0, false);
+    (0..2).for_each(|_| h.step());
+    (h, ids)
+}
+
+fn listed(h: &Harness<App>, list: &str) -> String {
+    h.get_by_role_and_label(Role::ComboBox, list).accesskit_node().value().unwrap_or_default()
+}
+
+fn take(h: &mut Harness<App>, list: &str, item: &str) {
+    h.get_by_role_and_label(Role::ComboBox, list).click();
+    (0..2).for_each(|_| h.step());
+    click(h, item);
+}
+
+/// Кнопка окна: такие же есть и на панелях, а эта ближе всех к списку `list`.
+fn near<'a>(h: &'a Harness<App>, list: &'a str, text: &'a str) -> egui_kittest::Node<'a> {
+    let at = h.get_by_role_and_label(Role::ComboBox, list).rect().center();
+    let far = |n: &egui_kittest::Node| n.rect().center().distance(at);
+    h.query_all_by_role_and_label(Role::Button, text).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap()
+}
+
+fn press(h: &mut Harness<App>, list: &str, text: &str) {
+    near(h, list, text).click();
+    (0..2).for_each(|_| h.step());
+}
+
+const SUBJECT: &str = "кость этой модели";
+const MODEL: &str = "к какой модели";
+const BONE: &str = "к какой кости";
+
+/// Окно держит всю таблицу: у каждой кости виден её родитель, а записывает их все одна кнопка.
+#[test]
+fn outside_parents_are_kept_for_every_bone_until_registered() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("привязки");
+    let (mut h, ids) = parents(&folder, "ru");
+    run(&mut h, Command::OutsideParent);
+    assert_eq!([SUBJECT, MODEL, BONE].map(|l| listed(&h, l)), ["center", "ни к какой", "------"]);
+    h.get_by_role_and_label(Role::ComboBox, MODEL).click();
+    (0..2).for_each(|_| h.step());
+    let own = h.query_all_by_role_and_label(Role::Button, "(sample)").count();
+    assert_eq!(own, 1, "своя модель в списке стоит в скобках");
+    click(&mut h, "sample");
+    assert_eq!(listed(&h, BONE), "head", "скрытой кости в списке нет");
+    take(&mut h, BONE, "hair");
+    press(&mut h, SUBJECT, ">");
+    assert_eq!([SUBJECT, MODEL, BONE].map(|l| listed(&h, l)), ["head", "ни к какой", "------"]);
+    take(&mut h, MODEL, "земля");
+    press(&mut h, SUBJECT, "<");
+    assert_eq!([SUBJECT, MODEL, BONE].map(|l| listed(&h, l)), ["center", "sample", "hair"]);
+    press(&mut h, SUBJECT, "<");
+    assert_eq!([SUBJECT, MODEL].map(|l| listed(&h, l)), ["корень", "ни к какой"]);
+    assert!(near(&h, SUBJECT, "записать").accesskit_node().is_disabled(), "место всей модели не записать");
+    take(&mut h, MODEL, "(sample)");
+    let show = |h: &Harness<App>| h.state().studio().project.model(ids[0]).unwrap().now.show.clone();
+    assert!(show(&h).parents.iter().all(|p| *p == Outer::Own), "пока не записано, ничего не меняется");
+    click(&mut h, "привязать");
+    let to = |model, bone| Outer::Bone(BoneRef { model, bone });
+    assert_eq!((show(&h).root, &show(&h).parents[..2]), (to(ids[0], 0), &[to(ids[1], 2), Outer::World][..]));
+    let m = h.state().studio().model().unwrap();
+    assert_eq!(m.show.get(0).unwrap().value, show(&h));
+    h.key_press(Key::Escape);
+    (0..2).for_each(|_| h.step());
+    // Скрытая кость из файла в списке не выбрана, но привязка к ней цела.
+    h.state_mut().studio_mut().model_mut().unwrap().now.show.parents[0] = to(ids[1], 0);
+    run(&mut h, Command::OutsideParent);
+    assert_eq!([MODEL, BONE].map(|l| listed(&h, l)), ["sample", ""]);
+    click(&mut h, "привязать");
+    assert_eq!(show(&h).parents[0], to(ids[1], 0));
+}
+
+/// «OP register» пишет только показ, «frame register» — только кость окна, и место её в мире прежнее.
+#[test]
+fn outside_parent_buttons_write_what_they_say() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("кнопки привязок");
+    let (mut h, ids) = parents(&folder, "ru");
+    h.state_mut().studio_mut().seek(10.0);
+    h.state_mut().studio_mut().project.model_mut(ids[1]).unwrap().now.bones[1].position = Vec3::new(3.0, 0.0, 0.0);
+    (0..3).for_each(|_| h.step());
+    run(&mut h, Command::OutsideParent);
+    press(&mut h, SUBJECT, ">");
+    take(&mut h, MODEL, "sample");
+    let field = h.get_by_role_and_label(Role::TextInput, "место X, относительно").accesskit_node().value().unwrap_or_default();
+    assert!(field.starts_with("-3.0"), "поле показывает место, которое запишется: {field}");
+    click(&mut h, "привязать");
+    let bones = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        (0..3).map(|b| m.bones[b].get(10).map(|k| k.value.position)).collect::<Vec<_>>()
+    };
+    assert_eq!(bones(&h), [None; 3], "ключей костей нет");
+    assert!(h.state().studio().model().unwrap().show.get(10).is_some());
+    (0..3).for_each(|_| h.step());
+    press(&mut h, SUBJECT, "записать");
+    let written = bones(&h);
+    assert!(written[1].is_some_and(|p| (p - Vec3::new(-3.0, 0.0, 0.0)).length() < 1e-3), "{written:?}");
+    assert_eq!((written[0], written[2]), (None, None));
+    assert_eq!(h.state().studio().model().unwrap().selected, [false, true, false]);
+    // Закрываясь, окно возвращает позу по ключам.
+    h.state_mut().studio_mut().model_mut().unwrap().now.bones[0].position = Vec3::splat(9.0);
+    h.key_press(Key::Escape);
+    (0..2).for_each(|_| h.step());
+    let m = h.state().studio().model().unwrap();
+    assert_eq!((m.now.bones[0].position, Some(m.now.bones[1].position)), (Vec3::ZERO, written[1]));
+}
+
+/// Снимки окна внешнего родителя: посмотреть глазами.
+#[cfg(windows)]
+#[test]
+fn the_outside_parent_window_is_drawn() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("вид привязок");
+    for (language, subject, list, model, title) in
+        [("en", "bone of this model", "to which model", "sample", "root"), ("ja", "対象ボーン", "外部親モデル", "образец", "ルート")]
+    {
+        let (mut h, _) = parents(&folder, language);
+        run(&mut h, Command::OutsideParent);
+        take(&mut h, list, model);
+        shot_of(&mut h, &format!("привязка-{language}"));
+        press(&mut h, subject, "<");
+        assert_eq!(listed(&h, subject), title);
+        shot_of(&mut h, &format!("привязка-корень-{language}"));
     }
 }

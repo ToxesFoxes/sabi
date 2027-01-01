@@ -58,14 +58,51 @@ impl Blend for BoneValue {
     }
 }
 
-/// Показ модели, включённые IK и привязки к чужим костям.
+/// Внешний родитель кости.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Outer {
+    /// Нет: кость идёт за своим родителем.
+    #[default]
+    Own,
+    /// «Земля»: кость стоит относительно мира, как бы ни двигался свой родитель.
+    World,
+    Bone(BoneRef),
+}
+
+impl Outer {
+    pub fn bone(self) -> Option<BoneRef> {
+        if let Self::Bone(at) = self { Some(at) } else { None }
+    }
+}
+
+/// Показ модели, включённые IK и внешние родители костей.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShowValue {
     pub visible: bool,
     /// По списку `Asset::ik`.
     pub ik: Vec<bool>,
     /// По списку `Asset::parentable`.
-    pub parents: Vec<Option<BoneRef>>,
+    pub parents: Vec<Outer>,
+    /// Строка «root»: за этой костью идут все кости без своего родителя и без своей привязки. «Земля» здесь — то же, что «нет».
+    pub root: Outer,
+}
+
+impl ShowValue {
+    /// Модель видна, все IK включены, привязок нет.
+    pub fn fresh(asset: &Asset) -> Self {
+        Self { visible: true, ik: vec![true; asset.ik.len()], parents: vec![Outer::Own; asset.parentable.len()], root: Outer::Own }
+    }
+
+    /// Кости, к которым модель привязана.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = BoneRef> {
+        self.parents.iter().chain([&self.root]).filter_map(|p| p.bone())
+    }
+
+    /// Убрать привязки к этой модели.
+    fn forget(&mut self, id: Id) {
+        let gone = |p: &&mut Outer| p.bone().is_some_and(|b| b.model == id);
+        self.parents.iter_mut().chain([&mut self.root]).filter(gone).for_each(|p| *p = Outer::Own);
+    }
 }
 
 impl Blend for ShowValue {
@@ -301,7 +338,7 @@ pub struct Model {
 
 impl Model {
     pub fn new(id: Id, asset: Arc<Asset>) -> Self {
-        let show = ShowValue { visible: true, ik: vec![true; asset.ik.len()], parents: vec![None; asset.parentable.len()] };
+        let show = ShowValue::fresh(&asset);
         let (bones, morphs) = (asset.pmx.bones.len(), asset.pmx.morphs.len());
         let mut selected = vec![false; bones];
         selected.iter_mut().take(1).for_each(|s| *s = true);
@@ -357,7 +394,7 @@ impl Model {
         let ((mut from, key), next) = self.bones[bone].around(frame);
         let (mut start, next) = (key.value, next.map(|(to, key)| (to, key.value)));
         let exact = frame <= from as f32;
-        let slot = self.asset.parentable.iter().position(|b| *b == bone);
+        let slot = self.asset.slot(bone);
         let Some((to, next)) = next else {
             if !exact && slot.is_some_and(|s| from < self.parent_span(s, frame).0) {
                 // Последний ключ записан ещё при прежнем родителе.
@@ -387,7 +424,7 @@ impl Model {
     /// С какого кадра у кости нынешний внешний родитель и с какого — следующий.
     fn parent_span(&self, slot: usize, frame: f32) -> (u32, Option<u32>) {
         let whole = frame as u32;
-        let parent = |key: &Key<ShowValue>| key.value.parents.get(slot).copied().flatten();
+        let parent = |key: &Key<ShowValue>| key.value.parents.get(slot).copied().unwrap_or_default();
         let now = parent(self.show.around(frame).0.1);
         let past = self.show.range(0, whole).map(|(f, k)| (f, parent(k)));
         let since = past.fold((0, None), |(since, was), (f, p)| if was == Some(p) { (since, was) } else { (f, Some(p)) }).0;
@@ -635,9 +672,8 @@ impl Project {
         self.order.retain(|m| *m != id);
         let gone = |r: &Option<BoneRef>| r.is_some_and(|r| r.model == id);
         for model in &mut self.models {
-            let clear = |show: &mut ShowValue| show.parents.iter_mut().filter(|p| gone(p)).for_each(|p| *p = None);
-            model.show.each(|_, k| k.value.parents.iter().any(gone), |k| clear(&mut k.value));
-            clear(&mut model.now.show);
+            model.show.each(|_, k| k.value.targets().any(|p| p.model == id), |k| k.value.forget(id));
+            model.now.show.forget(id);
         }
         for accessory in &mut self.accessories {
             accessory.track.each(|_, k| gone(&k.value.parent), |k| k.value.parent = None);
