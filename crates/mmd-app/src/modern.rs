@@ -408,11 +408,13 @@ fn model(app: &mut App, ui: &mut Ui) {
 
 fn bone(app: &mut App, ui: &mut Ui) {
     let Some(m) = app.studio.model() else { return };
-    let (Some(now), Some(source)) = (m.now.bones.get(m.active).copied(), m.asset.pmx.bones.get(m.active)) else {
+    // Главную кость мог снять прежний вид.
+    let active = if m.active == mmd_scene::NO_BONE { 0 } else { m.active };
+    let (Some(now), Some(source)) = (m.now.bones.get(active).copied(), m.asset.pmx.bones.get(active)) else {
         ui.weak(t!("костей нет"));
         return;
     };
-    let (active, count) = (m.active, m.selected_bones().count());
+    let count = m.selected_bones().count();
     let name = shown(&source.name, &source.name_en).to_owned();
     let (led, fresh) = (m.asset.physical[active], m.now.changed[active]);
     ui.horizontal(|ui| {
@@ -973,13 +975,10 @@ fn curves(app: &mut App, ui: &mut Ui) {
             app.curves.row = i;
         }
         if icons::small_button(ui, true, Icon::Copy, t!("копировать кривую")).clicked() {
-            app.curves.copied = Some(curve::now(app));
+            curve::copy(app);
         }
-        let copied = app.curves.copied;
-        if icons::small_button(ui, copied.is_some(), Icon::Paste, t!("вставить кривую")).clicked()
-            && let Some(copied) = copied
-        {
-            curve::set(app, copied, true);
+        if icons::small_button(ui, app.curves.copied.is_some(), Icon::Paste, t!("вставить кривую")).clicked() {
+            curve::paste(app);
         }
         if icons::small_button(ui, true, Icon::Knife, t!("прямая")).clicked() {
             curve::set(app, mmd_scene::LINEAR, true);

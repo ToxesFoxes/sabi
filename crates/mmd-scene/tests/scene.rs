@@ -688,3 +688,140 @@ fn classic_blinks_keep_the_gaps_of_mmd() {
         assert_eq!(studio.classic_blinks(5, 5, seed), Some(0));
     }
 }
+
+/// Поставить ключ: активная кость сдвинута по X и Y.
+fn place(s: &mut Studio, frame: u32, x: f32, y: f32) {
+    s.seek(frame as f32);
+    s.change_bones(|b| b.position = Vec3::new(x, y, 0.0));
+    s.register_bones(None);
+}
+
+const PASS: ([u8; 2], [u8; 2]) = ([87, 87], [40, 40]);
+const STOP: ([u8; 2], [u8; 2]) = ([64, 127], [64, 0]);
+
+fn curve(start: [u8; 2], end: [u8; 2]) -> mmd_scene::Curve {
+    [start[0], start[1], end[0], end[1]]
+}
+
+/// «auto» MMD: сквозь ключ, где кость идёт дальше, — без остановки, на повороте и на краях — с остановкой.
+#[test]
+fn auto_smooths_written_keys_by_their_neighbours() {
+    let mut s = studio();
+    (s.classic, s.smooth) = (true, true);
+    s.select_bone(0, false);
+    let curves = |s: &Studio, frame: u32| s.model().unwrap().bones[0].get(frame).unwrap().value.curves;
+    place(&mut s, 10, 1.0, 0.0);
+    assert_eq!(curves(&s, 10), [curve(STOP.1, STOP.0), LINEAR, LINEAR, LINEAR], "первый ключ: плавно с обеих сторон");
+    place(&mut s, 20, 2.0, 3.0);
+    assert_eq!(curves(&s, 10)[0], curve(STOP.1, PASS.0), "прошлый ключ теперь проходят насквозь");
+    assert_eq!(curves(&s, 20), [curve(PASS.1, STOP.0), curve(STOP.1, STOP.0), LINEAR, LINEAR]);
+    assert_eq!(curves(&s, 10)[1], curve([20, 20], STOP.0), "по Y кость стояла, а теперь пошла");
+    place(&mut s, 30, 1.0, 3.0);
+    assert_eq!(curves(&s, 20)[0], curve(PASS.1, STOP.0), "назад — с остановкой");
+    assert_eq!(curves(&s, 30), [curve(STOP.1, STOP.0), LINEAR, LINEAR, LINEAR]);
+    // Ключ посередине меняет и следующий.
+    place(&mut s, 25, 1.5, 3.0);
+    assert_eq!((curves(&s, 25)[0], curves(&s, 30)[0]), (curve(STOP.1, PASS.0), curve(PASS.1, STOP.0)));
+    // Удалили ключ — следующий сглажен заново.
+    s.clear_key_selection();
+    s.select_key(&[Channel::Bone(0)], 20, false);
+    s.delete_selected_keys();
+    assert_eq!((curves(&s, 10)[0], curves(&s, 25)[0]), (curve(STOP.1, PASS.0), curve(PASS.1, STOP.0)));
+    // Убрали кадр, на котором он стоит, — то же самое.
+    s.seek(25.0);
+    s.shift_frames(RangeKind::AllBones, -1);
+    assert_eq!(curves(&s, 29)[0], LINEAR, "от прошлого ключа кость больше не сдвигается");
+    // Без «auto» у нового ключа прямые, а переписанный хранит свои.
+    s.smooth = false;
+    place(&mut s, 40, 9.0, 9.0);
+    assert_eq!(curves(&s, 40), [LINEAR; 4]);
+    let kept = curves(&s, 10);
+    place(&mut s, 10, 5.0, 5.0);
+    assert_eq!(curves(&s, 10), kept);
+}
+
+#[test]
+fn auto_straightens_a_rewritten_camera_key() {
+    let mut s = Studio::new();
+    s.classic = true;
+    s.register_camera(Some([[1, 2, 3, 4]; 6]));
+    s.register_rows(None);
+    assert_eq!(s.project.camera.get(0).unwrap().value.curves, [[1, 2, 3, 4]; 6]);
+    s.smooth = true;
+    s.register_rows(None);
+    assert_eq!(s.project.camera.get(0).unwrap().value.curves, [LINEAR; 6]);
+}
+
+#[test]
+fn a_pasted_pose_selects_its_bones_as_in_mmd() {
+    let mut s = studio();
+    s.select_bone(1, false);
+    s.change_bones(|b| b.rotation = Quat::from_rotation_z(0.5));
+    s.copy_pose();
+    s.select_bone(3, false);
+    s.paste_pose(true);
+    assert_eq!(s.model().unwrap().selected, [false, false, false, true], "в новом виде выбор прежний");
+    s.classic = true;
+    s.paste_pose(true);
+    let m = s.model().unwrap();
+    assert_eq!((&m.selected[..], m.active), (&[false, false, true, false][..], 2));
+}
+
+#[test]
+fn bones_are_reset_by_the_rules_of_mmd() {
+    let mut pmx = asset().pmx.clone();
+    pmx.bones.push(bone("蓋", -1, [1.0, 0.0, 0.0], MOVABLE));
+    let mut s = Studio::new();
+    s.add_model(Asset::new(PathBuf::from("C:/нет/два корня.pmx"), pmx));
+    s.classic = true;
+    let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    s.select_bones(|_| true, false);
+    let m = s.model_mut().unwrap();
+    (m.now.bones[0].position, m.now.bones[0].rotation) = (Vec3::new(1.0, 2.0, 3.0), turn);
+    m.now.bones[1].rotation = turn;
+    s.reset_bones();
+    let m = s.model().unwrap();
+    assert_eq!((m.now.bones[0].position, m.now.bones[0].rotation), (Vec3::new(1.0, 0.0, 3.0), Quat::IDENTITY));
+    assert_eq!(m.now.bones[1].rotation, Quat::IDENTITY);
+    assert_eq!(m.now.bones[4].position, Vec3::new(1.0, 0.0, 3.0), "кость без родителя идёт за первой");
+    assert_eq!(m.now.changed, [false, true, false, false, true]);
+    // Первая кость не выбрана и повёрнута: вторая без родителя встаёт вслед за ней.
+    s.select_bone(4, false);
+    let m = s.model_mut().unwrap();
+    (m.now.bones[0].rotation, m.now.changed[4]) = (turn, false);
+    s.reset_bones();
+    let m = s.model().unwrap();
+    assert!((m.now.bones[4].position - Vec3::new(0.0, 1.0, 3.0)).length() < 1e-6, "{}", m.now.bones[4].position);
+    assert_eq!((m.now.bones[4].rotation, m.now.changed[4]), (turn, true));
+}
+
+/// После «unregisted» главной кости нет: вставлять ключи некуда.
+#[test]
+fn without_an_active_bone_nothing_is_pasted_onto_it() {
+    let mut s = studio();
+    s.classic = true;
+    s.select_bone(1, false);
+    s.seek(5.0);
+    s.register_bones(None);
+    s.select_key(&[Channel::Bone(1)], 5, false);
+    s.copy_keys();
+    s.select_unregistered();
+    assert_eq!(s.model().unwrap().active, mmd_scene::NO_BONE);
+    s.seek(9.0);
+    s.paste_keys_onto_chosen();
+    assert!(s.model().unwrap().bones.iter().all(|t| t.get(9).is_none()));
+}
+
+/// Кадр 0 убрали, и на него лёг ключ кадра 1: следующий за ним при «auto» сглаживается заново.
+#[test]
+fn auto_smooths_after_the_first_frame_is_removed() {
+    let mut s = studio();
+    s.select_bone(0, false);
+    place(&mut s, 1, 1.0, 0.0);
+    place(&mut s, 5, 3.0, 0.0);
+    (s.classic, s.smooth) = (true, true);
+    s.seek(0.0);
+    s.shift_frames(RangeKind::AllBones, -1);
+    let key = s.model().unwrap().bones[0].get(4).unwrap().value;
+    assert_eq!((key.position.x, key.curves[0]), (3.0, curve(STOP.1, STOP.0)));
+}

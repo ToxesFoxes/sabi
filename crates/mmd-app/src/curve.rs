@@ -25,7 +25,7 @@ fn wanted(app: &App) -> &'static [usize] {
 
 /// Прежний вид, как в MMD, правит ключи, выбранные на шкале, а новый — отрезок, на котором стоит кадр.
 fn by_selection(app: &App) -> bool {
-    app.settings.look == Look::Legacy && !app.settings.auto_curve
+    app.settings.look == Look::Legacy
 }
 
 /// Все кривые на панели. Ничего не выбрано — пусто, ключей несколько — линии рисуются вместе.
@@ -40,30 +40,69 @@ pub fn shown(app: &App) -> Vec<Curve> {
     all
 }
 
-/// Кривая на панели: у ключа под рукой или заготовка для новых ключей.
+/// Одинаковы ли у всех выбранных ключей показанные кривые: оси между собой не сравниваются.
+pub fn alike(app: &App) -> bool {
+    let (which, keys) = (wanted(app), app.studio.selected_curves());
+    keys.iter().all(|k| which.iter().all(|i| k[*i] == keys[0][*i]))
+}
+
+/// Кривая на панели: у ключа под рукой, а в новом виде и заготовка для новых ключей.
 pub fn now(app: &App) -> Curve {
     let index = wanted(app)[0];
     if by_selection(app) {
-        return app.studio.selected_curves().first().map_or(app.curves.own[index], |c| c[index]);
+        return app.studio.selected_curves().first().map_or(mmd_scene::LINEAR, |c| c[index]);
     }
     app.studio.curves().filter(|_| !app.settings.auto_curve).and_then(|c| c.get(index).copied()).unwrap_or(app.curves.own[index])
 }
 
+/// Скопировать кривые панели. В прежнем виде «всё сразу» берёт каждую ось свою, а одна строка — одну
+/// кривую для всех осей.
+pub fn copy(app: &mut App) {
+    if !by_selection(app) {
+        app.curves.copied = Some([now(app); 6]);
+        return;
+    }
+    let Some(key) = app.studio.selected_curves().into_iter().next() else { return };
+    app.curves.copied = Some(match wanted(app) {
+        [one] => [key[*one]; 6],
+        // У кости нет расстояния и угла обзора: в буфере остаются прежние.
+        _ => {
+            let old = app.curves.copied.unwrap_or([mmd_scene::LINEAR; 6]);
+            std::array::from_fn(|i| key.get(i).copied().unwrap_or(old[i]))
+        }
+    });
+}
+
+/// Вставить скопированное: каждую кривую в свою строку.
+pub fn paste(app: &mut App) {
+    if let Some(copied) = app.curves.copied {
+        write(app, |i| copied[i], true);
+    }
+}
+
 /// Задать кривую на панели и ключам на текущем отрезке.
 pub fn set(app: &mut App, curve: Curve, remember: bool) {
-    let which = wanted(app);
+    write(app, |_| curve, remember);
+}
+
+fn write(app: &mut App, curve: impl Fn(usize) -> Curve, remember: bool) {
     let mut change = vec![None; 6];
-    for index in which {
-        change[*index] = Some(curve);
-        app.curves.own[*index] = curve;
+    for index in wanted(app) {
+        change[*index] = Some(curve(*index));
     }
-    if app.settings.auto_curve {
+    let chosen = by_selection(app);
+    if !chosen {
+        for (own, new) in app.curves.own.iter_mut().zip(&change) {
+            *own = new.unwrap_or(*own);
+        }
+    }
+    if if chosen { app.studio.selected_curves().is_empty() } else { app.settings.auto_curve } {
         return;
     }
     if remember {
         app.studio.checkpoint();
     }
-    if by_selection(app) {
+    if chosen {
         app.studio.set_selected_curves(&change);
     } else {
         app.studio.set_curves(&change);
@@ -85,16 +124,69 @@ fn bezier(p: [Pos2; 4], t: f32) -> Pos2 {
     pos2(mix(p.map(|p| p.x)), mix(p.map(|p| p.y)))
 }
 
+/// Холст прежнего вида, точка в точку как в MMD: крестик берётся, только если нажать не дальше четырёх
+/// точек от его середины.
+fn old_canvas(app: &mut App, ui: &mut Ui, rect: Rect, style: &Style) {
+    let response = ui.interact(rect, egui::Id::unique("кривая"), Sense::drag());
+    response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("кривая сглаживания")));
+    let place = |x: u8, y: u8| pos2(rect.left() + f32::from(x), rect.top() + 127.0 - f32::from(y));
+    let single = |app: &App| <[Curve; 1]>::try_from(shown(app)).ok().map(|[c]| c);
+    if response.drag_started()
+        && app.play.is_none()
+        && let (Some(c), Some(at)) = (single(app), ui.input(|i| i.pointer.press_origin()))
+    {
+        let near = |knob: Pos2| (at.x - knob.x).abs() < 5.0 && (at.y - knob.y).abs() < 5.0;
+        app.curves.drag = [place(c[0], c[1]), place(c[2], c[3])].into_iter().position(near);
+        if app.curves.drag.is_some() {
+            app.studio.checkpoint();
+        }
+    }
+    if let (Some(knob), Some(at)) = (app.curves.drag, response.interact_pointer_pos())
+        && response.dragged()
+        && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+    {
+        let part = |t: f32| t.floor().clamp(0.0, 127.0) as u8;
+        let mut curve = now(app);
+        (curve[knob * 2], curve[knob * 2 + 1]) = (part(at.x - rect.left()), part(rect.top() + 127.0 - at.y));
+        set(app, curve, false);
+    }
+    if response.drag_stopped() {
+        app.curves.drag = None;
+    }
+
+    ui.painter().rect(rect, 0.0, style.back, Stroke::new(1.0, style.line.gamma_multiply(0.4)), StrokeKind::Outside);
+    let (painter, middle) = (ui.painter_at(rect), vec2(0.5, 0.5));
+    // Сама кривая у MMD идёт до 128 и на точку выше крестиков.
+    let lifted = |x: f32, y: f32| pos2(rect.left() + x, rect.top() + 126.0 - y) + middle;
+    for c in shown(app) {
+        let [x1, y1, x2, y2] = c.map(f32::from);
+        let points = [lifted(0.0, 0.0), lifted(x1, y1), lifted(x2, y2), lifted(128.0, 128.0)];
+        let line = (0..100).map(|i| bezier(points, i as f32 / 100.0)).collect();
+        painter.add(Shape::line(line, Stroke::new(1.0, Color32::from_rgb(0, 0, 255))));
+    }
+    let Some(c) = single(app) else { return };
+    let knobs = [place(c[0], c[1]) + middle, place(c[2], c[3]) + middle];
+    for at in knobs {
+        for d in [vec2(3.0, 3.0), vec2(3.0, -3.0)] {
+            painter.line_segment([at - d, at + d], Stroke::new(2.0, style.knob));
+        }
+    }
+    for (corner, knob) in [place(0, 0), place(127, 127)].into_iter().zip(knobs) {
+        painter.line_segment([corner + middle, knob], Stroke::new(1.0, style.line));
+    }
+}
+
 pub fn canvas(app: &mut App, ui: &mut Ui, rect: Rect, style: Style) {
+    if style.legacy {
+        return old_canvas(app, ui, rect, &style);
+    }
     let response = ui.interact(rect, egui::Id::unique("кривая"), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("кривая сглаживания")));
-    let single = shown(app).len() == 1;
     let curve = now(app);
     let place =
         |x: u8, y: u8| pos2(rect.left() + f32::from(x) / 127.0 * rect.width(), rect.bottom() - f32::from(y) / 127.0 * rect.height());
     let knobs = [place(curve[0], curve[1]), place(curve[2], curve[3])];
-    if single
-        && response.drag_started()
+    if response.drag_started()
         && let Some(at) = ui.input(|i| i.pointer.press_origin())
     {
         // Берётся ближайшая точка: попадать точно в крестик не нужно.
@@ -116,39 +208,19 @@ pub fn canvas(app: &mut App, ui: &mut Ui, rect: Rect, style: Style) {
 
     let painter = ui.painter_at(rect.expand(6.0));
     painter.rect(rect, 0.0, style.back, Stroke::new(1.0, style.line.gamma_multiply(0.4)), StrokeKind::Outside);
-    let all = shown(app);
-    let line_of = |curve: &Curve| -> Vec<Pos2> {
-        let points = [place(0, 0), place(curve[0], curve[1]), place(curve[2], curve[3]), place(127, 127)];
-        (0..=32).map(|i| bezier(points, i as f32 / 32.0)).collect()
-    };
-    if style.legacy {
-        // Линии ключей синие, а заготовка для новых ключей чёрная.
-        let line = if app.settings.auto_curve { style.line } else { Color32::from_rgb(0, 0, 230) };
-        painter.extend(all.iter().map(|c| Shape::line(line_of(c), Stroke::new(1.0, line))));
-    }
-    let [curve] = all[..] else { return };
     let [a, b] = [place(curve[0], curve[1]), place(curve[2], curve[3])];
     let ends = [place(0, 0), place(127, 127)];
-    if !style.legacy {
-        for i in 1..4 {
-            let t = i as f32 / 4.0;
-            let line = Stroke::new(1.0, style.line.gamma_multiply(0.12));
-            painter.hline(rect.x_range(), egui::lerp(rect.y_range(), t), line);
-            painter.vline(egui::lerp(rect.x_range(), t), rect.y_range(), line);
-        }
-        painter.line_segment([ends[0], a], Stroke::new(1.0, style.knob));
-        painter.line_segment([ends[1], b], Stroke::new(1.0, style.knob));
+    for i in 1..4 {
+        let t = i as f32 / 4.0;
+        let line = Stroke::new(1.0, style.line.gamma_multiply(0.12));
+        painter.hline(rect.x_range(), egui::lerp(rect.y_range(), t), line);
+        painter.vline(egui::lerp(rect.x_range(), t), rect.y_range(), line);
     }
-    if !style.legacy {
-        painter.add(Shape::line(line_of(&curve), Stroke::new(2.0, style.line)));
-    }
+    painter.line_segment([ends[0], a], Stroke::new(1.0, style.knob));
+    painter.line_segment([ends[1], b], Stroke::new(1.0, style.knob));
+    let line = (0..=32).map(|i| bezier([ends[0], a, b, ends[1]], i as f32 / 32.0)).collect();
+    painter.add(Shape::line(line, Stroke::new(2.0, style.line)));
     for at in [a, b] {
-        if style.legacy {
-            for d in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {
-                painter.line_segment([at - d, at + d], Stroke::new(1.5, style.knob));
-            }
-        } else {
-            painter.circle(at, 5.0, style.back, Stroke::new(2.0, style.knob));
-        }
+        painter.circle(at, 5.0, style.back, Stroke::new(2.0, style.knob));
     }
 }

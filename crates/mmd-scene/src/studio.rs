@@ -42,6 +42,8 @@ pub struct Studio {
     pub accessory: Option<Id>,
     /// Правила MMD: у камеры и у каждой модели своя отмена, а кнопки ходят по подсвеченным строкам шкалы.
     pub classic: bool,
+    /// «auto» MMD: кривые у записанных ключей встают сами, а у костей ещё и у соседних с ними.
+    pub smooth: bool,
     /// Подсвеченные строки шкалы сцены.
     pub stage_rows: Vec<Channel>,
     /// Скопированные ключи: у сцены свои, у моделей свои.
@@ -66,6 +68,7 @@ impl Default for Studio {
             target: Target::Stage,
             accessory: None,
             classic: false,
+            smooth: false,
             stage_rows: vec![Channel::Camera],
             clipboards: [None, None],
             pose: None,

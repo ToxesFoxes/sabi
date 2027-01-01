@@ -235,6 +235,9 @@ pub struct ModelNow {
     pub show: ShowValue,
 }
 
+/// Главной кости нет: в MMD так после кнопки «unregisted».
+pub const NO_BONE: usize = usize::MAX;
+
 #[derive(Clone, Debug)]
 pub struct Model {
     pub id: Id,
@@ -251,7 +254,7 @@ pub struct Model {
     pub self_shadow: bool,
     /// Выбранные кости: их поворачивают, двигают и записывают.
     pub selected: Vec<bool>,
-    /// Кость, чьё имя и числа показаны.
+    /// Кость, чьё имя и числа показаны, или [`NO_BONE`].
     pub active: usize,
     /// Выбранный морф каждой панели — номер морфа модели.
     pub panel_morphs: [Option<usize>; 4],

@@ -511,10 +511,11 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
         let size = size.max(11.0);
         theme::bold(c.ui.painter(), bar.left_top() + vec2(at, 16.0), Align2::RIGHT_CENTER, text, size, Color32::BLACK);
     };
-    let bone = app.studio.model().and_then(|m| Some((m.now.bones.get(m.active)?, m.selected.get(m.active).copied()?)));
+    let bone = app.studio.model().and_then(|m| m.now.bones.get(m.active).copied());
     // Поля и ручки кости в MMD доступны всегда.
     let (mut place, mut angles, able) = match bone.filter(|_| !stage) {
-        Some((b, _)) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), true),
+        Some(b) => (b.position.to_array(), mmd_scene::rotation_to_angles(b.rotation), true),
+        None if !stage => ([0.0; 3], [0.0; 3], true),
         None => (app.studio.project.camera_now.place(), app.studio.project.camera_now.angles(), stage),
     };
     word(c, 137.0, 72.0, if stage { t!("камера") } else { t!("место кости") });
@@ -555,7 +556,7 @@ fn fields(app: &mut App, c: &mut Classic, bar: Rect) {
     if changed && stage {
         app.studio.project.camera_now.set_place(place);
         app.studio.project.camera_now.set_angles(angles);
-    } else if changed {
+    } else if changed && bone.is_some() {
         let value = (place.into(), mmd_scene::angles_to_rotation(angles));
         app.studio.edit_along(1, |s| {
             let active = s.model().map_or(0, |m| m.active);
@@ -576,7 +577,7 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
         app,
         c.ui,
         canvas,
-        curve::Style { back: Color32::WHITE, line: Color32::BLACK, knob: Color32::from_rgb(220, 0, 0), legacy: true },
+        curve::Style { back: Color32::WHITE, line: Color32::BLACK, knob: Color32::from_rgb(255, 0, 0), legacy: true },
     );
     let names: Vec<String> = curve::rows(app).iter().map(|r| r.0.to_owned()).collect();
     if let Some(i) = c.combo(t!("какая кривая"), c.at(144.0, h - 135.0, 63.0, 21.0), &names, Some(app.curves.row), true) {
@@ -585,19 +586,16 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
     if c.check(144.0, h - 105.0, 68.0, t!("авто"), app.settings.auto_curve, true) {
         app.run(C::AutoCurve, &c.ui.ctx().clone());
     }
-    let lines = curve::shown(app).len();
-    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, app.studio.target != Target::Stage || app.studio.revision() > 0)
-        .clicked()
-    {
-        app.curves.copied = Some(curve::now(app));
+    // «Копировать» серая, пока кривые выбранных ключей разные, а ещё сразу после запуска.
+    let chosen = !app.studio.selected_curves().is_empty();
+    let fresh = app.studio.target == Target::Stage && app.studio.revision() == 0 && !chosen;
+    if c.button(c.at(144.0, h - 78.0, 63.0, 18.0), t!("копир."), false, curve::alike(app) && !fresh).clicked() {
+        curve::copy(app);
     }
-    let copied = app.curves.copied;
-    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, copied.is_some()).clicked()
-        && let Some(copied) = copied
-    {
-        curve::set(app, copied, true);
+    if c.button(c.at(144.0, h - 52.0, 63.0, 18.0), t!("встав."), false, chosen && app.curves.copied.is_some()).clicked() {
+        curve::paste(app);
     }
-    if c.button(c.at(144.0, h - 26.0, 63.0, 18.0), t!("прямая"), false, lines > 0).clicked() {
+    if c.button(c.at(144.0, h - 26.0, 63.0, 18.0), t!("прямая"), false, chosen).clicked() {
         curve::set(app, mmd_scene::LINEAR, true);
     }
 }
@@ -828,7 +826,12 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
     // Всё, кроме «записать», подсвечивает строку камеры.
     let mut touched = false;
     if c.button(c.at(368.0, h - 139.0, 70.0, 23.0), t!("сбросить"), false, true).clicked() {
-        app.studio.edit(|s| s.project.camera_now = mmd_scene::CameraValue::default());
+        // Слежение, угол обзора и перспектива остаются; следящая камера встаёт на саму кость.
+        app.studio.edit(|s| {
+            let (now, fresh) = (&mut s.project.camera_now, mmd_scene::CameraValue::default());
+            now.rotation = fresh.rotation;
+            (now.target, now.distance) = if now.follow.is_some() { (Default::default(), 0.0) } else { (fresh.target, fresh.distance) };
+        });
         touched = true;
     }
     let flat = app.studio.project.camera_now.flat;
@@ -854,10 +857,7 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
     names.extend(models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
     let chosen = follow.and_then(|f| models.iter().position(|m| m.id == f.model)).map_or(0, |i| i + 1);
     if let Some(i) = c.combo(t!("за какой моделью"), c.at(368.0, h - 53.0, 90.0, 21.0), &names, Some(chosen), true) {
-        let to = i.checked_sub(1).map(|i| {
-            let m = &app.studio.project.models[i];
-            BoneRef { model: m.id, bone: m.asset.bone("センター").unwrap_or(0) }
-        });
+        let to = i.checked_sub(1).map(|i| BoneRef { model: app.studio.project.models[i].id, bone: 0 });
         app.hold_camera(to);
         touched = true;
     }
@@ -993,7 +993,7 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     if let Some(i) =
         c.combo(t!("на какой модели"), c.at(886.0, h - 95.0, 90.0, 21.0), if able { &names } else { &[] }, able.then_some(chosen), true)
     {
-        now.parent = i.checked_sub(1).map(|i| BoneRef { model: models[i].id, bone: models[i].asset.bone("センター").unwrap_or(0) });
+        now.parent = i.checked_sub(1).map(|i| BoneRef { model: models[i].id, bone: 0 });
     }
     let bones: Vec<String> = now
         .parent

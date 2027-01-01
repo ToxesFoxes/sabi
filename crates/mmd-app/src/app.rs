@@ -49,9 +49,10 @@ pub(crate) struct Play {
 pub(crate) struct Curves {
     /// Какая кривая показана: номер строки списка.
     pub row: usize,
-    /// Кривые панели, когда ключа под рукой нет; они же пишутся при «auto».
+    /// Кривые панели нового вида, когда ключа под рукой нет; они же пишутся при «auto».
     pub own: [Curve; 6],
-    pub copied: Option<Curve>,
+    /// Скопированные кривые, у каждой строки своя.
+    pub copied: Option<[Curve; 6]>,
     pub drag: Option<usize>,
 }
 
@@ -1037,6 +1038,12 @@ impl App {
     }
 
     /// Выполнить команду: пункт меню, кнопку или клавишу.
+    /// Каким правилам следует правка: прежний вид правит как MMD.
+    pub(crate) fn keep_rules(&mut self) {
+        self.studio.classic = self.is_legacy();
+        self.studio.smooth = self.studio.classic && self.settings.auto_curve;
+    }
+
     pub fn run(&mut self, command: Command, ctx: &egui::Context) {
         if self.enabled(command) {
             crate::run::run(self, command, ctx);
@@ -1302,7 +1309,7 @@ impl eframe::App for App {
         if !pressed {
             self.studio.end_edit();
         }
-        self.studio.classic = self.is_legacy();
+        self.keep_rules();
         sabi_ui::pane::begin(&ctx, self.is_legacy());
         self.poll(&ctx);
         for text in sabi_ui::crash::troubles() {

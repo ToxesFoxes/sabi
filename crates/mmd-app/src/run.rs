@@ -298,9 +298,9 @@ impl App {
         })
     }
 
-    /// Кривые для новых ключей: с панели, если стоит «auto».
+    /// Кривые для новых ключей нового вида: с панели, если стоит «auto». В прежнем их ставит сама запись.
     pub(crate) fn curves_for_key<const N: usize>(&self) -> Option<[mmd_scene::Curve; N]> {
-        self.settings.auto_curve.then(|| std::array::from_fn(|i| self.curves.own[i]))
+        (self.settings.auto_curve && !self.is_legacy()).then(|| std::array::from_fn(|i| self.curves.own[i]))
     }
 
     pub(crate) fn register_main(&mut self) {
@@ -358,6 +358,8 @@ impl App {
         let Some(root) = bones.first().copied() else { return };
         let next = match bones.iter().position(|b| *b == m.active) {
             Some(i) => usize::try_from(i as i64 + by).ok().and_then(|i| bones.get(i)).copied(),
+            // Главной кости нет: начинают с первой.
+            None if m.active == mmd_scene::NO_BONE => Some(root),
             // Кость из свёрнутой группы: идут к ближайшей раскрытой.
             None => m.asset.groups.iter().position(|g| g.bones.contains(&m.active)).map(|own| {
                 let open = |i: usize| m.open.get(i).copied().unwrap_or(false);
@@ -418,6 +420,13 @@ fn save_pmd(pmx: &mmd_format::pmx::Pmx, path: &std::path::Path) -> Result<Vec<St
 
 fn flip(value: &mut bool) {
     *value = !*value;
+}
+
+/// Кнопки «select all» и «unregisted» MMD нажимают и «select», какая бы ни была нажата до них.
+fn pick_bones(app: &mut App) {
+    if app.is_legacy() {
+        app.view.tool = Tool::Select;
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -768,8 +777,12 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             if let Some(asset) = asset {
                 app.studio.select_bones(|b| asset.bone_flag(b, mmd_format::pmx::BoneFlags::VISIBLE), false);
             }
+            pick_bones(app);
         }
-        C::SelectChanged => app.studio.select_unregistered(),
+        C::SelectChanged => {
+            app.studio.select_unregistered();
+            pick_bones(app);
+        }
         C::ResetBones => app.studio.edit(|s| s.reset_bones()),
         // Повторное «выбор» прячет кости, как в MMD.
         C::ToolSelect => app.view.tool = if app.view.tool == Tool::Select { Tool::Off } else { Tool::Select },
@@ -802,7 +815,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::PreviousBone => app.step_bone(-1),
         C::NextBone => app.step_bone(1),
-        C::AutoCurve => flip(&mut app.settings.auto_curve),
+        C::AutoCurve => {
+            flip(&mut app.settings.auto_curve);
+            app.keep_rules();
+        }
         C::ViewFront => view::side(app, [0.0, 0.0]),
         C::ViewBack => view::side(app, [0.0, 180.0]),
         C::ViewLeft => view::side(app, [0.0, -90.0]),

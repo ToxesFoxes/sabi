@@ -34,6 +34,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - When a project's accessory is missing, the old look opens MikuMikuDance's file window for accessories; cancelling it, or choosing a file that does not open, stops opening the project.
 - While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
+- "auto" of the curve panel works as in MikuMikuDance: the panel always shows and edits the keys chosen on the timeline, and a registered bone key gets smooth curves from its neighbours, which change too; deleting a key smooths the next one. A rewritten camera key becomes linear. In "all", copy and paste keep a curve of its own for every axis.
+- A cross of the curve is taken only by pressing on it, and the black lines from the corners are back. "copy", "paste" and "linear" of the curve are grey when MikuMikuDance greys them.
+- "paste" and "revers" of a pose select the bones they changed, "select all" and "unregisted" switch to "select", and "reset" treats the first bone and bones without a parent as MikuMikuDance does.
+- "reset" of the camera keeps the view angle, perspective and the followed bone. Following a model and putting an accessory on one start with its first bone.
 
 ## 0.1.1 — 2026-12-30
 
