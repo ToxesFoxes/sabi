@@ -163,6 +163,11 @@ impl Player {
         self.paths[part].as_deref().map(file_name).unwrap_or_default()
     }
 
+    /// Последний кадр движения костей и морфов, без камеры и освещения.
+    pub fn motion_last(&self) -> u32 {
+        self.length
+    }
+
     /// Последний момент, шестидесятые доли секунды.
     fn motion_end(&self) -> u32 {
         self.length * 2
@@ -850,14 +855,8 @@ impl App {
                 }
             }
             Part::Camera => self.pl().camera = CameraTrack::from_vmd(vmd),
-            Part::Light => {
-                self.pl().light = LightTrack::from_vmd(vmd);
-                if !here {
-                    let (color, way) = self.pl().light_home;
-                    let show = self.settings.show_mut();
-                    (show.light_color, show.light) = (color, way);
-                }
-            }
+            // Убранное освещение остаётся каким было: исходное возвращает «Сброс» в параметрах отображения.
+            Part::Light => self.pl().light = LightTrack::from_vmd(vmd),
         }
         let p = self.pl();
         p.last = p.camera.last_frame().max(p.light.last_frame()).max(p.motion_end() / 2);
@@ -1065,6 +1064,7 @@ impl App {
         let Some(mut making) = self.pl().making.take() else { return };
         let (physics, fast) = (self.pl().physics, self.pl().fast);
         (stage.physics, stage.fps60, stage.posing) = (physics, true, None);
+        stage.home = making.fix.0.is_empty();
         let mut seen = None;
         while making.fix.0.len() <= end as usize && started.elapsed().as_millis() < 25 {
             stage.queue = vec![making.fix.0.len() as u32];
@@ -1078,7 +1078,10 @@ impl App {
         if self.pl().show_making
             && let Some((pose, weights, passed)) = seen
         {
-            self.pl().frame = (making.fix.0.len() as u32 - 1) / 2;
+            let p = self.pl();
+            p.frame = (making.fix.0.len() as u32 - 1) / 2;
+            // Номер кадра идёт и в поле «от» и остаётся там: следующий запуск пойдёт с конца, как в PMX Editor.
+            p.ends[0] = p.frame as i32;
             self.show_posed(pose, passed, weights);
         }
         if !done {
@@ -1108,6 +1111,11 @@ impl App {
         p.fixes.insert(0, one);
         let now = p.now;
         self.player_show(now);
+    }
+
+    /// Показан ли фикс: тогда тел и соединений не видно.
+    pub(super) fn shows_fix(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.fixed)
     }
 
     fn save_fix_as(&mut self) {

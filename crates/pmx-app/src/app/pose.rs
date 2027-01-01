@@ -67,8 +67,7 @@ impl App {
         for (bone, shift) in next {
             playback.put(bone, shift);
         }
-        playback.shown = None;
-        playback.physics = None;
+        playback.posed_anew(staged);
     }
 
     /// Костный морф из нынешней ручной позы.
@@ -151,9 +150,7 @@ impl App {
                 playback.let_go(bone);
             }
         }
-        // Тела возвращаются на места: иначе они рванулись бы за костями через всю сцену.
-        playback.shown = None;
-        playback.physics = None;
+        playback.posed_anew(self.stage.is_some());
     }
 
     /// Прочитать позу из файла VPD. Включает режим позы.
@@ -233,8 +230,7 @@ impl App {
         };
         self.notice = Some((t!("Поза {}: {}", from, note), Instant::now()));
         playback.file = from;
-        playback.shown = None;
-        playback.physics = None;
+        playback.posed_anew(staged);
     }
 
     /// Записать ручную позу в файл VPD.

@@ -144,9 +144,7 @@ impl App {
         if model.morph_weights.len() == state.weights.len() {
             model.morph_weights.clone_from(&state.weights);
         }
-        // Тела возвращаются на места: иначе они рванулись бы за костями.
-        playback.shown = None;
-        playback.physics = None;
+        playback.posed_anew(self.stage.is_some());
         self.pose_grab = None;
     }
 

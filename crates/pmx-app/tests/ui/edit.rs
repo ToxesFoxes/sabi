@@ -1397,3 +1397,285 @@ fn a_bone_morph_written_into_the_pose_leaves_the_bone_in_place() {
     let after = head(h);
     assert!((0..3).all(|a| (after[a] - before[a]).abs() < 1e-3), "{before:?} → {after:?}");
 }
+
+/// Тела стоят сами по себе: привязок нет, а последнее тело свободно падает и стоит без кости.
+fn falling(name: &str, change: impl FnOnce(&mut Pmx)) -> Fixture {
+    Fixture::with(name, |p| {
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE;
+        p.joints.clear();
+        p.rigid_bodies.push(RigidBody { bone: -1, position: [20.0, 60.0, 0.0], collision_mask: 0, ..p.rigid_bodies[1].clone() });
+        change(p);
+    })
+}
+
+/// Где в «Трансформациях» показано свободное тело.
+fn faller(h: &Harness<'_, App>) -> [f32; 3] {
+    h.state().transform().unwrap().shown_body(2).unwrap()
+}
+
+/// Кость 1 стоит на месте кости 2 и перенимает её поворот.
+fn influenced(name: &str) -> Fixture {
+    use mmd_format::pmx::BoneFlags as F;
+    Fixture::with(name, |p| {
+        p.bones[1].flags |= F::ROTATABLE | F::MOVABLE | F::INHERIT_ROTATION;
+        (p.bones[1].inherit_parent, p.bones[1].inherit_ratio, p.bones[1].layer) = (2, 1.0, 1);
+        p.bones.push(Bone { name: "источник".into(), parent: 0, position: p.bones[1].position, ..Bone::default() });
+        p.bones[2].flags |= F::ROTATABLE;
+    })
+}
+
+/// Кольцо крутит кость вокруг себя самого: в ось входит и то, что дало влияние.
+#[test]
+fn a_ring_turns_an_influenced_bone_around_itself() {
+    use pmx_render::glam::{Quat, Vec3};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = influenced("правка-кольцо");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    let quarter = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    h.state_mut().transform_mut().unwrap().set_pose(2, [0.0; 3], quarter.to_array());
+    press(h, Role::ListBoxOption, "1 : голова");
+    shot(h, "трансформации-кольцо");
+    let middle = h.state().transform().unwrap().screen_point([0.0, 8.0, 0.0]).unwrap();
+    let ring = middle + eframe::egui::vec2(1.0, -1.0) * 60.5 * std::f32::consts::FRAC_1_SQRT_2;
+    drag(h, ring, ring + eframe::egui::vec2(8.0, 0.0));
+    let (axis, angle) = h.state().transform().unwrap().shift_of(1).rotation.to_axis_angle();
+    assert!(angle > 0.1 && axis.dot(Vec3::Z).abs() > 0.999, "{axis} {angle}");
+}
+
+/// Середина ручки следует PMX Editor и в его странностях: унаследованный поворот копится,
+/// а предок поворачивается в осях сцены раньше собственного поворота.
+#[test]
+fn the_middle_of_the_handle_moves_bones_like_pmx_editor() {
+    use pmx_render::glam::{Quat, Vec3};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = influenced("правка-середина-влияние");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    h.state_mut().transform_mut().unwrap().set_pose(2, [0.0; 3], Quat::from_rotation_z(0.1).to_array());
+    press(h, Role::ListBoxOption, "1 : голова");
+    let from = h.state().transform().unwrap().screen_point([0.0, 8.0, 0.0]).unwrap();
+    drag(h, from, from + eframe::egui::vec2(40.0, 0.0));
+    let (shift, place) = (h.state().transform().unwrap().shift_of(1), h.state().transform().unwrap().posed_bone(1).unwrap());
+    let angle = shift.rotation.to_scaled_axis().z;
+    assert!(angle > 0.25 && (angle / 0.1 - (angle / 0.1).round()).abs() < 0.01, "{angle}");
+    assert!(place[0] > 0.5 && (place[0] - shift.translation.x).abs() < 1e-3, "сама кость идёт за мышью: {place:?}");
+
+    let fixture = transform::movable("правка-середина-предок");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    let own = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    h.state_mut().transform_mut().unwrap().set_pose(0, [0.0; 3], own.to_array());
+    press(h, Role::ListBoxOption, "1 : голова");
+    let from = h.state().transform().unwrap().screen_point([0.0, 8.0, 0.0]).unwrap();
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(from + eframe::egui::vec2(40.0, 0.0));
+    h.run();
+    let (axis, angle) = (own.inverse() * h.state().transform().unwrap().shift_of(0).rotation).to_axis_angle();
+    assert!(angle > 0.05 && axis.dot(Vec3::Z).abs() > 0.99, "{axis} {angle}");
+    let place = h.state().transform().unwrap().posed_bone(1).unwrap();
+    assert!(place[0].abs() < 0.05 && place[2].abs() > 0.3, "кость уходит в глубину: {place:?}");
+    h.drop_at(from);
+}
+
+/// Отражение, файл позы, сброс и отмена меняют только кости: тела догоняют их сами.
+#[test]
+fn changing_the_pose_leaves_the_bodies_where_they_are() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("правка-тела-на-лету", |p| {
+        for name in ["左腕", "右腕"] {
+            p.bones.push(Bone { name: name.into(), parent: 0, ..Bone::default() });
+        }
+    });
+    let pose = pose_file(&fixture, "поза.vpd", &[("центр", [3.0, 0.0, 0.0])]);
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    press(h, Role::ListBoxOption, "2 : 左腕");
+    switch(h, "Физика");
+    transform::next_frame(h, 10);
+    let mut low = faller(h)[1];
+    assert!(low < 59.0, "{low}");
+    let mut check = |h: &Harness<'_, App>, what: &str| {
+        let now = faller(h)[1];
+        assert!(now < low, "{what}: {low} → {now}");
+        low = now;
+    };
+    h.state_mut().transform_mut().unwrap().load_pose(pose);
+    h.run();
+    check(h, "файл позы");
+    switch(h, "Отразить позу на парную кость");
+    check(h, "отражение");
+    switch(h, "Сбросить всё");
+    check(h, "сброс");
+    switch(h, "Отменить");
+    check(h, "отмена");
+}
+
+/// Включённая физика начинается с исходных мест модели, а показанное до следующей правки стоит.
+#[test]
+fn physics_starts_from_the_rest_of_the_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("правка-пуск-физики", |_| {});
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    h.state_mut().transform_mut().unwrap().set_pose(0, [5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    h.run();
+    assert!((faller(h)[0] - 25.0).abs() < 1e-3);
+    switch(h, "Физика");
+    h.run();
+    assert_eq!(faller(h), [25.0, 60.0, 0.0], "картинка ждёт следующей правки");
+    transform::next_frame(h, 1);
+    let at = faller(h);
+    assert!((at[0] - 20.0).abs() < 1e-3 && at[1] < 60.0 && at[1] > 59.0, "{at:?}");
+
+    // Запуск воспроизведения ставит тела по позе, хотя физика уже включена.
+    transform::next_frame(h, 20);
+    assert!(faller(h)[1] < 45.0, "{:?}", faller(h));
+    h.key_press(Key::P);
+    h.step();
+    h.step();
+    let at = faller(h);
+    assert!((at[0] - 25.0).abs() < 1e-3 && at[1] > 50.0, "{at:?}");
+}
+
+/// Правка между кадрами воспроизведения ждёт следующего кадра и физику не ускоряет.
+#[test]
+fn an_edit_during_playback_waits_for_the_next_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("правка-во-время-игры", |_| {});
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    press(h, Role::ListBoxOption, "0 : центр");
+    h.key_press(Key::P);
+    for _ in 0..3 {
+        h.step();
+    }
+    let soon = |h: &mut Harness<'_, App>| {
+        let now = h.ctx.input(|i| i.time);
+        h.input_mut().time = Some(now + 1e-4);
+        h.step();
+    };
+    soon(h);
+    let (before, bone) = (faller(h), h.state().transform().unwrap().posed_bone(0).unwrap());
+    for x in [1.0, 2.0, 3.0] {
+        h.state_mut().transform_mut().unwrap().set_pose(0, [x, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        soon(h);
+        assert_eq!((faller(h), h.state().transform().unwrap().posed_bone(0).unwrap()), (before, bone), "{x}");
+    }
+    h.input_mut().time = None;
+    h.step();
+    assert_eq!(h.state().transform().unwrap().posed_bone(0).unwrap()[0], 3.0);
+    assert!(faller(h)[1] < before[1]);
+    h.key_press(Key::P);
+    h.step();
+}
+
+/// Проигрыватель с движением, в котором первая кость сразу стоит на `start`, и более длинной камерой.
+fn playing(fixture: &Fixture, start: f32) -> Harness<'static, App> {
+    use mmd_format::vmd::{CameraKey, LightKey, Vmd};
+    let motion = long_motion(fixture, |vmd| vmd.bones[0].position = [start, 0.0, 0.0]);
+    let camera = CameraKey {
+        frame: 90,
+        distance: -45.0,
+        position: [0.0, 10.0, 0.0],
+        rotation: [0.0; 3],
+        interpolation: [20; 24],
+        fov: 40,
+        orthographic: 0,
+    };
+    let light = LightKey { frame: 0, color: [0.9, 0.1, 0.2], direction: [0.0, -1.0, 0.0] };
+    let (filming, lit) = (fixture.dir.join("камера.vmd"), fixture.dir.join("свет.vmd"));
+    fs::write(&filming, Vmd { cameras: Some(vec![camera]), ..Vmd::default() }.to_bytes()).unwrap();
+    fs::write(&lit, Vmd { lights: Some(vec![light]), ..Vmd::default() }.to_bytes()).unwrap();
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    run(&mut harness, "Проигрыватель движений: подчинённый");
+    let ctx = harness.ctx.clone();
+    for path in [motion, filming, lit] {
+        harness.state_mut().player_mut().unwrap().player_drop(path, &ctx);
+        harness.run();
+    }
+    harness
+}
+
+fn make_fix(h: &mut Harness<'_, App>) {
+    press(h, Role::Button, "Проигрыватель: Правка");
+    press(h, Role::Button, "Обновить фикс");
+    for _ in 0..200 {
+        h.step();
+    }
+    h.run();
+}
+
+#[test]
+fn a_fix_starts_from_the_rest_of_the_model_and_leaves_its_last_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-начало-фикса", |_| {});
+    let mut harness = playing(&fixture, 50.0);
+    let h = &mut harness;
+    let ends = ["Начало воспроизведения", "Конец воспроизведения"];
+    assert_eq!(ends.map(|name| value(h, name)), ["0", "90"]);
+    make_fix(h);
+    // Номер кадра шёл и в поле «от», где и остался.
+    assert_eq!(ends.map(|name| value(h, name)), ["30", "90"]);
+    let fixed = fixture.dir.join("фикс.vmd");
+    assert!(h.state().player().unwrap().write_fix(&fixed));
+    let keys = mmd_format::vmd::Vmd::from_bytes(&fs::read(&fixed).unwrap()).unwrap().bones;
+    let first = keys.iter().find(|k| k.name.text() == "голова" && k.frame == 0).unwrap();
+    assert!((first.position[0] + 50.0).abs() < 0.1, "тело осталось на исходном месте: {:?}", first.position);
+
+    // Камера границ не продлевает: правый двойной щелчок меряет только движение костей и морфов.
+    let wave = h.get_by_role_and_label(Role::Button, "Вернуть границы").rect().center();
+    clicks(h, wave, 2, Modifiers::NONE, RIGHT);
+    assert_eq!(ends.map(|name| value(h, name)), ["0", "30"]);
+}
+
+#[test]
+fn light_stays_when_its_motion_is_unloaded() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("проигрыватель-свет");
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    let light = |h: &Harness<'_, App>| {
+        let text = h.state().player().unwrap().view_text();
+        text.lines().filter(|l| l.contains("<Light")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    if !is_on(h, "Режиссёр") {
+        press(h, Role::CheckBox, "Режиссёр");
+    }
+    fill(h, "Показанный кадр", "1");
+    h.key_press(Key::Enter);
+    h.run();
+    let led = light(h);
+    assert!(led.iter().any(|l| l.contains("<LightDirY>-1<")), "{led:?}");
+    press(h, Role::Button, "Проигрыватель: Файл");
+    press(h, Role::Button, "Выгрузить движения VMD");
+    press(h, Role::Button, "Да");
+    assert_eq!(light(h), led);
+}
+
+/// Пока показан фикс, галочка «Каркасы и Привязки» ничего не рисует.
+#[test]
+fn bodies_are_hidden_while_a_fix_is_shown() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-каркасы", |_| {});
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    let pictures = |h: &mut Harness<'_, App>, name: &str| {
+        [(); 2].map(|()| {
+            press(h, Role::Button, "Проигрыватель: Вид");
+            press(h, Role::CheckBox, "Каркасы и Привязки");
+            let on = h.state().player().unwrap().view_text().contains("<ShowPhysicsObject>true");
+            shot(h, &format!("{name}-{on}"));
+            h.render().unwrap().into_raw()
+        })
+    };
+    let [on, off] = pictures(h, "каркасы");
+    assert!(on != off, "без фикса тела видны");
+    make_fix(h);
+    let [on, off] = pictures(h, "каркасы-фикс");
+    assert!(on == off, "с фиксом их нет");
+}

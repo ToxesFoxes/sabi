@@ -40,6 +40,13 @@ pub(super) fn morphed(pmx: &Pmx, weights: &[f32]) -> Vec<(Quat, Vec3)> {
     given
 }
 
+/// Полное движение кости от родителя, без её места в модели, и поворот IK в нём.
+pub(super) fn whole(s: &State) -> (Mat4, Quat) {
+    let ik = if s.in_ik { s.ik_rotation } else { Quat::IDENTITY };
+    let (own, translation) = s.own;
+    (Mat4::from_scale_rotation_translation(Vec3::ONE + s.growth, (ik * own).normalize(), translation), ik)
+}
+
 impl Rig {
     /// Приготовить кости к расчёту: до своей очереди каждая стоит в начале координат, а тело её видит на исходном месте.
     pub(super) fn ready_as_editor(&self, state: &mut [State], ik_off: &[bool]) {
@@ -108,9 +115,7 @@ impl Rig {
         if s.pinned {
             return;
         }
-        let (own, translation) = s.own;
-        let rotation = if s.in_ik { s.ik_rotation * own } else { own };
-        let local = Mat4::from_scale_rotation_translation(Vec3::ONE + s.growth, rotation.normalize(), node.offset + translation);
+        let local = Mat4::from_translation(node.offset) * whole(s).0;
         state[i].global = node.parent.map_or(local, |parent| state[parent].global * local);
     }
 

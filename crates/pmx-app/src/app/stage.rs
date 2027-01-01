@@ -134,6 +134,8 @@ pub(super) struct Stage {
     held: bool,
     /// Поставить тела на места заново.
     pub again: bool,
+    /// Поставить тела на исходные места модели: первый же кадр считается оттуда.
+    pub home: bool,
     pub clips: Vec<Clip>,
     /// Движение, которое проигрывают: оно остаётся, даже если его строку убрали.
     pub clip: Option<std::rc::Rc<Motion>>,
@@ -197,6 +199,7 @@ impl Default for Stage {
             step: false,
             held: false,
             again: false,
+            home: false,
             clips: Vec::new(),
             clip: None,
             running: None,
@@ -462,6 +465,19 @@ fn own_axes(bone: &pmx::Bone) -> Quat {
         return Quat::IDENTITY;
     }
     Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
+}
+
+/// Где стоят кости модели в исходной позе.
+fn home_places(pmx: &Pmx) -> Vec<Mat4> {
+    pmx.bones.iter().map(|b| Mat4::from_translation(b.position.into())).collect()
+}
+
+/// Мир физики по правилам PMX Editor.
+fn new_world(pmx: &Pmx, bones: &[Mat4], floor: bool) -> World {
+    let mut world = World::empty(floor);
+    world.editor = true;
+    world.add(pmx, bones);
+    world
 }
 
 /// Ведёт ли физика все звенья IK этой кости.
@@ -980,20 +996,16 @@ impl App {
             Act::Play => {
                 let s = self.st();
                 s.play ^= true;
-                if s.auto_physics && s.physics != s.play {
-                    s.physics = s.play;
-                    s.again = true;
+                if s.auto_physics {
+                    // Каждый запуск ставит тела по позе, даже если физику включили раньше.
+                    (s.physics, s.again) = (s.play, true);
                 }
                 (s.clock, s.frames, s.longest) = (0.0, (0, None, 0.0), 0.0);
             }
             Act::Fps(fast) => self.st().fps60 = fast,
             Act::ShowFps => self.st().show_fps ^= true,
             Act::ShowTime => self.st().show_time ^= true,
-            Act::Physics => {
-                let s = self.st();
-                s.physics ^= true;
-                s.again = true;
-            }
+            Act::Physics => self.switch_physics(),
             Act::PhysicsWindow => self.st().form.physics ^= true,
             Act::AutoPhysics => self.st().auto_physics ^= true,
             Act::Motion => {
@@ -1220,6 +1232,26 @@ impl App {
         }
     }
 
+    /// Включить или выключить физику. Показанная поза не меняется до следующей правки или кадра, а включённые
+    /// тела начинают с исходных мест модели и оттуда летят к позе.
+    fn switch_physics(&mut self) {
+        let s = self.st();
+        s.physics ^= true;
+        let (on, fit, pull) = (s.physics, s.fit, s.pull);
+        if let Some(key) = &mut s.key {
+            key.flags[0] = on;
+        }
+        let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()).filter(|_| on) else { return };
+        let (pmx, home) = (model.doc.pmx(), home_places(model.doc.pmx()));
+        let mut world = new_world(pmx, &home, self.floor_enabled);
+        world.set_gravity(self.settings.gravity);
+        (world.fit, world.pull) = (fit, pull.then_some(2.0));
+        world.advance(&home, 1.0 / 60.0);
+        let cloth = pmx_anim::deform(pmx, &Rig::new(pmx).pose(pmx, None, 0.0));
+        playback.soft = Some((SoftWorld::new(pmx, &cloth), model.doc.revision()));
+        playback.physics = Some((world, model.doc.revision()));
+    }
+
     /// Посчитать позу; `passed` — сколько секунд прошло с прошлого раза.
     pub(super) fn stage_pose(&mut self, s: &mut Stage, passed: f32) -> Option<(Pose, Vec<f32>, Option<f32>)> {
         let (playback, model) = (self.playback.as_mut()?, self.model.as_ref()?);
@@ -1231,7 +1263,8 @@ impl App {
         s.led.resize(pmx.morphs.len(), None);
         s.led_ik.resize(count, None);
         self.physics_enabled = s.physics;
-        if playback.rig.as_ref().is_none_or(|(_, built)| *built != revision) {
+        let edited = playback.rig.as_ref().is_none_or(|(_, built)| *built != revision);
+        if edited {
             playback.rig = Some((Rig::new(pmx), revision));
         }
         let rate = if s.fps60 { 60.0 } else { 30.0 };
@@ -1248,6 +1281,10 @@ impl App {
             if since >= 1.0 {
                 s.frames = (0, Some(Instant::now()), s.frames.0 as f32 / since);
             }
+        }
+        // Пока идёт воспроизведение, правка позы ждёт следующего кадра: лишний расчёт ускорил бы физику.
+        if s.play && ticks == 0 && !edited && playback.pose.is_some() {
+            return None;
         }
         let key = Key {
             touches: playback.touches,
@@ -1278,7 +1315,7 @@ impl App {
         let tracks = first_named(pmx.bones.iter().map(|b| b.name.as_str()));
         let mut ready = None;
         for tick in 0..ticks.clamp(1, 4) {
-            let mut again = std::mem::take(&mut s.again);
+            let (mut again, home) = (std::mem::take(&mut s.again), std::mem::take(&mut s.home));
             s.time = queue.get(tick).copied().unwrap_or(s.time);
             if last.is_some_and(|last| s.time > last) {
                 // Новый круг: тела встают по первому его кадру.
@@ -1343,15 +1380,16 @@ impl App {
             } else if s.physics {
                 let bones = staged.globals();
                 if playback.physics.as_ref().is_none_or(|(_, built)| *built != revision) {
-                    let mut world = World::empty(self.floor_enabled);
-                    world.editor = true;
-                    world.add(pmx, &bones);
-                    playback.physics = Some((world, revision));
+                    playback.physics = Some((new_world(pmx, &bones, self.floor_enabled), revision));
                     again = true;
                 }
+                again &= !home;
                 if let Some((world, _)) = &mut playback.physics {
                     world.set_gravity(self.settings.gravity);
                     (world.fit, world.pull) = (s.fit, s.pull.then_some(2.0));
+                    if home {
+                        world.reset(&home_places(pmx));
+                    }
                     // Пока тела встают на места, импульсные морфы их не толкают.
                     world.pushes = if again { Vec::new() } else { pmx_physics::pushes(pmx, staged.morph_weights()) };
                     if again {
@@ -1446,9 +1484,15 @@ impl App {
         match pull {
             BonePull::Carry(to) => self.carry_bone(to, keep),
             BonePull::Turn(axis, degrees) => {
-                let axis = own_axes(&own) * [Vec3::X, Vec3::Y, Vec3::Z][axis];
+                let pose = self.playback.as_ref().and_then(|p| p.pose.as_ref());
+                let Some((whole, _)) = pose.and_then(|pose| pose.whole.get(bone)) else { return };
+                // Ось — от полного поворота кости, вместе с влиянием, морфом и IK, а новый поворот идёт сразу после своего.
+                let axis = whole.transform_vector3(own_axes(&own) * [Vec3::X, Vec3::Y, Vec3::Z][axis]).normalize_or_zero();
+                if axis == Vec3::ZERO {
+                    return;
+                }
                 let mut shift = self.shift_of(bone);
-                shift.rotation *= Quat::from_axis_angle(axis, degrees.to_radians());
+                shift.rotation = Quat::from_axis_angle(axis, degrees.to_radians()) * shift.rotation;
                 self.put_shift(bone, shift);
             }
             BonePull::Slide(by) => {
@@ -1460,6 +1504,23 @@ impl App {
         }
     }
 
+    /// Поза кости, стоящей в точке `to` с нынешним поворотом. Как в PMX Editor, в неё попадает и то, что кость
+    /// получила от влияния или физики, поэтому у кости с влиянием оно прибавляется с каждым движением мыши.
+    fn taken_whole(&self, bone: usize, to: Vec3) -> Option<BoneShift> {
+        let pose = self.playback.as_ref()?.pose.as_ref()?;
+        let bones = &self.model.as_ref()?.doc.pmx().bones;
+        let parent = usize::try_from(bones.get(bone)?.parent).ok().filter(|p| *p < bones.len() && *p != bone);
+        let (above, from) = parent.map_or((Mat4::IDENTITY, Vec3::ZERO), |p| (pose.global[p], bones[p].position.into()));
+        let mut place = *pose.global.get(bone)?;
+        place.w_axis = to.extend(1.0);
+        let whole = above.inverse() * place;
+        let ((_, ik), (turn, by)) = (pose.whole.get(bone)?, pose.morphed.get(bone)?);
+        let rotation = turn.inverse() * ik.inverse() * turn_of(&whole);
+        let translation = whole.w_axis.truncate() - (Vec3::from(bones[bone].position) - from) - *by;
+        let shift = BoneShift { rotation, translation, ..self.shift_of(bone) };
+        (rotation.is_finite() && translation.is_finite()).then_some(shift)
+    }
+
     /// Привести кость в точку: сдвигом, а если ей нельзя — поворотом ближайшего предка, которому можно.
     pub(super) fn carry_bone(&mut self, to: Vec3, keep: bool) {
         use pmx::BoneFlags as F;
@@ -1467,9 +1528,9 @@ impl App {
         let Some(model) = &self.model else { return };
         let bones = &model.doc.pmx().bones;
         if bones[bone].flags.contains(F::MOVABLE) {
-            let mut shift = self.shift_of(bone);
-            shift.translation += self.parent_turn(bone).inverse() * (to - now);
-            self.put_shift(bone, shift);
+            if let Some(shift) = self.taken_whole(bone, to) {
+                self.put_shift(bone, shift);
+            }
             return;
         }
         let mut at = bones[bone].parent;
@@ -1487,13 +1548,12 @@ impl App {
                 return;
             }
             let turn = Quat::from_rotation_arc(from, into);
-            let above = self.parent_turn(index);
+            // Поворот в осях сцены ставится перед собственным, как в PMX Editor: у повёрнутого предка кость уходит от мыши.
             let mut shift = self.shift_of(index);
-            shift.rotation = above.inverse() * turn * above * shift.rotation;
+            shift.rotation *= turn;
             if keep {
-                let own = self.parent_turn(bone);
                 let mut kept = self.shift_of(bone);
-                kept.rotation = own.inverse() * turn.inverse() * own * kept.rotation;
+                kept.rotation *= turn.inverse();
                 self.put_shift(bone, kept);
             }
             self.put_shift(index, shift);
