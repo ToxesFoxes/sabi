@@ -48,7 +48,7 @@ fn step(h: &mut Harness<App>) {
     (0..4).for_each(|_| h.step());
 }
 
-/// Строка списка окна по имени: «(default)», файл объекта или «[0] материал».
+/// Строка списка окна по имени: «(default)», файл объекта или «|-- 0: материал».
 fn row(h: &Harness<App>, name: &str) -> Rect {
     let found = h.query_all_by_role(Role::Button).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name)));
     found.unwrap_or_else(|| panic!("нет строки {name}")).rect()
@@ -82,10 +82,14 @@ fn pick(h: &mut Harness<App>, names: &[&str]) {
     }
 }
 
+fn is_part(name: &str) -> bool {
+    name.starts_with("|-- ") || name.starts_with("`-- ")
+}
+
 fn ticks(h: &Harness<App>) -> Vec<(String, bool)> {
     let all = h.query_all_by_role(Role::CheckBox).map(|n| n.accesskit_node());
     let all = all.filter_map(|n| Some((n.label()?.to_string(), n.toggled()? == Toggled::True)));
-    all.filter(|(name, _)| name.ends_with(".x") || name == MODEL || name.starts_with('[')).collect()
+    all.filter(|(name, _)| name.ends_with(".x") || name == MODEL || is_part(name)).collect()
 }
 
 fn tick(h: &mut Harness<App>, name: &str) {
@@ -95,9 +99,29 @@ fn tick(h: &mut Harness<App>, name: &str) {
 
 /// Пункт меню «правка».
 fn edit(h: &mut Harness<App>, item: &str) {
-    click(h, "правка(E)");
+    menu(h, "правка(E)", item);
+}
+
+/// Пункт меню окна; буква в скобках после него не называется.
+fn menu(h: &mut Harness<App>, menu: &str, item: &str) {
+    click(h, menu);
     step(h);
-    click(h, item);
+    assert!(able(h, item), "{item}");
+    click(h, &label(h, &format!("{item}(")));
+    step(h);
+}
+
+/// Можно ли выбрать этот пункт открытого меню.
+fn able(h: &Harness<App>, item: &str) -> bool {
+    let name = label(h, &format!("{item}("));
+    !h.get_by_role_and_label(Role::Button, &name).accesskit_node().is_disabled()
+}
+
+/// Бросить файлы на место окна программы.
+fn drop_files(h: &mut Harness<App>, at: Pos2, paths: &[&Path]) {
+    h.hover_at(at);
+    h.step();
+    h.input_mut().dropped_files = paths.iter().map(|p| Arc::new(menus::Dropped(p.to_path_buf())) as _).collect();
     step(h);
 }
 
@@ -143,12 +167,7 @@ fn an_edit_is_seen_at_once_and_cancel_returns_what_was_applied() {
     // «закрыть» в меню правки оставляет.
     run(&mut h, Command::EffectMapping);
     tick(&mut h, MODEL);
-    click(&mut h, "файл(F)");
-    step(&mut h);
-    // Крестик окна называется так же, но стоит справа.
-    let items = h.query_all_by_label("закрыть").map(|n| n.rect().center());
-    let item = items.min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-    press(&mut h, item, egui::PointerButton::Primary, Modifiers::NONE);
+    menu(&mut h, "файл(F)", "закрыть");
     assert!(h.query_by_label("применить").is_none(), "окно закрылось");
     assert_eq!(green(&mut h, &folder), all, "правка осталась");
 }
@@ -200,7 +219,7 @@ fn the_window_is_not_opened_twice() {
     assert_eq!(ticks(&h), []);
     run(&mut h, Command::EffectsLog);
     run(&mut h, Command::EffectsLog);
-    assert_eq!(h.query_all_by_label("скопировать").count(), 1);
+    assert_eq!(h.query_all_by_label("закрыть").count(), 2, "крестик и кнопка");
 }
 
 /// Правая кнопка открывает меню «правка» у строки и на пустом месте.
@@ -212,17 +231,22 @@ fn the_edit_menu_opens_on_a_right_click() {
     let line = row(&h, MODEL);
     press(&mut h, line.right_center() - vec2(20.0, 0.0), egui::PointerButton::Secondary, Modifiers::NONE);
     shot_of(&mut h, "эффекты-меню");
-    click(&mut h, "убрать эффект");
+    click(&mut h, "убрать эффект(N)");
     step(&mut h);
     assert!(label(&h, MODEL).ends_with("(none)"), "строка под курсором выбрана: {}", label(&h, MODEL));
     press(&mut h, line.center_bottom() + vec2(0.0, 60.0), egui::PointerButton::Secondary, Modifiers::NONE);
-    let item = h.get_by_role_and_label(Role::Button, "назначить эффект");
-    assert!(item.accesskit_node().is_disabled(), "мимо строк ничего не выбрано");
+    assert!(!able(&h, "назначить файл эффекта"), "мимо строк ничего не выбрано");
     // Esc закрывает меню, а не окно.
     h.key_press(egui::Key::Escape);
     step(&mut h);
     assert!(h.query_by_label("применить").is_some());
-    assert!(h.query_by_role_and_label(Role::Button, "назначить эффект").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "назначить файл эффекта(F)").is_none());
+    // Букву в скобках можно нажать.
+    press(&mut h, line.right_center() - vec2(20.0, 0.0), egui::PointerButton::Secondary, Modifiers::NONE);
+    h.key_press(egui::Key::H);
+    step(&mut h);
+    assert!(!ticks(&h)[0].1, "скрыть или показать(H)");
+    assert!(h.query_by_role_and_label(Role::Button, "назначить файл эффекта(F)").is_none());
 }
 
 /// Галочка меняет всё выбранное и выбора не сбивает, а «скрыть или показать» ведёт всех в одну сторону.
@@ -264,7 +288,7 @@ fn a_material_is_shown_apart_from_its_object() {
     pick(&mut h, &[MODEL]);
     edit(&mut h, PARTS);
     let part = ticks(&h)[1].0.clone();
-    assert!(part.starts_with("[0]"), "{part}");
+    assert!(part.starts_with("|-- 0: ") || part.starts_with("`-- 0: "), "{part}");
     let all = green(&mut h, &folder);
     tick(&mut h, MODEL);
     assert!(ticks(&h).iter().all(|t| !t.1), "материалы следуют за моделью");
@@ -283,7 +307,7 @@ fn hiding_materials_forgets_what_was_given_to_them() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("по материалам");
     let mut h = mapping(&folder, Look::Legacy);
-    let marked = format!("✔ {PARTS}");
+    let marked = format!("✔ {PARTS}(E)");
     pick(&mut h, &["(default)"]);
     edit(&mut h, PARTS);
     assert_eq!(ticks(&h).len(), 1, "у «для всех» материалов нет");
@@ -323,7 +347,7 @@ fn scene_effects_cannot_be_given_to_an_object() {
         ("сломан.fx", "Не удалось загрузить файл эффекта:"),
     ] {
         answer(&mut h, &folder.file(file));
-        edit(&mut h, "назначить эффект");
+        edit(&mut h, "назначить файл эффекта");
         assert!(says(&h, words), "{file}");
         h.key_press(egui::Key::Enter);
         step(&mut h);
@@ -331,7 +355,7 @@ fn scene_effects_cannot_be_given_to_an_object() {
         assert!(label(&h, MODEL).ends_with("зелёный.fx"), "{file}: {}", label(&h, MODEL));
     }
     answer(&mut h, &folder.file("другой.fx"));
-    edit(&mut h, "назначить эффект");
+    edit(&mut h, "назначить файл эффекта");
     assert!(label(&h, MODEL).ends_with("другой.fx"));
     // Брошенный в окно файл проверяется так же.
     throw(&mut h, &folder.file("после.fx"));
@@ -381,10 +405,7 @@ fn what_a_mapping_lacks_is_named() {
 
     std::fs::write(&path, text("3")).unwrap();
     answer(&mut h, &path);
-    click(&mut h, "файл(F)");
-    step(&mut h);
-    click(&mut h, "открыть назначения сцены");
-    step(&mut h);
+    menu(&mut h, "файл(F)", "открыть назначения сцены");
     let first = h.query_all_by_label_contains("Не удалось загрузить назначение").next().unwrap().accesskit_node().value();
     let first = first.or_else(|| h.query_all_by_label_contains("Не удалось загрузить назначение").next()?.accesskit_node().label());
     let first = first.unwrap();
@@ -398,7 +419,7 @@ fn what_a_mapping_lacks_is_named() {
     h.key_press(egui::Key::Enter);
     step(&mut h);
     shot_of(&mut h, "эффекты-материалы раскрыты");
-    assert!(ticks(&h).iter().any(|t| t.0.starts_with("[0]")), "материалы раскрыты");
+    assert!(ticks(&h).iter().any(|t| is_part(&t.0)), "материалы раскрыты");
 }
 
 /// Файл модели помнит видимость, заданную прямо.
@@ -416,10 +437,7 @@ fn a_model_mapping_keeps_visibility() {
     let file = |h: &mut Harness<App>, item: &str| {
         answer(h, &path);
         pick(h, &[MODEL]);
-        click(h, "файл(F)");
-        step(h);
-        click(h, item);
-        step(h);
+        menu(h, "файл(F)", item);
     };
     file(&mut h, "сохранить назначения модели");
     let emd = pmx_effect::read_emd(&std::fs::read(&path).unwrap());
@@ -428,4 +446,189 @@ fn a_model_mapping_keeps_visibility() {
     assert!(ticks(&h).iter().all(|t| t.1));
     file(&mut h, "открыть назначения модели");
     assert_eq!(ticks(&h)[..2], [(MODEL.to_owned(), false), (part, true)]);
+}
+
+/// На окно бросают назначения сцены или эффект для выбранных строк; остальное MME не берёт.
+#[test]
+fn files_are_dropped_on_the_window() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("бросить на окно");
+    let mut h = mapping(&folder, Look::Legacy);
+    accessory(&mut h, &folder, "а.x");
+    std::fs::write(folder.file("другой.fxm"), PLAIN).unwrap();
+    std::fs::write(folder.file("чужое.txt"), "").unwrap();
+    std::fs::write(folder.file("назначения.emm"), format!("[Info]\r\nVersion = 3\r\n\r\n[Object]\r\nPmd1 = {MODEL}\r\nAcs2 = а.x\r\n\r\n[Effect]\r\nDefault = none\r\nPmd1 = none\r\nAcs2 = зелёный.fx\r\n")).unwrap();
+    let at = row(&h, MODEL).center();
+    let (other, text, emm) = (folder.file("другой.fxm"), folder.file("чужое.txt"), folder.file("назначения.emm"));
+    drop_files(&mut h, at, &[&other]);
+    assert!(label(&h, MODEL).ends_with("зелёный.fx"), "ничего не выбрано");
+    pick(&mut h, &["а.x"]);
+    drop_files(&mut h, at, &[&other]);
+    assert!(label(&h, "а.x").ends_with("другой.fxm"), "{}", label(&h, "а.x"));
+    assert!(label(&h, MODEL).ends_with("зелёный.fx"), "эффект достаётся выбранным, а не модели");
+    for (files, words) in [(vec![&*other, &*emm], "Можно бросить только один файл."), (vec![&*text], "Бросьте файл .fx или .emm.")]
+    {
+        drop_files(&mut h, at, &files);
+        assert!(says(&h, words), "{words}");
+        h.key_press(egui::Key::Enter);
+        step(&mut h);
+    }
+    drop_files(&mut h, at, &[&emm]);
+    wait(&mut h);
+    assert!(label(&h, "а.x").ends_with("зелёный.fx") && label(&h, MODEL).ends_with("(none)"), "{}", label(&h, MODEL));
+    // Мимо окна файл по-прежнему достаётся самой программе.
+    let other = folder.file("мимо.fx");
+    std::fs::write(&other, PLAIN).unwrap();
+    drop_files(&mut h, pos2(5.0, 5.0), &[&other]);
+    wait(&mut h);
+    assert!(label(&h, MODEL).ends_with("мимо.fx"), "{}", label(&h, MODEL));
+}
+
+/// Назначения модели читаются для всех выбранных объектов, а пишутся для одного.
+#[test]
+fn a_model_mapping_is_read_for_everything_picked() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("emd многим");
+    let mut h = mapping(&folder, Look::Legacy);
+    accessory(&mut h, &folder, "а.x");
+    let path = folder.file("общее.emd");
+    std::fs::write(&path, "[Info]\r\nVersion = 3\r\n\r\n[Effect]\r\nObj = нет.fx\r\n").unwrap();
+    pick(&mut h, &["(default)"]);
+    click(&mut h, "файл(F)");
+    step(&mut h);
+    assert!(!able(&h, "открыть назначения модели"), "«для всех» — не объект");
+    h.key_press(egui::Key::Escape);
+    step(&mut h);
+    pick(&mut h, &[MODEL, "а.x"]);
+    click(&mut h, "файл(F)");
+    step(&mut h);
+    assert!(able(&h, "открыть назначения модели") && !able(&h, "сохранить назначения модели"));
+    h.key_press(egui::Key::Escape);
+    step(&mut h);
+    answer(&mut h, &path);
+    menu(&mut h, "файл(F)", "открыть назначения модели");
+    assert!(says(&h, "Этих файлов эффектов нет:"), "и говорится об этом один раз");
+    h.key_press(egui::Key::Enter);
+    step(&mut h);
+    assert!(!says(&h, "Этих файлов эффектов нет:"));
+    for name in [MODEL, "а.x"] {
+        assert!(label(&h, name).ends_with("нет.fx"), "{}", label(&h, name));
+    }
+}
+
+/// Кнопка «закрыть» под длинным текстом: крестик называется так же, но стоит выше.
+fn close_text(h: &mut Harness<App>) {
+    let all = h.query_all_by_label("закрыть").map(|n| n.rect().center());
+    let button = all.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    press(h, button, egui::PointerButton::Primary, Modifiers::NONE);
+}
+
+/// «сервис» показывает код эффекта и выключает проверку видеокартой; журнал рассказывает всё с запуска.
+#[test]
+fn effects_are_disassembled_and_logged() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("журнал MME");
+    let mut h = mapping(&folder, Look::Legacy);
+    let all = green(&mut h, &folder);
+    click(&mut h, "сервис(T)");
+    step(&mut h);
+    assert!(!able(&h, "код эффекта"), "ничего не выбрано");
+    h.key_press(egui::Key::S);
+    step(&mut h);
+    assert!(h.state().settings().effects_unchecked);
+    assert_eq!(green(&mut h, &folder), all);
+    pick(&mut h, &[MODEL]);
+    click(&mut h, "сервис(T)");
+    step(&mut h);
+    assert!(says(&h, "✔ не проверять видеокартой(S)"));
+    shot_of(&mut h, "эффекты-сервис");
+    click(&mut h, "код эффекта(D)");
+    step(&mut h);
+    assert!(says(&h, "код эффекта"));
+    shot_of(&mut h, "эффекты-код");
+    close_text(&mut h);
+    assert!(!says(&h, "код эффекта") && says(&h, "применить"), "закрылось только верхнее окно");
+
+    edit(&mut h, "убрать эффект");
+    green(&mut h, &folder);
+    std::fs::write(folder.file("сломан.fx"), "это не эффект").unwrap();
+    std::fs::write(folder.file("новый[сломан.fx].x"), "xof 0303txt 0032\nMesh { 3; 0;0;0;, 0;1;0;, 1;0;0;; 1; 3;0,1,2;; }\n").unwrap();
+    throw(&mut h, &folder.file("новый[сломан.fx].x"));
+    assert!(label(&h, "новый[").ends_with("сломан.fx"), "эффект назван в скобках");
+    green(&mut h, &folder);
+    step(&mut h);
+    assert!(says(&h, "Не удалось загрузить файл эффекта:"));
+    h.key_press(egui::Key::Enter);
+    step(&mut h);
+    let (good, bad) = (folder.file("зелёный.fx"), folder.file("сломан.fx"));
+    let log = h.state().effect_log().to_owned();
+    let order = [
+        "MikuMikuEffect  ver.0.37\n\nDevice: HAL: ".to_owned(),
+        "\nShaderVersion: vs_".to_owned(),
+        format!("\n\nLoading effect file: {}\ndone.\n\n", good.display()),
+        format!("Unload effect file: {}\n\n", good.display()),
+        format!("Loading effect file: {}\n", bad.display()),
+    ];
+    order.iter().fold(0, |from, words| from + log[from..].find(words.as_str()).unwrap_or_else(|| panic!("нет {words:?} в {log}")));
+    click(&mut h, "ОК");
+    step(&mut h);
+    run(&mut h, Command::EffectsLog);
+    step(&mut h);
+    shot_of(&mut h, "эффекты-журнал");
+    close_text(&mut h);
+    assert!(h.query_by_label("MMEffect Log").is_none() && h.query_by_label("закрыть").is_none());
+
+    run(&mut h, Command::AboutEffects);
+    step(&mut h);
+    assert!(says(&h, "MikuMikuEffect ver0.37 in MikuMikuDance"));
+}
+
+/// Материал назван на языке программы, а безымянный — по номеру.
+#[test]
+fn materials_are_branches_of_their_object() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("ветки");
+    let mut h = mapping(&folder, Look::Legacy);
+    pick(&mut h, &[MODEL]);
+    edit(&mut h, PARTS);
+    shot_of(&mut h, "эффекты-ветки");
+    let parts: Vec<String> = ticks(&h).into_iter().map(|t| t.0).filter(|t| is_part(t)).collect();
+    let studio = h.state().studio();
+    let materials = &studio.project.models[0].asset.pmx.materials;
+    assert_eq!(parts.len(), materials.len());
+    for (i, (part, m)) in parts.iter().zip(materials).enumerate() {
+        let name = if m.name_en.is_empty() { format!("часть{i}") } else { m.name_en.clone() };
+        let sign = if i + 1 == materials.len() { "`--" } else { "|--" };
+        assert_eq!(*part, format!("{sign} {i}: {name}"));
+    }
+}
+
+/// Счётчик кадров стоит на своих местах: пока секунда не набралась — словами, потом синими знаками со светлой тенью.
+#[test]
+fn frames_are_counted_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("счётчик кадров");
+    let mut h = mapping(&folder, Look::Legacy);
+    click(&mut h, "отмена");
+    if !h.state().studio().project.settings.information {
+        run(&mut h, Command::Information);
+    }
+    step(&mut h);
+    let blue = |h: &mut Harness<App>, name: &str| {
+        shot_of(h, name);
+        let image = h.render().unwrap();
+        let found = image
+            .enumerate_pixels()
+            .filter(|(x, y, p)| (442..620).contains(x) && (680..722).contains(y) && p.0[2] > 200 && p.0[0] < 60 && p.0[1] < 60);
+        let columns: Vec<u32> = found.map(|(x, ..)| x - 442).collect();
+        (columns.iter().min().copied(), columns.iter().max().copied())
+    };
+    let words = blue(&mut h, "счётчик-слова");
+    assert!(words.0.is_some_and(|x| (25..50).contains(&x)), "{words:?}");
+    let begun = std::time::Instant::now();
+    while begun.elapsed().as_secs_f32() < 2.3 {
+        h.step();
+    }
+    let number = blue(&mut h, "счётчик-число");
+    assert!(number.0.is_some_and(|x| (15..50).contains(&x)) && number.1 < words.1 && number != words, "{number:?} {words:?}");
 }

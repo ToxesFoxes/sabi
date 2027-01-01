@@ -11,6 +11,7 @@ type Filter = (String, Vec<&'static str>);
 
 /// Окно MMD для одного рода файлов.
 struct Form {
+    /// Пустое — окно называет сама Windows.
     title: &'static str,
     filters: Vec<Filter>,
     /// Под каким именем помнится папка. `None` — окно каждый раз открывается в своей.
@@ -71,6 +72,10 @@ fn form(kind: &str, save: bool) -> Option<Form> {
             (title, one("Vocaloid Motion Data", "vmd"), Some("vmd"), "Motion")
         }
         ("vsq", _) => (t!("открыть VSQ"), one("vsq", "vsq"), None, "Vsq"),
+        // Окна MikuMikuEffect.
+        ("effect", _) => ("", one("fx", "fx"), None, ""),
+        ("emm", _) => ("", one("emm", "emm"), None, ""),
+        ("emd", _) => ("", one("emd", "emd"), None, ""),
         ("oni", _) => (t!("открыть файл"), one("oni", "oni"), None, ""),
         ("pmm", _) => {
             let title = if save { t!("сохранить файл") } else { t!("открыть файл") };
@@ -90,7 +95,10 @@ impl Form {
     }
 
     fn dialog(&self, settings: &Settings, home: &Path) -> FileDialog {
-        let mut dialog = FileDialog::new().set_title(self.title);
+        let mut dialog = FileDialog::new();
+        if !self.title.is_empty() {
+            dialog = dialog.set_title(self.title);
+        }
         for (name, extensions) in &self.filters {
             dialog = dialog.add_filter(name, extensions);
         }
@@ -122,8 +130,9 @@ impl App {
             return self.answer.take();
         }
         if let Some(form) = form(kind, false).filter(|_| self.is_legacy()) {
-            let path = form.dialog(&self.settings, &self.home).pick_file()?;
+            let path = self.begun(kind, form.dialog(&self.settings, &self.home)).pick_file()?;
             form.keep(&mut self.settings, &path);
+            self.keep_mapped(kind, &path);
             return Some(path);
         }
         let mut dialog = FileDialog::new().set_title(title).add_filter(title, extensions);
@@ -141,8 +150,10 @@ impl App {
             return self.answer.take();
         }
         if let Some(form) = form(kind, true).filter(|_| self.is_legacy()) {
-            let path = named(form.dialog(&self.settings, &self.home).save_file()?, form.filters[0].1[0]);
+            let path = self.begun(kind, form.dialog(&self.settings, &self.home)).save_file()?;
+            let path = named(path, form.filters[0].1[0]);
             form.keep(&mut self.settings, &path);
+            self.keep_mapped(kind, &path);
             return Some(path);
         }
         let mut dialog = FileDialog::new().set_title(title).set_file_name(name);
@@ -155,6 +166,36 @@ impl App {
         let path = named(dialog.save_file()?, extensions[0]);
         keep(&mut self.settings, kind, &path);
         Some(path)
+    }
+
+    /// Выбрать эффект. Тот, что уже стоит у всех выбранных строк, прежний вид, как MME, предлагает сразу.
+    pub(crate) fn pick_effect(&mut self, common: Option<&Path>) -> Option<PathBuf> {
+        if !self.headless
+            && self.is_legacy()
+            && let Some(common) = common
+            && let Some(form) = form("effect", false)
+        {
+            let dialog = form.dialog(&self.settings, &self.home);
+            let dialog = common.parent().filter(|f| f.is_dir()).map_or(dialog.clone(), |f| dialog.set_directory(f));
+            let path = dialog.set_file_name(crate::files::name(common)).pick_file()?;
+            self.keep_mapped("effect", &path);
+            return Some(path);
+        }
+        self.pick("effect", t!("назначить эффект"), &["fx", "fxsub"])
+    }
+
+    /// Окна эффектов открываются там, где их закрыли: до выхода из программы.
+    fn begun(&self, kind: &str, dialog: FileDialog) -> FileDialog {
+        match self.mapped.get(kind).filter(|f| f.is_dir()) {
+            Some(folder) => dialog.set_directory(folder),
+            None => dialog,
+        }
+    }
+
+    fn keep_mapped(&mut self, kind: &str, path: &Path) {
+        if let ("effect" | "emm" | "emd", Some(folder)) = (kind, path.parent()) {
+            self.mapped.insert(kind.to_owned(), folder.to_owned());
+        }
     }
 
     /// Указать файл вместо того, которого не нашёл проект.
@@ -188,7 +229,8 @@ fn named(mut path: PathBuf, extension: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    const KINDS: [&str; 11] = ["model", "accessory", "video", "back", "picture", "видео", "wav", "vpd", "vmd", "pmm", "vsq"];
+    const KINDS: [&str; 14] =
+        ["model", "accessory", "video", "back", "picture", "видео", "wav", "vpd", "vmd", "pmm", "vsq", "effect", "emm", "emd"];
 
     /// Вместо потерянного аксессуара берут только аксессуар, и ищут его там же, где обычный.
     #[test]
@@ -245,6 +287,12 @@ mod tests {
         }
         assert!(!form("picture", true).unwrap().filters[0].1.contains(&"tga"));
         assert!(form("back", false).unwrap().filters[0].1.contains(&"tga"));
+        // У окон эффектов вид файлов один и тот же, что бы ни делалось, и папка в настройках не остаётся.
+        for (kind, extension) in [("effect", "fx"), ("emm", "emm"), ("emd", "emd")] {
+            let form = form(kind, true).unwrap();
+            assert_eq!(form.filters[0], (format!("файлы {extension}(*.{extension})"), vec![extension]));
+            assert_eq!((form.filters.len(), form.kept, form.own), (2, None, ""));
+        }
         assert!(form("colors", false).is_none(), "окна не из MMD остаются нашими");
     }
 }

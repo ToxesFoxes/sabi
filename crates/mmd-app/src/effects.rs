@@ -33,6 +33,10 @@ pub struct Effects {
     pub changed: bool,
     /// Растёт, когда сцену меняют на другую: номера объектов там начинаются заново.
     pub scene: u32,
+    /// Ход работы с самого запуска, как его пишет MME.
+    pub log: String,
+    /// Видеокарта в журнале уже названа.
+    met: bool,
     #[cfg(windows)]
     pub(crate) live: crate::effect_frame::Live,
 }
@@ -54,10 +58,19 @@ impl Default for Effects {
             asides: BTreeMap::new(),
             changed: false,
             scene: 0,
+            log: "MikuMikuEffect  ver.0.37\n\n".to_owned(),
+            met: false,
             #[cfg(windows)]
             live: crate::effect_frame::Live::default(),
         }
     }
+}
+
+/// Имя эффекта из имени вида «модель[эффект.fx]»: так его ищет MME.
+fn named_inside(stem: &str) -> Option<String> {
+    let ends = stem.match_indices(".fx]").map(|m| m.0);
+    let mut names = ends.filter_map(|end| Some(&stem[stem[..end].rfind('[')? + 1..end]));
+    names.find(|name| !name.is_empty()).map(|name| format!("{name}.fx"))
 }
 
 /// Все объекты в порядке рисования.
@@ -87,8 +100,26 @@ impl Effects {
     pub fn forget(&mut self) {
         #[cfg(windows)]
         {
+            self.live.unload(|_| false);
+            self.keep_story();
             self.live = crate::effect_frame::Live::default();
         }
+    }
+
+    /// Назвать в журнале видеокарту: MME делает это при запуске, а мы — когда она впервые нужна.
+    #[cfg(windows)]
+    pub(crate) fn introduce(&mut self) {
+        if !std::mem::replace(&mut self.met, true)
+            && let Some(about) = pmx_effect::about_device()
+        {
+            self.log += &format!("{about}\n");
+        }
+    }
+
+    /// Дописать в журнал то, что случилось с эффектами.
+    #[cfg(windows)]
+    pub(crate) fn keep_story(&mut self) {
+        self.log += &std::mem::take(&mut self.live.story);
     }
 
     /// Назначен ли хоть один эффект: без них сцену рисует обычный вид.
@@ -116,14 +147,16 @@ impl Effects {
         }
     }
 
-    /// Эффекты нового объекта, как в MME: из `.emd` рядом с ним, иначе из одноимённого `.fx`.
+    /// Эффекты нового объекта, как в MME: из `.emd` рядом с ним, иначе из `.fx`, названного в скобках, иначе из
+    /// одноимённого `.fx`. Того, что в скобках, может и не быть: тогда об этом скажет загрузка.
     pub fn adopt(&mut self, id: Id, asset: &Asset) {
+        let stem = asset.path.file_stem().unwrap_or_default().to_string_lossy();
         let near = |extension: &str| Some(asset.path.with_extension(extension)).filter(|p| p.is_file());
         if let Some(path) = near("emd")
             && let Ok(bytes) = std::fs::read(&path)
         {
             take(&mut self.main, id, &pmx_effect::read_emd(&bytes), &path);
-        } else if let Some(path) = near("fx") {
+        } else if let Some(path) = named_inside(&stem).map(|name| asset.path.with_file_name(name)).or_else(|| near("fx")) {
             self.main.row_mut(&id, None).effect = Some(Some(path));
         }
     }
@@ -371,4 +404,20 @@ pub fn file_root(path: &Path, end: &Path) -> Option<PathBuf> {
     let same = tail.to_string_lossy().to_lowercase() == end.to_string_lossy().to_lowercase().replace('/', "\\")
         || tail.to_string_lossy().to_lowercase() == end.to_string_lossy().to_lowercase();
     same.then(|| path.ancestors().nth(count).map(Path::to_owned)).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named_inside;
+
+    #[test]
+    fn an_effect_is_named_in_brackets() {
+        let named = |stem| named_inside(stem);
+        assert_eq!(named("пол[зеркало.fx]").as_deref(), Some("зеркало.fx"));
+        assert_eq!(named("[a[b.fx] хвост").as_deref(), Some("b.fx"), "считается последняя скобка");
+        assert_eq!(named("a[.fx][c.fx]").as_deref(), Some("c.fx"), "пустое имя не годится");
+        for stem in ["пол", "пол[зеркало]", "пол.fx]", "пол[.fx]"] {
+            assert_eq!(named(stem), None, "{stem}");
+        }
+    }
 }

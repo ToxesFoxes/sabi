@@ -105,16 +105,7 @@ impl<'a> Sheet<'a> {
 
     /// Рамка с подписью в верхней кромке.
     pub fn group(&mut self, x: f32, y: f32, w: f32, h: f32, title: &str) {
-        let place = self.at(x, y, w, h);
-        let frame = place.with_min_y(place.top() + 7.0);
-        let painter = self.c.ui.painter();
-        painter.rect_stroke(frame, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        let text = painter.layout_no_wrap(title.to_owned(), theme::dialog(12.0), Color32::BLACK);
-        let at = place.min + vec2(9.0, 0.0);
-        let fill = Color32::from_gray(240);
-        let painter = self.c.ui.painter();
-        painter.rect_filled(Rect::from_min_size(at - vec2(2.0, 0.0), text.size() + vec2(4.0, 0.0)), 0.0, fill);
-        painter.galley(at, text, Color32::BLACK);
+        group(self.c.ui, self.at(x, y, w, h), title);
     }
 
     /// Список с одной выбранной строкой.
@@ -242,6 +233,17 @@ pub fn forget(ctx: &egui::Context, dialog: &Dialog) {
         Dialog::Toons => d.remove::<Vec<String>>(memory("картинки теней")),
         _ => {}
     });
+}
+
+/// Рамка с подписью в верхней кромке.
+pub fn group(ui: &Ui, place: Rect, title: &str) {
+    let frame = place.with_min_y(place.top() + 7.0);
+    let painter = ui.painter();
+    painter.rect_stroke(frame, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    let text = painter.layout_no_wrap(title.to_owned(), theme::dialog(12.0), Color32::BLACK);
+    let at = place.min + vec2(9.0, 0.0);
+    painter.rect_filled(Rect::from_min_size(at - vec2(2.0, 0.0), text.size() + vec2(4.0, 0.0)), 0.0, Color32::from_gray(240));
+    painter.galley(at, text, Color32::BLACK);
 }
 
 /// Рамка окна Windows: полоса с названием слева и крестиком справа. Возвращает, нажат ли крестик.
@@ -431,6 +433,8 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
         Dialog::Toons => toons(app, ui),
         Dialog::Missing(question) if app.is_legacy() && !question.missing.accessory => missing(app, ui, question),
         Dialog::Video(plan) if app.is_legacy() => crate::export::sheet(app, ui, plan),
+        Dialog::EffectLog if app.is_legacy() => crate::mapping::journal(app, ui),
+        Dialog::EffectCode(text) => crate::mapping::listing(ui, text),
         Dialog::Rig(rig) => crate::rig::show(app, ui, rig),
         _ => return None,
     })

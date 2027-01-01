@@ -250,7 +250,7 @@ fn a_picture_too_big_is_refused() {
 
 /// Файл, который бросили в окно.
 #[derive(Debug)]
-struct Dropped(PathBuf);
+pub(super) struct Dropped(pub PathBuf);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {

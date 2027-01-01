@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
-use pmx_effect::{Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
+use pmx_effect::{Check, Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
 
@@ -80,8 +80,10 @@ pub struct Live {
     last: f32,
     motion: f32,
     pub pointer: Pointer,
-    /// Сообщения, которые ещё не показаны.
-    pub news: Vec<String>,
+    /// Сообщения, которые ещё не показаны; у незагрузившегося эффекта — с его файлом.
+    pub news: Vec<(Option<PathBuf>, String)>,
+    /// Строки журнала, которых в нём ещё нет.
+    pub story: String,
     /// Картинка меняется сама, даже когда сцена стоит.
     pub moves: bool,
 }
@@ -108,6 +110,7 @@ impl Default for Live {
             motion: 0.0,
             pointer: Pointer::default(),
             news: Vec::new(),
+            story: String::new(),
             moves: false,
         }
     }
@@ -135,6 +138,8 @@ pub struct Scene<'a> {
     pub smooth: bool,
     /// Собирать изменившиеся эффекты заново.
     pub reload: bool,
+    /// Какие техники эффектов брать.
+    pub check: Check,
     pub options: PrepareOptions,
 }
 
@@ -198,6 +203,25 @@ impl Live {
         out.iter().map(|p| crate::i18n::dynamic(p)).collect()
     }
 
+    /// Собран ли эффект объекта.
+    pub fn is_loaded(&self, path: &Path, id: Id) -> bool {
+        self.effect(path, Some(id)).is_some()
+    }
+
+    /// Код эффекта объекта словами.
+    pub fn code(&self, path: &Path, id: Id) -> Option<String> {
+        self.engine.as_ref()?.disassemble(self.effect(path, Some(id))?)
+    }
+
+    /// Выбросить эффекты, которые больше никому не назначены.
+    pub fn unload(&mut self, used: impl Fn(&(PathBuf, Option<Id>)) -> bool) {
+        let mut gone: Vec<_> = self.loaded.extract_if(|key, _| !used(key)).filter(|(_, l)| l.effect.is_ok()).map(|(key, _)| key).collect();
+        gone.sort();
+        for (path, _) in gone {
+            self.story += &format!("Unload effect file: {}\n\n", path.display());
+        }
+    }
+
     /// Загрузить эффект, если его ещё нет или файл изменился.
     fn load(&mut self, path: &Path, id: Option<Id>, build: &Build) {
         let Some(engine) = &self.engine else { return };
@@ -208,8 +232,16 @@ impl Live {
         }
         sabi_ui::crash::note(format!("эффект {}", path.display()));
         let effect = engine.load(path);
-        if let Err(e) = &effect {
-            self.news.push(format!("{}\n{}", path.display(), crate::i18n::dynamic(e)));
+        if self.loaded.get(&key).is_some_and(|l| l.effect.is_ok()) {
+            self.story += &format!("Unload effect file: {}\n\n", path.display());
+        }
+        match &effect {
+            Ok(effect) => self.story += &effect.story,
+            Err(e) => {
+                let e = crate::i18n::dynamic(e);
+                self.story += &pmx_effect::failed(path, &e);
+                self.news.push((Some(path.to_owned()), e));
+            }
         }
         self.loaded.insert(key, Loaded { effect });
     }
@@ -283,10 +315,15 @@ impl Effects {
     /// Нарисовать сцену с эффектами: точки BGRA. `None` — рисовать обычным видом.
     pub fn render(&mut self, scene: &Scene, ctx: &egui::Context) -> Option<Vec<u8>> {
         self.live.moves = false;
+        if self.on && !self.any() {
+            self.live.unload(|_| false);
+            self.keep_story();
+        }
         if !self.any() || scene.shown.wireframe || self.live.failed.is_some() {
             return None;
         }
         if self.live.engine.is_none() {
+            self.introduce();
             match Compiler::shared().map_err(Failure::Problem).and_then(Engine::with) {
                 Ok(engine) => self.live.engine = Some(engine),
                 // Игра на весь экран забрала видеокарту: когда вернёт, эффекты появятся сами.
@@ -295,13 +332,18 @@ impl Effects {
                     return None;
                 }
                 Err(Failure::Problem(e)) => {
-                    self.live.news.push(crate::i18n::dynamic(&e));
+                    self.live.news.push((None, crate::i18n::dynamic(&e)));
                     self.live.failed = Some(e);
                     return None;
                 }
             }
         }
-        match self.draw(scene, ctx) {
+        if let Some(engine) = &mut self.live.engine {
+            engine.check = scene.check;
+        }
+        let drawn = self.draw(scene, ctx);
+        self.keep_story();
+        match drawn {
             Ok(pixels) => {
                 self.live.problem = None;
                 Some(pixels)
@@ -352,9 +394,16 @@ impl Effects {
             self.live.owners.insert(id, paths);
         }
         let aside = self.asides.values().flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
-        for path in aside.collect::<HashSet<_>>() {
-            self.live.load(&path, None, &build);
+        let aside: HashSet<PathBuf> = aside.collect();
+        for path in &aside {
+            self.live.load(path, None, &build);
         }
+        let owners = std::mem::take(&mut self.live.owners);
+        self.live.unload(|(path, id)| match id {
+            None => aside.contains(path) || owners.values().any(|paths| paths.contains(path)),
+            Some(id) => owners.get(id).is_some_and(|paths| paths.contains(path)),
+        });
+        self.live.owners = owners;
         self.live.building = build.compiler.left();
         Ok(())
     }
@@ -462,6 +511,7 @@ impl Effects {
                     paint,
                     scene: own,
                     control: &*controls[i],
+                    attached: None,
                 };
                 if let Some(a) = project.accessories.iter().find(|a| a.id == *id) {
                     return Object {
@@ -471,6 +521,9 @@ impl Effects {
                         additive: a.additive,
                         ground_shadow: a.now.shadow,
                         cast_shadow: a.now.shadow,
+                        attached: a.now.parent.and_then(|p| {
+                            Some((all.iter().position(|(id, _)| *id == p.model)?, scene.stage.bone(p).unwrap_or(Mat4::IDENTITY)))
+                        }),
                         ..base
                     };
                 }

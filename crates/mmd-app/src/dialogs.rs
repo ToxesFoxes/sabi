@@ -87,6 +87,8 @@ pub enum Dialog {
     Settings,
     Effects(Mapping),
     EffectLog,
+    /// Код эффекта словами.
+    EffectCode(String),
     /// Имя макета: новое или, если назван прежний макет, вместо прежнего.
     /// Имя макета или его удаление.
     Layout(layouts::Question),
@@ -155,6 +157,8 @@ impl Dialog {
             Dialog::Stretch(_) => t!("растянуть или сжать").into(),
             Dialog::Missing(q) if q.missing.accessory => t!("чтение файла").into(),
             Dialog::Missing(_) => t!("загрузка pmm").into(),
+            Dialog::Effects(_) => t!("назначение файлов эффектов").into(),
+            Dialog::EffectLog => "MMEffect Log".into(),
             _ => self.title(),
         }
     }
@@ -195,6 +199,7 @@ impl Dialog {
             Dialog::Settings => C::Settings.label().into(),
             Dialog::Effects(_) => C::EffectMapping.label().into(),
             Dialog::EffectLog => C::EffectsLog.label().into(),
+            Dialog::EffectCode(_) => t!("код эффекта").into(),
             Dialog::Layout(question) => layouts::heading::<crate::layouts::Dance>(question),
         }
     }
@@ -261,13 +266,15 @@ pub(crate) fn open_once(app: &mut App, ctx: &egui::Context, dialog: Dialog) {
 }
 
 /// Открыто ли в этом окне меню: тогда Esc закрывает его, а не окно.
-fn in_menu(ctx: &egui::Context, dialog: &Dialog) -> bool {
+pub(crate) fn in_menu(ctx: &egui::Context, dialog: &Dialog) -> bool {
     matches!(dialog, Dialog::Effects(_)) && egui::Popup::is_any_open(ctx)
 }
 
 /// Окна со списками растягиваются за край; число — размер, с которым они открываются.
-fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
+fn stretches(dialog: &Dialog, legacy: bool) -> Option<egui::Vec2> {
     match dialog {
+        Dialog::EffectLog if legacy => Some(vec2(482.0, 331.0)),
+        Dialog::EffectCode(_) => Some(vec2(482.0, 331.0)),
         Dialog::Effects(_) => Some(vec2(576.0, 408.0)),
         Dialog::EffectLog => Some(vec2(540.0, 340.0)),
         Dialog::Terms { .. } => Some(vec2(460.0, 420.0)),
@@ -321,12 +328,12 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         return apart(app, ctx, dialog, &title);
     }
     let mut window = egui::Window::new(&title)
-        .id(egui::Id::unique(("окно", if stretches(dialog).is_some() { 0 } else { index }, std::mem::discriminant(dialog))))
+        .id(egui::Id::unique(("окно", if stretches(dialog, legacy).is_some() { 0 } else { index }, std::mem::discriminant(dialog))))
         .collapsible(false)
         .resizable(false)
         .pivot(Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center());
-    if let Some(size) = stretches(dialog) {
+    if let Some(size) = stretches(dialog, legacy) {
         let room = ctx.content_rect().shrink(12.0);
         window = window.resizable(true).default_size(size.min(room.size())).min_size(size.min(vec2(300.0, 160.0))).max_size(room.size());
     }
@@ -388,7 +395,7 @@ fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -
     let id = egui::Id::unique(("окно", std::mem::discriminant(dialog)));
     let fill = egui::Frame::NONE.fill(egui::Color32::from_gray(240));
     let mut window = sabi_ui::pane::Window::new(title).id(id).open(&mut stay).dialog().frame(fill).resizable(false);
-    if let Some(size) = stretches(dialog) {
+    if let Some(size) = stretches(dialog, app.is_legacy()) {
         window = window.resizable(true).default_size(size);
     }
     window.show(ctx, |ui| {
@@ -401,7 +408,7 @@ fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -
     if !(keep && stay) {
         refuse(app, ctx, dialog);
         crate::sheets::forget(ctx, dialog);
-        if stretches(dialog).is_none() {
+        if stretches(dialog, app.is_legacy()).is_none() {
             sabi_ui::pane::forget(ctx, id);
         }
         ctx.request_repaint();
@@ -420,6 +427,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             crate::mapping::log(app, ui);
             true
         }
+        Dialog::EffectCode(text) => crate::mapping::listing(ui, text),
         Dialog::Message(text) => {
             ui.set_max_width(460.0);
             ui.label(text.as_str());

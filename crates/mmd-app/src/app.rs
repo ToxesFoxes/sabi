@@ -24,7 +24,7 @@ use crate::view::View;
 pub const APP_NAME: &str = "Sabi Dance";
 
 /// Заголовок сообщений об эффектах: в MMD их показывает MME.
-const MME: &str = "MikuMikuEffect";
+pub(crate) const MME: &str = "MikuMikuEffect";
 
 /// Параметры запуска.
 #[derive(Default)]
@@ -126,6 +126,10 @@ pub struct App {
     /// Сколько секунд держат стрелку.
     pub(crate) holding: f32,
     pub(crate) fps: f32,
+    /// Счётчик кадров прежнего вида.
+    pub(crate) beat: crate::view::Beat,
+    /// Где окно назначений открывало файлы в последний раз: MME помнит это, пока работает.
+    pub(crate) mapped: std::collections::HashMap<String, PathBuf>,
     /// Окно закрывается после вопроса о несохранённом.
     pub(crate) leaving: bool,
     /// Модель доработали, но в файл не записали.
@@ -202,6 +206,8 @@ impl App {
             jump: true,
             holding: 0.0,
             fps: 0.0,
+            beat: Default::default(),
+            mapped: Default::default(),
             leaving: false,
             enhanced: false,
             toons: Default::default(),
@@ -453,6 +459,7 @@ impl App {
                 }
                 let emm = path.with_extension("emm");
                 if emm.is_file() {
+                    self.effects.log += &format!("AutoLoading: {}\n\n", emm.display());
                     self.read_effects(&emm);
                 }
                 // После эффектов: с ними крупные картинки обычному виду не нужны.
@@ -745,7 +752,7 @@ impl App {
                 Ok(Order::Object) => return true,
                 Ok(Order::After) => t!("Эффект после кадра назначить нельзя: {}", file),
                 Ok(Order::Before) => t!("Эффект до кадра назначить нельзя: {}", file),
-                Err(e) => format!("{}\n{file}\n\n{}", t!("Не удалось загрузить файл эффекта:"), crate::i18n::dynamic(&e)),
+                Err(e) => unloaded(path, &crate::i18n::dynamic(&e)),
             };
             self.inform(MME, refusal);
             return false;
@@ -822,12 +829,23 @@ impl App {
                 wait: self.writing,
                 smooth: self.settings.antialias,
                 reload: self.settings.effects_reload,
+                check: match (self.is_legacy(), self.settings.effects_unchecked) {
+                    (false, _) => pmx_effect::Check::Any,
+                    (true, false) => pmx_effect::Check::Device,
+                    (true, true) => pmx_effect::Check::Shaders,
+                },
                 options: self.options(),
             };
 
             let pixels = self.effects.render(&scene, ctx);
             let news = std::mem::take(&mut self.effects.live.news);
-            news.into_iter().for_each(|text| self.fail(text));
+            for (path, text) in news {
+                match path {
+                    Some(path) if self.is_legacy() => self.inform(MME, unloaded(&path, &text)),
+                    Some(path) => self.fail(format!("{}\n{text}", path.display())),
+                    None => self.fail(text),
+                }
+            }
             if self.effects.live.moves {
                 ctx.request_repaint();
             }
@@ -868,6 +886,11 @@ impl App {
     /// Наибольшая сторона картинок моделей у обычного вида.
     pub fn largest_picture(&self) -> u32 {
         self.cast.largest_picture()
+    }
+
+    /// Журнал MME прежнего вида.
+    pub fn effect_log(&self) -> &str {
+        &self.effects.log
     }
 
     pub fn effect_problems(&self) -> Vec<String> {
@@ -955,6 +978,7 @@ impl App {
         let now = Instant::now();
         let real = now.duration_since(self.last).as_secs_f32();
         self.last = now;
+        self.beat.step(real);
         self.fps += (1.0 / real.max(1e-3) - self.fps) * 0.1;
         let Some(play) = &self.play else { return real.min(0.1) };
         let frame = play.from + play.since.elapsed().as_secs_f32() * FPS;
@@ -1204,6 +1228,10 @@ impl App {
         }
         let mut pressed: Vec<Command> = Vec::new();
         let legacy = self.is_legacy();
+        // Буквы открытого меню окна эффектов выбирают его пункты.
+        if legacy && self.dialogs.iter().any(|d| crate::dialogs::in_menu(ctx, d)) {
+            return;
+        }
         if legacy {
             self.hold_arrows(ctx);
         }
@@ -1259,7 +1287,9 @@ impl App {
     pub(crate) fn drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         if self.is_legacy() {
-            self.dropped.extend(dropped);
+            if !crate::mapping::catches(self, ctx) {
+                self.dropped.extend(dropped);
+            }
             return self.next_dropped(ctx);
         }
         for path in dropped {
@@ -1425,12 +1455,20 @@ impl eframe::App for App {
             self.save_settings();
         }
 
-        // Окно перерисовывается само, только пока что-то движется.
-        if self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
-            let limit = self.studio.project.settings.fps_limit.filter(|_| self.play.is_some());
+        // Счётчик кадров MMD идёт, и когда ничего не движется: кадры он рисует всегда.
+        let counted = self.is_legacy() && self.studio.project.settings.information && !self.settings.save_cpu && !self.headless;
+        // Остальное время окно перерисовывается само, только пока что-то движется.
+        if counted || self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
+            let limit = self.studio.project.settings.fps_limit.filter(|_| counted || self.play.is_some());
             ctx.request_repaint_after(limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32)));
         }
     }
+}
+
+/// Как MME говорит об эффекте, который не загрузился.
+#[cfg(windows)]
+fn unloaded(path: &Path, error: &str) -> String {
+    format!("{}\n{}\n\n{error}", t!("Не удалось загрузить файл эффекта:"), path.display())
 }
 
 /// Сколько точек на пиксель: сглаживание у MMD либо есть, либо нет.

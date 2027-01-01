@@ -36,6 +36,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
 - The effect mapping window works on the scene itself, as in MikuMikuEffect: every change is seen at once, "Apply" makes it final and "Cancel" brings back the rest. There is one such window; its Edit menu also opens with the right button, a tick changes every selected line, and a material can be shown while its model is hidden.
 - Effects of the whole picture and broken files can no longer be assigned to an object, and opening a mapping tells which objects it does not mention and which effect files are missing. Mappings of a model remember what is shown and hidden.
+- The mapping window has the menus, group of buttons, tree of materials and file windows of MikuMikuEffect: letters choose menu items, a dropped `.fx` goes to the selected lines and a dropped `.emm` is opened, and a model mapping can be opened for several objects. The Tool menu disassembles an effect and skips the check by the graphics card.
+- The effect log tells everything since the start, as in MikuMikuEffect: the graphics card, every loaded and unloaded effect, textures and errors. An effect that fails to load is reported in a message. The frame counter shows whole seconds, in the place and colours of MikuMikuDance.
+- An effect named in brackets in a file name, such as `floor[mirror.fx].x`, is assigned by itself, and effects learn the model and bone their accessory is attached to (`(AttachedModel)`, `(AttachedBone)`).
 
 ## 0.1.1 — 2026-12-30
 

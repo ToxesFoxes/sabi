@@ -727,6 +727,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::EffectsRefresh => app.effects.forget(),
         C::DebugArchive => app.desk.begin(ctx),
         C::EffectsLog => crate::dialogs::open_once(app, ctx, Dialog::EffectLog),
+        C::AboutEffects if legacy => {
+            app.inform(t!("о MikuMikuEffect"), "MikuMikuEffect ver0.37 in MikuMikuDance\n(by 舞力介入Ｐ)");
+        }
         C::AboutEffects => app.dialogs.push(Dialog::Message(
             t!("Эффекты MikuMikuEffect рисует Direct3D 9, как в MMD: подходят те же файлы .fx.\nАксессуар или модель с одноимённым .fx рядом получает его сразу. Назначения хранятся в файле .emm рядом с проектом, для одной модели — в .emd рядом с ней.").into(),
         )),

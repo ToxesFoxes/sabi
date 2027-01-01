@@ -730,6 +730,58 @@ fn pick(app: &mut App, lens: &Lens, rect: Rect, at: Pos2, add: bool) {
     }
 }
 
+/// Счётчик кадров MMD: сколько их было за последнюю полную секунду.
+#[derive(Default)]
+pub(crate) struct Beat {
+    passed: f32,
+    count: u32,
+    shown: u32,
+}
+
+impl Beat {
+    /// Ещё один кадр; `passed` — секунды с прошлого.
+    pub(crate) fn step(&mut self, passed: f32) {
+        self.passed += passed;
+        if self.passed > 1.0 {
+            // Чуть недобранные 30 и 60 MMD округляет.
+            self.shown = match self.count.saturating_sub(1) {
+                29 => 30,
+                59 => 60,
+                count => count,
+            };
+            (self.passed, self.count) = (0.0, 0);
+        }
+        self.count += 1;
+    }
+
+    /// Три места под число. `None` — за секунду не набралось и кадра, `idle` — кадры рисуются только по надобности.
+    fn text(&self, idle: bool) -> Option<String> {
+        match self.shown {
+            0 => None,
+            _ if idle => Some(" --".to_owned()),
+            shown => Some(format!("{shown:>3}")),
+        }
+    }
+}
+
+/// Синяя надпись на светлой тени; каждой цифре отведено 12 точек.
+fn counter(painter: &egui::Painter, rect: Rect, k: f32, number: Option<String>) {
+    let mut parts: Vec<(f32, String)> = Vec::new();
+    match number {
+        None => parts.push((30.0, t!("1fps или меньше").to_owned())),
+        Some(number) => {
+            parts.extend(number.chars().enumerate().filter(|(_, c)| *c != ' ').map(|(i, c)| (15.0 + 12.0 * i as f32, c.to_string())));
+            parts.push((15.0 + 12.0 * number.len() as f32 + 4.0, "fps".to_owned()));
+        }
+    }
+    for (shift, color) in [(2.0, Color32::from_gray(0xE0)), (0.0, Color32::from_rgb(0, 0, 255))] {
+        for (x, text) in &parts {
+            let place = rect.left_bottom() + vec2(x + shift, shift - 19.0) * k;
+            painter.text(place, Align2::LEFT_CENTER, text, theme::classic_bold(20.0 * k), color);
+        }
+    }
+}
+
 fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
     let painter = ui.painter_at(rect);
     let playing = app.play.is_some();
@@ -740,7 +792,9 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
         bodies(app, &painter, rect, lens);
     }
     let k = grade(app, rect);
-    if settings.information {
+    if settings.information && app.is_legacy() {
+        counter(&painter, rect, k, app.beat.text(app.settings.save_cpu && !playing));
+    } else if settings.information {
         let text = format!("{:.0}fps", app.fps);
         painter.text(
             rect.left_bottom() + vec2(27.0, -19.0) * k,
@@ -1152,4 +1206,27 @@ pub fn separate(app: &mut App, ctx: &egui::Context) {
             app.view.separate = false;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Beat;
+
+    /// Число меняется раз в секунду, а недобранные до 30 и 60 округляются.
+    #[test]
+    fn frames_are_counted_by_whole_seconds() {
+        let mut beat = Beat::default();
+        assert_eq!(beat.text(false), None);
+        let run = |beat: &mut Beat, fps: f32, seconds: f32| (0..(fps * seconds) as u32).for_each(|_| beat.step(1.0 / fps));
+        run(&mut beat, 59.5, 0.9);
+        assert_eq!(beat.text(true), None, "секунда ещё не прошла");
+        run(&mut beat, 59.5, 2.0);
+        assert_eq!(beat.text(false).as_deref(), Some(" 60"));
+        assert_eq!(beat.text(true).as_deref(), Some(" --"));
+        run(&mut beat, 144.5, 2.5);
+        assert_eq!(beat.text(false).as_deref(), Some("144"));
+        beat.step(1.5);
+        beat.step(1.5);
+        assert_eq!(beat.text(true), None, "и без экономии, и с ней");
+    }
 }
