@@ -8,7 +8,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ### Legacy look
 
-- In English and Japanese the captions are those of MikuMikuDance itself: window titles, panels, buttons, lists, the timeline and messages. The outside parent window says "OP register", "frame register", "subject bone", "target model" and "target bone". Plain misspellings of the original stay corrected.
+- In English and Japanese the captions are those of MikuMikuDance itself: window titles, panels, buttons, lists, the timeline and messages. The outside parent window says "OP register", "frame register", "subject bone", "target model" and "target bone". Misspellings of the original that were already corrected stay corrected.
 - The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
 - A project keeps the folded panels, the first visible frame, the last edited model and the chosen accessory, as in MikuMikuDance, and returns gravity that was changed but not registered.
 - A motion made for another model is asked about, by its exact model name; a motion of a model with a long name, which VMD files cut, is no longer taken for a foreign one; a pose keeps bones only and is signed with the name of the model; camera motions of the oldest VMD files open; saving a motion with only gravity or accessory keys selected asks to select keys.
