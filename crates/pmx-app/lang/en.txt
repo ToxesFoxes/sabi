@@ -3326,7 +3326,6 @@ V:Вершина = V:Vertex
 Верёвка : Мягкий = Rope : Soft
 Верёвка : Твёрдый = Rope : Hard
 W=1.0 фикс = Fix W=1.0
-Без веса = No weight
 Ближняя граница = Near limit
 Вернуться к начальному состоянию = Back to the initial state
 Вершины и Нормали = Vertices and normals
@@ -3543,7 +3542,6 @@ W=1.0 фикс = Fix W=1.0
 Размытие = Blur
 Порог видим : = Margin:
 Порог видимости = Shadow margin
-Сила тени = Shadow strength
 Сила размытия = Blur strength
 Собственная = Self
 Сила собственной тени = Self shadow strength
@@ -4324,3 +4322,5 @@ Shift+: Выб кость = Shift+: Pick bone
 Mip-текстуры и анизотропная фильтрация включаются. = Turning mipmapping and anisotropic filtering ON.
 Mip-текстуры и анизотропная фильтрация выключаются. = Turning mipmapping and anisotropic filtering OFF.
 Сбросить настройки отображения? = Reset the display settings?
+Вершины с весом = No weight
+Тёмная сила^^ = Shadow strength

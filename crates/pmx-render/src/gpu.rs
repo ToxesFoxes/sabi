@@ -462,6 +462,8 @@ pub struct Renderer {
     bone_beams: wgpu::RenderPipeline,
     bone_icons: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
+    /// Рёбра граней, повёрнутых к камере, и рёбра двусторонних: для `Classic::facing_wire`.
+    facing_wire: Option<[wgpu::RenderPipeline; 2]>,
     normals: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     /// Тень на полу, которая красит каждый пиксель один раз: её можно делать прозрачной.
@@ -473,6 +475,8 @@ pub struct Renderer {
     picture: wgpu::RenderPipeline,
     picture_layout: wgpu::BindGroupLayout,
     depth_only: wgpu::RenderPipeline,
+    /// То же одними рёбрами: граней, повёрнутых к камере, и двусторонних.
+    hollow_depth: Option<[wgpu::RenderPipeline; 2]>,
     floor: wgpu::RenderPipeline,
     floor_buffer: wgpu::Buffer,
     shadow_map: wgpu::TextureView,
@@ -858,6 +862,26 @@ impl Renderer {
             wipe: false,
             hollow: false,
         });
+        let sides = |label, vertex, fragment| {
+            [Some(wgpu::Face::Back), None].map(|cull| {
+                pipeline(Spec {
+                    label,
+                    layout: &line_layout,
+                    vertex,
+                    fragment,
+                    buffers: &mesh_buffers,
+                    topology: triangles,
+                    cull,
+                    depth_test: true,
+                    additive: false,
+                    once: false,
+                    wipe: false,
+                    hollow: true,
+                })
+            })
+        };
+        let facing_wire = hollow.then(|| sides("рёбра повёрнутых к камере граней", "vs_wire", "fs_line"));
+        let hollow_depth = hollow.then(|| sides("глубина рёбер", "vs_flat", "fs_nothing"));
         let normals = pipeline(Spec {
             label: "нормали",
             layout: &line_layout,
@@ -1056,6 +1080,8 @@ impl Renderer {
             flat,
             additive,
             painted_wires,
+            facing_wire,
+            hollow_depth,
             edge,
             hollow_edge,
             lines,
@@ -1672,9 +1698,10 @@ impl Renderer {
             pass.set_bind_group(1, group, &[]);
             pass.draw(0..3, 0..1);
             if let Some(model) = model {
-                pass.set_pipeline(&self.depth_only);
                 bind_mesh(&mut pass, model);
-                for (_, _, range) in &parts {
+                let hollow = self.hollow_depth.as_ref().filter(|_| settings.classic.is_some_and(|c| c.colored_wire));
+                for (_, m, range) in &parts {
+                    pass.set_pipeline(hollow.map_or(&self.depth_only, |sides| &sides[usize::from(m.double_sided)]));
                     pass.draw_indexed(range.clone(), 0, 0..1);
                 }
             }
@@ -1710,19 +1737,26 @@ impl Renderer {
         // по прозрачности — так же, как это делает MMD.
         bind_mesh(&mut pass, model);
         pass.set_bind_group(2, group.unwrap_or(&self.shadow_bind_group), &[]);
-        for (_, m, range) in parts.iter().filter(|_| own_surface && !settings.hide_surface) {
+        // Цветная сетка — та же поверхность, но без заливки: изнанка видна только у двусторонних материалов.
+        let colored_wire = own_surface && settings.classic.is_some_and(|c| c.colored_wire);
+        let painted = self.painted_wires.as_ref().filter(|_| colored_wire).map(|wires| &wires[0]);
+        let filled = (own_surface && !settings.hide_surface).then_some(&self.surface);
+        for (surface, (_, m, range)) in painted.or(filled).into_iter().flat_map(|surface| parts.iter().map(move |part| (surface, part))) {
             if settings.classic.is_some() && m.double_sided && matches!(m.strokes, StrokesGpu::Faces) {
                 pass.set_bind_group(1, &m.bind_group, &[]);
-                for side in [&self.surface.cull, &self.surface.back] {
+                for side in [&surface.cull, &surface.back] {
                     pass.set_pipeline(side);
                     pass.draw_indexed(range.clone(), 0, 0..1);
                 }
                 continue;
             }
-            self.surface.draw(&mut pass, model, m, range.clone(), false);
+            // Линии и точки сеткой не становятся.
+            let surface = if matches!(m.strokes, StrokesGpu::Faces) { surface } else { &self.surface };
+            surface.draw(&mut pass, model, m, range.clone(), false);
         }
 
-        if settings.classic.is_some_and(|c| c.colored_wire)
+        if colored_wire
+            && painted.is_none()
             && let Some((buffer, _)) = &model.wire
         {
             pass.set_pipeline(&self.surface.lines);
@@ -1763,7 +1797,23 @@ impl Renderer {
             }
         }
 
-        if settings.show_wire
+        if let Some(sides) = self.facing_wire.as_ref().filter(|_| settings.show_wire && settings.classic.is_some_and(|c| c.facing_wire)) {
+            for (_, m, range) in &parts {
+                match &m.strokes {
+                    StrokesGpu::Faces => {
+                        pass.set_pipeline(&sides[usize::from(m.double_sided)]);
+                        pass.draw_indexed(range.clone(), 0, 0..1);
+                    }
+                    StrokesGpu::Lines(buffer, count) => {
+                        pass.set_pipeline(&self.wire);
+                        pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*count, 0, 0..1);
+                        pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    StrokesGpu::Points(_) => {}
+                }
+            }
+        } else if settings.show_wire
             && let Some((buffer, count)) = &model.wire
         {
             pass.set_pipeline(&self.wire);
@@ -1876,7 +1926,7 @@ impl Renderer {
         }
         if classic.faces && old.faces.count > 0 {
             wipe(pass);
-            pass.set_pipeline(&self.heat);
+            pass.set_pipeline(&self.old_heat);
             old.faces.draw(pass);
         }
         pass.set_pipeline(&self.points_overlay);

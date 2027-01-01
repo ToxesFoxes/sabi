@@ -567,6 +567,7 @@ impl Effects {
             shadow: light.sun,
             ground_shadow: light.ground,
             smooth: scene.smooth,
+            wireframe: false,
             late,
             edges: scene.shown.finish,
             ghost: scene.shown.bare(),

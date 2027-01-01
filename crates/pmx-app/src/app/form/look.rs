@@ -115,7 +115,7 @@ impl App {
             if let Some(v) = f.num(t!("Порог видимости"), 188.0, 42.0, 47.0, s.margin * 1000.0) {
                 s.margin = v * 0.001;
             }
-            f.group(10.0, 67.0, 242.0, 129.0, t!("Сила тени"));
+            f.group(10.0, 67.0, 242.0, 129.0, t!("Тёмная сила^^"));
             let two = |v: f32| format!("{v:.2}");
             for (y, title, name, value, most, text) in [
                 (87.0, t!("Сила"), t!("Сила размытия"), &mut s.spread, 100.0, (|v| format!("{v:.0}")) as fn(f32) -> String),
@@ -397,7 +397,7 @@ impl App {
             }
         }
         if f.press(168.0, 252.0, 49.0, 23.0, t!("Настр")) {
-            self.form.look.shadow = true;
+            self.form.look.shadow ^= true;
         }
         f.group(12.0, 291.0, 211.0, 69.0, t!("Отображение вершин"));
         for (x, y, w, title, flag) in [
@@ -538,9 +538,16 @@ fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
         (117.0, 242.0, t!("Выдел:"), t!("Цвет выбранной привязки"), &mut old.joint_color),
         (25.0, 299.0, t!("Полиг:"), t!("Цвет выбранных полигонов"), &mut old.face_color),
         (122.0, 299.0, t!("Сетка:"), t!("Цвет рёбер"), &mut d.wire_color),
-        (117.0, 330.0, t!("Без веса"), t!("Цвет вершин без веса"), &mut old.none_color),
+        (117.0, 330.0, "", t!("Цвет вершин без веса"), &mut old.none_color),
     ] {
         f.label(x, y + 6.0, 55.0, title);
         f.paint(name, if x < 100.0 { 72.0 } else { 172.0 }, y, 41.0, 25.0, color);
+    }
+    // Подпись у этого цвета в PMX Editor перепутана: он — для вершин без веса.
+    let title = t!("Вершины с весом");
+    let lines: Vec<&str> = title.split_once(' ').map_or(vec![title], |(first, rest)| vec![first, rest]);
+    for (n, line) in (0..).zip(&lines) {
+        let middle = (25.0 - 12.0 * lines.len() as f32) * 0.5;
+        f.write(f.at(125.0, 330.0 + middle + 12.0 * n as f32, 45.0, 12.0), line, Align2::CENTER_CENTER, 11.5);
     }
 }

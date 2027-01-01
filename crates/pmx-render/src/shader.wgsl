@@ -605,11 +605,17 @@ fn vs_bone_beam(in: BoneIn, @builtin(vertex_index) corner: u32) -> BoneOut {
     out.rim = in.rim;
     var a = g.view_proj * vec4<f32>(in.head, 1.0);
     var b = g.view_proj * vec4<f32>(in.tail, 1.0);
-    if a.z <= 0.0 && b.z <= 0.0 {
+    if a.z <= 0.0 && b.z <= 0.0 && g.extra.w < 0.5 {
         return out;
     }
-    // Конец за спиной камеры подтягивается к ближней плоскости.
-    if a.z <= 0.0 {
+    if g.extra.w > 0.5 {
+        // PMX Editor не рисует луч, если начало вне глубины кадра или хвост между глазом и ближней плоскостью.
+        // Хвост за спиной он проецирует как есть, на другую сторону экрана.
+        if a.z < 0.0 || a.z > a.w || b.z / b.w < 0.0 {
+            return out;
+        }
+    } else if a.z <= 0.0 {
+        // Конец за спиной камеры подтягивается к ближней плоскости.
         a = mix(a, b, a.z / (a.z - b.z) + 0.0001);
     } else if b.z <= 0.0 {
         b = mix(b, a, b.z / (b.z - a.z) + 0.0001);

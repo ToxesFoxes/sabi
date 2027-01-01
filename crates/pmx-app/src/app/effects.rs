@@ -529,7 +529,8 @@ impl App {
         {
             return None;
         }
-        let shown = !self.legacy() || matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::SolidWire);
+        let shown =
+            !self.legacy() || matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::Wire | OldMode::SolidWire);
         // Прежний вид собирает эффект сразу, как его включили, даже если сейчас он не виден: об ошибке говорят тогда же.
         let drawn = match self.load_effects(ui.ctx()) {
             Ok(()) if shown => self.draw_effects(ui, rect, size),
@@ -682,6 +683,8 @@ impl App {
             }
         });
         let show = *self.settings.show();
+        // Сеткой эффект рисует те же грани, только без заливки; тени на полу у неё нет.
+        let wireframe = legacy && show.old.mode == crate::settings::OldMode::Wire;
         let (pose, weights) = (shown.map(|s| s.0), shown.map(|s| &s.0.morph_weights));
         let part = |name: &str| {
             let Some(i) = pmx.bones.iter().position(|b| b.name == name) else {
@@ -746,8 +749,9 @@ impl App {
             light_direction: show.light.into(),
             light_color: show.light_color,
             shadow: show.self_shadow.then(|| Sun::around(show.light.into(), (min + max) * 0.5, min.distance(max).max(0.1) * 0.65)),
-            ground_shadow: (show.ground_shadow && self.camera.eye().y > 0.0).then_some([r, g, b, 1.0]),
+            ground_shadow: (show.ground_shadow && !wireframe && self.camera.eye().y > 0.0).then_some([r, g, b, 1.0]),
             smooth: true,
+            wireframe,
             late: false,
             edges: self.show_edges,
             ghost: false,

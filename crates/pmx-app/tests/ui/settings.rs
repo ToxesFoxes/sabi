@@ -328,6 +328,77 @@ fn resetting_the_display_asks_first() {
         assert_eq!((has(h, "<BackColor>-65536<"), has(h, "<ShowBody>true<"), has(h, "<GridSize>2<")), (left, left, left));
     }
     assert!((h.state().settings().old_display.old.shadow.margin - 0.005).abs() < 1e-6);
+    assert!(has(h, "<UVAWFix1>false<"), "«W1» сброс снимает, хотя программа начинает с поставленной");
+}
+
+/// «Настр» открывает окно тени и сама же его прячет.
+#[test]
+fn the_shadow_button_shows_and_hides_its_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("показ-тень");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры отображения…");
+    page(h, 3);
+    for shown in [true, false, true] {
+        // Окно тени ложится поверх кнопки: мышью до неё не достать.
+        h.get_by_label("Настр").click_accesskit();
+        h.run();
+        shot(h, if shown { "показ-тень" } else { "показ-тень-нет" });
+        assert_eq!(h.query_by_label("Порог видимости").is_some(), shown);
+    }
+}
+
+/// В режиме «Сетка» эффект рисует модель рёбрами, а в «Сетка2» его нет.
+#[test]
+#[cfg(windows)]
+fn an_effect_paints_the_coloured_wire() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("показ-эффект-сеткой");
+    let effect = fixture.dir.join("красный.fx");
+    let text = "float4x4 m : WORLDVIEWPROJECTION;
+        float4 vs(float4 p : POSITION) : POSITION { return mul(p, m); }
+        float4 ps() : COLOR { return float4(1, 0, 0, 1); }
+        technique Main < string MMDPass = \"object\"; > { pass P { VertexShader = compile vs_2_0 vs(); PixelShader = compile ps_2_0 ps(); } }";
+    fs::write(&effect, text).unwrap();
+    let file = fixture.dir.join("fx.xml");
+    fs::write(&file, pmx_app::FxInfo { enable: true, watch: false, edge: true, path: Some(effect) }.to_xml()).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    put(h, &[("ShowBone", "false"), ("ShowAxis", "false"), ("EdgeEnable", "false"), ("ShowState", "3")]);
+    h.step();
+    let red = |h: &mut Harness<'_, App>| {
+        let image = h.render().unwrap();
+        image.pixels().filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count()
+    };
+    // Красное есть и на кнопках.
+    let usual = red(h);
+    put(h, &[("ShowState", "0")]);
+    run(h, "Эффекты (.fx)…");
+    h.state_mut().load_fx(&file);
+    h.run();
+    press_now(h, "OK");
+    let mut filled = 0;
+    for _ in 0..400 {
+        h.step();
+        filled = red(h) - usual;
+        if filled > 1000 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(h.state().last_error().is_none(), "{:?}", h.state().last_error());
+    assert!(filled > 1000, "{filled}");
+    put(h, &[("ShowState", "2")]);
+    h.step();
+    shot(h, "показ-эффект-сеткой");
+    let wire = red(h) - usual;
+    assert!(wire > 50 && wire < filled / 4, "{wire} из {filled}");
+    put(h, &[("ShowState", "3")]);
+    h.step();
+    assert_eq!(red(h), usual);
 }
 
 /// Правая кнопка на подписи возвращает полю обычное число.

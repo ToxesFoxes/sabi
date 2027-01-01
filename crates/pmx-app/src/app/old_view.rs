@@ -1330,6 +1330,7 @@ impl App {
             faces: show.old.faces,
             uv: show.old.mode == OldMode::Uv,
             colored_wire: show.old.mode == OldMode::Wire,
+            facing_wire: show.old.mode != OldMode::EdgeWire,
             no_toon: show.old.toon == 0,
             steep_toon: show.old.toon == 2,
             shaded: !show.old.shaded,

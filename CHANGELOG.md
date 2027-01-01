@@ -137,6 +137,8 @@ Your version is shown in Help → About.
 - Legacy look: turning effects on makes the light brighter and turning them off brings the usual colour back, as in PMX Editor.
 - Legacy look: in the display settings numbers act on Enter with the limits of PMX Editor, a right click on a caption brings the usual number back, smoothing offers every sample count of the video card, and "Reset all" asks first. Without perspective the field of view is closed and the far limit follows "Z range".
 - Legacy look: rings of round bodies and anchors stand at equal heights, "Bone weight" keeps vertices bound with zero weight, and colours of anchors are read from `_data/ListItemColor/Anchor.txt` next to the program.
+- Legacy look: the wire modes and the selected faces no longer show through the model: only "Wire2" draws the edges of faces turned away from the camera. An effect is drawn in the "Wire" mode too.
+- Legacy look: bones that are only an IK target or take rotation from another bone have the icons of PMX Editor, the line of a bone that starts behind the camera is not drawn, and the button of the shadow settings hides their window too.
 
 ## 0.6.0 — 2026-12-28
 

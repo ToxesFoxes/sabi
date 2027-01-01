@@ -517,7 +517,9 @@ impl App {
         kinds.retain(|kind| old.is_none() || *kind == Tab::SoftBodies);
         use crate::settings::OldMode as M;
         let colored = old.is_some_and(|show| show.old.mode == M::Wire);
-        let wire = old.map_or(self.settings.show().wire, |show| show.old.mode.has_wire());
+        // Рёбра только повёрнутых к камере граней видеокарта рисует сама, по граням.
+        let own_wire = |mode: M| mode.has_wire() && (mode == M::EdgeWire || !self.renderer.paints_wires());
+        let wire = old.map_or(self.settings.show().wire, |show| own_wire(show.old.mode));
         self.sync_face_choice();
         let Some(model) = &mut self.model else { return };
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);

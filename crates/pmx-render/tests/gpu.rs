@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use mmd_format::pmx::{Material, MaterialFlags, Pmx, Toon, Vertex};
-use pmx_render::{Camera, FrameSettings, Guest, GuestView, Headless, Layer, ModelGpu, PrepareOptions, prepare};
+use pmx_render::bones::{BoneHandle, BoneKind};
+use pmx_render::{Camera, FrameSettings, Guest, GuestView, Headless, Layer, LineVertex, ModelGpu, PrepareOptions, prepare};
 
 const SIZE: u32 = 64;
 
@@ -756,6 +757,80 @@ fn the_old_outline_grows_as_the_camera_comes_closer() {
             s.classic.as_mut().unwrap().colored_wire = true;
         });
         assert!((0.3..3.0).contains(&wire), "у цветной сетки контур — только рёбра: {wire}");
+    }
+}
+
+/// Точки, где модель видна на чёрном.
+fn seen(gpu: &Headless, camera: &Camera, model: &ModelGpu, settings: &FrameSettings) -> usize {
+    gpu.render(SIZE, SIZE, camera, Some(model), settings).unwrap().as_chunks::<4>().0.iter().filter(|p| p[0] > 20).count()
+}
+
+/// Сетка прежнего вида: рёбра граней, отвёрнутых от камеры, видны только у двусторонних материалов и в «Сетка2».
+#[test]
+fn the_old_wire_hides_faces_turned_away() {
+    let Some(gpu) = gpu() else { return };
+    if !gpu.renderer.paints_wires() {
+        return;
+    }
+    let mut pmx = quad([1.0; 3]);
+    let edges = [[0, 1], [1, 2], [0, 2], [2, 3], [0, 3]];
+    let (front, mut back) = (camera(), camera());
+    back.look_from(180.0, 0.0);
+    let colored = || FrameSettings { hide_surface: true, ..old_settings(|c| c.colored_wire = true) };
+    let black = |facing| {
+        let wire_color = [1.0; 4];
+        FrameSettings { show_wire: true, hide_surface: true, wire_color, ..old_settings(|c| c.facing_wire = facing) }
+    };
+    for double_sided in [false, true] {
+        pmx.materials[0].flags.set(MaterialFlags::DOUBLE_SIDED, double_sided);
+        let mut model = load(&gpu, &pmx);
+        // Рёбра, заданные отдельно, нужны только «Сетка2».
+        gpu.renderer.set_wire(&gpu.device, &mut model, &edges);
+        for settings in [colored(), black(true)] {
+            let (near, away) = (seen(&gpu, &front, &model, &settings), seen(&gpu, &back, &model, &settings));
+            assert!((40..600).contains(&near), "{near}");
+            assert_eq!(away > 40, double_sided, "{away}");
+        }
+        assert!(seen(&gpu, &back, &model, &black(false)) > 40);
+    }
+}
+
+/// Выбранные грани дальней стороны сквозь модель не просвечивают.
+#[test]
+fn chosen_faces_turned_away_are_not_painted() {
+    let Some(gpu) = gpu() else { return };
+    let pmx = quad([0.0; 3]);
+    let mut model = load(&gpu, &pmx);
+    let faces: Vec<LineVertex> =
+        pmx.faces.iter().map(|v| LineVertex { position: pmx.vertices[*v as usize].position, color: [1.0, 0.0, 0.0, 1.0] }).collect();
+    gpu.renderer.set_classic(&gpu.device, &mut model, &Default::default(), &faces);
+    let settings = FrameSettings { hide_surface: true, show_edges: false, ..old_settings(|c| c.faces = true) };
+    let mut back = camera();
+    back.look_from(180.0, 0.0);
+    assert!(seen(&gpu, &camera(), &model, &settings) > 300);
+    assert_eq!(seen(&gpu, &back, &model, &settings), 0);
+}
+
+/// Луч кости прежнего вида: нет начала в кадре — нет и луча, а хвост за спиной камеры луча не отменяет.
+#[test]
+fn an_old_beam_needs_its_start_in_front_of_the_camera() {
+    let Some(gpu) = gpu() else { return };
+    let mut model = load(&gpu, &quad([0.0; 3]));
+    // Камера стоит в z = -30 и смотрит на +z.
+    let mut drawn = |head: f32, tail: f32, classic: bool| {
+        let at = |z: f32, x: f32| [x, 6.0, z].into();
+        let (head, tail) = (at(head, 0.5), Some(at(tail, 3.0)));
+        let bone = BoneHandle { bone: 0, kind: BoneKind::Rotate, head, tail, selected: true, moved: false };
+        gpu.renderer.set_bones(&gpu.device, &mut model, &[bone]);
+        let look = if classic { old_settings(|_| ()) } else { settings() };
+        let shown = FrameSettings { show_bones: true, hide_surface: true, show_edges: false, bone_size: 4.0, ..look };
+        seen(&gpu, &camera(), &model, &shown) > 20
+    };
+    for classic in [false, true] {
+        assert!(drawn(0.0, 0.0, classic), "{classic}");
+        assert!(drawn(-20.0, -40.0, classic), "хвост за спиной, {classic}");
+        assert_eq!(drawn(-40.0, -10.0, classic), !classic, "начало за спиной, {classic}");
+        assert!(!drawn(-40.0, -50.0, classic));
     }
 }
 

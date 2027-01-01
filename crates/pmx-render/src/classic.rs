@@ -37,8 +37,12 @@ pub struct Classic {
     pub uv: bool,
     /// Анкеры (задаются `Renderer::set_volumes`).
     pub volumes: bool,
-    /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`); контур — тоже рёбрами.
+    /// Вместо поверхности — рёбра её цветом; контур — тоже рёбрами. `Renderer::set_material_wire` нужен,
+    /// только если `Renderer::paints_wires` говорит «нет».
     pub colored_wire: bool,
+    /// Рёбра поверх поверхности видны только у граней, повёрнутых к камере, и у двусторонних материалов.
+    /// `Renderer::set_wire` для них нужен в том же случае.
+    pub facing_wire: bool,
     pub no_toon: bool,
     /// Toon «Тип 2»: светлого больше, переход резче.
     pub steep_toon: bool,

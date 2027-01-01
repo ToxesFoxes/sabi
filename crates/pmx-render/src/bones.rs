@@ -53,7 +53,7 @@ pub struct BoneView<'a> {
     pub moved: &'a [usize],
     /// Показывать и скрытые кости.
     pub hidden: bool,
-    /// Скрытая кость не видна и выбранная, как в PMX Editor.
+    /// Как в PMX Editor: скрытая кость не видна и выбранная, порядок — как в списке, значки — `classic_kinds`.
     pub strict: bool,
 }
 
@@ -91,6 +91,42 @@ pub fn bone_kinds(pmx: &Pmx) -> Vec<BoneKind> {
     kinds
 }
 
+/// Вид костей по правилам PMX Editor: цель IK своего значка не имеет, а кость, которая берёт вращение
+/// у другой, — кружок или квадрат, что бы ещё она ни умела.
+pub fn classic_kinds(pmx: &Pmx) -> Vec<BoneKind> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Target,
+        Link,
+    }
+    let mut parts = vec![None; pmx.bones.len()];
+    // Последняя цепочка главнее, а внутри неё звено главнее цели.
+    for ik in pmx.bones.iter().filter(|b| b.flags.contains(BoneFlags::IK)).map(|b| &b.ik) {
+        for (bone, part) in [(ik.target, Part::Target)].into_iter().chain(ik.links.iter().map(|link| (link.bone, Part::Link))) {
+            if let Some(slot) = usize::try_from(bone).ok().and_then(|i| parts.get_mut(i)) {
+                *slot = Some(part);
+            }
+        }
+    }
+    let kind = |(b, part): (&Bone, Option<Part>)| {
+        let own = if b.flags.contains(BoneFlags::MOVABLE) { BoneKind::Move } else { BoneKind::Rotate };
+        if !b.flags.contains(BoneFlags::VISIBLE) {
+            BoneKind::Hidden
+        } else if b.flags.contains(BoneFlags::IK) {
+            BoneKind::Ik
+        } else if let Some(part) = part {
+            if part == Part::Link { BoneKind::IkChain } else { own }
+        } else if b.flags.contains(BoneFlags::INHERIT_ROTATION) {
+            if b.layer == 0 || b.inherit_ratio != 1.0 { own } else { BoneKind::Rotate }
+        } else if b.flags.contains(BoneFlags::FIXED_AXIS) {
+            BoneKind::Twist
+        } else {
+            own
+        }
+    };
+    pmx.bones.iter().zip(parts).map(kind).collect()
+}
+
 /// Видимые кости. Рисуются по порядку: выбранные и IK идут последними, чтобы их
 /// не закрывали стоящие там же.
 pub fn bone_handles(pmx: &Pmx, view: &BoneView) -> Vec<BoneHandle> {
@@ -103,7 +139,8 @@ pub fn bone_handles(pmx: &Pmx, view: &BoneView) -> Vec<BoneHandle> {
     };
     let (chosen, moved) = (marks(view.selected), marks(view.moved));
     let mut handles: Vec<BoneHandle> = Vec::new();
-    for (i, (bone, kind)) in pmx.bones.iter().zip(bone_kinds(pmx)).enumerate() {
+    let kinds = if view.strict { classic_kinds(pmx) } else { bone_kinds(pmx) };
+    for (i, (bone, kind)) in pmx.bones.iter().zip(kinds).enumerate() {
         let selected = chosen[i];
         let head = place(i);
         if (kind == BoneKind::Hidden && !view.hidden && (view.strict || !selected)) || !head.is_finite() {
@@ -210,11 +247,43 @@ mod tests {
         pmx.bones.push(Bone { ik: pmx::Ik { target: 5, links, ..Default::default() }, ..bone([0.0; 3], shown | BoneFlags::IK) });
         use BoneKind::*;
         assert_eq!(bone_kinds(&pmx), [Rotate, Move, Twist, Hidden, IkChain, IkChain, Ik]);
+        // У PMX Editor цель IK — обычная кость.
+        assert_eq!(classic_kinds(&pmx), [Rotate, Move, Twist, Hidden, IkChain, Rotate, Ik]);
         // Скрытая кость видна по просьбе или когда выбрана.
         let count = |view: &BoneView| bone_handles(&pmx, view).len();
         assert_eq!(count(&BoneView::default()), 6);
         assert_eq!(count(&BoneView { hidden: true, ..BoneView::default() }), 7);
         assert_eq!(bone_handles(&pmx, &BoneView { selected: &[3], ..BoneView::default() }).last().map(|h| h.bone), Some(3));
+    }
+
+    #[test]
+    fn old_icons_follow_the_order_of_checks_of_pmx_editor() {
+        use BoneKind::*;
+        let (shown, turned) = (BoneFlags::VISIBLE, BoneFlags::VISIBLE | BoneFlags::INHERIT_ROTATION);
+        let (movable, axis) = (BoneFlags::MOVABLE, BoneFlags::FIXED_AXIS);
+        let mut pmx = Pmx::default();
+        for (flags, layer, inherit_ratio, kind) in [
+            (turned | movable, 0, 1.0, Move),
+            (turned | movable, 1, 0.5, Move),
+            (turned | movable, 1, 1.0, Rotate),
+            (turned | axis, 0, 1.0, Rotate),
+            (turned | axis, 1, 1.0, Rotate),
+            (shown | axis | movable, 1, 1.0, Twist),
+            (BoneFlags::INHERIT_ROTATION, 0, 1.0, Hidden),
+        ] {
+            pmx.bones = vec![Bone { layer, inherit_ratio, ..bone([0.0; 3], flags) }];
+            assert_eq!(classic_kinds(&pmx), [kind], "{flags:?} {layer} {inherit_ratio}");
+        }
+        // Кость 0 — звено первой цепочки и цель второй, кость 1 — наоборот, кость 2 в одной цепочке и то и другое.
+        let ik = |target, links: &[i32]| Bone {
+            ik: pmx::Ik { target, links: links.iter().map(|&bone| IkLink { bone, limit: None }).collect(), ..Default::default() },
+            ..bone([0.0; 3], shown | BoneFlags::IK)
+        };
+        pmx.bones = vec![bone([0.0; 3], shown | movable), bone([0.0; 3], shown), bone([0.0; 3], shown)];
+        pmx.bones.extend([ik(1, &[0]), ik(0, &[1, 2]), ik(2, &[2])]);
+        assert_eq!(classic_kinds(&pmx), [Move, IkChain, IkChain, Ik, Ik, Ik]);
+        let kinds = |strict| bone_handles(&pmx, &BoneView { strict, ..BoneView::default() }).iter().map(|h| h.kind).collect::<Vec<_>>();
+        assert_eq!((kinds(true)[0], kinds(false)[0]), (Move, IkChain));
     }
 
     #[test]
