@@ -48,6 +48,8 @@ pub struct Asset {
     pub groups: Vec<RowGroup>,
     /// Служебный первый морф PMD: в PMX его нет, но MMD считает его и ждёт в проекте.
     pub base: Option<String>,
+    /// Кости PMD на концах IK: в PMX они скрыты, а MMD показывает их в списках.
+    ends: Vec<usize>,
     /// Кость ведут тела физики.
     pub physical: Vec<bool>,
 }
@@ -89,15 +91,18 @@ impl Asset {
             return Ok(Self::new(path.to_owned(), xfile::read_accessory(&data, &name)?));
         }
         let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
-        let base = (opened.format == mmd_format::ModelFormat::Pmd)
-            .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok()?.morphs.first().map(|m| m.name.text()))
+        let pmd = (opened.format == mmd_format::ModelFormat::Pmd)
+            .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok())
             .flatten();
-        Ok(Self::with(path.to_owned(), opened.pmx, base))
+        let base = pmd.as_ref().and_then(|p| p.morphs.first()).map(|m| m.name.text());
+        let end = |b: &mmd_format::pmd::PmdBone| b.kind == mmd_format::pmd::kind::IK_TARGET;
+        let ends = pmd.iter().flat_map(|p| p.bones.iter().enumerate()).filter(|(_, b)| end(b)).map(|(i, _)| i).collect();
+        Ok(Self::with(path.to_owned(), opened.pmx, base, ends))
     }
 
     /// Та же модель с правками.
     pub fn changed(&self, pmx: Pmx) -> Arc<Self> {
-        Self::with(self.path.clone(), pmx, self.base.clone())
+        Self::with(self.path.clone(), pmx, self.base.clone(), self.ends.clone())
     }
 
     /// Файл X: MMD освещает его не так, как модели.
@@ -106,10 +111,10 @@ impl Asset {
     }
 
     pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {
-        Self::with(path, pmx, None)
+        Self::with(path, pmx, None, Vec::new())
     }
 
-    fn with(path: PathBuf, pmx: Pmx, base: Option<String>) -> Arc<Self> {
+    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, ends: Vec<usize>) -> Arc<Self> {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
@@ -154,6 +159,7 @@ impl Asset {
             morphs,
             groups,
             base,
+            ends,
             physical,
             path,
             pmx,
@@ -220,6 +226,11 @@ impl Asset {
     /// Папка модели: от неё считаются пути текстур.
     pub fn folder(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// Кости, которые MMD предлагает камере и аксессуару: скрытых среди них нет.
+    pub fn listed(&self) -> Vec<usize> {
+        (0..self.pmx.bones.len()).filter(|b| self.bone_flag(*b, BoneFlags::VISIBLE) || self.ends.contains(b)).collect()
     }
 
     pub fn bone_flag(&self, bone: usize, flag: BoneFlags) -> bool {

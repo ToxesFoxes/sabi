@@ -825,3 +825,30 @@ fn auto_smooths_after_the_first_frame_is_removed() {
     let key = s.model().unwrap().bones[0].get(4).unwrap().value;
     assert_eq!((key.position.x, key.curves[0]), (3.0, curve(STOP.1, STOP.0)));
 }
+
+#[test]
+fn bones_offered_to_the_camera_are_those_mmd_lists() {
+    use mmd_format::pmd::{from_pmx, kind};
+    let pmx = &asset().pmx;
+    let (mut pmd, _) = from_pmx(pmx).unwrap();
+    assert!(pmd.bones.len() >= 3);
+    // Конец IK в списке есть, а скрытая кость и кость с долей поворота — нет.
+    for (i, of) in [(0, kind::IK_TARGET), (1, kind::HIDDEN), (2, kind::INHERIT_RATIO)] {
+        pmd.bones[i].kind = of;
+    }
+    let path = std::env::temp_dir().join(format!("sabi_listed_{}.pmd", std::process::id()));
+    std::fs::write(&path, pmd.to_bytes()).unwrap();
+    let asset = Asset::load(&path);
+    std::fs::remove_file(&path).unwrap();
+    let listed = asset.unwrap().listed();
+    assert_eq!([0, 1, 2].map(|b| listed.contains(&b)), [true, false, false]);
+}
+
+#[test]
+fn the_shadow_range_is_not_cut() {
+    let mut shadow = ShadowValue::default();
+    for range in [8875.0, 12000.0, -500.0] {
+        shadow.set_range(range);
+        assert!((shadow.range() - range).abs() < 0.01, "{range}: {}", shadow.range());
+    }
+}

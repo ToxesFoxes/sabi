@@ -6,7 +6,7 @@ mod export;
 
 use crate::text::{Cursor, FixedText, FormatError, Sink};
 
-pub use convert::to_pmx;
+pub use convert::{kind, to_pmx};
 pub use export::from_pmx;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

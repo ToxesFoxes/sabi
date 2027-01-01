@@ -38,6 +38,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A cross of the curve is taken only by pressing on it, and the black lines from the corners are back. "copy", "paste" and "linear" of the curve are grey when MikuMikuDance greys them.
 - "paste" and "revers" of a pose select the bones they changed, "select all" and "unregisted" switch to "select", and "reset" treats the first bone and bones without a parent as MikuMikuDance does.
 - "reset" of the camera keeps the view angle, perspective and the followed bone. Following a model and putting an accessory on one start with its first bone.
+- Number fields of the panels behave as in MikuMikuDance: a click places the cursor and only Tab selects everything; what is typed is taken by Enter or by going to another field, Escape cancels nothing, and a click elsewhere drops it. Text is read up to the first wrong character, and the view angle, light and shadow range take any number.
+- Sliders of the old look move by a fifth of their length towards the pointer and repeat while the button is held; the thumb no longer jumps under the pointer. Facial weights have four digits and go by hundredths, and "<<" and ">>" go round in a circle.
+- The buttons X, Y, Z and "dist" beside the numbers set them to zero. "To model" without models offers to load one.
+- Hidden bones are not offered to the camera and accessories. A camera that stops following stands 20 in front of the bone, and the view buttons do not break a view led by the edited model.
 
 ## 0.1.1 — 2026-12-30
 

@@ -1053,6 +1053,10 @@ impl Mark<'_> {
 
 /// Поставить камеру с одной из сторон. При правке модели вид ещё и возвращается на место.
 pub fn side(app: &mut App, degrees: [f32; 2]) {
+    // Пока вид ведёт кость правимой модели, кнопки вида в MMD ничего не делают.
+    if app.play.is_none() && is_led(app) {
+        return;
+    }
     touch_camera(app);
     // Вид снизу у модели MMD ставит ближе прочих.
     let near = degrees[0] < 0.0 && app.is_legacy() && app.studio.target != Target::Stage;

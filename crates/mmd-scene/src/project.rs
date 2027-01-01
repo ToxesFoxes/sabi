@@ -155,12 +155,13 @@ impl Default for ShadowValue {
 }
 
 impl ShadowValue {
-    /// Число на панели, 0..=9999.
+    /// Число на панели; ползунок держит его в пределах 0..=9999.
     pub fn range(&self) -> f32 {
         10000.0 - self.distance * 100_000.0
     }
+    /// Пределов здесь нет: в поле MMD можно набрать любое число.
     pub fn set_range(&mut self, range: f32) {
-        self.distance = (10000.0 - range.clamp(0.0, 9999.0)) / 100_000.0;
+        self.distance = (10000.0 - range) / 100_000.0;
     }
 }
 

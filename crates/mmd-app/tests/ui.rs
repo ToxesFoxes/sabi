@@ -1363,7 +1363,7 @@ fn keys_of_the_old_look_walk_as_in_mmd() {
     }
     tap(&mut h, Modifiers::SHIFT, Key::Tab);
     assert_eq!(here(&h).as_deref(), Some("угол Z"));
-    tap(&mut h, Modifiers::NONE, Key::Escape);
+    tap(&mut h, Modifiers::NONE, Key::Enter);
     // У сцены стрелки ходят по строкам шкалы, а в круг чисел входит расстояние.
     run(&mut h, Command::ToStage);
     let row = |h: &Harness<App>| h.state().studio().stage_rows.clone();
@@ -1378,7 +1378,7 @@ fn keys_of_the_old_look_walk_as_in_mmd() {
     tap(&mut h, Modifiers::NONE, Key::Tab);
     assert_eq!(here(&h).as_deref(), Some("расстояние"));
     // Без поля Tab меняет модель и ни на какую кнопку не встаёт.
-    tap(&mut h, Modifiers::NONE, Key::Escape);
+    tap(&mut h, Modifiers::NONE, Key::Enter);
     tap(&mut h, Modifiers::NONE, Key::Tab);
     assert_eq!(here(&h), None);
     assert!(matches!(h.state().studio().target, Target::Model(_)));

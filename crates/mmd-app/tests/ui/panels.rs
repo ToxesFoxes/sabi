@@ -201,3 +201,357 @@ fn the_camera_is_reset_and_tied_as_in_mmd() {
     pick(&mut h, "на какой модели", "sample");
     assert_eq!(parent(&h), Some(root));
 }
+
+/// Нажать или отпустить левую кнопку мыши в этой точке.
+fn mouse(h: &mut Harness<App>, at: Pos2, pressed: bool) {
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    (0..3).for_each(|_| h.step());
+}
+
+fn tap(h: &mut Harness<App>, at: Pos2) {
+    rest(h);
+    mouse(h, at, true);
+    mouse(h, at, false);
+}
+
+fn box_of(h: &Harness<App>, field: &str) -> Rect {
+    h.get_by_role_and_label(Role::TextInput, field).rect()
+}
+
+fn shown(h: &Harness<App>, field: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, field).value().unwrap_or_default()
+}
+
+fn place(h: &Harness<App>) -> Vec3 {
+    h.state().studio().model().unwrap().now.bones[0].position
+}
+
+/// Набрать текст вместо прежнего и не уходить из поля.
+fn fill(h: &mut Harness<App>, field: &str, text: &str) {
+    let at = box_of(h, field).center();
+    tap(h, at);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.event(egui::Event::Text(text.to_owned()));
+    (0..2).for_each(|_| h.step());
+}
+
+fn strike(h: &mut Harness<App>, key: Key) {
+    h.key_press(key);
+    (0..3).for_each(|_| h.step());
+}
+
+#[test]
+fn numbers_are_read_and_left_as_in_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("поля чисел");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().select_bone(0, false);
+    h.step();
+    for (text, value) in [("12abc", 12.0), ("1,5", 1.0), (" -2.5", -2.5), ("буквы", 0.0), ("4", 4.0)] {
+        enter(&mut h, "место X", text);
+        assert_eq!(place(&h).x, value, "«{text}»");
+    }
+    fill(&mut h, "место X", "5");
+    h.key_press(Key::Backspace);
+    strike(&mut h, Key::Enter);
+    assert_eq!(place(&h).x, 0.0, "пустое поле — ноль");
+    // Escape ничего не отменяет и из поля не уводит.
+    fill(&mut h, "место X", "6");
+    strike(&mut h, Key::Escape);
+    assert_eq!((place(&h).x, shown(&h, "место X").as_str()), (0.0, "6"));
+    strike(&mut h, Key::Enter);
+    assert_eq!(place(&h).x, 6.0);
+    // Другое поле принимает набранное в прежнем, в какую бы сторону ни шли.
+    fill(&mut h, "место X", "7");
+    fill(&mut h, "место Y", "8");
+    assert_eq!(place(&h), Vec3::new(7.0, 0.0, 0.0));
+    let first = box_of(&h, "место X").center();
+    tap(&mut h, first);
+    assert_eq!(place(&h), Vec3::new(7.0, 8.0, 0.0));
+    // Щелчок мимо полей не принимает ничего.
+    fill(&mut h, "место X", "9");
+    let select = h.query_all_by_role_and_label(Role::Button, "выбор").next().unwrap().rect().center();
+    tap(&mut h, select);
+    h.step();
+    assert_eq!((place(&h).x, shown(&h, "место X").as_str()), (7.0, "7.00"));
+    // Кадр, набранный перед переходом в поле кости, не смешивает позы двух кадров.
+    run(&mut h, Command::Register);
+    fill(&mut h, "кадр", "20");
+    let first = box_of(&h, "место X").center();
+    tap(&mut h, first);
+    assert_eq!(h.state().studio().at(), 20);
+    enter(&mut h, "место X", "1");
+    run(&mut h, Command::Register);
+    fill(&mut h, "кадр", "0");
+    tap(&mut h, first);
+    strike(&mut h, Key::Enter);
+    assert_eq!((h.state().studio().at(), place(&h).x), (0, 7.0));
+}
+
+#[test]
+fn a_click_puts_the_cursor_and_tab_chooses_everything() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("курсор в поле");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().select_bone(0, false);
+    enter(&mut h, "место X", "5");
+    let end = box_of(&h, "место X").right_center() - vec2(1.0, 0.0);
+    tap(&mut h, end);
+    h.event(egui::Event::Text("9".to_owned()));
+    h.step();
+    assert_eq!(shown(&h, "место X"), "5.009");
+    strike(&mut h, Key::Tab);
+    h.event(egui::Event::Text("3".to_owned()));
+    h.step();
+    assert_eq!(shown(&h, "место Y"), "3", "после Tab набранное заменяет всё");
+    strike(&mut h, Key::Enter);
+    assert!((place(&h) - Vec3::new(5.009, 3.0, 0.0)).length() < 1e-4, "{}", place(&h));
+}
+
+#[test]
+fn letters_beside_numbers_reset_them() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("кнопки с буквами");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().select_bone(0, false);
+    enter(&mut h, "место X", "5");
+    enter(&mut h, "место Y", "6");
+    enter(&mut h, "угол Y", "30");
+    let m = h.state_mut().studio_mut().model_mut().unwrap();
+    m.now.changed.fill(false);
+    // Тянуть букву бесполезно.
+    let letter = h.get_by_role_and_label(Role::Button, "место X").rect().center();
+    pull(&mut h, letter, letter + vec2(40.0, 0.0));
+    assert_eq!(place(&h), Vec3::new(5.0, 6.0, 0.0));
+    click(&mut h, "место X");
+    assert_eq!(place(&h), Vec3::new(0.0, 6.0, 0.0));
+    assert!(h.state().studio().model().unwrap().now.changed[0]);
+    click(&mut h, "угол Y");
+    assert!(h.state().studio().model().unwrap().now.bones[0].rotation.is_near_identity());
+    run(&mut h, Command::Undo);
+    assert!(!h.state().studio().model().unwrap().now.bones[0].rotation.is_near_identity());
+    // Буквы MMD темнее наших прежних.
+    h.hover_at(pos2(5.0, 5.0));
+    h.step();
+    let picture = h.render().unwrap();
+    for (name, color) in [("место X", [150, 0, 0]), ("место Y", [0, 100, 0]), ("место Z", [0, 0, 150])] {
+        let r = h.get_by_role_and_label(Role::Button, name).rect().shrink(2.0);
+        let dots = (r.left() as u32..r.right() as u32).flat_map(|x| (r.top() as u32..r.bottom() as u32).map(move |y| (x, y)));
+        let near = |p: [u8; 4]| (0..3).all(|i| p[i].abs_diff(color[i]) < 12);
+        assert!(dots.into_iter().any(|(x, y)| near(picture.get_pixel(x, y).0)), "{name}");
+    }
+    #[cfg(windows)]
+    shot_of(&mut h, "числа модели");
+    // У камеры то же самое, а следящая расстояния не держит, но поле доступно.
+    run(&mut h, Command::ToStage);
+    h.state_mut().studio_mut().project.camera_now.rotation = Vec3::splat(0.5);
+    h.state_mut().studio_mut().stage_rows.clear();
+    h.step();
+    click(&mut h, "угол X");
+    click(&mut h, "расстояние");
+    click(&mut h, "место Y");
+    let now = h.state().studio().project.camera_now;
+    assert_eq!((now.rotation.x, now.distance, now.target.y), (0.0, 0.0, 0.0));
+    assert!(now.rotation.y != 0.0);
+    assert_eq!(h.state().studio().stage_rows, [Channel::Camera]);
+    pick(&mut h, "за какой моделью", "sample");
+    enter(&mut h, "место Z", "4");
+    enter(&mut h, "расстояние", "15");
+    assert_eq!(h.state().studio().project.camera_now.place(), [0.0, 0.0, 4.0]);
+    assert_eq!(shown(&h, "расстояние"), "0.00");
+    #[cfg(windows)]
+    shot_of(&mut h, "числа камеры");
+}
+
+#[test]
+fn fields_take_more_than_sliders_do() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("без пределов");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    enter(&mut h, "угол обзора", "150.9");
+    enter(&mut h, "свет R", "300");
+    enter(&mut h, "свет G", "-5");
+    enter(&mut h, "направление света X", "2.0");
+    enter(&mut h, "направление света Y", "-5");
+    enter(&mut h, "дальность теней", "12000");
+    let p = &h.state().studio().project;
+    assert_eq!(p.camera_now.fov, 150.0);
+    assert_eq!((p.light_now.color.x, p.light_now.color.y), (300.0 / 256.0, -5.0 / 256.0));
+    assert_eq!((p.light_now.direction.x, p.light_now.direction.y), (2.0, -5.0));
+    assert!((p.shadow_now.distance + 0.02).abs() < 1e-6, "{}", p.shadow_now.distance);
+    assert_eq!((shown(&h, "свет R").as_str(), shown(&h, "свет G").as_str()), ("300", "-5"));
+    // Нулевой угол картинку не ломает.
+    enter(&mut h, "угол обзора", "0");
+    assert_eq!(h.state().studio().project.camera_now.fov, 0.0);
+    assert!(h.render().is_ok());
+}
+
+#[test]
+fn sliders_step_by_a_fifth_towards_the_pointer() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("ползунки");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let bar = |h: &Harness<App>, name: &str| h.get_by_role_and_label(Role::Slider, name).rect();
+    let fov = |h: &Harness<App>| h.state().studio().project.camera_now.fov;
+    let r = bar(&h, "угол обзора, ползунок");
+    let (near, far) = (r.left_center() + vec2(11.0, 0.0), r.right_center() - vec2(11.0, 0.0));
+    tap(&mut h, far);
+    assert_eq!(fov(&h), 54.0);
+    tap(&mut h, near);
+    assert_eq!(fov(&h), 30.0);
+    // Удержанный шаг повторяется и останавливается у края.
+    rest(&mut h);
+    mouse(&mut h, far, true);
+    assert_eq!(fov(&h), 54.0);
+    (0..60).for_each(|_| h.step());
+    assert_eq!(fov(&h), 125.0);
+    mouse(&mut h, far, false);
+    // Бегунок, взятый за край, стоит, пока его не повели.
+    enter(&mut h, "угол обзора", "63");
+    let edge = r.center() + vec2(3.0, 0.0);
+    rest(&mut h);
+    mouse(&mut h, edge, true);
+    assert_eq!(fov(&h), 63.0);
+    mouse(&mut h, edge, false);
+    for (name, slider, value) in [("свет R", "свет R, ползунок", "205"), ("дальность теней", "дальность теней, ползунок", "9999")]
+    {
+        let far = bar(&h, slider).right_center() - vec2(12.0, 0.0);
+        tap(&mut h, far);
+        assert_eq!(shown(&h, name), value);
+    }
+    let r = bar(&h, "направление света X, ползунок");
+    tap(&mut h, r.right_center() - vec2(12.0, 0.0));
+    assert!((h.state().studio().project.light_now.direction.x + 0.1).abs() < 1e-6);
+    let r = bar(&h, "громкость");
+    tap(&mut h, r.center_bottom() - vec2(0.0, 11.0));
+    assert!((h.state().settings().volume - 0.8).abs() < 1e-6);
+}
+
+#[test]
+fn faces_walk_in_a_circle_by_hundredths() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("морфы по кругу");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    for name in ["笑い", "ウィンク"] {
+        pmx.morphs.push(Morph {
+            name: name.into(),
+            name_en: name.into(),
+            panel: MorphPanel::Eye,
+            offsets: MorphOffsets::Vertex(Vec::new()),
+        });
+    }
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path], &settings);
+    let eye = |h: &Harness<App>| h.state().studio().model().unwrap().panel_morphs[mmd_scene::Panel::Eye as usize];
+    // Кнопки глаз — самые верхние из левых.
+    let arrow = |h: &mut Harness<App>, text: &str| {
+        let order = |r: Rect| (r.top() + r.left()) as i32;
+        let found = h.query_all_by_role_and_label(Role::Button, text).min_by_key(|n| order(n.rect())).unwrap();
+        found.click();
+        (0..2).for_each(|_| h.step());
+    };
+    let first = eye(&h).unwrap();
+    assert_eq!(first, 0);
+    for (text, now) in [("<<", 5), ("<<", 4), (">>", 5), (">>", 0), (">>", 4)] {
+        arrow(&mut h, text);
+        assert_eq!(eye(&h), Some(now), "{text}");
+    }
+    h.state_mut().studio_mut().model_mut().unwrap().panel_morphs[mmd_scene::Panel::Eye as usize] = None;
+    h.step();
+    for text in ["<<", ">>"] {
+        arrow(&mut h, text);
+        assert_eq!(eye(&h), None, "без морфа кнопки молчат");
+    }
+    // Вес: четыре знака, у ползунка — сотые.
+    h.state_mut().studio_mut().model_mut().unwrap().panel_morphs[mmd_scene::Panel::Eye as usize] = Some(0);
+    h.step();
+    enter(&mut h, "глаза", "0.48376");
+    assert_eq!(shown(&h, "глаза"), "0.4838");
+    let weight = |h: &Harness<App>| h.state().studio().model().unwrap().now.morphs[0];
+    let r = h.get_by_role_and_label(Role::Slider, "глаза: сила").rect();
+    tap(&mut h, r.right_center() - vec2(12.0, 0.0));
+    assert_eq!(weight(&h), 0.68);
+    run(&mut h, Command::Undo);
+    assert!((weight(&h) - 0.48376).abs() < 1e-6, "один щелчок — одна отмена");
+    #[cfg(windows)]
+    shot_of(&mut h, "мимика");
+}
+
+#[test]
+fn hidden_bones_are_not_offered_and_a_freed_camera_stands_before_the_bone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("скрытые кости");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    pmx.bones[1].flags.set(BoneFlags::VISIBLE, false);
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path], &settings);
+    let id = h.state().studio().project.models[0].id;
+    run(&mut h, Command::ToStage);
+    pick(&mut h, "за какой моделью", "sample");
+    h.get_by_role_and_label(Role::ComboBox, "за какой костью").click();
+    (0..2).for_each(|_| h.step());
+    assert!(h.query_by_role_and_label(Role::Button, "head").is_none(), "скрытой кости в списке нет");
+    click(&mut h, "hair");
+    let camera = |h: &Harness<App>| h.state().studio().project.camera_now;
+    assert_eq!(camera(&h).follow, Some(BoneRef { model: id, bone: 2 }));
+    h.state_mut().studio_mut().project.camera_now.rotation = Vec3::splat(0.3);
+    // Волосы качает физика, а корень стоит.
+    pick(&mut h, "за какой костью", "center");
+    pick(&mut h, "за какой моделью", "нет");
+    let now = camera(&h);
+    assert_eq!((now.follow, now.rotation, now.distance), (None, Vec3::ZERO, -20.0));
+    assert!((now.target - Vec3::new(0.0, 4.0, 0.0)).length() < 1e-4, "{}", now.target);
+    // У аксессуара список такой же.
+    let (vac, ctx) = (shield(&folder), h.ctx.clone());
+    h.state_mut().load(&vac, true, &ctx);
+    wait(&mut h);
+    pick(&mut h, "на какой модели", "sample");
+    pick(&mut h, "на какой кости", "hair");
+    assert_eq!(h.state().studio().project.accessories[0].now.parent, Some(BoneRef { model: id, bone: 2 }));
+}
+
+#[test]
+fn view_buttons_leave_a_led_view_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("ведомый вид");
+    let mut h = with_model(&folder, Look::Legacy);
+    let id = h.state().studio().project.models[0].id;
+    run(&mut h, Command::ToStage);
+    pick(&mut h, "за какой моделью", "sample");
+    run(&mut h, Command::Register);
+    h.state_mut().studio_mut().project.settings.tracking = true;
+    h.state_mut().studio_mut().set_target(Target::Model(id));
+    (0..3).for_each(|_| h.step());
+    let camera = |h: &Harness<App>| h.state().studio().project.camera_now;
+    let before = camera(&h);
+    assert!(before.follow.is_some());
+    for command in [Command::ViewFront, Command::ViewBack, Command::ViewLeft, Command::ViewRight, Command::ViewTop, Command::ViewBottom] {
+        run(&mut h, command);
+        assert_eq!(camera(&h), before, "{command:?}");
+    }
+    // Без «следить» кнопки работают.
+    h.state_mut().studio_mut().project.settings.tracking = false;
+    run(&mut h, Command::ViewBack);
+    assert_ne!(camera(&h), before);
+}
+
+#[test]
+fn to_model_offers_to_load_the_first_one() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("к модели");
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let h = window(&folder, vec![], &settings);
+    assert!(h.state().studio().project.models.is_empty());
+    assert!(!h.get_by_role_and_label(Role::Button, "к модели").accesskit_node().is_disabled());
+}

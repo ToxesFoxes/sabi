@@ -952,6 +952,16 @@ impl App {
         self.studio.project.camera_now = self.held_camera(self.studio.project.camera_now, to);
     }
 
+    /// «non» в списке моделей камеры MMD: камера встаёт в двадцати перед костью, за которой следила.
+    pub(crate) fn release_camera(&mut self) {
+        let bone = self.stage.camera_bone(&self.studio.project);
+        let camera = &mut self.studio.project.camera_now;
+        if camera.follow.take().is_some() {
+            camera.target = bone.unwrap_or_default();
+            (camera.rotation, camera.distance) = (Default::default(), -20.0);
+        }
+    }
+
     pub(crate) fn shown(&self) -> Shown {
         Shown {
             axes: self.studio.project.settings.axes,
