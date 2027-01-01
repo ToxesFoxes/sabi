@@ -73,6 +73,7 @@ struct Before {
     tool: SelectTool,
     kinds: [bool; 5],
     handle: bool,
+    points: bool,
     marks: bool,
     frames: bool,
     solids: bool,
@@ -212,7 +213,7 @@ impl App {
         self.builder.on = on;
         self.builder.clear();
         if on {
-            (self.knife.on, self.knife.from) = (false, None);
+            self.stop_knife();
             if self.vertex_tools.brush {
                 self.switch_weigher(false);
             }
@@ -221,6 +222,7 @@ impl App {
                 tool: self.view.tool,
                 kinds: self.view.kinds,
                 handle: self.view.gizmo,
+                points: self.settings.show().points,
                 marks: *self.kind_shown(VERTICES),
                 frames: self.show_bodies,
                 solids: *self.kind_shown(BODIES),
@@ -233,6 +235,7 @@ impl App {
             for (at, on) in before.kinds.into_iter().enumerate() {
                 self.set_old_kind(at, on);
             }
+            self.settings.show_mut().points = before.points;
             *self.kind_shown(VERTICES) = before.marks;
             *self.kind_shown(BODIES) = before.solids;
             self.show_bodies = before.frames;
@@ -266,6 +269,8 @@ impl App {
         for (at, on) in work.kinds().into_iter().enumerate() {
             self.set_old_kind(at, on);
         }
+        // С вершинами показываются все вершины, а не только выбранные.
+        self.settings.show_mut().points = work.kinds()[VERTICES];
         *self.kind_shown(VERTICES) = work.kinds()[VERTICES];
         *self.kind_shown(BODIES) = work.kinds()[BODIES] || work == Work::Joint;
         self.show_bodies = work.frames();
@@ -488,9 +493,9 @@ impl App {
                 }
             }
             Work::BodyChain => {
-                // Соединяются только что поставленное тело и предыдущее.
-                if let (Some(_), [.., a, b]) = (self.builder.edit.take(), &self.builder.bodies[..]) {
-                    let (a, b) = (*a, *b);
+                self.builder.edit = None;
+                // Соединяются два последних тела, и после щелчка по готовому тоже: так делал старый редактор.
+                if let [.., a, b] = self.builder.bodies[..] {
                     let of = |p: &pmx::Pmx, i: usize| Vec3::from(p.rigid_bodies[i].position);
                     let Some(middle) = self.document().map(|d| (of(d.pmx(), a) + of(d.pmx(), b)) * 0.5) else { return };
                     self.add_joint(middle, [a as i32, b as i32]);

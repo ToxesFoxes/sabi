@@ -248,6 +248,9 @@ impl App {
         self.view.main = Tab::Vertices;
         self.view.radius = if legacy { 20.0 } else { 40.0 };
         self.view.gizmo = true;
+        // Инструмент уже новый, возвращать старый ножу нечего.
+        self.knife.before = None;
+        self.stop_knife();
         self.shading = Shading::Mmd;
         self.vertex_tools.facing_only = !legacy;
         self.vertex_tools.heat = false;
@@ -400,6 +403,13 @@ impl App {
         }
         self.old.handle.at = if self.view.gizmo && self.playback.is_none() { self.old_taken().middle() } else { None };
         self.old.handle.hovered = None;
+    }
+
+    /// После отмены, но не после повтора, прежний вид показывает и спрятанную ручку.
+    pub(super) fn old_undone(&mut self) {
+        if self.legacy() && self.stage.is_none() && self.old.press.is_none() {
+            self.show_old_handle();
+        }
     }
 
     fn handle_key(&self) -> Option<HandleKey> {
@@ -916,7 +926,9 @@ impl App {
                     }
                     _ => {}
                 }
-                if !down {
+                // В «Трансформациях» после протяжки «Φ» ручка остаётся спрятанной.
+                let pulled = self.stage.is_some() && tool == SelectTool::Ring && now != *from;
+                if !down && !pulled {
                     self.show_old_handle();
                 }
             }
@@ -1264,6 +1276,10 @@ impl App {
         let found = self.face_among(view, at, &positions, |_, _, corners| {
             corners.iter().all(|v| seen.get(*v as usize) == Some(&true)) && (!front || Self::fronts(view, at, &positions, corners))
         })?;
+        // Самую первую грань старый редактор принимал за промах.
+        if found == 0 {
+            return None;
+        }
         self.place_on_face(found, at, view, &positions)
     }
 

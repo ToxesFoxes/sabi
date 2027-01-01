@@ -765,8 +765,12 @@ impl App {
 
     /// Отменить правку модели, не трогая позу.
     pub(super) fn undo_model(&mut self) {
+        let some = self.document().is_some_and(|d| d.undo_label().is_some());
         self.walk_history(Document::undo);
         self.guest_undone(false);
+        if some {
+            self.old_undone();
+        }
     }
 
     pub(super) fn redo_model(&mut self) {

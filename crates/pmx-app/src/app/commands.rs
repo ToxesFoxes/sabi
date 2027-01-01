@@ -572,7 +572,7 @@ impl App {
 
     fn choose_none(&mut self) {
         if self.knife.on {
-            (self.knife.on, self.knife.from) = (false, None);
+            self.stop_knife();
             return;
         }
         let list = if self.on_mesh() { None } else { self.tab.list() };
@@ -623,12 +623,26 @@ impl App {
     }
 
     pub(super) fn toggle_knife(&mut self) {
-        (self.knife.on, self.knife.from) = (!self.knife.on, None);
         if self.knife.on {
-            self.switch_builder(false);
-            if !self.legacy() {
-                self.show_vertices();
-            }
+            return self.stop_knife();
+        }
+        self.switch_builder(false);
+        self.switch_weigher(false);
+        (self.knife.on, self.knife.from) = (true, None);
+        if !self.legacy() {
+            return self.show_vertices();
+        }
+        // Пока режут, инструмент — рамка, а ручки нет.
+        self.knife.before = Some((self.view.tool, self.view.gizmo));
+        (self.view.tool, self.view.gizmo) = (SelectTool::Rect, false);
+        self.old.handle.at = None;
+    }
+
+    /// Убрать нож; прежний вид возвращает инструмент и кнопку ручки. Сама ручка появится со следующим выбором.
+    pub(super) fn stop_knife(&mut self) {
+        (self.knife.on, self.knife.from) = (false, None);
+        if let Some((tool, handle)) = self.knife.before.take() {
+            (self.view.tool, self.view.gizmo) = (tool, handle);
         }
     }
 
@@ -1026,6 +1040,8 @@ pub(super) struct Knife {
     pub from: Option<egui::Pos2>,
     /// Резать только грани, повёрнутые к зрителю (прежний вид).
     pub facing: bool,
+    /// Инструмент и кнопка ручки, какими они были до ножа (прежний вид).
+    pub before: Option<(SelectTool, bool)>,
 }
 
 #[cfg(test)]

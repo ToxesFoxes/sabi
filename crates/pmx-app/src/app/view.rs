@@ -737,9 +737,10 @@ impl App {
     }
 
     /// Нож прежнего вида: режутся рёбра, которые линия пересекла на экране.
-    fn old_cut(&mut self, view: &PickView, [from, to]: [pmx_render::glam::Vec2; 2], eye: Vec3, normal: Vec3) {
+    fn old_cut(&mut self, view: &PickView, [from, to]: [pmx_render::glam::Vec2; 2]) {
         use pmx_doc::ops::shape::cut_edges;
         let (faces_on, facing) = (self.view.kinds[1], self.knife.facing);
+        let visible = self.old_visible_vertices();
         let Some(model) = &mut self.model else { return };
         let pmx = model.doc.pmx();
         let all = mesh::triangles(pmx);
@@ -749,7 +750,7 @@ impl App {
         let mut faces: Vec<usize> = if chosen.is_empty() { (0..all.len()).collect() } else { chosen.clone() };
         faces.retain(|n| {
             let vertices = corners(*n);
-            let shown = vertices.iter().all(|v| !model.masked.get(*v as usize).copied().unwrap_or(false));
+            let shown = vertices.iter().all(|v| visible.get(*v as usize) == Some(&true));
             let [Some(a), Some(b), Some(c)] = vertices.map(seen) else { return false };
             shown && !(facing && (b - a).perp_dot(c - a) <= 0.0)
         });
@@ -762,12 +763,8 @@ impl App {
                 return None;
             }
             let (on_edge, on_line) = ((from - p).perp_dot(line) / cross, (from - p).perp_dot(edge) / cross);
-            if !((0.0..=1.0).contains(&on_edge) && (0.0..=1.0).contains(&on_line)) {
-                return None;
-            }
-            // Место — в пространстве, а не на экране: вблизи они расходятся.
-            let (a, b) = (normal.dot(Vec3::from(a) - eye), normal.dot(Vec3::from(b) - eye));
-            Some(a / (a - b)).filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 1.0))
+            // Доля берётся на экране, без поправки на перспективу: так резал старый редактор.
+            (on_edge >= 0.0 && on_edge <= 1.0 + 1e-5 && on_line >= -1e-5 && on_line <= 1.0 + 1e-5).then_some(on_edge)
         };
         // Пока ничего не задето, шага в истории нет.
         let position = |v: u32| pmx.vertices[v as usize].position;
@@ -778,7 +775,7 @@ impl App {
         if !touched {
             return;
         }
-        let sections = Sections::VERTICES | Sections::FACES | Sections::MATERIALS | Sections::MORPHS;
+        let sections = Sections::VERTICES | Sections::FACES | Sections::MATERIALS;
         let made = model.doc.edit("Разрезать сетку", sections, |p| cut_edges(p, &faces, crossed));
         model.reconcile();
         if !chosen.is_empty() {
@@ -811,13 +808,13 @@ impl App {
         if a.distance(b) < 3.0 {
             return;
         }
-        let (eye, first) = view.ray(a);
-        let normal = first.cross(view.ray(b).1);
         if self.legacy() {
-            self.old_cut(view, [a, b], eye, normal);
+            self.old_cut(view, [a, b]);
             ui.ctx().request_repaint();
             return;
         }
+        let (eye, first) = view.ray(a);
+        let normal = first.cross(view.ray(b).1);
         // Режутся только грани, которых линия касается на экране, а не всё, что лежит в плоскости разреза.
         let along = (b - a) / a.distance(b);
         let (length, view) = (a.distance(b), *view);
@@ -1108,7 +1105,9 @@ impl App {
         // Линия ножа.
         if live && let (Some(from), Some(to)) = (self.knife.from, ui.input(|i| i.pointer.latest_pos())) {
             let to = self.knife_end(ui, from, to);
-            ui.painter().with_clip_rect(rect).line_segment([from, to], egui::Stroke::new(1.5, Color32::from_rgb(255, 90, 70)));
+            // В прежнем виде линия такая же, как рамка выбора.
+            let (width, color) = if legacy { (1.0, Color32::from_gray(127)) } else { (1.5, Color32::from_rgb(255, 90, 70)) };
+            ui.painter().with_clip_rect(rect).line_segment([from, to], egui::Stroke::new(width, color));
         }
         if legacy && !playing {
             let painter = ui.painter().with_clip_rect(rect);

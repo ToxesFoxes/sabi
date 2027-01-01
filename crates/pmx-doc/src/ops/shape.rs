@@ -472,9 +472,42 @@ pub fn cut(pmx: &mut Pmx, numbers: &[usize], origin: Vec3, normal: Vec3) -> Vec<
     (first..pmx.vertices.len()).collect()
 }
 
-/// Разрезать рёбра граней там, где `crossed` даёт точку: доля пути от первой
-/// вершины ребра ко второй. Грань с одним таким ребром делится надвое, с двумя —
-/// натрое; нетронутые остаются. Возвращает новые вершины.
+/// Вершина ножа старого редактора на ребре от `a` к `b`. К весу кости, общей у обоих концов,
+/// прибавляется сама доля `t`, нормаль не выравнивается по длине, а строк в морфах вершина не получает.
+fn on_cut(pmx: &mut Pmx, a: u32, b: u32, t: f32) -> u32 {
+    let (va, vb) = (&pmx.vertices[a as usize], &pmx.vertices[b as usize]);
+    fn mix<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+        std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
+    }
+    let mut list: Vec<(i32, f32)> = Vec::with_capacity(8);
+    for (vertex, share) in [(va, 1.0 - t), (vb, t)] {
+        let (bones, weights, count) = vertex.skinning.influences();
+        for (bone, weight) in bones.into_iter().zip(weights).take(count).filter(|(b, w)| *b >= 0 && *w != 0.0) {
+            match list.iter_mut().find(|(have, _)| *have == bone) {
+                Some(entry) => entry.1 += t,
+                None => list.push((bone, weight * share)),
+            }
+        }
+    }
+    list.sort_by(|x, y| y.1.abs().total_cmp(&x.1.abs()));
+    list.truncate(4);
+    // Особые привязки концов не переходят: остаётся обычная по числу костей.
+    let plain = Skinning::Bdef1 { bone: va.skinning.influences().0[0] };
+    let made = Vertex {
+        position: mix(va.position, vb.position, t),
+        normal: mix(va.normal, vb.normal, t),
+        uv: mix(va.uv, vb.uv, t),
+        additional_uv: std::array::from_fn(|set| mix(va.additional_uv[set], vb.additional_uv[set], t)),
+        skinning: weights::rebuild(&plain, &list),
+        edge_scale: va.edge_scale + t * (vb.edge_scale - va.edge_scale),
+    };
+    pmx.vertices.push(made);
+    pmx.vertices.len() as u32 - 1
+}
+
+/// Нож прежнего вида: разрезать рёбра граней там, где `crossed` даёт точку — долю пути от первой
+/// вершины ребра ко второй. Ребро идёт так, как его обходит первая из граней. Грань с одним таким
+/// ребром делится надвое, с двумя — натрое; нетронутые остаются. Возвращает новые вершины.
 pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f32; 3]) -> Option<f32>) -> Vec<usize> {
     let first = pmx.vertices.len();
     let mut on_edge: HashMap<(u32, u32), Option<u32>> = HashMap::new();
@@ -483,8 +516,8 @@ pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f
         let mut point = |a: u32, b: u32| {
             let key = (a.min(b), a.max(b));
             *on_edge.entry(key).or_insert_with(|| {
-                let t = crossed(pmx.vertices[key.0 as usize].position, pmx.vertices[key.1 as usize].position)?;
-                Some(between(pmx, key.0, key.1, t))
+                let t = crossed(pmx.vertices[a as usize].position, pmx.vertices[b as usize].position)?;
+                Some(on_cut(pmx, a, b, t))
             })
         };
         let points: [Option<u32>; 3] = std::array::from_fn(|k| point(face[k], face[(k + 1) % 3]));
@@ -660,6 +693,21 @@ mod tests {
         assert_eq!(p.faces.len(), 36);
         assert!((area(&p) - area(&strip())).abs() < 1e-5);
         assert_eq!(p.materials.iter().map(|m| m.index_count).sum::<i32>(), 36);
+    }
+
+    #[test]
+    fn a_cut_vertex_is_weighed_as_the_old_editor_weighed_it() {
+        let mut p = strip();
+        p.vertices[0].skinning = Skinning::Bdef2 { bones: [1, 2], weight: 0.5 };
+        p.vertices[1].skinning = Skinning::Bdef1 { bone: 2 };
+        p.vertices[1].normal = [0.0, 0.0, -3.0];
+        let made = cut_edges(&mut p, &[0], |a, b| (a[0] == 0.0 && b[0] == 0.0).then_some(0.25));
+        // Кость 1: 0,5 × 0,75; кость 2: 0,5 × 0,75 + 0,25; сумма приводится к единице.
+        let Skinning::Bdef2 { bones, weight } = p.vertices[made[0]].skinning else { panic!("{:?}", p.vertices[made[0]].skinning) };
+        assert_eq!(bones, [2, 1]);
+        assert!((weight - 0.625).abs() < 1e-6, "{weight}");
+        assert_eq!(p.vertices[made[0]].normal, [0.0, 0.0, -1.5]);
+        assert_eq!(p.morphs, strip().morphs, "строк в морфах не прибавилось");
     }
 
     /// Полоса 2×1 из четырёх треугольников, лицом к −Z.

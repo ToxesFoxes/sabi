@@ -224,7 +224,7 @@ impl App {
             return;
         }
         self.switch_builder(false);
-        (self.knife.on, self.knife.from) = (false, None);
+        self.stop_knife();
         self.vertex_tools.brush = true;
         // Кисть — это круг выбора, и в окнах отмечен он.
         let circle = self.view.tool == SelectTool::Circle;

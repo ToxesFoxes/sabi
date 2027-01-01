@@ -771,9 +771,10 @@ fn keys_of_tools_and_kinds_rest_while_the_old_view_paints_or_cuts() {
 
     run(&mut harness, "Нож");
     type_all(&mut harness);
-    assert_eq!(on(&harness), [before[0], before[1], !before[2]], "ножу мешают только инструменты и ручка");
+    assert_eq!(on(&harness), [true, false, !before[2]], "у ножа рамка и нет ручки, а клавиши их не меняют");
     assert!(!dim(&harness, "Выделение:") && !dim(&harness, "Инструмент:"));
     run(&mut harness, "Нож");
+    assert_eq!(on(&harness), [before[0], before[1], !before[2]]);
     harness.key_press(Key::J);
     harness.run();
 
@@ -1825,4 +1826,305 @@ fn every_row_of_the_mode_menu_has_its_hint() {
         assert!(harness.query_by_label(hint).is_some(), "{row}");
     }
     shot(&mut harness, "view_mode_menu");
+}
+
+#[test]
+fn building_shows_every_vertex_only_while_it_works_with_them() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("построение-вершины");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let all = |h: &Harness<App>| h.state().is_command_on("Показывать вершины");
+    run(&mut harness, "Построение щелчками…");
+    for before in [false, true] {
+        assert_eq!(all(&harness), before);
+        press(&mut harness, Role::Button, "Пуск");
+        assert!(all(&harness), "с вершинами видны все");
+        press(&mut harness, Role::Tab, "Кость");
+        assert!(!all(&harness), "с костями вершины не видны");
+        press(&mut harness, Role::Tab, "Верш-Пол");
+        assert!(all(&harness));
+        press(&mut harness, Role::Button, "Пуск");
+        assert_eq!(all(&harness), before, "после остановки — как было");
+        run(&mut harness, "Показывать вершины");
+    }
+}
+
+#[test]
+fn a_click_on_a_ready_body_also_joins_the_last_two_of_the_chain() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("цепочка-тел");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    run(&mut harness, "Построение щелчками…");
+    press(&mut harness, Role::Tab, "Физ - Прив");
+    press(&mut harness, Role::Button, "Пуск");
+    let (ready, free) = (at(&harness, pmx(&harness).rigid_bodies[0].position), at(&harness, [7.0, 3.0, 0.0]));
+    let joints = |h: &Harness<App>| pmx(h).joints[1..].iter().map(|j| (j.body_a, j.body_b)).collect::<Vec<_>>();
+    clicks(&mut harness, ready, 1, Modifiers::NONE, PRIMARY[0]);
+    assert!(joints(&harness).is_empty(), "в цепочке одно тело");
+    clicks(&mut harness, free, 1, Modifiers::NONE, PRIMARY[0]);
+    assert_eq!(joints(&harness), [(0, 2)]);
+    clicks(&mut harness, ready, 1, Modifiers::NONE, PRIMARY[0]);
+    assert_eq!(joints(&harness), [(0, 2), (0, 2)]);
+    undo(&mut harness);
+    assert_eq!(joints(&harness), [(0, 2)], "это отдельный шаг");
+}
+
+#[test]
+fn the_knife_works_with_the_frame_and_without_the_handle() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("нож-и-ручка");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [false, false, true, false, false]);
+    harness.state_mut().select(List::Bones, Some(1));
+    run(&mut harness, "Мышь не выбирает");
+    enter_view(&mut harness);
+    let titles = ["Мышь не выбирает", "Выбор рамкой", "Показывать манипулятор"];
+    let on = |h: &Harness<App>| titles.map(|t| h.state().is_command_on(t));
+    let place = |h: &Harness<App>| pmx(h).bones[1].position;
+    let pull = |h: &mut Harness<App>| {
+        let head = at(h, place(h));
+        drag(h, head, head + vec2(40.0, 0.0));
+    };
+    let start = place(&harness);
+    pull(&mut harness);
+    assert_ne!(place(&harness), start, "ручка на месте");
+    let moved = place(&harness);
+
+    run(&mut harness, "Нож");
+    assert_eq!(on(&harness), [false, true, false]);
+    // Линия ножа — серая, как рамка выбора.
+    let (from, to) = (at(&harness, [-9.0, 12.0, 0.0]), at(&harness, [9.0, 12.0, 0.0]));
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    shot(&mut harness, "legacy_knife");
+    let picture = harness.render().unwrap();
+    let spot = from.lerp(to, 0.3);
+    let gray = (-2..=2).any(|dy| {
+        let [r, g, b, _] = picture.get_pixel(spot.x as u32, (spot.y as i32 + dy) as u32).0;
+        r.abs_diff(127) < 40 && r.abs_diff(g) < 12 && g.abs_diff(b) < 12
+    });
+    assert!(gray, "линия не серая");
+    harness.drop_at(to);
+    harness.run();
+    run(&mut harness, "Нож");
+    assert_eq!(on(&harness), [true, false, true], "вернулись инструмент и кнопка ручки");
+
+    // Сама ручка — только с отменой или новым выбором; повтор её не показывает.
+    undo(&mut harness);
+    assert_eq!(place(&harness), start);
+    pull(&mut harness);
+    assert_ne!(place(&harness), start, "отмена показала ручку");
+    undo(&mut harness);
+    for _ in 0..2 {
+        run(&mut harness, "Нож");
+    }
+    command_key(&mut harness, Key::Y);
+    let again = place(&harness);
+    assert_ne!(again, start);
+    pull(&mut harness);
+    assert_eq!(place(&harness), again, "повтор ручку не показал");
+    assert_ne!(moved, start);
+
+    // Смена вида программы убирает нож вместе с тем, что он запомнил.
+    run(&mut harness, "Нож");
+    run(&mut harness, "Вид как в PMX Editor");
+    assert!(!harness.state().is_command_on("Нож") && harness.state().is_command_on("Показывать манипулятор"));
+}
+
+#[test]
+fn the_old_knife_cuts_only_visible_faces_by_the_share_on_the_screen() {
+    let Some(_gpu) = gpu_slot() else { return };
+    // Левый нижний угол далеко позади: доля на экране и доля в пространстве расходятся.
+    let fixture = Fixture::with("нож-доля", |p| {
+        p.vertices[0].position[2] = 30.0;
+        p.morphs[0].offsets = MorphOffsets::Vertex(vec![mmd_format::pmx::VertexOffset { vertex: 1, offset: [1.0, 0.0, 0.0] }]);
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    only_kinds(&mut harness, [true, false, false, false, false]);
+    let count = |h: &Harness<App>| pmx(h).vertices.len();
+    let ends = [[-5.0, 0.0, 30.0], [-5.0, 10.0, 0.0]].map(|p| at(&harness, p));
+    let middle = ends[0].lerp(ends[1], 0.5);
+    let side = eframe::egui::vec2(20.0, 0.0);
+    // Скрытое кнопкой «Вес» не режется.
+    harness.state_mut().select(List::Bones, Some(1));
+    press(&mut harness, Role::Button, "3D: Вес");
+    run(&mut harness, "Нож");
+    drag(&mut harness, middle - side, middle + side);
+    assert_eq!(count(&harness), 4, "вершины кость не держит");
+    press(&mut harness, Role::Button, "3D: Вес");
+    drag(&mut harness, middle - side, middle + side);
+    assert!(count(&harness) > 4);
+    // Середина ребра на экране — середина и в модели.
+    let made = pmx(&harness).vertices[4].position;
+    assert!(near(made, [-5.0, 5.0, 15.0], 0.4), "{made:?}");
+    let MorphOffsets::Vertex(rows) = &pmx(&harness).morphs[0].offsets else { panic!() };
+    assert_eq!(rows.len(), 1, "в морф новая вершина не попала");
+}
+
+#[test]
+fn the_first_face_is_a_miss_for_the_centre_of_rotation() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("первая-грань");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let ctx = harness.ctx.clone();
+    let spots = [[3.0, 2.0, 0.0], [-4.0, 9.0, 0.0]].map(|p| (at(&harness, p), p));
+    for ((spot, p), hit) in spots.into_iter().zip([true, false]) {
+        click_with(&mut harness, spot, 2, Modifiers::COMMAND);
+        let told = harness.state_mut().answer_plugin(&["camera", "pivot"], &ctx).unwrap();
+        let pivot: Vec<f32> = told[0].split(',').map(|v| v.parse().unwrap()).collect();
+        let wanted = if hit { p } else { [0.0; 3] };
+        assert!(near([pivot[0], pivot[1], pivot[2]], wanted, 0.1), "{pivot:?} вместо {wanted:?}");
+    }
+}
+
+#[test]
+fn a_mirrored_edit_also_reflects_what_is_chosen_on_both_sides() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("отражение-обеих");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    run(&mut harness, "Параметры объекта…");
+    let places = |h: &Harness<App>| [0, 3].map(|v| pmx(h).vertices[v].position[0]);
+    harness.state_mut().pick_vertices([0, 3]);
+    press(&mut harness, Role::CheckBox, "Отражение");
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
+    let [a, b] = places(&harness);
+    assert!(a < -5.1 && b < 4.9 && (b - a - 10.0).abs() < 1e-3, "обе едут навстречу мыши: {a} {b}");
+    undo(&mut harness);
+    press(&mut harness, Role::CheckBox, "Отражение");
+
+    // Закреплённое едет отражённо, даже когда его выбрали.
+    harness.state_mut().pick_vertices([0]);
+    harness.run();
+    press(&mut harness, Role::Button, "Фиксировать");
+    harness.state_mut().pick_vertices([0, 3]);
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
+    let [a, b] = places(&harness);
+    assert!(a > -4.9 && (a + b).abs() < 1e-3, "{a} {b}");
+}
+
+#[test]
+fn the_ring_shows_the_bone_handle_only_when_released_in_place() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("кольцо-ручка");
+    let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
+    legacy(&mut harness);
+    run(&mut harness, "Трансформации");
+    let place = |h: &Harness<App>, p| h.state().transform().unwrap().screen_point(p).unwrap();
+    let chosen = |h: &Harness<App>| h.state().transform().unwrap().selected(List::Bones);
+    let (head, root) = (place(&harness, [0.0, 8.0, 0.0]), place(&harness, [0.0, 0.0, 0.0]));
+    press(&mut harness, Role::Button, "Трансформации: Выделение в центре круга и перетаскивание");
+    for pulled in [false, true] {
+        harness.hover_at(head + vec2(2.0, 0.0));
+        harness.run();
+        harness.hover_at(head);
+        harness.run();
+        assert_eq!(chosen(&harness), Some(1));
+        clicks(&mut harness, head, 1, Modifiers::NONE, PRIMARY[0]);
+        harness.hover_at(root);
+        harness.run();
+        assert_eq!(chosen(&harness), Some(1), "пока ручка видна, движение не выбирает");
+        // Нажали мимо ручки: кость выбрана, а ручка вернётся, только если мышь не увели.
+        let path = [root, root + vec2(5.0, 0.0)];
+        pull_through(&mut harness, Modifiers::NONE, PRIMARY, &path[..if pulled { 2 } else { 1 }]);
+        assert_eq!(chosen(&harness), Some(0));
+        harness.hover_at(head + vec2(3.0, 0.0));
+        harness.run();
+        assert_eq!(chosen(&harness), Some(if pulled { 1 } else { 0 }), "{pulled}");
+        // Убрать ручку к следующему кругу.
+        pull_through(&mut harness, Modifiers::NONE, PRIMARY, &[head + vec2(90.0, 0.0), head + vec2(95.0, 0.0)]);
+    }
+}
+
+#[test]
+fn the_selection_helper_remembers_anchor_points() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("помощник-анкеры");
+    let start = [[-3.0, 5.0, 0.0], [-3.0, 7.0, 0.0]];
+    let mut harness = open_with_anchor(&fixture, start);
+    only_kinds(&mut harness, [false; 5]);
+    enter_view(&mut harness);
+    run(&mut harness, "Выбрать всё");
+    run(&mut harness, "Наборы выбора…");
+    press(&mut harness, Role::Button, "Загрузить");
+    // Выбраны ли точки, видно по тому, встают ли они на место помощника.
+    let moved = |h: &mut Harness<App>| {
+        run(h, "Поставить на позицию помощника");
+        let moved = h.state().document().unwrap().anchors()[0].points != start;
+        if moved {
+            undo(h);
+        }
+        moved
+    };
+    assert!(moved(&mut harness));
+    press(&mut harness, Role::Button, "Выбр");
+    assert!(!moved(&mut harness), "«Выбр» берёт только свою вкладку и снимает точки");
+    press(&mut harness, Role::Button, "Всё");
+    assert!(moved(&mut harness), "«Всё» выбирает точки обратно");
+    press(&mut harness, Role::Button, "Загрузить");
+    let button = harness.get_all_by_role_and_label(Role::Button, "Всё").last().unwrap().rect().center();
+    clicks(&mut harness, button, 1, Modifiers::COMMAND, PRIMARY[0]);
+    assert!(!moved(&mut harness), "с Ctrl — отнимает");
+    press(&mut harness, Role::Button, "Загрузить");
+    press(&mut harness, Role::Button, "Всё");
+    assert!(!moved(&mut harness), "в наборе точек больше нет");
+}
+
+#[test]
+fn the_texture_window_keeps_its_size_and_ignores_what_is_not_a_picture() {
+    use super::transform::drop_file;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("просмотр-размер", |p| {
+        p.textures.extend(["a.png".into(), "b.png".into()]);
+        (p.materials[0].texture, p.materials[1].texture) = (0, 1);
+        p.materials.push(Material { name: "пусто".into(), index_count: 0, texture: -1, ..p.materials[0].clone() });
+    });
+    for (name, w, h) in [("a.png", 40, 20), ("b.png", 100, 50), ("c.png", 64, 32)] {
+        image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 255])).save(fixture.dir.join(name)).unwrap();
+    }
+    std::fs::write(fixture.dir.join("d.txt"), "не картинка").unwrap();
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let size = |h: &Harness<App>| {
+        let size = h.query_by_label("Картинка текстуры")?.rect().size();
+        Some([size.x.round() as i32, size.y.round() as i32])
+    };
+    let material = |h: &mut Harness<App>, n: usize| {
+        h.state_mut().select_many(List::Materials, &[n]);
+        h.run();
+    };
+    material(&mut harness, 0);
+    run(&mut harness, "Просмотр текстуры…");
+    assert_eq!(size(&harness), Some([40, 20]));
+    drop_file(&mut harness, &fixture.dir.join("d.txt"));
+    assert_eq!(size(&harness), Some([40, 20]), "осталась прежняя картинка");
+    press(&mut harness, Role::Button, "Применить");
+    assert_eq!(harness.state().asked(), None, "применять нечего");
+    drop_file(&mut harness, &fixture.dir.join("c.png"));
+    assert_eq!(size(&harness), Some([64, 32]));
+
+    material(&mut harness, 1);
+    press(&mut harness, Role::Button, "200%");
+    assert_eq!(size(&harness), Some([200, 100]));
+    material(&mut harness, 2);
+    assert_eq!(size(&harness), None);
+    press(&mut harness, Role::Button, "Вид");
+    press(&mut harness, Role::CheckBox, "Подогнать размер окна");
+    material(&mut harness, 0);
+    assert_eq!(size(&harness), Some([200, 100]), "новая картинка растянута в прежний размер");
+    shot(&mut harness, "legacy_texture_size");
+    press(&mut harness, Role::Button, "100%");
+    assert_eq!(size(&harness), Some([40, 20]));
 }
