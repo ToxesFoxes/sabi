@@ -26,6 +26,7 @@ include = [
     "vendor/bullet3/src/LinearMath/**",
     "vendor/bullet3/src/BulletCollision/**",
     "vendor/bullet3/src/BulletDynamics/**",
+    "vendor/bullet3/src/BulletSoftBody/**",
 ]
 autolib = false
 autobins = false
