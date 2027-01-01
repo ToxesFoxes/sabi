@@ -592,6 +592,57 @@ fn outlines_follow_every_model_of_the_scene() {
     assert!(green(&gpu, &[actor(&model, false)], &[actor(&wall, false)]) > 0, "а аксессуар ложится поверх контура");
 }
 
+/// Морф поднимает непрозрачность выше единицы, но полупрозрачная картинка от этого сплошной не становится.
+#[test]
+fn a_picture_keeps_its_holes_under_too_much_opacity() {
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = quad([1.0, 0.0, 0.0]);
+    pmx.materials[0].texture = 0;
+    pmx.materials[0].diffuse[3] = 4.0;
+    pmx.textures = vec!["half.png".into()];
+    let dir = std::env::temp_dir().join(format!("sabi-half-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 64])).save(dir.join("half.png")).unwrap();
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let actor = pmx_render::Actor { model: &model, additive: false, ground_shadow: false, cast_shadow: false };
+    let red = centre(&stage(&gpu, 0.0, |f| f.models = std::slice::from_ref(&actor)))[0];
+    assert!((60..=68).contains(&red), "{red}");
+}
+
+/// Тень на полу MMD лежит на десятую выше нуля, и раздутый контур в неё входит: размеры сверены со снимками MMD.
+#[test]
+fn the_ground_shadow_is_raised_and_swollen_by_the_outline() {
+    use pmx_render::glam::Vec3;
+    let Some(gpu) = gpu() else { return };
+    let shadow = |pmx: &Pmx, height: Option<f32>| {
+        let model = load(&gpu, pmx);
+        let actor = pmx_render::Actor { model: &model, additive: false, ground_shadow: true, cast_shadow: false };
+        let pixels = stage(&gpu, 60.0, |f| {
+            (f.models, f.light_direction, f.ground_shadow) =
+                (std::slice::from_ref(&actor), Vec3::new(0.0, -1.0, 1.0), Some([0.0, 0.0, 1.0, 1.0]));
+            if let Some(y) = height {
+                let level = Camera { target: [0.0, y, 0.0].into(), distance: 11.0, ..camera() };
+                f.light_direction.z = -1.0;
+                f.lens = pmx_render::Lens::from_camera(&level, 1.0);
+            }
+        });
+        let half = pixels.len() / 2;
+        [&pixels[..half], &pixels[half..]].map(|part| count(part, |[r, g, b]| b > 100 && r < 50 && g < 50))
+    };
+    // Контур прозрачен: видно только то, что он добавил тени.
+    let mut pmx = outlined();
+    pmx.materials[0].flags |= MaterialFlags::GROUND_SHADOW;
+    pmx.materials[0].edge_color[3] = 0.0;
+    let swollen: usize = shadow(&pmx, None).iter().sum();
+    pmx.materials[0].flags.0 &= !MaterialFlags::EDGE.0;
+    let thin: usize = shadow(&pmx, None).iter().sum();
+    assert!(swollen > thin + 20, "{thin} {swollen}");
+    // Глаз между нулём и одной десятой видит тень снизу, над горизонтом.
+    let [over, under] = shadow(&pmx, Some(0.05));
+    assert!(over > 0 && under == 0, "{over} {under}");
+}
+
 /// Тень на полу есть при любом свете сверху вниз, а точки ниже пола проецируются, как остальные.
 #[test]
 fn the_ground_shadow_is_a_plain_projection() {

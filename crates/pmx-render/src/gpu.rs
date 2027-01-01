@@ -76,9 +76,9 @@ struct Globals {
     ambient: [f32; 4],
     /// Тень, как у PMX Editor: сила, запас глубины, включена, с размытием.
     shade: [f32; 4],
-    /// Шаг между точками карты теней при размытии.
+    /// Тень PMX Editor: шаг между точками карты при размытии. Сцена: доля одной точки карты, пусто, вид тени MMD.
     soft: [f32; 4],
-    /// Прежний вид: цвет один на грань; освещение «DirectX»; toon «Тип 2»; толщина контура.
+    /// Прежний вид: цвет один на грань; освещение «DirectX»; toon «Тип 2»; толщина контура. Сцена: первым — высота тени на полу.
     old: [f32; 4],
 }
 
@@ -468,10 +468,12 @@ pub struct Renderer {
     ground: wgpu::RenderPipeline,
     /// Тень на полу, которая красит каждый пиксель один раз: её можно делать прозрачной.
     ground_once: wgpu::RenderPipeline,
+    ground_edge: wgpu::RenderPipeline,
     backdrop: wgpu::RenderPipeline,
     /// Своё место у каждой картинки позади сцены: видео и неподвижной.
     backdrops: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     shadow: wgpu::RenderPipeline,
+    sun_shadow: wgpu::RenderPipeline,
     picture: wgpu::RenderPipeline,
     picture_layout: wgpu::BindGroupLayout,
     depth_only: wgpu::RenderPipeline,
@@ -981,6 +983,20 @@ impl Renderer {
             wipe: false,
             hollow: false,
         });
+        let ground_edge = pipeline(Spec {
+            label: "тень контура на полу сцены",
+            layout: &mesh_layout,
+            vertex: "vs_ground_edge",
+            fragment: "fs_ground_once",
+            buffers: &mesh_buffers,
+            topology: triangles,
+            cull: None,
+            depth_test: true,
+            additive: false,
+            once: true,
+            wipe: false,
+            hollow: false,
+        });
         let backdrop = pipeline(Spec {
             label: "картинка позади сцены",
             layout: &picture_pipeline_layout,
@@ -996,29 +1012,34 @@ impl Renderer {
             hollow: false,
         });
         let backdrops = (0..2).map(|_| new_globals()).collect();
-        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("карта теней"),
-            layout: Some(&line_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &mesh_buffers,
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                // Без отступа поверхность затеняла бы сама себя полосами.
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+        let casting = |vertex, bias| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("карта теней"),
+                layout: Some(&line_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &mesh_buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Без отступа поверхность затеняла бы сама себя полосами.
+        let shadow = casting("vs_shadow", wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 });
+        // У MMD отступа в карте нет: его заменяет вычитание 0,3 при чтении, а с отступом тень выходит слабее.
+        let sun_shadow = casting("vs_sun", wgpu::DepthBiasState::default());
 
         let sampler = |label, mode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1117,9 +1138,11 @@ impl Renderer {
             normals,
             ground,
             ground_once,
+            ground_edge,
             backdrop,
             backdrops,
             shadow,
+            sun_shadow,
             picture,
             picture_layout,
             depth_only,
@@ -2073,9 +2096,9 @@ fn globals_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> (wgp
     (buffer, bind_group)
 }
 
-/// Глубина пола в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
-fn floor_depth(view_projection: Mat4) -> Vec3 {
-    let floor = view_projection.inverse().transpose() * Vec4::Y;
+/// Глубина плоскости Y = `height` в точке экрана: z = a·x + b·y + c. Чуть ближе к камере, чтобы пол не закрыл тень.
+fn floor_depth(view_projection: Mat4, height: f32) -> Vec3 {
+    let floor = view_projection.inverse().transpose() * Vec4::new(0.0, 1.0, 0.0, -height);
     let floor = -Vec3::new(floor.x, floor.y, floor.w) / floor.z;
     if floor.is_finite() { floor - Vec3::Z * 2e-6 } else { Vec3::ZERO }
 }

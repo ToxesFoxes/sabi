@@ -193,6 +193,9 @@ pub struct StageFrame<'a> {
     pub wireframe: Option<Wire>,
 }
 
+/// Тень на полу MMD сплющивает в ноль, а рисует на десятую выше: снято с его матрицы.
+const SHADOW_HEIGHT: f32 = 0.1;
+
 impl Renderer {
     pub fn line_set(&self, device: &wgpu::Device, lines: &[LineVertex]) -> LineSet {
         LineSet(Lines::new(device, lines))
@@ -222,10 +225,10 @@ impl Renderer {
             normal_color: [0.0; 4],
             ambient: [1.0; 4],
             shade: [0.0; 4],
-            soft: [0.0, 0.0, frame.sun.map_or(0.0, |s| f32::from(s.kind)), 0.0],
-            old: [0.0; 4],
+            soft: [1.0 / self.shadow_map.texture().width() as f32, 0.0, frame.sun.map_or(0.0, |s| f32::from(s.kind)), 0.0],
+            old: [SHADOW_HEIGHT, 0.0, 0.0, 0.0],
         };
-        let floor = floor_depth(frame.lens.view_projection());
+        let floor = floor_depth(frame.lens.view_projection(), SHADOW_HEIGHT);
         queue.write_buffer(&self.globals_buffer, 0, bytemuck_bytes(&globals(floor.extend(0.0).into())));
         for (cloth, (buffer, _)) in frame.backcloths.iter().zip(&self.backdrops) {
             let (x, y) = (cloth.at[0] / width * 2.0 - 1.0, 1.0 - cloth.at[1] / height * 2.0);
@@ -257,7 +260,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow);
+            pass.set_pipeline(if frame.sun.is_some_and(|s| s.kind > 0) { &self.sun_shadow } else { &self.shadow });
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             for actor in everyone().filter(|a| a.cast_shadow) {
                 bind(&mut pass, actor.model);
@@ -332,6 +335,19 @@ impl Renderer {
                 for (i, range) in parts(actor) {
                     if actor.model.materials[i].ground_shadow {
                         pass.draw_indexed(range, 0, 0..1);
+                    }
+                }
+            }
+            if frame.edges && frame.wireframe.is_none() {
+                pass.set_pipeline(&self.ground_edge);
+                for actor in frame.models.iter().filter(|a| a.ground_shadow && !a.additive) {
+                    bind(&mut pass, actor.model);
+                    for (i, range) in parts(actor) {
+                        let m = &actor.model.materials[i];
+                        if m.ground_shadow && m.edge.load(Relaxed) {
+                            pass.set_bind_group(1, &m.bind_group, &[]);
+                            pass.draw_indexed(range, 0, 0..1);
+                        }
                     }
                 }
             }
