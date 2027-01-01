@@ -36,11 +36,12 @@ pub struct Loading {
     pub result: Receiver<Result<Outcome, String>>,
 }
 
-pub fn start(path: PathBuf, options: PrepareOptions, ctx: egui::Context) -> Loading {
+/// С `plain` OBJ читается так, как его читал плагин старого редактора: без отражения.
+pub fn start(path: PathBuf, options: PrepareOptions, plain: bool, ctx: egui::Context) -> Loading {
     let (sender, result) = channel();
     let job_path = path.clone();
     std::thread::spawn(move || {
-        let outcome = open(&job_path, &options);
+        let outcome = open(&job_path, &options, plain);
         let _ = sender.send(outcome);
         // Интерфейс перерисовывается только по событиям, поэтому его надо разбудить.
         ctx.request_repaint();
@@ -48,19 +49,19 @@ pub fn start(path: PathBuf, options: PrepareOptions, ctx: egui::Context) -> Load
     Loading { path, result }
 }
 
-fn open(path: &Path, options: &PrepareOptions) -> Result<Outcome, String> {
+fn open(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Outcome, String> {
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match extension.as_str() {
         "zip" => {
             let models = unpack(path)?;
             let [only] = models.as_slice() else { return Ok(Outcome::Choice(models)) };
-            let mut loaded = load(only, options)?;
+            let mut loaded = load(only, options, plain)?;
             let folder = path.with_extension("");
             loaded.read_warnings.insert(0, t!("архив распакован в папку {}", folder.display()));
             Ok(Outcome::Model(Box::new(loaded)))
         }
         "rar" | "7z" => Err(t!("такие архивы программа не распаковывает: распакуйте его сами и откройте модель").to_owned()),
-        _ => load(path, options).map(|loaded| Outcome::Model(Box::new(loaded))),
+        _ => load(path, options, plain).map(|loaded| Outcome::Model(Box::new(loaded))),
     }
 }
 
@@ -83,9 +84,18 @@ fn copy_of(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(format!("{name}.pmx")))
 }
 
-fn load(path: &Path, options: &PrepareOptions) -> Result<Loaded, String> {
+/// Прочитать модель; с `plain` OBJ берётся без отражения и без грани, у которой нет материала.
+pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String> {
+    if plain && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+        let pmx = mmd_format::obj_plain::load(pmx_doc::merge::cleared(), path)?;
+        return Ok(mmd_format::OpenedModel { pmx, format: mmd_format::ModelFormat::Obj, notes: Vec::new() });
+    }
+    mmd_format::open_model(path).map_err(|e| e.to_string())
+}
+
+fn load(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Loaded, String> {
     let started = Instant::now();
-    let mmd_format::OpenedModel { pmx, format, notes } = mmd_format::open_model(path).map_err(|e| e.to_string())?;
+    let mmd_format::OpenedModel { pmx, format, notes } = read(path, plain)?;
     let issues = pmx::check(&pmx);
     let base_dir = path.parent().unwrap_or(Path::new("."));
     let prepared = prepare(&pmx, base_dir, options);

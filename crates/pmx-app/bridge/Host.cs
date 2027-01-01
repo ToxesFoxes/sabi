@@ -741,6 +741,12 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
         return File.ReadAllBytes(Link.Ask("figure", kind, string.Join(",", numbers))[0]);
     }
 
+    /// Объёмная надпись: файл с её моделью.
+    public static string Letters(Font font, string text, float deviation, float depth)
+    {
+        return Link.Ask("text", font.Name, Link.Text(font.Size), font.Bold ? "1" : "0", font.Italic ? "1" : "0", Link.Text(deviation), Link.Text(depth), text)[0];
+    }
+
     public object Connect(int n, object d)
     {
         switch (n)
@@ -752,9 +758,15 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
                 {
                     float factor;
                     if (float.TryParse(command[1], out factor)) Link.Ask("resize", Link.Text(factor), command[2]);
-                    return null;
                 }
-                break;
+                // Старый редактор показывал такое сообщение дважды: сначала без заголовка, потом с ним.
+                if (command != null && command.Length > 1 && command[0] == "MsgOut")
+                {
+                    MessageBox.Show(command[1]);
+                    if (command.Length > 2) MessageBox.Show(command[1], command[2], MessageBoxButtons.OK);
+                }
+                // Незнакомую просьбу, как и «ErrMsg», он молча пропускал.
+                return null;
             case 1024:
                 var state = Link.Ask("state");
                 return new object[] { File.ReadAllBytes(state[0]), state[1] };
@@ -787,12 +799,20 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
             case 1044: var corner = Camera("screen"); return new Point((int)corner[0], (int)corner[1]);
             case 1100: return Program.Of("plugin").Count;
             case 1103: return Program.Of("cplugin").Count;
+            case 1101: return Program.Find("plugin", (string)((object[])d)[0], (bool)((object[])d)[1]);
+            case 1104: return Program.Find("cplugin", (string)((object[])d)[0], (bool)((object[])d)[1]);
+            case 1106: return Program.About(Program.Of("plugin").ElementAtOrDefault((int)d));
+            case 1107: return Program.About(Program.Of("cplugin").ElementAtOrDefault((int)d));
+            case 1108: return Program.About(Program.Of("cplugin").FirstOrDefault(p => ReferenceEquals(p.Module, d)));
             case 1102: Program.Run(Program.Of("plugin")[(int)d]); return null;
             case 1105: Program.Run(Program.Of("cplugin")[(int)d]); return null;
             case 1200: return Figure("box", d);
             case 1201: return Figure("sphere", d);
             case 1202: return Figure("cylinder", d);
             case 1203: return Figure("torus", d);
+            case 1204:
+                var t = (object[])d;
+                return File.ReadAllBytes(Letters((Font)t[0], (string)t[1], (float)t[2], (float)t[3]));
         }
         if (n >= 1250 && n <= 1305) return Guests.Connect(n, d);
         Link.Missing("Connect(" + n + ")");
@@ -817,6 +837,8 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
 static class Guests
 {
     static readonly List<IPXConnector> listeners = new List<IPXConnector>();
+    /// Плагины и модели, которые уходят вместе с ними.
+    static readonly List<KeyValuePair<object, object>> owned = new List<KeyValuePair<object, object>>();
     static readonly Dictionary<string, Size> pictures = new Dictionary<string, Size>();
     static readonly string[] flags = { "visible", "light", "depth", "top" };
     static int files;
@@ -897,8 +919,7 @@ static class Guests
                 Ask("picture", Id(a[0]), Id(a[1]), Id(known.Width), Id(known.Height), Save(pixels));
                 return null;
             case 1279: return Link.Indices(Ask("find", (string)a[0] ?? "", Bit(a[1]))[0]).Select(i => (uint)i).ToArray();
-            // Модели и так уходят вместе с плагинами.
-            case 1280: return null;
+            case 1280: owned.Add(new KeyValuePair<object, object>(a[1], a[0])); return null;
             case 1281:
                 if (Convert.ToInt32(a[2]) == 0) Ask("sides", Id(a[0]), Id(a[1]), Bit(a[3]));
                 return null;
@@ -913,6 +934,16 @@ static class Guests
         }
         Link.Missing("Connect(" + n + ")");
         return null;
+    }
+
+    /// Плагин отпустили: модели, которые он просил убрать вместе с собой, уходят из вида.
+    public static void Release(object plugin)
+    {
+        foreach (var pair in owned.Where(p => ReferenceEquals(p.Key, plugin)).ToArray())
+        {
+            owned.Remove(pair);
+            Connect(1251, pair.Value);
+        }
     }
 
     static void Heard()
@@ -984,6 +1015,56 @@ static class Keyboard
     }
 }
 
+/// Окно плагина, которое ждёт ответа: пока оно открыто, редактор не отзывается, а само оно стоит поверх него.
+static class Patience
+{
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(int thread, Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, int which);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetLong64(IntPtr window, int what, IntPtr value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] static extern IntPtr SetLong32(IntPtr window, int what, IntPtr value);
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    delegate bool Each(IntPtr window, IntPtr data);
+    const int OWNER = 4, SET_OWNER = -8;
+    static IntPtr editor;
+
+    public static void Watch(SynchronizationContext ui)
+    {
+        Application.EnterThreadModal += (s, e) =>
+        {
+            if (!Tell("1")) return;
+            Adopt();
+            // Само окно появляется уже после этого события.
+            ui.Post(_ => Adopt(), null);
+        };
+        Application.LeaveThreadModal += (s, e) => { Tell("0"); };
+    }
+
+    static bool Tell(string on)
+    {
+        try { editor = new IntPtr(long.Parse(Link.Ask("modal", on)[0], CultureInfo.InvariantCulture)); }
+        catch (Exception) { editor = IntPtr.Zero; }
+        return editor != IntPtr.Zero;
+    }
+
+    /// Отдать редактору окна, у которых ещё нет хозяина.
+    static void Adopt()
+    {
+        if (editor == IntPtr.Zero) return;
+        EnumThreadWindows(GetCurrentThreadId(), (window, data) =>
+        {
+            if (!IsWindowVisible(window) || GetWindow(window, OWNER) != IntPtr.Zero) return true;
+            var form = Control.FromHandle(window) as Form;
+            var name = new StringBuilder(64);
+            GetClassName(window, name, name.Capacity);
+            if (form != null ? !form.Modal : name.ToString() != "#32770") return true;
+            if (IntPtr.Size == 8) SetLong64(window, SET_OWNER, editor); else SetLong32(window, SET_OWNER, editor);
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+
 /// Запуск. Здесь нет ни одного упоминания PEPlugin: библиотека ещё не найдена.
 static class Entry
 {
@@ -1039,6 +1120,24 @@ static class Program
     static readonly ViewLink view = new ViewLink();
 
     public static List<Found> Of(string kind) { return plugins.Where(p => p.Kind == kind).ToList(); }
+
+    /// Номера плагинов с такой подписью в меню; если их нет, ответа нет вовсе.
+    public static int[] Find(string kind, string text, bool part)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        var found = Of(kind).Select((p, i) => new { p, i }).Where(x => part ? x.p.Menu.Contains(text) : x.p.Menu == text).Select(x => x.i).ToArray();
+        return found.Length == 0 ? null : found;
+    }
+
+    /// Сведения о плагине для `IPXSystemControl`.
+    public static object[] About(Found p)
+    {
+        if (p == null) return null;
+        var old = p.Module as IPEPlugin;
+        string menu = old != null ? old.Option.RegisterMenuText : ((IPXCPlugin)p.Module).MenuText;
+        return new object[] { p.Name, menu, p.Version, p.Description, p.AssemblyPath, p.ClassName };
+    }
+
     static int Count(string what) { return int.Parse(Link.Ask("count", what)[0]); }
 
     /// Спросить об окне редактора; непустой список его меняет.
@@ -1070,17 +1169,21 @@ static class Program
 
         var ui = new WindowsFormsSynchronizationContext();
         SynchronizationContext.SetSynchronizationContext(ui);
+        Patience.Watch(ui);
         var reader = new Thread(() => Read(ui));
         reader.IsBackground = true;
         reader.Start();
         // Часть плагинов создаёт своё окно при запуске редактора и без этого потом не работает.
         ui.Post(_ => Boot(), null);
         Application.Run();
-        foreach (var p in outside.Where(p => p.Kind == "cplugin").Concat(plugins))
-        {
-            var end = p.Module as IDisposable;
-            try { if (end != null) end.Dispose(); } catch (Exception) { }
-        }
+        foreach (var p in outside.Where(p => p.Kind == "cplugin").Concat(plugins)) Release(p);
+    }
+
+    static void Release(Found p)
+    {
+        var end = p.Module as IDisposable;
+        try { if (end != null) end.Dispose(); } catch (Exception) { }
+        try { Guests.Release(p.Module); } catch (Exception) { }
     }
 
     static void Read(SynchronizationContext ui)
@@ -1143,13 +1246,15 @@ static class Program
                 into.Add(found);
             }
         }
-        catch (BadImageFormatException) { } // библиотека рядом с плагином, не .NET
         catch (Exception e)
         {
             var load = e as ReflectionTypeLoadException;
-            if (load != null && load.LoaderExceptions.Length > 0) e = load.LoaderExceptions[0];
+            var causes = load == null ? new Exception[0] : load.LoaderExceptions.Where(x => x != null).ToArray();
+            string text = causes.Length == 0 ? e.Message : string.Concat(causes.Select(x => x.Message + "\n"));
+            if (causes.Length > 0) e = causes[0];
+            // Рядом с плагином лежат и библиотеки не для .NET: новый вид о них молчит.
             if (Entry.Blocked(e)) Link.Send("blocked", path);
-            else Link.Send("bad", path, (e.InnerException ?? e).Message);
+            else Link.Send("bad", path, text, e is BadImageFormatException ? "" : (e.InnerException ?? e).Message);
         }
     }
 
@@ -1169,11 +1274,7 @@ static class Program
         if (words[0] == "menus") { Keyboard.CloseMenus(); return; }
         if (words[0] == "load" || words[0] == "release")
         {
-            foreach (var p in outside)
-            {
-                var end = p.Kind == "cplugin" ? p.Module as IDisposable : null;
-                try { if (end != null) end.Dispose(); } catch (Exception) { }
-            }
+            foreach (var p in outside.Where(p => p.Kind == "cplugin")) Release(p);
             outside.Clear();
             if (words[0] == "release") return;
             if (File.Exists(words[1])) Load(words[1], outside, true);
@@ -1389,6 +1490,127 @@ static class Program
         return form;
     }
 
+    /// Открыть файл или добавить его к модели. Как и старый редактор, сначала спросить плагины импорта.
+    static void Bring(string path, string how)
+    {
+        string end = Path.GetExtension(path).ToLowerInvariant();
+        var plugin = Of("import").FirstOrDefault(p => end != "" && p.Ext.ToLowerInvariant().TrimStart('*') == end);
+        string read = "";
+        if (plugin != null)
+        {
+            var pmx = ((IPEImportPlugin)plugin.Module).Import(path, new RunArgs { ModulePath = plugin.AssemblyPath, Host = host });
+            if (pmx == null) throw new InvalidDataException(path);
+            read = Save("bring-*.pmx", to => { using (var file = File.Create(to)) pmx.ToStream(file); });
+        }
+        Link.Ask("bring", how, path, read);
+    }
+
+    /// Вопрос к дочернему окну; в новом виде такого окна нет, и ответа — тоже.
+    static string Tool(string window, string what, string value = null)
+    {
+        var reply = value == null ? Link.Ask(window, what) : Link.Ask(window, what, value);
+        if (reply.Length == 0) Link.Missing(window + "." + what);
+        return reply.Length == 0 ? "" : reply[0];
+    }
+
+    static void Number(Dictionary<string, Func<object[], object>> form, string property, string window, string what)
+    {
+        form["get_" + property] = a => { string v = Tool(window, what); return v == "" ? 0 : int.Parse(v); };
+        form["set_" + property] = a => { Tool(window, what, Convert.ToInt32(a[0]).ToString(CultureInfo.InvariantCulture)); return null; };
+    }
+
+    static void Flag(Dictionary<string, Func<object[], object>> form, string property, string window, string what)
+    {
+        form["get_" + property] = a => Tool(window, what) == "1";
+        form["set_" + property] = a => { Tool(window, what, (bool)a[0] ? "1" : "0"); return null; };
+    }
+
+    /// «Маскировка».
+    static Dictionary<string, Func<object[], object>> Parts()
+    {
+        var form = Form("mask", false);
+        Number(form, "RangeBegin", "mask", "from");
+        Number(form, "RangeEnd", "mask", "to");
+        Flag(form, "SelectedPartsVisible", "mask", "parts");
+        Flag(form, "BoneSelected", "mask", "sync");
+        form["get_SelectObject"] = a => { string v = Tool("mask", "object"); return (PartsSelectObject)(v == "" ? 0 : int.Parse(v)); };
+        form["set_SelectObject"] = a => { Tool("mask", "object", ((int)(PartsSelectObject)a[0]).ToString(CultureInfo.InvariantCulture)); return null; };
+        foreach (var pair in new Dictionary<string, string> { { "Material", "materials" }, { "Bone", "bones" }, { "Expression", "morphs" } })
+        {
+            string kind = pair.Value;
+            form["get_" + pair.Key + "ItemsCount"] = a => Count(kind);
+            Number(form, "Selected" + pair.Key + "Index", "mask", "row:" + kind);
+            form["GetChecked" + pair.Key + "Indices"] = a => Link.Indices(Tool("mask", "checks:" + kind));
+            form["SetChecked" + pair.Key + "Indices"] = a => { Tool("mask", "checks:" + kind, Link.Join((int[])a[0])); return null; };
+        }
+        return form;
+    }
+
+    /// «Параметры объекта».
+    static Dictionary<string, Func<object[], object>> Shape(Func<IPEVector3, string> words)
+    {
+        var form = Form("object", false);
+        // Кроме вершин, окно ничего другого давно не правило.
+        form["get_EditObject"] = a => Enum.ToObject(typeof(IPEVertexEditConnector).GetProperty("EditObject").PropertyType, 0);
+        form["set_EditObject"] = a => null;
+        foreach (var pair in new Dictionary<string, string> { { "MoveOffset", "step:0" }, { "RotateOffset", "step:1" }, { "ScaleOffset", "step:2" }, { "RotateNormalOffset", "step:3" },
+            { "NormalAxisMoveOffset", "step:4" }, { "MoveNormalAxisValue", "along" } })
+        {
+            string name = pair.Value;
+            form["get_" + pair.Key] = a => { string v = Tool("object", name); return v == "" ? 0f : Link.Number(v); };
+            form["set_" + pair.Key] = a => { Tool("object", name, Link.Text((float)a[0])); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "ControlYDirection", "upright" }, { "NormalControlXDirection", "across" }, { "CenterOrigin", "centre" }, { "MirrorMode", "mirror" } })
+            Flag(form, pair.Key, "object", pair.Value);
+        foreach (var pair in new Dictionary<string, string> { { "MoveValue", "shift" }, { "RotateValue", "turn" }, { "ScaleValue", "factors" }, { "CenterValue", "origin" }, { "RotateNormalValue", "normal" } })
+        {
+            string name = pair.Value;
+            form["get_" + pair.Key] = a => { var v = Link.Floats(Tool("object", name)); return v.Length < 3 ? new V3(0f, 0f, 0f) : new V3(v[0], v[1], v[2]); };
+            form["set_" + pair.Key] = a => { Tool("object", name, words((IPEVector3)a[0])); return null; };
+        }
+        foreach (var pair in new Dictionary<string, string> { { "Move", "move" }, { "Rotate", "turn" }, { "Scaling", "scale" }, { "RotateNormal", "normal" }, { "MoveNormalAxis", "along" } })
+        {
+            string name = "do:" + pair.Value;
+            form[pair.Key] = a => { Tool("object", name, a.Length == 0 ? "" : a[0] is float ? Link.Text((float)a[0]) : words((IPEVector3)a[0])); return null; };
+        }
+        form["GetVertexMemory"] = a => Link.Indices(Tool("object", "memory:" + a[0]));
+        form["SetVertexMemory"] = a => { if ((int)a[0] >= 0 && (int)a[0] < 5) Tool("object", "memory:" + a[0], a[1] == null ? "-" : Link.Join((int[])a[1])); return null; };
+        return form;
+    }
+
+    /// «Помощник выделения».
+    static Dictionary<string, Func<object[], object>> Sets()
+    {
+        var form = Form("sets", false);
+        form["GetSelectedCurrentVertex"] = a => { Tool("sets", "take"); return null; };
+        form["SelectVertex"] = a => { Tool("sets", "choose"); return null; };
+        form["GetVertexIndices"] = a => Link.Indices(Tool("sets", "vertices"));
+        form["SetVertexIndices"] = a => { Tool("sets", "vertices", Link.Join((int[])a[0])); return null; };
+        return form;
+    }
+
+    /// «Рисование веса».
+    static Dictionary<string, Func<object[], object>> Paint()
+    {
+        var form = Form("paint", false);
+        Flag(form, "Drawing", "paint", "draw");
+        Flag(form, "IsGradation", "paint", "fade");
+        Flag(form, "Spray", "paint", "spray");
+        Flag(form, "SprayOffset", "paint", "plus");
+        Number(form, "WeightValue", "paint", "weight");
+        Number(form, "SprayPower", "paint", "power");
+        Number(form, "SprayInterval", "paint", "interval");
+        // Размера кисти у окна давно нет.
+        form["get_DrawSize"] = a => 0;
+        form["set_DrawSize"] = a => null;
+        foreach (var pair in new Dictionary<string, string> { { "BeginDraw", "draw:1" }, { "EndDraw", "draw:0" }, { "SprayOn", "spray:1" }, { "SprayOff", "spray:0" } })
+        {
+            var words = pair.Value.Split(':');
+            form[pair.Key] = a => { Tool("paint", words[0], words[1]); return null; };
+        }
+        return form;
+    }
+
     static IPEPluginHost MakeHost()
     {
         var pmx = Table();
@@ -1425,15 +1647,18 @@ static class Program
         make("Joint", a => Fake.Data(typeof(IPEJoint)));
         make("Pmd", a =>
         {
-            if (a.Length > 0) throw new NotSupportedException("Sabi: CreatePmd(path)");
-            return Old.From(PXCBridge.Builder.Pmx());
+            if (a.Length == 0) return Old.From(PXCBridge.Builder.Pmx());
+            var read = Model.Read(Link.Ask("convert", (string)a[0])[0]);
+            read.FilePath = (string)a[0];
+            return Old.From(read);
         });
         var shortBuilder = Fake.Make<IPEShortBuilder>(sc);
         builder["get_SC"] = a => shortBuilder;
         builder["get_Pmx"] = a => Maker.Whole;
 
         var form = Table();
-        foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Material", "materials" }, { "Bone", "bones" }, { "IK", "ik" },
+        Func<object[], object> nothing = a => null;
+        foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Material", "materials" }, { "Bone", "bones" },
             { "Expression", "morphs" }, { "Morph", "morphs" }, { "FrameBone", "frames" }, { "Node", "frames" }, { "Body", "bodies" }, { "Joint", "joints" } })
         {
             string kind = pair.Value;
@@ -1441,6 +1666,21 @@ static class Program
             form["get_Selected" + pair.Key + "Index"] = a => Model.Selected(kind).DefaultIfEmpty(-1).First();
             form["set_Selected" + pair.Key + "Index"] = a => { Model.Select(kind, (int)a[0] < 0 ? new int[0] : new[] { (int)a[0] }); return null; };
         }
+        // Списка IK у старого редактора давно не было, и отвечал он за него всегда одинаково.
+        form["get_IKItemsCount"] = a => 0;
+        form["get_SelectedIKIndex"] = a => -1;
+        form["set_SelectedIKIndex"] = nothing;
+        // Списки внутри показанной кости, морфа и рамки.
+        foreach (var pair in new Dictionary<string, string> { { "IKLink", "links" }, { "ExpressionOffset", "offsets" }, { "FrameBone_Bone", "items" }, { "NodeElement", "items" } })
+        {
+            string inner = pair.Value;
+            form["get_" + pair.Key + "ItemsCount"] = a => int.Parse(Link.Ask("inner", inner)[0]);
+            form["get_Selected" + pair.Key + "Index"] = a => int.Parse(Link.Ask("inner", inner)[1]);
+            form["set_Selected" + pair.Key + "Index"] = a => { Link.Ask("inner", inner, ((int)a[0]).ToString(CultureInfo.InvariantCulture)); return null; };
+        }
+        form["get_FrameExpressionItemsCount"] = a => int.Parse(Link.Ask("inner", "faces")[0]);
+        form["get_SelectedFrameExpressionIndex"] = form["get_SelectedNodeIndex"] = form["get_SelectedFrameBoneIndex"];
+        form["set_SelectedFrameExpressionIndex"] = form["set_SelectedNodeIndex"] = form["set_SelectedFrameBoneIndex"];
         form["GetSelectedMaterialIndices"] = a => Model.Selected("materials");
         form["SetSelectedMaterialIndices"] = a => { Model.Select("materials", (int[])a[0]); return null; };
         form["get_UndoCount"] = a => Count("undo");
@@ -1448,12 +1688,23 @@ static class Program
         form["Undo"] = a => { Link.Ask("undo"); return null; };
         form["Redo"] = a => { Link.Ask("redo"); return null; };
         form["OpenPMXFile"] = form["OpenPMDFile"] = a => { Link.Ask("open", (string)a[0]); return true; };
-        form["SavePMXFile"] = a => { Link.Ask("save", (string)a[0]); return null; };
+        form["SavePMXFile"] = a => { Link.Ask("copy", "pmx", (string)a[0]); return null; };
+        form["SavePMDFile"] = a => { Link.Ask("copy", "pmd", (string)a[0]); return null; };
+        form["InitializePMX"] = form["InitializePMD"] = a => { Link.Ask("new"); return null; };
+        form["ImportXFile"] = a => { Bring((string)a[0], "open"); return true; };
+        form["AppendPMDFile"] = form["AppendXFile"] = a => { Bring((string)a[0], "add"); return true; };
+        form["Close"] = a => { Link.Ask("close"); return null; };
+        form["SaveMaterialName"] = nothing;
+        foreach (var pair in new Dictionary<string, string> { { "TopMost", "topmost" }, { "EnableTexUpdateWatch", "watch" } })
+        {
+            string name = pair.Value;
+            form["get_" + pair.Key] = a => Link.Ask(name)[0] == "1";
+            form["set_" + pair.Key] = a => { Link.Ask(name, (bool)a[0] ? "1" : "0"); return null; };
+        }
         // Списки и вид редактор обновляет сам.
-        Func<object[], object> nothing = a => null;
         form["UpdateList"] = nothing;
-        form["get_TopMost"] = a => false;
-        form["set_TopMost"] = form["set_PmxFormActivate"] = nothing;
+        form["get_EnableFacePage"] = a => false;
+        form["set_EnableFacePage"] = form["set_PmxFormActivate"] = nothing;
         form["get_PmxFormActivate"] = a => true;
         // Те же цвета, какими редактор помечает строки своих списков.
         foreach (var pair in new Dictionary<string, string> { { "BodyGroup", "groups" }, { "BoneKind", "bones" }, { "ExpressionCategory", "panels" }, { "BodyMode", "modes" } })
@@ -1501,6 +1752,11 @@ static class Program
         Func<IPEVector3, string> words = v => string.Join(",", new[] { v.X, v.Y, v.Z }.Select(Link.Text));
         pmxView["set_CameraRotateCenter"] = pmxView["set_CameraTarget"] = a => { Link.Ask("look", words((IPEVector3)a[0])); return null; };
         pmxView["SetCameraView"] = a => { Link.Ask("look", string.Join(",", a.Cast<IPEVector3>().Select(words))); return null; };
+        pmxView["set_CameraPosition"] = a => { Link.Ask("eye", words((IPEVector3)a[0])); return null; };
+        pmxView["set_CameraUpVector"] = a => { Link.Ask("up", words((IPEVector3)a[0])); return null; };
+        pmxView["get_EnableHandleEdit"] = a => Link.Ask("handle")[0] == "1";
+        pmxView["set_EnableHandleEdit"] = a => { Link.Ask("handle", (bool)a[0] ? "1" : "0"); return null; };
+        pmxView["UpdateModelSize"] = a => { Link.Ask("resize", Link.Text((float)a[0]), a.Length < 2 || (bool)a[1] ? "1" : "0"); return null; };
         pmxView["GetViewAxis"] = a =>
         {
             var v = Link.Floats(Link.Ask("camera", "axes")[0]);
@@ -1527,15 +1783,15 @@ static class Program
         help["get_SubView"] = a => subView;
         var objectSelect = Fake.Make<IPEObjectSelectConnector>(Form("select", false));
         help["get_ObjectSelect"] = a => objectSelect;
-        var partsSelect = Fake.Make<IPEPartsSelectConnector>(Form("mask", false));
+        var partsSelect = Fake.Make<IPEPartsSelectConnector>(Parts());
         help["get_PartsSelect"] = a => partsSelect;
-        var vertexEdit = Fake.Make<IPEVertexEditConnector>(Form("object", false));
+        var vertexEdit = Fake.Make<IPEVertexEditConnector>(Shape(words));
         help["get_VertexEdit"] = a => vertexEdit;
         var extensionEdit = Fake.Make<IPEExtensionEditConnector>(Form("build", false));
         help["get_ExtensionEdit"] = a => extensionEdit;
-        var weightEdit = Fake.Make<IPEWeightEditConnector>(Form("paint", false));
+        var weightEdit = Fake.Make<IPEWeightEditConnector>(Paint());
         help["get_WeightEdit"] = a => weightEdit;
-        var vertexGuide = Fake.Make<IPEVertexGuideConnector>(Form("sets", false));
+        var vertexGuide = Fake.Make<IPEVertexGuideConnector>(Sets());
         help["get_VertexGuide"] = a => vertexGuide;
         var helpProxy = Fake.Make<IPXPmxViewHelper>(help);
         var views = Table();
@@ -1558,8 +1814,7 @@ static class Program
         system["GetCPluginInfo"] = a => Of("cplugin").ElementAtOrDefault((int)a[0]);
         system["RunPlugin"] = a => { Run(Of("plugin")[(int)a[0]]); return null; };
         system["RunCPlugin"] = a => { Run(Of("cplugin")[(int)a[0]]); return null; };
-        system["FindRegisteredPluginsFromMenuText"] = a => Of("plugin").Select((p, i) => new { p, i })
-            .Where(x => a.Length > 1 && !(bool)a[1] ? x.p.Menu == (string)a[0] : x.p.Menu.Contains((string)a[0])).Select(x => x.i).ToArray();
+        system["FindRegisteredPluginsFromMenuText"] = a => Find("plugin", (string)a[0], a.Length < 2 || (bool)a[1]);
         system["GetCPluginRunArgsClone"] = a => new RunCArgs { ModulePath = a.Length > 0 ? (string)a[0] : "", Connector = view };
         system["SetShareObject"] = a => { if (a[0] == null || a[1] == null || shared.ContainsKey((string)a[0])) return false; shared.Add((string)a[0], a[1]); return true; };
         system["GetShareObject"] = a => { object v; shared.TryGetValue((string)a[0], out v); if (a.Length > 1 && (bool)a[1]) shared.Remove((string)a[0]); return v; };

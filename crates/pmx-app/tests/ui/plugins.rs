@@ -285,3 +285,315 @@ fn the_real_window_keeper_restores_the_windows() {
     }
     fs::remove_file(&memory).unwrap();
 }
+
+/// Остальные части интерфейса плагинов через настоящего хозяина, а испорченная библиотека — сообщение.
+/// Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn a_real_plugin_reaches_the_rest_of_the_editor() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_tools");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    assert!(harness.state_mut().run_old_plugin("QuietTools", None));
+    let start = std::time::Instant::now();
+    while told(&mut harness, &["window", "main", "page"]) != "4" {
+        harness.step();
+        assert!(harness.state().last_error().is_none() && start.elapsed() < Duration::from_secs(15), "{:?}", harness.state().last_error());
+    }
+    assert!(pmx(&harness).vertices.is_empty());
+    assert_eq!(told(&mut harness, &["paint", "weight"]), "40");
+
+    let broken = fixture.dir.join("порча.dll");
+    fs::write(&broken, "не библиотека").unwrap();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_plugin_file(&broken, &ctx);
+    while harness.query_by_label_contains("порча.dll не удалось загрузить.").is_none() {
+        harness.step();
+        assert!(start.elapsed() < Duration::from_secs(30), "сообщения нет");
+    }
+    shot(&mut harness, "плагины_порча");
+    press(&mut harness, Role::Button, "OK");
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("Нет рабочих плагинов.").is_some());
+}
+
+/// Плагин записывает копию модели: её имя и отметка «не сохранено» остаются, а незнакомое число и файл мимо
+/// расширения ему не мешают. Счёт отменённых шагов — настоящий.
+#[test]
+fn a_plugin_writes_a_copy_and_counts_the_steps() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-копия");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    for _ in 0..3 {
+        told(&mut harness, &["resize", "2", "0"]);
+    }
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(["undo", "redo"].map(|what| told(&mut harness, &["count", what])), ["1", "2"]);
+    for (kind, name) in [("pmx", "копия.bak"), ("pmd", "копия.pmd")] {
+        let file = fixture.dir.join(name);
+        told(&mut harness, &["copy", kind, &file.display().to_string()]);
+        assert!(file.is_file(), "{name}");
+    }
+    assert_eq!(Pmx::load(fixture.dir.join("копия.bak")).unwrap().vertices, pmx(&harness).vertices);
+    assert!(is_dirty(&harness));
+    assert_eq!(told(&mut harness, &["path"]), fixture.path.display().to_string());
+    let nowhere = fixture.dir.join("нет").join("копия.pmx").display().to_string();
+    assert!(ask(&mut harness, &["copy", "pmx", &nowhere]).is_err());
+}
+
+/// Библиотека, которая не загрузилась, — сообщение с именем файла и всем текстом ошибки; в новом виде — строка в окне плагинов.
+#[test]
+fn a_broken_library_is_reported_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-сбой");
+    let mut harness = open(&fixture.path, "Инфо");
+    let ctx = harness.ctx.clone();
+    harness.state_mut().bridge_line(&["bad", r"C:\п\родная.dll", "формат", ""], &ctx);
+    harness.state_mut().bridge_line(&["bad", r"C:\п\новая.dll", "первая\nвторая\n", "первая"], &ctx);
+    assert_eq!(harness.state().old_plugin_notes(), ["новая.dll: первая"]);
+    legacy(&mut harness);
+    for file in ["один.dll", "два.dll"] {
+        harness.state_mut().bridge_line(&["bad", &format!(r"C:\п\{file}"), "первая\nвторая\n", "первая"], &ctx);
+    }
+    harness.run_steps(3);
+    shot(&mut harness, "плагины_сбой");
+    assert!(harness.query_by_label_contains("один.dll не удалось загрузить.\n\nпервая\nвторая").is_some());
+    press(&mut harness, Role::Button, "OK");
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("два.dll не удалось загрузить.").is_some());
+    press(&mut harness, Role::Button, "OK");
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("не удалось загрузить").is_none());
+}
+
+/// Окно плагина, которое ждёт ответа, не даёт трогать редактор; в новом виде — даёт. «Поверх всех окон» плагин снимает и возвращает.
+#[test]
+fn a_waiting_plugin_window_holds_the_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-ждут");
+    let mut harness = open(&fixture.path, "Инфо");
+    told(&mut harness, &["modal", "1"]);
+    assert_eq!(told(&mut harness, &["topmost", "1"]), "0");
+    legacy(&mut harness);
+    let page = |h: &mut Harness<'_, App>| told(h, &["window", "main", "page"]);
+    press(&mut harness, Role::Tab, "Кости");
+    let bones = page(&mut harness);
+    assert_ne!(bones, "0");
+    told(&mut harness, &["resize", "2", "0"]);
+    told(&mut harness, &["modal", "1"]);
+    harness.run_steps(3);
+    let steps = |h: &mut Harness<'_, App>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        told(h, &["count", "undo"])
+    };
+    assert_eq!(steps(&mut harness), "1", "клавиша не проходит");
+    told(&mut harness, &["modal", "0"]);
+    harness.run_steps(3);
+    assert_eq!(steps(&mut harness), "0");
+    assert_eq!(["", "1", "", "0", ""].map(|on| told(&mut harness, &["topmost", on])), ["0", "1", "1", "0", "0"]);
+}
+
+/// Вложенные списки: связи IK, смещения морфа и строки рамки считаются у показанного, строка выбирается на своей вкладке.
+#[test]
+fn plugins_see_the_inner_lists() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагины-списки", |p| {
+        p.bones[1].flags.set(pmx::BoneFlags::IK, true);
+        p.bones[1].ik.links = vec![pmx::IkLink { bone: 0, limit: None }; 2];
+    });
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    assert_eq!(told(&mut harness, &["inner", "links"]), "0|-1");
+    harness.state_mut().select(List::Morphs, Some(0));
+    harness.state_mut().select(List::Frames, Some(0));
+    let offsets = pmx(&harness).morphs[0].offsets.len();
+    let items = pmx(&harness).display_frames[0].items.len();
+    assert_eq!(told(&mut harness, &["inner", "offsets", "0"]), format!("{offsets}|-1"), "вкладка закрыта");
+    assert_eq!(told(&mut harness, &["inner", "items"]), format!("{items}|-1"));
+    press(&mut harness, Role::Tab, "Кости");
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.run_steps(3);
+    assert_eq!(told(&mut harness, &["inner", "links", "1"]), "2|1");
+    harness.run_steps(3);
+    assert_eq!(told(&mut harness, &["inner", "links"]), "2|1");
+    assert_eq!(told(&mut harness, &["inner", "links", "7"]), "2|-1");
+    assert!(ask(&mut harness, &["inner", "чепуха"]).is_err());
+}
+
+/// Камера: место и верх меняются порознь, и в прежнем виде кадр ложится набок.
+#[test]
+fn a_plugin_moves_the_camera_by_parts() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-камера");
+    let mut harness = open(&fixture.path, "Инфо");
+    let spot = |h: &mut Harness<'_, App>, what: &str| {
+        let v: Vec<f32> = told(h, &["camera", what]).split(',').map(|n| n.parse().unwrap()).collect();
+        [v[0], v[1], v[2]]
+    };
+    told(&mut harness, &["look", "0,10,0,0,10,-40,1,0,0"]);
+    assert!(near(spot(&mut harness, "up"), [0.0, 1.0, 0.0], 1e-4), "новый вид набок не ложится");
+    legacy(&mut harness);
+    told(&mut harness, &["look", "0,10,0,0,10,-40,1,0,0"]);
+    assert!(near(spot(&mut harness, "up"), [1.0, 0.0, 0.0], 1e-4));
+    told(&mut harness, &["up", "0,1,0"]);
+    told(&mut harness, &["eye", "30,10,0"]);
+    assert!(near(spot(&mut harness, "position"), [30.0, 10.0, 0.0], 1e-3));
+    assert!(near(spot(&mut harness, "target"), [0.0, 10.0, 0.0], 1e-4));
+    assert!(near(spot(&mut harness, "up"), [0.0, 1.0, 0.0], 1e-4));
+    assert!(ask(&mut harness, &["eye", "1,2"]).is_err() && ask(&mut harness, &["up", "NaN,0,0"]).is_err());
+    let handle = told(&mut harness, &["handle"]);
+    let other = if handle == "1" { "0" } else { "1" };
+    assert_eq!([other, ""].map(|on| told(&mut harness, &["handle", on])), [other, other]);
+    assert_eq!(["0", "", "1", ""].map(|on| told(&mut harness, &["watch", on])), ["0", "0", "1", "1"]);
+}
+
+/// Плагин добавляет файл к модели, открывает X вместо неё и начинает пустую модель. Ни о чём не спрашивают.
+#[test]
+fn plugins_bring_files_and_start_over() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-файлы");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let count = pmx(&harness).vertices.len();
+    let file = fixture.path.display().to_string();
+    told(&mut harness, &["bring", "add", &file]);
+    assert_eq!(pmx(&harness).vertices.len(), count * 2);
+    // Модель, уже прочитанная плагином импорта.
+    told(&mut harness, &["bring", "add", "где-то.quiet", &file]);
+    assert_eq!((pmx(&harness).vertices.len(), harness.state().document().unwrap().undo_steps()), (count * 3, 2));
+    assert!(ask(&mut harness, &["bring", "add", "нет такого.pmx"]).is_err());
+    let x = fixture.dir.join("ящик.x");
+    assert!(harness.state_mut().export(x.clone()));
+    let size = pmx(&harness).vertices[0].position;
+    told(&mut harness, &["bring", "open", &x.display().to_string()]);
+    assert!(near(pmx(&harness).vertices[0].position, size, 1e-3), "размер не меняется");
+    assert_eq!(harness.state().document().unwrap().undo_steps(), 0);
+    let read = told(&mut harness, &["convert", &file]);
+    assert_eq!(Pmx::load(Path::new(&read)).unwrap().vertices.len(), count);
+    told(&mut harness, &["resize", "2", "0"]);
+    told(&mut harness, &["new"]);
+    harness.run_steps(3);
+    assert!(pmx(&harness).vertices.is_empty() && !is_dirty(&harness));
+    assert!(harness.query_by_label_contains("несохранённые").is_none());
+}
+
+/// Вспомогательные окна отвечают плагинам: отметки маски, числа и правки объекта, помощник и рисование веса.
+#[test]
+fn plugins_drive_the_helper_windows() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-помощники");
+    let mut harness = open(&fixture.path, "Вершины");
+    assert!(ask(&mut harness, &["mask", "object"]).unwrap().is_empty(), "в новом виде таких окон нет");
+    legacy(&mut harness);
+    let mut say = |words: &[&str]| told(&mut harness, words);
+    assert_eq!(say(&["mask", "object"]), "2");
+    assert_eq!(say(&["mask", "checks:materials"]), "0,1");
+    assert_eq!(say(&["mask", "checks:materials", "1,9,0"]), "1", "на неверном номере остановка");
+    assert_eq!(say(&["selected", "shown"]), "1");
+    assert_eq!(say(&["mask", "parts", "0"]), "0");
+    assert_eq!(say(&["selected", "shown"]), "0,1");
+    say(&["mask", "parts", "1"]);
+    say(&["mask", "from", "1"]);
+    say(&["mask", "to", "2"]);
+    assert_eq!(say(&["mask", "object", "1"]), "1");
+    assert_eq!(say(&["selected", "unmasked"]), "1,2");
+    say(&["mask", "object", "0"]);
+    // Запись любого значения переключает связь; со связью строка выбирает и кость.
+    assert_eq!(["0", "1", "1"].map(|on| say(&["mask", "sync", on])), ["1", "0", "1"]);
+    assert_eq!(say(&["mask", "row:bones", "1"]), "1");
+    assert_eq!(say(&["selected", "bones"]), "1");
+    assert_eq!(say(&["mask", "row:morphs", "99"]), "-1");
+
+    say(&["select", "vertices", "0"]);
+    assert_eq!(say(&["object", "step:3", "2.5"]), "2.5");
+    assert_eq!(say(&["object", "shift", "1,2,3"]), "1,2,3");
+    assert_eq!(say(&["object", "upright", "0"]), "0");
+    say(&["object", "do:move"]);
+    say(&["object", "do:move", "0,0,1"]);
+    say(&["object", "origin", "0,0,0"]);
+    say(&["object", "do:scale", "2,2,2"]);
+    assert_eq!(say(&["object", "shift"]), "1,2,3", "поля правка с числом не трогает");
+    assert_eq!(say(&["object", "memory:4", "0,2"]), "0,2");
+    assert_eq!(say(&["object", "memory:4", "-"]), "");
+
+    say(&["select", "vertices", "1,2"]);
+    say(&["sets", "take"]);
+    assert_eq!(say(&["sets", "vertices"]), "1,2");
+    say(&["sets", "vertices", "0,3"]);
+    say(&["sets", "choose"]);
+    assert_eq!(say(&["selected", "vertices"]), "0,3");
+
+    // Запись «градации» у старого редактора обратна ответу.
+    assert_eq!(["1", "0"].map(|on| say(&["paint", "fade", on])), ["0", "1"]);
+    assert_eq!(["29", "150"].map(|v| say(&["paint", "weight", v])), ["29", "150"]);
+    assert_eq!([("power", "99"), ("interval", "99")].map(|(what, v)| say(&["paint", what, v])), ["30", "99"]);
+    assert_eq!(["spray", "plus", "draw"].map(|what| say(&["paint", what, "0"])), ["0", "0", "0"]);
+    assert_eq!(["1", "0"].map(|on| say(&["paint", "draw", on])), ["1", "0"]);
+    assert!(ask(&mut harness, &["paint", "чепуха"]).is_err() && ask(&mut harness, &["object", "memory:5"]).is_err());
+    let before = Pmx::load(&fixture.path).unwrap().vertices[0].position;
+    let moved = std::array::from_fn(|k| (before[k] + [1.0, 2.0, 4.0][k]) * 2.0);
+    assert!(near(pmx(&harness).vertices[0].position, moved, 1e-3));
+    assert_eq!(harness.state().document().unwrap().undo_steps(), 3);
+}
+
+/// OBJ в прежнем виде пишется и читается без единой перемены, как это делал плагин старого редактора.
+#[test]
+fn an_obj_of_the_old_look_is_not_mirrored() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагины-obj", |p| p.vertices[0].position = [1.0, 2.0, 3.0]);
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let file = fixture.dir.join("сетка.obj");
+    harness.state_mut().export_file(file.clone());
+    harness.run_steps(3);
+    harness.get_all_by_label("OK").last().unwrap().click();
+    harness.run_steps(3);
+    let text = mmd_format::text::decode_sjis(&fs::read(&file).unwrap());
+    assert!(text.contains("\r\nv 1 2 3\r\n") && text.contains("\r\ng obj1\r\nusemtl m0\r\n"), "{text:.300}");
+    let before = pmx(&harness).clone();
+
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open(file.clone(), &ctx);
+    while harness.state().is_loading() {
+        harness.step();
+    }
+    harness.run_steps(3);
+    let after = pmx(&harness);
+    let corners = |p: &Pmx| p.faces.iter().map(|v| p.vertices[*v as usize].position).collect::<Vec<_>>();
+    assert_eq!(corners(after), corners(&before));
+    assert_eq!((after.materials.len(), after.materials[0].name.as_str(), after.bones.len()), (before.materials.len(), "", 1));
+
+    // Пустую модель записывать нечем.
+    told(&mut harness, &["new"]);
+    let empty = fixture.dir.join("пусто.obj");
+    assert!(!harness.state_mut().export(empty.clone()));
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("Нет вершины или материала.").is_some() && !empty.exists());
+}
+
+/// Окно «Загрузка внешних плагинов» тянется только в ширину: путь и список растут, кнопки держатся правого края.
+#[test]
+fn the_plugin_file_window_grows_sideways() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-ширина");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    run_command(&mut harness, "Загрузка внешних плагинов…");
+    harness.run_steps(3);
+    shot(&mut harness, "плагины_окно_узкое");
+    let rect = |h: &Harness<'_, App>, name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+    let before = ["...", "Отмена", "Пуск"].map(|name| rect(&harness, name));
+    let corner = before[2].right_bottom() + eframe::egui::vec2(12.0, 14.0);
+    drag(&mut harness, corner, corner + eframe::egui::vec2(150.0, 90.0));
+    harness.run_steps(5);
+    shot(&mut harness, "плагины_окно_широкое");
+    for (name, was) in ["...", "Отмена", "Пуск"].into_iter().zip(before) {
+        let moved = rect(&harness, name).min - was.min;
+        assert!((moved.x - 150.0).abs() < 8.0 && moved.y.abs() < 0.5, "{name}: {moved:?}");
+    }
+}

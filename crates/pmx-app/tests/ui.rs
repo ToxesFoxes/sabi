@@ -4125,6 +4125,9 @@ fn a_plugin_file_runs_from_its_window() {
     shot(&mut harness, "внешний-плагин");
     harness.state_mut().run_plugin_file();
     wait_plugin(&mut harness, "модель плагина", &|a| a.plugin_models().iter().any(|(name, ..)| name == "QuietGuest"));
+    // Отпущенный плагин уносит модель, которую просил убрать вместе с собой.
+    press(&mut harness, Role::Button, "Отмена");
+    wait_plugin(&mut harness, "плагин отпущен", &|a| a.plugin_models().is_empty());
     // Файл нового плагина не занят: его можно пересобрать и загрузить снова.
     fs::remove_file(&file).unwrap();
 

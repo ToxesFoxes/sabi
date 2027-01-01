@@ -1,6 +1,6 @@
 //! «Загрузка внешних плагинов»: плагин старого редактора из любой папки, не только из `_plugin`.
 
-use super::tool::tool;
+use super::tool::widen;
 use super::*;
 use crate::app::bridge::OldPlugin;
 
@@ -70,12 +70,16 @@ impl App {
 
     /// Хозяин прочитал библиотеку.
     pub(in crate::app) fn plugin_file_read(&mut self, found: Vec<OldPlugin>) {
+        let legacy = self.legacy();
         let s = &mut self.form.launcher;
         s.fresh = found.iter().any(|p| p.renewed());
         // Когда есть новые плагины, старых в той же библиотеке редактор не показывал.
         s.found = found.into_iter().filter(|p| p.renewed() == s.fresh).collect();
         (s.live, s.chosen) = (!s.found.is_empty(), 0);
-        if !s.live {
+        if !s.live && legacy {
+            // Если библиотека не загрузилась, об этом уже сказано: одно сообщение идёт за другим.
+            self.alarm(t!("Нет рабочих плагинов."));
+        } else if !s.live {
             self.error = Some(t!("Нет рабочих плагинов.").to_owned());
         } else if s.at_once {
             self.run_plugin_file();
@@ -107,28 +111,30 @@ impl App {
         }
         let mut s = std::mem::take(&mut self.form.launcher);
         let (mut open, mut load, mut ask, mut run, mut again) = (true, None, false, false, false);
-        tool(ctx, t!("Загрузка внешних плагинов"), vec2(474.0, 107.0), &mut open, |f| {
+        widen(ctx, t!("Загрузка внешних плагинов"), vec2(474.0, 107.0), &mut open, |f, width| {
+            // Путь и список тянутся вместе с окном, остальное держится его правого края.
+            let more = width - 474.0;
             f.label(15.0, 15.0, 36.0, "DLL :");
-            if let Some(typed) = f.line(t!("Файл плагина"), 52.0, 12.0, 325.0, &s.path) {
+            if let Some(typed) = f.line(t!("Файл плагина"), 52.0, 12.0, 325.0 + more, &s.path) {
                 s.path = typed;
             }
             let ui = &f.c.ui;
             if ui.memory(|m| m.focused().is_some()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !s.path.is_empty() {
                 load = Some(PathBuf::from(&s.path));
             }
-            ask = f.press(378.0, 10.0, 25.0, 23.0, "...");
+            ask = f.press(378.0 + more, 10.0, 25.0, 23.0, "...");
             f.when(s.fresh, |f| {
-                again = f.press(409.0, 10.0, 57.0, 23.0, if s.fresh && !s.live { t!("Загр.") } else { t!("Отмена") });
+                again = f.press(409.0 + more, 10.0, 57.0, 23.0, if s.fresh && !s.live { t!("Загр.") } else { t!("Отмена") });
             });
             f.when(s.live, |f| {
                 f.label(14.0, 52.0, 158.0, t!("Имя:"));
-                s.at_once ^= f.check(265.0, 51.0, 110.0, t!("Запустить"), s.at_once);
-                f.when(!s.fresh, |f| s.go_on ^= f.check(383.0, 51.0, 88.0, t!("Продолжить"), s.go_on));
+                s.at_once ^= f.check(265.0 + more, 51.0, 110.0, t!("Запустить"), s.at_once);
+                f.when(!s.fresh, |f| s.go_on ^= f.check(383.0 + more, 51.0, 88.0, t!("Продолжить"), s.go_on));
                 let names: Vec<String> = s.found.iter().map(|p| p.menu.clone()).collect();
-                if let Some(n) = f.combo(t!("Плагины библиотеки"), 19.0, 72.0, 380.0, &names, Some(s.chosen)) {
+                if let Some(n) = f.combo(t!("Плагины библиотеки"), 19.0, 72.0, 380.0 + more, &names, Some(s.chosen)) {
                     s.chosen = n;
                 }
-                run = f.press(405.0, 70.0, 57.0, 23.0, t!("Пуск"));
+                run = f.press(405.0 + more, 70.0, 57.0, 23.0, t!("Пуск"));
             });
             if let Some(path) = f.c.ui.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_owned())) {
                 load = Some(path);

@@ -116,6 +116,13 @@ struct Import {
     glow: bool,
 }
 
+impl Import {
+    /// Взять файл как есть, ничего не увеличивая и не сращивая.
+    fn plain(path: PathBuf, way: Way) -> Self {
+        Self { paths: vec![path], way, size: Size::new(0), name_bone: false, place_bone: false, merge_bones: false, glow: way == Way::New }
+    }
+}
+
 struct Export {
     path: PathBuf,
     size: Size,
@@ -291,6 +298,25 @@ impl App {
         }
     }
 
+    /// Открыть вместо нынешней модели файл, который читает плагин.
+    pub(in crate::app) fn open_by_plugin(&mut self, path: PathBuf) {
+        self.take_in(Import::plain(path, Way::New));
+    }
+
+    /// Просьба плагина: открыть файл вместо модели или добавить к ней. `read` — что из файла уже прочитал плагин импорта.
+    pub(in crate::app) fn bring(&mut self, path: PathBuf, add: bool, read: Option<Pmx>) -> Result<(), String> {
+        let ask = Import::plain(path, if add { Way::Add } else { Way::New });
+        if !add && self.is_dirty() {
+            self.keep_point(pmx_doc::points::Kind::Discarded, None);
+        }
+        self.error = None;
+        match read {
+            Some(p) => self.take_read(&ask, vec![(ask.paths[0].clone(), p)]),
+            None => self.take_files(&ask),
+        }
+        self.error.take().map_or(Ok(()), Err)
+    }
+
     fn read_by_plugin(&mut self, ask: Import, plugin: OldPlugin) {
         let (path, class) = plugin.place();
         let file = ask.paths[0].clone();
@@ -340,7 +366,8 @@ impl App {
     }
 
     fn put_out(&mut self, ask: Export) {
-        if !["pmx", "pmd", "x", "obj"].iter().any(|k| is(&ask.path, &[k])) {
+        // Старый редактор сначала спрашивал плагины, а сам брался за файл, только если из них никто не взялся.
+        if self.legacy() || !["pmx", "pmd", "x", "obj"].iter().any(|k| is(&ask.path, &[k])) {
             let mut plugins = self.plugins_for("export", &ask.path);
             if plugins.len() > 1 {
                 self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Export(ask) });
@@ -356,7 +383,7 @@ impl App {
     }
 
     fn take_in(&mut self, ask: Import) {
-        if !is(&ask.paths[0], &mmd_format::MODEL_EXTENSIONS) && !is(&ask.paths[0], &["zip"]) {
+        if self.legacy() || !is(&ask.paths[0], &mmd_format::MODEL_EXTENSIONS) && !is(&ask.paths[0], &["zip"]) {
             let mut plugins = self.plugins_for("import", &ask.paths[0]);
             if plugins.len() > 1 {
                 self.port.pick = Some(Pick { plugins, chosen: 0, then: After::Import(ask) });
@@ -365,6 +392,11 @@ impl App {
                 return self.read_by_plugin(ask, plugin);
             }
         }
+        self.take_files(&ask);
+    }
+
+    /// Прочитать файлы самим.
+    fn take_files(&mut self, ask: &Import) {
         let mut found = Vec::new();
         for path in &ask.paths {
             if is_picture(path) {
@@ -377,7 +409,7 @@ impl App {
                 }
                 continue;
             }
-            match mmd_format::open_model(path) {
+            match crate::loader::read(path, self.legacy()) {
                 Ok(opened) => {
                     let mut p = opened.pmx;
                     let mut size = ask.size;
@@ -405,7 +437,7 @@ impl App {
                 Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
             }
         }
-        self.take_read(&ask, found);
+        self.take_read(ask, found);
     }
 
     fn take_read(&mut self, ask: &Import, found: Vec<(PathBuf, Pmx)>) {

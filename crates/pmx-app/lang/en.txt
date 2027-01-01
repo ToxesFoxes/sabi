@@ -4304,3 +4304,5 @@ Shift+: Выб кость = Shift+: Pick bone
 {} удалены из морфа. = {} removed from the morphs.
 Программ может быть несколько, по одной в строке = There can be several programs, one per line
 Не удалось открыть во внешнем редакторе. = Could not open it in the external editor.
+{} не удалось загрузить.\n\n{} = Could not load {}.\n\n{}
+Нет вершины или материала. = There are no vertices or materials.

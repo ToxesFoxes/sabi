@@ -28,21 +28,22 @@ struct Path {
     sum: egui::Vec2,
 }
 
+/// Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
+fn first_place(title: &str) -> egui::Pos2 {
+    let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
+    pos2(420.0 + shift * 55.0, 110.0 + shift * 32.0)
+}
+
 /// Окно с названием `title`; `draw` получает поле ввода с началом в углу окна.
 pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>)) {
-    // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
-    let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
     let frame = plain_frame(ctx);
-    crate::pane::Window::new(title)
-        .open(open)
-        .fixed_size(size)
-        .collapsible(false)
-        .default_pos(pos2(420.0 + shift * 55.0, 110.0 + shift * 32.0))
-        .frame(frame)
-        .show(ctx, |ui| {
+    crate::pane::Window::new(title).open(open).fixed_size(size).collapsible(false).default_pos(first_place(title)).frame(frame).show(
+        ctx,
+        |ui| {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             sized(ui, rect.min, size, size, draw);
-        });
+        },
+    );
 }
 
 /// Окно посередине другого, без возможности закрыть его.
@@ -77,6 +78,16 @@ pub(super) fn stretch_as(
         let now = ui.available_rect_before_wrap().size().max(least);
         let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
         sized(ui, rect.min, least, now, |f| draw(f, now));
+    });
+}
+
+/// Окно, которое тянется только в ширину.
+pub(super) fn widen(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>, f32)) {
+    let window = crate::pane::Window::new(title).frame(plain_frame(ctx)).open(open).collapsible(false).default_pos(first_place(title));
+    window.resizable(true).default_size(size).least(size).low().show(ctx, |ui| {
+        let now = vec2(ui.available_rect_before_wrap().width().max(size.x), size.y);
+        let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
+        sized(ui, rect.min, size, now, |f| draw(f, now.x));
     });
 }
 

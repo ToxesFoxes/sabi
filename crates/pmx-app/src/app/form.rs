@@ -94,7 +94,7 @@ pub(super) struct FormState {
     /// Главное окно выше обычного: открыта справка о привязках или настройки мягкого тела.
     pub soft: soft::Soft,
     /// Строка второго списка: звено IK, смещение морфа, запись рамки, привязка мягкого тела.
-    row: Picked,
+    pub row: Picked,
     /// В какой список щёлкнули последним: ему и достаются клавиши.
     pub focus: Focus,
     /// Чего клавиши просят от второго списка.
@@ -974,6 +974,14 @@ impl App {
                     form.own[n].clone_from(shared);
                 }
             }
+        }
+    }
+
+    /// Строка, показанная в списке вкладки: у костей, тел и соединений она своя, а не та, что выбрана в 3D-виде.
+    pub(super) fn list_row(&self, list: List) -> Option<usize> {
+        match OWN.iter().position(|own| *own == list) {
+            Some(n) => self.form.own[n].first(),
+            None => self.model.as_ref()?.selection.get(list).first(),
         }
     }
 

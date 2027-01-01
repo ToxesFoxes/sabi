@@ -308,6 +308,8 @@ pub struct Window<'a> {
     height: Option<f32>,
     fixed: Option<Vec2>,
     least: Option<Vec2>,
+    /// Растягивается только в ширину.
+    low: bool,
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
     dialog: bool,
@@ -327,6 +329,7 @@ impl<'a> Window<'a> {
             height: None,
             fixed: None,
             least: None,
+            low: false,
             frame: None,
             wanted: None,
             dialog: false,
@@ -394,6 +397,12 @@ impl<'a> Window<'a> {
         self
     }
 
+    /// Тянуть только в ширину: высота остаётся той, что задана в `least`.
+    pub fn low(mut self) -> Self {
+        self.low = true;
+        self
+    }
+
     /// Размер, который растягиваемое окно принимает сейчас же.
     pub fn wanted(mut self, size: Option<Vec2>) -> Self {
         self.wanted = size;
@@ -411,8 +420,11 @@ impl<'a> Window<'a> {
 
     fn show_inside<R>(self, ctx: &egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
         let id = self.id.unwrap_or_else(|| crate::classic::own(ctx, &self.title));
-        let mut window =
-            egui::Window::new(self.title).id(id).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
+        let mut window = egui::Window::new(self.title)
+            .id(id)
+            .resizable([self.resizable, self.resizable && !self.low])
+            .collapsible(self.collapsible)
+            .default_pos(self.place);
         if let Some(open) = self.open {
             window = window.open(open);
         }
@@ -494,6 +506,9 @@ impl<'a> Window<'a> {
             .with_visible(ready);
         if let Some(least) = self.least {
             builder = builder.with_min_inner_size(least);
+            if self.low {
+                builder = builder.with_max_inner_size(vec2(16384.0, least.y));
+            }
         }
         let mut draw = Some(draw);
         let (inner, size, real, closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {

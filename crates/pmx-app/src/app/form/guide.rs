@@ -184,6 +184,27 @@ impl App {
         }
     }
 
+    /// Просьба плагина к «Помощнику выделения»: «Загрузить», «Всё» и список вершин.
+    pub(in crate::app) fn guide_words(&mut self, what: &str, new: Option<&str>) -> Option<String> {
+        let shown = self.view_kinds();
+        let model = self.model.as_mut()?;
+        let s = &mut self.form.guide;
+        s.trim(model.doc.pmx());
+        match (what, new) {
+            ("take", _) => s.put(collect(model, &shown)),
+            ("choose", _) => choose(model, s.taken.clone().map(Some)),
+            ("vertices", None) => return Some(crate::app::bridge::joined(&s.taken[0])),
+            ("vertices", Some(list)) => {
+                let mut taken = s.taken.clone();
+                taken[0] = crate::app::bridge::numbers(list);
+                trim(&mut taken, model.doc.pmx());
+                s.put(taken);
+            }
+            _ => return None,
+        }
+        Some(String::new())
+    }
+
     fn guide_wish(&mut self, wish: Wish, ctx: &egui::Context) {
         let s = &mut self.form.guide;
         let sets = &mut self.settings.guide_sets;

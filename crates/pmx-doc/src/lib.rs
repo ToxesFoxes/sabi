@@ -410,6 +410,11 @@ impl Document {
         self.undo.len()
     }
 
+    /// Сколько отменённых шагов можно вернуть.
+    pub fn redo_steps(&self) -> usize {
+        self.redo.len()
+    }
+
     /// Что будет отменено следующей командой «Отменить».
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.last().map(|e| e.label.as_str())

@@ -8,6 +8,7 @@ use pmx_render::glam::{Quat, Vec2, Vec3};
 
 use super::tool::{self, drop_menu, sub, tool};
 use super::*;
+use crate::app::bridge::{joined, numbers};
 use crate::app::legacy::menu_row;
 use crate::settings::OldMode;
 
@@ -569,6 +570,93 @@ impl App {
             }
             Wish::Uv => self.set_uv(),
         }
+    }
+}
+
+impl App {
+    /// Вопрос плагина о «Параметрах объекта»; `new` меняет ответ или задаёт правку.
+    pub(in crate::app) fn object_words(&mut self, what: &str, new: Option<&str>, ctx: &egui::Context) -> Option<String> {
+        let (what, n) = what.split_once(':').unwrap_or((what, ""));
+        if what == "memory" {
+            return self.cell_words(n.parse().ok()?, new);
+        }
+        let given = numbers::<f32>(new.unwrap_or_default());
+        if given.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let (shape, d) = (&mut self.form.object, &mut self.dialogs);
+        let place: &mut [f32] = match what {
+            "step" => std::slice::from_mut(shape.steps[..5].get_mut(n.parse::<usize>().ok()?)?),
+            "shift" => &mut d.shift,
+            "turn" => &mut d.turn,
+            "factors" => &mut d.factors,
+            "origin" => &mut d.custom,
+            "normal" => &mut shape.normal,
+            "along" => std::slice::from_mut(&mut shape.along),
+            "upright" | "across" | "centre" | "mirror" => {
+                let flag = match what {
+                    "upright" => &mut shape.upright,
+                    "across" => &mut shape.across,
+                    "centre" => &mut shape.from_centre,
+                    _ => &mut d.mirrored,
+                };
+                if let Some(on) = given.first() {
+                    *flag = *on != 0.0;
+                }
+                return Some(u8::from(*flag).to_string());
+            }
+            "do" => {
+                self.object_deed(n, &given, ctx)?;
+                return Some(String::new());
+            }
+            _ => return None,
+        };
+        if given.len() == place.len() {
+            place.copy_from_slice(&given);
+        }
+        Some(joined(place.iter()))
+    }
+
+    /// Кнопка окна, а с числами — та же правка сразу на них, не трогая полей.
+    fn object_deed(&mut self, deed: &str, given: &[f32], ctx: &egui::Context) -> Option<()> {
+        let centre = Vec3::from(self.dialogs.custom);
+        let press = match deed {
+            "move" => Wish::Move,
+            "turn" => Wish::Turn,
+            "scale" => Wish::Scale,
+            "normal" => Wish::Normal,
+            "along" => Wish::Along,
+            _ => return None,
+        };
+        if given.is_empty() {
+            self.object_wish(press, ctx);
+            return Some(());
+        }
+        let (label, pull) = match (deed, given) {
+            ("move", [x, y, z]) => ("Переместить выбранное", Pull::Move(Vec3::new(*x, *y, *z))),
+            ("turn", [x, y, z]) => ("Повернуть выбранное", Pull::Rotate { centre, turn: degrees([*x, *y, *z]) }),
+            ("scale", [x, y, z]) => ("Растянуть выбранное", Pull::Scale { centre, factors: Vec3::new(*x, *y, *z) }),
+            ("normal", [x, y, z]) => ("Повернуть нормали", Pull::Normals(degrees([*x, *y, *z]))),
+            // Закреплённую ось такая просьба не спрашивает.
+            ("along", [shift]) => ("Сдвинуть вдоль нормалей", Pull::Along { shift: *shift, way: None }),
+            _ => return None,
+        };
+        self.pull_once(label, &pull);
+        Some(())
+    }
+
+    /// Вершины ячейки памяти; список их заменяет, `-` очищает ячейку.
+    fn cell_words(&mut self, n: usize, new: Option<&str>) -> Option<String> {
+        let cell = self.form.object.memory.get_mut(n)?;
+        match new {
+            None => {}
+            Some("-") => *cell = None,
+            Some(list) => {
+                let own = cell.get_or_insert_with(|| Kept { taken: Default::default(), points: Points::new() });
+                own.taken[0] = numbers(list);
+            }
+        }
+        Some(cell.as_ref().map(|own| joined(&own.taken[0])).unwrap_or_default())
     }
 }
 

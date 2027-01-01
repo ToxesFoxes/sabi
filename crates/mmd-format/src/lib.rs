@@ -8,6 +8,7 @@ pub mod fbx;
 pub mod gltf;
 mod mesh;
 pub mod obj;
+pub mod obj_plain;
 pub mod pmd;
 pub mod pmm;
 pub mod pmx;

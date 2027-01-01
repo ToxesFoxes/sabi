@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: a plugin window that waits for an answer blocks the editor until it is closed, a plugin library that cannot be loaded is reported in a box with the whole error text, and "Load external plugins" stretches in width as in PMX Editor.
+- Legacy look: plugins can write a copy of the model without renaming it, start a new model, add and convert files, build 3D text, move the camera and its up vector, read the inner lists of the tabs, and drive the masking, object, selection helper and weight painting windows. Models a plugin asks to remove with itself leave the view when it is released.
+- Legacy look: OBJ files are written and read the way the OBJ plugins of PMX Editor do it, without mirroring or scaling, and import and export plugins are asked first for every file type.
 - Legacy look: the "Plugins" menu holds only plugins of PMX Editor, as the original does; scripts stay in the command search and the console. Until the folder of PMX Editor is chosen, the menu has a row that asks for it. BMP, JPG and PNG pictures are imported as a textured plane even without that folder.
 - Plugins of PMX Editor change only the part of the model they name, so edits made while a plugin window is open are no longer undone by it. Dragging a slider in a plugin is one undo step, and plugin lists have the colours of the editor's own lists.
 - Legacy look: plugins of PMX Editor reach every window of the program. "Save window state" remembers and restores the open tab and the place, size and visibility of all windows; the body and joint masking plugin works in the main view and the second one; each view has its own display parameters, all of which plugins can read and set.

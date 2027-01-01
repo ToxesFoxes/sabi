@@ -142,6 +142,11 @@ public class QuietGuest : PXCPluginClass
             model.SetBitmapTexture(0, picture);
         }
         model.TopMost = true;
+        // Незнакомую просьбу редактор молча пропускает.
+        link.Connect(666, new[] { "чепуха" });
+        link.Connect(666, new[] { "ErrMsg" });
+        // Отпущенный плагин уносит свою модель.
+        model.SetAutoRelease(this);
         model.SetBoneTranslate(0, new V3(0f, 0f, -1f));
         model.UpdateTransform();
         if (model.GetTransformedBonePosition(0).Z != -1f || !model.TopMost || model.Light) throw new System.Exception("ответы не сошлись");
@@ -259,5 +264,51 @@ public class QuietWindows : PEPluginClass
         public PEPlugin.Vmd.IPEVmd ToCameraVmd(bool skip = false, bool margin = false) { return null; }
         public PEPlugin.Vmd.IPEVmd ToLightVmd(bool skip = false) { return null; }
         public bool Preview(IPEPmd pmd, PEVmePreviewOption option = null) { return false; }
+    }
+}
+
+/// Остальные части интерфейса: копия файла, вспомогательные окна, надпись, вложенные списки. Без единого окна.
+public class QuietTools : PEPluginClass
+{
+    public QuietTools() { m_option = new PEPluginOption(false, true, "Quiet tools"); }
+
+    static void Check(bool same, string what) { if (!same) throw new System.Exception("не сошлось: " + what); }
+
+    public override void Run(IPERunArgs args)
+    {
+        var link = args.Host.Connector;
+        var form = link.Form;
+        var copy = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "quiet-" + System.Diagnostics.Process.GetCurrentProcess().Id);
+        form.SavePMXFile(copy + ".pmx");
+        form.SavePMDFile(copy + ".pmd");
+        var read = args.Host.Builder.CreatePmd(copy + ".pmd");
+        Check(read.Vertex.Count == link.Pmx.GetCurrentState().Vertex.Count, "PMD с диска");
+        foreach (var end in new[] { ".pmx", ".pmd" }) System.IO.File.Delete(copy + end);
+        Check(form.IKItemsCount == 0 && form.SelectedIKLinkIndex == -1 && form.RedoCount == 0, "счёт");
+        Check(link.System.FindRegisteredPluginsFromMenuText("нет такого") == null, "поиск без толку");
+
+        var pmx = args.Host.Builder.Pmx.Pmx();
+        pmx.Clear();
+        pmx.Material.Add(args.Host.Builder.Pmx.Material());
+        using (var font = new Font("Arial", 18f)) pmx.Primitive.AddText(0, new V3(1f, 2f, 3f), font, "I", 0.01f, 0.5f, null);
+        Check(pmx.Vertex.Count > 8 && pmx.Material[0].Faces.Count >= 12, "надпись");
+        Check(pmx.Vertex.Max(v => v.Position.Z) == 3f && pmx.Vertex.Min(v => v.Position.Z) == 2.5f, "толщина надписи");
+
+        var tools = link.View.PMDViewHelper;
+        tools.PartsSelect.SetCheckedMaterialIndices(new[] { 1 });
+        Check(string.Join(",", tools.PartsSelect.GetCheckedMaterialIndices()) == "1" && tools.PartsSelect.MaterialItemsCount == 2, "маскировка");
+        tools.VertexEdit.MoveValue = PEStaticBuilder.SC.V3(1f, 2f, 3f);
+        Check(tools.VertexEdit.MoveValue.Y == 2f, "объект");
+        tools.VertexEdit.SetVertexMemory(0, new[] { 2, 3 });
+        Check(tools.VertexEdit.GetVertexMemory(0).Length == 2, "память вершин");
+        tools.VertexGuide.SetVertexIndices(new[] { 1, 2 });
+        Check(tools.VertexGuide.GetVertexIndices().Length == 2, "помощник выбора");
+        tools.WeightEdit.WeightValue = 40;
+        Check(tools.WeightEdit.WeightValue == 40, "вес");
+
+        link.View.PmxView.CameraPosition = new V3(0f, 10f, -40f);
+        Check(System.Math.Abs(link.View.PmxView.CameraPosition.Z + 40f) < 0.01f, "камера");
+        form.InitializePMX();
+        form.SelectedTabPage = 4;
     }
 }

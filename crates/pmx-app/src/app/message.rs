@@ -62,6 +62,7 @@ impl App {
                     || self.names.open
                     || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
+                    || self.plugin_asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()
                     || self.player.as_ref().is_some_and(|p| p.windows.record.is_some())
@@ -81,6 +82,12 @@ impl App {
         }
         let title = t!("Результат");
         self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
+    }
+
+    /// Об этом надо сказать сразу, но работе оно не мешает: сообщений может быть несколько.
+    pub(super) fn alarm(&mut self, text: impl Into<String>) {
+        let then = Some(Then::Yes(Box::new(|_: &mut App, _: &egui::Context| {})));
+        self.post(Message { title: t!("Ошибка"), text: text.into(), yes: "OK", no: None, then, typed: None, fresh: true });
     }
 
     /// То же с заголовком «Отчёт».

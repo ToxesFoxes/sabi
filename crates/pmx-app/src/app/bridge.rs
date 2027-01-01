@@ -15,6 +15,7 @@ use pmx_render::glam::Mat4;
 use super::guests::Guests;
 use super::*;
 
+mod ask;
 mod part;
 
 /// Сколько в одном кадре отвечать плагину, который спрашивает одно за другим.
@@ -86,6 +87,9 @@ pub(super) struct Bridge {
     /// вливаются в этот шаг.
     step: Option<u64>,
     pub cursor: [f32; 3],
+    /// Открыто окно плагина, которое ждёт ответа, и замершие из-за него окна редактора.
+    modal: bool,
+    frozen: Option<sabi_ui::native::Frozen>,
     /// Чем отвечать плагинам, пока окно уже закрывается.
     ctx: Option<egui::Context>,
 }
@@ -395,7 +399,7 @@ impl App {
         }
     }
 
-    fn bridge_line(&mut self, words: &[&str], ctx: &egui::Context) {
+    pub fn bridge_line(&mut self, words: &[&str], ctx: &egui::Context) {
         let word = |i: usize| words.get(i).copied().unwrap_or_default();
         match word(0) {
             "ask" => match self.answer_plugin(&words[1..], ctx) {
@@ -418,7 +422,13 @@ impl App {
                 self.bridge.blocked = true;
                 self.bridge.shown = true;
             }
-            "bad" => self.bridge.notes.push(format!("{}: {}", file_name(Path::new(word(1))), word(2))),
+            // Старый редактор говорил об этом сразу, и о библиотеках не для .NET тоже.
+            "bad" if self.legacy() => {
+                let file = file_name(Path::new(word(1)));
+                self.alarm(t!("{} не удалось загрузить.\n\n{}", file, word(2)));
+            }
+            "bad" if word(3).is_empty() => {}
+            "bad" => self.bridge.notes.push(format!("{}: {}", file_name(Path::new(word(1))), word(3))),
             "missing" => self.bridge.notes.push(t!("плагин попросил то, чего здесь нет: {}", word(1))),
             "checked" => self.form.check.add(word(1), word(2), word(3)),
             "note" => self.bridge.notes.push(format!("{}: {}", word(1), word(2))),
@@ -484,16 +494,25 @@ impl App {
                 if v.iter().any(|x| !x.is_finite()) || !matches!(v.len(), 3 | 9) {
                     return Err(t!("неверное положение камеры").to_owned());
                 }
-                self.camera.target = Vec3::new(v[0], v[1], v[2]);
+                let target = Vec3::new(v[0], v[1], v[2]);
                 if v.len() == 9 {
-                    let back = Vec3::new(v[3], v[4], v[5]) - self.camera.target;
-                    if back.length() > 1e-4 {
-                        let way = back.normalize();
-                        self.camera.distance = back.length();
-                        self.camera.yaw = way.x.atan2(-way.z);
-                        self.camera.pitch = way.y.clamp(-1.0, 1.0).asin();
-                    }
+                    self.look_from(Vec3::new(v[3], v[4], v[5]), target, Some(Vec3::new(v[6], v[7], v[8])));
+                } else {
+                    self.camera.target = target;
                 }
+                return Ok(Vec::new());
+            }
+            // Только место камеры или только верх кадра.
+            "eye" | "up" => {
+                let [x, y, z] = numbers::<f32>(word(1))[..] else {
+                    return Err(t!("неверное положение камеры").to_owned());
+                };
+                if [x, y, z].iter().any(|v| !v.is_finite()) {
+                    return Err(t!("неверное положение камеры").to_owned());
+                }
+                let new = Vec3::new(x, y, z);
+                let (eye, up) = if word(0) == "eye" { (new, None) } else { (self.camera.eye(), Some(new)) };
+                self.look_from(eye, self.camera.target, up);
                 return Ok(Vec::new());
             }
             "cursor" => {
@@ -511,7 +530,16 @@ impl App {
                 self.request(Pending::Open(PathBuf::from(word(1))), ctx);
                 return Ok(Vec::new());
             }
-            _ => {}
+            "inner" if self.model.is_some() => {
+                return self
+                    .inner_list(word(1), words.get(2).copied())
+                    .ok_or_else(|| t!("плагин попросил то, чего здесь нет: {}", word(1)));
+            }
+            _ => {
+                if let Some(answer) = self.form_words(words, ctx) {
+                    return answer;
+                }
+            }
         }
         let Some(model) = &mut self.model else { return Err(t!("Сначала откройте модель").to_owned()) };
         let pmx = model.doc.pmx();
@@ -555,9 +583,8 @@ impl App {
                 match word(1) {
                     "vertices" => pmx.vertices.len(),
                     "faces" => pmx.faces.len() / 3,
-                    "ik" => pmx.bones.iter().filter(|b| b.flags.contains(pmx::BoneFlags::IK)).count(),
                     "undo" => model.doc.undo_steps(),
-                    "redo" => usize::from(model.doc.redo_label().is_some()),
+                    "redo" => model.doc.redo_steps(),
                     name => list(name).map_or(0, |l| l.len(pmx)),
                 }
                 .to_string(),
@@ -612,12 +639,16 @@ impl App {
                 self.redo_model();
                 Ok(Vec::new())
             }
-            "save" => {
-                if self.save_as(PathBuf::from(word(1))) {
-                    Ok(Vec::new())
-                } else {
-                    Err(self.error.clone().unwrap_or_default())
-                }
+            // Копия на диске: сама модель остаётся под своим именем и такой же несохранённой.
+            "copy" => {
+                let path = Path::new(word(2));
+                let written = match word(1) {
+                    "pmd" => {
+                        mmd_format::pmd::from_pmx(pmx).and_then(|(pmd, _)| std::fs::write(path, pmd.to_bytes()).map_err(|e| e.to_string()))
+                    }
+                    _ => pmx.save(path).map_err(|e| e.to_string()),
+                };
+                written.map(|()| Vec::new()).map_err(|e| t!("не удалось записать {}: {}", path.display(), e))
             }
             other => Err(t!("плагин попросил то, чего здесь нет: {}", other)),
         }
