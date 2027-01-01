@@ -217,14 +217,15 @@ impl App {
     /// «Исключить»: от выбранных граней отходит всё остальное, а щель закрывают полоски.
     fn exclude_faces(&mut self, label: &str) {
         let corners_too = self.view.kinds[0];
-        let Some(model) = &mut self.model else { return };
+        let Some(model) = &self.model else { return };
         let (faces, vertices) = (model.chosen_faces(), model.selected_vertices());
         if faces.is_empty() {
             return;
         }
         let corners = mesh::triangle_vertices(model.doc.pmx(), &faces);
-        model.doc.edit(label, mesh::SECTIONS, |p| shape::exclude(p, &faces));
-        model.reconcile();
+        // Опустевшее убирается, даже если края у выбранных граней нет и раздваивать нечего.
+        self.edit_and_tidy(label, |p| shape::exclude(p, &faces).max(1));
+        let Some(model) = &mut self.model else { return };
         // Полоски сдвинули номера граней следующих материалов: выбранные находят по их углам.
         let mut marked = vec![false; model.doc.pmx().vertices.len()];
         corners.iter().for_each(|v| marked[*v] = true);
@@ -495,9 +496,7 @@ impl App {
             }
             let share = app.settings.habits.average_normals;
             app.busily(t!("Обработка"), move |app| {
-                app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| {
-                    classic::join_near(p, v, distance, share)
-                });
+                app.count_and_tidy("Слить близкие вершины", |p, v| classic::join_near(p, v, distance, share));
             });
         });
     }

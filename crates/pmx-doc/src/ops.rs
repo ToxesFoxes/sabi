@@ -99,6 +99,11 @@ impl Remap {
         self.new_len
     }
 
+    /// Две перестановки подряд как одна.
+    pub fn then(&self, next: &Self) -> Self {
+        Self { new_of_old: self.new_of_old.iter().map(|new| new.and_then(|i| next.of(i))).collect(), new_len: next.new_len }
+    }
+
     /// Ссылки «нет» (-1) и ссылки за пределы списка не трогаются: первая
     /// осмысленна, вторая уже была ошибкой, и молча превращать её в
     /// ссылку на случайный объект нельзя.
@@ -754,6 +759,9 @@ pub fn remove_vertices(pmx: &mut Pmx, removed: &[usize]) -> (Remap, Removal) {
     let vertices = map.new_of_old.len() - map.new_len;
     (map, Removal { vertices, triangles, joints: 0 })
 }
+
+/// То же вместе с опустевшими материалами и морфами, см. [`classic::drop_empty`].
+pub const VERTEX_REMOVAL_CLASSIC: Sections = VERTEX_REMOVAL_SECTIONS.union(Sections::FRAMES);
 
 /// Разделы, которые затрагивает удаление вершин.
 pub const VERTEX_REMOVAL_SECTIONS: Sections =

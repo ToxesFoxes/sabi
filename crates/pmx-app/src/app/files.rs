@@ -11,11 +11,34 @@ fn beside(model: &Path) -> PathBuf {
     model.with_extension("autosave.pmx")
 }
 
+/// Папка данных PMX Editor: `_data` рядом с программой, а если там лежит `_data.path` и его первая строка
+/// называет папку, то она.
+pub(super) fn data_of(program: &Path) -> PathBuf {
+    let text = std::fs::read(program.join("_data.path")).map(|bytes| csv::from_file_bytes(&bytes)).unwrap_or_default();
+    let named = text.lines().next().map(str::trim).filter(|line| !line.is_empty()).map(|line| program.join(line));
+    named.filter(|folder| folder.is_dir()).unwrap_or_else(|| program.join("_data"))
+}
+
 /// Папка toon из `_data/_toon.txt`: первая строка без «;». Короткий путь считается от папки программы.
 fn named_toons(program: &Path) -> Option<PathBuf> {
-    let text = csv::from_file_bytes(&std::fs::read(program.join("_data").join("_toon.txt")).ok()?);
+    let text = csv::from_file_bytes(&std::fs::read(data_of(program).join("_toon.txt")).ok()?);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with(';'))?;
     Some(program.join(line)).filter(|folder| folder.is_dir())
+}
+
+/// Чего модель с версией 2.0 в заголовке лишится в файле.
+fn lost_in_old(p: &Pmx) -> Vec<&'static str> {
+    if p.header.version >= 2.05 {
+        return Vec::new();
+    }
+    let found = p.v21_features();
+    let lines = [
+        (found.qdef_vertices, t!("Вес вершин: QDEF -> BDEF4")),
+        (found.flip_morphs + found.impulse_morphs, t!("Морф : Удалить")),
+        (found.extended_joints, t!("Joint : расширенный Joint -> обычный Joint (6DOF с пружиной)")),
+        (found.soft_bodies, t!("SoftBody : Удалить")),
+    ];
+    lines.into_iter().filter(|(count, _)| *count > 0).map(|(_, line)| line).collect()
 }
 
 impl App {
@@ -91,15 +114,21 @@ impl App {
             "pmx" => pmx.save(path).map_err(|e| e.to_string()),
             other => Err(t!("неизвестный формат «{}»", other)),
         };
+        let done = self.tell_written(path, written);
+        // Старый редактор о потерях молчал.
+        if done && !notes.is_empty() && !self.legacy() {
+            notes.insert(0, t!("В этот формат поместилось не всё:").to_owned());
+            self.clean_report = Some((file_name(path), notes, false));
+        }
+        done
+    }
+
+    /// Сказать, чем кончилась запись в файл.
+    fn tell_written(&mut self, path: &Path, written: Result<(), String>) -> bool {
         match written {
             Ok(()) => {
                 self.error = None;
                 self.say(t!("Записано: {}", file_name(path)));
-                // Старый редактор о потерях молчал.
-                if !notes.is_empty() && !self.legacy() {
-                    notes.insert(0, t!("В этот формат поместилось не всё:").to_owned());
-                    self.clean_report = Some((file_name(path), notes, false));
-                }
                 true
             }
             Err(e) => {
@@ -433,19 +462,43 @@ impl App {
         if losses.is_empty() {
             return self.finish_save(path, VersionPolicy::Keep);
         }
-        // Старый редактор переспрашивал, прежде чем потерять то, чего в 2.0 нет.
+        self.ask_losses(&losses, move |app, policy| {
+            if let (VersionPolicy::Enough, Some(model)) = (policy, &mut app.model) {
+                let count = model.doc.pmx().header.additional_uv_count;
+                model.doc.set_format(2.1, count);
+            }
+            app.finish_save(path, policy);
+        });
+        false
+    }
+
+    /// Старый редактор переспрашивал, прежде чем потерять то, чего в 2.0 нет. При отказе он писал 2.1.
+    fn ask_losses(&mut self, losses: &[&str], then: impl FnOnce(&mut App, VersionPolicy) + 'static) {
         let question = format!("{}\n\n{}", t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?"), losses.join("\n"));
         self.choose_as(t!("Предупреждение"), question, move |app, yes| {
             if !yes {
-                if let Some(model) = &mut app.model {
-                    let count = model.doc.pmx().header.additional_uv_count;
-                    model.doc.set_format(2.1, count);
-                }
                 app.tell_as(t!("Подтверждение"), Sign::None, t!("Модель будет сохранена как PMX 2.1."));
             }
-            app.finish_save(path, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
+            then(app, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
         });
-        false
+    }
+
+    /// Экспорт в .pmx прежнего вида: версия, число UV и вопрос о потерях — как при сохранении. Сама модель
+    /// своего заголовка не меняет.
+    pub(super) fn export_pmx(&mut self, mut p: Pmx, path: PathBuf) {
+        (p.header.version, p.header.additional_uv_count) = self.wanted_format(&p);
+        let losses = lost_in_old(&p);
+        if losses.is_empty() {
+            self.write_as(&p, &path, true);
+            return;
+        }
+        self.ask_losses(&losses, move |app, policy| {
+            if policy == VersionPolicy::Enough {
+                p.header.version = 2.1;
+            }
+            let written = p.save_with(&path, &WriteOptions { version: policy, ..Default::default() });
+            app.tell_written(&path, written.map_err(|e| e.to_string()));
+        });
     }
 
     /// Сохранить в файл документа.
@@ -456,15 +509,7 @@ impl App {
 
     /// Чего модель лишится в файле 2.0 — строками вопроса.
     fn losses(&self) -> Vec<&'static str> {
-        let Some(p) = self.document().map(Document::pmx).filter(|p| self.legacy() && p.header.version < 2.05) else { return Vec::new() };
-        let found = p.v21_features();
-        let lines = [
-            (found.qdef_vertices, t!("Вес вершин: QDEF -> BDEF4")),
-            (found.flip_morphs + found.impulse_morphs, t!("Морф : Удалить")),
-            (found.extended_joints, t!("Joint : расширенный Joint -> обычный Joint (6DOF с пружиной)")),
-            (found.soft_bodies, t!("SoftBody : Удалить")),
-        ];
-        lines.into_iter().filter(|(count, _)| *count > 0).map(|(_, line)| line).collect()
+        self.document().map(Document::pmx).filter(|_| self.legacy()).map(lost_in_old).unwrap_or_default()
     }
 
     fn finish_save(&mut self, path: PathBuf, version: VersionPolicy) -> bool {
@@ -751,6 +796,10 @@ impl App {
             load_time: elapsed,
             serial: self.next_serial(),
         });
+        // Галочку «Материал» у мягких тел старый редактор снимал с каждой новой моделью, и видно было всё.
+        if self.legacy() && std::mem::take(&mut self.form.soft.only) {
+            self.switch_materials(false);
+        }
         self.carry_mask();
         self.transform = None;
         // Старый редактор не подгонял камеру под модель, а ставил её в исходное положение.
@@ -939,6 +988,25 @@ fn is_pmx(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_folder_can_be_named_by_a_file_beside_the_program() {
+        let root = std::env::temp_dir().join(format!("sabi-data-{}", std::process::id()));
+        let own = root.join("мои данные");
+        std::fs::create_dir_all(&own).unwrap();
+        let plain = data_of(&root);
+        let named = ["  мои данные \r\nдругое", &own.display().to_string(), "нет такой", "", "\r\nмои данные"].map(|text| {
+            std::fs::write(root.join("_data.path"), text).unwrap();
+            data_of(&root)
+        });
+        std::fs::write(root.join("_data.path"), "мои данные").unwrap();
+        std::fs::write(own.join("_toon.txt"), "мои данные").unwrap();
+        let toons = named_toons(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let usual = root.join("_data");
+        assert_eq!((plain, named), (usual.clone(), [own.clone(), own.clone(), usual.clone(), usual.clone(), usual]));
+        assert_eq!(toons, Some(own));
+    }
 
     #[test]
     fn the_toon_folder_is_read_from_the_file_of_the_old_editor() {

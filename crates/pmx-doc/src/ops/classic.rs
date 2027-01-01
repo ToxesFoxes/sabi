@@ -155,11 +155,54 @@ fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
         pmx.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 0 });
     }
     normalize_weights(pmx, false, &mut Kept::default());
+    fill_root(pmx);
+    map
+}
+
+/// Опустевшая рамка «Root» получает первую кость.
+fn fill_root(pmx: &mut Pmx) {
     let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
-    if let Some(root) = root.filter(|f| f.items.is_empty()) {
+    if let Some(root) = root.filter(|f| f.items.is_empty() && !pmx.bones.is_empty()) {
         root.items.push(FrameItem::Bone(0));
     }
-    map
+}
+
+/// Уборка PMX Editor после удаления и слияния вершин и после «Исключить»: уходят материалы без граней со своими
+/// мягкими телами, строки морфов, которые ни на что не указывают, и морфы без строк — в том числе пустые ещё до
+/// правки. Возвращает, куда попали материалы и морфы.
+pub fn drop_empty(pmx: &mut Pmx) -> (Remap, Remap) {
+    let hollow: Vec<usize> = super::material_ranges(pmx).iter().enumerate().filter(|(_, r)| r.is_empty()).map(|(i, _)| i).collect();
+    pmx.soft_bodies.retain(|s| !usize::try_from(s.material).is_ok_and(|m| hollow.contains(&m)));
+    let (materials, _) = super::remove(pmx, List::Materials, &hollow);
+
+    let [vertices, bones, bodies, count] = [pmx.vertices.len(), pmx.bones.len(), pmx.rigid_bodies.len(), pmx.materials.len()];
+    let known = |index: i32, len: usize| usize::try_from(index).is_ok_and(|i| i < len);
+    for morph in &mut pmx.morphs {
+        match &mut morph.offsets {
+            MorphOffsets::Vertex(rows) => rows.retain(|r| (r.vertex as usize) < vertices),
+            MorphOffsets::Uv { offsets, .. } => offsets.retain(|r| (r.vertex as usize) < vertices),
+            MorphOffsets::Bone(rows) => rows.retain(|r| known(r.bone, bones)),
+            MorphOffsets::Impulse(rows) => rows.retain(|r| known(r.rigid_body, bodies)),
+            // −1 — все материалы сразу.
+            MorphOffsets::Material(rows) => rows.retain(|r| r.material == NONE || known(r.material, count)),
+            MorphOffsets::Group(_) | MorphOffsets::Flip(_) => {}
+        }
+    }
+    let empty = |pmx: &Pmx| -> Vec<usize> { (0..pmx.morphs.len()).filter(|i| pmx.morphs[*i].offsets.is_empty()).collect() };
+    let first = empty(pmx);
+    let (morphs, _) = super::remove(pmx, List::Morphs, &first);
+
+    // Группы смотрят только на морфы, ушедшие до них: группа из одной опустевшей группы остаётся.
+    let left = pmx.morphs.len();
+    for morph in &mut pmx.morphs {
+        if let MorphOffsets::Group(rows) | MorphOffsets::Flip(rows) = &mut morph.offsets {
+            rows.retain(|r| known(r.morph, left));
+        }
+    }
+    let groups = empty(pmx);
+    let (rest, _) = remove(pmx, List::Morphs, &groups);
+    fill_root(pmx);
+    (materials, morphs.then(&rest))
 }
 
 /// Кость `bone` — это сама `ancestor` или её потомок.
@@ -1007,6 +1050,52 @@ pub fn bind_to_nearest(pmx: &mut Pmx, vertices: &[usize], bones: &[usize], how: 
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_materials_and_morphs_go_after_an_edit_of_vertices() {
+        let material = |name: &str, faces: i32| Material { name: name.into(), index_count: faces * 3, ..Material::default() };
+        let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+        let group = |to: &[i32]| MorphOffsets::Group(to.iter().map(|m| GroupOffset { morph: *m, ratio: 1.0 }).collect());
+        let tint = |to: &[i32]| {
+            let row = crate::morphs::neutral_material(MaterialOp::Add);
+            MorphOffsets::Material(to.iter().map(|m| MaterialOffset { material: *m, ..row }).collect())
+        };
+        let mut pmx = Pmx {
+            vertices: vec![Vertex::default(); 3],
+            faces: vec![0, 1, 2],
+            materials: vec![material("пустой", 0), material("целый", 1), material("тоже", 0)],
+            soft_bodies: [0, 1, -1].map(|material| SoftBody { material, ..SoftBody::default() }).to_vec(),
+            bones: vec![Bone::default()],
+            morphs: vec![
+                morph("без строк", MorphOffsets::Vertex(Vec::new())),
+                morph("цвет пустого", tint(&[0, 2])),
+                morph("цвет", tint(&[0, 1, -1])),
+                morph("группа пустых", group(&[0, 1])),
+                morph("группа групп", group(&[3])),
+                morph("группа", group(&[1, 2, -1])),
+            ],
+            ..Pmx::default()
+        };
+        pmx.display_frames = vec![
+            DisplayFrame { name: crate::frames::ROOT_NAME.into(), special: true, items: vec![FrameItem::Morph(0)], ..Default::default() },
+            DisplayFrame { items: vec![FrameItem::Morph(1), FrameItem::Morph(2)], ..Default::default() },
+        ];
+        let (materials, morphs) = drop_empty(&mut pmx);
+        assert_eq!([0, 1, 2].map(|m| materials.of(m)), [None, Some(0), None]);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|m| morphs.of(m)), [None, None, Some(0), None, Some(1), Some(2)]);
+        assert_eq!((pmx.materials.len(), pmx.faces.len()), (1, 3));
+        assert_eq!(pmx.soft_bodies.iter().map(|s| s.material).collect::<Vec<_>>(), [0, -1]);
+        let rows = |m: usize| match &pmx.morphs[m].offsets {
+            MorphOffsets::Material(rows) => rows.iter().map(|r| r.material).collect::<Vec<_>>(),
+            MorphOffsets::Group(rows) => rows.iter().map(|r| r.morph).collect(),
+            _ => panic!(),
+        };
+        assert_eq!([rows(0), rows(1), rows(2)], [vec![0, -1], vec![-1], vec![0]]);
+        assert_eq!(pmx.display_frames[0].items, [FrameItem::Bone(0)]);
+        assert_eq!(pmx.display_frames[1].items, [FrameItem::Morph(0)]);
+        let (_, same) = drop_empty(&mut pmx);
+        assert_eq!(same.new_len(), 2, "группа с пустой ссылкой уходит в следующий раз");
+    }
 
     fn bone(name: &str, parent: i32, position: [f32; 3], tail_offset: [f32; 3]) -> Bone {
         Bone { name: name.into(), parent, position, tail_offset, ..Bone::default() }

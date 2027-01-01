@@ -585,6 +585,9 @@ impl App {
         let Some(model) = &self.model else { return };
         let mut p = model.doc.pmx().clone();
         ask.size.apply(&mut p);
+        if self.legacy() && is(&ask.path, &["pmx"]) {
+            return self.export_pmx(p, ask.path);
+        }
         self.write_as(&p, &ask.path, ask.glow);
     }
 

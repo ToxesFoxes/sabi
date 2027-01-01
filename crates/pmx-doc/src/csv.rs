@@ -93,6 +93,27 @@ fn unescaped(text: &str) -> String {
     out
 }
 
+/// Разберёт ли этот текст .NET: неизвестный знак после «\\» и «\\» в конце там ошибка.
+fn unescapes(text: &str) -> bool {
+    let mut chars = text.chars();
+    let hex = |chars: &mut std::str::Chars<'_>, count: usize| (0..count).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit()));
+    while let Some(ch) = chars.next() {
+        let fine = ch != '\\'
+            || match chars.next() {
+                Some('x') => hex(&mut chars, 2),
+                Some('u') => hex(&mut chars, 4),
+                Some('c') => chars.next().is_some_and(|c| matches!(c.to_ascii_uppercase(), '@'..='_')),
+                Some('0'..='7' | 'a' | 'b' | 'e' | 'f' | 'n' | 'r' | 't' | 'v') => true,
+                Some(other) => !(other.is_alphanumeric() || other == '_'),
+                None => false,
+            };
+        if !fine {
+            return false;
+        }
+    }
+    true
+}
+
 fn flag(on: bool) -> String {
     if on { "1" } else { "0" }.to_owned()
 }
@@ -1070,7 +1091,8 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
     paste_by(pmx, text, only, false)
 }
 
-/// То же по правилам PMX Editor: строка заголовка всегда ставит версию 2.1, дочерние строки действуют, только
+/// То же по правилам PMX Editor: из строк заголовка и сведений о модели действует последняя, заголовок всегда
+/// ставит версию 2.1, дочерние строки действуют, только
 /// если в тексте есть и строки их владельцев, неполные строки пропускаются, а оси костей выравниваются. После
 /// вставки в список костей ни одна не считается раньше своего предка.
 pub fn paste_classic(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
@@ -1152,7 +1174,14 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
     };
 
     if only.is_none() {
-        if let Some(row) = take("Header").first() {
+        // Старый редактор применял такие строки по очереди: действует последняя, которая разобралась.
+        let (headers, mut infos) = (take("Header"), take("ModelInfo"));
+        if classic {
+            let before = infos.len();
+            infos.retain(|row| unescapes(row.text(3)) && unescapes(row.text(4)));
+            report.skipped += before - infos.len();
+        }
+        if let Some(row) = if classic { headers.last() } else { headers.first() } {
             let version = row.float(1);
             if classic {
                 pmx.header.version = 2.1;
@@ -1160,11 +1189,14 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
                 pmx.header.version = version;
             }
             pmx.header.encoding = if row.int(2) == 1 { Encoding::Utf8 } else { Encoding::Utf16Le };
-            if let Ok(count @ 0..=4) = u8::try_from(row.int(3)) {
-                pmx.header.additional_uv_count = count;
+            match u8::try_from(row.int(3)) {
+                Ok(count @ 0..=4) => pmx.header.additional_uv_count = count,
+                // Вместо негодного числа — то, с которого начинается новый заголовок.
+                _ if classic => pmx.header.additional_uv_count = 0,
+                _ => {}
             }
         }
-        if let Some(row) = take("ModelInfo").first() {
+        if let Some(row) = if classic { infos.last() } else { infos.first() } {
             pmx.info = ModelInfo {
                 name: row.text(1).to_owned(),
                 name_en: row.text(2).to_owned(),

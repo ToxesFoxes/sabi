@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (anchor.mode, anchor.guide) = (Mode::ALL[mode.parse::<usize>()?], Guide::ALL[guide.parse::<usize>()?]);
             }
             std::fs::write(psk, file::write(&pmx, &list, false))?;
-            let changed = weigh::apply(&mut pmx, &list, &(0..list.len()).collect::<Vec<_>>());
+            let changed = weigh::apply(&mut pmx, &list, &(0..list.len()).collect::<Vec<_>>(), false);
             println!("анкеров {}, вершин {changed} из {}", list.len(), pmx.vertices.len());
             std::fs::write(out, pmx.to_bytes_with(&WriteOptions::default())?)?;
         }

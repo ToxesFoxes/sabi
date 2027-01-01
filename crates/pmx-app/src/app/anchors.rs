@@ -1075,11 +1075,12 @@ impl App {
             t!("Удалить выбранную вершину?\n(Всё относящееся будет также удалено)"),
             ctx,
             |app, _| {
-                app.count_edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| {
-                    ops::remove_vertices(p, v).1.vertices
-                });
+                let (label, erase) = ("Удалить вершины", |p: &mut Pmx, v: &[usize]| ops::remove_vertices(p, v).1.vertices);
                 if app.legacy() {
+                    app.count_and_tidy(label, erase);
                     app.show_old_handle();
+                } else {
+                    app.count_edit(label, ops::VERTEX_REMOVAL_SECTIONS, |p, v, _| erase(p, v));
                 }
             },
         );
@@ -1165,9 +1166,10 @@ impl App {
             return;
         }
         self.confirm(text, ctx, move |app, _| {
+            let legacy = app.legacy();
             let Some(model) = &mut app.model else { return };
             let list = model.doc.anchors().to_vec();
-            model.doc.edit("Веса по анкерам", Sections::VERTICES, |pmx| volumes::weigh::apply(pmx, &list, &chosen));
+            model.doc.edit("Веса по анкерам", Sections::VERTICES, |pmx| volumes::weigh::apply(pmx, &list, &chosen, legacy));
             app.result(t!("Веса обновлены."));
         });
     }

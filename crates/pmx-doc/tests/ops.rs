@@ -1022,6 +1022,25 @@ fn the_classic_paste_skips_rows_with_missing_fields() {
     assert_eq!(csv::paste_vertices(&mut copy, "Vertex,1,5,5,5", false).vertices, 1);
 }
 
+/// Строк заголовка и сведений бывает несколько: PMX Editor применяет их по очереди, а неразобранные пропускает.
+#[test]
+fn the_classic_paste_takes_the_last_sound_header_and_info() {
+    use pmx_doc::csv;
+    let text = "Header,2,1,2\r\nModelInfo,\"первая\",\"\",\"\",\"\"\r\nHeader,2,7,9\r\n\
+                ModelInfo,\"вторая\",\"\",\"а\\r\\nб\",\"\"\r\nModelInfo,\"третья\"\r\nModelInfo,\"четвёртая\",\"\",\"C:\\модель\",\"\"\r\n";
+    let mut target = model();
+    target.header.additional_uv_count = 3;
+    let report = csv::paste_classic(&mut target, text, None);
+    assert_eq!((target.info.name.as_str(), target.info.comment.as_str(), report.skipped), ("вторая", "а\r\nб", 2));
+    assert_eq!((target.header.encoding, target.header.additional_uv_count), (Encoding::Utf16Le, 0), "негодные числа — по умолчанию");
+    csv::paste_classic(&mut target, "Header,2,0,0\r\nHeader,2,1,2", None);
+    assert_eq!((target.header.encoding, target.header.additional_uv_count), (Encoding::Utf8, 2));
+
+    let mut target = model();
+    csv::paste(&mut target, text, None);
+    assert_eq!((target.info.name.as_str(), target.header.additional_uv_count), ("первая", 2));
+}
+
 /// В PMX Editor после вставки в список костей ни одна не стоит уровнем ниже своего предка.
 #[test]
 fn the_classic_paste_raises_layers_and_aligns_axes() {

@@ -191,12 +191,15 @@ impl App {
             });
             (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), pasted, !i.modifiers.command)
         });
+        if pasted.is_none() {
+            self.place_unanswered(ctx);
+        }
         if copy && heard && !(self.legacy() && self.tab == Tab::Faces) {
             self.copy_rows_to_clipboard(ctx);
         }
         if let Some(text) = pasted.filter(|_| heard || asked)
             && !self.model_from(&text)
-            && !self.place_from(&text)
+            && !self.place_from(&text, ctx)
             && !self.material_from(&text)
             && !super::form::takes_row(ctx)
         {
