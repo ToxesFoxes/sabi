@@ -3210,6 +3210,12 @@ fn copied_numbers_fill_a_group_morph() {
     command_key(&mut harness, Key::V);
     harness.run();
     assert_eq!(targets(&harness), [(0, 0.5), (1, 1.0)]);
+    // После вставки ничего не выбрано: повторять нечего, пока строку не выберут снова.
+    command_key(&mut harness, Key::D);
+    harness.run();
+    assert_eq!(targets(&harness), [(0, 0.5), (1, 1.0)]);
+    harness.get_by_label(&offset).click();
+    harness.run();
     command_key(&mut harness, Key::D);
     harness.run();
     assert_eq!(targets(&harness), [(0, 0.5), (0, 0.5), (1, 1.0)]);
