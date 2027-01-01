@@ -311,7 +311,10 @@ impl Project {
                 notes.push(format!("{}: в модели больше нет костей: {}", source.name.text(), lost.join(", ")));
             }
             model.name = source.name.text();
-            model.name_en = source.name_en.text();
+            // Пустое английское имя MMD пишет как «Null_00»: такое слово вместо имени модели не показываем.
+            if !asset.pmx.info.name_en.is_empty() {
+                model.name_en = source.name_en.text();
+            }
             let value = |k: &pmm::BoneKey| BoneValue {
                 position: k.position.into(),
                 rotation: quat(k.rotation),

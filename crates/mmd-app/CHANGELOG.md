@@ -13,7 +13,11 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Legacy look: "all" in the bone panel also takes the ends of IK chains (toes, hair and necktie tips), so they are copied, reset and registered with the rest.
 - `.pmm`: "physics off" and "changed but not registered" of the current pose were written in each other's place. A project saved by MikuMikuDance with a pose not yet registered opened with physics off on those bones, and the same happened the other way round.
 - `.pmx` bones with a fixed axis no longer take an outside parent, as in MikuMikuDance; the extra row made the lists in a saved `.pmm` differ from its own.
-- Legacy look: a key registered on a bone without physics never says "physics off".
+- Legacy look: registering a bone without physics keeps the "physics off" mark of the key already on that frame, and a new key gets none, as in MikuMikuDance.
+- A material made more than opaque by a morph no longer turns see-through parts of its picture solid: stickers, glasses and painted strokes showed as black patches.
+- The shadow of a model on itself is smooth and as strong as in MikuMikuDance; before, its edge was jagged.
+- The ground shadow lies where MikuMikuDance draws it, a tenth above the floor, and the outline of the model is part of it.
+- A project saved by MikuMikuDance with a model without an English name no longer shows "Null_00" in its place.
 - `.vmd`: a bone name that does not fit is cut in the middle of a character, as in MikuMikuDance. Cut by whole characters, the hidden tip of a skirt took the name of the skirt bone itself and its keys replaced those of the skirt on loading. Motions saved by MikuMikuDance now find such bones too.
 - Untouched light is written into `.pmm` exactly as MikuMikuDance writes it.
 

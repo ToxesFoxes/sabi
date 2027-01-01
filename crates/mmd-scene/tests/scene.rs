@@ -259,6 +259,12 @@ fn a_bone_left_on_the_ground_stays_and_is_kept_in_the_project() {
     let wanted = [Outer::Own, Outer::World, Outer::Own];
     assert_eq!((&m.now.show.parents[..], &m.show.get(0).unwrap().value.parents[..]), (&wanted[..], &wanted[..]));
     assert_eq!(m.now.show.root, Outer::Bone(BoneRef { model: opened.models[0].id, bone: 2 }));
+
+    // MMD подписывает модель без английского имени «Null_00»: этим словом её не зовут.
+    let mut foreign = pmm;
+    foreign.models[0].name_en = mmd_format::pmm::ShortText::new("Null_00");
+    let opened = Project::from_pmm(&foreign, None, &mut |_| Resolution::Cancel).ok().unwrap().project;
+    assert_eq!(opened.models[0].name_en, opened.models[1].name_en);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

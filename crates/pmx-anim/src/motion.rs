@@ -69,7 +69,10 @@ pub struct Motion {
 /// Имена модели сравниваются с именами движения именно так. MMD обрывает длинное имя посреди знака, и обрывок
 /// раскодируется в знак замены: он и отличает такое имя от имени, которое кончается здесь само.
 pub fn motion_name(name: &str) -> String {
-    if name.ends_with(char::REPLACEMENT_CHARACTER) { name.to_owned() } else { FixedText::<15>::cut(name).text() }
+    // Имя из ключа IK обрывается на двадцатом байте, и до пятнадцати его ещё надо укоротить.
+    let rest = name.trim_end_matches(char::REPLACEMENT_CHARACTER);
+    let cut = FixedText::<15>::cut(rest).text();
+    if cut == rest { name.to_owned() } else { cut }
 }
 
 /// Под какими именами движение может знать кость или морф модели.

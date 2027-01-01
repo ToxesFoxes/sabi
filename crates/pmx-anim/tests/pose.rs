@@ -620,11 +620,14 @@ fn a_short_name_belongs_to_its_own_bone() {
 /// Выключение IK находит кость при любом обрезке её имени.
 #[test]
 fn ik_keys_find_a_long_name_in_both_spellings() {
-    let name = "とても長い名前のＩＫ";
+    // Места в ключе IK двадцать байт: посреди знака режется только имя длиннее, а до пятнадцати байт его обрезают другие программы.
+    let name = "とても長い名前 のＩＫ";
     let tracks = Track::all([name].into_iter());
-    for written in [FixedText::<15>::from(name).text(), FixedText::<15>::cut(name).text(), name.to_owned()] {
-        let ik = Some(vec![IkKey { frame: 0, visible: 1, states: vec![(written.as_str().into(), 0)] }]);
-        assert!(!Motion::from_vmd(&Vmd { ik, ..Vmd::default() }).ik_enabled(&tracks[0], 0.0), "{written}");
+    let short = whole(name).text();
+    for written in [FixedText::<20>::cut(name), FixedText::new(name), short.as_str().into()] {
+        let shown = written.text();
+        let ik = Some(vec![IkKey { frame: 0, visible: 1, states: vec![(written, 0)] }]);
+        assert!(!Motion::from_vmd(&Vmd { ik, ..Vmd::default() }).ik_enabled(&tracks[0], 0.0), "{shown}");
     }
 }
 
