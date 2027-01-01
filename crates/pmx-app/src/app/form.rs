@@ -58,6 +58,12 @@ const SMALL: egui::Vec2 = egui::Vec2::new(LEGACY_WINDOW[0], LEGACY_WINDOW[1]);
 pub(super) const WIDTH: f32 = 652.0;
 pub(super) const MIN_WIDTH: f32 = PAGE.x + 8.0;
 const TABS: f32 = 22.0;
+/// Вкладка «Контроллеры»: ширина обеих половин, левой из них и границы между ними.
+const HALVES: f32 = 386.0;
+const LEFT_HALF: f32 = 186.0;
+const DIVIDER: f32 = 4.0;
+/// Уже этого половина не бывает.
+const LEAST_HALF: f32 = 25.0;
 /// Подписи у закрытых полей.
 const GRAYED: Color32 = Color32::from_gray(130);
 
@@ -106,6 +112,13 @@ pub(super) struct FormState {
     pub soft: soft::Soft,
     /// Строка второго списка: звено IK, смещение морфа, запись рамки, привязка мягкого тела.
     pub row: Picked,
+    /// Смещения этого морфа уже показаны: первая строка выбирается сама, только когда их список читается заново.
+    offsets_seen: bool,
+    /// Последняя выбранная строка смещений: когда выбора не стало, её числа остаются в полях.
+    offset: Option<pmx::MorphOffsets>,
+    /// Какую долю вкладки «Контроллеры» занимает левая половина и куда ведут границу.
+    split: Option<f32>,
+    split_to: Option<f32>,
     /// Пределы звеньев IK, у которых они выключены. Ключ — имена кости IK и кости звена.
     limits: std::collections::HashMap<(String, String), IkLimit>,
     /// В какой список щёлкнули последним: ему и достаются клавиши.
@@ -118,6 +131,9 @@ pub(super) struct FormState {
     channel: usize,
     /// Показаны точки SDEF, а не имена костей.
     sdef: bool,
+    /// Поля этих точек открыты. Открывает их и сама галочка, а закрывает смена вида привязки `deform`.
+    sdef_open: bool,
+    deform: Option<pmx_doc::places::Deform>,
     /// Вместе с гранями нормали не переворачиваются.
     keep_normals: bool,
     /// Окружение меняется вместе с основным цветом.
@@ -174,6 +190,11 @@ pub(super) struct FormState {
 }
 
 impl FormState {
+    /// Второй список показывает уже другой объект.
+    fn forget_row(&mut self) {
+        (self.row, self.offsets_seen, self.offset) = (Picked::default(), false, None);
+    }
+
     /// Показать на всех вкладках имена одного языка.
     pub fn name_all(&mut self, english: bool) {
         self.names = super::legacy::TABS.iter().map(|(tab, _)| (*tab, english)).collect();
@@ -261,6 +282,11 @@ fn trimmed(mut text: String, least: usize) -> String {
         text.pop();
     }
     text
+}
+
+/// Записать имя, набранное на выбранном языке.
+fn rename(jp: &mut String, en: &mut String, english: bool, name: &str) {
+    name.clone_into(if english { en } else { jp });
 }
 
 /// «Номер : имя» для строк и выпадающих списков.
@@ -460,6 +486,14 @@ impl Form<'_> {
         let before = std::mem::replace(&mut self.c.live, false);
         let result = draw(self);
         self.c.live = before;
+        result
+    }
+
+    /// Введённое внутри достаётся нескольким объектам, если `many`: тогда отдаётся и то, что с показанным совпало.
+    fn several<R>(&mut self, many: bool, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let before = std::mem::replace(&mut self.c.again, many);
+        let result = draw(self);
+        self.c.again = before;
         result
     }
 
@@ -902,6 +936,20 @@ impl Form<'_> {
         let list = self.c.at(10.0, 30.0, 160.0 + self.dx, height + self.dy);
         (self.c.at(10.0, 8.0, 54.0, 20.0), self.at(70.0, 15.0, 98.0, 12.0), list)
     }
+
+    /// Ширина левой половины вкладки «Контроллеры». Половины растут вместе с окном, каждая в своей доле.
+    fn left_half(&self, share: Option<f32>) -> f32 {
+        let whole = HALVES + self.dx;
+        (share.unwrap_or(LEFT_HALF / HALVES) * whole).round().clamp(LEAST_HALF, whole - DIVIDER - LEAST_HALF)
+    }
+
+    /// Рисовать только в полосе страницы шириной `w`. Возвращает прежние границы.
+    fn clip_to(&mut self, x: f32, w: f32) -> Rect {
+        let before = self.c.ui.clip_rect();
+        let strip = self.c.at(x, 0.0, w, PAGE.y + self.dy);
+        self.c.ui.set_clip_rect(before.intersect(strip));
+        before
+    }
 }
 
 /// Новая высота главного окна высотой `now`: см. `stretch_window`.
@@ -996,7 +1044,8 @@ impl Facts {
             List::Frames => {
                 let special = |i: usize| p.display_frames.get(i).is_some_and(|f| f.special);
                 facts.system = all.iter().any(|i| special(*i));
-                facts.after_system = all.first().and_then(|i| i.checked_sub(1)).is_some_and(special);
+                // У нескольких выбранных старый редактор смотрел только, нет ли системных среди них самих.
+                facts.after_system = all.len() == 1 && all.first().and_then(|i| i.checked_sub(1)).is_some_and(special);
             }
             _ => {}
         }
@@ -1029,7 +1078,7 @@ impl App {
     pub(super) fn open_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.filter.clear();
-        self.form.row = Picked::default();
+        self.form.forget_row();
     }
 
     /// Поле формы сейчас правят.
@@ -1205,7 +1254,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if self.form.shown.is_some_and(|s| s != target) {
-            self.form.row = Picked::default();
+            self.form.forget_row();
             self.form.kind = None;
             if self.form.shown.is_some_and(|s| s.0 != target.0) {
                 self.form.focus = Focus::None;
@@ -1215,6 +1264,7 @@ impl App {
         let moved = self.model.as_ref().is_some_and(|m| m.doc.revision() != self.form.revision);
         if moved {
             self.form.pasted = Default::default();
+            self.form.offsets_seen = false;
         }
         if moved
             && !self.form.typed
@@ -1263,7 +1313,7 @@ impl App {
             if state.chosen != chosen {
                 if tab == Tab::Morphs {
                     // Список смещений читается заново: снова видна первая строка первого морфа.
-                    state.row = Picked::default();
+                    state.forget_row();
                 }
                 (state.chosen, state.kind, state.pasted) = (chosen, None, Default::default());
             }
@@ -1271,6 +1321,11 @@ impl App {
         state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));
         let mut others = state.chosen.clone();
         others.retain(|i| Some(*i) != index);
+        form.c.again = match tab {
+            Tab::Vertices => state.vertices.len() > 1,
+            Tab::Faces => state.faces.len() > 1,
+            _ => !others.is_empty(),
+        };
         let marks = self.settings.habits.mark_order;
         let limited = self.settings.habits.limit_colors;
         let sum = self.settings.habits.sum_weights;
@@ -1339,10 +1394,12 @@ impl App {
             _ => list.is_some_and(|l| model.selection.get(l).contains(i)),
         };
         let text = |i: usize| row_text(p, tab, i);
+        let left = form.left_half(self.form.split);
         let places = match tab {
             Tab::Frames => {
                 let (jump, count, list) = form.main_places(true);
-                let list = Rect::from_min_max(list.min + vec2(0.0, 24.0), list.max);
+                let right = list.left() + (160.0 + left - LEFT_HALF).max(1.0);
+                let list = Rect::from_min_max(list.min + vec2(0.0, 24.0), pos2(right, list.max.y));
                 // Число рамок стоит рядом с подписью «Всего:», а поле номера — под ней.
                 let count = Rect::from_min_max(pos2(list.left() + 5.0, count.top() + 1.0), pos2(list.right() - 55.0, count.bottom() + 1.0));
                 (jump.translate(vec2(0.0, 24.0)), count, list)
@@ -1390,6 +1447,10 @@ impl App {
             form.c.drag = Drag::Range(list.and_then(|l| model.selection.get(l).anchor()));
         }
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
+        let clip = form.c.ui.clip_rect();
+        if tab == Tab::Frames {
+            form.clip_to(0.0, left);
+        }
         let (picked, action) = form.list(
             title,
             places,
@@ -1397,6 +1458,7 @@ impl App {
             (list.is_some(), !matches!(tab, Tab::Materials | Tab::Morphs)),
             (tab != Tab::Faces).then_some(&mut menu),
         );
+        form.c.ui.set_clip_rect(clip);
         if let (Some(list), Some(action)) = (list, action) {
             wishes.push(Wish::List(list, action));
         }

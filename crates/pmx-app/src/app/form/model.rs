@@ -56,6 +56,9 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
     model.kept.refresh(model.doc.revision(), model.doc.pmx());
     let (doc, kept) = (&mut model.doc, &mut model.kept);
     let places = index.map_or_else(|| Places::from(&v.skinning), |i| kept.places(i, &v.skinning));
+    if index.is_some() && state.deform != Some(places.deform) {
+        (state.deform, state.sdef_open) = (Some(places.deform), places.deform == Deform::Sdef);
+    }
     // Введённое получают все выбранные вершины.
     let mut set = |label: &str, change: &mut dyn FnMut(&mut Vertex)| {
         doc.edit(label, Sections::VERTICES, |p| chosen.iter().for_each(|i| change(&mut p.vertices[*i])));
@@ -141,9 +144,11 @@ pub(super) fn vertices(form: &mut Form<'_>, model: &mut OpenModel, state: &mut F
     }
     if form.check(492.0, 187.0, 60.0, "SDEF", state.sdef) {
         state.sdef ^= true;
+        // Галочка открывает поля у вершины любого вида.
+        state.sdef_open = state.sdef;
     }
     if state.sdef {
-        form.part(!on || places.deform == Deform::Sdef, |form| {
+        form.part(!on || state.sdef_open, |form| {
             let xs = [444.0, 502.0, 560.0];
             form.label(415.0, 218.0, 46.0, "-SDEF-");
             xs.iter().zip(["x", "y", "z"]).for_each(|(x, axis)| form.label(x + 42.0, 218.0, 12.0, axis));
@@ -372,7 +377,7 @@ pub(super) fn material(
     form.label(479.0, 61.0, 77.0, t!("Прозрачность:"));
     form.label(479.0, 82.0, 77.0, t!("Сила блика:"));
     if let Some(v) = form.num(t!("Сила блика"), 558.0, 79.0, 49.0, m.specular_power) {
-        doc.edit("Степень блика", s, |p| p.materials[i].specular_power = v);
+        doc.edit("Степень блика", s, |p| chosen.iter().for_each(|i| p.materials[*i].specular_power = v));
     }
     if form.check(493.0, 102.0, 126.0, t!("Фоновый-Рассеян"), state.sync_ambient) {
         state.sync_ambient ^= true;
@@ -412,7 +417,7 @@ pub(super) fn material(
     let tag = form.c.last.take();
     form.label(520.0, 148.0, 60.0, t!("Толщина:"));
     if let Some(v) = form.num(t!("Толщина контура"), 582.0, 145.0, 24.0, m.edge_size) {
-        doc.edit("Толщина контура", s, |p| p.materials[i].edge_size = v);
+        doc.edit("Толщина контура", s, |p| chosen.iter().for_each(|i| p.materials[*i].edge_size = v));
     }
     form.bold(610.0, 156.0, "A");
     form.tag = tag;
