@@ -71,12 +71,19 @@ fn parse(text: &'static str, base: Option<Dictionary>) -> Dictionary {
     Dictionary { exact, patterns }
 }
 
+/// Строки файла рядом с программой, которых нет во встроенных словарях: только их человек и поправил.
+/// Вместе с программой лежит весь словарь, и его обычные строки закрыли бы собой слова MMD.
+fn changed(text: &str, built_in: &[&str]) -> String {
+    let known: std::collections::HashSet<&str> = built_in.iter().flat_map(|t| t.lines()).collect();
+    text.lines().filter(|l| !known.contains(l)).flat_map(|l| [l, "\n"]).collect()
+}
+
 /// Выбрать язык по коду. Неизвестный код включает русский.
 pub fn set_language(code: &str, dictionaries: &BuiltIn) {
     let built_in = |code: &str| dictionaries.iter().find(|(have, ..)| *have == code).map_or(&[][..], |(.., texts)| *texts);
     // Файл рядом с программой важнее встроенного: перевод можно поправить без пересборки.
     let own = folder().and_then(|f| std::fs::read_to_string(f.join(format!("{code}.txt"))).ok());
-    let own = own.map(|text| &*Box::leak(text.into_boxed_str()));
+    let own = own.map(|text| &*Box::leak(changed(&text, built_in(code)).into_boxed_str()));
     // Чего нет в словаре, понятнее показать по-английски, чем по-русски.
     let english = if code == "ru" { &[] } else { built_in("en") };
     let known = own.is_some() || !built_in(code).is_empty();
@@ -210,5 +217,12 @@ mod tests {
         assert_eq!(values("соединения 1 и 2"), Some((vec!["1", "2"], "joints {} and {}")));
         assert_eq!(values("кость №12"), None);
         assert_eq!(fill("a {} b {}", &[&1, &"x"]), "a 1 b x");
+    }
+
+    #[test]
+    fn the_file_beside_the_program_gives_only_its_changed_lines() {
+        let built_in = ["записать = save\nкость = bone\n", "записать = register\n", "записать = frame register\n"];
+        let shipped = "записать = save\r\nкость = joint\r\nзаписать = register\r\n";
+        assert_eq!(changed(shipped, &built_in), "кость = joint\n");
     }
 }
