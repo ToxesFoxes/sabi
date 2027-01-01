@@ -199,26 +199,30 @@ fn colors(app: &App) -> Colors {
     Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors })
 }
 
-/// Отдельное окно: картинка со всеми своими полосами. Колесо и правый двойной щелчок работают над любым его местом.
+/// Отдельное окно: картинка со всеми своими полосами. Колесо работает над любым его местом, а правый двойной
+/// щелчок — над любым, кроме кнопок и полей.
 pub(crate) fn apart(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     let mut c = classic(ui, area.min, colors(app));
     (c.mmd, c.middle, c.locked) = (true, true, app.play.is_some());
     scene(app, &mut c, 0.0, area.width(), area.height(), 1);
+    let alive = c.alive;
     ui.expand_to_include_rect(area);
     if ui.rect_contains_pointer(area) && !crate::view::keeps_distance(app) {
         crate::view::zoom(app, ui);
     }
     if ui.rect_contains_pointer(area)
-        && let Some(at) = double_right(ui)
+        && let Some(at) = double_right(ui, &alive)
     {
         crate::view::twice(app, &ui.ctx().clone(), at);
     }
 }
 
-/// Где только что дважды щёлкнули правой кнопкой.
-fn double_right(ui: &Ui) -> Option<Pos2> {
-    ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.button_double_clicked(egui::PointerButton::Secondary)))
+/// Где только что дважды щёлкнули правой кнопкой. Кнопки и поля MMD — отдельные окна и щелчок забирают себе,
+/// а серые пропускают его к главному окну.
+fn double_right(ui: &Ui, alive: &[Rect]) -> Option<Pos2> {
+    let at = ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.button_double_clicked(egui::PointerButton::Secondary)))?;
+    (!alive.iter().any(|r| r.contains(at))).then_some(at)
 }
 
 fn window(app: &mut App, ui: &mut Ui) {
@@ -233,7 +237,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     }
     let mut c = classic(ui, area.min, colors);
     // Сверху фон ровный, книзу темнеет только полоса с панелями.
-    let bottom = h - 161.0;
+    let bottom = h - 160.0;
     c.ui.painter().rect_filled(area, 0.0, colors.background().0);
     shade(c.ui, c.at(0.0, bottom, w, h - bottom), colors.background());
 
@@ -254,7 +258,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     c.locked = app.play.is_some();
     left(app, &mut c, l, h);
     if !apart {
-        scene(app, &mut c, l + 11.0, w, h - 169.0, 0);
+        scene(app, &mut c, l + 11.0, w, bottom, 0);
     }
 
     curve_panel(app, &mut c, h);
@@ -277,7 +281,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     view_panel(app, &mut c, x, h);
     c.origin = start;
 
-    pointer(app, c.ui, l + 2.0, h);
+    pointer(app, c.ui, &c.alive, l + 2.0, h);
 
     // Строки состояния у MMD нет: пока что-то читается, ждёт указатель мыши.
     if app.busy().is_some() {
@@ -289,7 +293,7 @@ fn window(app: &mut App, ui: &mut Ui) {
 /// Колесо справа от левого края разделителя приближает камеру над любой панелью, а слева листает строки
 /// шкалы. Правый двойной щелчок по панелям снизу переводит от модели к камере, а выше них, хоть и над шкалой, —
 /// от камеры к модели.
-fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
+fn pointer(app: &mut App, ui: &Ui, alive: &[Rect], x: f32, h: f32) {
     let origin = ui.max_rect().min;
     let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
     let ctx = ui.ctx().clone();
@@ -301,7 +305,7 @@ fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
     } else {
         app.timeline.wheel(ui);
     }
-    let Some(at) = double_right(ui) else { return };
+    let Some(at) = double_right(ui, alive) else { return };
     if at.y <= origin.y + h - 158.0 {
         // Место в главном окне MMD сверяет с картинкой, даже когда она в отдельном.
         crate::view::twice(app, &ctx, if app.view.separate { at - origin.to_vec2() } else { at });
@@ -423,16 +427,19 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     press(app, c, row(c, 179.0, 181.0, 60.0), t!("растянуть"), C::Stretch);
 }
 
+/// От верха полосы до картинки. Сама полоса на точку ниже: между ними остаётся чёрная черта.
+const HEAD: f32 = 25.0;
+
 /// Картинка и полосы вокруг неё: от `x` до `w` и от верха до `h`. `slot` — номер её места, как у `view::show`.
 fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32, slot: usize) {
     let place = c.at(x, 0.0, (w - x).max(10.0), h.max(80.0));
     c.ui.painter().rect_filled(place, 0.0, Color32::BLACK);
     let picture =
-        crate::view::fit(place.with_min_y(place.top() + 24.0).with_max_y(place.bottom() - 32.0), app.studio.project.settings.size);
+        crate::view::fit(place.with_min_y(place.top() + HEAD).with_max_y(place.bottom() - 32.0), app.studio.project.settings.size);
     // Полосы сверху и снизу держатся за картинку.
-    let up = ((place.height() - picture.height() - 56.0) * 0.5).max(0.0).round();
+    let up = ((place.height() - picture.height() - HEAD - 32.0) * 0.5).max(0.0).round();
     let top = Rect::from_min_size(pos2(place.left(), place.top() + up), vec2(place.width(), 24.0));
-    let picture = Rect::from_min_size(pos2(picture.left(), top.bottom()), picture.size());
+    let picture = Rect::from_min_size(pos2(picture.left(), top.top() + HEAD), picture.size());
     let bottom = Rect::from_min_size(pos2(place.left(), picture.bottom()), vec2(place.width(), 32.0));
     let steel = (Color32::from_gray(150), Color32::from_gray(98));
     shade(c.ui, top, steel);

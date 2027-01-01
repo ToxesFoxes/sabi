@@ -19,6 +19,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The wheel over the left side of the window scrolls the rows of the timeline, and a selection box can start on a key.
 - Touching the camera, light, shadow, gravity or an accessory highlights its row in the timeline, so the Enter key registers what was just changed.
 - A double right click works everywhere above the lower panels, the timeline and the strips around the picture included: it leads from the camera to the model and, with a model, switches "select", so the same click goes to the timeline and back. Over the lower panels it only leads from the model to the camera.
+- A double right click over a button, field, list or slider that is not grey does nothing, as in MikuMikuDance.
+- The picture takes the same place and height as in MikuMikuDance, without the empty strip above the lower panels, and the frame number shown during playback no longer pushes the word and the time aside before frame 1000.
 - The register buttons of the camera, light, shadow and accessory keep rows that were highlighted together; deleting an accessory leaves only the camera row, and freeing one to "ground" changes no rows. The word "local" / "global" answers the mouse on the whole strip it has in MikuMikuDance.
 - Cells, frame numbers and names of the timeline stand where MikuMikuDance draws them, and clicks, boxes and dragged keys count frames from the same points.
 - The splitter keeps its share of the window: a wider window gets a wider timeline. A width saved by an earlier version is converted.

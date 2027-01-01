@@ -124,6 +124,8 @@ pub struct Classic<'a, C = ()> {
     pub tints: Vec<Color32>,
     /// Всё, на чём может остановиться Tab, в порядке рисования.
     pub stops: Vec<Stop>,
+    /// Где нарисованы кнопки, поля, списки, галочки и ползунки, которые сейчас отвечают мыши.
+    pub alive: Vec<Rect>,
 }
 
 /// Как считает поле со стрелками.
@@ -332,12 +334,14 @@ impl<'a, C> Classic<'a, C> {
             dragged: None,
             tints: Vec::new(),
             stops: Vec::new(),
+            alive: Vec::new(),
         }
     }
 
     /// Здесь может остановиться Tab.
     pub fn stop(&mut self, on: bool, rect: Rect, id: Id, take: Take) {
         if on {
+            self.alive.push(rect);
             self.stops.push(Stop { rect, id, take });
         }
     }
@@ -825,8 +829,11 @@ impl<'a, C> Classic<'a, C> {
         let id = self.ui.scope_id().with(("выбор", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, text));
-        // Из переключателей Tab останавливается только на выбранном.
+        // Из переключателей Tab останавливается только на выбранном, а щелчок забирает любой.
         self.stop(enabled && on, rect, id, Take::Press);
+        if enabled && !on {
+            self.alive.push(rect);
+        }
         self.tick(Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(12.0, 12.0)), on, enabled, response.hovered(), true);
         self.caption(x + 16.0, y, width - 16.0, text, enabled);
         self.last = Some(response.clone());
@@ -1195,6 +1202,9 @@ impl<C> Classic<'_, C> {
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::slider(enabled, f64::from(value), name));
+        if enabled {
+            self.alive.push(rect);
+        }
         // У низких ползунков указатель меньше, а дорожка короче.
         let small = !upright && rect.height() <= 20.0;
         let (edge, wide, tall) = if small { (7.0, 3.5, 12.0) } else { (4.0, 5.0, 17.0) };
@@ -1249,6 +1259,7 @@ impl<C> Classic<'_, C> {
         let id = own(self.ui.ctx(), ("прокрутка", name));
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+        self.alive.push(rect);
         self.ui.painter().rect_filled(rect, 0.0, Color32::from_gray(240));
         let length = if upright { rect.height() } else { rect.width() };
         let total = total.max(span);

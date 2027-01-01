@@ -1340,6 +1340,64 @@ fn a_double_right_click_works_above_the_lower_panels() {
     assert!(!on_stage(&h));
 }
 
+/// Место кнопки; если таких несколько — первой.
+fn push_of(h: &Harness<App>, text: &str) -> Rect {
+    h.query_all_by_role_and_label(Role::Button, text).next().unwrap().rect()
+}
+
+/// Кнопки, поля и ползунки забирают двойной щелчок себе, а серые пропускают его к окну.
+#[test]
+fn a_double_right_click_over_a_live_control_does_nothing() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("щелчок над кнопкой");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    pmx.bones[1].flags.set(BoneFlags::IK, true);
+    pmx.bones[1].ik.target = 0;
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path], &settings);
+    let on_stage = |h: &Harness<App>| h.state().studio().target == Target::Stage;
+    let tool = |h: &Harness<App>| h.state().checked(Command::ToolSelect);
+    let before = tool(&h);
+    let volume = h.get_by_role_and_label(Role::Slider, "громкость").rect().center();
+    let frames = push_of(&h, "к кадру").center() + vec2(200.0, 0.0);
+    let radio = h.get_by_role_and_label(Role::RadioButton, "выкл").rect().center();
+    let places = [push_of(&h, "записать").center(), push_of(&h, "метка").center(), box_of(&h, "место X").center()];
+    for place in places.into_iter().chain([volume, frames, radio]) {
+        double_right(&mut h, place);
+        assert!(!on_stage(&h) && tool(&h) == before, "{place}");
+    }
+    // Ключи не выбраны: «прямая» серая.
+    let grey = h.get_by_role_and_label(Role::Button, "прямая");
+    assert!(grey.accesskit_node().is_disabled());
+    let place = grey.rect().center();
+    double_right(&mut h, place);
+    assert!(on_stage(&h), "серая кнопка щелчок пропускает");
+}
+
+/// Картинке MMD отдаёт высоту окна без 217 точек: верх на 25, низ на 192 выше низа окна.
+#[test]
+fn the_picture_stands_where_mmd_puts_it() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("место картинки");
+    let mut h = with_model(&folder, Look::Legacy);
+    let mut picture = |size: [u32; 2]| {
+        h.state_mut().studio_mut().project.settings.size = size;
+        (0..3).for_each(|_| h.step());
+        let strip = push_of(&h, "метка").top() - 2.0;
+        let picture = h.state().picture().unwrap();
+        assert_eq!(picture.top(), strip + 25.0, "{size:?}");
+        (picture, push_of(&h, "отменить").top() - 21.0)
+    };
+    let (tall, top) = picture([400, 400]);
+    assert_eq!((tall.top(), tall.bottom()), (top + 25.0, 961.0 - 192.0));
+    // Ограничена ширина: картинка посередине того же места.
+    let (wide, _) = picture([1600, 400]);
+    assert!((wide.center().y - tall.center().y).abs() <= 1.0, "{wide} {tall}");
+}
+
 /// Слово осей отвечает мыши на полосе шире самого слова: от 120 до 15 единиц от правого края, от 115 до 90 от нижнего.
 #[test]
 fn the_word_of_axes_answers_on_a_wide_strip() {
