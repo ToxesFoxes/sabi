@@ -19,6 +19,7 @@ use super::links::Bounds;
 use super::select::SelectTool;
 use super::*;
 use crate::icons::Icon;
+use pmx_doc::anchors::Anchor;
 
 /// О чём окно просит главное.
 pub(super) enum Wish {
@@ -27,7 +28,7 @@ pub(super) enum Wish {
     Mesh(Vec<usize>, Vec<usize>),
     Morph(pmx::Morph),
     Replace(Box<Pmx>),
-    Archive(Box<Pmx>, Option<PathBuf>),
+    Archive(Box<Pmx>, Vec<Anchor>, Option<PathBuf>),
     /// Файлы, которые бросили в окно: их берёт главное.
     Import(Vec<PathBuf>),
     Touch(PathBuf),
@@ -664,7 +665,7 @@ impl App {
                 model.doc.edit("Установить текущую позу", Sections::ALL, |p| *p = *next);
                 model.reconcile();
             }
-            Wish::Archive(pmx, path) => self.archive_put(*pmx, path),
+            Wish::Archive(pmx, anchors, path) => self.archive_put(*pmx, anchors, path),
             Wish::Import(paths) => self.import_files(paths, false),
             Wish::Touch(path) => self.touch(&path),
         }
@@ -1802,9 +1803,25 @@ impl App {
         }
     }
 
+    /// Анкеры там, куда их увела поза: каждый идёт за своей костью, а дополняющий другой — за костью того.
+    fn posed_anchors(&self) -> Vec<Anchor> {
+        let Some(model) = &self.model else { return Vec::new() };
+        let mut list = model.doc.anchors().to_vec();
+        let Some(pose) = self.playback.as_ref().and_then(|p| p.pose.as_ref()) else { return list };
+        let bones: Vec<i32> = list.iter().map(|a| a.parent.and_then(|n| list.get(n)).unwrap_or(a).bone).collect();
+        for (anchor, bone) in list.iter_mut().zip(bones) {
+            let Some(turn) = usize::try_from(bone).ok().and_then(|b| pose.skin.get(b)) else { continue };
+            let free = anchor.free_points();
+            anchor.points[..free].iter_mut().for_each(|p| *p = turn.transform_point3((*p).into()).into());
+            anchor.settle();
+        }
+        list
+    }
+
     fn push_posed(&mut self, pmx: Pmx) {
         let path = self.model.as_ref().and_then(|m| m.doc.path().map(Path::to_owned));
-        self.st().wishes.push(Wish::Archive(Box::new(pmx), path));
+        let anchors = self.posed_anchors();
+        self.st().wishes.push(Wish::Archive(Box::new(pmx), anchors, path));
         self.result(t!("Добавлено."));
     }
 }

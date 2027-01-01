@@ -886,3 +886,224 @@ fn unsaved_changes_are_asked_about_in_the_words_of_the_action() {
     answer(h, "Несохранённые изменения будут потеряны. Продолжить?", "Отмена");
     assert_eq!(pmx(h).info.name, "другая");
 }
+
+#[test]
+fn the_name_dictionary_is_that_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("словарь-имён", |p| {
+        for (bone, name) in p.bones.iter_mut().zip(["全ての親", "左親指１"]) {
+            bone.name = name.into();
+        }
+        p.morphs[0].name = "まばたき".into();
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Имена…");
+    press(h, Role::RadioButton, "Послед.");
+    press(h, Role::RadioButton, "EN");
+    let found = |h: &mut Harness<'_, App>, list: &str| {
+        press(h, Role::RadioButton, list);
+        press(h, Role::Button, "Словарь");
+        press(h, Role::Button, "Да");
+        value(h, "Имена по строкам").lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(found(h, "Кости"), ["全ての親", "thumb1_L"], "незнакомое имя остаётся как есть");
+    assert_eq!(found(h, "Морф"), ["blink"]);
+}
+
+/// Щёлкнуть в архиве по копии с этим именем модели.
+fn kept_row(h: &mut Harness<'_, App>, name: &str, keys: Modifiers) {
+    let wanted = format!(" | {name}");
+    let found = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.ends_with(&wanted));
+    h.get_all_by_role(Role::ListBoxOption).find(found).unwrap().click_modifiers(keys);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_model_from_the_archive_brings_its_own_anchors() {
+    use pmx_doc::anchors::{Anchor, Shape, file};
+    let Some(_gpu) = gpu_slot() else { return };
+    let with_anchors = |name: &str, count: usize| {
+        let fixture = Fixture::with(name, |p| p.info.name = name.into());
+        let anchor = |n: usize| Anchor { name: format!("{name}{n}"), ..Anchor::new(Shape::Sphere, vec![[0.0; 3], [1.0, 0.0, 0.0]]) };
+        let list: Vec<Anchor> = (0..count).map(anchor).collect();
+        let model = Pmx::load(&fixture.path).unwrap();
+        std::fs::write(fixture.path.with_extension("psk"), file::write(&model, &list, false)).unwrap();
+        fixture
+    };
+    let (first, second, third) = (with_anchors("первая", 1), with_anchors("вторая", 2), with_anchors("новая", 3));
+    let settings = first.dir.join("settings.json");
+    let mut chosen = pmx_app::settings::Settings { welcomed: true, ..Default::default() };
+    chosen.habits.archive_fresh = false;
+    chosen.save(&settings).unwrap();
+    let mut harness = open_with_settings(&first.path, &settings);
+    legacy(&mut harness);
+    let h = &mut harness;
+    let ctx = h.ctx.clone();
+    let load = |h: &mut Harness<'_, App>, path: &Path| {
+        h.state_mut().open(path.to_owned(), &ctx);
+        wait(h);
+    };
+    let names = |h: &Harness<'_, App>| -> Vec<String> { h.state().document().unwrap().anchors().iter().map(|a| a.name.clone()).collect() };
+    load(h, &first.path);
+    run(h, "Отложить в архив");
+    // Правка после этого видна и в копии: анкеры у неё общие с открытой моделью.
+    assert_eq!(names(h), ["первая0"]);
+    h.state_mut().import_files(vec![third.path.with_extension("psk")], false);
+    h.run();
+    let edited = ["новая0", "новая1", "новая2"];
+    assert_eq!(names(h), edited);
+    load(h, &second.path);
+    assert_eq!(names(h), ["вторая0", "вторая1"]);
+
+    run(h, "Архив…");
+    // Первой в архиве стоит копия, отложенная при открытии: у неё анкеров нет.
+    let rows = |h: &Harness<'_, App>| {
+        h.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | первая"))).count()
+    };
+    let (count, steps) = (rows(h), h.state().document().unwrap().undo_steps());
+    h.get_all_by_role(Role::ListBoxOption)
+        .filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | первая")))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    press(h, Role::Button, "Заменить");
+    assert_eq!((pmx(h).info.name.as_str(), names(h)), ("первая", edited.map(str::to_owned).to_vec()));
+    assert_eq!(h.state().document().unwrap().undo_steps(), steps + 1);
+    undo(h);
+    assert_eq!((pmx(h).info.name.as_str(), names(h).len()), ("вторая", 2));
+
+    assert!(count > 1);
+    run(h, "Архив…");
+    kept_row(h, "первая", Modifiers::NONE);
+    press(h, Role::Button, "Заменить");
+    assert_eq!((pmx(h).info.name.as_str(), names(h).len()), ("первая", 0), "анкеров у копии не было");
+
+    // Копия второй модели отложена уже с анкерами.
+    run(h, "Архив…");
+    h.get_all_by_role(Role::ListBoxOption)
+        .filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | вторая")))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    press(h, Role::Button, "Заменить");
+    assert_eq!(names(h), ["вторая0", "вторая1"]);
+}
+
+#[test]
+fn shift_in_a_list_counts_from_the_row_ctrl_has_freed() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("архив-отсчёт");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    for name in ["а", "б", "в", "г"] {
+        fill(h, "Имя", name);
+        h.key_press(Key::Enter);
+        h.run();
+        run(h, "Отложить в архив");
+    }
+    run(h, "Архив…");
+    for (name, keys) in [("а", Modifiers::NONE), ("г", Modifiers::COMMAND), ("г", Modifiers::COMMAND), ("в", Modifiers::SHIFT)] {
+        kept_row(h, name, keys);
+    }
+    let rows = h.query_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | ")));
+    let chosen: Vec<bool> = rows.map(|n| n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)).collect();
+    assert_eq!(chosen, [false, false, true, true]);
+
+    press(h, Role::Button, "Архив: Правка");
+    press(h, Role::Button, "Очистить список");
+    answer(h, "Инициализировать список?", "Да");
+    assert!(h.query_all_by_role(Role::ListBoxOption).all(|n| n.accesskit_node().label().is_none_or(|l| !l.contains(" | "))));
+}
+
+#[test]
+fn morphs_of_merged_materials_lose_their_target() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("морф-слитого", |p| {
+        let row = mmd_format::pmx::MaterialOffset { material: 1, ..pmx_doc::morphs::neutral_material(mmd_format::pmx::MaterialOp::Add) };
+        p.morphs[0].offsets = MorphOffsets::Material(vec![row]);
+    });
+    let mut harness = open(&fixture.path, "materials");
+    let target = |h: &Harness<'_, App>| match &pmx(h).morphs[0].offsets {
+        MorphOffsets::Material(rows) => rows[0].material,
+        _ => panic!(),
+    };
+    run(&mut harness, "Объединить все материалы");
+    assert_eq!(target(&harness), 0, "новый вид ведёт строку за материалом");
+    undo(&mut harness);
+    legacy(&mut harness);
+    run(&mut harness, "Объединить все материалы");
+    assert_eq!((target(&harness), pmx(&harness).materials.len()), (-2, 1));
+}
+
+#[test]
+fn bones_loaded_from_a_skeleton_file_settle_the_weights() {
+    use mmd_format::pmx::Skinning;
+    use pmx_doc::anchors::file;
+    let Some(_gpu) = gpu_slot() else { return };
+    let loose = Skinning::Bdef2 { bones: [0, 1], weight: 0.25 };
+    let fixture = Fixture::with("кости-из-psk", |p| {
+        p.vertices[0].skinning = loose;
+        p.vertices[1].skinning = Skinning::Sdef { bones: [0, 1], weight: 0.5, c: [9.0; 3], r0: [0.0; 3], r1: [0.0; 3] };
+    });
+    let psk = fixture.path.with_extension("psk");
+    std::fs::write(&psk, file::write(&Pmx::load(&fixture.path).unwrap(), &[], true)).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let load = |h: &mut Harness<'_, App>, clear: bool| {
+        h.state_mut().import_files(vec![psk.clone()], false);
+        h.run();
+        if clear {
+            press(h, Role::CheckBox, "Убрать прежние кости");
+        }
+        press(h, Role::Button, "OK");
+    };
+    load(h, false);
+    assert_eq!(pmx(h).vertices[0].skinning, loose, "без очистки костей привязки не меняются");
+    load(h, true);
+    assert_eq!(pmx(h).vertices[0].skinning, Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    let Skinning::Sdef { c, .. } = pmx(h).vertices[1].skinning else { panic!() };
+    assert_eq!(c[0], 0.0, "{c:?}");
+    undo(h);
+    assert_eq!(pmx(h).vertices[0].skinning, loose);
+}
+
+#[test]
+fn a_posed_copy_in_the_archive_has_posed_anchors() {
+    use pmx_doc::anchors::{Anchor, Shape, file};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("архив-позы");
+    let mut anchor = Anchor::new(Shape::Sphere, vec![[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
+    anchor.bone = 0;
+    let text = file::write(&Pmx::load(&fixture.path).unwrap(), &[anchor], false);
+    std::fs::write(fixture.path.with_extension("psk"), text).unwrap();
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let ctx = h.ctx.clone();
+    h.state_mut().open(fixture.path.clone(), &ctx);
+    wait(h);
+    let first = |h: &Harness<'_, App>| h.state().document().unwrap().anchors()[0].points[0];
+    assert_eq!(first(h), [1.0, 0.0, 0.0]);
+    run(h, "Трансформации");
+    h.state_mut().transform_mut().unwrap().set_pose(0, [0.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    h.run();
+    press(h, Role::Button, "Трансформации: Файл");
+    press(h, Role::Button, "Добавить");
+    h.run();
+    assert_eq!(first(h), [1.0, 0.0, 0.0], "у открытой модели анкеры на месте");
+    // Окно трансформации закрыло бы собой архив.
+    run(h, "Трансформации");
+    run(h, "Архив…");
+    let found = h.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | образец")));
+    found.last().unwrap().click();
+    h.run_steps(3);
+    press(h, Role::Button, "Заменить");
+    let now = first(h);
+    assert!((now[1] - 5.0).abs() < 1e-3 && (now[0] - 1.0).abs() < 1e-3, "{now:?}");
+}

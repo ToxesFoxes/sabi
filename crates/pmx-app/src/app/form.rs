@@ -279,6 +279,8 @@ fn pick(picked: &mut Picked, index: usize, count: usize, modifiers: egui::Modifi
         picked.extend_to(index, &(0..count).collect::<Vec<_>>());
     } else if modifiers.command {
         picked.toggle(index);
+        // Список Windows отсчитывает от щёлкнутой строки, даже если выбор с неё сняли.
+        picked.hold(index);
     } else {
         picked.set(Some(index));
     }
@@ -299,6 +301,7 @@ fn pick_from(picked: &mut Picked, from: Option<usize>, index: usize, count: usiz
             picked.toggle(row);
         }
     }
+    picked.hold(from);
 }
 
 /// Что набрали в ряду чисел. Нетронутые остаются как были, без потери точности.

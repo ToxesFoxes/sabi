@@ -579,7 +579,8 @@ pub fn base_chain(pmx: &mut Pmx, bones: &[usize]) -> (Vec<usize>, Vec<usize>) {
 // ───────────────────────────── материалы и грани ─────────────────────────────
 
 /// Объединить схожие материалы: цвета расходятся меньше чем на `step`, остальное, заметка
-/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Возвращает число удалённых.
+/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Строки морфов исчезнувших материалов
+/// теряют цель. Возвращает число удалённых.
 pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
     fn path(pmx: &Pmx, n: i32) -> &str {
         usize::try_from(n).ok().and_then(|n| pmx.textures.get(n)).map_or("", String::as_str)
@@ -593,7 +594,7 @@ pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
         },
     };
     let close = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < step);
-    batch::merge_materials(pmx, |pmx, a, b| {
+    batch::merge_materials(pmx, true, |pmx, a, b| {
         close(&a.diffuse, &b.diffuse)
             && close(&a.specular, &b.specular)
             && close(&a.ambient, &b.ambient)

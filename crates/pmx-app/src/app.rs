@@ -108,7 +108,7 @@ fn posed_vertices(pmx: &Pmx, posed: &[Deformed]) -> Vec<MeshVertex> {
 fn posed_materials(pmx: &Pmx, pose: &Pose) -> Vec<MaterialDesc> {
     // Материальные морфы меняют цвета; описание материалов строится по модели с уже изменёнными цветами.
     let mut tinted = describe_materials(pmx);
-    for (desc, (material, tints)) in tinted.iter_mut().zip(pmx_anim::morphed_materials(pmx, pose)) {
+    for (desc, (material, tints)) in tinted.iter_mut().zip(pmx_anim::morphed_materials_strictly(pmx, pose)) {
         desc.diffuse = material.diffuse;
         desc.specular = material.specular;
         desc.specular_power = material.specular_power;

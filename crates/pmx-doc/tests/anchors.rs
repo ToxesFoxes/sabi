@@ -1,4 +1,4 @@
-use mmd_format::pmx::{Bone, Material, Pmx, Skinning, Vertex};
+use mmd_format::pmx::{Bone, BoneFlags, Material, Pmx, Skinning, Vertex};
 use pmx_doc::anchors::{
     Anchor, Guide, Mode, Shape, add_child, add_mirror, add_numbered_mirror, along_bone, duplicate, file, from_weights, inside, remove,
     weigh,
@@ -118,7 +118,7 @@ fn a_skeleton_file_reads_back() {
     assert_eq!(read.has(), [true, false, false, false, true]);
     let (mut other, mut back) = (arm(), Vec::new());
     other.bones.reverse();
-    read.put(&mut other, &mut back, file::Choice { load: [true; 5], clear: [true; 5] });
+    read.put(&mut other, &mut back, file::Choice { load: [true; 5], clear: [true; 5] }, true);
     assert_eq!((back, &other.bones), (list, &pmx.bones));
     assert!(file::read("<SkeletonData><Anchor></SkeletonData>").is_none());
     assert!(file::read("мусор").is_none());
@@ -156,4 +156,35 @@ fn anchors_grow_around_existing_weights() {
     assert_eq!(list.len(), 2);
     assert_eq!(inside(&pmx, &list, 0), (0..=20).collect::<Vec<_>>());
     assert_eq!(inside(&pmx, &list, 1), (21..=40).collect::<Vec<_>>());
+}
+
+#[test]
+fn bones_of_a_skeleton_file_are_read_like_csv_of_the_old_editor() {
+    let axes = |p: &mut Pmx| {
+        p.bones[1].flags |= BoneFlags::LOCAL_AXES;
+        (p.bones[1].local_x, p.bones[1].local_z) = ([2.0, 0.0, 0.0], [1.0, 0.0, 1.0]);
+    };
+    let mut source = Pmx { bones: vec![Bone { name: "а".into(), layer: 3, ..Bone::default() }, Bone::default()], ..Pmx::default() };
+    (source.bones[1].name, source.bones[1].parent) = ("б".into(), 0);
+    axes(&mut source);
+    let mut read = file::read(&file::write(&source, &[], true)).unwrap();
+    read.bones.push("Bone,\"неполная\",\"\",0".into());
+    let choice = file::Choice { load: [true; 5], clear: [true; 5] };
+    let (mut old, mut plain) = (Pmx::default(), Pmx::default());
+    read.put(&mut old, &mut Vec::new(), choice, true);
+    read.put(&mut plain, &mut Vec::new(), choice, false);
+    assert_eq!((old.bones.len(), plain.bones.len()), (2, 3));
+    assert_eq!((old.bones[1].local_x, old.bones[1].local_z.map(f32::round)), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    assert_eq!(plain.bones[1].local_x, [2.0, 0.0, 0.0]);
+    assert_eq!(old.bones[1].layer, 0, "уровень предка не навязывается");
+}
+
+#[test]
+fn anchors_lose_numbers_the_model_does_not_have() {
+    let mut anchor = Anchor::new(Shape::Sphere, vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    (anchor.bone, anchor.vertices, anchor.materials) = (1, vec![0, 5], vec![2]);
+    let pmx = Pmx { bones: vec![Bone::default()], vertices: vec![Default::default(); 2], ..Pmx::default() };
+    let mut list = vec![anchor];
+    pmx_doc::anchors::fit(&mut list, &pmx);
+    assert_eq!((list[0].bone, &list[0].vertices[..], list[0].materials.len()), (-1, &[0][..], 0));
 }

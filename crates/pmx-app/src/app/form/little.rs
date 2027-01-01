@@ -178,6 +178,12 @@ enum NameWish {
     Run,
 }
 
+/// Словарь «стандартного преобразования»: `_data/EnTable.txt` рядом с программой, а без него — такой же встроенный.
+fn usual_names() -> names::ExactTable {
+    let own = super::kinds::beside("EnTable.txt").and_then(|path| std::fs::read(path).ok());
+    own.map_or_else(names::ExactTable::standard, |bytes| names::ExactTable::parse(&csv::from_file_bytes(&bytes)))
+}
+
 impl App {
     pub(in crate::app) fn old_little(&mut self, ctx: &egui::Context) {
         if !self.legacy() || self.model.is_none() {
@@ -333,17 +339,13 @@ impl App {
                 s.text = together(own, names::names(p, s.list, put), &|own, new| format!("{}, {}", quoted(own), quoted(new)));
             }
             NameWish::Table if s.standard => {
-                self.confirm(t!("Автоматическая замена из японских названий. Продолжить?"), ctx, |a, _| a.fill_from_table(None));
+                self.confirm(t!("Автоматическая замена из японских названий. Продолжить?"), ctx, |a, _| a.fill_from_table(&usual_names()));
             }
             NameWish::Table => {
                 let dialog = self.dialog_here().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
                 let Some(path) = dialog.pick_file() else { return };
                 match std::fs::read(path) {
-                    Ok(bytes) => {
-                        // Словарь старого редактора — в Shift-JIS, свой может быть и в UTF-8.
-                        let text = String::from_utf8(bytes).unwrap_or_else(|e| mmd_format::text::decode_sjis(e.as_bytes()));
-                        self.fill_from_table(Some(names::Dictionary::parse(&text)));
-                    }
+                    Ok(bytes) => self.fill_from_table(&names::ExactTable::parse(&csv::from_file_bytes(&bytes))),
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
@@ -364,14 +366,13 @@ impl App {
         }
     }
 
-    /// Английские имена из словаря: файла или встроенного.
-    fn fill_from_table(&mut self, table: Option<names::Dictionary>) {
+    /// Английские имена из словаря.
+    fn fill_from_table(&mut self, table: &names::ExactTable) {
         let Some(model) = &self.model else { return };
         let s = &mut self.form.little;
-        let table = table.as_ref().unwrap_or_else(|| self.names.dictionary());
         s.text.clear();
         for own in names::names(model.doc.pmx(), s.list, Language::Japanese) {
-            let new = table.translate(&own).or_else(|| s.copy_name.then(|| own.clone())).unwrap_or_default();
+            let new = table.get(&own).map(str::to_owned).or_else(|| s.copy_name.then(|| own.clone())).unwrap_or_default();
             s.text += &if s.in_order { new } else { format!("{own}, {new}") };
             s.text.push('\n');
         }

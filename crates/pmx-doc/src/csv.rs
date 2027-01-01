@@ -1074,7 +1074,16 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
 /// если в тексте есть и строки их владельцев, неполные строки пропускаются, а оси костей выравниваются. После
 /// вставки в список костей ни одна не считается раньше своего предка.
 pub fn paste_classic(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
-    paste_by(pmx, text, only, true)
+    let report = paste_by(pmx, text, only, true);
+    if only == Some(List::Bones) {
+        crate::ops::classic::raise_layers(pmx);
+    }
+    report
+}
+
+/// То же, но уровни костей остаются какими были: так читаются строки из `.psk`.
+pub fn paste_skeleton(pmx: &mut Pmx, text: &str, only: List) -> Pasted {
+    paste_by(pmx, text, Some(only), true)
 }
 
 /// Строки владельцев и строки, которые без них ничего не значат.
@@ -1188,9 +1197,6 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
                 None => bone.ik.links.push(IkLink { bone: link, limit }),
             }
             report.details += 1;
-        }
-        if classic && only.is_some() {
-            crate::ops::classic::raise_layers(pmx);
         }
     }
 

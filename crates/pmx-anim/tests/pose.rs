@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use mmd_format::pmx::*;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
 use pmx_anim::glam::{Quat, Vec3};
-use pmx_anim::{Motion, Rig, deform, morphed_materials};
+use pmx_anim::{Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
 
 fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
     Bone { name: name.into(), parent, position, ..Bone::default() }
@@ -285,6 +285,16 @@ fn morphs_move_vertices_bones_and_materials() {
     assert!((materials[0].diffuse[3] - 0.7).abs() < 1e-5, "умножение на половину веса и добавка: {}", materials[0].diffuse[3]);
     assert!((materials[1].diffuse[3] - 1.2).abs() < 1e-5);
     assert!((materials[1].edge_size - 1.2).abs() < 1e-5);
+
+    // Строка с −2 цель потеряла: в PMX Editor она не действует ни на что.
+    let mut lost = pmx.clone();
+    for morph in &mut lost.morphs {
+        if let MorphOffsets::Material(rows) = &mut morph.offsets {
+            rows.iter_mut().filter(|row| row.material == -1).for_each(|row| row.material = -2);
+        }
+    }
+    assert_eq!(morphed_materials_strictly(&pmx, &pose)[1].0, materials[1]);
+    assert_eq!(morphed_materials_strictly(&lost, &pose)[1].0, lost.materials[1]);
     let still: Vec<Material> = morphed_materials(&pmx, &rig.pose(&pmx, None, 0.0)).into_iter().map(|m| m.0).collect();
     assert_eq!(still, pmx.materials, "без морфов материалы не меняются");
 }

@@ -4,6 +4,7 @@
 
 use std::time::SystemTime;
 
+use pmx_doc::anchors::{self, Anchor};
 use pmx_doc::ops::classic::{self, Nearest};
 use pmx_doc::ops::shape;
 use pmx_render::glam::Vec2;
@@ -18,10 +19,15 @@ pub(super) struct Archived {
     pub source: PathBuf,
     pub path: Option<PathBuf>,
     pub at: SystemTime,
+    pub anchors: Vec<Anchor>,
+    /// Чьи это анкеры: у копий одной открытой модели они общие, как в старом редакторе. 0 — анкеров не заводили.
+    pub skeleton: u64,
 }
 
 pub(super) struct Classic {
     pub archive: Vec<Archived>,
+    /// Номер анкеров открытой модели, если они есть и у копий в архиве; иначе 0.
+    skeleton: u64,
     pub archive_open: bool,
     /// Архив открыт из «Редактора морфа»: добавить к модели нельзя, только заменить.
     pub lone: bool,
@@ -51,6 +57,7 @@ impl Default for Classic {
     fn default() -> Self {
         Self {
             archive: Vec::new(),
+            skeleton: 0,
             archive_open: false,
             lone: false,
             chosen: 0,
@@ -217,19 +224,55 @@ impl App {
         }
         if self.settings.habits.archive_auto && self.legacy() {
             self.archive_push();
+            // Старый редактор читал .psk уже после этого, и анкеров у такой копии нет.
+            if let Some(kept) = self.classic.archive.last_mut() {
+                (kept.anchors, kept.skeleton) = (Vec::new(), 0);
+            }
+            self.classic.skeleton = 0;
         }
     }
 
     pub(super) fn archive_push(&mut self) {
+        if self.classic.skeleton == 0 && self.has_anchors() {
+            self.classic.skeleton = self.next_serial();
+        }
         let Some(model) = &self.model else { return };
         let (pmx, path) = (model.doc.pmx().clone(), model.doc.path().map(Path::to_owned));
-        self.classic.archive.push(Archived { pmx, source: model.source.clone(), path, at: SystemTime::now() });
+        let (source, anchors) = (model.source.clone(), model.doc.anchors().to_vec());
+        self.classic.archive.push(Archived { pmx, source, path, at: SystemTime::now(), anchors, skeleton: self.classic.skeleton });
     }
 
-    /// Положить в архив готовую модель.
-    pub(super) fn archive_put(&mut self, pmx: Pmx, path: Option<PathBuf>) {
+    /// Положить в архив готовую модель со своими анкерами.
+    pub(super) fn archive_put(&mut self, pmx: Pmx, anchors: Vec<Anchor>, path: Option<PathBuf>) {
         let Some(source) = self.model.as_ref().map(|m| m.source.clone()) else { return };
-        self.classic.archive.push(Archived { pmx, source, path, at: SystemTime::now() });
+        let skeleton = if self.has_anchors() { self.next_serial() } else { 0 };
+        self.classic.archive.push(Archived { pmx, source, path, at: SystemTime::now(), anchors, skeleton });
+    }
+
+    /// Отдать нынешние анкеры копиям, у которых они с открытой моделью общие.
+    fn share_anchors(&mut self) {
+        let (own, Some(model)) = (self.classic.skeleton, &self.model) else { return };
+        for kept in self.classic.archive.iter_mut().filter(|kept| own != 0 && kept.skeleton == own) {
+            kept.anchors = model.doc.anchors().to_vec();
+        }
+    }
+
+    /// Дальше анкеры открытой модели заменят другими: у копий в архиве остаются нынешние.
+    pub(super) fn part_anchors(&mut self) {
+        self.share_anchors();
+        self.classic.skeleton = 0;
+    }
+
+    /// Шаг по истории. Вернувшиеся анкеры с копиями в архиве уже не общие.
+    pub(super) fn walk_history<R: Default>(&mut self, step: impl FnOnce(&mut Document) -> R) -> R {
+        self.share_anchors();
+        let Some(model) = &mut self.model else { return R::default() };
+        let before = model.doc.anchors().to_vec();
+        let result = step(&mut model.doc);
+        if model.doc.anchors() != before {
+            self.classic.skeleton = 0;
+        }
+        result
     }
 
     pub(super) fn show_archive(&mut self) {
@@ -242,6 +285,8 @@ impl App {
     pub(super) fn archive_take(&mut self, at: usize, join: bool) {
         // Прежнее состояние тоже остаётся в архиве, как в старом редакторе.
         self.archive_push();
+        self.share_anchors();
+        let legacy = self.legacy();
         // И камера встаёт на место, даже когда модели складывают.
         if self.legacy() {
             self.camera_home();
@@ -266,7 +311,17 @@ impl App {
             self.say(t!("Добавлено: {}", report));
             return;
         }
-        model.doc.edit("Открыть из архива", Sections::ALL, |p| p.clone_from(&kept.pmx));
+        if legacy {
+            model.doc.edit_anchors("Открыть из архива", Sections::ALL, None, |list, p| {
+                p.clone_from(&kept.pmx);
+                list.clone_from(&kept.anchors);
+                anchors::fit(list, p);
+            });
+            self.classic.skeleton = kept.skeleton;
+            self.anchors.change(kept.skeleton != 0);
+        } else {
+            model.doc.edit("Открыть из архива", Sections::ALL, |p| p.clone_from(&kept.pmx));
+        }
         if self.settings.habits.archive_path && kept.source != model.source {
             model.source.clone_from(&kept.source);
             model.doc.set_path(kept.path.clone());
@@ -637,10 +692,11 @@ impl App {
     // ───────────────────────────── материалы ─────────────────────────────
 
     pub(super) fn merge_all_materials(&mut self) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let all: Vec<usize> = (0..model.doc.pmx().materials.len()).collect();
         if all.len() > 1 {
-            model.doc.edit("Объединить все материалы", Sections::ALL, |p| ops::material::merge(p, &all));
+            model.doc.edit("Объединить все материалы", Sections::ALL, |p| ops::material::merge(p, &all, legacy));
             model.reconcile();
             self.say(t!("Объединено материалов: {}", all.len()));
         }

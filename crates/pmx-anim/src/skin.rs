@@ -175,15 +175,23 @@ fn offset_values(o: &MaterialOffset) -> [f32; VALUES] {
 /// собираются все умножения, потом все сложения, как в MMD: порядок морфов в
 /// модели на результат не влияет.
 pub fn morphed_materials(pmx: &Pmx, pose: &Pose) -> Vec<(Material, Tints)> {
+    tinted_materials(pmx, pose, |material| material < 0)
+}
+
+/// То же по правилу PMX Editor: ко всем материалам относится только номер −1, а строка с −2 цель потеряла.
+pub fn morphed_materials_strictly(pmx: &Pmx, pose: &Pose) -> Vec<(Material, Tints)> {
+    tinted_materials(pmx, pose, |material| material == -1)
+}
+
+fn tinted_materials(pmx: &Pmx, pose: &Pose, all: impl Fn(i32) -> bool) -> Vec<(Material, Tints)> {
     let mut changes = vec![([1.0f32; VALUES], [0.0f32; VALUES]); pmx.materials.len()];
     for (morph, &weight) in pmx.morphs.iter().zip(&pose.morph_weights) {
         let (MorphOffsets::Material(offsets), true) = (&morph.offsets, weight != 0.0) else { continue };
         for offset in offsets {
-            // Смещение с номером -1 относится ко всем материалам.
             let targets = match usize::try_from(offset.material) {
                 Ok(index) if index < changes.len() => index..index + 1,
-                Ok(_) => continue,
-                Err(_) => 0..changes.len(),
+                Err(_) if all(offset.material) => 0..changes.len(),
+                _ => continue,
             };
             let values = offset_values(offset);
             for (multiply, add) in &mut changes[targets] {

@@ -130,11 +130,11 @@ fn similar(a: &Material, b: &Material, tolerance: f32) -> bool {
 /// Возвращает число удалённых материалов.
 pub fn merge_similar_materials(pmx: &mut Pmx, tolerance: f32) -> usize {
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
-    merge_materials(pmx, |_, a, b| similar(a, b, tolerance))
+    merge_materials(pmx, false, |_, a, b| similar(a, b, tolerance))
 }
 
-/// То же, но схожи ли два материала, решает `same`.
-pub(super) fn merge_materials(pmx: &mut Pmx, same: impl Fn(&Pmx, &Material, &Material) -> bool) -> usize {
+/// То же, но схожи ли два материала, решает `same`; `lost` — как в [`fold_materials`].
+pub(super) fn merge_materials(pmx: &mut Pmx, lost: bool, same: impl Fn(&Pmx, &Material, &Material) -> bool) -> usize {
     let len = pmx.materials.len();
     // Для каждого материала — первый схожий с ним (он сам, если такого нет).
     let mut leader: Vec<usize> = (0..len).collect();
@@ -143,12 +143,17 @@ pub(super) fn merge_materials(pmx: &mut Pmx, same: impl Fn(&Pmx, &Material, &Mat
             leader[later] = first;
         }
     }
-    fold_materials(pmx, &leader).map_or(0, |_| len - pmx.materials.len())
+    fold_materials(pmx, &leader, lost).map_or(0, |_| len - pmx.materials.len())
 }
 
+/// Номер материала в строке морфа, чей материал исчез: она ни на что не действует (−1 — все материалы).
+pub const LOST_MATERIAL: i32 = -2;
+
 /// Слить материалы: грани каждого переходят в `leader[i]`, который стоит не позже него.
+/// С `lost` ссылки на исчезнувшие материалы, как в PMX Editor, теряют цель: у строк морфов это
+/// [`LOST_MATERIAL`], у мягких тел — −1. Без него они переходят на оставшийся.
 /// `None`, если все остаются на своих местах.
-pub(super) fn fold_materials(pmx: &mut Pmx, leader: &[usize]) -> Option<Remap> {
+pub(super) fn fold_materials(pmx: &mut Pmx, leader: &[usize], lost: bool) -> Option<Remap> {
     let len = pmx.materials.len();
     let merged: Vec<usize> = (0..len).filter(|&i| leader[i] != i).collect();
     if merged.is_empty() {
@@ -168,19 +173,21 @@ pub(super) fn fold_materials(pmx: &mut Pmx, leader: &[usize]) -> Option<Remap> {
     faces.extend_from_slice(&pmx.faces[owned_end..]);
     pmx.faces = faces;
 
-    // Ссылки на удаляемый материал переходят на оставшийся.
-    let follow = |material: &mut i32| {
-        if let Some(first) = usize::try_from(*material).ok().and_then(|m| leader.get(m)) {
-            *material = *first as i32;
+    let follow = |material: &mut i32, nowhere: i32| {
+        let first = usize::try_from(*material).ok().and_then(|m| leader.get(m)).map(|first| *first as i32);
+        match first {
+            Some(first) if !lost || first == *material => *material = first,
+            None if !lost || *material == NONE => {}
+            _ => *material = nowhere,
         }
     };
     for morph in &mut pmx.morphs {
         if let MorphOffsets::Material(rows) = &mut morph.offsets {
-            rows.iter_mut().for_each(|row| follow(&mut row.material));
+            rows.iter_mut().for_each(|row| follow(&mut row.material, LOST_MATERIAL));
         }
     }
     for soft in &mut pmx.soft_bodies {
-        follow(&mut soft.material);
+        follow(&mut soft.material, NONE);
     }
     let map = Remap::removal(len, &merged);
     retarget_materials(pmx, &map);
