@@ -181,7 +181,7 @@ impl Rig {
     }
 }
 
-fn at(state: &State) -> Vec3 {
+pub(super) fn at(state: &State) -> Vec3 {
     state.global.w_axis.truncate()
 }
 
@@ -193,7 +193,7 @@ fn turn_of(place: &Mat4) -> Quat {
 }
 
 /// Удержать поворот звена в пределах. Порядок углов зависит от того, какая ось не выходит за четверть оборота.
-fn limited(rotation: Quat, (low, high): (Vec3, Vec3), mirror: bool) -> Quat {
+pub(super) fn limited(rotation: Quat, (low, high): (Vec3, Vec3), mirror: bool) -> Quat {
     use std::f32::consts::FRAC_PI_2;
     let m = Mat3::from_quat(rotation);
     let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis);

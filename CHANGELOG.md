@@ -2,6 +2,10 @@
 
 Your version is shown in Help → About.
 
+## Unreleased
+
+- Motions in the new look: IK, lent rotation and bone morphs are counted exactly by the rules of MikuMikuDance, checked against the running program.
+
 ## 0.7.0 — 2027-01-02
 
 - Legacy look: a click anywhere inside a list gives it the keyboard, also when the list is empty or the click is below its rows, so Ctrl+V fills an empty morph or frame. What is chosen stays as it was.

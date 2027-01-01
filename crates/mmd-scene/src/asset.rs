@@ -205,7 +205,7 @@ impl Asset {
             }
         }
         Arc::new(Self {
-            rig: Rig::new(&pmx),
+            rig: if pmd_kinds.is_some() { Rig::of_pmd(&pmx) } else { Rig::new(&pmx) },
             ik: with(BoneFlags::IK),
             parentable: parentable(&pmx),
             panels: Panel::ALL.map(|p| panel(Some(p))),
