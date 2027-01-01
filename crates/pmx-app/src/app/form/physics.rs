@@ -52,7 +52,7 @@ fn axes(form: &Form<'_>, xs: &[f32], y: f32) {
 
 pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>) {
     let s = Sections::BODIES;
-    // Ряды чисел достаются всем выбранным целиком, даже если у первого они такие и были.
+    // Набранное достаётся всем выбранным, даже если у первого оно такое и было.
     let each = state.chosen.clone();
     let doc = &mut model.doc;
     let blank = RigidBody { size: [0.0; 3], mass: 0.0, linear_damping: 0.0, angular_damping: 0.0, friction: 0.0, ..RigidBody::default() };
@@ -62,7 +62,12 @@ pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     form.label(186.0, 17.0, 48.0, t!("Имя:"));
     let english = state.english;
     if let Some(v) = form.title(237.0, 14.0, 146.0, &b.name, &b.name_en, english) {
-        doc.edit("Имя тела", s, |p| *if english { &mut p.rigid_bodies[i].name_en } else { &mut p.rigid_bodies[i].name } = v);
+        doc.edit("Имя тела", s, |p| {
+            for i in &each {
+                let body = &mut p.rigid_bodies[*i];
+                rename(&mut body.name, &mut body.name_en, english, &v);
+            }
+        });
     }
     form.language(389.0, 13.0, &mut state.english);
     form.guide((441.0, 17.0, 68.0), t!("Связ. кость:"), Tab::Bones, b.bone);
@@ -147,7 +152,7 @@ pub(super) fn body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     for (at, x, y, w, title, label, field) in fields {
         form.label(at, y + 3.0, x - at - 3.0, title);
         if let Some(v) = form.num(title.trim_end_matches(':'), x, y, w, *field(&mut old)) {
-            doc.edit(label, s, |p| *field(&mut p.rigid_bodies[i]) = v);
+            doc.edit(label, s, |p| each.iter().for_each(|i| *field(&mut p.rigid_bodies[*i]) = v));
         }
     }
 }
@@ -258,7 +263,12 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     form.label(184.0, 17.0, 50.0, t!("Имя:"));
     let english = state.english;
     if let Some(v) = form.title(237.0, 14.0, 146.0, &j.name, &j.name_en, english) {
-        doc.edit("Имя соединения", s, |p| *if english { &mut p.joints[i].name_en } else { &mut p.joints[i].name } = v);
+        doc.edit("Имя соединения", s, |p| {
+            for i in &each {
+                let joint = &mut p.joints[*i];
+                rename(&mut joint.name, &mut joint.name_en, english, &v);
+            }
+        });
     }
     form.language(389.0, 13.0, &mut state.english);
     form.label(443.0, 18.0, 29.0, t!("Тип:"));
@@ -435,7 +445,10 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     let english = state.english;
     if let Some(v) = form.title(262.0, 14.0, 121.0, &b.name, &b.name_en, english) {
         doc.edit("Имя мягкого тела", s, |p| {
-            *if english { &mut p.soft_bodies[i].name_en } else { &mut p.soft_bodies[i].name } = v
+            for i in &each {
+                let body = &mut p.soft_bodies[*i];
+                rename(&mut body.name, &mut body.name_en, english, &v);
+            }
         });
     }
     form.language(389.0, 13.0, &mut state.english);
@@ -461,11 +474,11 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     }
     form.label(175.0, 90.0, 84.0, t!("Общ. масса:"));
     if let Some(v) = form.num(t!("Общая масса"), 262.0, 87.0, 61.0, b.total_mass) {
-        doc.edit("Параметр мягкого тела", s, |p| p.soft_bodies[i].total_mass = v);
+        doc.edit("Параметр мягкого тела", s, |p| each.iter().for_each(|i| p.soft_bodies[*i].total_mass = v));
     }
     form.label(175.0, 120.0, 84.0, t!("Край столкн.:"));
     if let Some(v) = form.num(t!("Край столкновения"), 262.0, 117.0, 61.0, b.margin) {
-        doc.edit("Параметр мягкого тела", s, |p| p.soft_bodies[i].margin = v);
+        doc.edit("Параметр мягкого тела", s, |p| each.iter().for_each(|i| p.soft_bodies[*i].margin = v));
     }
     form.label(190.0, 156.0, 50.0, t!("Группа:"));
     if let Some(v) = form.combo(t!("Группа мягкого тела"), 242.0, 153.0, 61.0, &groups(), on.then_some(b.group.into())) {

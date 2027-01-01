@@ -116,7 +116,9 @@ fn knob(
     let scale = 10f32.powi(digits as i32);
     let step = |v: f32| ((v - low) / (high - low) * steps).round() / steps * (high - low) + low;
     let moved = moved.map(|v| (step(v) * scale).round() / scale);
-    typed.or(moved).filter(|v| v.is_finite() && *v != value)
+    // Нескольким телам число, принятое по Enter, достаётся, даже если у первого оно такое и было.
+    let again = form.c.again && typed.is_some();
+    typed.or(moved).filter(|v| v.is_finite() && (again || *v != value))
 }
 
 /// Утопленная рамка вокруг подписи.
@@ -197,10 +199,10 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, each: &[usi
     flag(form, (15.0, 22.0, 150.0), t!("Пересечение ссылок"), SoftBodyFlags::LINK_CROSS);
     form.part(state.clusters, |f| flag(f, (149.0, 6.0, 62.0), t!("Кластер"), SoftBodyFlags::CLUSTER));
     if let Some(v) = form.int(t!("Длина связи"), x + 80.0, y + 4.0, 50.0, b.bending_link_distance) {
-        doc.edit(label, s, |p| p.soft_bodies[i].bending_link_distance = v);
+        doc.edit(label, s, |p| each.iter().for_each(|i| p.soft_bodies[*i].bending_link_distance = v));
     }
     if let Some(v) = form.part(state.clusters, |f| f.int(t!("Число кластеров"), x + 212.0, y + 5.0, 40.0, b.cluster_count)) {
-        doc.edit(label, s, |p| p.soft_bodies[i].cluster_count = v);
+        doc.edit(label, s, |p| each.iter().for_each(|i| p.soft_bodies[*i].cluster_count = v));
     }
     form.label(x + 258.0, y + 8.0, 34.0, "Aero");
     let models = ["V_Point", "V_TwoSided", "V_OneSided", "F_TwoSided", "F_OneSided"].map(str::to_owned);
@@ -229,20 +231,20 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, each: &[usi
     for (title, row, digits, low, field) in LEFT {
         let left = if matches!(title, "AST" | "VST") { (219.0, row, 200.0, 60.0) } else { (12.0, row, 200.0, 60.0) };
         if let Some(v) = knob(form, title, left, *field(&mut old), low, 1.0, digits) {
-            doc.edit_held(label, s, 12 << 48 | row as u64, |p| *field(&mut p.soft_bodies[i]) = v);
+            doc.edit_held(label, s, 12 << 48 | row as u64, |p| each.iter().for_each(|i| *field(&mut p.soft_bodies[*i]) = v));
         }
     }
     for (title, row, field) in CLUSTERS {
         let now = *field(&mut old);
         if let Some(v) = form.part(state.clusters, |f| knob(f, title, (229.0, row, 220.0, 80.0), now, 0.0, 1.0, 2)) {
-            doc.edit_held(label, s, 13 << 48 | row as u64, |p| *field(&mut p.soft_bodies[i]) = v);
+            doc.edit_held(label, s, 13 << 48 | row as u64, |p| each.iter().for_each(|i| *field(&mut p.soft_bodies[*i]) = v));
         }
     }
     for (title, row, field) in REPEATS {
         let now = *field(&mut old) as f32;
         let own = title != "C_IT" || state.clusters;
         if let Some(v) = form.part(own, |f| knob(f, title, (229.0, row, 220.0, 80.0), now, 0.0, 10.0, 0)) {
-            doc.edit_held(label, s, 14 << 48 | row as u64, |p| *field(&mut p.soft_bodies[i]) = v as i32);
+            doc.edit_held(label, s, 14 << 48 | row as u64, |p| each.iter().for_each(|i| *field(&mut p.soft_bodies[*i]) = v as i32));
         }
     }
 }

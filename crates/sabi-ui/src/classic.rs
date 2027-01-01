@@ -95,6 +95,8 @@ pub struct Classic<'a, C = ()> {
     pub locked: bool,
     /// Набранное отдаётся сразу, с каждой буквой, а не когда из поля вышли.
     pub live: bool,
+    /// Набранное сразу отдаётся, даже если оно совпало с показанным: правят сразу несколько объектов.
+    pub again: bool,
     /// Набранное отдаётся только по Enter, даже если это то же число.
     pub by_enter: bool,
     /// Поле перехода по номеру: каждый щелчок выделяет в нём всё.
@@ -316,6 +318,7 @@ impl<'a, C> Classic<'a, C> {
             last: None,
             locked: false,
             live: false,
+            again: false,
             by_enter: false,
             jumps: false,
             mmd: false,
@@ -633,7 +636,7 @@ impl<'a, C> Classic<'a, C> {
                 return self.ui.input(|i| i.key_pressed(egui::Key::Enter)).then_some(text);
             }
             if self.live {
-                return (response.changed() && text != value).then_some(text);
+                return (response.changed() && (self.again || text != value)).then_some(text);
             }
             let cancelled = self.ui.input(|i| i.key_pressed(egui::Key::Escape));
             return kept.filter(|t| !cancelled && t != value);
@@ -646,7 +649,7 @@ impl<'a, C> Classic<'a, C> {
                 d.insert_temp(under_keys(), id);
                 d.insert_temp(id, text.clone());
             });
-            if live && response.changed() && text != value {
+            if live && response.changed() && (self.again || text != value) {
                 return Some(text);
             }
         }

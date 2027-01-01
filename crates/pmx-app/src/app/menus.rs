@@ -52,7 +52,7 @@ pub(super) struct Facts {
     pub editable: bool,
     pub alike: bool,
     pub groupable: bool,
-    /// Среди выбранных рамок есть системная; перед выбранной стоит системная.
+    /// Среди выбранных рамок есть системная; перед единственной выбранной стоит системная.
     pub system: bool,
     pub after_system: bool,
 }

@@ -1538,3 +1538,247 @@ fn a_row_pasted_at_a_switch_gives_several_bones_only_the_switch() {
     press(&mut harness, Role::Button, "Вставить вектор");
     assert_eq!(pmx(&harness).bones[0].fixed_axis, [4.0, 5.0, 6.0]);
 }
+
+#[test]
+fn a_number_typed_over_itself_goes_to_every_chosen_row() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("то-же-число", |p| {
+        with_soft_bodies(p);
+        p.rigid_bodies.push(p.rigid_bodies[0].clone());
+        p.rigid_bodies[2].name = "третье".into();
+        for (body, mass) in p.rigid_bodies.iter_mut().zip([1.0, 5.0, 7.0]) {
+            (body.mass, body.friction) = (mass, mass);
+        }
+        (p.soft_bodies[1].vcf, p.soft_bodies[1].total_mass) = (p.soft_bodies[0].vcf + 3.0, 9.0);
+        p.soft_bodies[0].total_mass = 1.0;
+        let rows = [1.0, 2.0].map(|x| VertexOffset { vertex: 0, offset: [x, x, x] });
+        p.morphs[0].offsets = MorphOffsets::Vertex(rows.to_vec());
+    });
+    let mut harness = open(&fixture.path, "bodies");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Каркасы");
+    row(&mut harness, "0 : G1 | тело центра  - [ центр ]", false);
+    row(&mut harness, "2 : G1 | третье  - [ центр ]", true);
+    let masses = |h: &Harness<'_, App>| pmx(h).rigid_bodies.iter().map(|b| b.mass).collect::<Vec<_>>();
+    // Просто побывали в поле: правки нет.
+    harness.get_by_role_and_label(Role::TextInput, "Масса").focus();
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(masses(&harness), [1.0, 5.0, 7.0]);
+    fill(&mut harness, "Масса", "1");
+    assert_eq!(masses(&harness), [1.0, 5.0, 1.0]);
+    assert_eq!(pmx(&harness).rigid_bodies[2].friction, 7.0, "остальные числа у каждого свои");
+    undo(&mut harness);
+    assert_eq!(masses(&harness), [1.0, 5.0, 7.0], "это обычный шаг истории");
+    fill(&mut harness, "Имя", "тело центра");
+    assert_eq!(pmx(&harness).rigid_bodies[2].name, "тело центра");
+
+    press(&mut harness, Role::Tab, "Мягкие тела");
+    enter(&mut harness, "Мягкие тела: номер", "0");
+    command_key(&mut harness, Key::A);
+    assert_eq!(harness.state().selected_all(List::SoftBodies), [0, 1]);
+    fill(&mut harness, "Общая масса", "1");
+    assert_eq!(pmx(&harness).soft_bodies[1].total_mass, 1.0);
+    press(&mut harness, Role::Button, "Ещё ↓");
+    let (same, other) = (pmx(&harness).soft_bodies[0].vcf, pmx(&harness).soft_bodies[1].vcf);
+    fill(&mut harness, "VCF", &same.to_string());
+    assert_eq!(pmx(&harness).soft_bodies[1].vcf, other, "число ждёт Enter");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(pmx(&harness).soft_bodies[1].vcf, same);
+
+    press(&mut harness, Role::Tab, "Морф");
+    enter(&mut harness, "Морф: номер", "0");
+    row(&mut harness, "1 : 0 (2, 2, 2)", true);
+    fill(&mut harness, "Смещение X", "1");
+    let MorphOffsets::Vertex(rows) = &pmx(&harness).morphs[0].offsets else { panic!("вид сменился") };
+    assert_eq!([rows[0].offset, rows[1].offset], [[1.0; 3], [1.0, 2.0, 2.0]]);
+}
+
+/// Края списка рамок и списка их состава.
+fn frame_lists(harness: &Harness<'_, App>) -> [f32; 4] {
+    let frames = harness.get_by_role_and_label(Role::ListBoxOption, "0 : [Root]").rect();
+    let items = harness.get_by_role_and_label(Role::ListBoxOption, "0 : B0 | центр").rect();
+    [frames.left(), frames.right(), items.left(), items.right()].map(f32::round)
+}
+
+#[test]
+fn both_lists_of_the_frame_page_share_the_width() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("половины-рамок");
+    let mut harness = open(&fixture.path, "frames");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Контроллеры");
+    row(&mut harness, "0 : [Root]", false);
+    let usual = frame_lists(&harness);
+    shot(&mut harness, "половины-рамок-0");
+    let jump = harness.get_by_role_and_label(Role::TextInput, "Контроллеры: номер").rect().min;
+    let page = jump - eframe::egui::vec2(10.0, 32.0);
+    // Колонку с формой растягивают за её край.
+    let edge = eframe::egui::pos2(page.x - 2.0 + 651.0, page.y + 400.0);
+    drag(&mut harness, edge, edge + eframe::egui::vec2(200.0, 0.0));
+    let wide = frame_lists(&harness);
+    shot(&mut harness, "половины-рамок-1");
+    assert!(wide[3] > usual[3] + 150.0, "{usual:?} {wide:?}");
+    assert!(wide[1] < wide[2], "списки не перекрываются: {wide:?}");
+    let grown = [wide[1] - usual[1], wide[3] - wide[2] - (usual[3] - usual[2])];
+    assert!((grown[0] / (grown[0] + grown[1]) - 186.0 / 386.0).abs() < 0.02, "{grown:?}");
+
+    // Границу ведут мышью; списки меняются, когда её отпустят.
+    let border = eframe::egui::pos2(page.x + 186.0 + grown[0] + 2.0, page.y + 150.0);
+    let to = border - eframe::egui::vec2(60.0, 0.0);
+    harness.hover_at(border);
+    harness.run();
+    harness.drag_at(border);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    assert_eq!(frame_lists(&harness), wide);
+    shot(&mut harness, "половины-рамок-2");
+    harness.drop_at(to);
+    harness.run();
+    let moved = frame_lists(&harness);
+    assert_eq!(moved, [wide[0], wide[1] - 60.0, wide[2] - 60.0, wide[3]]);
+    // До самых краёв: половины остаются, хотя бы узкие.
+    for (n, by) in [-2000.0, 2000.0].into_iter().enumerate() {
+        let list = harness.get_by_role_and_label(Role::TextInput, "Состав рамки: номер").rect().left();
+        let border = eframe::egui::pos2(list - 18.0, page.y + 150.0);
+        drag(&mut harness, border, border + eframe::egui::vec2(by, 0.0));
+        shot(&mut harness, &format!("половины-рамок-{}", n + 3));
+        let list = harness.get_by_role_and_label(Role::TextInput, "Состав рамки: номер").rect().left();
+        assert!((list - border.x).abs() > 50.0 && list > page.x, "граница сдвинулась: {list}");
+    }
+}
+
+#[test]
+fn limits_of_an_unchosen_link_are_empty_but_not_grey() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("звено-не-выбрано", |p| with_ik(p, &[3, 2]));
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    row(&mut harness, "4 : цепь", false);
+    shot(&mut harness, "звено-не-выбрано");
+    let shut = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "Предел X от").accesskit_node().is_disabled();
+    let caption = [417.0, 134.0, 30.0, 13.0];
+    assert!(!shut(&harness) && enabled(&harness, "Лим. Угла") && enabled(&harness, "→0"));
+    assert!(black(&mut harness, NAME, caption));
+    assert_eq!(value(&harness, "Предел X от"), "");
+    let before = pmx(&harness).clone();
+    enter(&mut harness, "Предел X от", "5");
+    press(&mut harness, Role::Button, "Лим. Угла");
+    press(&mut harness, Role::Button, "→0");
+    assert_eq!(*pmx(&harness), before, "введённое пропадает");
+    // У обычной кости закрыта вся группа, у нескольких костей — звенья.
+    row(&mut harness, "1 : голова", false);
+    assert!(shut(&harness) && !enabled(&harness, "→0") && !black(&mut harness, NAME, caption));
+    row(&mut harness, "4 : цепь", false);
+    press(&mut harness, Role::Button, "Кости: Добавить");
+    row(&mut harness, "4 : цепь", false);
+    row(&mut harness, "5 : Новая кость1", true);
+    assert!(shut(&harness));
+}
+
+#[test]
+fn the_sdef_switch_opens_its_fields_for_any_vertex() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("поля-sdef", |p| {
+        p.vertices[2].skinning = mmd_format::pmx::Skinning::Bdef2 { bones: [0, 1], weight: 0.5 };
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Вершины");
+    enter(&mut harness, "Вершины: номер", "0");
+    press(&mut harness, Role::CheckBox, "SDEF");
+    let shut = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "SDEF C X").accesskit_node().is_disabled();
+    shot(&mut harness, "поля-sdef");
+    assert!(!shut(&harness));
+    enter(&mut harness, "SDEF C X", "3");
+    assert_eq!(value(&harness, "SDEF C X"), "3");
+    enter(&mut harness, "Вершины: номер", "1");
+    assert!(!shut(&harness), "вершина того же вида");
+    enter(&mut harness, "Вершины: номер", "2");
+    assert!(shut(&harness), "вид другой");
+    enter(&mut harness, "Вершины: номер", "0");
+    assert!(shut(&harness), "снова другой");
+    for _ in 0..2 {
+        press(&mut harness, Role::CheckBox, "SDEF");
+    }
+    assert!(!shut(&harness));
+    pick(&mut harness, "Вид привязки", "BDEF2");
+    assert!(shut(&harness));
+    pick(&mut harness, "Вид привязки", "SDEF");
+    assert!(!shut(&harness));
+    assert_eq!(value(&harness, "SDEF C X"), "3");
+}
+
+#[test]
+fn nothing_is_chosen_among_offsets_after_pasting_numbers() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("вставка-смещений", |p| {
+        p.morphs = vec![morph("а", group(&[1])), morph("б", group(&[])), morph("в", group(&[]))];
+        let MorphOffsets::Group(rows) = &mut p.morphs[0].offsets else { unreachable!() };
+        rows[0].ratio = 0.25;
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Морф");
+    row(&mut harness, "2 : G | в", false);
+    command_key(&mut harness, Key::X);
+    let ratios = |h: &Harness<'_, App>, n: usize| {
+        let MorphOffsets::Group(rows) = &pmx(h).morphs[n].offsets else { unreachable!() };
+        rows.iter().map(|o| (o.morph, o.ratio)).collect::<Vec<_>>()
+    };
+    row(&mut harness, "0 : G | а", false);
+    assert_eq!(value(&harness, "Воздействие"), "0.25");
+    menu(&mut harness, "0 : 1 | G | б [ 0.25 ]");
+    press(&mut harness, Role::Button, "Вставить");
+    harness.run();
+    let pasted = ratios(&harness, 0);
+    assert_eq!(pasted.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
+    shot(&mut harness, "вставка-смещений");
+    assert_eq!((value(&harness, "Воздействие"), value(&harness, "Цель смещения")), ("0.25".into(), "1".into()), "прежние числа видны");
+    enter(&mut harness, "Воздействие", "0.5");
+    assert_eq!(ratios(&harness, 0), pasted, "правка никуда не пишется");
+    row(&mut harness, &format!("1 : 2 | G | в [ {} ]", pasted[1].1), false);
+    enter(&mut harness, "Воздействие", "0.5");
+    assert_eq!(ratios(&harness, 0), [(1, 0.25), (2, 0.5)]);
+
+    // В пустом морфе строка 0 тоже не выбирается сама, пока его не покажут снова.
+    row(&mut harness, "1 : G | б", false);
+    let spot = harness.get_by_role_and_label(Role::TextInput, "Смещения: номер").rect().center() + eframe::egui::vec2(20.0, 60.0);
+    clicks(&mut harness, spot, 1, Modifiers::NONE, eframe::egui::PointerButton::Secondary);
+    press(&mut harness, Role::Button, "Вставить");
+    harness.run();
+    let pasted = ratios(&harness, 1);
+    assert_eq!(pasted.len(), 1);
+    enter(&mut harness, "Воздействие", "0.5");
+    assert_eq!(ratios(&harness, 1), pasted);
+    row(&mut harness, "0 : G | а", false);
+    row(&mut harness, "1 : G | б", false);
+    enter(&mut harness, "Воздействие", "0.5");
+    assert_eq!(ratios(&harness, 1), [(2, 0.5)]);
+}
+
+#[test]
+fn several_frames_below_a_system_one_keep_the_up_item_black() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("поднять-рамки", |p| with_frames(p, &["а", "б"]));
+    let mut harness = open(&fixture.path, "frames");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Контроллеры");
+    let first = frame_names(&harness);
+    row(&mut harness, "2 : а", false);
+    menu(&mut harness, "2 : а");
+    assert!(!enabled(&harness, "Поднять"), "одна рамка");
+    harness.key_press(Key::Escape);
+    harness.run();
+    row(&mut harness, "3 : б", true);
+    menu(&mut harness, "3 : б");
+    assert!(enabled(&harness, "Поднять"));
+    press(&mut harness, Role::Button, "Поднять");
+    assert_eq!(frame_names(&harness), first, "двигаться некуда");
+    row(&mut harness, "1 : [表情]", true);
+    menu(&mut harness, "3 : б");
+    assert!(!enabled(&harness, "Поднять"), "среди выбранных системная");
+}
