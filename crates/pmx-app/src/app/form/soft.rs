@@ -84,7 +84,7 @@ const REPEATS: [(&str, f32, Count); 4] = [
 ];
 
 /// Угол раскрывающейся части на странице.
-const CORNER: egui::Vec2 = vec2(176.0, 307.0);
+pub(super) const CORNER: egui::Vec2 = vec2(176.0, 307.0);
 
 /// Галочка, утопленная подпись, ползунок и поле в ряд. Поле принимает число по Enter и ползунком не
 /// ограничено; галочка в старом редакторе ничего не включает и всегда серая.
@@ -103,6 +103,9 @@ fn knob(
     form.label(x + 26.0, y + 3.0, named - 4.0, title);
     let (left, field) = (x + 26.0 + named, x + w - 43.0);
     let moved = form.track(title, (left, y + 1.0, field - left, 18.0), value, (low, high));
+    // У ползунка сто делений, у целых чисел — по одному на единицу.
+    let steps = if digits == 0 { high - low } else { 100.0 };
+    let keyed = form.c.slider_keys(title, form.at(left, y + 1.0, field - left, 18.0), steps as i32, form.on) as f32;
     let shown = if form.blank { String::new() } else { format!("{value:.digits$}") };
     form.c.by_enter = true;
     let typed = form.c.field_aligned(title, form.at(field, y, 40.0, 19.0), &shown, form.on, Align2::RIGHT_CENTER);
@@ -111,11 +114,13 @@ fn knob(
         let text = text.trim().replace(',', ".");
         if digits == 0 { text.parse::<i32>().ok().map(|v| v as f32) } else { text.parse().ok() }
     });
-    // У ползунка сто делений, у целых чисел — по одному на единицу.
-    let steps = if digits == 0 { high - low } else { 100.0 };
     let scale = 10f32.powi(digits as i32);
     let step = |v: f32| ((v - low) / (high - low) * steps).round() / steps * (high - low) + low;
-    let moved = moved.map(|v| (step(v) * scale).round() / scale);
+    // Клавиши двигают бегунок, а он стоит на целом делении и за края не выходит.
+    let now = (((value - low) / (high - low)).clamp(0.0, 1.0) * steps + 1e-3).floor();
+    let next = (now + keyed).clamp(0.0, steps);
+    let keyed = (next != now).then(|| next / steps * (high - low) + low);
+    let moved = moved.map(step).or(keyed).map(|v| (v * scale).round() / scale);
     // Нескольким телам число, принятое по Enter, достаётся, даже если у первого оно такое и было.
     let again = form.c.again && typed.is_some();
     typed.or(moved).filter(|v| v.is_finite() && (again || *v != value))
@@ -143,6 +148,7 @@ pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormSta
     if let Some(v) = form.combo(t!("Шаблон мягкого тела"), 416.0, 274.0, 131.0, &names, state.preset) {
         state.preset = Some(v);
         if let Some(preset) = v.checked_sub(1).and_then(|v| presets.get(v)) {
+            form.settled = true;
             doc.edit("Заготовка мягкого тела", s, |p| {
                 each.iter().for_each(|i| softbody::copy_config(preset, &mut p.soft_bodies[*i]));
             });
@@ -211,6 +217,7 @@ fn config(form: &mut Form<'_>, doc: &mut Document, state: &mut Soft, each: &[usi
         doc.edit(label, s, |p| p.soft_bodies[i].aero_model = v as i32);
     }
     if form.press(x + 397.0, y + 3.0, 55.0, 23.0, t!("Сброс")) {
+        form.settled = true;
         doc.edit(label, s, |p| each.iter().for_each(|i| softbody::copy_config(&softbody::fresh(), &mut p.soft_bodies[*i])));
     }
     let on = std::mem::replace(&mut form.on, true);

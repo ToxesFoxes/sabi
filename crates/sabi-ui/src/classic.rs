@@ -1119,6 +1119,35 @@ impl<C> Classic<'_, C> {
         (response, moved)
     }
 
+    /// Остановка Tab на ползунке `name`, который только что нарисовали. Возвращает, на сколько делений его
+    /// сдвинули клавишами: стрелки — на одно, PageUp и PageDown — на пять, Home и End — до края.
+    pub fn slider_keys(&mut self, name: &str, rect: Rect, steps: i32, enabled: bool) -> i32 {
+        let id = own(self.ui.ctx(), ("ползунок", name));
+        let enabled = enabled && !self.locked;
+        self.stop(enabled, rect, id, Take::Keys);
+        if !enabled {
+            return 0;
+        }
+        if self.ui.ctx().read_response(id).is_some_and(|r| r.is_pointer_button_down_on()) {
+            self.ui.data_mut(|d| d.insert_temp(under_keys(), id));
+        }
+        if under(self.ui.ctx()) != Some(id) || self.ui.memory(|m| m.focused().is_some()) {
+            return 0;
+        }
+        use egui::Key;
+        let keys = [
+            (Key::ArrowLeft, -1),
+            (Key::ArrowUp, -1),
+            (Key::ArrowRight, 1),
+            (Key::ArrowDown, 1),
+            (Key::PageUp, -5),
+            (Key::PageDown, 5),
+            (Key::Home, -steps),
+            (Key::End, steps),
+        ];
+        self.ui.input_mut(|i| keys.into_iter().map(|(key, by)| i.count_and_consume_key(egui::Modifiers::NONE, key) as i32 * by).sum())
+    }
+
     /// Ползунок Windows с целыми делениями. Щелчок по дорожке сдвигает его на пятую часть к указателю, и если
     /// держать кнопку, шаг повторяется; взятый бегунок едет за мышью, не прыгая под неё серединой.
     pub fn trackbar(&mut self, name: &str, rect: Rect, value: i32, (low, high): (i32, i32), ticks: usize, enabled: bool) -> Option<i32> {

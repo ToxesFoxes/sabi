@@ -524,6 +524,7 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let english = state.english;
     if let Some(v) = form.title(237.0, 14.0, 146.0, &m.name, &m.name_en, english) {
         let each = state.chosen.clone();
+        form.shared = true;
         doc.edit("Имя морфа", s, |p| {
             for i in each {
                 let morph = &mut p.morphs[i];
@@ -536,6 +537,7 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let panel = usize::from(m.panel.to_byte()).checked_sub(1).filter(|p| on && *p < 4);
     form.c.tints = super::kinds::panels();
     if let Some(v) = form.combo(t!("Панель"), 502.0, 14.0, 120.0, &titles(&PANELS), panel) {
+        form.shared = true;
         doc.edit("Панель морфа", s, |p| p.morphs[i].panel = MorphPanel::from_byte(v as u8 + 1));
     }
     form.label(183.0, 48.0, 44.0, t!("Тип:"));
@@ -834,6 +836,7 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let english = state.english;
     if let Some(v) = form.part(!f.special, |form| form.title(251.0, 40.0, (118.0 + half).max(1.0), &f.name, &f.name_en, english)) {
         let each = state.chosen.clone();
+        form.shared = true;
         doc.edit("Имя рамки", s, |p| {
             for i in each {
                 let frame = &mut p.display_frames[i];
@@ -985,10 +988,10 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let hit = form.press(577.0, 170.0, 55.0, 23.0, t!("Добав."));
     push(hit, &free, state.add_bone);
     form.group(397.0, 196.0, 177.0, 50.0, t!("Кости - выбор по маске"));
-    if form.check(406.0, 218.0, 74.0, t!("Скрытая"), state.with_hidden) {
+    if form.check(414.0, 218.0, 70.0, t!("Скрытая"), state.with_hidden) {
         state.with_hidden ^= true;
     }
-    if form.check(484.0, 218.0, 86.0, t!("Отключена"), state.with_disabled) {
+    if form.check(480.0, 218.0, 82.0, t!("Отключена"), state.with_disabled) {
         state.with_disabled ^= true;
     }
     form.on = on;

@@ -339,6 +339,48 @@ const PLACES: [&[[i16; 4]]; 10] = [
     ],
 ];
 
+/// Ползунки раскрытой части мягких тел по порядку: x, y от её угла, ширина и ширина подписи.
+const KNOBS: [[i16; 4]; 25] = [
+    [12, 53, 200, 60],
+    [12, 73, 200, 60],
+    [12, 93, 200, 60],
+    [12, 113, 200, 60],
+    [12, 133, 200, 60],
+    [12, 153, 200, 60],
+    [12, 174, 200, 60],
+    [12, 194, 200, 60],
+    [12, 214, 200, 60],
+    [12, 234, 200, 60],
+    [12, 254, 200, 60],
+    [12, 274, 200, 60],
+    [229, 53, 220, 80],
+    [229, 73, 220, 80],
+    [229, 93, 220, 80],
+    [229, 113, 220, 80],
+    [229, 133, 220, 80],
+    [229, 153, 220, 80],
+    [229, 200, 220, 80],
+    [229, 220, 220, 80],
+    [229, 240, 220, 80],
+    [229, 260, 220, 80],
+    [12, 319, 200, 60],
+    [219, 299, 200, 60],
+    [219, 319, 200, 60],
+];
+
+/// Места полей раскрытой части мягких тел: они идут после всех остальных полей вкладки.
+fn soft_panel() -> Vec<[i16; 4]> {
+    let (x0, y0) = (super::soft::CORNER.x as i16, super::soft::CORNER.y as i16);
+    let top = [[15, 7, 59, 16], [80, 4, 50, 19], [149, 7, 57, 16], [212, 5, 40, 19], [293, 5, 92, 20], [15, 23, 72, 16]];
+    // У каждого ползунка сначала дорожка, потом число; галочка закрыта всегда.
+    let knob = |[x, y, w, named]: [i16; 4]| {
+        let (left, field) = (x + 26 + named, x + w - 43);
+        [[left, y + 1, field - left, 18], [field, y, 40, 19]]
+    };
+    let places = top.into_iter().chain(KNOBS.into_iter().flat_map(knob)).chain([[397, 3, 55, 23], [375, 26, 77, 23]]);
+    places.map(|[x, y, w, h]| [x + x0, y + y0, w, h]).collect()
+}
+
 /// Место поля и вкладка, на которой оно стоит.
 type Spot = ([i16; 4], u8);
 
@@ -995,7 +1037,8 @@ fn place(places: &[(usize, [i16; 4])], rect: Rect, grown: egui::Vec2) -> Option<
 /// Поля в порядке обхода; те, на которых старый редактор не останавливался, выпадают.
 fn sorted(tab: Tab, stops: Vec<Stop>, page: egui::Pos2, grown: egui::Vec2) -> Vec<Stop> {
     let Some(n) = crate::app::legacy::TABS.iter().position(|(t, _)| *t == tab) else { return Vec::new() };
-    let places: Vec<_> = PLACES[n].iter().copied().enumerate().collect();
+    let more = if tab == Tab::SoftBodies { soft_panel() } else { Vec::new() };
+    let places: Vec<_> = PLACES[n].iter().copied().chain(more).enumerate().collect();
     let at = |stop: Stop| {
         let rect = stop.rect.translate(-page.to_vec2());
         place(&places, rect, grown).map(|(n, _)| (n, rect.min.x, stop))

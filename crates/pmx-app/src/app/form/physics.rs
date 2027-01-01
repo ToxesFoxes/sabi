@@ -310,6 +310,7 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     if form.press(508.0, 93.0, 109.0, 23.0, t!("← Позиция кости"))
         && let Some(place) = state.joint_bone.map(|b| doc.pmx().bones[b].position)
     {
+        form.settled = true;
         doc.edit("Позиция соединения", s, |p| each.iter().for_each(|i| p.joints[*i].position = place));
     }
     if on {
@@ -531,6 +532,8 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     }
     if let Some(RowAct::Do(what)) = asked {
         let order = skeleton::reorder(count, &state.row.all(), what);
+        // Привязки правят только у первого из выбранных тел.
+        form.shared = false;
         doc.edit(if what == ListAction::Remove { "Убрать привязки" } else { "Порядок привязок" }, s, |p| {
             p.soft_bodies[i].anchors = order.iter().map(|n| b.anchors[*n]).collect()
         });
@@ -561,6 +564,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     if form.press(451.0, 115.0, 43.0, 23.0, t!("Доб."))
         && let Some(anchor) = anchor
     {
+        form.settled = true;
         doc.edit("Привязать вершины к телу", s, |p| {
             for i in &each {
                 p.soft_bodies[*i].anchors.push(anchor);
@@ -573,6 +577,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     if form.press(451.0, 142.0, 43.0, 23.0, t!("Обн."))
         && let (Some(anchor), false) = (anchor, rows.is_empty())
     {
+        form.settled = true;
         doc.edit("Привязать вершины к телу", s, |p| {
             let b = &mut p.soft_bodies[i];
             rows.iter().for_each(|n| b.anchors[*n] = anchor);
@@ -594,6 +599,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
             let total = doc.pmx().vertices.len() as u32;
             let text = typed.replace(['\r', '\n'], "");
             let next: Vec<u32> = text.split(',').filter_map(|n| n.trim().parse().ok()).filter(|v| *v < total).collect();
+            form.settled = true;
             doc.edit("Закрепить вершины", s, |p| {
                 for i in &each {
                     p.soft_bodies[*i].pins.clone_from(&next);
@@ -606,6 +612,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         }
     }
     if form.press(513.0, 194.0, 108.0, 23.0, t!("Добавить")) && !vertices.is_empty() {
+        form.settled = true;
         // Каждое из выбранных тел оставляет только вершины своего материала.
         let gone = doc
             .edit("Закрепить вершины", s, |p| each.iter().map(|b| softbody::pin_classic(p, *b, &vertices)).sum::<usize>());
@@ -613,10 +620,11 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
             wishes.push(Wish::Say(t!("Вершин из других материалов: {}. Они не закреплены.", gone)));
         }
     }
-    if form.press(513.0, 223.0, 56.0, 23.0, t!("Сброс")) {
+    if form.press(513.0, 223.0, 60.0, 23.0, t!("Сброс")) {
+        form.settled = true;
         doc.edit("Отпустить вершины", s, |p| each.iter().for_each(|i| p.soft_bodies[*i].pins.clear()));
     }
-    let select = form.press(571.0, 223.0, 55.0, 23.0, t!("Выбор")) && !b.pins.is_empty();
+    let select = form.press(573.0, 223.0, 55.0, 23.0, t!("Выбор")) && !b.pins.is_empty();
     soft::panel(form, doc, state, &each, &b, wishes);
     if select {
         model.select_vertices(b.pins.iter().map(|v| *v as usize), SelectMode::Replace);

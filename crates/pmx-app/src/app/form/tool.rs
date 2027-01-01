@@ -155,6 +155,7 @@ fn sized(ui: &mut Ui, origin: egui::Pos2, size: egui::Vec2, now: egui::Vec2, dra
         entered: false,
         from_menu: false,
         settled: false,
+        shared: true,
     };
     draw(&mut form);
     let stops = std::mem::take(&mut form.c.stops);
