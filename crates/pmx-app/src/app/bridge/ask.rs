@@ -67,7 +67,19 @@ impl App {
                         }
                     }
                 };
-                self.bring(PathBuf::from(word(2)), word(1) == "add", read).map(|done| vec![u8::from(done).to_string()])
+                let path = PathBuf::from(word(2));
+                // Размер файла .x старый редактор спрашивал, даже когда файл открывал плагин.
+                if word(1) == "size"
+                    && self.legacy()
+                    && read.is_none()
+                    && path.is_file()
+                    && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x"))
+                {
+                    self.ask_size_for_plugin(path);
+                    self.owe_plugin();
+                    return Some(Ok(Vec::new()));
+                }
+                self.bring(path, word(1) == "add", read).map(|done| vec![u8::from(done).to_string()])
             }
             "convert" => self.convert_for_plugin(Path::new(word(1))).map(|file| vec![file.display().to_string()]),
             "text" => lettering(words),
@@ -107,6 +119,25 @@ impl App {
         self.bridge.modal = on;
         self.bridge.frozen = if on { sabi_ui::native::Frozen::new() } else { None };
         sabi_ui::native::main().filter(|_| on).unwrap_or(0)
+    }
+
+    /// Плагин ждёт ответа человека: окна редактора, замершие из-за окна плагина, пока оживают.
+    fn owe_plugin(&mut self) {
+        let modal = self.bridge.modal;
+        self.hold_for_plugin(false);
+        self.bridge.owed = Some(modal);
+    }
+
+    /// Ответить плагину, который ждал человека.
+    pub(in crate::app) fn pay_plugin(&mut self, answer: Result<bool, String>) {
+        let Some(modal) = self.bridge.owed.take() else { return };
+        if modal {
+            self.hold_for_plugin(true);
+        }
+        match answer {
+            Ok(done) => self.tell(&["ok", if done { "1" } else { "0" }]),
+            Err(why) => self.tell(&["err", &why]),
+        }
     }
 
     pub(in crate::app) fn plugin_asks(&self) -> bool {

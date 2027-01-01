@@ -130,6 +130,7 @@ pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String>
         for (n, material) in opened.pmx.materials.iter_mut().enumerate() {
             material.name = t!("Материалы{}", n + 1);
         }
+        crate::app::ik_limits().apply(&mut opened.pmx);
     }
     Ok(opened)
 }

@@ -38,6 +38,8 @@ mod view;
 mod vme;
 mod windows;
 
+pub(crate) use form::kinds::ik_limits;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

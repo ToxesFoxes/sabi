@@ -171,6 +171,68 @@ public class QuietGuest : PXCPluginClass
     }
 }
 
+/// Прежний вид модели целиком: морфы всех видов, тени, рамки, виды костей и новые части. Потом то же со ссылками
+/// вместо номеров, а если рядом с моделью лежит `.x`, плагин открывает его.
+public class QuietOld : PEPluginClass
+{
+    public QuietOld() { m_option = new PEPluginOption(false, true, "Quiet old"); }
+
+    static void Check(bool same, string what) { if (!same) throw new System.Exception("не сошлось: " + what); }
+    static string Row(System.Collections.Generic.IEnumerable<int> list) { return string.Join(",", list); }
+
+    static void Fresh(IPEBuilder make, IPEShortBuilder sc)
+    {
+        var m = make.CreateMaterial(); var b = make.CreateBone(); var k = make.CreateIK(); var y = make.CreateBody(); var j = make.CreateJoint();
+        Check(m.Toon == -1 && m.Diffuse.W == 1f && m.Diffuse.X == 0f, "новый материал");
+        Check(b.Parent == -1 && b.To == 0 && b.Kind == BoneKind.Rotate, "новая кость");
+        Check(k.IK == -1 && k.Target == -1 && k.LimitOnce == 0.25f, "новая цепочка");
+        Check(y.Mass == 1f && y.PositionDamping == 0.5f && y.RotationDamping == 0.5f && y.Friction == 0.5f && y.Restitution == 0f, "новое тело");
+        Check(j.BodyA == -1 && j.BodyB == -1 && make.CreateExpression().Enable, "новая привязка");
+        Check(sc.XBody().Mass == 1f && sc.XMaterial().Toon == -1 && sc.XIK().LimitOnce == 0.25f && sc.XBone().Parent == null, "новое со ссылками");
+    }
+
+    public override void Run(IPERunArgs args)
+    {
+        var host = args.Host;
+        var link = host.Connector.Pmd;
+        Fresh(host.Builder, host.Builder.SC);
+        var pmd = link.GetCurrentState();
+        Check(string.Join(",", pmd.Expression.Select(e => e.Name + e.Enable + e.Offsets.Count)) == "улыбкаTrue1,группаFalse0,удивлениеTrue0", "морфы");
+        Check(Row(pmd.Material.Select(m => m.Toon)) == "-1,1,0" && pmd.ToonName[1] == "own.bmp" && pmd.ToonName[2] == "toon03.bmp", "тени");
+        Check(Row(pmd.FrameExpression) == "0,-2,2", "рамка выражений " + Row(pmd.FrameExpression));
+        Check(pmd.FrameBone.Count == 1 && Row(pmd.FrameBone[0].Bones) == "1,-2,2", "рамки");
+        string kinds = string.Join(",", pmd.Bone.Select(b => b.Kind + ":" + b.To + ":" + b.IKParent));
+        Check(kinds == "Rotate:0:0,Rotate:0:0,IK:0:0,IKTo:0:2,IKLink:3:2,RotateEffect:0:1,RotateRatio:0:50,Twist:0:0,RotateMove:0:0", "кости " + kinds);
+
+        pmd.Bone[0].Name = "прежний вид";
+        pmd.Bone[6].IKParent = 25;
+        pmd.Bone[6].To = 3;
+        pmd.Bone[5].IKParent = 2;
+        pmd.Bone[4].To = 0;
+        pmd.Bone[0].Kind = BoneKind.Twist;
+        pmd.Bone[0].To = 1;
+        pmd.Expression[1].Name = "другая";
+        pmd.ToonName[1] = "new.bmp";
+        pmd.FrameExpression.Insert(0, 1);
+        pmd.FrameBone[0].Bones.Add(0);
+        var morph = host.Builder.CreateExpression();
+        morph.Name = "новый";
+        pmd.Expression.Add(morph);
+        link.Update(pmd);
+
+        var pex = link.GetCurrentStateEx();
+        pex.Bone[1].Name = "по ссылкам";
+        link.UpdateEx(pex);
+
+        string x = System.IO.Path.ChangeExtension(link.GetCurrentState().FilePath, ".x");
+        if (!System.IO.File.Exists(x)) return;
+        Check(host.Connector.Form.OpenPMXFile(x), "файл .x");
+        pmd = link.GetCurrentState();
+        pmd.Bone[0].Name = "после .x";
+        link.Update(pmd);
+    }
+}
+
 /// Окна прежнего вида: «Трансформации» со своими параметрами и «Проигрыватель движений» с событиями из двух кадров.
 public class QuietWindows : PEPluginClass
 {

@@ -140,6 +140,25 @@ class Fake : RealProxy
         return (T)new Fake(typeof(T), answers, false).GetTransparentProxy();
     }
 
+    /// Новая часть модели с теми значениями, какие давал ей старый редактор. У видов со ссылками пустые ссылки пусты и так.
+    public static object Fresh(Type kind)
+    {
+        object proxy = Data(kind);
+        var v = Of(proxy).Values;
+        bool numbers = !kind.Name.StartsWith("IPEX");
+        switch (numbers ? kind.Name.Substring(3) : kind.Name.Substring(4))
+        {
+            case "Header": v["Version"] = 1f; v["EnglishName"] = true; break;
+            case "Material": v["Diffuse"] = new V4(0, 0, 0, 1); v["Toon"] = -1; break;
+            case "Bone": if (numbers) v["Parent"] = -1; break;
+            case "IK": v["LimitOnce"] = 0.25f; if (numbers) v["IK"] = v["Target"] = -1; break;
+            case "Expression": if (numbers) v["Enable"] = true; break;
+            case "Body": v["Mass"] = 1f; v["PositionDamping"] = v["RotationDamping"] = v["Friction"] = 0.5f; break;
+            case "Joint": if (numbers) v["BodyA"] = v["BodyB"] = -1; break;
+        }
+        return proxy;
+    }
+
     /// Объект данных: только свойства и копирование.
     public static object Data(Type kind)
     {
@@ -363,12 +382,6 @@ static class Model
         if (what == UpdateObject.All) kind = "all";
         else if (!oldParts.TryGetValue(what, out kind)) kind = "none";
         if (what == UpdateObject.ToonName) picked = null;
-        // Из морфов прежний вид знает только вершинные, и номера у них свои.
-        if (what == UpdateObject.Expression && picked != null && !(picked.Length == 1 && picked[0] < 0))
-        {
-            var known = pmx.Morph.Select((m, i) => new { m, i }).Where(x => x.m.IsVertex).Select(x => x.i).ToList();
-            picked = picked.Where(i => i >= 0 && i < known.Count).Select(i => known[i]).ToArray();
-        }
         Update(pmx, kind, picked);
         return null;
     }
@@ -448,49 +461,127 @@ static class Old
         return names.SelectMany(n => new[] { (object)n, Same(type.GetProperty(n).GetValue(source, null)) }).Concat(more).ToArray();
     }
 
-    static BoneKind Kind(IPXBone b, HashSet<IPXBone> linked)
+    static BoneKind Kind(IPXBone b, Dictionary<IPXBone, BoneKind> chained)
     {
+        BoneKind place;
         if (b.IsIK) return BoneKind.IK;
-        if (!b.Visible) return (BoneKind)7;
-        if (b.IsFixAxis) return (BoneKind)8;
-        if (b.IsAppendRotation) return BoneKind.RotateEffect;
-        if (linked.Contains(b)) return BoneKind.IKLink;
+        if (chained.TryGetValue(b, out place)) return place;
+        if (b.IsAppendRotation) return b.Level == 0 || b.AppendRatio != 1f ? BoneKind.RotateRatio : BoneKind.RotateEffect;
+        if (b.IsFixAxis) return BoneKind.Twist;
+        if (!b.Visible) return BoneKind.Unvisible;
         return b.IsTranslation ? BoneKind.RotateMove : BoneKind.Rotate;
     }
 
+    /// Кости прежнего вида. Цели и звенья цепочек помнят номер кости IK, а если цепочек несколько — последней.
+    static List<IPEBone> Bones(IPXPmx pmx, Tables at)
+    {
+        var chained = new Dictionary<IPXBone, BoneKind>();
+        var owner = new Dictionary<IPXBone, int>();
+        for (int i = 0; i < pmx.Bone.Count; i++)
+        {
+            if (!pmx.Bone[i].IsIK) continue;
+            var ik = pmx.Bone[i].IK;
+            if (ik.Target != null) { chained[ik.Target] = BoneKind.IKTo; owner[ik.Target] = i; }
+            foreach (var link in ik.Links.Where(l => l.Bone != null)) { chained[link.Bone] = BoneKind.IKLink; owner[link.Bone] = i; }
+        }
+        return pmx.Bone.Select(b =>
+        {
+            var kind = Kind(b, chained);
+            int source = 0;
+            if (kind == BoneKind.RotateEffect) source = at.At(b.AppendParent, 0);
+            // У этого вида на месте номера — доля поворота в процентах.
+            else if (kind == BoneKind.RotateRatio) source = (int)(b.AppendRatio * 100f);
+            else owner.TryGetValue(b, out source);
+            return New<IPEBone>(b, "Name", b.Name, "NameE", b.NameE, "Parent", at.At(b.Parent, -1), "To", at.At(b.ToBone, 0),
+                "Kind", kind, "IKParent", source, "Position", Same(b.Position));
+        }).ToList();
+    }
+
+    /// Строки рамки по порядку: свои — номерами, чужие (в рамке костей — морфы, в рамке выражений — кости) — как −(номер + 1).
+    static List<int> Items(IPXNode node, Tables at, bool bones)
+    {
+        var list = new List<int>();
+        foreach (var item in node.Items)
+        {
+            int n = item.IsBone ? at.At(item.BoneItem.Bone, -1) : at.At(item.MorphItem.Morph, -1);
+            if (n >= 0) list.Add(item.IsBone == bones ? n : -n - 1);
+        }
+        return list;
+    }
+
+    static void PutItems(IPXPmx pmx, IPXNode node, IEnumerable<int> list, bool bones)
+    {
+        var build = PXCBridge.Builder;
+        node.Items.Clear();
+        foreach (int n in list)
+        {
+            int i = n >= 0 ? n : -n - 1;
+            var bone = (n >= 0) == bones ? At(pmx.Bone, i) : null;
+            var morph = (n >= 0) == bones ? null : At(pmx.Morph, i);
+            if (bone != null) node.Items.Add(build.BoneNodeItem(bone));
+            if (morph != null) node.Items.Add(build.MorphNodeItem(morph));
+        }
+    }
+
+    static bool IsSystem(IPXPmx pmx, IPXNode node)
+    {
+        if (ReferenceEquals(node, pmx.RootNode) || ReferenceEquals(node, pmx.ExpressionNode)) return true;
+        var mark = node.GetType().GetProperty("IsSystem");
+        return mark != null && (bool)mark.GetValue(node, null);
+    }
+
+    /// Особая рамка модели. У копии модели `RootNode` и `ExpressionNode` — не те рамки, что стоят в списке.
+    static IPXNode Special(IPXPmx pmx, string name, IPXNode own) { return pmx.Node.FirstOrDefault(n => n.Name == name && IsSystem(pmx, n)) ?? own; }
+
+    static IPXNode Root(IPXPmx pmx) { return Special(pmx, "Root", pmx.RootNode); }
+    static IPXNode Faces(IPXPmx pmx) { return Special(pmx, "表情", pmx.ExpressionNode); }
+
+    /// Рамки без «Root» и «表情»: первой прежний вид не показывал, а вторая у него — отдельный список.
+    static List<IPXNode> OwnFrames(IPXPmx pmx) { return pmx.Node.Where(n => !IsSystem(pmx, n)).ToList(); }
+
     static int Weight(IPXVertex v) { return v.Bone2 == null ? 100 : (int)Math.Round(Math.Max(0f, Math.Min(1f, v.Weight1)) * 100f); }
 
-    static int Toon(IPXMaterial m)
+    static string[] UsualToons() { return Enumerable.Range(1, 10).Select(i => "toon" + i.ToString("00") + ".bmp").ToArray(); }
+
+    /// Таблица из десяти теней и номера в ней: свои файлы занимают места обычных теней, которых нет ни у одного материала.
+    /// Кому места не хватило, у того −1.
+    static string[] Toons(IPXPmx pmx, out List<int> numbers)
     {
-        int n;
-        string t = (m.Toon ?? "").ToLowerInvariant();
-        return t.StartsWith("toon") && t.EndsWith(".bmp") && int.TryParse(t.Substring(4, t.Length - 8), out n) ? n - 1 : -1;
+        var usual = UsualToons();
+        var table = UsualToons();
+        var names = pmx.Material.Select(m => m.Toon ?? "").ToList();
+        var free = new Queue<int>(Enumerable.Range(0, usual.Length).Where(i => !names.Contains(usual[i])));
+        foreach (string own in names.Where(n => n != "" && n != "toon0.bmp" && !usual.Contains(n)).Distinct().Take(free.Count).ToList()) table[free.Dequeue()] = own;
+        numbers = names.Select(n => Array.IndexOf(table, n)).ToList();
+        return table;
     }
+
+    static string ToonOf(IPEPmd pmd, int number) { return number >= 0 && number < pmd.ToonName.Length ? pmd.ToonName[number] ?? "" : ""; }
 
     public static IPEPmd From(IPXPmx pmx)
     {
         var at = new Tables(pmx);
-        var linked = new HashSet<IPXBone>(pmx.Bone.Where(b => b.IsIK).SelectMany(b => b.IK.Links).Select(l => l.Bone).Where(b => b != null));
+        List<int> toon;
+        var toons = Toons(pmx, out toon);
         var vertices = pmx.Vertex.Select(v => New<IPEVertex>(v, "Position", Same(v.Position), "Normal", Same(v.Normal), "TextureUV", Same(v.UV),
             "Bone1", at.At(v.Bone1, 0), "Bone2", at.At(v.Bone2, 0), "Weight", Weight(v), "NonEdgeFlag", v.EdgeScale == 0f)).ToList();
-        var materials = pmx.Material.Select(m => New<IPEMaterial>(m, "Name", m.Name, "Diffuse", Same(m.Diffuse), "Specular", Same(m.Specular), "Ambient", Same(m.Ambient),
-            "Shininess", m.Power, "Toon", Toon(m), "Edge", m.Edge, "FaceVertexCount", m.Faces.Count * 3, "TextureFileName", m.Tex, "SphereFileName", m.Sphere)).ToList();
+        var materials = pmx.Material.Select((m, i) => New<IPEMaterial>(m, "Name", m.Name, "Diffuse", Same(m.Diffuse), "Specular", Same(m.Specular), "Ambient", Same(m.Ambient),
+            "Shininess", m.Power, "Toon", toon[i], "Edge", m.Edge, "FaceVertexCount", m.Faces.Count * 3, "TextureFileName", m.Tex, "SphereFileName", m.Sphere)).ToList();
         var faces = pmx.Material.SelectMany(m => m.Faces).SelectMany(f => new[] { at.At(f.Vertex1, 0), at.At(f.Vertex2, 0), at.At(f.Vertex3, 0) }).ToList();
-        var bones = pmx.Bone.Select(b => New<IPEBone>(b, "Name", b.Name, "NameE", b.NameE, "Parent", at.At(b.Parent, -1), "To", at.At(b.ToBone, -1),
-            "Kind", Kind(b, linked), "IKParent", at.At(b.AppendParent, -1), "Position", Same(b.Position))).ToList();
+        var bones = Bones(pmx, at);
         var chains = pmx.Bone.Where(b => b.IsIK).Select(b => New<IPEIK>(b, "IK", at.At(b, -1), "Target", at.At(b.IK.Target, -1), "LoopCount", b.IK.LoopCount,
             // В PMD предел поворота за шаг записан вчетверо меньшим числом.
             "LimitOnce", b.IK.Angle / 4f, "Links", b.IK.Links.Select(l => at.At(l.Bone, -1)).ToList())).ToList();
-        var morphs = pmx.Morph.Where(m => m.IsVertex).Select(m => New<IPEExpression>(m, "Name", m.Name, "NameE", m.NameE, "Category", (ExpressionCategory)m.Panel, "Enable", true,
-            "Offsets", m.Offsets.Cast<IPXVertexMorphOffset>().Select(o => New<IPEExpressionOffset>(o, "Index", at.At(o.Vertex, -1), "Offset", Same(o.Offset))).ToList())).ToList();
-        var frames = pmx.Node.Select(n => New<IPEFrameBone>(n, "Name", n.Name, "NameE", n.NameE,
-            "Bones", n.Items.OfType<IPXBoneNodeItem>().Select(i => at.At(i.Bone, -1)).ToList())).ToList();
+        // Морфы других видов стоят на своих местах, но смещений у них здесь не видно.
+        var morphs = pmx.Morph.Select(m => New<IPEExpression>(m, "Name", m.Name, "NameE", m.NameE, "Category", (ExpressionCategory)m.Panel, "Enable", m.IsVertex,
+            "Offsets", m.Offsets.OfType<IPXVertexMorphOffset>().Select(o => New<IPEExpressionOffset>(o, "Index", at.At(o.Vertex, -1), "Offset", Same(o.Offset))).ToList())).ToList();
+        var frames = OwnFrames(pmx).Select(n => New<IPEFrameBone>(n, "Name", n.Name, "NameE", n.NameE, "Bones", Items(n, at, true))).ToList();
         var bodies = pmx.Body.Select(b => New<IPEBody>(b, Copied(b, typeof(IPXBody), BODY, "Bone", at.At(b.Bone, -1), "PassGroup", b.PassGroup.Clone()))).ToList();
         var joints = pmx.Joint.Select(j => New<IPEJoint>(j, Copied(j, typeof(IPXJoint), JOINT, "BodyA", at.At(j.BodyA, -1), "BodyB", at.At(j.BodyB, -1)))).ToList();
         var header = New<IPEHeader>(null, "Version", 1f, "ModelName", pmx.ModelInfo.ModelName, "ModelNameE", pmx.ModelInfo.ModelNameE,
             "Comment", pmx.ModelInfo.Comment, "CommentE", pmx.ModelInfo.CommentE, "EnglishName", true);
         return New<IPEPmd>(pmx, "Header", header, "Vertex", vertices, "Face", faces, "Material", materials, "Bone", bones, "IK", chains, "Expression", morphs,
-            "FrameExpression", new List<int>(), "FrameBone", frames, "Body", bodies, "Joint", joints, "FilePath", pmx.FilePath);
+            "FrameExpression", Items(Faces(pmx), at, false), "FrameBone", frames, "ToonName", toons, "Body", bodies, "Joint", joints, "FilePath", pmx.FilePath);
     }
 
     /// Собрать новый список PMX: прежние объекты берутся как были, для новых создаются пустые.
@@ -529,6 +620,31 @@ static class Old
         }
     }
 
+    /// Вид кости, хвост и то, за чем она поворачивается: смысл номеров зависит от вида.
+    static void PutKind(IPEPmd pmd, IPEBone from, IPEBone past, IPXPmx pmx, IPXBone to)
+    {
+        bool kind = past == null || past.Kind != from.Kind, tail = past == null || past.To != from.To;
+        bool source = past == null || past.IKParent != from.IKParent;
+        if (kind) to.SetPMDBoneKind(from.Kind);
+        if (from.Kind == BoneKind.RotateRatio)
+        {
+            if (kind || tail) to.AppendParent = At(pmx.Bone, from.To);
+            if (kind || source) to.AppendRatio = from.IKParent * 0.01f;
+            return;
+        }
+        // Нулевой номер значит «хвоста нет».
+        if (tail) to.ToBone = from.To == 0 ? null : At(pmx.Bone, from.To);
+        if (from.Kind == BoneKind.RotateEffect && (kind || source)) to.AppendParent = At(pmx.Bone, from.IKParent);
+        if (from.Kind == BoneKind.RotateEffect && kind) to.AppendRatio = 1f;
+        if (from.Kind == BoneKind.Twist && (kind || tail))
+        {
+            // Ось вращения идёт к хвосту, а без него — к первой кости.
+            V3 a = Vector(from.Position), b = Vector((At(pmd.Bone, from.To) ?? pmd.Bone[0]).Position);
+            float x = b.X - a.X, y = b.Y - a.Y, z = b.Z - a.Z, length = (float)Math.Sqrt(x * x + y * y + z * z);
+            if (length > 0f) to.FixAxis = new V3(x / length, y / length, z / length);
+        }
+    }
+
     /// Перенести изменения из прежнего вида в модель.
     public static IPXPmx Into(IPEPmd pmd)
     {
@@ -537,6 +653,7 @@ static class Old
         if (pmx == null) pmx = build.Pmx();
         // С чем сравнивать: каким этот же вид был до плагина.
         var was = From(pmx);
+        var root = Items(Root(pmx), new Tables(pmx), true);
         Func<IEnumerable, Dictionary<object, object>> table = list =>
         {
             var d = new Dictionary<object, object>();
@@ -551,7 +668,13 @@ static class Old
         // Если состав костей или тел изменился, прежние номера ссылок значат другое.
         bool bones = Rebuild(pmd.Bone, pmx.Bone, build.Bone), bodies = Rebuild(pmd.Body, pmx.Body, build.Body);
         Rebuild(pmd.Joint, pmx.Joint, build.Joint);
-        Rebuild(pmd.FrameBone, pmx.Node, build.Node);
+        bool morphs = Rebuild(pmd.Expression, pmx.Morph, () => { var m = build.Morph(); m.Kind = MorphKind.Vertex; return m; });
+        var frames = OwnFrames(pmx);
+        if (Rebuild(pmd.FrameBone, frames, build.Node))
+        {
+            foreach (var node in pmx.Node.Where(n => !IsSystem(pmx, n)).ToList()) pmx.Node.Remove(node);
+            foreach (var node in frames) pmx.Node.Add(node);
+        }
 
         Changed(pmd.Header, was.Header, (name, v) =>
         {
@@ -593,8 +716,11 @@ static class Old
                 if (name == "Edge") to.Edge = (bool)v;
                 if (name == "TextureFileName") to.Tex = (string)v;
                 if (name == "SphereFileName") { to.Sphere = (string)v; to.SphereMode = to.Sphere.ToLowerInvariant().EndsWith(".spa") ? SphereType.Add : to.Sphere == "" ? SphereType.None : SphereType.Mul; }
-                if (name == "Toon") to.Toon = "toon" + ((int)v + 1).ToString(v.Equals(-1) ? "0" : "00") + ".bmp";
             });
+            // Имя даёт таблица: сменить его можно и в ней самой. Тень, которой в таблице не хватило места, остаётся.
+            var past = old(1, to) as IPEMaterial;
+            string toon = ToonOf(pmd, pmd.Material[i].Toon);
+            if (past == null || ToonOf(was, past.Toon) != toon) to.Toon = toon;
         }
         if (moved || !pmd.Face.SequenceEqual(was.Face) || !pmd.Material.Select(m => m.FaceVertexCount).SequenceEqual(was.Material.Select(m => m.FaceVertexCount)))
         {
@@ -622,15 +748,15 @@ static class Old
                 if (name == "Name") to.Name = (string)v;
                 if (name == "NameE") to.NameE = (string)v;
                 if (name == "Position") to.Position = Vector(v);
-                if (name == "Kind") to.SetPMDBoneKind((BoneKind)v);
                 if (name == "Parent") to.Parent = At(pmx.Bone, v);
-                if (name == "To") to.ToBone = At(pmx.Bone, v);
-                if (name == "IKParent") to.AppendParent = At(pmx.Bone, v);
             });
+            PutKind(pmd, from, old(2, to) as IPEBone, pmx, to);
             if (!bones) continue;
             to.Parent = At(pmx.Bone, from.Parent);
-            if (to.ToBone != null) to.ToBone = At(pmx.Bone, from.To);
-            if (to.AppendParent != null) to.AppendParent = At(pmx.Bone, from.IKParent);
+            if (to.ToBone != null && from.Kind != BoneKind.RotateRatio) to.ToBone = At(pmx.Bone, from.To);
+            if (to.AppendParent == null) continue;
+            if (from.Kind == BoneKind.RotateEffect) to.AppendParent = At(pmx.Bone, from.IKParent);
+            else if (!pmx.Bone.Contains(to.AppendParent)) to.AppendParent = null;
         }
         foreach (var chain in pmd.IK)
         {
@@ -650,17 +776,15 @@ static class Old
                 if (target != null) bone.IK.Links.Add(links.FirstOrDefault(l => l.Bone == target) ?? build.IKLink(target));
             }
         }
-        // Морфов других видов прежний вид не знает: они остаются на своих местах.
-        var kept = new HashSet<object>(pmd.Expression.Select(e => Fake.Of(e).Origin).Where(o => o != null));
-        foreach (var morph in pmx.Morph.Where(m => m.IsVertex && !kept.Contains(m)).ToList()) pmx.Morph.Remove(morph);
-        foreach (var from in pmd.Expression)
+        for (int i = 0; i < pmx.Morph.Count; i++)
         {
-            var to = Fake.Of(from).Origin as IPXMorph;
-            if (to == null) { to = build.Morph(); to.Kind = MorphKind.Vertex; pmx.Morph.Add(to); }
+            var from = pmd.Expression[i]; var to = pmx.Morph[i];
             var past = old(3, to) as IPEExpression;
             if (past == null || past.Name != from.Name) to.Name = from.Name;
             if (past == null || past.NameE != from.NameE) to.NameE = from.NameE;
             if (past == null || past.Category != from.Category) to.Panel = (int)from.Category;
+            // Смещений других видов прежний вид не показывает и не меняет.
+            if (!to.IsVertex) continue;
             if (past != null && !moved && past.Offsets.Count == from.Offsets.Count && past.Offsets.Zip(from.Offsets, (a, b) => a.Index == b.Index && Equal(a.Offset, b.Offset)).All(x => x)) continue;
             to.Offsets.Clear();
             foreach (var o in from.Offsets)
@@ -669,15 +793,22 @@ static class Old
                 if (vertex != null) to.Offsets.Add(build.VertexMorphOffset(vertex, Vector(o.Offset)));
             }
         }
-        for (int i = 0; i < pmx.Node.Count; i++)
+        for (int i = 0; i < frames.Count; i++)
         {
-            var from = pmd.FrameBone[i]; var to = pmx.Node[i];
+            var from = pmd.FrameBone[i]; var to = frames[i];
             var past = old(4, to) as IPEFrameBone;
             if (past == null || past.Name != from.Name) to.Name = from.Name;
             if (past == null || past.NameE != from.NameE) to.NameE = from.NameE;
-            if (past != null && !bones && past.Bones.SequenceEqual(from.Bones)) continue;
-            foreach (var item in to.Items.OfType<IPXBoneNodeItem>().ToList()) to.Items.Remove(item);
-            foreach (int b in from.Bones) { var bone = At(pmx.Bone, b); if (bone != null) to.Items.Add(build.BoneNodeItem(bone)); }
+            if (past == null || bones || morphs || !past.Bones.SequenceEqual(from.Bones)) PutItems(pmx, to, from.Bones, true);
+        }
+        if (bones || morphs) PutItems(pmx, Root(pmx), root, true);
+        var faces = Faces(pmx);
+        if (bones || morphs || !was.FrameExpression.SequenceEqual(pmd.FrameExpression)) PutItems(pmx, faces, pmd.FrameExpression, false);
+        if (faces.Items.Count > 0 && !pmx.Node.Contains(faces))
+        {
+            faces.Name = "表情";
+            faces.NameE = "Exp";
+            pmx.Node.Insert(pmx.Node.Contains(Root(pmx)) ? 1 : 0, faces);
         }
         for (int i = 0; i < pmx.Body.Count; i++)
         {
@@ -1512,7 +1643,8 @@ static class Program
     static bool Open(string path)
     {
         // Новый вид открывает сам и может сначала спросить о несохранённом.
-        return Link.Ask("open", path).Length == 0 || Bring(path, "open");
+        // Размер файла .x редактор, как и прежний, спросит у человека.
+        return Link.Ask("open", path).Length == 0 || Bring(path, "size");
     }
 
     /// Открыть файл или добавить его к модели. Как и старый редактор, сначала спросить плагины импорта.
@@ -1660,16 +1792,16 @@ static class Program
         sc["V2"] = builder["CreateVector2"] = a => new V2(f(a, 0), f(a, 1));
         sc["V3"] = builder["CreateVector3"] = a => new V3(f(a, 0), f(a, 1), f(a, 2));
         sc["V4"] = builder["CreateVector4"] = a => new V4(f(a, 0), f(a, 1), f(a, 2), f(a, 3));
-        make("Header", a => Fake.Data(typeof(IPEHeader)));
+        make("Header", a => Fake.Fresh(typeof(IPEHeader)));
         make("Vertex", a => Fake.Data(typeof(IPEVertex)));
-        make("Material", a => Fake.Data(typeof(IPEMaterial)));
-        make("Bone", a => Fake.Data(typeof(IPEBone)));
-        make("IK", a => Fake.Data(typeof(IPEIK)));
-        make("Expression", a => Fake.Data(typeof(IPEExpression)));
+        make("Material", a => Fake.Fresh(typeof(IPEMaterial)));
+        make("Bone", a => Fake.Fresh(typeof(IPEBone)));
+        make("IK", a => Fake.Fresh(typeof(IPEIK)));
+        make("Expression", a => Fake.Fresh(typeof(IPEExpression)));
         make("ExpressionOffset", a => Fake.Data(typeof(IPEExpressionOffset)));
         make("FrameBone", a => Fake.Data(typeof(IPEFrameBone)));
-        make("Body", a => Fake.Data(typeof(IPEBody)));
-        make("Joint", a => Fake.Data(typeof(IPEJoint)));
+        make("Body", a => Fake.Fresh(typeof(IPEBody)));
+        make("Joint", a => Fake.Fresh(typeof(IPEJoint)));
         make("Pmd", a =>
         {
             if (a.Length == 0) return Old.From(PXCBridge.Builder.Pmx());
@@ -1682,7 +1814,7 @@ static class Program
             typeof(IPEXFrameBone), typeof(IPEXBody), typeof(IPEXJoint) })
         {
             var own = kind;
-            make(own.Name.Substring(3), a => Fake.Data(own));
+            make(own.Name.Substring(3), a => Fake.Fresh(own));
         }
         make("XVertex", a => { var v = (IPEXVertex)Fake.Data(typeof(IPEXVertex)); v.Weight = 100; return v; });
         make("Vmd", Motion.Make);

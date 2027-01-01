@@ -400,15 +400,49 @@ pub fn fresh_ik(bone: &mut Bone) {
     }
 }
 
-/// Колено гнётся только назад; предел задан по точному имени кости.
-fn knee(name: &str) -> Option<IkLimit> {
-    let limit = IkLimit { lower: [-180f32.to_radians(), 0.0, 0.0], upper: [-0.5f32.to_radians(), 0.0, 0.0] };
-    matches!(name, "左ひざ" | "右ひざ").then_some(limit)
+/// Пределы звеньев IK по точному имени кости. Без своего списка это два колена: они гнутся только назад.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IkLimits(HashMap<String, IkLimit>);
+
+impl Default for IkLimits {
+    fn default() -> Self {
+        let limit = IkLimit { lower: [-180f32.to_radians(), 0.0, 0.0], upper: [-0.5f32.to_radians(), 0.0, 0.0] };
+        Self(["左ひざ", "右ひざ"].map(|name| (name.to_owned(), limit)).into())
+    }
+}
+
+impl IkLimits {
+    /// Строки `имя,от X,до X,от Y,до Y,от Z,до Z` в градусах, как в `IKLimit.txt` старого редактора. Из строк
+    /// с одним именем верна первая, вместо непонятного числа стоит ноль, остальные строки пропускаются.
+    pub fn parse(text: &str) -> Self {
+        let mut limits = HashMap::new();
+        for line in text.lines().filter(|line| !line.starts_with(';')) {
+            let words: Vec<&str> = line.split(',').collect();
+            let [name, rest @ ..] = &words[..] else { continue };
+            let Ok(ends) = <[&str; 6]>::try_from(rest) else { continue };
+            let [x0, x1, y0, y1, z0, z1] =
+                ends.map(|n| n.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or_default().to_radians());
+            limits.entry((*name).to_owned()).or_insert(IkLimit { lower: [x0, y0, z0], upper: [x1, y1, z1] });
+        }
+        Self(limits)
+    }
+
+    pub fn of(&self, name: &str) -> Option<IkLimit> {
+        self.0.get(name).copied()
+    }
+
+    /// Поставить эти пределы всем звеньям модели вместо прежних.
+    pub fn apply(&self, pmx: &mut Pmx) {
+        let own: Vec<Option<IkLimit>> = pmx.bones.iter().map(|b| self.of(&b.name)).collect();
+        for link in pmx.bones.iter_mut().flat_map(|b| &mut b.ik.links) {
+            link.limit = usize::try_from(link.bone).ok().and_then(|i| own.get(i).copied().flatten());
+        }
+    }
 }
 
 /// Собрать цепочку кости IK из выбранных: видимая кость, ближайшая к ней, —
 /// цель, остальные видимые — звенья, от больших номеров к меньшим. Прежняя цепочка стирается.
-pub fn gather_ik(pmx: &mut Pmx, ik: usize, bones: &[usize]) -> bool {
+pub fn gather_ik(pmx: &mut Pmx, ik: usize, bones: &[usize], limits: &IkLimits) -> bool {
     let Some(place) = pmx.bones.get(ik).map(|b| Vec3::from(b.position)) else { return false };
     let shown = |b: &usize| *b != ik && pmx.bones.get(*b).is_some_and(|b| b.flags.contains(BoneFlags::VISIBLE));
     let mut links: Vec<usize> = bones.iter().copied().filter(shown).collect();
@@ -420,7 +454,7 @@ pub fn gather_ik(pmx: &mut Pmx, ik: usize, bones: &[usize]) -> bool {
         target: target as i32,
         loop_count: 2 * links.len() as i32,
         limit_angle: (90.0 / links.len().max(1) as f32).to_radians(),
-        links: links.iter().map(|b| IkLink { bone: *b as i32, limit: knee(&pmx.bones[*b].name) }).collect(),
+        links: links.iter().map(|b| IkLink { bone: *b as i32, limit: limits.of(&pmx.bones[*b].name) }).collect(),
     };
     pmx.bones[ik].ik = chain;
     true
@@ -1409,12 +1443,35 @@ mod tests {
             p.bones.push(bone(name, -1, [0.0, y, 0.0], [0.0; 3]));
         }
         p.bones[4].flags.set(BoneFlags::VISIBLE, false);
-        assert!(gather_ik(&mut p, 3, &[0, 1, 2, 3, 4]));
+        let limits = IkLimits::default();
+        assert!(gather_ik(&mut p, 3, &[0, 1, 2, 3, 4], &limits));
         let ik = &p.bones[3].ik;
         assert_eq!((ik.target, ik.loop_count, ik.limit_angle), (2, 4, 45f32.to_radians()));
         assert_eq!(ik.links.iter().map(|l| (l.bone, l.limit.is_some())).collect::<Vec<_>>(), [(1, true), (0, false)]);
-        assert!(!gather_ik(&mut p, 3, &[3, 4]), "видимых нет");
-        assert!(gather_ik(&mut p, 3, &[3, 2]) && p.bones[3].ik.limit_angle.is_finite());
+        assert!(!gather_ik(&mut p, 3, &[3, 4], &limits), "видимых нет");
+        assert!(gather_ik(&mut p, 3, &[3, 2], &limits) && p.bones[3].ik.limit_angle.is_finite());
+    }
+
+    #[test]
+    fn chain_limits_come_from_the_own_list() {
+        let text = "; имя,X,X,Y,Y,Z,Z\r\n\r\n足,-90,0,x,10,-1,1\r\n足,1,2,3,4,5,6\r\nмало,1,2\r\n много,1,2,3,4,5,6,7\r\n";
+        let limits = IkLimits::parse(text);
+        let own = limits.of("足").unwrap();
+        assert_eq!((own.lower.map(f32::to_degrees), own.upper.map(f32::to_degrees)), ([-90.0, 0.0, -1.0], [0.0, 10.0, 1.0]));
+        assert_eq!(["左ひざ", "мало", " много"].map(|name| limits.of(name)), [None; 3]);
+
+        let mut p = Pmx::default();
+        for (name, y) in [("足", 9.0), ("左ひざ", 5.0), ("足首", 1.0), ("IK", 1.5)] {
+            p.bones.push(bone(name, -1, [0.0, y, 0.0], [0.0; 3]));
+        }
+        let held = |p: &Pmx| p.bones[3].ik.links.iter().map(|l| l.limit.is_some()).collect::<Vec<_>>();
+        assert!(gather_ik(&mut p, 3, &[0, 1, 2], &limits));
+        assert_eq!(held(&p), [false, true]);
+        // У открытого PMD пределы колен уже стоят: список заменяет и их.
+        IkLimits::default().apply(&mut p);
+        assert_eq!(held(&p), [true, false]);
+        limits.apply(&mut p);
+        assert_eq!((held(&p), p.bones[3].ik.links[1].limit), (vec![false, true], limits.of("足")));
     }
 
     #[test]
