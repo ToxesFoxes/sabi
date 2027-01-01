@@ -105,6 +105,11 @@ impl Asset {
         Self::with(self.path.clone(), pmx, self.base.clone(), self.ends.clone())
     }
 
+    /// Кость, которую MMD двигает рукояткой: IK или видимая подвижная, но не звено IK и не с заданной осью.
+    pub fn is_movable(&self, bone: usize) -> bool {
+        self.parentable.contains(&bone) && (self.bone_flag(bone, BoneFlags::IK) || !self.bone_flag(bone, BoneFlags::FIXED_AXIS))
+    }
+
     /// Файл X: MMD освещает его не так, как модели.
     pub fn is_accessory(&self) -> bool {
         is_x(&self.path)

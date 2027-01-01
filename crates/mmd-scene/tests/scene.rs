@@ -870,3 +870,90 @@ fn the_physics_button_is_written_into_keys() {
         assert_eq!(s.model().unwrap().now.bones[led].physics_off, wanted);
     }
 }
+
+/// Мать, центр, кость IK сбоку и скрученная кость с осью X.
+fn handled() -> (Studio, Stage, Id) {
+    let mut ik = bone("左足ＩＫ", -1, [3.0, 0.0, 0.0], MOVABLE | BoneFlags::IK.0);
+    ik.ik.target = 4;
+    let mut twist = bone("捩", 0, [0.0, 9.0, 0.0], PLAIN | BoneFlags::FIXED_AXIS.0);
+    twist.fixed_axis = [1.0, 0.0, 0.0];
+    let pmx = Pmx {
+        bones: vec![
+            bone("全ての親", -1, [0.0; 3], MOVABLE),
+            bone("センター", 0, [0.0, 8.0, 0.0], MOVABLE),
+            bone("腕", 1, [2.0, 12.0, 0.0], PLAIN),
+            ik,
+            bone("先", 0, [0.0, 1.0, 0.0], PLAIN),
+            twist,
+        ],
+        ..Pmx::default()
+    };
+    let mut s = Studio::new();
+    s.classic = true;
+    let id = s.add_model(Asset::new(PathBuf::from("C:/нет/рукоятка.pmx"), pmx));
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    (s, stage, id)
+}
+
+fn choose(s: &mut Studio, bones: &[usize]) {
+    s.frame_bones(bones, false);
+    s.model_mut().unwrap().active = bones[0];
+    s.model_mut().unwrap().now.changed.fill(false);
+}
+
+#[test]
+fn the_handle_turns_the_active_bone_and_others_go_round_it() {
+    let (mut s, stage, id) = handled();
+    // Активна мать; с ней выбраны центр, рука и кость IK: центр и рука едут за матерью сами.
+    choose(&mut s, &[0, 1, 2, 3]);
+    s.turn_active(stage.pose(id).unwrap(), Vec3::Z, 90f32.to_radians());
+    let now = &s.model().unwrap().now;
+    assert_eq!(now.changed, [true, false, false, true, false, false]);
+    for bone in [0, 3] {
+        assert!(now.bones[bone].rotation.angle_between(Quat::from_rotation_z(90f32.to_radians())) < 1e-3);
+    }
+    assert_eq!(now.bones[0].position, Vec3::ZERO);
+    assert!((now.bones[3].position - Vec3::new(-3.0, 3.0, 0.0)).length() < 1e-4, "обошла мать: {}", now.bones[3].position);
+    // Кость с заданной осью крутится на весь угол вокруг неё, за что бы ни взялись.
+    choose(&mut s, &[5]);
+    s.turn_active(stage.pose(id).unwrap(), Vec3::Y, 0.5);
+    assert!(s.model().unwrap().now.bones[5].rotation.angle_between(Quat::from_rotation_x(0.5)) < 1e-3);
+}
+
+#[test]
+fn a_child_of_a_chosen_bone_is_moved_once() {
+    let (mut s, stage, id) = handled();
+    choose(&mut s, &[1, 0, 3]);
+    let places = |s: &Studio| [0, 1, 3].map(|b| s.model().unwrap().now.bones[b].position.x);
+    s.move_bones(stage.pose(id).unwrap(), Vec3::X, false);
+    assert_eq!(places(&s), [1.0, 0.0, 1.0], "центр едет за матерью");
+    assert!(!s.model().unwrap().now.changed[1]);
+}
+
+#[test]
+fn a_press_takes_the_next_bone_and_a_box_decides_the_active_one() {
+    let (mut s, ..) = handled();
+    let state = |s: &Studio| (s.model().unwrap().selected_bones().collect::<Vec<_>>(), s.model().unwrap().active);
+    choose(&mut s, &[1]);
+    for next in [2, 4, 1, 2] {
+        s.pick_bones(&[1, 2, 4], false);
+        assert_eq!(state(&s), (vec![next], next));
+    }
+    s.pick_bones(&[], false);
+    s.pick_bones(&[1, 2], true);
+    assert_eq!(state(&s), (vec![1], 1));
+    s.pick_bones(&[1], true);
+    assert_eq!(state(&s), (vec![], NO_BONE));
+    choose(&mut s, &[1]);
+    s.frame_bones(&[0, 2], false);
+    assert_eq!(s.model().unwrap().active, 1, "пока рамку тянут, активная прежняя");
+    s.end_frame(false);
+    assert_eq!(state(&s), (vec![0, 2], 0), "первая кость модели важнее");
+    s.frame_bones(&[2, 3], false);
+    s.end_frame(false);
+    assert_eq!(state(&s), (vec![2, 3], NO_BONE));
+    s.frame_bones(&[4], false);
+    s.end_frame(false);
+    assert_eq!(state(&s), (vec![4], 4));
+}

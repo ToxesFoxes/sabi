@@ -10,7 +10,7 @@ use eframe::egui::{
 use eframe::egui_wgpu::wgpu;
 use mmd_format::pmx::{BodyMode, BoneFlags, RigidBody};
 use mmd_scene::{BoneRef, CameraValue, Channel, PhysicsMode, Pivot, Target};
-use pmx_render::bones::{BoneKind, BoneView, bone_handles};
+use pmx_render::bones::{BoneHandle, BoneKind, BoneView, bone_handles};
 use pmx_render::glam::{Mat3, Mat4, Quat, Vec3};
 use pmx_render::{Lens, RenderTarget};
 
@@ -113,6 +113,8 @@ pub struct View {
     /// Где держится указатель, пока тянут значок в углу.
     anchor: Option<(i32, i32)>,
     drag: Option<Drag>,
+    /// Рамка выбора прежнего вида: точка, где нажали.
+    frame: Option<Pos2>,
     /// Кадр, запомненный кнопкой «set».
     pub mark: u32,
     /// Где в прошлый раз стоял вид: место картинки в окне и объектив.
@@ -391,7 +393,8 @@ fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
             let c = lens.project(h.at, rect.width(), rect.height())?;
             ((rect.min + vec2(c.x, c.y)).distance(at) < RING).then_some(Drag::Slide)
         }
-        (Tool::Box, _) => Some(Drag::Box(at)),
+        // Рамку прежнего вида начинает само нажатие.
+        (Tool::Box, _) if !app.is_legacy() => Some(Drag::Box(at)),
         _ => None,
     }
 }
@@ -435,8 +438,11 @@ pub fn next_axes(app: &mut App) {
 fn turn(app: &mut App, axis: usize, angle: f32) {
     let Target::Model(id) = app.studio.target else { return };
     let Some(h) = handle(app) else { return };
-    let local = app.view.local;
+    let (local, legacy) = (app.view.local, app.is_legacy());
     if let Some(pose) = app.stage.pose(id) {
+        if legacy {
+            return app.studio.turn_active(pose, h.axes.col(axis), angle);
+        }
         app.studio.turn_bones(pose, Quat::from_axis_angle(h.own.col(axis).normalize_or(Vec3::X), angle), local);
     }
 }
@@ -497,6 +503,9 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             Some(id) => app.studio.touch_row(Channel::Accessory(id)),
             None => touch_camera(app),
         }
+    }
+    if app.is_legacy() {
+        touch_bones(app, ui, response, rect, lens);
     }
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
@@ -584,10 +593,10 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
                     && let Some(c) = spot(lens, rect, h.at)
                     && let Some(pose) = app.stage.pose(id)
                 {
-                    let turn = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));
+                    let (axis, angle) = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));
                     let by = hand::shift(part, lens, delta * pace(modifiers), lens.units_per_pixel(h.at, rect.height()));
                     if by == Vec3::ZERO {
-                        app.studio.turn_bones(pose, turn, false);
+                        app.studio.turn_active(pose, axis, angle);
                     } else {
                         app.studio.move_bones(pose, by, false);
                     }
@@ -613,7 +622,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     {
         if corner_words(rect, grade(app, rect)).contains(at) {
             next_axes(app);
-        } else {
+        } else if !app.is_legacy() {
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
         }
     }
@@ -700,7 +709,61 @@ fn spot(lens: &Lens, rect: Rect, at: Vec3) -> Option<Pos2> {
     lens.project(at, rect.width(), rect.height()).map(|p| rect.min + vec2(p.x, p.y))
 }
 
-fn handles(app: &App, only_selected: bool) -> Vec<pmx_render::bones::BoneHandle> {
+/// Кости, которые MMD рисует и даёт выбрать, по порядку номеров. Скрытых нет, даже если они выбраны.
+fn classic_handles(app: &App) -> Vec<BoneHandle> {
+    let (Target::Model(id), Some(m)) = (app.studio.target, app.studio.model()) else { return Vec::new() };
+    let selected: Vec<usize> = m.selected_bones().collect();
+    let moved: Vec<usize> = m.now.changed.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
+    let pose = app.stage.pose(id).map(|p| p.global.as_slice());
+    bone_handles(&m.asset.pmx, &BoneView { pose, selected: &selected, moved: &moved, hidden: false, strict: true })
+}
+
+/// Кость ведёт физика, и MMD её не показывает. При «следе» такие кости видны.
+fn led_by_physics(app: &App, bone: usize) -> bool {
+    app.studio.model().is_some_and(|m| match app.physics() {
+        PhysicsMode::Anytime => m.asset.physical[bone],
+        PhysicsMode::OnOff => m.asset.physical[bone] && !m.now.bones[bone].physics_off,
+        _ => false,
+    })
+}
+
+/// Щелчок и рамка прежнего вида: MMD выбирает кости уже нажатием, а рамкой — каждый кадр.
+fn touch_bones(app: &mut App, ui: &Ui, response: &egui::Response, rect: Rect, lens: &Lens) {
+    let (pressed, down, shift, pointer) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.latest_pos()));
+    let model = matches!(app.studio.target, Target::Model(_)) && app.play.is_none();
+    // Второе нажатие двойного щелчка Windows шлёт отдельно, и MMD его здесь не слушает.
+    let twice = response.id == view_id(0) && !app.view.full_screen && app.timeline.twice;
+    let free = |at: &Pos2| rect.contains(*at) && corner_at(app, rect, *at).is_none() && !corner_words(rect, grade(app, rect)).contains(*at);
+    if let Some(at) = pointer.filter(free).filter(|_| model && pressed && !twice && response.contains_pointer()) {
+        match app.view.tool {
+            Tool::Select => {
+                let scale = ui.ctx().pixels_per_point();
+                let near = |h: &BoneHandle| spot(lens, rect, h.head).is_some_and(|p| ((p - at) * scale).round().length_sq() < 64.0);
+                let hits: Vec<usize> =
+                    classic_handles(app).iter().filter(|h| !led_by_physics(app, h.bone) && near(h)).map(|h| h.bone).collect();
+                app.studio.pick_bones(&hits, shift);
+            }
+            Tool::Box => app.view.frame = Some(at),
+            _ => {}
+        }
+    }
+    let Some(from) = app.view.frame else { return };
+    if let Some(to) = pointer.filter(|_| model) {
+        let zone = Rect::from_two_pos(from, to);
+        let inside = |p: Pos2| p.x > zone.left() && p.x < zone.right() && p.y > zone.top() && p.y < zone.bottom();
+        // Рамка берёт и те кости, которые ведёт физика.
+        let bones: Vec<usize> =
+            classic_handles(app).iter().filter(|h| spot(lens, rect, h.head).is_some_and(inside)).map(|h| h.bone).collect();
+        app.studio.frame_bones(&bones, shift);
+    }
+    if !down {
+        app.view.frame = None;
+        app.studio.end_frame(shift);
+    }
+}
+
+fn handles(app: &App, only_selected: bool) -> Vec<BoneHandle> {
     let (Target::Model(id), Some(m)) = (app.studio.target, app.studio.model()) else { return Vec::new() };
     let selected: Vec<usize> = m.selected_bones().collect();
     let moved: Vec<usize> = m.now.changed.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
@@ -828,8 +891,18 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
             painter.circle_filled(p, 4.5 * k, pink);
         }
     } else {
-        skeleton(app, &painter, rect, lens);
-        gizmo(app, &painter, rect, lens, ui.input(|i| i.pointer.latest_pos()));
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        if app.is_legacy() {
+            axes(app, &painter, rect, lens, pointer);
+            classic_skeleton(app, &painter, rect, lens);
+        } else {
+            skeleton(app, &painter, rect, lens);
+        }
+        gizmo(app, &painter, rect, lens, pointer);
+    }
+    if let (Some(from), Some(to)) = (app.view.frame.filter(|_| app.is_legacy()), ui.input(|i| i.pointer.latest_pos())) {
+        let line = Stroke::new(1.0 / painter.pixels_per_point(), Color32::from_rgb(0, 0, 255));
+        painter.rect_stroke(Rect::from_two_pos(from, to), 0.0, line, StrokeKind::Middle);
     }
     if let (Some(Drag::Box(from)), Some(to)) = (app.view.drag, ui.input(|i| i.pointer.latest_pos())) {
         let zone = Rect::from_two_pos(from, to);
@@ -849,50 +922,160 @@ fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     if app.view.tool == Tool::Off || !picking && app.view.drag.is_some() {
         return;
     }
-    let (modern, k) = (app.settings.look == crate::settings::Look::Modern, grade(app, rect));
     for h in handles(app, !picking) {
         let Some(head) = spot(lens, rect, h.head) else { continue };
         let (blue, orange) = (Color32::from_rgb(102, 102, 230), Color32::from_rgb(247, 150, 30));
         let own = match h.kind {
             _ if h.selected => Color32::from_rgb(240, 20, 90),
-            _ if h.moved && modern => Color32::from_rgb(0, 170, 60),
+            _ if h.moved => Color32::from_rgb(0, 170, 60),
             _ => blue,
         };
-        let square = matches!(h.kind, BoneKind::Move | BoneKind::Ik);
         let chained = matches!(h.kind, BoneKind::Ik | BoneKind::IkChain) && !h.selected;
         if picking && let Some(tail) = h.tail.and_then(|t| spot(lens, rect, t)) {
-            // Две линии от краёв значка к концу кости.
-            let side = (tail - head).normalized().rot90() * 8.0 * k;
-            let color = if h.kind == BoneKind::IkChain && !h.selected { orange } else { own };
-            for from in [head + side, head - side] {
-                painter.line_segment([from, tail], Stroke::new(1.0, color));
-            }
+            tail_lines(painter, head, tail, 1.0, if h.kind == BoneKind::IkChain && !h.selected { orange } else { own });
         }
-        if square {
-            let whole = Rect::from_center_size(head, vec2(16.0, 16.0) * k);
-            painter.rect_stroke(whole, 0.0, Stroke::new(if h.selected { 3.0 } else { 2.0 } * k, own), StrokeKind::Inside);
-            if chained {
-                painter.rect_stroke(whole.shrink(2.0 * k), 0.0, Stroke::new(2.0 * k, orange), StrokeKind::Inside);
-            }
-            painter.rect_filled(Rect::from_center_size(head, vec2(9.0, 9.0) * k), 0.0, own);
-        } else {
-            painter.circle_stroke(head, 7.5 * k, Stroke::new(1.5 * k, if chained { orange } else { own }));
-            if h.kind == BoneKind::Twist {
-                for d in [vec2(5.3, 5.3), vec2(5.3, -5.3)] {
-                    painter.line_segment([head - d * k, head + d * k], Stroke::new(1.5 * k, own));
-                }
+        mark(painter, head, 1.0, h.kind, own, chained.then_some(orange), (if h.selected { 3.0 } else { 2.0 }, 9.0));
+    }
+}
+
+/// Две линии от краёв значка к концу кости.
+fn tail_lines(painter: &egui::Painter, head: Pos2, tail: Pos2, k: f32, color: Color32) {
+    let side = (tail - head).normalized().rot90() * 8.0 * k;
+    for from in [head + side, head - side] {
+        painter.line_segment([from, tail], Stroke::new(1.0, color));
+    }
+}
+
+/// Значок кости. `rim` — второй цвет у костей с IK, `square` — ширина каймы квадрата и размер его середины.
+fn mark(painter: &egui::Painter, head: Pos2, k: f32, kind: BoneKind, own: Color32, rim: Option<Color32>, square: (f32, f32)) {
+    if matches!(kind, BoneKind::Move | BoneKind::Ik) {
+        let whole = Rect::from_center_size(head, vec2(16.0, 16.0) * k);
+        let (width, core) = square;
+        painter.rect_stroke(whole, 0.0, Stroke::new(width * k, own), StrokeKind::Inside);
+        if let Some(rim) = rim {
+            painter.rect_stroke(whole.shrink(width * k), 0.0, Stroke::new((4.0 - width) * k, rim), StrokeKind::Inside);
+        }
+        painter.rect_filled(Rect::from_center_size(head, Vec2::splat(core * k)), 0.0, own);
+        return;
+    }
+    painter.circle_stroke(head, 7.5 * k, Stroke::new(1.5 * k, rim.unwrap_or(own)));
+    if kind == BoneKind::Twist {
+        for d in [vec2(5.3, 5.3), vec2(5.3, -5.3)] {
+            painter.line_segment([head - d * k, head + d * k], Stroke::new(1.5 * k, own));
+        }
+    } else {
+        painter.circle_filled(head, 4.5 * k, own);
+    }
+}
+
+/// Кости прежнего вида. При «выбор» и «рамкой» видны все, при «вращать» и «сдвиг» — активная с линией к хвосту
+/// и те выбранные, что пойдут за ней. Сначала рисуются все линии, потом значки, последней — активная.
+fn classic_skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
+    let Some(m) = app.studio.model().filter(|_| app.view.tool != Tool::Off) else { return };
+    let picking = matches!(app.view.tool, Tool::Select | Tool::Box);
+    let (k, orange) = (grade(app, rect), Color32::from_rgb(247, 148, 29));
+    let all: Vec<(BoneHandle, Pos2)> = classic_handles(app).into_iter().filter_map(|h| Some((h, spot(lens, rect, h.head)?))).collect();
+    let is_active = |h: &BoneHandle| h.selected && h.bone == m.active;
+    let flag = |h: &BoneHandle, flag| m.asset.bone_flag(h.bone, flag);
+    let tail = |h: &BoneHandle| {
+        // У кости с заданной осью линий нет, а хвост в первой кости MMD считает отсутствующим.
+        let none = h.kind == BoneKind::Twist || flag(h, BoneFlags::TAIL_IS_BONE) && m.asset.pmx.bones[h.bone].tail_bone == 0;
+        h.tail.filter(|_| !none && !led_by_physics(app, h.bone)).and_then(|t| spot(lens, rect, t))
+    };
+    for (h, head) in all.iter().filter(|_| picking) {
+        let color = match h.kind {
+            _ if is_active(h) => Color32::from_rgb(255, 0, 0),
+            _ if h.selected => Color32::from_rgb(200, 0, 0),
+            _ if h.moved => Color32::from_rgb(100, 255, 100),
+            BoneKind::IkChain => Color32::from_rgb(255, 155, 0),
+            _ => Color32::from_rgb(100, 100, 230),
+        };
+        if let Some(tail) = tail(h) {
+            tail_lines(painter, *head, tail, k, color);
+        }
+    }
+    let active = all.iter().find(|(h, _)| is_active(h));
+    if let Some((h, head)) = active.filter(|(h, _)| flag(h, BoneFlags::TAIL_IS_BONE))
+        && let Some(tail) = tail(h)
+    {
+        tail_lines(painter, *head, tail, k, Color32::from_rgb(255, 50, 50));
+    }
+    let sign = |h: &BoneHandle, head: Pos2, own: Color32| {
+        let rim = matches!(h.kind, BoneKind::Ik | BoneKind::IkChain).then_some(orange);
+        // Звено IK с заданной осью — крест в оранжевом ободе.
+        let crossed = h.kind == BoneKind::IkChain && flag(h, BoneFlags::FIXED_AXIS);
+        mark(painter, head, k, if crossed { BoneKind::Twist } else { h.kind }, own, rim, (if is_active(h) { 3.0 } else { 2.0 }, 8.0));
+    };
+    for (h, head) in all.iter().filter(|(h, _)| !is_active(h)) {
+        let shown = if picking { !led_by_physics(app, h.bone) } else { h.selected && m.asset.is_movable(h.bone) };
+        if shown {
+            let own = match (h.selected, h.moved) {
+                (true, _) => Color32::from_rgb(217, 11, 14),
+                (_, true) => Color32::from_rgb(0, 255, 0),
+                _ => Color32::from_rgb(100, 100, 230),
+            };
+            sign(h, *head, own);
+        }
+    }
+    // Значок активной кости физика прячет, только когда её включает ключ.
+    if let Some((h, head)) = active.filter(|(h, _)| app.physics() == PhysicsMode::Anytime || !led_by_physics(app, h.bone)) {
+        sign(h, *head, Color32::from_rgb(237, 20, 91));
+        if h.kind == BoneKind::Ik {
+            painter.rect_filled(Rect::from_center_size(*head, vec2(6.0, 6.0) * k), 0.0, Color32::from_rgb(255, 0, 255));
+        }
+    }
+}
+
+/// Оси у активной кости прежнего вида, пока указатель на живом значке в углу или его тянут. Размер на экране
+/// от расстояния не зависит, а Z, как у MMD, смотрит назад.
+fn axes(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: Option<Pos2>) {
+    let (Some(h), Some(m)) = (handle(app), app.studio.model()) else { return };
+    let sign = match app.view.drag {
+        None => pointer.and_then(|at| corner_at(app, rect, at)),
+        drag => drag,
+    };
+    let live = match sign {
+        Some(Drag::Corner(turns, _)) => {
+            if turns {
+                h.turns
             } else {
-                painter.circle_filled(head, 4.5 * k, own);
+                h.moves
             }
         }
+        // MMD показывает оси и тогда, когда тянут правую стрелку рукоятки сдвига.
+        Some(Drag::Hand(Part::Right)) => true,
+        _ => false,
+    };
+    let fixed = m.asset.bone_flag(m.active, BoneFlags::FIXED_AXIS) && !m.asset.bone_flag(m.active, BoneFlags::IK);
+    if !live || fixed || Rig::opened(app).is_some() {
+        return;
+    }
+    let Some(centre) = spot(lens, rect, h.at) else { return };
+    let size = lens.eye.distance(h.at) * app.studio.project.camera_now.fov * 0.001;
+    let dots = size / lens.units_per_pixel(h.at, rect.height());
+    let arms =
+        [(Vec3::X, Color32::from_rgb(255, 0, 9)), (Vec3::Y, Color32::from_rgb(10, 255, 0)), (-Vec3::Z, Color32::from_rgb(0, 11, 255))];
+    let mut arms = arms.map(|(along, color)| (h.at + h.axes * along * 2.55 * size, color));
+    // Дальние рисуются раньше ближних.
+    arms.sort_by(|a, b| lens.eye.distance_squared(b.0).total_cmp(&lens.eye.distance_squared(a.0)));
+    for (end, color) in arms {
+        if let Some(end) = spot(lens, rect, end) {
+            for (width, color) in [(0.115, Color32::BLACK), (0.072, color)] {
+                painter
+                    .line_segment([centre, end], Stroke::new((width * dots).max(if color == Color32::BLACK { 2.5 } else { 1.2 }), color));
+            }
+        }
+    }
+    for (side, color) in [(0.274, Color32::BLACK), (0.235, Color32::from_rgb(254, 255, 0))] {
+        painter.rect_filled(Rect::from_center_size(centre, Vec2::splat(side * dots)), 0.0, color);
     }
 }
 
 fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: Option<Pos2>) {
     let Some(h) = handle(app) else { return };
     if app.is_legacy() {
-        // Пока за рукоятку держатся, её не видно.
-        let (Some(c), None) = (spot(lens, rect, h.at), app.view.drag) else { return };
+        // Пока за рукоятку держатся, её не видно; камера и значки в углу её не прячут.
+        let Some(c) = spot(lens, rect, h.at).filter(|_| !matches!(app.view.drag, Some(Drag::Hand(_)))) else { return };
         let hot = pointer.and_then(|at| part_at(app, &h, lens, rect, at));
         match app.view.tool {
             Tool::Rotate if h.turns => hand::draw_turn(painter, c, hot),

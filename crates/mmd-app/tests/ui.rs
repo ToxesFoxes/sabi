@@ -226,7 +226,7 @@ fn a_bone_is_posed_registered_and_undone() {
 
 /// Сколько точек окна закрашено цветом невыбранной кости.
 fn bone_marks(h: &mut Harness<App>) -> usize {
-    h.render().unwrap().pixels().filter(|p| p.0[..3] == [102, 102, 230]).count()
+    h.render().unwrap().pixels().filter(|p| [[100, 100, 230], [102, 102, 230]].contains(&[p.0[0], p.0[1], p.0[2]])).count()
 }
 
 #[test]

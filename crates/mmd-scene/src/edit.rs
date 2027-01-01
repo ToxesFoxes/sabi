@@ -7,10 +7,16 @@ use pmx_anim::Pose;
 
 use crate::asset::Panel;
 use crate::project::{
-    BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, NO_BONE, PlaceValue, ShadowValue, ShowValue,
+    BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, Model, NO_BONE, PlaceValue, ShadowValue, ShowValue,
 };
 use crate::studio::{Studio, Target};
 use crate::track::{Key, Lane, Track};
+
+/// Кость, которую MMD ведёт за рукояткой: выбранная подвижная, чей родитель не выбран.
+fn leads(m: &Model, bone: usize) -> bool {
+    let parent = usize::try_from(m.asset.pmx.bones[bone].parent).ok();
+    m.selected[bone] && m.asset.is_movable(bone) && !parent.is_some_and(|p| m.selected.get(p) == Some(&true))
+}
 
 /// Строка шкалы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -512,12 +518,46 @@ impl Studio {
         }
     }
 
-    /// Сдвинуть выбранные кости.
+    /// Повернуть по правилам MMD: `axis` — ось в сцене. Крутится одна активная кость, а прочие выбранные
+    /// подвижные обходят её по кругу. Дети выбранных костей едут за родителями сами.
+    pub fn turn_active(&mut self, pose: &Pose, axis: Vec3, angle: f32) {
+        let Some(m) = self.model_mut() else { return };
+        let (asset, active) = (m.asset.clone(), m.active);
+        let (Some(data), Some(global)) = (asset.pmx.bones.get(active), pose.global.get(active)) else { return };
+        let now = &mut m.now.bones[active];
+        let fixed =
+            asset.bone_flag(active, mmd_format::pmx::BoneFlags::FIXED_AXIS) && !asset.bone_flag(active, mmd_format::pmx::BoneFlags::IK);
+        let own = if fixed {
+            Vec3::from(data.fixed_axis)
+        } else {
+            (global.to_scale_rotation_translation().1 * now.rotation.inverse()).inverse() * axis
+        };
+        let turn = Quat::from_axis_angle(own.normalize_or(Vec3::X), angle);
+        now.rotation = (turn * now.rotation).normalize();
+        m.now.changed[active] = true;
+        let centre = global.w_axis.truncate();
+        for bone in (0..m.bones.len()).filter(|b| *b != active) {
+            if !leads(m, bone) {
+                continue;
+            }
+            // Поворот взят в осях родителя активной кости, а сдвиг прибавляется как есть: так считает MMD.
+            let from = pose.global[bone].w_axis.truncate() - centre;
+            let now = &mut m.now.bones[bone];
+            now.position += turn * from - from;
+            now.rotation = (turn * now.rotation).normalize();
+            m.now.changed[bone] = true;
+        }
+    }
+
+    /// Сдвинуть выбранные кости. По правилам MMD выбранный ребёнок выбранной кости едет за ней и сам не сдвигается.
     pub fn move_bones(&mut self, pose: &Pose, by: Vec3, local: bool) {
+        let classic = self.classic;
         let Some(m) = self.model_mut() else { return };
         let asset = m.asset.clone();
         for bone in 0..m.bones.len() {
-            if !m.selected[bone] || !asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) {
+            let able =
+                if classic { leads(m, bone) } else { m.selected[bone] && asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) };
+            if !able {
                 continue;
             }
             let now = &mut m.now.bones[bone];
@@ -653,6 +693,54 @@ impl Studio {
             if m.selected[bone] {
                 m.active = bone;
             }
+        }
+    }
+
+    /// Щелчок MMD: `hits` — кости под указателем по порядку номеров. Берётся первая после активной, а если
+    /// таких нет — первая. С Shift переключаются все сразу. Морфы на шкале остаются выбранными.
+    pub fn pick_bones(&mut self, hits: &[usize], toggle: bool) {
+        let Some(m) = self.model_mut() else { return };
+        if toggle {
+            for &bone in hits {
+                m.selected[bone] = !m.selected[bone];
+                if m.selected[bone] {
+                    m.active = bone;
+                } else if m.active == bone {
+                    m.active = NO_BONE;
+                }
+            }
+            return;
+        }
+        let after = hits.iter().find(|b| m.active == NO_BONE || **b > m.active);
+        if let Some(&bone) = after.or(hits.first()) {
+            m.selected.fill(false);
+            (m.selected[bone], m.active) = (true, bone);
+        }
+    }
+
+    /// Рамка MMD, пока её тянут: выбраны кости внутри, с Shift — и всё выбранное раньше.
+    pub fn frame_bones(&mut self, inside: &[usize], add: bool) {
+        if let Some(m) = self.model_mut() {
+            for (bone, chosen) in m.selected.iter_mut().enumerate() {
+                *chosen = inside.contains(&bone) || add && *chosen;
+            }
+        }
+    }
+
+    /// Рамку MMD отпустили: решается, какая кость теперь активная.
+    pub fn end_frame(&mut self, add: bool) {
+        let Some(m) = self.model_mut() else { return };
+        if !m.selected.get(m.active).is_some_and(|s| *s) {
+            if !add {
+                m.active = NO_BONE;
+            }
+            if m.selected.first() == Some(&true) {
+                m.active = 0;
+            }
+        }
+        let mut chosen = m.selected.iter().enumerate().filter(|(_, s)| **s);
+        if let (Some((only, _)), None) = (chosen.next(), chosen.next()) {
+            m.active = only;
         }
     }
 

@@ -4,7 +4,7 @@
 use eframe::egui::emath::TSTransform;
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pmx_render::Lens;
-use pmx_render::glam::{Quat, Vec3};
+use pmx_render::glam::Vec3;
 
 /// За что взялась мышь.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,18 +45,17 @@ pub fn move_part(d: Vec2) -> Option<Part> {
     }
 }
 
-/// Поворот в осях сцены: мышь прошла от `from` до `to` (от кости), `pace` — быстрее или медленнее.
-pub fn turn(part: Part, lens: &Lens, from: Vec2, to: Vec2, pace: f32) -> Quat {
+/// Ось в сцене и угол поворота: мышь прошла от `from` до `to` (от кости), `pace` — быстрее или медленнее.
+pub fn turn(part: Part, lens: &Lens, from: Vec2, to: Vec2, pace: f32) -> (Vec3, f32) {
     let by = (to - from) * pace * 0.01;
     match part {
-        Part::Across => Quat::from_axis_angle(lens.up().normalize_or(Vec3::Y), -by.x),
-        Part::Along => Quat::from_axis_angle(lens.right().normalize_or(Vec3::X), -by.y),
+        Part::Across => (lens.up(), -by.x),
+        Part::Along => (lens.right(), -by.y),
         Part::Round if from.length_sq() > 1.0 && to.length_sq() > 1.0 => {
-            let place = |v: Vec2| (lens.right() * v.x - lens.up() * v.y).normalize_or(Vec3::X);
-            let (axis, angle) = Quat::from_rotation_arc(place(from), place(to)).to_axis_angle();
-            Quat::from_axis_angle(axis, angle * pace)
+            let angle = (from.x * to.y - from.y * to.x).atan2(from.dot(to));
+            (lens.right().cross(lens.up()), -angle * pace)
         }
-        _ => Quat::IDENTITY,
+        _ => (Vec3::Z, 0.0),
     }
 }
 

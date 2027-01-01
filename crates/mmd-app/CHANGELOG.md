@@ -51,6 +51,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Physics of the old look runs as in MikuMikuDance: it never falls asleep while nothing plays, "trace" moves bodies only when the frame changes, and the frame rate limit holds all the time. Gravity noise comes in gusts twice a second and only adds to the pull.
 - The scene is painted in MikuMikuDance's order: outlines go on after the surfaces of all models, models with added colour have none, and the ground shadow is there for any light from above. In the old look, transparent models have no outline or ground shadow, and the wireframe keeps the colours of materials.
 - An effect named in brackets in a file name, such as `floor[mirror.fx].x`, is assigned by itself, and effects learn the model and bone their accessory is attached to (`(AttachedModel)`, `(AttachedBone)`).
+- The mouse chooses bones of the old look as in MikuMikuDance: only with "select", at the press, bones in one place go by their number, and Shift flips all of them. The box is blue, selects while it is dragged, takes bones moved by physics too, and an empty one leaves no active bone.
+- Turning by the handle or the corner signs turns only the active bone; the other chosen movable and IK bones go round it. A chosen child of a chosen bone is no longer moved twice.
+- Marks of the old look tell apart the active, chosen and unregistered (green) bones. With "rotate" and "move" only the bones that will follow are shown, the active one with its line, and they stay in sight while the camera turns. Pointing at a corner sign shows the three axes of the bone.
 
 ## 0.1.1 — 2026-12-30
 
