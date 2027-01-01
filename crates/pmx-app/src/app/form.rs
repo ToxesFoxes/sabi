@@ -136,6 +136,10 @@ pub(super) struct FormState {
     with_disabled: bool,
     /// Вид, в который переводят морф. Каждому выбранному морфу его выбирают заново.
     kind: Option<u8>,
+    /// Числа, вставленные у подписей «Смещ.:» и «Лимит:» нескольким костям: они видны только в полях.
+    pasted: [Option<[f32; 3]>; 2],
+    /// Вид последней показанной привязки: подписи её полей остаются и тогда, когда выбора уже нет.
+    joint_kind: Option<pmx::JointKind>,
     /// Кость и направление оси на странице привязок.
     joint_bone: Option<usize>,
     joint_axis: Option<usize>,
@@ -340,6 +344,8 @@ pub(super) struct Form<'a> {
     sheet: Option<Color32>,
     /// Из поля ряда чисел вышли клавишей Enter.
     entered: bool,
+    /// Ряд чисел вставили из меню его подписи.
+    from_menu: bool,
     /// Правку уже сделали у каждого из выбранных по-своему: переносить её с первого нельзя.
     settled: bool,
 }
@@ -498,7 +504,11 @@ impl Form<'_> {
 
     fn group(&mut self, x: f32, y: f32, w: f32, h: f32, title: &str) {
         let rect = self.at(x, y, w, h);
+        // У недоступной рамки Windows рисует название серым.
+        let ink = if self.live() { self.c.ink } else { GRAYED };
+        let before = std::mem::replace(&mut self.c.ink, ink);
         self.c.group(rect, title);
+        self.c.ink = before;
     }
 
     fn num(&mut self, name: &str, x: f32, y: f32, w: f32, value: f32) -> Option<f32> {
@@ -547,12 +557,13 @@ impl Form<'_> {
         self.row_as(name, xs, y, w, values, scale, &number)
     }
 
-    /// Ряд, поля которого бывают закрыты, хотя меню у подписи действует всегда: скопировать числа можно, а
-    /// вставленное в закрытые поля в модель не идёт.
+    /// Ряд, поля которого бывают закрыты, хотя меню у подписи действует всегда. Из закрытых полей приходит
+    /// только вставленное оттуда.
     fn row_if(&mut self, open: bool, name: &str, xs: &[f32], y: f32, w: f32, values: &[f32]) -> Option<Typed> {
         let mut cells = row_cells(name, xs, y, w, values);
         cells.iter_mut().for_each(|cell| cell.on = open);
-        self.cells(&cells, 1.0, &number).filter(|_| open)
+        let typed = self.cells(&cells, 1.0, &number);
+        typed.filter(|_| open || self.from_menu)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -576,6 +587,7 @@ impl Form<'_> {
         self.entered = false;
         let enter = self.c.ui.input(|i| i.key_pressed(egui::Key::Enter));
         self.paste_closed(cells, scale, &mut typed);
+        self.from_menu = typed.0.iter().any(Option::is_some);
         let asked = self.asked_row();
         let pasted = self.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         for (n, Cell { name, at: (x, y, w), value, on }) in cells.iter().enumerate() {
@@ -601,11 +613,14 @@ impl Form<'_> {
         // Ряд, вставленный из меню подписи, достаётся остальным выбранным целиком, даже если в буфере одно число.
         if asked && typed.0.iter().any(Option::is_some) {
             cells.iter().zip(&mut typed.0).for_each(|(c, place)| *place = place.or(Some(c.value)));
+            self.from_menu = true;
         }
         let values: Vec<f32> = cells.iter().map(|c| c.value).collect();
         let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
         if let (Some(tag), Some((field, text))) = (self.tag.take().filter(|t| self.on && open(t)), first) {
+            let was = typed.0;
             self.vector_menu(&tag, (&field, &text, cells[0].on), &values, scale, &mut typed);
+            self.from_menu |= typed.0 != was;
         }
         typed.0.iter().any(Option::is_some).then_some(typed)
     }
@@ -1195,6 +1210,9 @@ impl App {
         }
         // Отмена и правка мимо формы показывают в поле новое значение.
         let moved = self.model.as_ref().is_some_and(|m| m.doc.revision() != self.form.revision);
+        if moved {
+            self.form.pasted = Default::default();
+        }
         if moved
             && !self.form.typed
             && self.form.editing
@@ -1224,6 +1242,7 @@ impl App {
             tag: None,
             sheet: None,
             entered: false,
+            from_menu: false,
             settled: false,
         };
         let focused = form.c.ui.memory(|m| m.focused());
@@ -1243,7 +1262,7 @@ impl App {
                     // Список смещений читается заново: снова видна первая строка первого морфа.
                     state.row = Picked::default();
                 }
-                (state.chosen, state.kind) = (chosen, None);
+                (state.chosen, state.kind, state.pasted) = (chosen, None, Default::default());
             }
         }
         state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));
@@ -1321,7 +1340,9 @@ impl App {
             Tab::Frames => {
                 let (jump, count, list) = form.main_places(true);
                 let list = Rect::from_min_max(list.min + vec2(0.0, 24.0), list.max);
-                (jump.translate(vec2(0.0, 24.0)), count.translate(vec2(0.0, 22.0)), list)
+                // Число рамок стоит рядом с подписью «Всего:», а поле номера — под ней.
+                let count = Rect::from_min_max(pos2(list.left() + 5.0, count.top() + 1.0), pos2(list.right() - 55.0, count.bottom() + 1.0));
+                (jump.translate(vec2(0.0, 24.0)), count, list)
             }
             _ => form.main_places(list.is_some()),
         };

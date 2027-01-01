@@ -220,7 +220,7 @@ fn pasted_links_are_sorted_and_not_repeated() {
 #[test]
 fn copies_of_a_bone_keep_its_name() {
     let Some(_gpu) = gpu_slot() else { return };
-    let fixture = Fixture::new("копии-костей");
+    let fixture = Fixture::new("копии-костей-с-именем");
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     row(&mut harness, "0 : центр", false);
@@ -995,7 +995,7 @@ fn captions_of_an_offset_work_only_for_their_kind_of_morph() {
 #[test]
 fn a_morph_without_offsets_keeps_the_fields_of_its_kind_open() {
     let Some(_gpu) = gpu_slot() else { return };
-    let fixture = Fixture::with("пустой-морф", |p| {
+    let fixture = Fixture::with("морф-без-строк", |p| {
         let bone = |bone, x| BoneOffset { bone, translation: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
         p.morphs.push(morph("к", MorphOffsets::Bone(vec![bone(1, 7.0), bone(0, 8.0)])));
         p.morphs.push(morph("м", MorphOffsets::Material(Vec::new())));
@@ -1252,4 +1252,289 @@ fn a_list_scrolls_while_rows_are_dragged_past_its_edge() {
     assert!(chosen.len() > 40 && chosen.windows(2).all(|w| w[1] == w[0] + 1), "{}", chosen.len());
     let last = *chosen.last().unwrap();
     harness.get_by_role_and_label(Role::ListBoxOption, &format!("{last} : к{last}"));
+}
+
+#[test]
+fn the_offset_menu_works_on_the_first_of_several_morphs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("смещения-нескольких", |p| {
+        p.morphs = vec![morph("а", group(&[2, 1])), morph("б", group(&[0])), morph("в", group(&[]))];
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Морф");
+    row(&mut harness, "0 : G | а", false);
+    row(&mut harness, "1 : G | б", true);
+    shot(&mut harness, "смещения-нескольких");
+    let targets = |h: &Harness<'_, App>| {
+        let all = pmx(h).morphs.iter().map(|m| match &m.offsets {
+            MorphOffsets::Group(rows) => rows.iter().map(|o| o.morph).collect(),
+            _ => Vec::new(),
+        });
+        all.collect::<Vec<_>>()
+    };
+    menu(&mut harness, "1 : 1 | G | б [ 1 ]");
+    press(&mut harness, Role::Button, "Удалить");
+    assert_eq!(targets(&harness), [vec![2], vec![0], vec![]]);
+    row(&mut harness, "0 : 2 | G | в [ 1 ]", false);
+    command_key(&mut harness, Key::D);
+    assert_eq!(targets(&harness), [vec![2, 2], vec![0], vec![]]);
+}
+
+#[test]
+fn links_are_closed_while_several_bones_are_chosen() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("звенья-нескольких", |p| with_ik(p, &[3, 2]));
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    row(&mut harness, "4 : цепь", false);
+    row(&mut harness, "0 : 3 | кисть", false);
+    let shut = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::ListBoxOption, "0 : 3 | кисть").accesskit_node().is_disabled();
+    assert!(!shut(&harness));
+    // Поля показывают верхнюю из выбранных костей, поэтому к цепи добавляется кость ниже неё.
+    press(&mut harness, Role::Button, "Кости: Добавить");
+    row(&mut harness, "4 : цепь", false);
+    row(&mut harness, "5 : Новая кость1", true);
+    assert!(shut(&harness));
+    shot(&mut harness, "звенья-нескольких");
+    let spot = harness.get_by_role_and_label(Role::ListBoxOption, "0 : 3 | кисть").rect().center();
+    clicks(&mut harness, spot, 1, Modifiers::NONE, eframe::egui::PointerButton::Secondary);
+    assert!(harness.query_by_label("Добавить из индекса").is_none(), "меню закрыто");
+    clicks(&mut harness, spot, 2, Modifiers::NONE, eframe::egui::PointerButton::Primary);
+    assert_eq!(harness.state().selected_all(List::Bones), [4, 5], "к кости звена не перешли");
+    assert_eq!(pmx(&harness).bones[4].ik.links.len(), 2);
+}
+
+/// Точки снимка на месте `[x, y, ширина, высота]` страницы. Её начало видно по полю `field`, которое стоит в `from`.
+fn pixels(harness: &mut Harness<'_, App>, (field, from): (&str, [f32; 2]), [x, y, w, h]: [f32; 4]) -> Vec<[u8; 3]> {
+    let page = harness.get_by_role_and_label(Role::TextInput, field).rect().min - eframe::egui::Vec2::from(from);
+    let image = harness.render().unwrap();
+    let (left, top) = ((page.x + x).round() as u32, (page.y + y).round() as u32);
+    let spots = (0..h as u32).flat_map(|dy| (0..w as u32).map(move |dx| (left + dx, top + dy)));
+    spots.map(|(x, y)| image.get_pixel(x, y).0).map(|[r, g, b, _]| [r, g, b]).collect()
+}
+
+/// Чёрная ли надпись на этом месте: серая так темна не бывает.
+fn black(harness: &mut Harness<'_, App>, origin: (&str, [f32; 2]), at: [f32; 4]) -> bool {
+    pixels(harness, origin, at).iter().any(|p| p[1] < 70)
+}
+
+/// Поле имени на большинстве страниц.
+const NAME: (&str, [f32; 2]) = ("Имя", [237.0, 14.0]);
+
+#[test]
+fn titles_of_closed_boxes_are_grey() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("серые-рамки", |p| {
+        p.header.version = 2.1;
+        with_ik(p, &[1]);
+        p.morphs = vec![morph("а", group(&[1])), morph("б", group(&[0]))];
+        let joint = |kind| Joint { name: "п".into(), kind, ..Joint::default() };
+        p.joints = [JointKind::SixDof, JointKind::PointToPoint, JointKind::Hinge].map(joint).to_vec();
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let ik = [419.0, 66.0, 40.0, 13.0];
+    for (line, wanted) in [("4 : цепь", true), ("1 : голова", false)] {
+        row(&mut harness, line, false);
+        shot(&mut harness, &format!("рамка-ик-{wanted}"));
+        assert_eq!(black(&mut harness, NAME, ik), wanted, "{line}");
+    }
+
+    press(&mut harness, Role::Tab, "Морф");
+    let (offset, number) = ([398.0, 133.0, 40.0, 13.0], [180.0, 80.0, 40.0, 13.0]);
+    row(&mut harness, "0 : G | а", false);
+    assert!(black(&mut harness, NAME, offset) && black(&mut harness, NAME, number));
+    row(&mut harness, "1 : G | б", true);
+    assert!(!black(&mut harness, NAME, offset));
+    assert!(black(&mut harness, NAME, number), "подпись «Номер:» лежит вне рамки");
+
+    press(&mut harness, Role::Tab, "Привязки");
+    let (limits, springs) = ([195.0, 153.0, 40.0, 13.0], [195.0, 229.0, 40.0, 13.0]);
+    assert!(black(&mut harness, NAME, limits) && black(&mut harness, NAME, springs), "ничего не выбрано");
+    for (n, wanted) in [(true, false), (false, false), (true, true)].into_iter().enumerate() {
+        enter(&mut harness, "Привязки: номер", &n.to_string());
+        shot(&mut harness, &format!("рамки-привязки-{n}"));
+        assert_eq!((black(&mut harness, NAME, limits), black(&mut harness, NAME, springs)), wanted, "привязка {n}");
+    }
+}
+
+#[test]
+fn the_count_of_frames_stands_beside_its_caption() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("всего-рамок");
+    let mut harness = open(&fixture.path, "frames");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Контроллеры");
+    shot(&mut harness, "всего-рамок");
+    let origin = ("Контроллеры: номер", [10.0, 32.0]);
+    assert!(black(&mut harness, origin, [10.0, 15.0, 36.0, 13.0]), "подпись «Всего:»");
+    assert!(!black(&mut harness, origin, [70.0, 37.0, 100.0, 12.0]), "рядом с полем номера пусто");
+}
+
+#[test]
+fn tab_goes_through_the_points_of_sdef() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("обход-sdef", |p| {
+        let [c, r0, r1] = [[0.0; 3]; 3];
+        p.vertices[0].skinning = mmd_format::pmx::Skinning::Sdef { bones: [0, 1], weight: 0.5, c, r0, r1 };
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Вершины");
+    enter(&mut harness, "Вершины: номер", "0");
+    press(&mut harness, Role::CheckBox, "SDEF");
+    harness.get_by_role_and_label(Role::TextInput, "SDEF C X").focus();
+    harness.run();
+    let here = |h: &Harness<'_, App>| {
+        let found = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next();
+        found.and_then(|n| n.accesskit_node().label()).unwrap_or_default()
+    };
+    let mut passed = vec![here(&harness)];
+    for _ in 0..9 {
+        harness.key_press(Key::Tab);
+        harness.run();
+        passed.push(here(&harness));
+    }
+    let points = ["C", "R0", "R1"].into_iter().flat_map(|point| ["X", "Y", "Z"].map(|axis| format!("SDEF {point} {axis}")));
+    assert_eq!(passed, points.chain(["SDEF".to_owned()]).collect::<Vec<_>>());
+}
+
+#[test]
+fn kinds_of_a_body_are_underlined_with_their_colours() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("черты-тел");
+    let mut harness = open(&fixture.path, "bodies");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Каркасы");
+    row(&mut harness, "0 : G1 | тело центра  - [ центр ]", false);
+    shot(&mut harness, "черты-тел");
+    let mut seen = Vec::new();
+    for (x, w) in [(270.0, 60.0), (362.0, 55.0), (449.0, 120.0)] {
+        let line = pixels(&mut harness, NAME, [x, 66.0, w, 2.0]);
+        assert!(line.iter().all(|p| *p == line[0]), "черта сплошная");
+        let around = [[x, 68.0, w, 2.0], [x, 48.0, w, 2.0]].map(|at| pixels(&mut harness, NAME, at));
+        assert!(around.iter().flatten().all(|p| *p != line[0]), "вокруг — обычный фон");
+        seen.push(line[0]);
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+}
+
+#[test]
+fn captions_of_a_joint_stay_from_the_last_one_shown() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("подписи-привязок", |p| {
+        p.header.version = 2.1;
+        let joint = |kind| Joint { name: "п".into(), kind, ..Joint::default() };
+        p.joints = [JointKind::Spring6Dof, JointKind::ConeTwist].map(joint).to_vec();
+    });
+    let mut harness = open(&fixture.path, "joints");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Привязки");
+    let captions = |h: &Harness<'_, App>| {
+        ["Движ.:", "Движ:", "Вращ:", "fc :", "MtA :"].map(|text| h.query_all_by_role_and_label(Role::Label, text).next().is_some())
+    };
+    assert_eq!(captions(&harness), [true, false, false, false, false]);
+    shot(&mut harness, "привязки-до-выбора");
+    enter(&mut harness, "Привязки: номер", "0");
+    assert_eq!(captions(&harness), [false, true, true, false, false]);
+    enter(&mut harness, "Привязки: номер", "1");
+    assert_eq!(captions(&harness), [false, false, false, true, true]);
+    let line = harness.get_all_by_role(Role::ListBoxOption).nth(1).unwrap().rect().center();
+    clicks(&mut harness, line, 1, Modifiers::COMMAND, eframe::egui::PointerButton::Primary);
+    assert_eq!(harness.state().selected(List::Joints), None);
+    assert_eq!(captions(&harness), [false, false, false, true, true]);
+}
+
+/// Поле, его левый край на странице и ширина.
+type Place = (Role, &'static str, f32, f32);
+
+#[test]
+fn fields_stand_where_the_old_editor_had_them() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("места-полей", with_soft_bodies);
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    // Левый край и ширина; поле имени стоит в 237, а у мягких тел — в 262.
+    let pages: [(&str, &str, f32, &[Place]); 3] = [
+        (
+            "Кости",
+            "1 : голова",
+            237.0,
+            &[(Role::TextInput, "Коэффициент", 372.0, 32.0), (Role::TextInput, "Порядок деформации", 518.0, 53.0)],
+        ),
+        (
+            "Привязки",
+            "",
+            237.0,
+            &[
+                (Role::ComboBox, "Кость для привязки", 508.0, 108.0),
+                (Role::Button, "← Позиция кости", 508.0, 109.0),
+                (Role::Button, "← Сбросить", 510.0, 107.0),
+                (Role::ComboBox, "Направление оси", 551.0, 75.0),
+            ],
+        ),
+        ("Мягкие тела", "", 262.0, &[(Role::ComboBox, "Вид мягкого тела", 517.0, 91.0), (Role::CheckBox, "Материал", 500.0, 76.0)]),
+    ];
+    for (page, line, name, fields) in pages {
+        press(&mut harness, Role::Tab, page);
+        match line {
+            "" => enter(&mut harness, &format!("{page}: номер"), "0"),
+            line => row(&mut harness, line, false),
+        }
+        shot(&mut harness, &format!("места-{page}"));
+        let left = harness.get_by_role_and_label(Role::TextInput, "Имя").rect().left() - name;
+        for (role, label, x, w) in fields {
+            let rect = harness.get_by_role_and_label(*role, label).rect();
+            // У поля ввода виден только текст: слева и справа от него по три точки.
+            let w = if *role == Role::TextInput { w - 6.0 } else { *w };
+            assert!(
+                (rect.left() - left - x).abs() < 1.5 && (rect.width() - w).abs() < 1.5,
+                "{label}: {} {}",
+                rect.left() - left,
+                rect.width()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_pasted_at_a_switch_gives_several_bones_only_the_switch() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("вставка-признака", |p| {
+        p.bones[0].flags |= BoneFlags::FIXED_AXIS;
+        p.bones[0].flags.set(BoneFlags::TAIL_IS_BONE, false);
+        p.bones[0].position = [4.0, 5.0, 6.0];
+        p.bones[1].flags |= BoneFlags::TAIL_IS_BONE;
+        p.bones[1].flags.set(BoneFlags::FIXED_AXIS, false);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    row(&mut harness, "0 : центр", false);
+    row_menu(&mut harness, "Поз.:", 0);
+    press(&mut harness, Role::Button, "Копировать");
+    row(&mut harness, "1 : голова", true);
+    let before = pmx(&harness).bones.clone();
+    for caption in ["Смещ.:", "Лимит:"] {
+        assert!(row_menu(&mut harness, caption, 0));
+        press(&mut harness, Role::Button, "Вставить вектор");
+    }
+    let now = &pmx(&harness).bones;
+    for (bone, was) in now.iter().zip(&before) {
+        assert_eq!((bone.tail_offset, bone.fixed_axis), (was.tail_offset, was.fixed_axis), "числа в модель не попали");
+        assert!(bone.flags.contains(BoneFlags::FIXED_AXIS) && !bone.flags.contains(BoneFlags::TAIL_IS_BONE));
+    }
+    assert_eq!((value(&harness, "Смещение хвоста X"), value(&harness, "Ось Z")), ("4".into(), "6".into()), "а в полях видны");
+    // Набранное в поле идёт в модель одно, без вставленных соседей.
+    let tails = before.iter().map(|b| b.tail_offset).collect::<Vec<_>>();
+    fill(&mut harness, "Смещение хвоста X", "9");
+    let now = &pmx(&harness).bones;
+    assert!(now.iter().zip(&tails).all(|(bone, was)| bone.tail_offset == [9.0, was[1], was[2]]));
+    // У другого выбора поля снова свои, а одной кости числа вставляются как обычно.
+    row(&mut harness, "0 : центр", false);
+    assert_ne!(value(&harness, "Ось Z"), "6");
+    row_menu(&mut harness, "Лимит:", 0);
+    press(&mut harness, Role::Button, "Вставить вектор");
+    assert_eq!(pmx(&harness).bones[0].fixed_axis, [4.0, 5.0, 6.0]);
 }

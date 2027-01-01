@@ -146,6 +146,7 @@ fn sized(ui: &mut Ui, origin: egui::Pos2, size: egui::Vec2, now: egui::Vec2, dra
         tag: None,
         sheet: None,
         entered: false,
+        from_menu: false,
         settled: false,
     };
     draw(&mut form);

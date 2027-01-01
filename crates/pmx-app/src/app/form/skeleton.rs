@@ -17,6 +17,27 @@ fn wrong(p: &Pmx, first: i32, second: i32) -> bool {
     matches!((place(first), place(second)), (Some(a), Some(b)) if a >= b)
 }
 
+/// Ряды, у которых вместо подписи признак кости, «Смещ.:» и «Лимит:»: признак, название правки и сами числа.
+type Flagged = (BoneFlags, &'static str, fn(&mut Bone) -> &mut [f32; 3]);
+const FLAGGED: [Flagged; 2] =
+    [(BoneFlags::TAIL_IS_BONE, "Хвост кости", |b| &mut b.tail_offset), (BoneFlags::FIXED_AXIS, "Фиксированная ось", |b| &mut b.fixed_axis)];
+
+/// Записать введённое в `n`-й из таких рядов костям `each`. Нескольким костям вставка из меню подписи раздаёт
+/// только признак первой, а сами числа остаются в полях — так было и в старом редакторе.
+fn put_flagged(doc: &mut Document, pasted: &mut [Option<[f32; 3]>; 2], n: usize, (row, from_menu): (Typed, bool), each: &[usize]) {
+    let (flag, label, numbers) = FLAGGED[n];
+    if let (true, [first, _, ..]) = (from_menu, each) {
+        let mut first = doc.pmx().bones[*first].clone();
+        let on = first.flags.contains(flag);
+        row.put(pasted[n].get_or_insert(*numbers(&mut first)));
+        return doc.edit("Свойства кости", S, |p| each.iter().for_each(|i| p.bones[*i].flags.set(flag, on)));
+    }
+    if let Some(shown) = &mut pasted[n] {
+        row.put(shown);
+    }
+    doc.edit(label, S, |p| each.iter().for_each(|i| row.put(numbers(&mut p.bones[*i]))));
+}
+
 /// Чьи пределы: имена кости IK и кости звена.
 fn limit_key(p: &Pmx, ik: usize, link: &IkLink) -> (String, String) {
     (p.bones[ik].name.clone(), item(&p.bones, link.bone).map(|b| b.name.clone()).unwrap_or_default())
@@ -95,7 +116,7 @@ pub(super) fn bone(
     }
     form.language(389.0, 13.0, &mut state.english);
     form.label(453.0, 16.0, 63.0, t!("Деформ.:"));
-    if let Some(v) = form.int(t!("Порядок деформации"), 518.0, 13.0, 50.0, b.layer) {
+    if let Some(v) = form.int(t!("Порядок деформации"), 518.0, 13.0, 53.0, b.layer) {
         doc.edit("Слой кости", S, |p| p.bones[i].layer = v);
     }
     flag(form, doc, (572.0, 11.0, 56.0), t!("За физ."), BoneFlags::AFTER_PHYSICS);
@@ -135,9 +156,11 @@ pub(super) fn bone(
     let bad = marks && b.flags.contains(BoneFlags::VISIBLE) && wrong(doc.pmx(), i as i32, b.tail_bone);
     form.part(!on || to_bone, |f| f.link_in((298.0, 116.0, 74.0), &name(doc, b.tail_bone), Tab::Bones, b.tail_bone, bad));
     form.tag = tag;
-    let row = form.row_if(!on || !to_bone, t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &b.tail_offset);
-    if let Some(row) = row {
-        doc.edit("Хвост кости", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].tail_offset)));
+    let open = !on || !to_bone;
+    let shown = state.pasted[0].unwrap_or(b.tail_offset);
+    let row = form.row_if(open, t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &shown);
+    if let Some(row) = row.filter(|_| open || each.len() > 1) {
+        put_flagged(doc, &mut state.pasted, 0, (row, form.from_menu), &each);
     }
     if form.press(374.0, 113.0, 26.0, 19.0, "<<") {
         wishes.push(Wish::BonesEach(Each::Tail));
@@ -148,8 +171,8 @@ pub(super) fn bone(
     flag(form, doc, (269.0, 176.0, 47.0), t!("Движ."), BoneFlags::INHERIT_TRANSLATION);
     let idle = form.idle;
     (form.on, form.idle) = (on && b.has_inherit(), idle);
-    form.label(324.0, 181.0, 38.0, t!("Темп:"));
-    if let Some(v) = form.num(t!("Коэффициент"), 364.0, 178.0, 40.0, b.inherit_ratio) {
+    form.label(324.0, 181.0, 46.0, t!("Темп:"));
+    if let Some(v) = form.num(t!("Коэффициент"), 372.0, 178.0, 32.0, b.inherit_ratio) {
         doc.edit("Коэффициент наследования", S, |p| p.bones[i].inherit_ratio = v);
     }
     form.label(182.0, 208.0, 44.0, t!("Родит.:"));
@@ -168,8 +191,10 @@ pub(super) fn bone(
     }
     form.tag = tag;
     let limited = !on || b.flags.contains(BoneFlags::FIXED_AXIS);
-    if let Some(row) = form.row_if(limited, t!("Ось"), &[245.0, 290.0, 335.0], 235.0, 40.0, &b.fixed_axis) {
-        doc.edit("Фиксированная ось", S, |p| each.iter().for_each(|i| row.put(&mut p.bones[*i].fixed_axis)));
+    let shown = state.pasted[1].unwrap_or(b.fixed_axis);
+    let row = form.row_if(limited, t!("Ось"), &[245.0, 290.0, 335.0], 235.0, 40.0, &shown);
+    if let Some(row) = row.filter(|_| limited || each.len() > 1) {
+        put_flagged(doc, &mut state.pasted, 1, (row, form.from_menu), &each);
     }
     flag(form, doc, (174.0, 261.0, 68.0), t!("Локал. ось"), BoneFlags::LOCAL_AXES);
     if form.press(217.0, 285.0, 24.0, 19.0, ">") {
@@ -279,13 +304,15 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         many: chosen.len() > 1,
     };
     let mut asked = state.asked.take();
+    // Звенья правят только у единственной выбранной кости: у нескольких список закрыт вместе с меню.
+    let open = form.idle || single;
     let copied = copied(state, &[List::Bones]).filter(|_| on);
     let mut can = able(&[], copied.is_some(), !chosen.is_empty());
     can.retain(|a| *a != RowAct::Numbers);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::IK_MENU, &can, &mut asked);
     let rect = form.at(416.0, 149.0, 91.0, 112.0);
-    (form.c.right, form.c.drag, form.c.bare) = (Right::Keep, Drag::Range(state.row.anchor()), true);
-    let picked = form.c.list(t!("Звенья IK"), rect, &rows, Some(&mut menu));
+    (form.c.right, form.c.drag, form.c.bare, form.c.dim) = (Right::Keep, Drag::Range(state.row.anchor()), true, !open);
+    let picked = form.c.list(t!("Звенья IK"), rect, &rows, if open { Some(&mut menu) } else { None });
     if let Some(n) = form.c.doubled.take() {
         form.jump = usize::try_from(links[n].bone).ok().map(|b| (Tab::Bones, b));
     }
@@ -293,7 +320,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         pick_from(&mut state.row, form.c.dragged.take(), n, links.len(), modifiers);
         state.focus = Focus::Rows;
     }
-    match asked.filter(|a| on && can.contains(a)) {
+    match asked.filter(|a| on && open && can.contains(a)) {
         Some(RowAct::Do(action)) => {
             let order = reorder(links.len(), &state.row.all(), action);
             doc.edit("Звенья IK", S, |p| p.bones[i].ik.links = order.iter().map(|n| links[*n]).collect());
@@ -513,7 +540,6 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     }
     let main = state.row.primary();
     form.part(!on || single, |form| offset_fields(form, doc, state, i, &m.offsets, wishes));
-    form.on = on && single;
     form.label(180.0, 80.0, 60.0, t!("Номер:"));
     let text = |n: usize| offset_text(doc.pmx(), &m.offsets, n);
     let rows = Rows {
@@ -548,7 +574,6 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
         state.focus = Focus::Rows;
     }
-    let on = form.on;
     match asked.filter(|a| on && can.contains(a)) {
         // Копировать нечего.
         Some(RowAct::Do(ListAction::Duplicate) | RowAct::Numbers) if state.row.len() == 0 => {}
@@ -735,6 +760,9 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     // Лишняя ширина делится поровну между двумя списками.
     let (dx, half) = (form.dx, (form.dx * 0.5).round());
     form.dx = half;
+    // Над обоими списками свои подписи; у второго от неё осталось одно двоеточие.
+    form.write(form.c.at(10.0, 15.0, 65.0, 12.0), t!("Всего:"), Align2::LEFT_CENTER, 11.5);
+    form.label(204.0, 15.0, 53.0, " :");
     form.label(210.0, 43.0, 38.0, t!("Имя:"));
     let english = state.english;
     if let Some(v) = form.part(!f.special, |form| form.title(251.0, 40.0, 118.0 + half, &f.name, &f.name_en, english)) {
