@@ -32,6 +32,8 @@ pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui
 struct Shown {
     sections: Sections,
     only: Option<usize>,
+    /// Строки, которые правили поштучно; пусто — правили весь список.
+    rows: Option<Vec<usize>>,
     /// Длины списков до этого и прежние грани, если меняются они.
     counts: [usize; 7],
     faces: Vec<u32>,
@@ -58,7 +60,13 @@ impl Shown {
         // После правки всей модели старый редактор вкладку не менял.
         let step = doc.steps().nth(at).filter(|step| !step.whole)?;
         let faces = if step.sections.contains(Sections::FACES) { doc.pmx().faces.clone() } else { Vec::new() };
-        Some(Self { sections: step.sections, only: step.touched.only, counts: step_counts(doc.pmx()), faces })
+        Some(Self {
+            sections: step.sections,
+            only: step.touched.only,
+            rows: step.rows.map(<[usize]>::to_vec),
+            counts: step_counts(doc.pmx()),
+            faces,
+        })
     }
 
     /// Какую вкладку открыть в уже изменённой модели и какую строку в ней выбрать.
@@ -803,29 +811,32 @@ impl App {
         }
     }
 
-    /// Открыть вкладку того, что изменила отмена. Один объект выбирается; в списке, где строк стало
-    /// больше или меньше, остаётся прежняя строка.
+    /// Открыть вкладку того, что изменила отмена. Объекты, которые правили поштучно, добавляются к выбранным,
+    /// а из рамок остаётся только последняя; после правки всего списка остаётся первая из выбранных строк.
     fn show_step(&mut self, step: Shown, forward: bool) {
         let Some(p) = self.document().map(Document::pmx) else { return };
         let Some((tab, one)) = step.place(p, forward) else { return };
-        let resized =
-            STEP_LISTS.iter().zip(step.counts).any(|((_, t), before)| *t == tab && tab.list().is_some_and(|l| l.len(p) != before));
         self.open_tab(tab);
         self.reveal = true;
-        // Если изменённый объект уже среди выбранных, остаются выбранными все.
+        // Списки вершин и граней к выбранному не добавляют; если изменённое уже среди выбранных, остаются все.
         match (tab, one) {
             (Tab::Faces, Some(face)) if !self.form.faces.contains(face) => self.form.faces.set(Some(face)),
             (Tab::Vertices, Some(v)) if !self.form.vertices.contains(v) => self.form.vertices.set(Some(v)),
             _ => {}
         }
         let Some(list) = tab.list() else { return };
-        self.in_list(|a| match one {
-            Some(row) if !a.selected_all(list).contains(&row) => a.select(list, Some(row)),
-            None if resized => {
-                let first = a.selected_all(list).first().copied();
-                a.select(list, first);
+        let rows = step.rows.unwrap_or_else(|| one.into_iter().collect());
+        self.in_list(|a| {
+            let mut chosen = a.selected_all(list);
+            match (rows.last(), list) {
+                (None, _) => chosen.truncate(1),
+                (Some(last), List::Frames) => chosen = vec![*last],
+                _ => {
+                    chosen.retain(|n| !rows.contains(n));
+                    chosen.extend(rows);
+                }
             }
-            _ => {}
+            a.select_many(list, &chosen);
         });
     }
 

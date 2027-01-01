@@ -583,7 +583,11 @@ impl App {
         {
             let to = model.selection.material.all();
             let sections = Sections::MATERIALS.union(Sections::TEXTURES);
+            let before = model.doc.revision();
             model.doc.edit("Вставить свойства материала", sections, |p| material_text::paste(p, text, &to));
+            if model.doc.revision() != before {
+                model.doc.mark_rows(to);
+            }
             // Старый редактор оставлял выбранным только первый.
             model.selection.material.set(Some(first));
         }

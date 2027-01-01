@@ -112,6 +112,8 @@ pub struct Step<'a> {
     /// Разделы, которые шаг изменил.
     pub sections: Sections,
     pub touched: &'a Touched,
+    /// Какие строки правили поштучно; пусто — правили список целиком, `None` — неизвестно.
+    pub rows: Option<&'a [usize]>,
     /// Правка бралась за всю модель сразу, а не за один из её списков.
     pub whole: bool,
     /// Состояние после этого шага записано в файл.
@@ -190,6 +192,7 @@ impl Document {
                 merge_key: key,
                 at: SystemTime::now(),
                 touched: Touched { name: String::new(), count: 1, only: None },
+                rows: None,
                 whole: false,
                 anchors: Some(old),
             });
@@ -333,6 +336,14 @@ impl Document {
         self.changes |= changed;
     }
 
+    /// Запомнить, что последняя правка досталась каждой из строк `rows` по отдельности. Без строк — что правили
+    /// весь список. Прежний вид по этому решает, что выбрать после отмены.
+    pub fn mark_rows(&mut self, rows: Vec<usize>) {
+        if let Some(entry) = self.undo.last_mut().filter(|e| self.redo.is_empty() && e.revision_after == self.revision) {
+            entry.rows = Some(rows);
+        }
+    }
+
     /// Закончить серию сливаемых правок: следующая начнёт новый шаг истории.
     pub fn seal(&mut self) {
         self.merge = None;
@@ -372,6 +383,7 @@ impl Document {
             merge_key,
             at: SystemTime::now(),
             touched,
+            rows: None,
             whole: sections.contains(Sections::ALL),
             anchors: old_anchors,
         });
@@ -451,6 +463,7 @@ impl Document {
             at: e.at,
             sections: e.sections(),
             touched: &e.touched,
+            rows: e.rows.as_deref(),
             whole: e.whole,
             saved: e.revision_after == self.saved_revision,
         })

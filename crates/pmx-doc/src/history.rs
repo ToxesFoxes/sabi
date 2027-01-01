@@ -14,6 +14,8 @@ pub(crate) struct Entry {
     pub merge_key: Option<u64>,
     pub at: SystemTime,
     pub touched: Touched,
+    /// Строки списка, которые шаг правил поштучно: см. `Document::mark_rows`.
+    pub rows: Option<Vec<usize>>,
     /// Правка бралась за всю модель сразу.
     pub whole: bool,
     /// Прежние анкеры, если шаг их изменил.

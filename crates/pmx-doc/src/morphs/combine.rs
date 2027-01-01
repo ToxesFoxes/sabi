@@ -110,7 +110,8 @@ pub fn join(pmx: &mut Pmx, morphs: &[usize], sum: bool, classic: bool) -> usize 
                         toon: each(a.toon, b.toon, &times),
                     };
                 };
-                // Умножение и сложение одного материала — разные строки.
+                // Умножение и сложение одного материала — разные строки и с `classic`: PMX Editor сводил их в одну,
+                // и «×3» с «+4» превращалось в «×7», а без сложения вторая строка пропадала.
                 merge(into, more, |o| (o.material, o.op), sum.then_some(&plus));
             }
             _ => {}
@@ -351,6 +352,31 @@ mod tests {
         assert_eq!(joined(false, true), MorphOffsets::Impulse(vec![push(true, 1.0)]), "вторая строка отброшена");
         for sum in [true, false] {
             assert_eq!(joined(sum, false), MorphOffsets::Impulse(vec![push(true, 1.0), push(false, 2.0)]));
+        }
+    }
+
+    #[test]
+    fn multiplying_and_adding_rows_of_one_material_stay_apart() {
+        let tint = |op, v: f32| MaterialOffset {
+            material: 2,
+            op,
+            diffuse: [v; 4],
+            specular: [v; 3],
+            specular_power: v,
+            ambient: [v; 3],
+            edge_color: [v; 4],
+            edge_size: v,
+            texture: [v; 4],
+            sphere: [v; 4],
+            toon: [v; 4],
+        };
+        let (times, plus) = (tint(MaterialOp::Multiply, 3.0), tint(MaterialOp::Add, 4.0));
+        for (sum, classic) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut pmx = face();
+            pmx.morphs[0].offsets = MorphOffsets::Material(vec![times]);
+            pmx.morphs[1].offsets = MorphOffsets::Material(vec![plus]);
+            assert_eq!(join(&mut pmx, &[0, 1], sum, classic), 1);
+            assert_eq!(pmx.morphs[0].offsets, MorphOffsets::Material(vec![times, plus]));
         }
     }
 

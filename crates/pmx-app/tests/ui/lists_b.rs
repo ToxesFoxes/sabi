@@ -599,6 +599,8 @@ fn buttons_and_pasted_rows_even_out_every_chosen_joint() {
     press(&mut harness, Role::Button, "← Позиция кости");
     assert_eq!(places(&harness), [[1.0, 2.0, 3.0]; 2]);
     undo(&mut harness);
+    // Отменённая кнопка оставляет выбранной только первую строку.
+    command_key(&mut harness, Key::A);
 
     // Ряд из меню подписи — всем целиком, хотя у первой привязки он такой и был.
     for title in ["Копировать", "Вставить вектор"] {
@@ -1781,4 +1783,177 @@ fn several_frames_below_a_system_one_keep_the_up_item_black() {
     row(&mut harness, "1 : [表情]", true);
     menu(&mut harness, "3 : б");
     assert!(!enabled(&harness, "Поднять"), "среди выбранных системная");
+}
+
+/// Какие строки выбраны в списке открытой вкладки прежнего вида, по порядку.
+fn chosen_rows(harness: &Harness<'_, App>) -> Vec<String> {
+    let rows = harness.query_all(egui_kittest::kittest::By::new().role(Role::ListBoxOption));
+    let rows = rows.filter(|n| n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True));
+    rows.filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+#[test]
+fn undone_rows_join_the_choice() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отмена-добавляет", |p| {
+        for name in ["рука", "кисть"] {
+            p.bones.push(Bone { name: name.into(), ..Bone::default() });
+        }
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    // Одна кость.
+    row(&mut harness, "1 : голова", false);
+    fill(&mut harness, "Позиция Y", "9");
+    row(&mut harness, "3 : кисть", false);
+    command_key(&mut harness, Key::Z);
+    assert_eq!(chosen_rows(&harness), ["1 : голова", "3 : кисть"]);
+
+    // Поле раздаёт число нескольким, и каждая кость — своя правка, даже если у неё число прежнее.
+    row(&mut harness, "0 : центр", false);
+    row(&mut harness, "2 : рука", true);
+    fill(&mut harness, "Родитель", "1");
+    row(&mut harness, "3 : кисть", false);
+    command_key(&mut harness, Key::Z);
+    assert_eq!(chosen_rows(&harness), ["0 : центр", "2 : рука", "3 : кисть"]);
+    row(&mut harness, "3 : кисть", false);
+    command_key(&mut harness, Key::Y);
+    assert_eq!(chosen_rows(&harness), ["0 : центр", "2 : рука", "3 : кисть"]);
+
+    // Переключатель тоже достаётся каждой.
+    row(&mut harness, "0 : центр", false);
+    row(&mut harness, "1 : голова", true);
+    press(&mut harness, Role::Button, "За физ.");
+    row(&mut harness, "3 : кисть", false);
+    command_key(&mut harness, Key::Z);
+    assert_eq!(chosen_rows(&harness), ["0 : центр", "1 : голова", "3 : кисть"]);
+}
+
+#[test]
+fn an_undone_button_leaves_the_first_chosen_row() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отмена-кнопки", |p| {
+        let mut more = p.joints[0].clone();
+        more.linear_upper = [3.0; 3];
+        for name in ["второе", "третье"] {
+            more.name = name.into();
+            p.joints.push(more.clone());
+        }
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Привязки");
+    enter(&mut harness, "Привязки: номер", "1");
+    command_key(&mut harness, Key::A);
+    press(&mut harness, Role::Button, "Сбросить ↑");
+    assert_eq!(pmx(&harness).joints[1].linear_upper, [0.0; 3]);
+    assert_eq!(chosen_rows(&harness).len(), 3);
+    command_key(&mut harness, Key::Z);
+    assert_eq!(pmx(&harness).joints[1].linear_upper, [3.0; 3]);
+    assert_eq!(chosen_rows(&harness).len(), 1, "список перечитан: осталась первая строка");
+    assert_eq!(harness.state().selected_all(List::Joints), [0]);
+}
+
+#[test]
+fn undone_frames_leave_the_last_one_alone() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("отмена-рамок", |p| with_frames(p, &["один", "два", "три"]));
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Контроллеры");
+    let count = pmx(&harness).display_frames.len();
+    let label = |h: &Harness<'_, App>, n: usize| {
+        let rows = h.query_all(egui_kittest::kittest::By::new().role(Role::ListBoxOption));
+        rows.filter_map(|r| r.accesskit_node().label()).find(|l| l.starts_with(&format!("{n} "))).unwrap()
+    };
+    let [a, b, c] = [3, 2, 1].map(|back| label(&harness, count - back));
+    row(&mut harness, &a, false);
+    row(&mut harness, &b, true);
+    fill(&mut harness, "Имя", "новая");
+    row(&mut harness, &c, false);
+    command_key(&mut harness, Key::Z);
+    assert_eq!(harness.state().selected_all(List::Frames), [count - 2]);
+}
+
+#[test]
+fn tab_goes_through_the_opened_settings_of_a_soft_body() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("обход-мягких", |p| {
+        p.header.version = 2.1;
+        pmx_doc::softbody::create(p, 0, pmx_doc::softbody::Preset::Cloth);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Мягкие тела");
+    enter(&mut harness, "Мягкие тела: номер", "0");
+    press(&mut harness, Role::Button, "Ещё ↓");
+    shot(&mut harness, "обход-мягких");
+
+    // Поля с текстом держат фокус сами, а дорожка видна по тому, что слушается стрелок.
+    let here = |h: &Harness<'_, App>| {
+        let found = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next();
+        found.and_then(|n| n.accesskit_node().label()).unwrap_or_else(|| "-".to_owned())
+    };
+    let tab = |h: &mut Harness<'_, App>| {
+        h.key_press(Key::Tab);
+        h.run();
+        here(h)
+    };
+    harness.get_by_role_and_label(Role::TextInput, "Длина связи").focus();
+    harness.run();
+    let sliders =
+        ["VCF", "DP", "DG", "LF", "PR", "VC", "DF", "MT", "CHR", "KHR", "SHR", "AHR", "V_IT", "P_IT", "D_IT", "LST", "AST", "VST"];
+    // Список «Aero» и дорожки фокуса не держат; кластеры закрыты, и Tab их пропускает.
+    let mut wanted = vec!["-".to_owned(), "Пересечение ссылок".to_owned()];
+    wanted.extend(sliders.iter().flat_map(|name| ["-".to_owned(), (*name).to_owned()]));
+    wanted.extend(["Сброс", "Вкл. отраж"].map(str::to_owned));
+    let passed: Vec<String> = wanted.iter().map(|_| tab(&mut harness)).collect();
+    assert_eq!(passed, wanted);
+
+    // Стрелки на дорожке двигают её на одно деление, PageDown — на пять.
+    let before = pmx(&harness).soft_bodies[0].clone();
+    harness.get_by_role_and_label(Role::TextInput, "AHR").focus();
+    harness.run();
+    assert_eq!(tab(&mut harness), "-");
+    for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft, Key::PageDown] {
+        harness.key_press(key);
+        harness.run();
+    }
+    let after = &pmx(&harness).soft_bodies[0];
+    assert_eq!((after.v_it, after.ahr), ((before.v_it + 1).clamp(0, 10).saturating_add(5).min(10), before.ahr));
+
+    // С открытыми кластерами обходятся и они; панель начинается сразу после кнопки «Ещё».
+    press(&mut harness, Role::Button, "Вкл. отраж");
+    harness.get_by_role_and_label(Role::Button, "↑Закрыть").focus();
+    harness.run();
+    let passed: Vec<String> = (0..4).map(|_| tab(&mut harness)).collect();
+    assert_eq!(passed, ["B-Link", "Длина связи", "Кластер", "Число кластеров"]);
+    harness.get_by_role_and_label(Role::TextInput, "AHR").focus();
+    harness.run();
+    let passed: Vec<String> = (0..4).map(|_| tab(&mut harness)).collect();
+    assert_eq!(passed, ["-", "SRHR_CL", "-", "SKHR_CL"]);
+}
+
+#[test]
+fn ticks_of_the_frame_page_and_pin_buttons_stand_as_in_the_old_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("места-мелочей", |p| {
+        with_frames(p, &["один"]);
+        with_soft_bodies(p);
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    press(&mut harness, Role::Tab, "Контроллеры");
+    let left = |h: &Harness<'_, App>, role, label: &str| {
+        let r = h.get_by_role_and_label(role, label).rect();
+        (r.left(), r.width())
+    };
+    let (hidden, off) = (left(&harness, Role::CheckBox, "Скрытая"), left(&harness, Role::CheckBox, "Отключена"));
+    assert_eq!((off.0 - hidden.0, hidden.1, off.1), (66.0, 70.0, 82.0));
+    shot(&mut harness, "места-рамок");
+    press(&mut harness, Role::Tab, "Мягкие тела");
+    enter(&mut harness, "Мягкие тела: номер", "0");
+    let (clear, choose) = (left(&harness, Role::Button, "Сброс"), left(&harness, Role::Button, "Выбор"));
+    assert_eq!((clear.1, choose.0 - clear.0, choose.1), (60.0, 60.0, 55.0), "вплотную");
+    shot(&mut harness, "места-мягких");
 }

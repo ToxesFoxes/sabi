@@ -377,6 +377,8 @@ pub(super) struct Form<'a> {
     from_menu: bool,
     /// Правку уже сделали у каждого из выбранных по-своему: переносить её с первого нельзя.
     settled: bool,
+    /// Поле морфа или рамки, которое правит все выбранные; остальное на их страницах меняет только первый.
+    shared: bool,
 }
 
 /// Поле с числом в ряду: название, место, значение и можно ли его править.
@@ -1317,6 +1319,7 @@ impl App {
             entered: false,
             from_menu: false,
             settled: false,
+            shared: !matches!(tab, Tab::Morphs | Tab::Frames),
         };
         let focused = form.c.ui.memory(|m| m.focused());
         let state = &mut self.form;
@@ -1376,6 +1379,10 @@ impl App {
                 spread::spread(p, &before, index, &others);
                 spread::spread_classic(p, &before, index, &others);
             });
+        }
+        // Поля меняют выбранные строки поштучно, а кнопки — список целиком: после отмены выбор у них разный.
+        if model.doc.revision() != revision && form.shared && !others.is_empty() {
+            model.doc.mark_rows(if form.settled { Vec::new() } else { self.form.chosen.clone() });
         }
         self.form.revision = model.doc.revision();
         self.form.names.insert(tab, self.form.english);

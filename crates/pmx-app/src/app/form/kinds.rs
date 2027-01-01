@@ -279,7 +279,7 @@ impl App {
         if let (true, Some((_, kind))) = (ok, TYPES.get(chosen)) {
             self.in_list(|a| {
                 let bones = a.selected_all(List::Bones);
-                a.edit("Тип кости", Sections::BONES, |p| bone_kind::convert(p, &bones, *kind));
+                a.edit_rows("Тип кости", |p| bone_kind::convert(p, &bones, *kind), bones.clone());
                 // Выбранной остаётся только первая.
                 if let Some(model) = &mut a.model {
                     model.selection.bone.set(bones.first().copied());
@@ -319,9 +319,21 @@ impl App {
         }
     }
 
+    /// Изменить кости и запомнить, какие из них правились поштучно.
+    fn edit_rows<R>(&mut self, label: &str, apply: impl FnOnce(&mut Pmx) -> R, rows: Vec<usize>) {
+        let Some(model) = &mut self.model else { return };
+        let before = model.doc.revision();
+        model.doc.edit(label, Sections::BONES, apply);
+        if model.doc.revision() != before {
+            model.doc.mark_rows(rows);
+        }
+    }
+
     fn each_bone(&mut self, what: Each) {
         use mmd_format::pmx::BoneFlags;
         let bones = self.selected_all(List::Bones);
+        // Одной кости шаг — её собственный, у нескольких правился весь список.
+        let rows = if let [bone] = bones[..] { vec![bone] } else { Vec::new() };
         match what {
             Each::Tail => {
                 let Some(p) = self.document().map(|d| d.pmx()) else { return };
@@ -329,15 +341,16 @@ impl App {
                 if found.iter().any(|(_, child)| child.is_err()) {
                     self.result(t!("Есть кости с несколькими потомками: им хвост нужно указать самому"));
                 }
-                self.edit("Хвост кости", Sections::BONES, |p| {
+                let join = |p: &mut Pmx| {
                     for (bone, child) in found.iter().filter_map(|(b, c)| Some((*b, c.ok().flatten()?))) {
                         p.bones[bone].tail_bone = child as i32;
                         p.bones[bone].flags.set(BoneFlags::TAIL_IS_BONE, true);
                     }
-                });
+                };
+                self.edit_rows("Хвост кости", join, rows);
             }
-            Each::Axis => drop(self.edit("Фиксированная ось", Sections::BONES, |p| pmx_doc::ops::classic::fix_axis(p, &bones))),
-            Each::Local => drop(self.edit("Локальные оси", Sections::BONES, |p| pmx_doc::ops::skeleton::set_local_axes(p, &bones))),
+            Each::Axis => self.edit_rows("Фиксированная ось", |p| pmx_doc::ops::classic::fix_axis(p, &bones), rows),
+            Each::Local => self.edit_rows("Локальные оси", |p| pmx_doc::ops::skeleton::set_local_axes(p, &bones), rows),
         }
     }
 
