@@ -630,3 +630,177 @@ fn the_wireframe_keeps_the_colors_of_materials() {
         assert!((40..600).contains(&red), "{additive}: {red}");
     }
 }
+
+/// Вид PMX Editor: квадрат освещён прямо, окружающий свет белый.
+fn old_settings(change: impl FnOnce(&mut pmx_render::classic::Classic)) -> FrameSettings<'static> {
+    let mut classic = pmx_render::classic::Classic { ambient: [1.0; 3], fov: 25.0, ..Default::default() };
+    change(&mut classic);
+    FrameSettings { light_direction: [0.0, 0.0, 1.0].into(), light_color: [0.5; 3], classic: Some(classic), ..settings() }
+}
+
+fn old_centre(gpu: &Headless, model: &ModelGpu, settings: &FrameSettings) -> [f32; 3] {
+    let [r, g, b, _] = centre(&gpu.render(SIZE, SIZE, &camera(), Some(model), settings).unwrap());
+    [r, g, b].map(|v| f32::from(v) / 255.0)
+}
+
+fn close(found: [f32; 3], wanted: [f32; 3]) -> bool {
+    found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.006)
+}
+
+/// Свет и блик прежнего вида: обе формулы — из шейдера PMX Editor.
+#[test]
+fn the_old_look_lights_vertices_by_its_own_formulas() {
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = quad([0.1, 0.2, 0.3]);
+    pmx.materials[0].diffuse = [0.4, 0.3, 0.2, 1.0];
+    pmx.materials[0].specular = [0.2, 0.1, 0.0];
+    let model = load(&gpu, &pmx);
+    // Свет прямой, степень блика 0: его доля — единица.
+    let mmd = old_centre(&gpu, &model, &old_settings(|_| ()));
+    assert!(close(mmd, [0.3 + 0.14 + 0.07, 0.35 + 0.07 + 0.07, 0.4 + 0.07]), "{mmd:?}");
+    let directx = old_centre(&gpu, &model, &old_settings(|c| c.shaded = true));
+    assert!(close(directx, [0.28 + 0.175 + 0.07, 0.27 + 0.15 + 0.07, 0.22 + 0.125 + 0.07]), "{directx:?}");
+    // От света отвёрнута: ни блика, ни рассеянного света.
+    let away = FrameSettings { light_direction: [0.0, 0.0, -1.0].into(), ..old_settings(|c| c.shaded = true) };
+    assert!(close(old_centre(&gpu, &model, &away), [0.15, 0.19, 0.19]), "{:?}", old_centre(&gpu, &model, &away));
+    // Рёбра красятся тем же светом.
+    let mut wired = load(&gpu, &pmx);
+    gpu.renderer.set_wire(&gpu.device, &mut wired, &[[0, 2]]);
+    let wire = |change: fn(&mut pmx_render::classic::Classic)| {
+        let light_direction = [0.0, 0.0, -1.0].into();
+        let s = FrameSettings {
+            show_wire: true,
+            hide_surface: true,
+            wire_color: [0.2, 0.2, 0.2, 1.0],
+            light_direction,
+            ..old_settings(change)
+        };
+        gpu.render(SIZE, SIZE, &camera(), Some(&wired), &s).unwrap().iter().step_by(4).copied().max().unwrap()
+    };
+    assert!(wire(|_| ()).abs_diff(94) < 3, "{}", wire(|_| ()));
+    assert!(wire(|c| c.shaded = true).abs_diff(38) < 3, "{}", wire(|c| c.shaded = true));
+}
+
+/// Режим «Плоский»: цвет один на грань, у первой её вершины.
+#[test]
+fn the_flat_mode_paints_a_face_with_its_first_vertex() {
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = quad([0.0; 3]);
+    pmx.materials[0].diffuse = [1.0; 4];
+    pmx.vertices[1..].iter_mut().for_each(|v| v.normal = [0.0, 0.0, 1.0]);
+    let model = load(&gpu, &pmx);
+    let tones = |flat| {
+        let pixels = gpu.render(SIZE, SIZE, &camera(), Some(&model), &old_settings(|c| (c.shaded, c.flat) = (true, flat))).unwrap();
+        let inner = (28..36).flat_map(|y| (28..36).map(move |x| (y * SIZE as usize + x) * 4));
+        inner.map(|i| pixels[i]).collect::<std::collections::BTreeSet<u8>>()
+    };
+    assert!(tones(false).len() > 4, "{:?}", tones(false));
+    assert_eq!(tones(true).len(), 1, "обе грани начинаются с вершины 0: {:?}", tones(true));
+    assert!(tones(true).first() > tones(false).last());
+}
+
+/// Toon: «Тип 2» берёт квадрат места на картинке, а по горизонтали служит развёртка.
+#[test]
+fn the_second_toon_type_squares_the_ramp() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("pmx-render-toon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Красный растёт сверху вниз, зелёный — слева направо.
+    let ramp: Vec<u8> = (0..=255u8).flat_map(|y| (0..=255u8).flat_map(move |x| [y, x, 255, 255])).collect();
+    image::save_buffer(dir.join("toon.png"), &ramp, 256, 256, image::ColorType::Rgba8).unwrap();
+    let mut pmx = quad([1.0; 3]);
+    pmx.textures.push("toon.png".into());
+    pmx.materials[0].toon = Toon::Texture(0);
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Свет сбоку: косинус ноль, место на картинке — середина.
+    let shot = |change: fn(&mut pmx_render::classic::Classic)| {
+        old_centre(&gpu, &model, &FrameSettings { light_direction: [1.0, 0.0, 0.0].into(), ..old_settings(change) })
+    };
+    let near = |found: [f32; 3], wanted: [f32; 3]| found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.03);
+    assert!(near(shot(|_| ()), [0.5, 0.5, 1.0]), "{:?}", shot(|_| ()));
+    assert!(near(shot(|c| c.steep_toon = true), [0.25, 0.5, 1.0]), "{:?}", shot(|c| c.steep_toon = true));
+    assert!(near(shot(|c| c.no_toon = true), [1.0; 3]), "{:?}", shot(|c| c.no_toon = true));
+}
+
+/// Контур прежнего вида имеет толщину в пространстве: вблизи он шире, вдали тоньше, угол обзора её растягивает.
+#[test]
+fn the_old_outline_grows_as_the_camera_comes_closer() {
+    let Some(gpu) = gpu() else { return };
+    let mut pmx = outlined();
+    // Оболочка отходит назад, за саму модель.
+    pmx.vertices.iter_mut().for_each(|v| v.normal[2] = 1.0);
+    let model = load(&gpu, &pmx);
+    let width = |distance: f32, flat: bool, change: fn(&mut FrameSettings)| {
+        let mut camera = Camera { target: [5.0, 5.0, 0.0].into(), distance, fov_y: 25f32.to_radians(), ..Camera::default() };
+        camera.set_flat_classic(flat, 25.0);
+        let mut s = old_settings(|_| ());
+        change(&mut s);
+        let pixels = gpu.render(512, 512, &camera, Some(&model), &s).unwrap();
+        // Сглаженные края складываются в доли точки.
+        pixels[256 * 512 * 4..257 * 512 * 4].chunks(4).map(|p| f32::from(p[1]) / 255.0 * f32::from(u8::from(p[1] > p[0]))).sum::<f32>()
+    };
+    let wanted = |distance: f32| 3.0 * 0.015 * (0.1 * distance).sqrt() * 512.0 / (2.0 * distance * 12.5f32.to_radians().tan());
+    for distance in [12.0, 30.0, 42.0] {
+        let found = width(distance, false, |_| ());
+        assert!((found - wanted(distance)).abs() < 0.8, "{distance}: {found} вместо {}", wanted(distance));
+    }
+    let flat = width(30.0, true, |_| ());
+    assert!((flat - wanted(30.0)).abs() < 0.8, "без перспективы: {flat}");
+    assert!(width(30.0, false, |s| s.edge_scale = 4.0) > 10.0);
+    // Раскраска вместо поверхности контура не отменяет.
+    assert!(width(30.0, false, |s| s.hide_surface = true) > 2.0);
+    if gpu.device.features().contains(wgpu::Features::POLYGON_MODE_LINE) {
+        let wire = width(30.0, false, |s| {
+            (s.hide_surface, s.edge_scale) = (true, 8.0);
+            s.classic.as_mut().unwrap().colored_wire = true;
+        });
+        assert!((0.3..3.0).contains(&wire), "у цветной сетки контур — только рёбра: {wire}");
+    }
+}
+
+/// Собственная тень: чем ярче свет, тем она темнее; без toon убавляется яркость, с ним цвет идёт к его низу.
+#[test]
+fn the_old_shadow_depends_on_the_light() {
+    let Some(mut gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("pmx-render-old-shade-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::save_buffer(dir.join("toon.png"), &[255, 255, 255, 255, 128, 128, 128, 255], 1, 2, image::ColorType::Rgba8).unwrap();
+    let mut pmx = quad([0.43, 0.33, 0.23]);
+    // Область тени считается по костям.
+    pmx.bones.push(mmd_format::pmx::Bone::default());
+    pmx.textures.push("toon.png".into());
+    pmx.materials[0].toon = Toon::Texture(0);
+    pmx.materials[0].flags = MaterialFlags::RECEIVE_SHADOW;
+    let first = pmx.vertices.len() as u32;
+    for v in pmx.vertices.clone() {
+        let [x, y, _] = v.position;
+        pmx.vertices.push(Vertex { position: [x * 0.5 + 6.0, y, -6.0], ..v });
+    }
+    pmx.faces.extend([0, 1, 2, 0, 2, 3].map(|v| v + first));
+    pmx.materials.push(Material { flags: MaterialFlags::CAST_SHADOW, ..pmx.materials[0].clone() });
+    let model = gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(&pmx, &dir, &PrepareOptions::default()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let look = pmx_render::ShadowLook { size: 1024, blur: false, spread: 0.0, own: 0.4, floor: 0.7, margin: 0.003, region: None };
+    let mut target = pmx_render::RenderTarget::new(&gpu.device, SIZE, SIZE);
+    gpu.renderer.prepare_shadow(&gpu.device, &mut target, &look);
+    let shot = |light: f32, no_toon: bool, self_shadow: bool| {
+        let s = old_settings(|c| (c.shadow, c.no_toon) = (Some(look), no_toon));
+        let s = FrameSettings { light_direction: [-1.0, 0.0, 1.0].into(), light_color: [light; 3], self_shadow, ..s };
+        let pixels = pmx_render::read_back(&gpu.device, &gpu.queue, &target, |encoder| {
+            gpu.renderer.render(&gpu.queue, encoder, &target, &camera(), Some(&model), &s);
+        });
+        let [r, g, b, _] = centre(&pixels.unwrap());
+        [r, g, b].map(|v| f32::from(v) / 255.0)
+    };
+    let open = [0.5, 0.4, 0.3];
+    assert!(close(shot(0.5, true, false), open), "{:?}", shot(0.5, true, false));
+    for light in [0.25, 0.5, 1.0] {
+        let k = 0.4 * light;
+        let gray = 0.299 * open[0] + 0.587 * open[1] + 0.114 * open[2];
+        let plain = shot(light, true, true);
+        assert!(close(plain, open.map(|c| c - gray * k)), "{light}: {plain:?}");
+        let tooned = shot(light, false, true);
+        assert!(close(tooned, open.map(|c| c * (1.0 - 4.0 * k * 127.0 / 255.0))), "{light}: {tooned:?}");
+    }
+}

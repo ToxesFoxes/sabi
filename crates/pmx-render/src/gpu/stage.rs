@@ -219,6 +219,7 @@ impl Renderer {
             ambient: [1.0; 4],
             shade: [0.0; 4],
             soft: [0.0, 0.0, frame.sun.map_or(0.0, |s| f32::from(s.kind)), 0.0],
+            old: [0.0; 4],
         };
         let floor = floor_depth(frame.lens.view_projection());
         queue.write_buffer(&self.globals_buffer, 0, bytemuck_bytes(&globals(floor.extend(0.0).into())));

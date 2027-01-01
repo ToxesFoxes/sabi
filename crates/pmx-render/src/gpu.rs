@@ -78,6 +78,8 @@ struct Globals {
     shade: [f32; 4],
     /// Шаг между точками карты теней при размытии.
     soft: [f32; 4],
+    /// Прежний вид: цвет один на грань; освещение «DirectX»; toon «Тип 2»; толщина контура.
+    old: [f32; 4],
 }
 
 fn bytemuck_bytes(globals: &Globals) -> &[u8] {
@@ -448,6 +450,8 @@ pub struct Renderer {
     /// Каркас сцены: обычный и у моделей, чей цвет складывается. `None` — видеокарта так не умеет.
     painted_wires: Option<[Surface; 2]>,
     edge: wgpu::RenderPipeline,
+    /// Он же одними рёбрами: для цветной сетки прежнего вида. Не всякая видеокарта так умеет.
+    hollow_edge: Option<wgpu::RenderPipeline>,
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
     heat: wgpu::RenderPipeline,
@@ -703,20 +707,24 @@ impl Renderer {
         let hollow = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let painted_wires = hollow.then(|| [surface(true, false, true), surface(true, true, true)]);
         let (surface, flat, additive) = (surface(true, false, false), surface(false, false, false), surface(true, true, false));
-        let edge = pipeline(Spec {
-            label: "контур",
-            layout: &mesh_layout,
-            vertex: "vs_edge",
-            fragment: "fs_edge",
-            buffers: &mesh_buffers,
-            topology: triangles,
-            cull: Some(wgpu::Face::Front),
-            depth_test: true,
-            additive: false,
-            once: false,
-            wipe: false,
-            hollow: false,
-        });
+        let edge = |label, hollow| {
+            pipeline(Spec {
+                label,
+                layout: &mesh_layout,
+                vertex: "vs_edge",
+                fragment: "fs_edge",
+                buffers: &mesh_buffers,
+                topology: triangles,
+                cull: Some(wgpu::Face::Front),
+                depth_test: true,
+                additive: false,
+                once: false,
+                wipe: false,
+                hollow,
+            })
+        };
+        let hollow_edge = hollow.then(|| edge("контур рёбрами", true));
+        let edge = edge("контур", false);
         let line = |label, depth_test| {
             pipeline(Spec {
                 label,
@@ -1049,6 +1057,7 @@ impl Renderer {
             additive,
             painted_wires,
             edge,
+            hollow_edge,
             lines,
             lines_overlay,
             heat,
@@ -1740,8 +1749,14 @@ impl Renderer {
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
         }
 
-        if own_surface && settings.show_edges && settings.shading == Shading::Mmd && !settings.hide_surface {
-            pass.set_pipeline(&self.edge);
+        // PMX Editor обводит и раскраски вместо поверхности, а цветную сетку — такими же рёбрами.
+        let edge = match settings.classic {
+            Some(c) if c.colored_wire => self.hollow_edge.as_ref(),
+            Some(_) => Some(&self.edge),
+            None => (!settings.hide_surface).then_some(&self.edge),
+        };
+        if let Some(edge) = edge.filter(|_| own_surface && settings.show_edges && settings.shading == Shading::Mmd) {
+            pass.set_pipeline(edge);
             for (_, m, range) in parts.iter().filter(|(_, m, _)| m.edge.load(Relaxed)) {
                 pass.set_bind_group(1, &m.bind_group, &[]);
                 pass.draw_indexed(range.clone(), 0, 0..1);
@@ -2045,6 +2060,17 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         soft = [step.x, step.y, 0.0, 0.0];
         shadowed = false;
     }
+    let (mut eye, mut old) = (camera.eye(), [0.0; 4]);
+    if let Some(c) = settings.classic {
+        let on = |flag| f32::from(u8::from(flag));
+        let mut thick = settings.edge_scale;
+        if camera.is_flat() {
+            eye = camera.target + (eye - camera.target) / Camera::flat_scale(c.fov.max(1.0));
+        } else {
+            thick *= camera.fov_y.to_degrees() / 25.0;
+        }
+        old = [on(c.flat), on(c.shaded), on(c.steep_toon), thick];
+    }
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
         extra: [
@@ -2069,7 +2095,8 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         view: view.to_cols_array_2d(),
         light_dir: light.extend(0.0).into(),
         light_color: [settings.light_color[0], settings.light_color[1], settings.light_color[2], 1.0],
-        camera_pos: camera.eye().extend(1.0).into(),
+        camera_pos: eye.extend(1.0).into(),
+        old,
         viewport: [width, height, (height / 900.0).max(1.0) * settings.edge_scale, settings.shading as u8 as f32],
     }
 }

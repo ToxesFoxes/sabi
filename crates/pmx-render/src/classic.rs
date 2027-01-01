@@ -37,9 +37,17 @@ pub struct Classic {
     pub uv: bool,
     /// Анкеры (задаются `Renderer::set_volumes`).
     pub volumes: bool,
-    /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`).
+    /// Вместо поверхности — рёбра её цветом (задаются `Renderer::set_material_wire`); контур — тоже рёбрами.
     pub colored_wire: bool,
     pub no_toon: bool,
+    /// Toon «Тип 2»: светлого больше, переход резче.
+    pub steep_toon: bool,
+    /// Вместо ровного цвета MMD — обычная закраска Direct3D: чем дальше от света, тем темнее.
+    pub shaded: bool,
+    /// Цвет один на всю грань.
+    pub flat: bool,
+    /// Угол обзора в градусах: без перспективы по нему считается, где стоял бы глаз.
+    pub fov: f32,
     pub no_sphere: bool,
     /// Сетка и оси всегда позади модели.
     pub grid_behind: bool,
