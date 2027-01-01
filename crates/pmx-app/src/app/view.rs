@@ -764,7 +764,8 @@ impl App {
             }
             let (on_edge, on_line) = ((from - p).perp_dot(line) / cross, (from - p).perp_dot(edge) / cross);
             // Доля берётся на экране, без поправки на перспективу: так резал старый редактор.
-            (on_edge >= 0.0 && on_edge <= 1.0 + 1e-5 && on_line >= -1e-5 && on_line <= 1.0 + 1e-5).then_some(on_edge)
+            let past = 1.0 + 1e-5;
+            ((0.0..=past).contains(&on_edge) && (-1e-5..=past).contains(&on_line)).then_some(on_edge)
         };
         // Пока ничего не задето, шага в истории нет.
         let position = |v: u32| pmx.vertices[v as usize].position;
