@@ -981,3 +981,201 @@ fn a_press_takes_the_next_bone_and_a_box_decides_the_active_one() {
     s.end_frame(false);
     assert_eq!(state(&s), (vec![4], 4));
 }
+
+/// Кадры ключей кости.
+fn frames(s: &Studio, bone: usize) -> Vec<u32> {
+    s.lane(Channel::Bone(bone)).unwrap().frames().map(|(f, _)| f).collect()
+}
+
+fn write_bone(s: &mut Studio, bone: usize, frame: u32, position: Vec3, rotation: Quat) {
+    s.seek(frame as f32);
+    s.select_bone(bone, false);
+    s.change_bones(|b| (b.position, b.rotation) = (position, rotation));
+    s.register_bones(None);
+}
+
+#[test]
+fn every_bone_without_a_parent_takes_the_bias() {
+    let (mut s, ..) = handled();
+    for bone in [0, 1, 3] {
+        write_bone(&mut s, bone, 5, Vec3::ZERO, Quat::IDENTITY);
+    }
+    s.clear_key_selection();
+    s.select_key(&[Channel::Bone(0), Channel::Bone(1), Channel::Bone(3)], 5, false);
+    s.bias_center(Vec3::X);
+    let x = |b: usize| s.model().unwrap().bones[b].get(5).unwrap().value.position.x;
+    assert_eq!([0, 1, 3].map(x), [1.0, 0.0, 1.0]);
+}
+
+#[test]
+fn loaded_and_pasted_keys_are_fitted_to_their_bones() {
+    let (mut s, ..) = handled();
+    let (place, turn) = (Vec3::new(1.0, 2.0, 3.0), Quat::from_euler(glam::EulerRot::XYZ, 0.6, 0.4, 0.2));
+    for bone in [1, 4, 5] {
+        write_bone(&mut s, bone, 5, place, turn);
+    }
+    s.select_range(RangeKind::AllBones, 5, 5, false);
+    let fitted = |s: &Studio, frame: u32| {
+        let of = |b: usize| s.model().unwrap().bones[b].get(frame).unwrap().value;
+        assert_eq!([1, 4, 5].map(|b| of(b).position), [place, Vec3::ZERO, Vec3::ZERO], "у конца IK и скрученной места нет");
+        assert!(of(4).rotation.angle_between(turn) < 1e-3);
+        let twist = of(5).rotation;
+        assert!(twist.y.abs() + twist.z.abs() < 1e-6 && twist.x > 0.0, "{twist}");
+        assert!((twist.w - turn.w).abs() < 1e-5, "угол прежний");
+    };
+    let vmd = model_vmd(s.model().unwrap()).unwrap();
+    s.copy_keys();
+    s.seek(20.0);
+    s.paste_keys(false);
+    fitted(&s, 20);
+    let (mut t, ..) = handled();
+    t.load_vmd(&vmd);
+    fitted(&t, 0);
+    // Ключ, что уже стоял, своё место сохраняет.
+    write_bone(&mut t, 4, 0, Vec3::Y, Quat::IDENTITY);
+    t.load_vmd(&vmd);
+    assert_eq!(t.model().unwrap().bones[4].get(0).unwrap().value.position, Vec3::Y);
+    // Отражённый ключ пишет место любой кости.
+    s.seek(30.0);
+    s.select_range(RangeKind::AllBones, 5, 5, false);
+    s.copy_keys();
+    s.paste_keys(true);
+    assert_eq!(s.model().unwrap().bones[4].get(30).unwrap().value.position, Vec3::new(-1.0, 2.0, 3.0), "пары нет — кость та же");
+}
+
+#[test]
+fn a_pose_from_a_file_turns_a_twist_bone_about_its_axis() {
+    let (mut s, ..) = handled();
+    s.select_bone(5, false);
+    s.change_bones(|b| b.rotation = Quat::from_rotation_y(0.5));
+    let vpd = s.save_vpd().unwrap();
+    let (mut t, ..) = handled();
+    t.load_vpd(&vpd);
+    let turn = t.model().unwrap().now.bones[5].rotation;
+    assert!(turn.y.abs() < 1e-6 && (turn.w - 0.25f32.cos()).abs() < 1e-5, "{turn}");
+}
+
+#[test]
+fn a_loaded_motion_leaves_its_keys_selected() {
+    let mut s = with_keys();
+    s.select_key(&[Channel::Bone(1)], 5, false);
+    let vmd = model_vmd(s.model().unwrap()).unwrap();
+    s.select_range(RangeKind::All, 10, 10, false);
+    s.seek(20.0);
+    s.load_vmd(&vmd);
+    assert_eq!(chosen(&s, Channel::Bone(1)), [20]);
+    assert!(chosen(&s, Channel::Bone(0)).is_empty() && chosen(&s, Channel::Morph(0)).is_empty());
+    // У сцены прежний выбор остаётся.
+    let mut c = Studio::new();
+    c.classic = true;
+    c.seek(5.0);
+    c.register_camera(None);
+    c.clear_key_selection();
+    c.select_key(&[Channel::Camera], 5, false);
+    let vmd = camera_vmd(&c.project).unwrap();
+    c.seek(10.0);
+    c.load_vmd(&vmd);
+    assert_eq!(chosen(&c, Channel::Camera), [5, 10]);
+}
+
+#[test]
+fn unused_keys_are_found_by_the_rules_of_mmd() {
+    let (mut s, ..) = handled();
+    for bone in [2, 4] {
+        for frame in [5, 10, 15, 20] {
+            write_bone(&mut s, bone, frame, Vec3::ZERO, Quat::IDENTITY);
+        }
+    }
+    s.model_mut().unwrap().bones[2].each(|f, _| f == 10, |k| k.value.physics_off = true);
+    assert_eq!(s.delete_unused_keys(), 3);
+    assert_eq!(frames(&s, 2), [0, 20], "последний ключ остаётся, а физика не в счёт");
+    assert_eq!(frames(&s, 4), [0, 5, 10, 15, 20], "конец IK не трогается");
+}
+
+#[test]
+fn lip_keys_moved_before_the_start_are_dropped() {
+    let mut s = with_keys();
+    s.model_mut().unwrap().now.morphs[0] = 0.5;
+    s.seek(5.0);
+    s.shift_panel_keys(Panel::Eye, -5);
+    let keys: Vec<(u32, f32)> = s.model().unwrap().morphs[0].keys().map(|(f, k)| (f, k.value)).collect();
+    assert_eq!(keys, [(0, 0.0), (5, 0.0)]);
+}
+
+#[test]
+fn stretching_by_the_rules_of_mmd_cuts_fractions_and_selects() {
+    let mut s = studio();
+    s.classic = true;
+    for frame in [3, 7, 12] {
+        write_bone(&mut s, 0, frame, Vec3::ONE, Quat::IDENTITY);
+    }
+    write_bone(&mut s, 1, 3, Vec3::ONE, Quat::IDENTITY);
+    s.register_morph(0);
+    s.stretch(1, 10, 1.0, true, true, true);
+    assert_eq!(frames(&s, 0), [0, 3, 7, 12]);
+    s.stretch(1, 10, 1.3, true, false, false);
+    // 1+2,6; 1+7,8; 1+11,7+2.
+    assert_eq!(frames(&s, 0), [0, 3, 8, 14]);
+    assert_eq!((chosen(&s, Channel::Bone(0)), chosen(&s, Channel::Morph(0))), (vec![3, 8, 14], vec![]));
+    s.stretch(0, 3, 2.0, true, true, false);
+    assert_eq!(chosen(&s, Channel::Morph(0)), [0, 6]);
+    assert!(chosen(&s, Channel::Bone(0)).is_empty(), "выбор остаётся за последними");
+    // Ключи вставляются по тем же правилам, что из файла.
+    let (mut s, ..) = handled();
+    write_bone(&mut s, 4, 3, Vec3::ONE, Quat::IDENTITY);
+    s.stretch(0, 3, 2.0, true, false, false);
+    assert_eq!(s.model().unwrap().bones[4].get(6).unwrap().value.position, Vec3::ZERO);
+}
+
+#[test]
+fn the_last_physical_bone_becomes_active() {
+    let mut s = studio();
+    s.classic = true;
+    s.select_bone(1, false);
+    s.select_physical_bones();
+    assert_eq!(s.model().unwrap().active, 3);
+}
+
+#[test]
+fn the_view_angle_of_scaled_camera_keys_is_whole_and_free() {
+    let mut s = Studio::new();
+    s.classic = true;
+    s.seek(5.0);
+    s.project.camera_now.fov = 30.5;
+    s.register_camera(None);
+    let same = [(1.0, 0.0); 3];
+    let fov = |s: &Studio| s.project.camera.get(5).unwrap().value.fov;
+    s.select_range(RangeKind::One(Channel::Camera), 5, 5, false);
+    s.scale_camera_keys(same, same, (1.0, 0.0), (1.0, 0.0));
+    assert_eq!(fov(&s), 30.5);
+    s.scale_camera_keys(same, same, (1.0, 0.0), (5.0, 0.0));
+    assert_eq!(fov(&s), 152.0);
+}
+
+#[test]
+fn keys_are_written_where_physics_holds_the_bone() {
+    let mut s = studio();
+    s.classic = true;
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::OnOff, Staging::Jump);
+    for _ in 0..30 {
+        stage.update(&s.project, PhysicsMode::OnOff, Staging::Advance(1.0 / 60.0));
+    }
+    s.select_bone(3, false);
+    let m = s.model().unwrap();
+    assert!(stage.found(m, PhysicsMode::Never).is_empty());
+    let found = stage.found(m, PhysicsMode::OnOff);
+    let fallen = stage.pose(m.id).unwrap().global[3].w_axis.y - 16.0;
+    assert!(fallen < -4.0 && (found[0].position.y - fallen).abs() < 1e-3);
+    assert!((s.save_vpd_with(&found).unwrap().bones[0].translation[1] - fallen).abs() < 1e-3);
+    assert_eq!(s.model().unwrap().now.bones[3].position, Vec3::ZERO, "запись в файл позу не меняет");
+    s.take_found(&found);
+    s.seek(0.0);
+    s.take_found(&found);
+    s.register_bones(None);
+    assert!((s.model().unwrap().bones[3].get(0).unwrap().value.position.y - fallen).abs() < 1e-3);
+    // Выключенную ключом физику считает только «anytime».
+    s.change_bones(|b| b.physics_off = true);
+    assert!(stage.found(s.model().unwrap(), PhysicsMode::OnOff).is_empty());
+    assert_eq!(stage.found(s.model().unwrap(), PhysicsMode::Anytime).len(), 1);
+}

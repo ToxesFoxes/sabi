@@ -9,6 +9,7 @@ use crate::asset::Panel;
 use crate::project::{
     BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, Model, NO_BONE, PlaceValue, ShadowValue, ShowValue,
 };
+use crate::stage::Found;
 use crate::studio::{Studio, Target};
 use crate::track::{Key, Lane, Track};
 
@@ -127,6 +128,23 @@ fn remove_smoothly(track: &mut Track<BoneValue>, frame: u32) {
     if let Some(next) = track.after(frame).or(track.before(frame)) {
         smooth_key(track, next);
     }
+}
+
+/// Вставить ключ кости по правилам MMD: поворот ложится на заданную ось, а место пишется только тем костям,
+/// у которых оно бывает. У прочих остаётся место ключа, что здесь уже стоял.
+pub(crate) fn insert_fitted(m: &mut Model, bone: usize, frame: u32, mut value: BoneValue) {
+    value.rotation = m.asset.fitted(bone, value.rotation);
+    if !m.asset.takes_place(bone) {
+        value.position = m.bones[bone].get(frame).map_or(Vec3::ZERO, |k| k.value.position);
+    }
+    m.bones[bone].insert(frame, Key { value, selected: true });
+}
+
+/// Забрать с дорожки ключи от этого кадра и дальше.
+fn take_tail<T: crate::track::Blend>(track: &mut Track<T>, from: u32) -> Vec<(u32, T)> {
+    let tail = track.range(from, u32::MAX).map(|(f, k)| (f, k.value.clone())).collect();
+    track.retain(|f, _| f < from);
+    tail
 }
 
 /// Последний кадр, до которого можно растянуть движение: номера кадров в файлах MMD со знаком.
@@ -299,11 +317,19 @@ impl Studio {
         self.target != Target::Stage && self.clipboard().is_some_and(|c| c.keys.iter().any(|(_, v)| matches!(v, Value::Bone(..))))
     }
 
+    pub fn has_active_bone(&self) -> bool {
+        self.model().is_some_and(|m| m.active < m.bones.len())
+    }
+
     /// Вставить скопированные ключи костей выбранной кости, а ключи аксессуаров — выбранному аксессуару.
     pub fn paste_keys_onto_chosen(&mut self) {
         let Some(clipboard) = self.clipboard().cloned() else { return };
+        // Без активной кости вставлять некуда, и прежний выбор остаётся.
+        if self.classic && self.target != Target::Stage && !self.has_active_bone() {
+            return;
+        }
         self.clear_key_selection();
-        let (at, target, accessory) = (self.at(), self.target, self.accessory);
+        let (at, target, accessory, classic) = (self.at(), self.target, self.accessory, self.classic);
         for (offset, value) in clipboard.keys {
             let frame = at + offset;
             match value {
@@ -313,10 +339,12 @@ impl Studio {
                     }
                 }
                 Value::Bone(_, value) => {
-                    if let Some(m) = self.model_mut()
-                        && let Some(track) = m.bones.get_mut(m.active)
-                    {
-                        track.insert(frame, Key { value, selected: true });
+                    let Some(m) = self.model_mut().filter(|m| m.active < m.bones.len()) else { continue };
+                    let bone = m.active;
+                    if classic {
+                        insert_fitted(m, bone, frame, value);
+                    } else {
+                        m.bones[bone].insert(frame, Key { value, selected: true });
                     }
                 }
                 _ => {}
@@ -326,7 +354,8 @@ impl Studio {
     }
 
     pub fn paste_keys_at(&mut self, at: u32, reversed: bool) {
-        let bones = self.classic && reversed;
+        let classic = self.classic;
+        let bones = classic && reversed;
         if bones && !self.can_paste_reversed() {
             return;
         }
@@ -353,14 +382,23 @@ impl Studio {
             }
             let Some(m) = self.model_mut() else { return };
             match value {
-                Value::Bone(mut name, mut value) => {
+                Value::Bone(name, mut value) => {
+                    let mut bone = m.asset.bone(&name);
                     if reversed {
-                        name = mirrored_name(&name);
+                        // Кости без пары MMD оставляет её отражённый ключ.
+                        bone = m.asset.bone(&mirrored_name(&name)).or(bone.filter(|_| classic));
                         (value.position, value.rotation) = mirror(value.position, value.rotation);
                     }
-                    if let Some(bone) = m.asset.bone(&name) {
-                        m.bones[bone].insert(frame, Key { value, selected: true });
+                    let Some(bone) = bone else { continue };
+                    if classic && !reversed {
+                        insert_fitted(m, bone, frame, value);
+                        continue;
                     }
+                    // Отражённому ключу MMD пишет место у любой кости.
+                    if classic {
+                        value.rotation = m.asset.fitted(bone, value.rotation);
+                    }
+                    m.bones[bone].insert(frame, Key { value, selected: true });
                 }
                 // «Revers» в MMD вставляет одни кости.
                 _ if bones => {}
@@ -379,6 +417,15 @@ impl Studio {
     }
 
     // ─────────────── запись нынешнего состояния ───────────────
+
+    /// Перенести в позу то, что нашла физика: [`crate::Stage::found`]. Так MMD пишет ключи костей с физикой.
+    pub fn take_found(&mut self, found: &[Found]) {
+        if let Some(m) = self.model_mut() {
+            for f in found {
+                (m.now.bones[f.bone].position, m.now.bones[f.bone].rotation) = (f.position, f.rotation);
+            }
+        }
+    }
 
     /// Записать выбранные кости ключами текущего кадра. `curves` — кривые для новых ключей.
     pub fn register_bones(&mut self, curves: Option<[Curve; 4]>) {
@@ -609,6 +656,16 @@ impl Studio {
                     m.now.changed[bone] = true;
                 }
             }
+        }
+    }
+
+    /// Изменить одну активную кость: «числовой ввод» и «обнулить углы» MMD остальных выбранных не трогают.
+    pub fn change_active(&mut self, change: impl FnOnce(&mut BoneValue)) {
+        if let Some(m) = self.model_mut()
+            && let Some(now) = m.now.bones.get_mut(m.active)
+        {
+            change(now);
+            m.now.changed[m.active] = true;
         }
     }
 
@@ -883,6 +940,9 @@ impl Studio {
         if to <= from || !factor.is_finite() || factor < 1e-5 {
             return;
         }
+        if self.classic && self.target != Target::Stage {
+            return self.stretch_classic(from, to, factor, [bones, morphs, show]);
+        }
         let new_end = from.saturating_add(((to - from) as f32 * factor).round() as u32).min(LAST);
         let wanted = |c: Channel| match c {
             Channel::Morph(_) | Channel::Light => morphs,
@@ -899,6 +959,62 @@ impl Studio {
             });
         }
         self.refresh();
+    }
+
+    /// То же по правилам MMD: дробная часть кадра отбрасывается, а ключи вставляются заново и остаются
+    /// выбранными. Кости, лицо и «показ» идут по очереди, и каждый снимает выбор с остальных.
+    fn stretch_classic(&mut self, from: u32, to: u32, factor: f32, [bones, morphs, show]: [bool; 3]) {
+        if factor == 1.0 {
+            return;
+        }
+        let smooth = self.smooth;
+        let cut = |frames: u32| from.saturating_add((frames as f32 * factor) as u32);
+        let place = |f: u32| if f > to { cut(to - from).saturating_add(f - to) } else { cut(f - from) }.min(LAST);
+        if bones {
+            self.choose_from(from, |c| matches!(c, Channel::Bone(_)));
+            let Some(m) = self.model_mut() else { return };
+            for bone in 0..m.bones.len() {
+                let track = &mut m.bones[bone];
+                let tail: Vec<(u32, BoneValue)> = track.range(from, u32::MAX).map(|(f, k)| (f, k.value)).collect();
+                if smooth {
+                    tail.iter().for_each(|(f, _)| remove_smoothly(track, *f));
+                } else {
+                    track.retain(|f, _| f < from);
+                }
+                tail.into_iter().for_each(|(f, value)| insert_fitted(m, bone, place(f), value));
+            }
+        }
+        if morphs {
+            self.choose_from(from, |c| matches!(c, Channel::Morph(_)));
+            let Some(m) = self.model_mut() else { return };
+            for track in &mut m.morphs {
+                for (f, value) in take_tail(track, from) {
+                    track.insert(place(f), Key { value, selected: true });
+                }
+            }
+        }
+        if show {
+            // Ключ кадра 0 у «показа» стоит на месте.
+            self.choose_from(from.max(1), |c| c == Channel::Show);
+            let Some(m) = self.model_mut() else { return };
+            for (f, value) in take_tail(&mut m.show, from.max(1)) {
+                m.show.insert(place(f), Key { value, selected: true });
+            }
+        }
+        self.refresh();
+    }
+
+    /// Выбрать в своих строках ключи от этого кадра; если они есть, выбор прочих строк снимается.
+    fn choose_from(&mut self, from: u32, own: impl Fn(Channel) -> bool) {
+        let some = self.lanes().iter().any(|(c, lane)| own(*c) && lane.last() >= from);
+        for (c, lane) in self.lanes_mut() {
+            if own(c) {
+                lane.set_selected(false, &|f| f < from);
+                lane.set_selected(true, &|f| f >= from);
+            } else if some {
+                lane.set_selected(false, &|_| true);
+            }
+        }
     }
 
     /// Умножить и сдвинуть место и углы выбранных ключей костей; углы в градусах, как в окне MMD.
@@ -920,6 +1036,7 @@ impl Studio {
 
     /// То же для камеры: место, углы (градусы, X с обратным знаком), расстояние, угол обзора.
     pub fn scale_camera_keys(&mut self, place: [(f32, f32); 3], angle: [(f32, f32); 3], distance: (f32, f32), fov: (f32, f32)) {
+        let classic = self.classic;
         self.project.camera.each(
             |_, k| k.selected,
             |k| {
@@ -929,7 +1046,13 @@ impl Studio {
                 (0..3).for_each(|i| now[i] = now[i] * angle[i].0 + angle[i].1);
                 v.set_angles(now);
                 v.distance = v.distance * distance.0 - distance.1;
-                v.fov = (v.fov * fov.0 + fov.1).clamp(1.0, 125.0);
+                let wide = v.fov * fov.0 + fov.1;
+                if !classic {
+                    v.fov = wide.clamp(1.0, 125.0);
+                } else if fov != (1.0, 0.0) {
+                    // Угол обзора в ключах MMD целый, и пределов ему здесь не ставят.
+                    v.fov = wide as i32 as f32;
+                }
             },
         );
         self.refresh();
@@ -942,18 +1065,26 @@ impl Studio {
         self.refresh();
     }
 
-    /// Прибавить сдвиг к выбранным ключам кости «センター».
+    /// Прибавить сдвиг к выбранным ключам кости «センター», а по правилам MMD — каждой кости без родителя.
     pub fn bias_center(&mut self, by: Vec3) {
-        if let Some(m) = self.model_mut()
-            && let Some(bone) = m.asset.bone("センター")
-        {
-            m.bones[bone].each(|_, k| k.selected, |k| k.value.position += by);
+        let classic = self.classic;
+        if let Some(m) = self.model_mut() {
+            let asset = m.asset.clone();
+            let centre = asset.bone("センター");
+            for (bone, track) in m.bones.iter_mut().enumerate() {
+                if if classic { asset.pmx.bones[bone].parent < 0 } else { centre == Some(bone) } {
+                    track.each(|_, k| k.selected, |k| k.value.position += by);
+                }
+            }
         }
         self.refresh();
     }
 
     /// Убрать ключи, без которых движение не изменится: такие же, как оба соседа.
     pub fn delete_unused_keys(&mut self) -> usize {
+        if self.classic {
+            return self.delete_unused_classic();
+        }
         fn unused<T: crate::track::Blend>(track: &mut crate::track::Track<T>, same: impl Fn(&T, &T) -> bool) -> usize {
             let keys: Vec<(u32, T)> = track.keys().map(|(f, k)| (f, k.value.clone())).collect();
             let gone: Vec<u32> = (1..keys.len())
@@ -978,6 +1109,27 @@ impl Studio {
         removed
     }
 
+    /// То же по правилам MMD: последний ключ строки остаётся всегда, концы IK и скрытые кости не трогаются,
+    /// а выключенная физика ключи не различает. Прежний выбор снимается.
+    fn delete_unused_classic(&mut self) -> usize {
+        fn mark<T: crate::track::Blend>(track: &mut Track<T>, same: impl Fn(&T, &T) -> bool) -> usize {
+            let keys: Vec<(u32, T)> = track.keys().map(|(f, k)| (f, k.value.clone())).collect();
+            let spare = |w: &&[(u32, T)]| same(&w[0].1, &w[1].1) && same(&w[1].1, &w[2].1);
+            let gone: std::collections::HashSet<u32> = keys.windows(3).filter(spare).map(|w| w[1].0).collect();
+            track.select(true, |f| gone.contains(&f));
+            gone.len()
+        }
+        self.clear_key_selection();
+        let Some(m) = self.model_mut() else { return 0 };
+        let asset = m.asset.clone();
+        let bones = m.bones.iter_mut().enumerate().filter(|(b, _)| !asset.is_passed_over(*b));
+        let mut gone: usize = bones.map(|(_, t)| mark(t, |a, b| (a.position, a.rotation) == (b.position, b.rotation))).sum();
+        gone += m.morphs.iter_mut().map(|t| mark(t, |a, b| a == b)).sum::<usize>();
+        gone += mark(&mut m.show, |a, b| a == b);
+        self.delete_selected_keys();
+        gone
+    }
+
     // ─────────────── меню «facial expression» ───────────────
 
     pub fn delete_panel_keys(&mut self, panel: Panel) {
@@ -989,10 +1141,17 @@ impl Studio {
         self.refresh();
     }
 
+    /// Сдвинуть ключи морфов панели. По правилам MMD ключ, которому досталось место у нуля или раньше, пропадает.
     pub fn shift_panel_keys(&mut self, panel: Panel, by: i32) {
+        let classic = self.classic;
+        let place = |f: u32| match i64::from(f) + i64::from(by) {
+            _ if f == 0 => Some(0),
+            to if to <= 0 && classic => None,
+            to => Some(to.max(0) as u32),
+        };
         if let Some(m) = self.model_mut() {
             for morph in m.asset.clone().panels[panel as usize].iter() {
-                m.morphs[*morph].move_keys(|f, _| Some(if f == 0 { 0 } else { (i64::from(f) + i64::from(by)).max(0) as u32 }));
+                m.morphs[*morph].move_keys(|f, _| place(f));
             }
         }
         self.refresh();
@@ -1058,6 +1217,13 @@ impl Studio {
     pub fn select_physical_bones(&mut self) {
         let physical = self.model().map(|m| m.asset.physical.clone()).unwrap_or_default();
         self.select_bones(|b| physical[b], false);
+        // В MMD активной становится последняя из них.
+        if self.classic
+            && let Some(last) = physical.iter().rposition(|p| *p)
+            && let Some(m) = self.model_mut()
+        {
+            m.active = last;
+        }
     }
 
     /// Выбрать ключи, на которых физика костей включена.

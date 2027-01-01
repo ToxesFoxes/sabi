@@ -766,11 +766,19 @@ fn finite3(v: [f32; 3]) -> Vec3 {
     if v.is_finite() { v } else { Vec3::ZERO }
 }
 
+/// Записать загруженный ключ. В MMD он остаётся выбранным.
+fn put_loaded<T: crate::track::Blend>(track: &mut crate::track::Track<T>, frame: u32, value: T, selected: bool) {
+    track.set(frame, value);
+    if selected {
+        track.select(true, |f| f == frame);
+    }
+}
+
 impl Studio {
     /// Влить движение, начиная с текущего кадра. Возвращает, сколько костей и морфов нашлось.
     /// Движение камеры идёт в камеру и свет, что бы ни правилось.
     pub fn load_vmd(&mut self, vmd: &Vmd) -> (usize, usize) {
-        let at = self.at();
+        let (at, classic) = (self.at(), self.classic);
         if self.target == Target::Stage || vmd.is_camera_motion() || vmd.model_name() == "カメラ・照明" {
             let p = &mut self.project;
             for k in vmd.cameras.iter().flatten() {
@@ -783,16 +791,20 @@ impl Studio {
                     follow: None,
                     curves: camera_curves(&k.interpolation),
                 };
-                p.camera.set(at + k.frame, value);
+                put_loaded(&mut p.camera, at + k.frame, value, classic);
             }
             for k in vmd.lights.iter().flatten() {
-                p.light.set(at + k.frame, LightValue { color: finite3(k.color), direction: finite3(k.direction) });
+                put_loaded(&mut p.light, at + k.frame, LightValue { color: finite3(k.color), direction: finite3(k.direction) }, classic);
             }
             for k in vmd.shadows.iter().flatten() {
-                p.shadow.set(at + k.frame, ShadowValue { mode: k.mode, distance: k.distance });
+                put_loaded(&mut p.shadow, at + k.frame, ShadowValue { mode: k.mode, distance: k.distance }, classic);
             }
             self.refresh();
             return (0, 0);
+        }
+        // По правилам MMD выбранными остаются одни загруженные ключи; у сцены к ним добавляется прежний выбор.
+        if classic {
+            self.clear_key_selection();
         }
         let Some(m) = self.model_mut() else { return (0, 0) };
         let mut bones = std::collections::HashSet::new();
@@ -805,13 +817,17 @@ impl Studio {
                     curves: k.curves(),
                     physics_off: k.physics_off(),
                 };
-                m.bones[bone].set(at + k.frame, value);
+                if classic {
+                    crate::edit::insert_fitted(m, bone, at + k.frame, value);
+                } else {
+                    m.bones[bone].set(at + k.frame, value);
+                }
                 bones.insert(bone);
             }
         }
         for k in &vmd.morphs {
             if let Some(morph) = m.asset.morph(&k.name.text()) {
-                m.morphs[morph].set(at + k.frame, if k.weight.is_finite() { k.weight } else { 0.0 });
+                put_loaded(&mut m.morphs[morph], at + k.frame, if k.weight.is_finite() { k.weight } else { 0.0 }, classic);
                 morphs.insert(morph);
             }
         }
@@ -823,7 +839,7 @@ impl Studio {
                     value.ik[slot] = *on != 0;
                 }
             }
-            m.show.set(at + k.frame, value);
+            put_loaded(&mut m.show, at + k.frame, value, classic);
         }
         self.refresh();
         (bones.len(), morphs.len())
@@ -832,12 +848,16 @@ impl Studio {
     /// Применить позу к модели: кости и морфы меняются, но ключами не записываются.
     /// Возвращает, скольких костей у модели не нашлось.
     pub fn load_vpd(&mut self, vpd: &Vpd) -> usize {
+        let classic = self.classic;
         let Some(m) = self.model_mut() else { return 0 };
         let mut lost = 0;
         for bone in &vpd.bones {
             match m.asset.bone(&bone.name) {
                 Some(b) => {
                     (m.now.bones[b].position, m.now.bones[b].rotation) = (finite3(bone.translation), quat(bone.rotation));
+                    if classic {
+                        m.now.bones[b].rotation = m.asset.fitted(b, m.now.bones[b].rotation);
+                    }
                     m.now.changed[b] = true;
                     m.selected[b] = true;
                 }
@@ -854,11 +874,16 @@ impl Studio {
 
     /// Поза выбранных костей, как её сохраняет MMD.
     pub fn save_vpd(&self) -> Option<Vpd> {
+        self.save_vpd_with(&[])
+    }
+
+    /// То же, но кости, которые держит физика, пишутся там, где она их держит.
+    pub fn save_vpd_with(&self, found: &[crate::stage::Found]) -> Option<Vpd> {
         let m = self.model()?;
-        let bones = m.selected_bones().map(|b| VpdBone {
-            name: m.asset.pmx.bones[b].name.clone(),
-            translation: m.now.bones[b].position.to_array(),
-            rotation: m.now.bones[b].rotation.to_array(),
+        let bones = m.selected_bones().map(|b| {
+            let now = found.iter().find(|f| f.bone == b).map(|f| (f.position, f.rotation));
+            let (position, rotation) = now.unwrap_or((m.now.bones[b].position, m.now.bones[b].rotation));
+            VpdBone { name: m.asset.pmx.bones[b].name.clone(), translation: position.to_array(), rotation: rotation.to_array() }
         });
         let bones: Vec<_> = bones.collect();
         let model = m.asset.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use glam::{Quat, Vec3};
+use mmd_format::pmd::kind;
 use mmd_format::pmx::{BodyMode, BoneFlags, FrameItem, MorphPanel, Pmx};
 use mmd_format::xfile;
 use pmx_anim::{Rig, motion_name};
@@ -48,8 +50,10 @@ pub struct Asset {
     pub groups: Vec<RowGroup>,
     /// Служебный первый морф PMD: в PMX его нет, но MMD считает его и ждёт в проекте.
     pub base: Option<String>,
-    /// Кости PMD на концах IK: в PMX они скрыты, а MMD показывает их в списках.
-    ends: Vec<usize>,
+    /// Виды костей, записанные в PMD; у PMX список пуст.
+    pmd_kinds: Vec<u8>,
+    /// Вид каждой кости, каким его считает MMD: числа PMD.
+    kinds: Vec<u8>,
     /// Кость ведут тела физики.
     pub physical: Vec<bool>,
 }
@@ -62,6 +66,34 @@ impl std::fmt::Debug for Asset {
 
 fn is_x(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x"))
+}
+
+/// Звено IK: сам PMD-конвертер этого вида не отличает.
+const IK_LINK: u8 = 4;
+
+/// Виды костей PMX по правилам MMD: скрытость важнее оси, а роль в IK — важнее всего.
+fn kinds(pmx: &Pmx) -> Vec<u8> {
+    let own = |b: &mmd_format::pmx::Bone| {
+        if !b.flags.contains(BoneFlags::VISIBLE) {
+            kind::HIDDEN
+        } else if b.flags.contains(BoneFlags::FIXED_AXIS) {
+            kind::TWIST
+        } else if b.flags.contains(BoneFlags::MOVABLE) {
+            kind::ROTATE_MOVE
+        } else {
+            0
+        }
+    };
+    let mut kinds: Vec<u8> = pmx.bones.iter().map(own).collect();
+    for (i, bone) in pmx.bones.iter().enumerate().filter(|(_, b)| b.flags.contains(BoneFlags::IK)) {
+        kinds[i] = kind::IK;
+        for (led, kind) in [(bone.ik.target, kind::IK_TARGET)].into_iter().chain(bone.ik.links.iter().map(|l| (l.bone, IK_LINK))) {
+            if let Some(slot) = usize::try_from(led).ok().and_then(|b| kinds.get_mut(b)) {
+                *slot = kind;
+            }
+        }
+    }
+    kinds
 }
 
 /// Кости, которым MMD даёт внешнего родителя: все IK и видимые подвижные, кроме тех, которыми управляет IK.
@@ -95,14 +127,13 @@ impl Asset {
             .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok())
             .flatten();
         let base = pmd.as_ref().and_then(|p| p.morphs.first()).map(|m| m.name.text());
-        let end = |b: &mmd_format::pmd::PmdBone| b.kind == mmd_format::pmd::kind::IK_TARGET;
-        let ends = pmd.iter().flat_map(|p| p.bones.iter().enumerate()).filter(|(_, b)| end(b)).map(|(i, _)| i).collect();
-        Ok(Self::with(path.to_owned(), opened.pmx, base, ends))
+        let kinds = pmd.iter().flat_map(|p| &p.bones).map(|b| b.kind).collect();
+        Ok(Self::with(path.to_owned(), opened.pmx, base, kinds))
     }
 
     /// Та же модель с правками.
     pub fn changed(&self, pmx: Pmx) -> Arc<Self> {
-        Self::with(self.path.clone(), pmx, self.base.clone(), self.ends.clone())
+        Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone())
     }
 
     /// Кость, которую MMD двигает рукояткой: IK или видимая подвижная, но не звено IK и не с заданной осью.
@@ -119,7 +150,7 @@ impl Asset {
         Self::with(path, pmx, None, Vec::new())
     }
 
-    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, ends: Vec<usize>) -> Arc<Self> {
+    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, pmd_kinds: Vec<u8>) -> Arc<Self> {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
@@ -164,7 +195,8 @@ impl Asset {
             morphs,
             groups,
             base,
-            ends,
+            kinds: if pmd_kinds.len() == pmx.bones.len() { pmd_kinds.clone() } else { kinds(&pmx) },
+            pmd_kinds,
             physical,
             path,
             pmx,
@@ -235,7 +267,33 @@ impl Asset {
 
     /// Кости, которые MMD предлагает камере и аксессуару: скрытых среди них нет.
     pub fn listed(&self) -> Vec<usize> {
-        (0..self.pmx.bones.len()).filter(|b| self.bone_flag(*b, BoneFlags::VISIBLE) || self.ends.contains(b)).collect()
+        (0..self.pmx.bones.len())
+            .filter(|b| self.bone_flag(*b, BoneFlags::VISIBLE) || self.pmd_kinds.get(*b) == Some(&kind::IK_TARGET))
+            .collect()
+    }
+
+    /// Пишет ли MMD в ключи этой кости место из файла или из скопированного: у вращаемых, подвижных и IK.
+    pub fn takes_place(&self, bone: usize) -> bool {
+        matches!(self.kinds.get(bone), Some(&(0 | kind::ROTATE_MOVE | kind::IK)))
+    }
+
+    /// Конец IK или скрытая кость: «удалить лишние ключи» MMD обходит их стороной.
+    pub fn is_passed_over(&self, bone: usize) -> bool {
+        matches!(self.kinds.get(bone), Some(&(kind::IK_TARGET | kind::HIDDEN)))
+    }
+
+    /// Поворот, каким он достаётся кости: вокруг заданной оси, если она есть, на прежний угол.
+    pub fn fitted(&self, bone: usize, rotation: Quat) -> Quat {
+        let kind = self.kinds.get(bone);
+        if kind != Some(&kind::TWIST) && !(kind == Some(&IK_LINK) && self.bone_flag(bone, BoneFlags::FIXED_AXIS)) {
+            return rotation;
+        }
+        let axis = Vec3::from(self.pmx.bones[bone].fixed_axis).normalize_or_zero();
+        let w = rotation.w.clamp(-1.0, 1.0);
+        let side = if rotation.xyz().dot(axis) < 0.0 { -1.0 } else { 1.0 };
+        let own = axis * (1.0 - w * w).sqrt() * side;
+        let turn = Quat::from_xyzw(own.x, own.y, own.z, w);
+        if turn.length_squared() > 1e-12 { turn.normalize() } else { Quat::IDENTITY }
     }
 
     pub fn bone_flag(&self, bone: usize, flag: BoneFlags) -> bool {

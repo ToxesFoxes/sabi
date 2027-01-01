@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use pmx_anim::{BoneSample, Inputs, Pose, Staged};
 use pmx_physics::World;
 
@@ -30,6 +30,14 @@ pub enum Staging {
     Advance(f32),
     /// Время стоит: тела остаются где были, а кости берутся из нынешнего положения.
     Hold,
+}
+
+/// Где физика держит кость — так, как это записалось бы ключом.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found {
+    pub bone: usize,
+    pub position: Vec3,
+    pub rotation: Quat,
 }
 
 /// Через сколько секунд дрожащее притяжение меняется.
@@ -215,6 +223,33 @@ impl Stage {
             }
         }
         true
+    }
+
+    /// Что физика сделала с выбранными костями модели; «anytime» не смотрит, выключена ли она у кости ключом.
+    pub fn found(&self, model: &Model, mode: PhysicsMode) -> Vec<Found> {
+        let led = |b: &usize| {
+            let on = mode == PhysicsMode::Anytime || !model.now.bones[*b].physics_off;
+            on && mode != PhysicsMode::Never && model.selected[*b] && model.asset.physical[*b]
+        };
+        let bones: Vec<usize> = (0..model.now.bones.len()).filter(led).collect();
+        let Some(pose) = self.poses.get(&model.id).filter(|_| !bones.is_empty()) else { return Vec::new() };
+        // Поза без физики показывает, что кость получает сверх своего: от связки поворота и от морфов.
+        let places = self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect();
+        let still = begin(model, &places).finish();
+        let local = |pose: &Pose, bone: usize| {
+            let slot = model.asset.parentable.iter().position(|b| *b == bone);
+            let outside = slot.and_then(|s| model.now.show.parents[s]).filter(|p| p.model != model.id).and_then(|p| self.bone(p));
+            let parent = usize::try_from(model.asset.pmx.bones[bone].parent).ok().and_then(|p| pose.global.get(p).copied());
+            let (_, turn, place) = (outside.or(parent).unwrap_or_default().inverse() * pose.global[bone]).to_scale_rotation_translation();
+            (turn, place)
+        };
+        let of = |bone: usize| {
+            let own = model.now.bones[bone];
+            let ((turn, place), (rest, origin)) = (local(pose, bone), local(&still, bone));
+            let extra = own.rotation.inverse() * rest;
+            Found { bone, position: place - origin + own.position, rotation: (turn * extra.inverse()).normalize() }
+        };
+        bones.into_iter().map(of).filter(|f| f.position.is_finite() && f.rotation.is_finite()).collect()
     }
 
     /// Перенести найденное физикой в нынешнее положение костей, чтобы его можно было записать ключом.

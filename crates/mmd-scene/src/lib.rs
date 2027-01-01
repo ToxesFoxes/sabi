@@ -19,7 +19,7 @@ pub use edit::{Channel, Clipboard, PoseClip, RangeKind, mirrored_name};
 pub use file::{Missing, Opened, Resolution, camera_vmd, find_file, model_vmd};
 pub use glam;
 pub use project::*;
-pub use stage::{PhysicsMode, Stage, Staging};
+pub use stage::{Found, PhysicsMode, Stage, Staging};
 pub use studio::{Studio, Target};
 pub use track::{Blend, Key, Lane, Track};
 pub use vac::Vac;
