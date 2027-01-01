@@ -1019,7 +1019,7 @@ fn shift_in_a_list_counts_from_the_row_ctrl_has_freed() {
 }
 
 #[test]
-fn morphs_of_merged_materials_lose_their_target() {
+fn morphs_of_merged_materials_follow_the_merged_one() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::with("морф-слитого", |p| {
         let row = mmd_format::pmx::MaterialOffset { material: 1, ..pmx_doc::morphs::neutral_material(mmd_format::pmx::MaterialOp::Add) };
@@ -1031,11 +1031,11 @@ fn morphs_of_merged_materials_lose_their_target() {
         _ => panic!(),
     };
     run(&mut harness, "Объединить все материалы");
-    assert_eq!(target(&harness), 0, "новый вид ведёт строку за материалом");
+    assert_eq!(target(&harness), 0);
     undo(&mut harness);
     legacy(&mut harness);
     run(&mut harness, "Объединить все материалы");
-    assert_eq!((target(&harness), pmx(&harness).materials.len()), (-2, 1));
+    assert_eq!((target(&harness), pmx(&harness).materials.len()), (0, 1));
 }
 
 #[test]
@@ -1233,9 +1233,10 @@ fn numbers_copied_in_the_form_and_in_the_view_are_the_same() {
     };
     h.state_mut().pick_vertices([0]);
     h.run();
-    // Пока ничего не копировали, место — начало координат.
+    // Пока ничего не копировали, двигать некуда.
+    let start = place(h);
     run(h, "Поставить в скопированное место");
-    assert_eq!(place(h), [0.0; 3]);
+    assert_eq!(place(h), start);
     menu(h, "1 : голова", "Копировать");
     run(h, "Поставить в скопированное место");
     assert_eq!(place(h), [1.0, 2.5, -3.0]);
@@ -1245,7 +1246,13 @@ fn numbers_copied_in_the_form_and_in_the_view_are_the_same() {
         h.event(eframe::egui::Event::Paste(text.to_owned()));
         h.run();
     };
-    for (text, wanted) in [("7, 8", [7.0, 8.0, 0.0]), ("1 2 3", [0.0; 3]), ("4,5,6,7,8", [4.0, 5.0, 6.0])] {
+    for (text, wanted) in [
+        ("1 2 3", [1.0, 2.0, 3.0]),
+        // Трёх чисел нет: всё остаётся на месте.
+        ("7, 8", [1.0, 2.0, 3.0]),
+        ("посторонний текст", [1.0, 2.0, 3.0]),
+        ("4,5,6,7,8", [4.0, 5.0, 6.0]),
+    ] {
         clipboard(h, text);
         assert_eq!(place(h), wanted, "{text}");
     }

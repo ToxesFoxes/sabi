@@ -1119,9 +1119,9 @@ fn a_new_material_of_the_building_window_multiplies_its_sphere() {
     assert_eq!((p.materials.len(), p.materials[2].sphere_mode), (3, mmd_format::pmx::SphereMode::Multiply));
 }
 
-/// Ослабление распыления копится: вершины на одном месте получают тем меньше, чем дальше они в списке.
+/// Распыление слабеет от середины к краю, а не по списку: вершины на одном месте получают поровну.
 #[test]
-fn a_fading_spray_weakens_from_vertex_to_vertex() {
+fn a_fading_spray_weakens_towards_the_edge() {
     use eframe::egui::{Event, vec2};
     use pmx_doc::weights::weight_of;
     let Some(_gpu) = gpu_slot() else { return };
@@ -1157,8 +1157,7 @@ fn a_fading_spray_weakens_from_vertex_to_vertex() {
     h.event(button(false));
     h.run();
     let [a, b, c] = [0, 4, 5].map(|v| weight_of(&pmx(h).vertices[v].skinning, 1));
-    assert!(a < 1.0 && a > b && b > c && c > 0.0, "{a} {b} {c}");
-    assert!((b / a - c / b).abs() < 1e-3, "{a} {b} {c}");
+    assert!(a < 1.0 && a > 0.0 && a == b && b == c, "{a} {b} {c}");
 }
 
 /// Фиксы забывают вместе с убранным движением, а не при загрузке другого и не с новой моделью.
@@ -1447,10 +1446,9 @@ fn a_ring_turns_an_influenced_bone_around_itself() {
     assert!(angle > 0.1 && axis.dot(Vec3::Z).abs() > 0.999, "{axis} {angle}");
 }
 
-/// Середина ручки следует PMX Editor и в его странностях: унаследованный поворот копится,
-/// а предок поворачивается в осях сцены раньше собственного поворота.
+/// Кость идёт за серединой ручки: сдвигом, который не трогает её поворота, или поворотом предка вокруг него самого.
 #[test]
-fn the_middle_of_the_handle_moves_bones_like_pmx_editor() {
+fn a_bone_follows_the_middle_of_the_handle() {
     use pmx_render::glam::{Quat, Vec3};
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = influenced("правка-середина-влияние");
@@ -1461,8 +1459,7 @@ fn the_middle_of_the_handle_moves_bones_like_pmx_editor() {
     let from = h.state().transform().unwrap().screen_point([0.0, 8.0, 0.0]).unwrap();
     drag(h, from, from + eframe::egui::vec2(40.0, 0.0));
     let (shift, place) = (h.state().transform().unwrap().shift_of(1), h.state().transform().unwrap().posed_bone(1).unwrap());
-    let angle = shift.rotation.to_scaled_axis().z;
-    assert!(angle > 0.25 && (angle / 0.1 - (angle / 0.1).round()).abs() < 0.01, "{angle}");
+    assert!(shift.rotation.angle_between(Quat::IDENTITY) < 1e-3, "унаследованный поворот не копится: {shift:?}");
     assert!(place[0] > 0.5 && (place[0] - shift.translation.x).abs() < 1e-3, "сама кость идёт за мышью: {place:?}");
 
     let fixture = transform::movable("правка-середина-предок");
@@ -1478,10 +1475,23 @@ fn the_middle_of_the_handle_moves_bones_like_pmx_editor() {
     h.run();
     h.hover_at(from + eframe::egui::vec2(40.0, 0.0));
     h.run();
-    let (axis, angle) = (own.inverse() * h.state().transform().unwrap().shift_of(0).rotation).to_axis_angle();
+    let (axis, angle) = (h.state().transform().unwrap().shift_of(0).rotation * own.inverse()).to_axis_angle();
     assert!(angle > 0.05 && axis.dot(Vec3::Z).abs() > 0.99, "{axis} {angle}");
     let place = h.state().transform().unwrap().posed_bone(1).unwrap();
-    assert!(place[0].abs() < 0.05 && place[2].abs() > 0.3, "кость уходит в глубину: {place:?}");
+    assert!(place[0] > 0.3 && place[2].abs() < 0.05, "кость идёт за мышью: {place:?}");
+
+    // С Shift сама кость смотрит туда же, куда смотрела, хотя предок под ней поворачивается.
+    h.state_mut().transform_mut().unwrap().set_pose(1, [0.0; 3], Quat::from_rotation_x(0.5).to_array());
+    h.run();
+    let turns = |h: &Harness<'_, App>| [0, 1].map(|bone| h.state().transform().unwrap().shift_of(bone).rotation);
+    let before = turns(h);
+    h.event(eframe::egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.hover_at(from + eframe::egui::vec2(80.0, 0.0));
+    h.run();
+    let after = turns(h);
+    assert!(before[0].angle_between(after[0]) > 0.05, "{before:?} → {after:?}");
+    assert!((before[0] * before[1]).angle_between(after[0] * after[1]) < 1e-3, "{before:?} → {after:?}");
+    h.event(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
     h.drop_at(from);
 }
 

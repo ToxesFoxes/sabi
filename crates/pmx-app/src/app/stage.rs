@@ -1544,21 +1544,29 @@ impl App {
         }
     }
 
-    /// Поза кости, стоящей в точке `to` с нынешним поворотом. Как в PMX Editor, в неё попадает и то, что кость
-    /// получила от влияния или физики, поэтому у кости с влиянием оно прибавляется с каждым движением мыши.
-    fn taken_whole(&self, bone: usize, to: Vec3) -> Option<BoneShift> {
+    /// Сдвиг, с которым кость встанет в точку `to`; её поворот остаётся как был. Полученное от влияния, морфа и
+    /// физики в ручную позу не попадает. (PMX Editor клал туда всё, и у кости с влиянием оно копилось с каждым
+    /// движением мыши: это его ошибка.)
+    fn shifted_to(&self, bone: usize, to: Vec3) -> Option<BoneShift> {
         let pose = self.playback.as_ref()?.pose.as_ref()?;
         let bones = &self.model.as_ref()?.doc.pmx().bones;
         let parent = usize::try_from(bones.get(bone)?.parent).ok().filter(|p| *p < bones.len() && *p != bone);
         let (above, from) = parent.map_or((Mat4::IDENTITY, Vec3::ZERO), |p| (pose.global[p], bones[p].position.into()));
-        let mut place = *pose.global.get(bone)?;
-        place.w_axis = to.extend(1.0);
-        let whole = above.inverse() * place;
-        let ((_, ik), (turn, by)) = (pose.whole.get(bone)?, pose.morphed.get(bone)?);
-        let rotation = turn.inverse() * ik.inverse() * turn_of(&whole);
-        let translation = whole.w_axis.truncate() - (Vec3::from(bones[bone].position) - from) - *by;
-        let shift = BoneShift { rotation, translation, ..self.shift_of(bone) };
-        (rotation.is_finite() && translation.is_finite()).then_some(shift)
+        let now = self.shift_of(bone);
+        let given = pose.whole.get(bone)?.0.w_axis.truncate() - now.translation;
+        let translation = above.inverse().transform_point3(to) - (Vec3::from(bones[bone].position) - from) - given;
+        translation.is_finite().then_some(BoneShift { translation, ..now })
+    }
+
+    /// Поза кости, повёрнутой ещё и на `turn` в осях сцены. Ручной поворот стоит после поворотов родителя, IK и
+    /// морфа, поэтому новый переводится в их оси. (PMX Editor этого не делал, и у повёрнутого предка кость уходила
+    /// от мыши: это его ошибка.)
+    fn turned_by(&self, bone: usize, turn: Quat) -> BoneShift {
+        let pose = self.playback.as_ref().and_then(|p| p.pose.as_ref());
+        let given = pose.and_then(|pose| Some(pose.whole.get(bone)?.1 * pose.morphed.get(bone)?.0)).unwrap_or_default();
+        let axes = self.parent_turn(bone) * given;
+        let now = self.shift_of(bone);
+        BoneShift { rotation: axes.inverse() * turn * axes * now.rotation, ..now }
     }
 
     /// Привести кость в точку: сдвигом, а если ей нельзя — поворотом ближайшего предка, которому можно.
@@ -1568,7 +1576,7 @@ impl App {
         let Some(model) = &self.model else { return };
         let bones = &model.doc.pmx().bones;
         if bones[bone].flags.contains(F::MOVABLE) {
-            if let Some(shift) = self.taken_whole(bone, to) {
+            if let Some(shift) = self.shifted_to(bone, to) {
                 self.put_shift(bone, shift);
             }
             return;
@@ -1588,12 +1596,9 @@ impl App {
                 return;
             }
             let turn = Quat::from_rotation_arc(from, into);
-            // Поворот в осях сцены ставится перед собственным, как в PMX Editor: у повёрнутого предка кость уходит от мыши.
-            let mut shift = self.shift_of(index);
-            shift.rotation *= turn;
+            let shift = self.turned_by(index, turn);
             if keep {
-                let mut kept = self.shift_of(bone);
-                kept.rotation *= turn.inverse();
+                let kept = self.turned_by(bone, turn.inverse());
                 self.put_shift(bone, kept);
             }
             self.put_shift(index, shift);

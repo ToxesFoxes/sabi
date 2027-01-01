@@ -90,16 +90,16 @@ pub fn shared_toon(path: &str) -> Option<u8> {
 }
 
 /// Объединить материалы: грани всех переходят в первый, свойства остаются его.
-/// С `lost` строки морфов и мягкие тела исчезнувших материалов, как в PMX Editor, теряют цель, а не переходят на первый.
+/// Туда же ведут строки морфов и мягкие тела остальных.
 /// Возвращает карту новых номеров; `None` — объединять нечего.
-pub fn merge(pmx: &mut Pmx, indices: &[usize], lost: bool) -> Option<Remap> {
+pub fn merge(pmx: &mut Pmx, indices: &[usize]) -> Option<Remap> {
     let len = pmx.materials.len();
     let first = indices.iter().copied().filter(|i| *i < len).min()?;
     let mut leader: Vec<usize> = (0..len).collect();
     for &i in indices.iter().filter(|i| **i < len) {
         leader[i] = first;
     }
-    batch::fold_materials(pmx, &leader, lost)
+    batch::fold_materials(pmx, &leader)
 }
 
 /// Удалить материалы вместе с морфами, которые от этого опустели. Возвращает, куда попали материалы и морфы.
@@ -287,32 +287,30 @@ mod tests {
     #[test]
     fn merging_keeps_the_first_material() {
         let mut pmx = model();
-        let map = merge(&mut pmx, &[2, 0], false).unwrap();
+        let map = merge(&mut pmx, &[2, 0]).unwrap();
         assert_eq!(pmx.materials.iter().map(|m| (m.name.as_str(), m.index_count)).collect::<Vec<_>>(), [("а", 6), ("б", 3)]);
         assert_eq!(pmx.faces, [0, 1, 2, 6, 7, 8, 3, 4, 5]);
         assert_eq!((map.of(1), tinted(&pmx)), (Some(1), 0));
-        assert!(merge(&mut pmx, &[1], false).is_none());
+        assert!(merge(&mut pmx, &[1]).is_none());
     }
 
     #[test]
-    fn the_old_editor_leaves_morphs_of_merged_materials_without_a_target() {
+    fn morphs_and_soft_bodies_follow_the_merged_material() {
         let mut pmx = model();
         let MorphOffsets::Material(rows) = &mut pmx.morphs[1].offsets else { panic!() };
-        for material in [0, 1, -1, 7] {
+        for material in [0, 1, 1, -1] {
             rows.push(MaterialOffset { material, ..rows[0] });
         }
+        rows.push(MaterialOffset { material: 0, edge_size: 2.0, ..rows[0] });
         pmx.soft_bodies = [1, 2].map(|material| SoftBody { material, ..Default::default() }).to_vec();
         let targets = |pmx: &Pmx| match &pmx.morphs[1].offsets {
             MorphOffsets::Material(rows) => rows.iter().map(|r| r.material).collect::<Vec<_>>(),
             _ => panic!(),
         };
-        merge(&mut pmx, &[2, 0], true).unwrap();
-        assert_eq!(targets(&pmx), [batch::LOST_MATERIAL, 0, 1, -1, batch::LOST_MATERIAL]);
-        assert_eq!(pmx.soft_bodies.iter().map(|s| s.material).collect::<Vec<_>>(), [1, -1]);
-        // Такая строка переживает запись в файл.
-        pmx.soft_bodies.clear();
-        let read = Pmx::from_bytes(&pmx.to_bytes().unwrap()).unwrap();
-        assert_eq!(targets(&read), targets(&pmx));
+        merge(&mut pmx, &[2, 0]).unwrap();
+        // Такая же строка первого материала не удваивает действие; свои повторы второго и другая строка остаются.
+        assert_eq!(targets(&pmx), [0, 1, 1, -1, 0]);
+        assert_eq!(pmx.soft_bodies.iter().map(|s| s.material).collect::<Vec<_>>(), [1, 0]);
     }
 
     #[test]

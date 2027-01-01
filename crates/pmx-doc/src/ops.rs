@@ -445,11 +445,10 @@ fn remove_materials(pmx: &mut Pmx, removed: &[usize]) -> (Remap, Removal) {
     (map, Removal { vertices: doomed.len(), triangles, joints: 0 })
 }
 
-fn remove_bones(pmx: &mut Pmx, removed: &[usize]) -> Remap {
+/// Ближайший уцелевший предок (новый номер) каждой удаляемой кости; −1 — его нет.
+fn bone_heirs(pmx: &Pmx, map: &Remap) -> Vec<i32> {
     let len = pmx.bones.len();
-    let map = Remap::removal(len, removed);
-    // Ближайший уцелевший предок каждой удаляемой кости.
-    let heirs: Vec<i32> = (0..len)
+    (0..len)
         .map(|start| {
             if !map.is_removed(start) {
                 return NONE;
@@ -464,7 +463,12 @@ fn remove_bones(pmx: &mut Pmx, removed: &[usize]) -> Remap {
             }
             NONE
         })
-        .collect();
+        .collect()
+}
+
+fn remove_bones(pmx: &mut Pmx, removed: &[usize]) -> Remap {
+    let map = Remap::removal(pmx.bones.len(), removed);
+    let heirs = bone_heirs(pmx, &map);
     retarget_bones(pmx, &map, &heirs);
     map.apply(&mut pmx.bones);
     map

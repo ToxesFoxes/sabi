@@ -821,17 +821,26 @@ fn a_plugin_opens_an_x_file_at_the_asked_size() {
         reply
     };
     let path = x.display().to_string();
-    for (button, factor) in [("OK", 10.0), ("Отмена", 1.0)] {
+    let mut edges = Vec::new();
+    for (button, factor, outlined) in [("OK", 10.0, true), ("OK", 10.0, false), ("Отмена", 1.0, true)] {
         assert_eq!(ask(h, &["bring", "size", &path]).unwrap(), [""; 0], "ответа ещё нет");
         assert!(h.query_by_label("Регулировка размера").is_some());
         if factor > 1.0 {
             shot(h, "плагин-размер");
         }
+        let tick = h.get_by_role_and_label(Role::CheckBox, "Контур").accesskit_node().toggled();
+        assert_eq!(tick, Some(eframe::egui::accesskit::Toggled::True), "окно открывается с галочкой");
+        if !outlined {
+            press(h, Role::CheckBox, "Контур");
+        }
         press(h, Role::Button, button);
         assert!(h.query_by_label("Регулировка размера").is_none());
         assert!(near(pmx(h).vertices[1].position, size.map(|v| v * factor), 1e-2), "{button}");
         assert_eq!(h.state().last_error(), None);
+        edges.push(pmx(h).materials[0].edge_size);
     }
+    assert!(edges[2] > 0.0 && (edges[0] / edges[2] - 10.0).abs() < 1e-3, "с галочкой контур растёт вместе с размером: {edges:?}");
+    assert_eq!(edges[1], edges[2], "без галочки контур остаётся прежним");
     // Другие файлы и файл, которого нет, размера не спрашивают.
     assert_eq!(ask(h, &["bring", "size", &fixture.path.display().to_string()]).unwrap(), ["1"]);
     assert!(ask(h, &["bring", "size", "нет такого.x"]).is_err());

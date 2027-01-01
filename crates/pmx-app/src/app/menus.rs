@@ -623,8 +623,7 @@ impl App {
             self.say(t!("Выберите два материала или больше: Ctrl+щелчок добавляет к выбранным").to_owned());
             return;
         }
-        if let Some(map) = model.doc.edit("Объединить материалы", Sections::ALL, |p| material::merge(p, &chosen, legacy))
-        {
+        if let Some(map) = model.doc.edit("Объединить материалы", Sections::ALL, |p| material::merge(p, &chosen)) {
             map.apply(&mut model.hidden);
             // Старый редактор перечитывал список, и выбранным не оставалось ничего.
             model.selection.material.set(chosen.first().copied().filter(|_| !legacy));

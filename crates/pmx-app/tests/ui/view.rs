@@ -1940,7 +1940,7 @@ fn the_knife_works_with_the_frame_and_without_the_handle() {
 }
 
 #[test]
-fn the_old_knife_cuts_only_visible_faces_by_the_share_on_the_screen() {
+fn the_old_knife_cuts_visible_faces_right_under_the_line() {
     let Some(_gpu) = gpu_slot() else { return };
     // Левый нижний угол далеко позади: доля на экране и доля в пространстве расходятся.
     let fixture = Fixture::with("нож-доля", |p| {
@@ -1963,11 +1963,16 @@ fn the_old_knife_cuts_only_visible_faces_by_the_share_on_the_screen() {
     press(&mut harness, Role::Button, "3D: Вес");
     drag(&mut harness, middle - side, middle + side);
     assert!(count(&harness) > 4);
-    // Середина ребра на экране — середина и в модели.
+    // Новая вершина стоит под линией; с перспективой середина на экране ближе к переднему концу ребра.
     let made = pmx(&harness).vertices[4].position;
-    assert!(near(made, [-5.0, 5.0, 15.0], 0.4), "{made:?}");
+    assert!(made[2] < 14.5 && at(&harness, made).distance(middle) < 1.5, "{made:?}");
+    let share = made[1] / 10.0;
     let MorphOffsets::Vertex(rows) = &pmx(&harness).morphs[0].offsets else { panic!() };
-    assert_eq!(rows.len(), 1, "в морф новая вершина не попала");
+    let row = rows.iter().find(|r| r.vertex == 4).expect("морф двигает и новую вершину");
+    assert!((row.offset[0] - share).abs() < 1e-4, "{row:?} при доле {share}");
+    undo(&mut harness);
+    let MorphOffsets::Vertex(rows) = &pmx(&harness).morphs[0].offsets else { panic!() };
+    assert_eq!((count(&harness), rows.len()), (4, 1), "отмена возвращает и строки морфа");
 }
 
 #[test]
@@ -1988,7 +1993,7 @@ fn the_first_face_is_a_miss_for_the_centre_of_rotation() {
 }
 
 #[test]
-fn a_mirrored_edit_also_reflects_what_is_chosen_on_both_sides() {
+fn a_mirrored_edit_leaves_what_is_chosen_on_both_sides_to_the_mouse() {
     use eframe::egui::vec2;
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::new("отражение-обеих");
@@ -2000,18 +2005,22 @@ fn a_mirrored_edit_also_reflects_what_is_chosen_on_both_sides() {
     press(&mut harness, Role::CheckBox, "Отражение");
     pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
     let [a, b] = places(&harness);
-    assert!(a < -5.1 && b < 4.9 && (b - a - 10.0).abs() < 1e-3, "обе едут навстречу мыши: {a} {b}");
+    assert!(a > -4.9 && b > 5.1 && (b - a - 10.0).abs() < 1e-3, "обе едут за мышью: {a} {b}");
     undo(&mut harness);
     press(&mut harness, Role::CheckBox, "Отражение");
 
-    // Закреплённое едет отражённо, даже когда его выбрали.
+    // Закреплённое едет отражённо, пока его самого не выбрали.
     harness.state_mut().pick_vertices([0]);
     harness.run();
     press(&mut harness, Role::Button, "Фиксировать");
-    harness.state_mut().pick_vertices([0, 3]);
     pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
     let [a, b] = places(&harness);
     assert!(a > -4.9 && (a + b).abs() < 1e-3, "{a} {b}");
+    undo(&mut harness);
+    harness.state_mut().pick_vertices([0, 3]);
+    pull_grip(&mut harness, "Тянуть: Движ X", vec2(50.0, 0.0));
+    let [a, b] = places(&harness);
+    assert!(a > -4.9 && (b - a - 10.0).abs() < 1e-3, "{a} {b}");
 }
 
 #[test]

@@ -98,33 +98,17 @@ pub fn remove(pmx: &mut Pmx, list: List, indices: &[usize]) -> (Remap, Removal) 
     super::remove(pmx, list, indices)
 }
 
-/// Потомки удалённой кости переходят к предыдущей уцелевшей кости списка, её тела остаются без
-/// кости, а наследование — у той, от которой наследовала она сама. Веса получает та же
-/// предыдущая кость, даже чужая, а потом нормируются веса всех вершин. Опустевший список получает начальную
-/// кость, опустевшая рамка «Root» — первую.
+/// Вес и потомки удалённой кости переходят к ближайшему уцелевшему предку, её тела остаются без кости, а
+/// наследование — у той, от которой наследовала она сама. Вес кости без предка получает предыдущая в списке, а если
+/// и её нет — первая. (PMX Editor отдавал предыдущей всё, даже чужой, а вес первых костей терял: это его ошибка.)
+/// Потом нормируются веса всех вершин. Опустевший список получает начальную кость, опустевшая рамка «Root» — первую.
 fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
     let removed = |bone: i32| usize::try_from(bone).is_ok_and(|i| gone.is_removed(i));
+    let heirs = super::bone_heirs(pmx, gone);
     let previous = |bone: i32| (0..bone as usize).rev().find(|i| !gone.is_removed(*i));
-    for vertex in &mut pmx.vertices {
-        let mut lost = [false; 4];
-        for (bone, lost) in super::skinning_bones(&mut vertex.skinning).iter_mut().zip(&mut lost) {
-            if removed(*bone) {
-                // Перед первыми костями списка никого нет: их вес пропадает.
-                let heir = previous(*bone);
-                *lost = heir.is_none();
-                *bone = heir.map_or(*bone, |i| i as i32);
-            }
-        }
-        match &mut vertex.skinning {
-            Skinning::Bdef1 { .. } => {}
-            Skinning::Bdef2 { weight, .. } | Skinning::Sdef { weight, .. } => match lost {
-                [true, ..] => *weight = 0.0,
-                [_, true, ..] => *weight = 1.0,
-                _ => {}
-            },
-            Skinning::Bdef4 { weights, .. } | Skinning::Qdef { weights, .. } => {
-                weights.iter_mut().zip(lost).filter(|(_, lost)| *lost).for_each(|(w, _)| *w = 0.0);
-            }
+    for bone in pmx.vertices.iter_mut().flat_map(|v| super::skinning_bones(&mut v.skinning)) {
+        if removed(*bone) && heirs[*bone as usize] == NONE {
+            *bone = previous(*bone).map_or(*bone, |i| i as i32);
         }
     }
     for index in 0..pmx.bones.len() {
@@ -133,14 +117,6 @@ fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
             let next = pmx.bones[source as usize].inherit_parent;
             let lost = next < 0 || removed(next) || next as usize == index;
             pmx.bones[index].inherit_parent = if lost { NONE } else { next };
-        }
-    }
-    for index in (0..pmx.bones.len()).filter(|i| !gone.is_removed(*i)) {
-        let parent = pmx.bones[index].parent;
-        if removed(parent) {
-            let heir = previous(parent);
-            // Предыдущая кость бывает и потомком этой: круга из родителей не получится.
-            pmx.bones[index].parent = heir.filter(|h| !descends(pmx, *h, index)).map_or(NONE, |h| h as i32);
         }
     }
     pmx.rigid_bodies.iter_mut().filter(|b| removed(b.bone)).for_each(|b| b.bone = NONE);
@@ -203,12 +179,6 @@ pub fn drop_empty(pmx: &mut Pmx) -> (Remap, Remap) {
     let (rest, _) = remove(pmx, List::Morphs, &groups);
     fill_root(pmx);
     (materials, morphs.then(&rest))
-}
-
-/// Кость `bone` — это сама `ancestor` или её потомок.
-fn descends(pmx: &Pmx, bone: usize, ancestor: usize) -> bool {
-    let up = |i: &usize| usize::try_from(pmx.bones.get(*i)?.parent).ok();
-    std::iter::successors(Some(bone), up).take(pmx.bones.len()).any(|i| i == ancestor)
 }
 
 // ───────────────────────────── кости ─────────────────────────────
@@ -665,8 +635,7 @@ pub fn base_chain(pmx: &mut Pmx, bones: &[usize]) -> (Vec<usize>, Vec<usize>) {
 // ───────────────────────────── материалы и грани ─────────────────────────────
 
 /// Объединить схожие материалы: цвета расходятся меньше чем на `step`, остальное, заметка
-/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Строки морфов исчезнувших материалов
-/// теряют цель. Возвращает число удалённых.
+/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Возвращает число удалённых.
 pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
     fn path(pmx: &Pmx, n: i32) -> &str {
         usize::try_from(n).ok().and_then(|n| pmx.textures.get(n)).map_or("", String::as_str)
@@ -680,7 +649,7 @@ pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
         },
     };
     let close = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < step);
-    batch::merge_materials(pmx, true, |pmx, a, b| {
+    batch::merge_materials(pmx, |pmx, a, b| {
         close(&a.diffuse, &b.diffuse)
             && close(&a.specular, &b.specular)
             && close(&a.ambient, &b.ambient)
@@ -1444,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_bone_is_replaced_by_the_one_before_it() {
+    fn a_removed_bone_is_replaced_by_its_parent() {
         let mut p = Pmx::default();
         // 0 ← 1, 2 стоит особняком, 3 висит на 0, 4 и 1 — на 3.
         p.bones = [-1, 3, -1, 0, 3].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
@@ -1454,11 +1423,11 @@ mod tests {
         p.rigid_bodies = vec![RigidBody { bone: 3, ..RigidBody::default() }];
         p.vertices = vec![Vertex { skinning: Skinning::Bdef1 { bone: 3 }, ..Vertex::default() }];
         remove(&mut p, List::Bones, &[3]);
-        assert_eq!(p.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [-1, 2, -1, 2]);
+        assert_eq!(p.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [-1, 0, -1, 0]);
         assert_eq!((p.bones[3].inherit_parent, p.rigid_bodies[0].bone), (2, NONE));
-        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 2 }), "веса — у предыдущей кости, хоть она и чужая");
+        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }), "веса — у родителя, а не у чужой кости 2");
 
-        // Предыдущая кость держалась на этой же: круга не выходит.
+        // Удалены сразу несколько предков, выше никого нет.
         let mut p = Pmx::default();
         p.bones = [3, 0, -1, 2].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
         remove(&mut p, List::Bones, &[2, 3]);
@@ -1488,17 +1457,18 @@ mod tests {
         remove(&mut p, List::Bones, &[]);
         assert_eq!(p, before);
         remove(&mut p, List::Bones, &[3]);
-        assert_eq!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [2, 2], weight: 0.75 }, "сильная кость первая");
+        assert_eq!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [2, 2], weight: 0.75 }, "предка нет: вес у предыдущей кости");
         // Сумма четырёх весов остаётся какой была, повторы не складываются.
         assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [2, 2, 1, 0], weights: [0.5, 0.4, 0.2, 0.1] });
         assert_eq!(p.vertices[2].skinning, Skinning::Bdef1 { bone: 1 });
         assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
 
-        // Перед первой костью никого нет: её вес пропадает, а не переходит к следующей.
+        // Перед первой костью никого нет: её вес не пропадает, а переходит к новой первой.
         p = before;
         remove(&mut p, List::Bones, &[0]);
-        assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [2, 1, 0, 0], weights: [0.5, 0.4, 0.2, 0.0] });
+        assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [2, 1, 0, 0], weights: [0.5, 0.4, 0.2, 0.1] });
         assert_eq!(p.vertices[2].skinning, Skinning::Bdef1 { bone: 0 });
+        assert_eq!(p.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [-1, 0, -1]);
     }
 
     #[test]

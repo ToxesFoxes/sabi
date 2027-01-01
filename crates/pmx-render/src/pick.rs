@@ -35,6 +35,12 @@ impl PickView {
         Some(Vec2::new((ndc.x * 0.5 + 0.5) * self.size.x, (0.5 - ndc.y * 0.5) * self.size.y))
     }
 
+    /// Доля пути от `a` к `b` в пространстве по доле `seen` того же пути на экране: с перспективой они разные.
+    pub fn share(&self, a: [f32; 3], b: [f32; 3], seen: f32) -> f32 {
+        let (near, far) = (self.clip(a).w * seen, self.clip(b).w * (1.0 - seen));
+        near / (near + far)
+    }
+
     pub(crate) fn size(&self) -> Vec2 {
         self.size
     }

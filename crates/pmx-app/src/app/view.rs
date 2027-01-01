@@ -763,9 +763,10 @@ impl App {
                 return None;
             }
             let (on_edge, on_line) = ((from - p).perp_dot(line) / cross, (from - p).perp_dot(edge) / cross);
-            // Доля берётся на экране, без поправки на перспективу: так резал старый редактор.
+            // Доля на экране переводится в долю ребра. (Старый редактор этого не делал и резал мимо линии.)
             let past = 1.0 + 1e-5;
-            ((0.0..=past).contains(&on_edge) && (-1e-5..=past).contains(&on_line)).then_some(on_edge)
+            let crosses = (0.0..=past).contains(&on_edge) && (-1e-5..=past).contains(&on_line);
+            crosses.then(|| view.share(a, b, on_edge.min(1.0)))
         };
         // Пока ничего не задето, шага в истории нет.
         let position = |v: u32| pmx.vertices[v as usize].position;
@@ -776,7 +777,7 @@ impl App {
         if !touched {
             return;
         }
-        let sections = Sections::VERTICES | Sections::FACES | Sections::MATERIALS;
+        let sections = Sections::VERTICES | Sections::FACES | Sections::MATERIALS | Sections::MORPHS;
         let made = model.doc.edit("Разрезать сетку", sections, |p| cut_edges(p, &faces, crossed));
         model.reconcile();
         if !chosen.is_empty() {

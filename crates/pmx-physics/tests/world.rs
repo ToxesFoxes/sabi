@@ -576,14 +576,23 @@ fn joints_of_every_kind_work_as_in_pmx_editor() {
         assert!(arm(&hung(kind, &none)).length() > 10.0, "{kind:?} без пределов не держит");
     }
 
-    // Пружины есть только у первого вида; жёсткость по Z достаётся оси Y, если та сама с пружиной.
+    // Пружины есть только у первого вида, и у каждой оси своя жёсткость.
     let sprung = |joint: &mut Joint| {
         (joint.linear_lower, joint.linear_upper) = ([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
         (joint.angular_lower, joint.angular_upper) = LOCKED;
-        joint.linear_spring = [0.0, 500.0, 49.0];
+        joint.linear_spring = [0.0, 49.0, 500.0];
     };
     let sag = -3.0 - arm(&hung(JointKind::Spring6Dof, &sprung)).y;
-    assert!((sag - 2.0).abs() < 0.3, "пружина растянулась на {sag}");
+    assert!((sag - 2.0).abs() < 0.3, "пружина Y растянулась на {sag}");
+    // Соединение повёрнуто: вниз смотрит его ось Z.
+    let along_z = |joint: &mut Joint| {
+        joint.rotation = [std::f32::consts::FRAC_PI_2, 0.0, 0.0];
+        (joint.linear_lower, joint.linear_upper) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+        (joint.angular_lower, joint.angular_upper) = LOCKED;
+        joint.linear_spring = [0.0, 500.0, 49.0];
+    };
+    let sag = -3.0 - arm(&hung(JointKind::Spring6Dof, &along_z)).y;
+    assert!((sag - 2.0).abs() < 0.3, "пружина Z растянулась на {sag}");
     assert!(arm(&hung(JointKind::SixDof, &sprung)).y < -10.0);
 
     // Ползун ездит только вдоль своей оси X, здесь она смотрит вниз.

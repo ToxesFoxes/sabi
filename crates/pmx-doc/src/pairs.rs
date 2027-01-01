@@ -105,11 +105,11 @@ impl Pairs {
         self.of.each_ref().map(Vec::len) == [pmx.vertices.len(), pmx.bones.len(), pmx.rigid_bodies.len(), pmx.joints.len()]
     }
 
-    /// Парное этим объектам, даже если оно тоже среди них. Отражённая правка идёт последней, поэтому
-    /// выбранное с обеих сторон и стоящее посередине едет по X навстречу мыши, как в старом редакторе.
+    /// Парное этим объектам, кроме них самих: выбранное с обеих сторон и стоящее посередине едет за мышью. (В PMX
+    /// Editor отражённая правка ложилась и на выбранное, и оно ехало по X навстречу мыши: это его ошибка.)
     pub fn opposite(&self, own: [&[usize]; 4]) -> Lists {
         [0, 1, 2, 3].map(|kind: usize| {
-            let mut seen = HashSet::new();
+            let mut seen: HashSet<usize> = own[kind].iter().copied().collect();
             let pairs = own[kind].iter().filter_map(|i| self.of[kind].get(*i).copied().flatten());
             pairs.filter(|i| seen.insert(*i)).collect()
         })
@@ -153,8 +153,8 @@ mod tests {
         let pairs = Pairs::new(&p, 0.01);
         assert!(pairs.fit(&p));
         let found = pairs.opposite([&[0, 3, 4], &[0, 2], &[0, 2], &[]]);
-        assert_eq!(found, [vec![2, 3], vec![1, 3], vec![1], vec![]], "вершина посередине — пара сама себе");
-        assert_eq!(pairs.opposite([&[0, 2], &[], &[], &[]])[0], [2, 0], "выбраны обе стороны");
+        assert_eq!(found, [vec![2], vec![1, 3], vec![1], vec![]], "вершина посередине отражения не получает");
+        assert_eq!(pairs.opposite([&[0, 2, 4], &[], &[], &[]])[0], [0; 0], "выбраны обе стороны");
         assert!(!pairs.fit(&Pmx::default()));
     }
 

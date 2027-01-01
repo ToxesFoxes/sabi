@@ -405,15 +405,11 @@ impl App {
         let bound = |i: usize| model.kept.places(i, &p.vertices[i].skinning).bones[..2].contains(&bone);
         let suits = |i: usize| picked(i) && (!by_bone || !s.only_weighted || bound(i));
         let near = places.iter().filter(|(_, place)| place.distance(at) <= radius);
-        let mut left = 1.0;
         let touched: Vec<(usize, f32)> = near
             .filter(|(i, _)| suits(*i))
-            .map(|(i, place)| {
-                let force = 1.0 - place.distance_squared(at) / (radius * radius);
-                // При распылении PMX Editor копит ослабление от вершины к вершине.
-                left *= force;
-                (*i, if puff.is_some() { left } else { force })
-            })
+            // Сила зависит только от расстояния. (При распылении PMX Editor копил ослабление от вершины к вершине
+            // по списку: это его ошибка.)
+            .map(|(i, place)| (*i, 1.0 - place.distance_squared(at) / (radius * radius)))
             .collect();
         if touched.is_empty() {
             return;

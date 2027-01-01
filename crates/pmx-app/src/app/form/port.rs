@@ -301,7 +301,9 @@ impl App {
 
     /// Спросить размер файла .x, который открывают вместо модели.
     pub(in crate::app) fn ask_size(&mut self, path: PathBuf) {
-        let size = Size { edge: false, ..Size::new(1) };
+        // Галочка «Контур» в PMX Editor здесь действовала наоборот и была снята. Итог по умолчанию тот же: контур
+        // меняется вместе с размером, а галочка значит то, что на ней написано.
+        let size = Size { edge: true, ..Size::new(1) };
         let way = Way::New;
         let paths = vec![path];
         self.port.import =
@@ -316,8 +318,7 @@ impl App {
 
     /// Открыть .x, размер которого спросили. Отказ старый редактор понимает как «размер 1».
     fn open_sized(&mut self, mut ask: Import, agreed: bool, ctx: &egui::Context) {
-        // Галочка здесь действует наоборот, как и там: с ней контур остаётся прежним.
-        let (factor, edge) = if agreed { (ask.size.factor(), !ask.size.edge) } else { (1.0, false) };
+        let (factor, edge) = if agreed { (ask.size.factor(), ask.size.edge) } else { (1.0, false) };
         let path = ask.paths.swap_remove(0);
         if ask.plugin {
             let size = Size { chosen: 0, typed: factor, edge };

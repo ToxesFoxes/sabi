@@ -141,20 +141,21 @@ pub(super) fn add_targets(p: &mut Pmx, morph: usize, targets: &[usize]) {
     }
 }
 
-/// Три числа из текста: через запятую, пробел или табуляцию.
-fn numbers_in(text: &str) -> Option<[f32; 3]> {
+/// Ряд чисел из текста: через запятую, пробел или табуляцию. Чисел три, у прежнего вида может быть и четвёртое;
+/// если их меньше, точки в тексте нет. (PMX Editor ставил вместо недостающих и посторонних слов нули: это его ошибка.)
+fn row_in(text: &str) -> Option<Vec<f32>> {
     let found: Vec<f32> = text
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '<' | '>' | '{' | '}'))
         .filter_map(|w| w.trim_start_matches(['X', 'Y', 'Z', 'x', 'y', 'z', ':', '=']).parse().ok())
         .filter(|v: &f32| v.is_finite())
+        .take(4)
         .collect();
-    found.get(..3)?.try_into().ok()
+    (found.len() >= 3).then_some(found)
 }
 
-/// Ряд чисел из буфера, как его читает PMX Editor: через запятую, не больше четырёх, а не число — это ноль.
-fn old_row(text: &str) -> Option<Vec<f32>> {
-    let number = |t: &str| t.trim().parse().ok().filter(|v: &f32| v.is_finite()).unwrap_or(0.0);
-    (!text.is_empty()).then(|| text.split(',').take(4).map(number).collect())
+/// Три первых числа из текста.
+fn numbers_in(text: &str) -> Option<[f32; 3]> {
+    row_in(text)?.get(..3)?.try_into().ok()
 }
 
 impl App {
@@ -487,12 +488,15 @@ impl App {
     }
 
     pub(super) fn put_at_copied(&mut self, ctx: &egui::Context, axes: [bool; 3]) {
-        if self.legacy() {
-            // Ряд чисел один на всю программу: его копируют и подписи полей. Чего в нём нет, то ноль.
+        let memory = if self.legacy() {
+            // Ряд чисел один на всю программу: его копируют и подписи полей. В нём должны быть числа всех нужных осей.
             let row = form::kept_row(ctx);
-            return self.put_at(std::array::from_fn(|n| row.get(n).copied().unwrap_or(0.0)), axes);
-        }
-        match self.dialogs.memory {
+            let whole = (0..3).all(|n| !axes[n] || n < row.len());
+            whole.then(|| std::array::from_fn(|n| row.get(n).copied().unwrap_or(0.0)))
+        } else {
+            self.dialogs.memory
+        };
+        match memory {
             Some(at) => self.put_at(at, axes),
             None => self.say(t!("Сначала скопируйте место")),
         }
@@ -519,8 +523,13 @@ impl App {
             return false;
         }
         if self.legacy() {
-            if let Some(row) = old_row(text) {
-                form::copy_vector(ctx, row);
+            match row_in(text) {
+                Some(row) => form::copy_vector(ctx, row),
+                None if text.is_empty() => {}
+                None => {
+                    self.say(t!("В буфере обмена нет трёх чисел"));
+                    return true;
+                }
             }
             self.put_at_copied(ctx, [true; 3]);
             return true;
@@ -764,11 +773,10 @@ impl App {
     // ───────────────────────────── материалы ─────────────────────────────
 
     pub(super) fn merge_all_materials(&mut self) {
-        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let all: Vec<usize> = (0..model.doc.pmx().materials.len()).collect();
         if all.len() > 1 {
-            model.doc.edit("Объединить все материалы", Sections::ALL, |p| ops::material::merge(p, &all, legacy));
+            model.doc.edit("Объединить все материалы", Sections::ALL, |p| ops::material::merge(p, &all));
             model.reconcile();
             self.say(t!("Объединено материалов: {}", all.len()));
         }
@@ -1068,15 +1076,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{numbers_in, old_row};
+    use super::{numbers_in, row_in};
 
     #[test]
-    fn a_row_from_the_clipboard_is_read_like_in_pmx_editor() {
-        for (text, row) in [("1, -2.5,3e1", vec![1.0, -2.5, 30.0]), ("7", vec![7.0]), ("1 2 3", vec![0.0]), ("а,2", vec![0.0, 2.0])] {
-            assert_eq!(old_row(text), Some(row), "{text}");
+    fn a_row_from_the_clipboard_has_three_numbers_or_four() {
+        for (text, row) in [("1, -2.5,3e1", vec![1.0, -2.5, 30.0]), ("1 2 3", vec![1.0, 2.0, 3.0]), ("1,2,3,4,5", vec![1.0, 2.0, 3.0, 4.0])]
+        {
+            assert_eq!(row_in(text), Some(row), "{text}");
         }
-        assert_eq!(old_row("1,2,3,4,5").map(|row| row.len()), Some(4));
-        assert_eq!(old_row(""), None);
+        for text in ["", "7", "7, 8", "а,2", "посторонний текст"] {
+            assert_eq!(row_in(text), None, "{text}");
+        }
     }
 
     #[test]

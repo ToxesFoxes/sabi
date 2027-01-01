@@ -213,8 +213,13 @@ impl App {
         let pmx = self.model.as_ref()?.doc.pmx();
         let mirror = &mut self.form.object.mirror;
         if let Some(fixed) = &mirror.fixed {
-            // Закреплённое едет целиком, даже если часть его потом выбрали.
-            return Some(fixed.clone());
+            // Закреплённое едет целиком, кроме того, что потом выбрали: оно идёт за мышью.
+            let mut lists = fixed.clone();
+            for (list, own) in lists.iter_mut().zip(own) {
+                let own: std::collections::HashSet<usize> = own.iter().copied().collect();
+                list.retain(|i| !own.contains(i));
+            }
+            return Some(lists);
         }
         if mirror.region {
             return Some(region(pmx, own, mirror.range));

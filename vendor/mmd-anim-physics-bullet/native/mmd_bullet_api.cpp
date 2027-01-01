@@ -455,8 +455,8 @@ static std::unique_ptr<btTypedConstraint> make_editor_joint(
         for (int axis = 0; axis < 3; ++axis) {
             if (move[axis] != 0.0f) {
                 joint->enableSpring(axis, true);
-                // The editor gives the stiffness along Z to the axis Y, so a spring along Z never pulls.
-                joint->setStiffness(axis == 2 ? 1 : axis, move[axis]);
+                // PMX Editor gives the stiffness along Z to the axis Y: a slip of its own, not repeated here.
+                joint->setStiffness(axis, move[axis]);
             }
             joint->enableSpring(axis + 3, true);
             joint->setStiffness(axis + 3, turn[axis]);
