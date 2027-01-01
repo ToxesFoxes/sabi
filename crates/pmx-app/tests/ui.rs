@@ -6095,8 +6095,11 @@ fn legacy_player_plays_fixes_and_records_a_motion() {
     shot(&mut harness, "проигрыватель-запись");
     let film = fixture.dir.join("фильм.avi");
     fill(&mut harness, "Путь записи", &film.display().to_string());
-    for (name, value) in [("Ширина записи", "64"), ("Высота записи", "48"), ("Конечный кадр записи", "4")]
-    {
+    // Начало записи — из поля «от», а в нём создание фикса оставило последний кадр движения.
+    let first = harness.get_by_role_and_label(Role::TextInput, "Начальный кадр записи").value();
+    assert_eq!(first.as_deref(), Some("60"));
+    let plan = [("Ширина записи", "64"), ("Высота записи", "48"), ("Начальный кадр записи", "0"), ("Конечный кадр записи", "4")];
+    for (name, value) in plan {
         fill(&mut harness, name, value);
     }
     press(&mut harness, Role::Button, "Пуск");
