@@ -46,7 +46,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The windows for the drawing order, calculation order and accessories change the scene only on "OK"; accessories are renamed with Enter.
 - Keys of bones moved by physics are registered where physics holds them, and poses are saved the same way.
 - Loading a motion leaves exactly its keys selected. Loaded, pasted and stretched keys keep positions only for bones that have them and turn twist bones about their own axis; "paste reversed" keeps keys of bones that have no pair.
-- "Delete unused frames", stretching frames, shifting lip keys, centre bias and the camera's view angle count as in MikuMikuDance. The numeric window and "set angles to 0" change only the active bone.
+- Stretching frames, shifting lip keys, centre bias and the camera's view angle count as in MikuMikuDance. The numeric window and "set angles to 0" change only the active bone.
 - I, K, U, J, H, Delete and the arrows work with Ctrl or Shift held.
 - Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
 - Random blinking and lip sync of the old look place keys by MikuMikuDance's rules: lips start at the times of the song, not at the current frame, and the timeline goes to the end of the last note.
@@ -79,7 +79,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Scripts of effects are read by the rules of MikuMikuEffect: commands in any case, faces of cube maps, only the techniques an effect lists, and `main_default`, which draws an object in an extra picture with the effect it brought itself. An effect whose script names something it does not have is refused with MikuMikuEffect's message.
 - An `.emm` file with a mistake is refused as a whole, and the message names the line or what is missing. The mapping is saved with every project, even an empty one, and "Auto Reload" is on at every start, as in MikuMikuEffect.
 - Gravity without a direction points up, as in MikuMikuDance.
-- Editing keys in the old look re-reads only what was edited, as in MikuMikuDance: unregistered poses of other models and unregistered light, shadow and gravity stay. "Delete" with no keys selected returns to the keys, and inserting or deleting a frame after the last bone key leaves the pose and undo alone.
+- Editing keys in the old look re-reads only what was edited, as in MikuMikuDance: unregistered poses of other models and unregistered light, shadow and gravity stay. Inserting or deleting a frame after the last bone key leaves the pose and undo alone.
 - The gravity window of the old look takes any direction and noise, and numbers that were not registered are dropped when it closes.
 - Hair and clothes of the old look keep moving when another model or an accessory is deleted, the order of models is changed, physics of keys is switched or camera keys are pasted; pasting to another bone and centre bias put them back on the pose.
 - An effect named in brackets in a file name, such as `floor[mirror.fx].x`, is assigned by itself, and effects learn the model and bone their accessory is attached to (`(AttachedModel)`, `(AttachedBone)`).
@@ -98,7 +98,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A bone whose next key switches physics off leaves physics at once and goes to that key from where physics held it, as in MikuMikuDance.
 - A new accessory of the old look casts no shadow until it is switched on. A `.vac` names the accessory after its `.x` file, and the number in its seventh line decides about the shadow.
 - Loading a motion into the old look starts new display keys with every IK on and no outside parents, and each movement curve is read from its own row of the file.
-- The old look records sound into a video only when the recording starts at frame 0, as MikuMikuDance does, and cuts the opacity of accessories to whole percents when a project is saved.
+- Mistakes of MikuMikuDance are not repeated in the old look: sound is recorded into a video from any frame, not only from frame 0; the opacity of accessories no longer loses a percent when a project is saved; "delete unused frames" keeps keys that switch physics; and bones turned together go round the active one as a whole even when the body is tilted.
+- Undo and redo that return to another frame bring the whole scene there, not the edited model alone, and unregistered poses of other models can still be undone. "Delete" with no keys selected does nothing, and pasting camera or light keys leaves the unregistered pose of a model alone.
 
 ## 0.1.1 — 2026-12-30
 

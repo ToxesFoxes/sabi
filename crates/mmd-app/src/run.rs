@@ -801,18 +801,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::PasteKeys | C::PasteReversed => {
             app.studio.edit(|s| s.paste_keys(command == C::PasteReversed));
-            // После вставки у модели MMD ставит тела на места, а у сцены заново берёт из ключей и последнюю модель.
+            // После вставки у модели MMD ставит тела на места.
             app.jump |= legacy && !stage;
-            if let Some(model) = app.view.edited.filter(|_| legacy && stage) {
-                app.studio.reread(model);
-            }
         }
         C::DeleteKeys if app.studio.has_selected_keys() => app.studio.edit(|s| s.delete_selected_keys()),
-        // Без выбранных ключей MMD всё равно берёт модель или сцену из ключей заново.
-        C::DeleteKeys if legacy => {
-            app.studio.refresh();
-            app.mark_changed();
-        }
         C::DeleteKeys => {}
         C::CopyPose => {
             app.studio.copy_pose();

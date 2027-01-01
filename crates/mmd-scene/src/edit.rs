@@ -267,7 +267,7 @@ impl Studio {
     }
 
     /// То же для одной модели.
-    pub fn reread(&mut self, id: Id) {
+    fn reread(&mut self, id: Id) {
         let (frame, reading) = (self.frame, self.reading());
         if let Some(m) = self.project.model_mut(id) {
             m.seek(frame, reading);
@@ -620,24 +620,24 @@ impl Studio {
         let now = &mut m.now.bones[active];
         let fixed =
             asset.bone_flag(active, mmd_format::pmx::BoneFlags::FIXED_AXIS) && !asset.bone_flag(active, mmd_format::pmx::BoneFlags::IK);
-        let own = if fixed {
-            Vec3::from(data.fixed_axis)
-        } else {
-            (global.to_scale_rotation_translation().1 * now.rotation.inverse()).inverse() * axis
-        };
+        let base = global.to_scale_rotation_translation().1 * now.rotation.inverse();
+        let own = if fixed { Vec3::from(data.fixed_axis) } else { base.inverse() * axis };
         let turn = Quat::from_axis_angle(own.normalize_or(Vec3::X), angle);
         now.rotation = (turn * now.rotation).normalize();
         m.now.changed[active] = true;
+        // Прочие идут по кругу в осях сцены, а место и поворот каждой хранятся в осях её родителя. MMD берёт вместо
+        // них оси родителя активной кости, и при наклонённом корпусе кости улетают в сторону.
+        let round = base * turn * base.inverse();
         let centre = global.w_axis.truncate();
         for bone in (0..m.bones.len()).filter(|b| *b != active) {
             if !leads(m, bone) {
                 continue;
             }
-            // Поворот взят в осях родителя активной кости, а сдвиг прибавляется как есть: так считает MMD.
             let from = pose.global[bone].w_axis.truncate() - centre;
             let now = &mut m.now.bones[bone];
-            now.position += turn * from - from;
-            now.rotation = (turn * now.rotation).normalize();
+            let base = pose.global[bone].to_scale_rotation_translation().1 * now.rotation.inverse();
+            now.position += base.inverse() * (round * from - from);
+            now.rotation = (base.inverse() * round * base * now.rotation).normalize();
             m.now.changed[bone] = true;
         }
     }
@@ -1176,7 +1176,7 @@ impl Studio {
     }
 
     /// То же по правилам MMD: последний ключ строки остаётся всегда, концы IK и скрытые кости не трогаются,
-    /// а выключенная физика ключи не различает. Прежний выбор снимается.
+    /// а прежний выбор снимается. Сам MMD не смотрит на признак физики и стирает ключи, которые её переключают.
     fn delete_unused_classic(&mut self) -> usize {
         fn mark<T: crate::track::Blend>(track: &mut Track<T>, same: impl Fn(&T, &T) -> bool) -> usize {
             let keys: Vec<(u32, T)> = track.keys().map(|(f, k)| (f, k.value.clone())).collect();
@@ -1189,7 +1189,8 @@ impl Studio {
         let Some(m) = self.model_mut() else { return 0 };
         let asset = m.asset.clone();
         let bones = m.bones.iter_mut().enumerate().filter(|(b, _)| !asset.is_passed_over(*b));
-        let mut gone: usize = bones.map(|(_, t)| mark(t, |a, b| (a.position, a.rotation) == (b.position, b.rotation))).sum();
+        let mut gone: usize =
+            bones.map(|(_, t)| mark(t, |a, b| (a.position, a.rotation, a.physics_off) == (b.position, b.rotation, b.physics_off))).sum();
         gone += m.morphs.iter_mut().map(|t| mark(t, |a, b| a == b)).sum::<usize>();
         gone += mark(&mut m.show, |a, b| a == b);
         self.delete_selected_keys();

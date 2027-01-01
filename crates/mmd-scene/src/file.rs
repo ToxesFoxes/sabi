@@ -519,16 +519,13 @@ impl Project {
 
     /// Собрать проект MMD.
     pub fn to_pmm(&self, frame: u32, target: Target) -> Pmm {
-        self.to_pmm_with(frame, target, &Path::to_owned, false)
+        self.to_pmm_with(frame, target, &Path::to_owned)
     }
 
-    /// То же, но файлы записаны под теми путями, какие назовёт `place`. `classic` — от процентов непрозрачности
-    /// дробь отбрасывается, как у MMD, а не округляется.
-    pub fn to_pmm_with(&self, frame: u32, target: Target, place: &dyn Fn(&Path) -> PathBuf, classic: bool) -> Pmm {
-        let percent = |opacity: f32| {
-            let all = opacity.clamp(0.0, 1.0) * 100.0;
-            (if classic { all } else { all.round() }) as u8
-        };
+    /// То же, но файлы записаны под теми путями, какие назовёт `place`.
+    pub fn to_pmm_with(&self, frame: u32, target: Target, place: &dyn Fn(&Path) -> PathBuf) -> Pmm {
+        // MMD отбрасывает дробь, и прочитанные 59 % записывает как 58: 0,59 × 100 в его числах чуть меньше.
+        let percent = |opacity: f32| (opacity.clamp(0.0, 1.0) * 100.0).round() as u8;
         let index = |id: Id| self.models.iter().position(|m| m.id == id);
         let link = |parent: Option<BoneRef>| match parent.and_then(|p| Some((index(p.model)?, p.bone))) {
             Some((model, bone)) => [model as i32, bone as i32],

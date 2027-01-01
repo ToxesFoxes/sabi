@@ -592,7 +592,7 @@ impl App {
     /// Проект для записи вместе с тем, что MMD помнит об окне.
     pub(crate) fn pmm(&self, place: &dyn Fn(&Path) -> PathBuf) -> mmd_format::pmm::Pmm {
         let (project, target) = (&self.studio.project, self.studio.target);
-        let mut pmm = project.to_pmm_with(self.studio.at(), target, place, self.is_legacy());
+        let mut pmm = project.to_pmm_with(self.studio.at(), target, place);
         pmm.playback.bone_tool = self.view.tool.number();
         if self.is_legacy() {
             let desk = Desk {

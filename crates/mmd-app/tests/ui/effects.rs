@@ -998,9 +998,9 @@ fn a_new_accessory_casts_no_shadow() {
     }
 }
 
-/// Звук в прежнем виде попадает в видео, только когда запись идёт с нулевого кадра.
+/// Звук попадает в видео, с какого бы кадра ни шла запись. MMD пишет его только с нулевого.
 #[test]
-fn sound_is_recorded_only_from_the_first_frame() {
+fn sound_is_recorded_from_any_frame() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("звук видео");
     let sound = folder.file("тон.wav");
@@ -1013,7 +1013,7 @@ fn sound_is_recorded_only_from_the_first_frame() {
     wave.extend((samples * 2).to_le_bytes());
     wave.resize(wave.len() + samples as usize * 2, 1);
     std::fs::write(&sound, wave).unwrap();
-    for (look, from, heard) in [(Look::Legacy, 0, true), (Look::Legacy, 1, false), (Look::Modern, 1, true)] {
+    for (look, from) in [(Look::Legacy, 0), (Look::Legacy, 1), (Look::Modern, 1)] {
         let mut h = with_model(&folder, look);
         throw(&mut h, &sound);
         h.state_mut().studio_mut().project.settings.size = [64, 36];
@@ -1027,7 +1027,7 @@ fn sound_is_recorded_only_from_the_first_frame() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let data = std::fs::read(&path).unwrap();
-        assert_eq!(data.windows(4).any(|w| w == b"auds"), heard, "{look:?} {from}");
+        assert!(data.windows(4).any(|w| w == b"auds"), "{look:?} {from}");
     }
 }
 
@@ -1055,13 +1055,13 @@ fn playing_lets_a_bone_go_before_its_key() {
     }
 }
 
-/// Проект прежнего вида хранит непрозрачность целыми процентами без дроби, а дальность тени открытого проекта
-/// стоит на прошлом ключе.
+/// Проект хранит непрозрачность целыми процентами, а дальность тени открытого проекта
+/// в прежнем виде стоит на прошлом ключе.
 #[test]
 fn a_project_comes_back_by_the_rules_of_mmd() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("правила проекта");
-    for (look, opacity, distance) in [(Look::Legacy, 0.55, 0.0), (Look::Modern, 0.56, 0.5)] {
+    for (look, distance) in [(Look::Legacy, 0.0), (Look::Modern, 0.5)] {
         let mut h = with_model(&folder, look);
         accessory(&mut h, &folder, "плита.x");
         let studio = h.state_mut().studio_mut();
@@ -1074,7 +1074,7 @@ fn a_project_comes_back_by_the_rules_of_mmd() {
         throw(&mut h, &path);
         let studio = h.state().studio();
         assert_eq!(studio.at(), 5);
-        assert!((studio.project.accessories[0].now.opacity - opacity).abs() < 1e-6, "{}", studio.project.accessories[0].now.opacity);
+        assert!((studio.project.accessories[0].now.opacity - 0.56).abs() < 1e-6, "{}", studio.project.accessories[0].now.opacity);
         assert!((studio.project.shadow_now.distance - distance).abs() < 1e-4, "{}", studio.project.shadow_now.distance);
     }
 }

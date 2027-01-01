@@ -411,13 +411,11 @@ impl Export {
         let size = app.studio.project.settings.size;
         // Кодировщики MP4 знают только две частоты.
         let rate = |wave: &Wave| if wave.rate == 44_100 { 44_100 } else { 48_000 };
-        // MMD пишет звук, только когда запись идёт с самого начала.
-        let heard = plan.sound && (plan.from == 0 || !app.is_legacy());
         let own = || {
             let avi = app.is_legacy() && plan.format != Format::Mp4;
             app.studio.project.settings.sound.as_deref().filter(|_| avi).and_then(Original::load).map(Track::Own)
         };
-        let player = app.player.as_ref().filter(|_| heard);
+        let player = app.player.as_ref().filter(|_| plan.sound);
         let sound = player.map(|p| own().unwrap_or_else(|| Track::Mixed(p.wave.clone(), rate(&p.wave))));
         let heard = sound.as_ref().map(Track::pcm);
         let (send, receive) = sync_channel::<Piece>(3);
