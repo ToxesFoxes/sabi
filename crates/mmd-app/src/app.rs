@@ -68,6 +68,12 @@ struct Now {
     settings: SceneSettings,
     ghost: bool,
     wireframe: bool,
+    classic: bool,
+}
+
+/// Всё в моделях, от чего зависит кадр.
+fn states(project: &Project) -> Vec<(Id, ModelNow, f32, bool)> {
+    project.models.iter().map(|m| (m.id, m.now.clone(), m.edge_width, m.self_shadow)).collect()
 }
 
 /// Номер версии и, у пробных сборок, из чего они собраны.
@@ -847,7 +853,7 @@ impl App {
                 }
             }
             if self.effects.live.moves {
-                ctx.request_repaint();
+                self.again(ctx);
             }
             pixels
         }
@@ -1042,6 +1048,41 @@ impl App {
             finish: self.studio.target == Target::Stage || self.play.is_some(),
             transparent: false,
             map: self.view.shadow_map && self.is_legacy(),
+            classic: self.is_legacy(),
+        }
+    }
+
+    /// Нарисовать следующий кадр, когда велит ограничение частоты. MMD держит его всегда и считает от начала
+    /// прошлого кадра, новый вид — только пока играет.
+    fn next_frame(&self, ctx: &egui::Context) {
+        let legacy = self.is_legacy();
+        let limit = self.studio.project.settings.fps_limit.filter(|_| legacy || self.play.is_some());
+        let pace = limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32));
+        ctx.request_repaint_after(if legacy { pace.saturating_sub(self.last.elapsed()) } else { pace });
+    }
+
+    /// То же для картинки, которая меняется сама: новый вид рисует её так часто, как может.
+    pub(crate) fn again(&self, ctx: &egui::Context) {
+        if self.is_legacy() {
+            self.next_frame(ctx);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Что стало с телами. В режиме «trace» MMD двигает их, только пока играет или меняется кадр,
+    /// — по две шестидесятых секунды на кадр, — а на шаге назад ставит на места.
+    fn staging(&self, mode: PhysicsMode, seconds: f32) -> Staging {
+        if self.jump {
+            return Staging::Jump;
+        }
+        if !self.is_legacy() || mode != PhysicsMode::Trace || self.play.is_some() {
+            return Staging::Advance(seconds);
+        }
+        match self.now.as_ref().map_or(0.0, |was| self.studio.frame() - was.frame) {
+            0.0 => Staging::Hold,
+            frames if frames > 0.0 => Staging::Advance(frames / FPS),
+            _ => Staging::Jump,
         }
     }
 
@@ -1050,28 +1091,37 @@ impl App {
         let project = &self.studio.project;
         let now = Now {
             frame: self.studio.frame(),
-            models: project.models.iter().map(|m| (m.id, m.now.clone(), m.edge_width, m.self_shadow)).collect(),
+            models: states(project),
             places: project.accessories.iter().map(|a| (a.id, a.now)).collect(),
             gravity: project.gravity_now,
             settings: project.settings.clone(),
             ghost: self.view.ghost,
             wireframe: self.view.wireframe,
+            classic: self.is_legacy(),
         };
         let changed = self.jump || self.now.as_ref() != Some(&now);
         let time = Instant::now();
         let mode = self.physics();
-        if changed {
-            self.now = Some(now);
-            let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
-            self.awake = time + Duration::from_secs(if lively { 4 } else { 0 });
+        let staging = self.staging(mode, seconds);
+        let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
+        // MMD считает физику и на месте, сколько бы ни ждали, а в режиме «trace» не считает вовсе.
+        let (endless, still) = (self.is_legacy() && lively && mode != PhysicsMode::Trace, self.is_legacy() && mode == PhysicsMode::Trace);
+        if changed || endless && !self.settings.save_cpu {
+            self.awake = time + Duration::from_secs(if lively && !still { 4 } else { 0 });
         } else if time >= self.awake || self.settings.save_cpu {
             return;
         }
-        let staging = if self.jump { Staging::Jump } else { Staging::Advance(seconds) };
+        if changed {
+            self.now = Some(now);
+        }
         self.jump = false;
         self.stage.update(project, mode, staging);
-        if mode == PhysicsMode::Trace {
+        if mode == PhysicsMode::Trace && staging != Staging::Hold {
             self.stage.trace(&mut self.studio.project);
+            // Найденное физикой — не правка: от неё поза не должна идти дальше сама.
+            if still && let Some(now) = &mut self.now {
+                now.models = states(&self.studio.project);
+            }
         }
         self.redraw();
     }
@@ -1154,7 +1204,7 @@ impl App {
         for _ in before..steps(self.holding) {
             self.run(command, ctx);
         }
-        ctx.request_repaint();
+        self.next_frame(ctx);
     }
 
     /// Tab внутри чисел MMD ходит своим кругом, а в остальных полях не делает ничего.
@@ -1459,8 +1509,7 @@ impl eframe::App for App {
         let counted = self.is_legacy() && self.studio.project.settings.information && !self.settings.save_cpu && !self.headless;
         // Остальное время окно перерисовывается само, только пока что-то движется.
         if counted || self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
-            let limit = self.studio.project.settings.fps_limit.filter(|_| counted || self.play.is_some());
-            ctx.request_repaint_after(limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32)));
+            self.next_frame(&ctx);
         }
     }
 }

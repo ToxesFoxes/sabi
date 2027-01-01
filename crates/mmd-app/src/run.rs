@@ -759,15 +759,20 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::CopyKeys => {
             app.studio.copy_keys();
         }
-        C::PasteKeys => app.studio.edit(|s| s.paste_keys(false)),
-        C::PasteReversed => app.studio.edit(|s| s.paste_keys(true)),
+        C::PasteKeys | C::PasteReversed => {
+            app.studio.edit(|s| s.paste_keys(command == C::PasteReversed));
+            // После вставки MMD ставит тела на места.
+            app.jump |= legacy;
+        }
         C::DeleteKeys if app.studio.has_selected_keys() => app.studio.edit(|s| s.delete_selected_keys()),
         C::DeleteKeys => {}
         C::CopyPose => {
             app.studio.copy_pose();
         }
-        C::PastePose => app.studio.edit(|s| s.paste_pose(false)),
-        C::PastePoseReversed => app.studio.edit(|s| s.paste_pose(true)),
+        C::PastePose | C::PastePoseReversed => {
+            app.studio.edit(|s| s.paste_pose(command == C::PastePoseReversed));
+            app.jump |= legacy;
+        }
         C::Register => app.register_main(),
         C::SelectAllBones => {
             let asset = app.studio.model().map(|m| m.asset.clone());

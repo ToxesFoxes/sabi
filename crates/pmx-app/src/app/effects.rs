@@ -711,6 +711,7 @@ impl App {
             smooth: true,
             late: false,
             edges: self.show_edges,
+            ghost: false,
             edge_source: match (legacy, self.effects.fx.edge) {
                 (false, _) => EdgeSource::Mme,
                 (true, true) => EdgeSource::Usual,

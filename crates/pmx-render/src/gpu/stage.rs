@@ -141,6 +141,16 @@ pub struct Actor<'a> {
     pub cast_shadow: bool,
 }
 
+/// Чем рисуется каркас.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wire {
+    /// Чёрными рёбрами, заданными `Renderer::set_wire`.
+    Black,
+    /// Самими гранями без заливки, как в MMD: у линий свет, текстура и toon материала.
+    /// Умеет не всякая видеокарта: см. `Renderer::paints_wires`.
+    Painted,
+}
+
 /// Картинка позади сцены: место в пикселях кадра.
 #[derive(Clone, Copy)]
 pub struct Backcloth<'a> {
@@ -164,7 +174,10 @@ pub struct StageFrame<'a> {
     pub lines: &'a [&'a LineSet],
     /// Нарисовать до моделей; тень на полу ложится после них.
     pub before: &'a [Actor<'a>],
-    pub actors: &'a [Actor<'a>],
+    /// Модели. Контуры ложатся после поверхностей всех моделей.
+    pub models: &'a [Actor<'a>],
+    /// Нарисовать последними.
+    pub after: &'a [Actor<'a>],
     pub light_direction: Vec3,
     pub light_color: [f32; 3],
     /// Цвет тени на полу; `None` — тени нет.
@@ -173,12 +186,17 @@ pub struct StageFrame<'a> {
     pub sun: Option<Sun>,
     pub edges: bool,
     /// Рёбра граней вместо поверхности.
-    pub wireframe: bool,
+    pub wireframe: Option<Wire>,
 }
 
 impl Renderer {
     pub fn line_set(&self, device: &wgpu::Device, lines: &[LineVertex]) -> LineSet {
         LineSet(Lines::new(device, lines))
+    }
+
+    /// Умеет ли видеокарта рисовать каркас цветами материалов.
+    pub fn paints_wires(&self) -> bool {
+        self.painted_wires.is_some()
     }
 
     pub fn render_stage(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &RenderTarget, frame: &StageFrame) {
@@ -219,7 +237,7 @@ impl Renderer {
                 .map(|(i, m)| (i, range(m)))
                 .collect()
         };
-        let everyone = || frame.before.iter().chain(frame.actors);
+        let everyone = || frame.before.iter().chain(frame.models).chain(frame.after);
 
         if frame.sun.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -286,7 +304,7 @@ impl Renderer {
         let draw = |pass: &mut wgpu::RenderPass<'_>, actor: &Actor| {
             let model = actor.model;
             bind(pass, model);
-            if frame.wireframe {
+            if frame.wireframe == Some(Wire::Black) {
                 if let Some((buffer, count)) = &model.wire {
                     pass.set_pipeline(&self.wire);
                     pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -294,23 +312,15 @@ impl Renderer {
                 }
                 return;
             }
-            let surface = if actor.additive { &self.additive } else { &self.surface };
+            let painted = self.painted_wires.as_ref().filter(|_| frame.wireframe.is_some());
+            let [surface, additive] = painted.map_or([&self.surface, &self.additive], |wires| wires.each_ref());
+            let surface = if actor.additive { additive } else { surface };
             for (i, range) in parts(actor) {
                 surface.draw(pass, model, &model.materials[i], range, false);
             }
-            if frame.edges {
-                pass.set_pipeline(&self.edge);
-                for (i, range) in parts(actor) {
-                    let m = &model.materials[i];
-                    if m.edge.load(Relaxed) {
-                        pass.set_bind_group(1, &m.bind_group, &[]);
-                        pass.draw_indexed(range, 0, 0..1);
-                    }
-                }
-            }
         };
         frame.before.iter().for_each(|actor| draw(&mut pass, actor));
-        if frame.ground_shadow.is_some() && light.y < -0.05 {
+        if frame.ground_shadow.is_some() && light.y < 0.0 {
             pass.set_pipeline(&self.ground_once);
             for actor in everyone().filter(|a| a.ground_shadow) {
                 bind(&mut pass, actor.model);
@@ -321,7 +331,22 @@ impl Renderer {
                 }
             }
         }
-        frame.actors.iter().for_each(|actor| draw(&mut pass, actor));
+        frame.models.iter().for_each(|actor| draw(&mut pass, actor));
+        if frame.edges && frame.wireframe.is_none() {
+            pass.set_pipeline(&self.edge);
+            // Модели, чей цвет складывается, MMD рисует без контура.
+            for actor in frame.models.iter().filter(|a| !a.additive) {
+                bind(&mut pass, actor.model);
+                for (i, range) in parts(actor) {
+                    let m = &actor.model.materials[i];
+                    if m.edge.load(Relaxed) {
+                        pass.set_bind_group(1, &m.bind_group, &[]);
+                        pass.draw_indexed(range, 0, 0..1);
+                    }
+                }
+            }
+        }
+        frame.after.iter().for_each(|actor| draw(&mut pass, actor));
     }
 }
 

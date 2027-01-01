@@ -529,7 +529,8 @@ impl Effects {
                 }
                 let model = project.models.iter().find(|m| m.id == *id);
                 let shown = model.is_some_and(|m| m.now.show.visible) && !scene.shown.hidden && scene.stage.pose(*id).is_some();
-                Object { shown, additive: model.is_some_and(|m| m.additive), ..base }
+                let ground_shadow = base.ground_shadow && !scene.shown.bare();
+                Object { shown, additive: model.is_some_and(|m| m.additive), ground_shadow, ..base }
             })
             .collect();
 
@@ -568,6 +569,7 @@ impl Effects {
             smooth: scene.smooth,
             late,
             edges: scene.shown.finish,
+            ghost: scene.shown.bare(),
             edge_source: Default::default(),
             edge_scale: 1.0,
             time,

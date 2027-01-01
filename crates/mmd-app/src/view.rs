@@ -239,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     let texture = draw(app, ui.ctx(), slot, rect, lens);
     if matches!(app.studio.project.settings.capture, 1 | 2) && app.cast.has_screens() {
         // Кадр виден на текстурах самого кадра: он меняется, даже когда в сцене всё стоит.
-        ui.ctx().request_repaint();
+        app.again(ui.ctx());
     }
     match texture {
         Some(texture) => {

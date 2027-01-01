@@ -505,13 +505,14 @@ fn the_grid_brings_an_invisible_floor() {
             backcloths: &[],
             lines,
             before: &[],
-            actors: &[Actor { model: &model, additive: false, ground_shadow: false, cast_shadow: false }],
+            models: &[],
+            after: &[Actor { model: &model, additive: false, ground_shadow: false, cast_shadow: false }],
             light_direction: Vec3::NEG_Y,
             light_color: [1.0; 3],
             ground_shadow: None,
             sun: None,
             edges: false,
-            wireframe: false,
+            wireframe: None,
         };
         let target = pmx_render::RenderTarget::new(&gpu.device, SIZE, SIZE);
         let pixels = read_back(&gpu.device, &gpu.queue, &target, |e| gpu.renderer.render_stage(&gpu.queue, e, &target, &frame));
@@ -520,4 +521,112 @@ fn the_grid_brings_an_invisible_floor() {
     assert!(shot(60.0, &[]), "без сетки пола нет");
     assert!(!shot(60.0, &[&grid]), "сверху не видно");
     assert!(shot(-30.0, &[&grid]), "снизу видно");
+}
+
+/// Сцена MMD без сетки: модели и аксессуары, нарисованные последними.
+fn stage<'a>(gpu: &Headless, pitch: f32, change: impl FnOnce(&mut pmx_render::StageFrame<'a>)) -> Vec<u8> {
+    use pmx_render::{Lens, StageFrame, read_back};
+    let mut camera = camera();
+    camera.look_from(0.0, pitch);
+    let mut frame = StageFrame {
+        transparent: false,
+        lens: Lens::from_camera(&camera, 1.0),
+        background: [0.0; 3],
+        backcloths: &[],
+        lines: &[],
+        before: &[],
+        models: &[],
+        after: &[],
+        light_direction: pmx_render::glam::Vec3::NEG_Y,
+        light_color: [1.0; 3],
+        ground_shadow: None,
+        sun: None,
+        edges: true,
+        wireframe: None,
+    };
+    change(&mut frame);
+    let target = pmx_render::RenderTarget::new(&gpu.device, SIZE, SIZE);
+    read_back(&gpu.device, &gpu.queue, &target, |e| gpu.renderer.render_stage(&gpu.queue, e, &target, &frame)).unwrap()
+}
+
+fn load(gpu: &Headless, pmx: &Pmx) -> ModelGpu {
+    gpu.renderer.upload(&gpu.device, &gpu.queue, &prepare(pmx, Path::new("."), &PrepareOptions::default()))
+}
+
+/// Квадрат с зелёным контуром.
+fn outlined() -> Pmx {
+    let mut pmx = quad([1.0, 0.0, 0.0]);
+    pmx.materials[0].flags |= MaterialFlags::EDGE;
+    pmx.materials[0].edge_color = [0.0, 1.0, 0.0, 1.0];
+    pmx.materials[0].edge_size = 3.0;
+    let back: Vec<u32> = pmx.faces.iter().rev().copied().collect();
+    pmx.faces.extend(back);
+    pmx.materials[0].index_count *= 2;
+    pmx.vertices.iter_mut().for_each(|v| v.normal = [v.position[0].signum(), if v.position[1] > 5.0 { 1.0 } else { -1.0 }, 0.0]);
+    pmx
+}
+
+fn count(pixels: &[u8], fits: impl Fn([u8; 3]) -> bool) -> usize {
+    pixels.chunks(4).filter(|p| fits([p[0], p[1], p[2]])).count()
+}
+
+/// Контуры ложатся после поверхностей всех моделей, но до аксессуаров, которые рисуются последними.
+/// У моделей, чей цвет складывается, их нет.
+#[test]
+fn outlines_follow_every_model_of_the_scene() {
+    use pmx_render::Actor;
+    let Some(gpu) = gpu() else { return };
+    // Полупрозрачная стена перед моделью: она пишет глубину и закрывает контур, нарисованный после неё.
+    let mut wall = quad([0.0, 0.0, 1.0]);
+    wall.materials[0].diffuse[3] = 0.5;
+    wall.vertices.iter_mut().for_each(|v| v.position = [v.position[0] * 3.0, v.position[1] * 3.0 - 10.0, -2.0]);
+    let (model, wall) = (load(&gpu, &outlined()), load(&gpu, &wall));
+    let actor = |model, additive| Actor { model, additive, ground_shadow: false, cast_shadow: false };
+    fn green(gpu: &Headless, models: &[Actor], after: &[Actor]) -> usize {
+        count(&stage(gpu, 0.0, |f| (f.models, f.after) = (models, after)), |[_, g, _]| g > 90)
+    }
+    assert!(green(&gpu, &[actor(&model, false)], &[]) > 0);
+    assert_eq!(green(&gpu, &[actor(&model, true)], &[]), 0, "сложение цвета — без контура");
+    assert_eq!(green(&gpu, &[actor(&model, false), actor(&wall, false)], &[]), 0, "контур рисуется после стены и за ней не виден");
+    assert!(green(&gpu, &[actor(&model, false)], &[actor(&wall, false)]) > 0, "а аксессуар ложится поверх контура");
+}
+
+/// Тень на полу есть при любом свете сверху вниз, а точки ниже пола проецируются, как остальные.
+#[test]
+fn the_ground_shadow_is_a_plain_projection() {
+    use pmx_render::glam::Vec3;
+    let Some(gpu) = gpu() else { return };
+    let shadow = |pmx: &Pmx, light: Vec3| {
+        let model = load(&gpu, pmx);
+        let actor = pmx_render::Actor { model: &model, additive: false, ground_shadow: true, cast_shadow: false };
+        let pixels = stage(&gpu, 60.0, |f| {
+            (f.models, f.light_direction, f.ground_shadow) = (std::slice::from_ref(&actor), light, Some([0.0, 0.0, 1.0, 1.0]));
+        });
+        count(&pixels, |[r, _, b]| b > 200 && r < 50)
+    };
+    let mut model = quad([1.0, 0.0, 0.0]);
+    model.materials[0].flags |= MaterialFlags::GROUND_SHADOW;
+    assert!(shadow(&model, Vec3::new(0.0, -0.02, 1.0)) > 50, "свет почти вдоль пола");
+    assert_eq!(shadow(&model, Vec3::new(0.0, 0.02, 1.0)), 0, "свет снизу тени не даёт");
+    let mut sunk = model.clone();
+    sunk.vertices.iter_mut().for_each(|v| v.position[1] -= 10.0);
+    assert!(shadow(&sunk, Vec3::new(0.0, -1.0, -0.5)) > 50, "вся модель ниже пола");
+}
+
+/// Линии каркаса — того же цвета, что и материал.
+#[test]
+fn the_wireframe_keeps_the_colors_of_materials() {
+    use pmx_render::{Actor, Wire};
+    let Some(gpu) = gpu() else { return };
+    if !gpu.renderer.paints_wires() {
+        return eprintln!("тест пропущен: видеокарта не рисует грани без заливки");
+    }
+    let model = load(&gpu, &quad([1.0, 0.0, 0.0]));
+    let actor = |additive| [Actor { model: &model, additive, ground_shadow: false, cast_shadow: false }];
+    for additive in [false, true] {
+        let models = actor(additive);
+        let pixels = stage(&gpu, 0.0, |f| (f.models, f.wireframe) = (&models, Some(Wire::Painted)));
+        let red = count(&pixels, |[r, g, b]| r > 60 && g == 0 && b == 0);
+        assert!((40..600).contains(&red), "{additive}: {red}");
+    }
 }

@@ -30,6 +30,7 @@ fn open() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
         .map_err(|e| format!("не найдена видеокарта: {e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pmx-render"),
+        required_features: adapter.features() & crate::refusal::HOLLOW,
         required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
         ..Default::default()
     }))

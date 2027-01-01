@@ -104,6 +104,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         smooth: true,
         late: false,
         edges: false,
+        ghost: false,
         edge_source: Default::default(),
         edge_scale: 1.0,
         time: 0.0,
@@ -614,4 +615,49 @@ fn a_late_frame_is_the_previous_one() {
     assert_eq!(corner(0.0, true), 255);
     assert_eq!(corner(1.0, true), 0);
     assert_eq!(corner(0.0, false), 0, "точный кадр не отстаёт");
+}
+
+const GHOST: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+bool transp;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR { return transp ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1); }
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
+"#;
+
+/// Контуры ложатся после всех моделей и не рисуются у тех, чей цвет складывается; тень на полу есть и при низком свете.
+#[test]
+fn outlines_and_shadows_follow_mmd() {
+    let Some(mut stand) = Stand::new("outlines") else { return };
+    stand.model.materials[0].edge = true;
+    (stand.model.materials[0].edge_size, stand.model.materials[0].edge_color) = (4.0, [0.0, 1.0, 0.0, 1.0]);
+    let wall = pmx_render::MaterialDesc { edge: false, diffuse: [0.0, 0.0, 0.0, 0.5], ..stand.model.materials[0].clone() };
+    stand.engine.set_materials(0, &stand.model.materials);
+    stand.engine.set_geometry(1, &stand.model.vertices, &[], &stand.model.indices).unwrap();
+    stand.engine.set_materials(1, &[wall]);
+    // Полупрозрачный шар побольше накрывает первый целиком.
+    let cover = |name| Object { world: Mat4::from_scale(Vec3::splat(1.6)), ..object(1, name) };
+    let green = |picture: &[u8]| (0..SIZE * SIZE).filter(|i| at(picture, i % SIZE, i / SIZE)[1] > 100).count();
+    let mut edged = |objects: &[Object]| green(&stand.stage(objects, |f| f.edges = true));
+    assert!(edged(&[object(0, "a.pmx")]) > 100);
+    assert_eq!(edged(&[Object { additive: true, ..object(0, "a.pmx") }]), 0, "сложение цвета");
+    assert_eq!(edged(&[object(0, "a.pmx"), cover("b.pmx")]), 0, "контур рисуется после второй модели и за ней не виден");
+    assert!(edged(&[object(0, "a.pmx"), cover("b.x")]) > 100, "аксессуар рисуется после контура");
+
+    stand.camera.look_from(0.0, 60.0);
+    let objects = [Object { ground_shadow: true, world: Mat4::from_translation(Vec3::Y * 2.0), ..object(0, "a.pmx") }];
+    let mut shadow = |y: f32| {
+        let picture = stand.stage(&objects, |f| {
+            (f.light_direction, f.ground_shadow) = (Vec3::new(1.0, y, 0.0), Some([1.0, 1.0, 0.0, 1.0]));
+        });
+        (0..SIZE * SIZE).filter(|i| at(&picture, i % SIZE, i / SIZE) == [255, 255, 0]).count()
+    };
+    assert!(shadow(-0.03) > 300, "свет почти вдоль пола");
+    assert_eq!(shadow(0.03), 0);
+
+    let effect = stand.engine.load(&stand.write("ghost.fx", GHOST)).unwrap();
+    for (name, ghost, color) in [("a.pmx", false, [0, 255, 0]), ("a.pmx", true, [255, 0, 0]), ("a.x", true, [0, 255, 0])] {
+        let objects = [Object { paint: Paint::One(effect.clone()), ..object(0, name) }];
+        assert_eq!(at(&stand.stage(&objects, |f| f.ghost = ghost), 100, 100), color, "{name}, {ghost}");
+    }
 }

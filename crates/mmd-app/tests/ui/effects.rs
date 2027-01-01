@@ -632,3 +632,118 @@ fn frames_are_counted_as_in_mmd() {
     let number = blue(&mut h, "счётчик-число");
     assert!(number.0.is_some_and(|x| (15..50).contains(&x)) && number.1 < words.1 && number != words, "{number:?} {words:?}");
 }
+
+/// Через сколько окно само просит следующий кадр.
+fn pause(h: &Harness<App>) -> Duration {
+    h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+
+/// Дать сцене постоять.
+fn stand(h: &mut Harness<App>, seconds: f32) {
+    std::thread::sleep(Duration::from_secs_f32(seconds));
+    (0..3).for_each(|_| h.step());
+}
+
+/// Физика MMD идёт и на месте, сколько бы ни ждали, а ограничение кадров действует всегда.
+#[test]
+fn physics_goes_on_while_nothing_plays() {
+    let Some(_gpu) = gpu() else { return };
+    for look in [Look::Legacy, Look::Modern] {
+        let folder = Folder::new(&format!("физика на месте-{look:?}"));
+        let mut h = with_model(&folder, look);
+        // Окно теста о своём заголовке не сообщает, и программа ставила бы его каждый кадр.
+        let title = h.state().title();
+        h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap().title = Some(title);
+        let settings = &mut h.state_mut().studio_mut().project.settings;
+        (settings.physics, settings.fps_limit) = (mmd_scene::PhysicsMode::Anytime, Some(1));
+        stand(&mut h, 0.0);
+        let lively = pause(&h);
+        stand(&mut h, 4.2);
+        let later = pause(&h);
+        if look == Look::Legacy {
+            assert!(lively > Duration::ZERO && lively <= Duration::from_secs(1), "{lively:?}");
+            assert!(later > Duration::ZERO && later <= Duration::from_secs(1), "{later:?}");
+            run(&mut h, Command::PhysicsNever);
+            stand(&mut h, 0.0);
+            assert!(pause(&h) > Duration::from_secs(1), "без физики рисовать нечего");
+        } else {
+            assert_eq!(lively, Duration::ZERO, "новый вид рисует без ограничения");
+            assert!(later > Duration::from_secs(1), "и успокаивается: {later:?}");
+        }
+    }
+}
+
+/// В режиме «trace» MMD двигает тела, только когда меняется кадр: сама поза никуда не идёт.
+#[test]
+fn traced_physics_waits_for_the_next_frame() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("trace");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::PhysicsTrace);
+    h.state_mut().close_dialogs();
+    stand(&mut h, 0.1);
+    let hair = |h: &Harness<App>| h.state().studio().model().unwrap().now.bones[2].position.y;
+    let placed = hair(&h);
+    stand(&mut h, 0.3);
+    assert_eq!(hair(&h), placed, "на месте физика не идёт");
+    h.state_mut().studio_mut().model_mut().unwrap().now.bones[0].position.x = 3.0;
+    stand(&mut h, 0.3);
+    assert_eq!(hair(&h), placed, "и от правки тоже");
+    run(&mut h, Command::NextFrame);
+    let fallen = hair(&h);
+    assert!(fallen < placed - 0.01, "следующий кадр: {placed} → {fallen}");
+    stand(&mut h, 0.3);
+    assert_eq!(hair(&h), fallen);
+}
+
+/// «Полупрозрачные модели» в MMD — ровно наполовину прозрачные, без контуров и без теней на полу.
+#[test]
+fn transparent_models_lose_their_outline_and_shadow() {
+    let Some(_gpu) = gpu() else { return };
+    for look in [Look::Legacy, Look::Modern] {
+        let folder = Folder::new(&format!("полупрозрачные-{look:?}"));
+        let path = folder.file("контур.pmx");
+        sample(&path);
+        let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        let back: Vec<u32> = pmx.faces.iter().rev().copied().collect();
+        pmx.faces.extend(back);
+        pmx.vertices.iter_mut().for_each(|v| v.normal = [v.position[0].signum(), 0.0, 0.0]);
+        let m = &mut pmx.materials[0];
+        (m.index_count, m.diffuse[3], m.edge_size, m.edge_color) = (12, 0.2, 4.0, [0.0, 1.0, 0.0, 1.0]);
+        m.flags |= mmd_format::pmx::MaterialFlags::EDGE | mmd_format::pmx::MaterialFlags::GROUND_SHADOW;
+        std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+        let mut h = window(&folder, vec![path], &Settings { language: "ru".into(), look, ..Settings::default() });
+        let studio = h.state_mut().studio_mut();
+        studio.set_target(Target::Stage);
+        let project = &mut studio.project;
+        (project.settings.axes, project.settings.ground_shadow, project.settings.physics) = (false, true, mmd_scene::PhysicsMode::Never);
+        project.light_now.direction = Vec3::new(-0.5, -1.0, 0.5);
+        // Сколько точек контура, сколько точек тени и насколько виден сам материал.
+        let seen = |h: &mut Harness<App>, name: &str| {
+            step(h);
+            shot_of(h, &format!("{name}-{look:?}"));
+            let place = h.state().picture().unwrap();
+            let image = h.render().unwrap();
+            // Справа внизу стоят цветные значки.
+            let place = Rect::from_min_max(place.min + vec2(20.0, 60.0), place.max - vec2(160.0, 40.0));
+            let inside = image.enumerate_pixels().filter(|(x, y, _)| place.contains(pos2(*x as f32, *y as f32)));
+            let points: Vec<[i32; 3]> = inside.map(|(.., p)| [p.0[0], p.0[1], p.0[2]].map(i32::from)).collect();
+            let green = points.iter().filter(|[r, g, b]| *g > r + 60 && *g > b + 60).count();
+            let grey = points.iter().filter(|[r, g, b]| r == g && g == b && (60..250).contains(r)).count();
+            let body = points.iter().filter(|[r, g, _]| (60..110).contains(&(r - g))).count();
+            (green, grey, body)
+        };
+        let solid = seen(&mut h, "сплошная");
+        run(&mut h, Command::Ghost);
+        let ghost = seen(&mut h, "полупрозрачная");
+        h.state_mut().studio_mut().project.settings.ground_shadow = false;
+        let bare = seen(&mut h, "без тени");
+        assert!(solid.0 > 100 && solid.1 > bare.1 + 300, "{look:?}: {solid:?} {bare:?}");
+        if look == Look::Legacy {
+            assert_eq!((ghost.0, ghost.1), (0, bare.1), "{solid:?} {ghost:?}");
+            assert!(ghost.2 > 10_000, "непрозрачность 0,5 вместо 0,2: {solid:?} {ghost:?}");
+        } else {
+            assert!(ghost.0 > 100 && ghost.1 > bare.1 + 300, "{solid:?} {ghost:?}");
+        }
+    }
+}

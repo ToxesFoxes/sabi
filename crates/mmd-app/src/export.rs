@@ -20,7 +20,16 @@ use sabi_avi::{Avi, Coding};
 /// Нарисовать нынешнюю сцену без сетки и значков. `transparent` — пустое место остаётся прозрачным.
 pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<image::RgbaImage, String> {
     let lens = crate::cast::lens(&app.stage, &app.studio.project, target.width as f32 / target.height as f32);
-    let shown = Shown { axes: false, wireframe: app.view.wireframe, ghost: false, hidden: false, finish: true, transparent, map: false };
+    let shown = Shown {
+        axes: false,
+        wireframe: app.view.wireframe,
+        ghost: false,
+        hidden: false,
+        finish: true,
+        transparent,
+        map: false,
+        classic: app.is_legacy(),
+    };
     let ctx = app.view.ctx.clone().unwrap_or_default();
     app.writing = true;
     let whole = app.effect_pixels(None, lens, [target.width, target.height], shown, &ctx);

@@ -231,6 +231,8 @@ pub struct Frame<'a> {
     /// Кадры идут подряд: можно отдать предыдущий, не дожидаясь этого.
     pub late: bool,
     pub edges: bool,
+    /// Модели полупрозрачны, пока их правят: эффекты узнают об этом из `transp`.
+    pub ghost: bool,
     pub edge_source: EdgeSource,
     pub edge_scale: f32,
     /// Часы и время движения, секунды, и сколько прошло с прошлого кадра.
@@ -946,15 +948,24 @@ impl Engine {
             self.draw_object(frame, i, owner, look.as_ref(), scene)?;
         }
         self.draw_ground(frame, owner, looks, scene)?;
-        for (i, look) in looks.iter().enumerate().skip(split) {
+        // Контуры ложатся после поверхностей всех моделей, но до аксессуаров, которые рисуются последними.
+        let models = frame.objects.iter().rposition(|o| !o.accessory).map_or(split, |last| split.max(last + 1));
+        for (i, look) in looks.iter().enumerate().take(models).skip(split) {
             self.draw_object(frame, i, owner, look.as_ref(), scene)?;
+        }
+        for (i, look) in looks.iter().enumerate().take(models) {
+            self.draw_edges(frame, i, owner, look.as_ref(), scene)?;
+        }
+        for (i, look) in looks.iter().enumerate().skip(models) {
+            self.draw_object(frame, i, owner, look.as_ref(), scene)?;
+            self.draw_edges(frame, i, owner, look.as_ref(), scene)?;
         }
         Ok(())
     }
 
     fn draw_ground(&self, frame: &Frame, owner: Option<usize>, looks: &[Option<Look>], scene: &Scene) -> Result<(), Failure> {
         let direction = frame.light_direction.normalize_or(Vec3::NEG_Y);
-        if frame.ground_shadow.is_none() || direction.y > -0.05 {
+        if frame.ground_shadow.is_none() || direction.y >= 0.0 {
             return Ok(());
         }
         let slope = Vec4::new(-direction.x / direction.y, 0.0, -direction.z / direction.y, 0.0);
@@ -986,23 +997,33 @@ impl Engine {
         self.usual_states()
     }
 
-    /// Объект целиком: поверхность и контур.
+    /// Поверхность объекта.
     fn draw_object(&self, frame: &Frame, i: usize, owner: Option<usize>, look: Option<&Look>, scene: &Scene) -> Result<(), Failure> {
         let object = &frame.objects[i];
         let (Some(Look { paint, hidden }), Some(mesh)) = (look, self.meshes.get(&object.mesh)) else { return Ok(()) };
         self.set_objects(paint, frame, i, owner, &Scene { world: object.world, ..*scene });
         let mix = if object.additive { D3DBLEND_ONE } else { D3DBLEND_INVSRCALPHA };
         self.state(D3DRS_DESTBLEND, mix.0 as u32)?;
-        let shown = mesh.shown(object, hidden);
-        for m in &shown {
-            let material = &mesh.materials[*m];
+        for m in mesh.shown(object, hidden) {
+            let material = &mesh.materials[m];
             self.cull(if material.double_sided { D3DCULL_NONE } else { D3DCULL_CCW })?;
             let shadowed = frame.shadow.is_some() && material.shaded;
-            self.draw_part(object, mesh, paint, *m, if shadowed { Stage::ObjectShadowed } else { Stage::Object })?;
+            self.draw_part(object, mesh, paint, m, if shadowed { Stage::ObjectShadowed } else { Stage::Object })?;
         }
         self.state(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA.0 as u32)?;
+        self.cull(D3DCULL_CCW)
+    }
+
+    /// Контур объекта. У тех, чей цвет складывается, MMD его не рисует.
+    fn draw_edges(&self, frame: &Frame, i: usize, owner: Option<usize>, look: Option<&Look>, scene: &Scene) -> Result<(), Failure> {
+        let object = &frame.objects[i];
+        let (Some(Look { paint, hidden }), Some(mesh)) = (look, self.meshes.get(&object.mesh)) else { return Ok(()) };
+        if !frame.edges || object.additive || !mesh.materials.iter().any(|m| m.edge) {
+            return Ok(());
+        }
+        self.set_objects(paint, frame, i, owner, &Scene { world: object.world, ..*scene });
         self.cull(D3DCULL_CW)?;
-        for m in shown.iter().filter(|m| frame.edges && mesh.materials[**m].edge) {
+        for m in mesh.shown(object, hidden).iter().filter(|m| mesh.materials[**m].edge) {
             let own = paint.of(*m).and_then(|e| e.techniques.iter().find(|t| t.stage == Stage::Edge && t.covers(*m)));
             let paint = match (frame.edge_source, own) {
                 (EdgeSource::Mme, _) => paint,
@@ -1325,8 +1346,7 @@ impl Engine {
                 // Собственная тень MMD и её вид 2.
                 Role::Fixed(name) if name == "sabi_sun" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind > 0)),
                 Role::Fixed(name) if name == "parthf" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind == 2)),
-                // `transp` — полупрозрачный показ при правке.
-                Role::Fixed(name) if ["transp", "vcol"].contains(&name.as_str()) => raw.set_flag(parameter, false),
+                Role::Fixed(name) if name == "vcol" => raw.set_flag(parameter, false),
                 Role::TextureValue(name) => {
                     if let Some(values) = self.texture_value(effect, name) {
                         raw.set(parameter, &values);
@@ -1380,6 +1400,8 @@ impl Engine {
                     let mesh = self.meshes.get(&now.mesh);
                     match name.as_str() {
                         "opadd" => raw.set_flag(parameter, now.additive),
+                        // Полупрозрачный показ при правке — только у моделей.
+                        "transp" => raw.set_flag(parameter, frame.ghost && !now.accessory),
                         "VertexCount" => raw.set(parameter, &[mesh.map_or(0, |m| m.posed.len()) as f32]),
                         "SubsetCount" => raw.set(parameter, &[mesh.map_or(0, |m| m.materials.len()) as f32]),
                         _ => {}
