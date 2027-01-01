@@ -1204,7 +1204,8 @@ impl App {
     }
 
     /// Перешли к модели — MMD нажимает «select», к сцене — отпускает все кнопки правки костей. В списке
-    /// кривых после сцены стоит поворот, а «всё сразу» модели у сцены не остаётся выбранным.
+    /// кривых после сцены стоит поворот, а «всё сразу» модели у сцены не остаётся выбранным. Список IK у модели
+    /// заполняется заново и встаёт на первую строку.
     fn face(&mut self) {
         let now = self.studio.target;
         let was = std::mem::replace(&mut self.faced, now);
@@ -1212,6 +1213,7 @@ impl App {
             return;
         }
         self.view.tool = if now == Target::Stage { crate::view::Tool::Off } else { crate::view::Tool::Select };
+        self.ik = 0;
         if was == Target::Stage {
             self.curves.row = 3;
         } else if now == Target::Stage && self.curves.row == 4 {
