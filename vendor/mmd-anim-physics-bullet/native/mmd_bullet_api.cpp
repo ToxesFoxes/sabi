@@ -83,15 +83,10 @@ static btCollisionShape *make_shape(const mmd_anim_bullet_rigidbody_desc &desc) 
     case MMD_ANIM_BULLET_SHAPE_SPHERE:
         return new btSphereShape(btMax(desc.shape_size[0], 0.0001f));
     case MMD_ANIM_BULLET_SHAPE_BOX:
-    {
-        auto box = std::make_unique<btBoxShape>(btVector3(
+        return new btBoxShape(btVector3(
             btMax(desc.shape_size[0], 0.0001f),
             btMax(desc.shape_size[1], 0.0001f),
             btMax(desc.shape_size[2], 0.0001f)));
-        // Sabi: the newer Bullet gives small boxes a thinner margin than 2.75, and they touch others elsewhere.
-        box->setMargin(CONVEX_DISTANCE_MARGIN);
-        return box.release();
-    }
     case MMD_ANIM_BULLET_SHAPE_CAPSULE:
         return new btCapsuleShape(btMax(desc.shape_size[0], 0.0001f), btMax(desc.shape_size[1], 0.0001f));
     case MMD_ANIM_BULLET_SHAPE_GROUND:
@@ -522,8 +517,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_create(mmd_anim_bullet_world **out_
         world->dynamics_world->setGravity(btVector3(0.0f, -98.0f, 0.0f));
         // Sabi: off by default in Bullet 2.75.
         world->dynamics_world->getSolverInfo().m_splitImpulse = false;
-        // Sabi: in Bullet 2.75 a body bounces however slowly it comes.
-        world->dynamics_world->getSolverInfo().m_restitutionVelocityThreshold = 0.0f;
         *out_world = world.release();
         g_last_error.clear();
         return MMD_ANIM_BULLET_OK;
@@ -612,17 +605,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_settle_to_current(mmd_anim_bullet_w
     return MMD_ANIM_BULLET_OK;
 }
 
-// Sabi: Bullet 2.75 inside MikuMikuDance and PMX Editor damps a body after the gravity of the step is added to its
-// speed, the newer one before that. A body that weighs less by its own damping moves exactly as the old one.
-static void weigh(mmd_anim_bullet_world &world, btScalar substep) {
-    const btVector3 gravity = world.dynamics_world->getGravity();
-    for (auto &entry : world.rigidbodies) {
-        if (entry.body->getInvMass() > 0) {
-            entry.body->setGravity(gravity * btPow(btScalar(1) - entry.body->getLinearDamping(), substep));
-        }
-    }
-}
-
 mmd_anim_bullet_status mmd_anim_bullet_world_step(
     mmd_anim_bullet_world *world,
     float delta_time,
@@ -638,7 +620,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_step(
             "delta_time and max_sub_steps must be non-negative and fixed_substep_seconds must be positive");
     }
 
-    weigh(*world, max_sub_steps > 0 ? fixed_substep_seconds : delta_time);
     if (world->soft_world) {
         step_soft(*world, delta_time, max_sub_steps, fixed_substep_seconds);
     } else {
@@ -681,8 +662,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_add_rigidbody(
             body->setCollisionFlags(body->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
         }
         body->setActivationState(DISABLE_DEACTIVATION);
-        // Sabi: Bullet 2.75 knows no gyroscopic force.
-        body->setFlags(body->getFlags() & ~BT_ENABLE_GYROSCOPIC_FORCE_IMPLICIT_BODY);
 
         const int group = 1 << btMin<uint16_t>(desc->collision_group, 15);
         const int mask = static_cast<int>(desc->collision_mask);
@@ -766,15 +745,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_transform(
     return MMD_ANIM_BULLET_OK;
 }
 
-// Sabi: how joints with six freedoms hold in Bullet 2.75, the one inside MikuMikuDance and PMX Editor: both bodies are
-// anchored at the joint itself, and a step takes back half of what went beyond a limit, not a fifth.
-static void hold_as_old(btGeneric6DofConstraint &joint) {
-    joint.setUseFrameOffset(false);
-    for (int axis = 0; axis < 6; ++axis) {
-        joint.setParam(BT_CONSTRAINT_STOP_ERP, btScalar(0.5), axis);
-    }
-}
-
 mmd_anim_bullet_status mmd_anim_bullet_world_add_6dof_spring_joint(
     mmd_anim_bullet_world *world,
     const mmd_anim_bullet_6dof_spring_joint_desc *desc,
@@ -802,7 +772,8 @@ mmd_anim_bullet_status mmd_anim_bullet_world_add_6dof_spring_joint(
             configure_spring_axis(*constraint, axis, desc->spring_translation_factor[axis]);
             configure_spring_axis(*constraint, axis + 3, desc->spring_rotation_factor[axis]);
         }
-        hold_as_old(*constraint);
+        // Sabi: MikuMikuDance runs Bullet 2.75, which anchors both bodies at the joint itself.
+        constraint->setUseFrameOffset(false);
         constraint->setEquilibriumPoint();
 
         world->dynamics_world->addConstraint(constraint.get(), true);
@@ -839,7 +810,7 @@ static std::unique_ptr<btTypedConstraint> make_editor_joint(
         joint->setLinearUpperLimit(btVector3(high[0], high[1], high[2]));
         joint->setAngularLowerLimit(btVector3(angle_low[0], angle_low[1], angle_low[2]));
         joint->setAngularUpperLimit(btVector3(angle_high[0], angle_high[1], angle_high[2]));
-        hold_as_old(*joint);
+        joint->setUseFrameOffset(false);
         return joint;
     }
     case 2:
@@ -859,8 +830,6 @@ static std::unique_ptr<btTypedConstraint> make_editor_joint(
         return joint;
     }
     case 4: {
-        // The force of these motors is multiplied by the steps in a second in Bullet 2.75 and divided by them in ours.
-        const btScalar per_second = 60 * 60;
         auto joint = std::make_unique<btSliderConstraint>(body_a, body_b, frame_a, frame_b, true);
         joint->setLowerLinLimit(low[0]);
         joint->setUpperLinLimit(high[0]);
@@ -869,12 +838,12 @@ static std::unique_ptr<btTypedConstraint> make_editor_joint(
         joint->setPoweredLinMotor(move[0] >= 1.0f);
         if (move[0] >= 1.0f) {
             joint->setTargetLinMotorVelocity(move[1]);
-            joint->setMaxLinMotorForce(move[2] * per_second);
+            joint->setMaxLinMotorForce(move[2]);
         }
         joint->setPoweredAngMotor(turn[0] >= 1.0f);
         if (turn[0] >= 1.0f) {
             joint->setTargetAngMotorVelocity(turn[1]);
-            joint->setMaxAngMotorForce(turn[2] * per_second);
+            joint->setMaxAngMotorForce(turn[2]);
         }
         joint->setUseFrameOffset(false);
         return joint;
@@ -901,7 +870,7 @@ static std::unique_ptr<btTypedConstraint> make_editor_joint(
             joint->enableSpring(axis + 3, true);
             joint->setStiffness(axis + 3, turn[axis]);
         }
-        hold_as_old(*joint);
+        joint->setUseFrameOffset(false);
         joint->setEquilibriumPoint();
         return joint;
     }
@@ -1148,8 +1117,6 @@ mmd_anim_bullet_status mmd_anim_bullet_world_create_soft(mmd_anim_bullet_world *
         world->dynamics_world->setGravity(btVector3(0.0f, -98.0f, 0.0f));
         world->soft_world->getWorldInfo().m_gravity = world->dynamics_world->getGravity();
         world->dynamics_world->getSolverInfo().m_splitImpulse = false;
-        // Sabi: in Bullet 2.75 a body bounces however slowly it comes.
-        world->dynamics_world->getSolverInfo().m_restitutionVelocityThreshold = 0.0f;
         *out_world = world.release();
         g_last_error.clear();
         return MMD_ANIM_BULLET_OK;

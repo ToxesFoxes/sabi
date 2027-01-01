@@ -55,8 +55,6 @@ public:
 	{
 		btVector3 halfExtents(getRadius(), getRadius(), getRadius());
 		halfExtents[m_upAxis] = getRadius() + getHalfHeight();
-		// Sabi: with the margin of Bullet 2.75; how long a touch lasts depends on this size.
-		halfExtents += btVector3(CONVEX_DISTANCE_MARGIN, CONVEX_DISTANCE_MARGIN, CONVEX_DISTANCE_MARGIN);
 		btMatrix3x3 abs_b = t.getBasis().absolute();
 		btVector3 center = t.getOrigin();
 		btVector3 extent = halfExtents.dot3(abs_b[0], abs_b[1], abs_b[2]);

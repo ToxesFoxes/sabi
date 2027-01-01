@@ -771,7 +771,7 @@ int btGeneric6DofConstraint::get_limit_motor_info2(
 												   limot->m_loLimit,
 												   limot->m_hiLimit,
 												   tag_vel,
-												   info->fps * info->erp);  // Sabi: as in Bullet 2.75, where the erp of the limit plays no part here
+												   info->fps * limot->m_stopERP);
 				info->m_constraintError[srow] += mot_fact * limot->m_targetVelocity;
 				info->m_lowerLimit[srow] = -limot->m_maxMotorForce / info->fps;
 				info->m_upperLimit[srow] = limot->m_maxMotorForce / info->fps;

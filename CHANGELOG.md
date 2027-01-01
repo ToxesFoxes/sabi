@@ -8,7 +8,6 @@ Your version is shown in Help → About.
 - Legacy look: a spray sorts the bones of a vertex and picks its kind only when the stroke ends, so a long stroke keeps adding to the same bone.
 - Legacy look: separating faces one by one gives every corner its own vertex, and the knife leaves the first piece of a face in place and puts the others at the end of the material, as PMX Editor does.
 - Legacy look: in "nearest bone", bones with a common end no longer differ by rounding: the first of them is taken, as in PMX Editor.
-- SDEF: the centre of a vertex whose two bones are in one place is that place.
 - Averaging the normals of faces that look at each other leaves the normal alone instead of turning it at random.
 - Exported `.x` files open in PMX Editor and MMD also when material names are not Latin: such names are replaced, because Direct3D cannot read them. So are names that are words of the format itself, such as `float` or `array`. Normals missing in an `.x` file are computed as Direct3D does.
 - Export to `.pmd` follows PMX Editor: material flags (edge, double-sided, self shadow), kinds of bones, groups of morphs, texture folders and English names. Negative shares of inherited rotation are kept, and every name ends properly.
@@ -17,17 +16,15 @@ Your version is shown in Help → About.
 - A model opened from `.pmd` remembers which bone a twist bone points at, so it goes back to `.pmd` and to CSV unchanged.
 - Vertices of an `.x` model come in the order of the file, as in PMX Editor, and vertices without faces are kept.
 - Legacy look: the "Root" frame stays on the first bone when a bone is inserted before it or moved over it. A bone turned into an IK bone can bend by 1 radian at once.
-- Legacy look: local axes of bones that lie almost along Z are exact, the SDEF centre of two bones in one place is put there, and removing a bone also removes its IK links.
+- Legacy look: local axes of bones that lie almost along Z are exact, the SDEF centre of a vertex whose two bones are in one place is put there, and removing a bone also removes its IK links.
 - Legacy look: an `.x` model opens as in PMX Editor, without flags of materials and without materials that have no faces.
 - CSV: an unclosed quote ends at the next comma, as in PMX Editor, and a pasted header no longer takes away extra UV sets that are in use. A fraction such as `1.5` in a column of whole numbers is read as 0, as there; `2.0` is still 2.
-- Legacy look, transform window and motion player: compared with a running PMX Editor number by number. Bodies and joints now move closer to it: damping, limits of all joint kinds, hinges and slider motors, thin capsules, bounces and the floor. Long chains, skirts and hair still drift apart from it after a while or after a jerk.
 - Legacy look: a body pulled back to its stretched chain stops there, as in PMX Editor, and no longer flies off again at once.
 - Legacy look: vertices with QDEF, with SDEF and with four weights that do not add up to one go where PMX Editor puts them. IK that is the target of another IK, and a material morph used both directly and through a group, work as there. QDEF also follows bones stretched unevenly.
 - Legacy look: with "Keep IK links" on, links keep their turn while their IK is switched off, as in PMX Editor. Every round of "Repeat" settles the bodies as the first one does.
 - Legacy look, motion player: of several keys in one frame the last one acts, and very steep curves are followed exactly.
 - Legacy look: a pose file with mistakes is read as far as possible, as in PMX Editor, and IK keeps its turn after physics.
-- Sabi Dance: hair, skirts and tails at rest hang closer to where MikuMikuDance has them (measured on eight models; movement was not compared).
-- Motions in the new look: IK, lent rotation and bone morphs are counted exactly by the rules of MikuMikuDance, checked against the running program.
+- Motions in the new look: IK, lent rotation and bone morphs are counted by the rules of MikuMikuDance, checked against the running program.
 - Motions saved by MikuMikuDance also move bones and morphs with long Japanese names: MMD cuts such names in the middle of a character, and they were not recognised. Motions cut at whole characters, as Sabi and other programs write them, work as before.
 
 ## 0.7.0 — 2027-01-02
