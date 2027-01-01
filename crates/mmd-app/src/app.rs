@@ -723,6 +723,13 @@ impl App {
     pub(crate) fn read_effects(&mut self, path: &Path) -> bool {
         self.touch(path);
         let Some(bytes) = self.mapping_file(path) else { return false };
+        // MME не берёт из файла с ошибкой ничего, а новый вид берёт всё, что понял.
+        if self.is_legacy()
+            && let Err(flaw) = pmx_effect::check_emm(&bytes)
+        {
+            self.inform(MME, flawed(path, &flaw));
+            return false;
+        }
         let lost = self.effects.read(path, &bytes, &self.studio.project);
         if self.is_legacy() {
             if !lost.objects.is_empty() {
@@ -778,11 +785,11 @@ impl App {
         true
     }
 
-    /// Записать назначения рядом с проектом, если так велено и есть что писать.
+    /// Записать назначения рядом с проектом, если так велено. MME пишет их всегда, а новый вид — когда есть что.
     fn keep_effects(&mut self, project: &Path) {
         let path = project.with_extension("emm");
         self.effects.changed = false;
-        let any = !self.effects.main.rows.is_empty() || self.effects.main.default.is_some() || path.is_file();
+        let any = self.is_legacy() || !self.effects.main.rows.is_empty() || self.effects.main.default.is_some() || path.is_file();
         if self.settings.effects_save
             && any
             && let Err(e) = self.effects.write(&path, &self.studio.project)
@@ -1110,8 +1117,17 @@ impl App {
         }
     }
 
+    /// Перед счётом физики MMD сам направляет притяжение, у которого направления нет.
+    fn aim_gravity(&mut self, mode: PhysicsMode) {
+        if self.is_legacy() && mode != PhysicsMode::Never && !self.studio.project.gravity_now.noisy {
+            self.studio.project.gravity_now.aim();
+        }
+    }
+
     /// Пересчитать позы и вершины, если что-то изменилось или физика ещё не успокоилась.
     fn settle(&mut self, seconds: f32) {
+        let mode = self.physics();
+        self.aim_gravity(mode);
         let project = &self.studio.project;
         let now = Now {
             frame: self.studio.frame(),
@@ -1125,7 +1141,6 @@ impl App {
         };
         let changed = self.jump || self.now.as_ref() != Some(&now);
         let time = Instant::now();
-        let mode = self.physics();
         let staging = self.staging(mode, seconds);
         let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
         // MMD считает физику и на месте, сколько бы ни ждали, а в режиме «trace» не считает вовсе.
@@ -1153,6 +1168,7 @@ impl App {
     /// Прожить столько секунд физики на месте: для снимков.
     pub fn rest(&mut self, seconds: f32) {
         let mode = self.physics();
+        self.aim_gravity(mode);
         for _ in 0..(seconds * 60.0) as u32 {
             self.stage.update(&self.studio.project, mode, Staging::Advance(1.0 / 60.0));
         }
@@ -1173,6 +1189,7 @@ impl App {
             self.studio.project.seek_stage(frame);
         }
         let mode = if self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics };
+        self.aim_gravity(mode);
         self.stage.update(&self.studio.project, mode, staging);
         self.redraw();
         self.now = None;
@@ -1561,6 +1578,20 @@ impl eframe::App for App {
             self.next_frame(&ctx);
         }
     }
+}
+
+/// Как MME говорит о файле назначений, который не взял.
+fn flawed(path: &Path, flaw: &pmx_effect::Flaw) -> String {
+    use pmx_effect::Flaw;
+    let file = path.display();
+    let (section, reason) = match flaw {
+        Flaw::Line(number, line) => return t!("Ошибка: не удалось прочитать файл: {} (строка {}):\n  {}", file, number, line),
+        Flaw::NoSection(name) => (None, t!("нет раздела «{}»", name)),
+        Flaw::NoKey(section, name) => (Some(section), t!("нет ключа «{}»", name)),
+        Flaw::NoObject(section, name) => (Some(section), t!("неизвестный объект «{}»", name)),
+    };
+    let place = section.map(|s| format!("([{s}])")).unwrap_or_default();
+    t!("Ошибка: не удалось прочитать файл: {}:\n  {}", format!("{file}{place}"), reason)
 }
 
 /// Как MME говорит об эффекте, который не загрузился.

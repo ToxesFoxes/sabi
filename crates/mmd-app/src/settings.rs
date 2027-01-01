@@ -135,8 +135,8 @@ impl Settings {
 
     /// Забыть то, чего MMD между запусками не помнит: эти пункты меню у него каждый раз стоят как в первый.
     pub fn start_as_mmd(&mut self) {
-        let Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, .. } = Self::default();
-        *self = Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, ..std::mem::take(self) };
+        let Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, effects_reload, .. } = Self::default();
+        *self = Self { sound_with_frame, sound_off, antialias, mipmap, fine_shadow, physics_play, effects_reload, ..std::mem::take(self) };
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

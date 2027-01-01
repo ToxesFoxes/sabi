@@ -452,13 +452,21 @@ fn the_old_look_starts_with_the_switches_of_mmd() {
     assert_eq!((fresh.volume, fresh.auto_curve), (1.0, true));
     let folder = Folder::new("запуск");
     for look in [Look::Legacy, Look::Modern] {
-        let kept = Settings { language: "ru".into(), look, sound_off: true, antialias: false, mipmap: !fresh.mipmap, ..fresh.clone() };
+        let kept = Settings {
+            language: "ru".into(),
+            look,
+            sound_off: true,
+            effects_reload: false,
+            antialias: false,
+            mipmap: !fresh.mipmap,
+            ..fresh.clone()
+        };
         let h = window(&folder, Vec::new(), &kept);
         let now = h.state().settings();
         let reset = look == Look::Legacy;
         assert_eq!(
-            (now.sound_off, now.antialias, now.mipmap),
-            (!reset, reset, if reset { fresh.mipmap } else { !fresh.mipmap }),
+            (now.sound_off, now.effects_reload, now.antialias, now.mipmap),
+            (!reset, reset, reset, if reset { fresh.mipmap } else { !fresh.mipmap }),
             "{look:?}"
         );
     }

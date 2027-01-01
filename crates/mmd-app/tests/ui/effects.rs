@@ -422,6 +422,104 @@ fn what_a_mapping_lacks_is_named() {
     assert!(ticks(&h).iter().any(|t| is_part(&t.0)), "материалы раскрыты");
 }
 
+/// Правило `main_default` рисует объект тем, что он принёс с собой, что бы ни назначили ему в основном кадре.
+#[test]
+fn main_default_is_what_the_object_brought_itself() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("main_default");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.size = [320, 180];
+    std::fs::write(folder.file(MODEL).with_extension("fx"), PLAIN).unwrap();
+    std::fs::write(
+        folder.file("кадр.fx"),
+        "float Script : STANDARDSGLOBAL < string ScriptClass = \"scene\"; string ScriptOrder = \"postprocess\"; > = 0.8;\n\
+        texture Side : OFFSCREENRENDERTARGET < float2 ViewPortRatio = {1, 1}; string DefaultEffect = \"self=hide; *=Main_Default;\"; >;\n\
+        sampler S = sampler_state { texture = <Side>; };\n\
+        struct V { float4 p : POSITION; float2 uv : TEXCOORD0; };\n\
+        V VS(float4 p : POSITION, float2 uv : TEXCOORD0) { V o; o.p = p; o.uv = uv; return o; }\n\
+        float4 PS(float2 uv : TEXCOORD0) : COLOR { return float4(tex2D(S, uv).rgb, 1); }\n\
+        technique T < string Script = \"ScriptExternal=Color;Pass=P;\"; > { pass P < string Script = \"Draw=Buffer;\"; >\n\
+        { ZEnable = false; VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }\n",
+    )
+    .unwrap();
+    accessory(&mut h, &folder, "кадр.x");
+    let all = green(&mut h, &folder);
+    assert!(all > 1000, "в основном кадре модель без эффекта, а в стороннем — со своим: {all}");
+    let project = folder.file("сцена.pmm");
+    assert!(h.state_mut().save_project(&project));
+    let emm = pmx_effect::read_emm(&std::fs::read(project.with_extension("emm")).unwrap());
+    let model = &emm.objects.iter().find(|(_, file)| file.ends_with(MODEL)).unwrap().0;
+    assert_eq!(emm.main.row(model, None).and_then(|e| e.effect.clone()), Some(None));
+    let own = emm.asides[0].table.row(model, None).and_then(|e| e.effect.clone()).flatten();
+    assert!(own.is_some_and(|p| p.ends_with("образец.fx")), "{:?}", emm.asides);
+}
+
+/// Из файла с ошибкой MME не берёт ничего и говорит, что в нём не так; новый вид берёт, что понял.
+#[test]
+fn a_broken_mapping_is_refused_whole() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("плохой emm");
+    let mut h = mapping(&folder, Look::Legacy);
+    let path = folder.file("плохой.emm");
+    let text = format!("[Info]\r\nVersion = 3\r\n[Object]\r\nPmd1 = {MODEL}\r\n[Effect]\r\nDefault = none\r\nPmd1 = none\r\n");
+    for (broken, words) in [
+        (format!("{text}мусор\r\n"), "(строка 8):\n  мусор"),
+        (text.replace("Default = none\r\n", ""), "([Effect]):\n  нет ключа «Default»"),
+        (format!("{text}Pmd5 = none\r\n"), "неизвестный объект «Pmd5»"),
+    ] {
+        std::fs::write(&path, broken).unwrap();
+        throw(&mut h, &path);
+        assert!(says(&h, words), "{words}");
+        shot_of(&mut h, "эффекты-плохой-emm");
+        h.key_press(egui::Key::Enter);
+        step(&mut h);
+        assert!(label(&h, MODEL).ends_with("зелёный.fx"), "назначения прежние: {}", label(&h, MODEL));
+    }
+    std::fs::write(&path, &text).unwrap();
+    throw(&mut h, &path);
+    assert!(label(&h, MODEL).ends_with("(none)"), "{}", label(&h, MODEL));
+
+    std::fs::write(&path, format!("{text}мусор\r\n")).unwrap();
+    let mut h = mapping(&folder, Look::Modern);
+    let all = green(&mut h, &folder);
+    throw(&mut h, &path);
+    assert!(all > 1000 && green(&mut h, &folder) == 0);
+}
+
+/// MME пишет назначения при каждом сохранении проекта, даже когда ничего не назначено.
+#[test]
+fn a_mapping_is_saved_even_when_it_is_empty() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("пустой emm");
+    for (look, written) in [(Look::Legacy, true), (Look::Modern, false)] {
+        let mut h = with_model(&folder, look);
+        let project = folder.file(if written { "старый.pmm" } else { "новый.pmm" });
+        assert!(h.state_mut().save_project(&project));
+        assert_eq!(project.with_extension("emm").is_file(), written);
+    }
+}
+
+/// Притяжение без направления MMD сам направляет вверх: и перед счётом физики, и при правке в окне.
+#[test]
+fn gravity_without_a_direction_points_up() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("притяжение вверх");
+    for (look, noisy, y) in [(Look::Legacy, false, 0.1), (Look::Legacy, true, 0.0), (Look::Modern, false, 0.0)] {
+        let mut h = with_model(&folder, look);
+        let project = &mut h.state_mut().studio_mut().project;
+        project.settings.physics = mmd_scene::PhysicsMode::Anytime;
+        project.gravity_now.direction = [0.0; 3].into();
+        project.gravity_now.noisy = noisy;
+        step(&mut h);
+        assert_eq!(h.state().studio().project.gravity_now.direction.y, y, "{look:?}, дрожит: {noisy}");
+    }
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.physics = mmd_scene::PhysicsMode::Never;
+    run(&mut h, Command::Gravity);
+    enter(&mut h, "направление Y", "0");
+    assert_eq!(h.state().studio().project.gravity_now.direction.y, 0.1);
+}
+
 /// Файл модели помнит видимость, заданную прямо.
 #[test]
 fn a_model_mapping_keeps_visibility() {
