@@ -218,17 +218,8 @@ fn look(kind: JointKind) -> Look {
 
 /// Справка о видах привязок: своя из `_data/JointExplain.txt`, а без неё — наша.
 fn help() -> Cow<'static, str> {
-    static OWN: LazyLock<Option<String>> =
-        LazyLock::new(|| super::kinds::beside("JointExplain.txt").and_then(|path| std::fs::read(path).ok()).map(|text| plain_text(&text)));
+    static OWN: LazyLock<Option<String>> = LazyLock::new(|| super::kinds::own_text("JointExplain.txt"));
     OWN.as_deref().map_or_else(|| usual_help().into(), Cow::from)
-}
-
-/// Текст в Shift-JIS, а с меткой в начале — в UTF-8.
-fn plain_text(bytes: &[u8]) -> String {
-    match bytes.strip_prefix(b"\xef\xbb\xbf") {
-        Some(text) => String::from_utf8_lossy(text).into_owned(),
-        None => mmd_format::text::decode_sjis(bytes),
-    }
 }
 
 fn usual_help() -> String {
@@ -601,16 +592,5 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     soft::panel(form, doc, state, &each, &b, wishes);
     if select {
         model.select_vertices(b.pins.iter().map(|v| *v as usize), SelectMode::Replace);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_help_is_read_in_both_encodings() {
-        assert_eq!(plain_text("\u{feff}привязка".as_bytes()), "привязка");
-        assert_eq!(plain_text(&[0x83, 0x6f, 0x83, 0x6c]), "バネ");
     }
 }

@@ -34,6 +34,28 @@ static class Linked
         if (!known) values[name + WAS] = index;
     }
 
+    /// Список частей из номеров. Чужие строки рамки (отрицательные номера) в нём не видны, но вместе с порядком запоминаются.
+    static void Refer<T, O>(object item, string name, IList<int> numbers, IList<T> own, IList<O> other) where T : class where O : class
+    {
+        var values = Fake.Of(item).Values;
+        var all = numbers.Select(n => n >= 0 ? (n < own.Count ? (object)own[n] : null) : -n - 1 < other.Count ? other[-n - 1] : null).Where(x => x != null).ToArray();
+        values[name] = all.OfType<T>().ToList();
+        values[name + WAS] = all;
+    }
+
+    /// Обратно в номера: если плагин свой список не менял, строки стоят как стояли, иначе чужие идут после его.
+    static List<int> Numbered<T>(object item, string name, IList<T> now, Func<object, string, int, int> own, Func<object, string, int, int> other)
+    {
+        object was;
+        var all = Fake.Of(item).Values.TryGetValue(name + WAS, out was) ? (object[])was : new object[0];
+        var mine = now.Cast<object>().ToArray();
+        // Часть, которую удалили из модели, пропадает и отсюда.
+        var left = all.Where(x => (x is T ? own : other)(x, null, -1) >= 0).ToArray();
+        var foreign = left.Where(x => !(x is T));
+        var order = left.OfType<T>().Cast<object>().SequenceEqual(mine) ? left : mine.Concat(foreign);
+        return order.Select(x => x is T ? own(x, null, 0) : -other(x, null, 0) - 1).ToList();
+    }
+
     /// Новая модель: десять обычных мультяшных теней и больше ничего.
     public static IPEXPmd Make(object[] a)
     {
@@ -47,9 +69,7 @@ static class Linked
         table["Normalize"] = x => { Normalize(pex); return null; };
         table["Clone"] = x => Copy(fake);
         if (a.Length > 0) { Fill(fake, (IPEPmd)a[0]); return pex; }
-        var header = (IPEHeader)Fake.Data(typeof(IPEHeader));
-        header.Version = 1f;
-        pex.Header = header;
+        pex.Header = (IPEHeader)Fake.Fresh(typeof(IPEHeader));
         fake.Values["ToonName"] = Enumerable.Range(1, 10).Select(i => "toon" + i.ToString("00") + ".bmp").ToArray();
         return pex;
     }
@@ -66,6 +86,8 @@ static class Linked
             var list = value as IList;
             to.Values[property.Name] = list == null || value is Array ? Fake.Copy(value) : Activator.CreateInstance(value.GetType(), value);
         }
+        object frame;
+        if (fake.Values.TryGetValue("FrameExpression" + WAS, out frame)) to.Values["FrameExpression" + WAS] = frame;
         return next;
     }
 
@@ -127,7 +149,7 @@ static class Linked
         foreach (var from in pmd.FrameBone)
         {
             var frame = Twin<IPEXFrameBone>(from);
-            Fake.Of(frame).Values["Bones"] = from.Bones.Select(bone).Where(b => b != null).ToList();
+            Refer(frame, "Bones", from.Bones, bones, morphs);
             frames.Add(frame);
         }
         var bodies = pmd.Body.Select(Twin<IPEXBody>).ToList();
@@ -142,7 +164,7 @@ static class Linked
         var values = to.Values;
         values["Header"] = pmd.Header.Clone();
         values["Vertex"] = vertices; values["Material"] = materials; values["Bone"] = bones; values["IK"] = chains; values["Expression"] = morphs;
-        values["FrameExpression"] = pmd.FrameExpression.Where(i => i >= 0 && i < morphs.Count).Select(i => morphs[i]).ToList();
+        Refer(to.GetTransparentProxy(), "FrameExpression", pmd.FrameExpression, morphs, bones);
         values["FrameBone"] = frames; values["ToonName"] = pmd.ToonName.Clone(); values["Body"] = bodies; values["Joint"] = joints;
         values["FilePath"] = pmd.FilePath;
     }
@@ -245,11 +267,11 @@ static class Linked
             Fake.Of(m).Values["Offsets"] = offsets;
             pmd.Expression.Add(m);
         }
-        foreach (var x in pex.FrameExpression) pmd.FrameExpression.Add(morph(x, null, 0));
+        foreach (int n in Numbered(pex, "FrameExpression", pex.FrameExpression, morph, bone)) pmd.FrameExpression.Add(n);
         foreach (var x in pex.FrameBone)
         {
             var f = Twin<IPEFrameBone>(x);
-            Fake.Of(f).Values["Bones"] = x.Bones.Select(b => bone(b, null, 0)).ToList();
+            Fake.Of(f).Values["Bones"] = Numbered(x, "Bones", x.Bones, bone, morph);
             pmd.FrameBone.Add(f);
         }
         foreach (var x in pex.Body) { var b = Twin<IPEBody>(x); b.Bone = bone(x, "Bone", -1); pmd.Body.Add(b); }

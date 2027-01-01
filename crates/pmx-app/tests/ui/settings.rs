@@ -709,6 +709,156 @@ fn the_shadow_map_has_a_hidden_button() {
     assert!(!seen(h));
 }
 
+/// Модель, в которой есть всё, что прежний вид для плагинов показывает по-своему.
+#[cfg(windows)]
+fn old_world(p: &mut Pmx) {
+    use mmd_format::pmx::{BoneFlags as F, GroupOffset, Ik, IkLink, VertexOffset};
+    let plain = Bone::default();
+    let bone = |name: &str, flags: F| Bone { name: name.into(), flags: plain.flags | flags, ..Bone::default() };
+    let link = IkLink { bone: 4, limit: None };
+    p.bones.extend([
+        Bone { ik: Ik { target: 3, loop_count: 5, limit_angle: 1.0, links: vec![link] }, ..bone("ик", F::IK | F::MOVABLE) },
+        bone("цель", F::empty()),
+        Bone { tail_bone: 3, ..bone("звено", F::TAIL_IS_BONE) },
+        Bone { inherit_parent: 1, layer: 2, ..bone("за головой", F::INHERIT_ROTATION) },
+        Bone { inherit_parent: 1, layer: 1, inherit_ratio: 0.5, ..bone("вполовину", F::INHERIT_ROTATION) },
+        Bone { fixed_axis: [1.0, 0.0, 0.0], ..bone("скрутка", F::FIXED_AXIS) },
+        bone("ходит", F::MOVABLE),
+    ]);
+    p.morphs[0].offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 1, offset: [0.0, 1.0, 0.0] }]);
+    let morph = |name: &str, offsets| Morph { name: name.into(), offsets, ..p.morphs[0].clone() };
+    let more = [
+        morph("группа", MorphOffsets::Group(vec![GroupOffset { morph: 0, ratio: 0.5 }])),
+        morph("удивление", MorphOffsets::Vertex(Vec::new())),
+    ];
+    p.morphs.extend(more);
+    p.textures.push("own.bmp".into());
+    p.materials[1].toon = Toon::Texture(p.textures.len() as i32 - 1);
+    p.materials.push(Material { name: "третий".into(), toon: Toon::Shared(0), index_count: 0, ..p.materials[0].clone() });
+    p.display_frames[1].items = vec![FrameItem::Morph(0), FrameItem::Bone(1), FrameItem::Morph(2)];
+    let items = vec![FrameItem::Bone(1), FrameItem::Morph(1), FrameItem::Bone(2)];
+    p.display_frames.push(DisplayFrame { name: "тело".into(), name_en: String::new(), special: false, items });
+}
+
+/// Плагин прежнего вида видит модель так, как её показывал PMX Editor, и его правки не портят остального.
+/// Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn an_old_plugin_sees_the_model_as_it_used_to() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагин-прежний", old_world);
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    let h = &mut harness;
+    let before = pmx(h).clone();
+    let steps = |a: &App| a.document().unwrap().undo_steps();
+    assert!(h.state_mut().run_old_plugin("QuietOld", None));
+    wait_plugin(h, "две правки", &|a| a.last_error().is_some() || steps(a) == 2);
+    assert_eq!(h.state().last_error(), None);
+    let p = pmx(h).clone();
+    let names = |p: &Pmx| p.morphs.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&p), ["улыбка", "другая", "удивление", "новый"]);
+    assert_eq!(p.morphs[..3].iter().map(|m| &m.offsets).collect::<Vec<_>>(), before.morphs.iter().map(|m| &m.offsets).collect::<Vec<_>>());
+    assert_eq!(p.morphs[3].offsets, MorphOffsets::Vertex(Vec::new()));
+    let toon = |m: &Material| match m.toon {
+        Toon::Texture(i) => usize::try_from(i).map(|i| p.textures[i].clone()).unwrap_or_default(),
+        Toon::Shared(i) => i.to_string(),
+    };
+    assert_eq!(p.materials.iter().map(toon).collect::<Vec<_>>(), ["", "new.bmp", "0"]);
+    use FrameItem::{Bone as B, Morph as M};
+    let frames: Vec<_> = p.display_frames.iter().map(|f| (f.name.as_str(), f.special, f.items.clone())).collect();
+    let faces = vec![M(1), M(0), B(1), M(2)];
+    assert_eq!(frames, [("Root", true, vec![B(0)]), ("表情", true, faces), ("тело", false, vec![B(1), M(1), B(2), B(0)])]);
+    use mmd_format::pmx::BoneFlags as F;
+    assert_eq!((p.bones[0].name.as_str(), p.bones[1].name.as_str()), ("прежний вид", "по ссылкам"));
+    assert!(p.bones[0].flags.contains(F::FIXED_AXIS | F::TAIL_IS_BONE) && near(p.bones[0].fixed_axis, [0.0, 1.0, 0.0], 1e-5));
+    assert_eq!((p.bones[0].tail_bone, p.bones[4].tail_bone), (1, -1));
+    assert_eq!((p.bones[5].inherit_parent, p.bones[6].inherit_parent, p.bones[6].inherit_ratio), (2, 3, 0.25));
+    assert_eq!((&p.bones[2].ik, &p.bones[7], &p.bones[8]), (&before.bones[2].ik, &before.bones[7], &before.bones[8]));
+}
+
+/// Файл .x, который открывает плагин, сначала спрашивает у человека размер. Папки называют те же переменные.
+#[test]
+#[cfg(windows)]
+fn a_plugin_waits_for_the_size_of_an_x_file() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагин-размер", old_world);
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    let h = &mut harness;
+    assert!(h.state_mut().export(fixture.path.with_extension("x")));
+    assert!(h.state_mut().run_old_plugin("QuietOld", None));
+    for _ in 0..1000 {
+        h.step();
+        if h.query_by_label("Регулировка размера").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    press(h, Role::Button, "OK");
+    wait_plugin(h, "ответ", &|a| a.last_error().is_some() || a.document().unwrap().pmx().bones[0].name == "после .x");
+    assert_eq!(h.state().last_error(), None);
+    assert!(near(pmx(h).vertices[1].position, [-50.0, 100.0, 0.0], 1e-2), "{:?}", pmx(h).vertices[1].position);
+}
+
+/// Размер файла .x, который открывает плагин: по OK файл вырастает, а отказ значит «размер 1».
+#[test]
+fn a_plugin_opens_an_x_file_at_the_asked_size() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-икс");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let x = fixture.dir.join("ящик.x");
+    assert!(h.state_mut().export(x.clone()));
+    let size = pmx(h).vertices[1].position;
+    let ask = |h: &mut Harness<'_, App>, words: &[&str]| {
+        let ctx = h.ctx.clone();
+        let reply = h.state_mut().answer_plugin(words, &ctx);
+        h.run();
+        reply
+    };
+    let path = x.display().to_string();
+    for (button, factor) in [("OK", 10.0), ("Отмена", 1.0)] {
+        assert_eq!(ask(h, &["bring", "size", &path]).unwrap(), [""; 0], "ответа ещё нет");
+        assert!(h.query_by_label("Регулировка размера").is_some());
+        if factor > 1.0 {
+            shot(h, "плагин-размер");
+        }
+        press(h, Role::Button, button);
+        assert!(h.query_by_label("Регулировка размера").is_none());
+        assert!(near(pmx(h).vertices[1].position, size.map(|v| v * factor), 1e-2), "{button}");
+        assert_eq!(h.state().last_error(), None);
+    }
+    // Другие файлы и файл, которого нет, размера не спрашивают.
+    assert_eq!(ask(h, &["bring", "size", &fixture.path.display().to_string()]).unwrap(), ["1"]);
+    assert!(ask(h, &["bring", "size", "нет такого.x"]).is_err());
+    assert!(h.query_by_label("Регулировка размера").is_none());
+}
+
+/// Плагин выбирает грани, не трогая выбранных вершин.
+#[test]
+fn a_plugin_chooses_faces_and_leaves_the_vertices() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-грани");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let mut say = |words: &[&str]| {
+        let ctx = h.ctx.clone();
+        let reply = h.state_mut().answer_plugin(words, &ctx).unwrap();
+        h.run();
+        reply.join(" ")
+    };
+    say(&["select", "vertices", "3"]);
+    say(&["select", "faces", "1,99"]);
+    assert_eq!((say(&["selected", "faces"]), say(&["selected", "vertices"])), ("1".to_owned(), "3".to_owned()));
+    say(&["select", "faces", ""]);
+    assert_eq!((say(&["selected", "faces"]), say(&["selected", "vertices"])), (String::new(), "3".to_owned()));
+}
+
 /// Стандартные «Параметры эффекта» лежат в `ViewSetting/fx.xml`, и при запуске берутся оттуда.
 #[test]
 fn the_usual_effect_is_kept_in_its_file() {

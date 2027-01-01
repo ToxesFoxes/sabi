@@ -145,6 +145,8 @@ struct Import {
     glow: bool,
     /// Файл .x из «Открыть»: он и так откроется вместо модели, спрашивают только размер.
     fixed: bool,
+    /// Этот файл открывает плагин и ждёт, пока человек выберет размер.
+    plugin: bool,
 }
 
 impl Import {
@@ -159,6 +161,7 @@ impl Import {
             merge_bones: false,
             glow: way == Way::New,
             fixed: false,
+            plugin: false,
         }
     }
 }
@@ -282,8 +285,17 @@ impl App {
             let way = if add || paths.len() > 1 { Way::Add } else { Way::New };
             // Чтение .x уже увеличивает его вдесятеро, как это делало окно импорта.
             let size = Size::new(if is(first, &["x"]) { 1 } else { 0 });
-            self.port.import =
-                Some(Import { paths, way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true, fixed: false });
+            self.port.import = Some(Import {
+                paths,
+                way,
+                size,
+                name_bone: true,
+                place_bone: true,
+                merge_bones: true,
+                glow: true,
+                fixed: false,
+                plugin: false,
+            });
         }
     }
 
@@ -291,15 +303,28 @@ impl App {
     pub(in crate::app) fn ask_size(&mut self, path: PathBuf) {
         let size = Size { edge: false, ..Size::new(1) };
         let way = Way::New;
+        let paths = vec![path];
         self.port.import =
-            Some(Import { paths: vec![path], way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true, fixed: true });
+            Some(Import { paths, way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true, fixed: true, plugin: false });
+    }
+
+    /// То же, но файл открывает плагин: он ждёт, пока человек ответит.
+    pub(in crate::app) fn ask_size_for_plugin(&mut self, path: PathBuf) {
+        self.ask_size(path);
+        self.port.import.iter_mut().for_each(|ask| ask.plugin = true);
     }
 
     /// Открыть .x, размер которого спросили. Отказ старый редактор понимает как «размер 1».
     fn open_sized(&mut self, mut ask: Import, agreed: bool, ctx: &egui::Context) {
         // Галочка здесь действует наоборот, как и там: с ней контур остаётся прежним.
         let (factor, edge) = if agreed { (ask.size.factor(), !ask.size.edge) } else { (1.0, false) };
-        self.start_loading(ask.paths.swap_remove(0), Some(loader::Size { factor, edge }), ctx);
+        let path = ask.paths.swap_remove(0);
+        if ask.plugin {
+            let size = Size { chosen: 0, typed: factor, edge };
+            let done = self.bring_as(Import { size, ..Import::plain(path, Way::New) }, None);
+            return self.pay_plugin(done);
+        }
+        self.start_loading(path, Some(loader::Size { factor, edge }), ctx);
     }
 
     pub(in crate::app) fn port_ui(&mut self, ctx: &egui::Context) {
@@ -419,6 +444,11 @@ impl App {
     /// Просьба плагина: открыть файл вместо модели или добавить к ней. `read` — что из файла уже прочитал плагин импорта.
     /// `false` — такие файлы здесь не открывают.
     pub(in crate::app) fn bring(&mut self, path: PathBuf, add: bool, read: Option<Pmx>) -> Result<bool, String> {
+        self.bring_as(Import::plain(path, if add { Way::Add } else { Way::New }), read)
+    }
+
+    fn bring_as(&mut self, ask: Import, read: Option<Pmx>) -> Result<bool, String> {
+        let (path, add) = (ask.paths[0].clone(), ask.way == Way::Add);
         let known = read.is_some() || is(&path, &["pmx", "pmd", "x"]);
         // Повреждённый файл открывают после вопроса; плагин ждать ответа не может и узнаёт, что не вышло.
         if !add
@@ -435,7 +465,6 @@ impl App {
             });
             return Err(why);
         }
-        let ask = Import::plain(path, if add { Way::Add } else { Way::New });
         if !add {
             self.keep_discarded();
         }

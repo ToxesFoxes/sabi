@@ -95,6 +95,8 @@ pub(super) struct Bridge {
     /// Открыто окно плагина, которое ждёт ответа, и замершие из-за него окна редактора.
     modal: bool,
     frozen: Option<sabi_ui::native::Frozen>,
+    /// Плагин ждёт, пока человек ответит в окне редактора; внутри — ждал ли тогда сам редактор окна плагина.
+    owed: Option<bool>,
     /// Чем отвечать плагинам, пока окно уже закрывается.
     ctx: Option<egui::Context>,
 }
@@ -332,6 +334,7 @@ impl App {
     /// Закрыть хозяина вместе с его окнами. Плагины напоследок записывают свои настройки и спрашивают для
     /// этого редактор, поэтому ответы нужны им до самого конца.
     pub(super) fn stop_bridge(&mut self) {
+        self.pay_plugin(Err(t!("Отмена").to_owned()));
         self.tell(&["quit"]);
         let until = Instant::now() + FAREWELL;
         while let (Some(events), Some(ctx), true) = (&self.bridge.events, self.bridge.ctx.clone(), self.bridge.input.is_some()) {
@@ -361,6 +364,10 @@ impl App {
         let idle = self.bridge.events.is_none() && self.bridge.notes.is_empty() && !self.bridge.blocked;
         if idle && self.legacy() && self.model.is_some() {
             self.start_bridge(ctx);
+        }
+        // Окно с вопросом исчезло без ответа, например вместе с моделью.
+        if !self.port.asks() {
+            self.pay_plugin(Err(t!("Отмена").to_owned()));
         }
         // Открытые меню плагинов закрываются щелчком мимо них, но наших щелчков хозяин не видит.
         if self.guests.listening() && ctx.input(|i| i.pointer.any_pressed()) {
@@ -410,6 +417,8 @@ impl App {
         let word = |i: usize| words.get(i).copied().unwrap_or_default();
         match word(0) {
             "ask" => match self.answer_plugin(&words[1..], ctx) {
+                // Ответ придёт, когда человек закроет окно.
+                Ok(_) if self.bridge.owed.is_some() => {}
                 Ok(reply) => {
                     let mut line = vec!["ok"];
                     line.extend(reply.iter().map(String::as_str));
@@ -641,6 +650,11 @@ impl App {
                         let mut mask = vec![!picked.is_empty(); pmx.vertices.len()];
                         picked.iter().for_each(|i| mask.get_mut(*i).into_iter().for_each(|m| *m = false));
                         model.set_mask(mask);
+                    }
+                    // Выбранные грани у старого редактора — отдельный выбор, вершин он не трогал.
+                    "faces" if legacy => {
+                        let count = pmx.faces.len() / 3;
+                        model.choose_faces(picked.into_iter().filter(|i| *i < count).collect());
                     }
                     "faces" => {
                         let all = mesh::triangles(pmx);

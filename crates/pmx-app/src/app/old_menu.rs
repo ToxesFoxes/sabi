@@ -374,9 +374,10 @@ impl App {
                 return;
             }
         };
+        let limits = if self.legacy() { super::form::kinds::ik_limits().clone() } else { classic::IkLimits::default() };
         self.confirm(t!("Создать ИК из выбранной кости?"), ctx, move |app, _| {
             // Пустой правкой история не пополняется.
-            let done = app.edit("Создать ИК", Sections::BONES, |p| classic::gather_ik(p, ik, &chosen));
+            let done = app.edit("Создать ИК", Sections::BONES, |p| classic::gather_ik(p, ik, &chosen, &limits));
             if done == Some(true) {
                 app.result(t!("ИК создана."));
             }

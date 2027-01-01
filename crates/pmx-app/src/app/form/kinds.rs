@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use mmd_format::pmx::{BodyMode, FrameItem, RigidBody};
 use pmx_doc::ops::bone_kind::{self, BoneKind};
+use pmx_doc::ops::classic::IkLimits;
 use sabi_ui::classic::Tints;
 
 use super::tool::tool_at;
@@ -129,6 +130,25 @@ impl Colors {
 /// Файл или папка в `_data` рядом с программой, как у PMX Editor.
 pub(in crate::app) fn beside(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("_data").join(name))
+}
+
+/// Текст в Shift-JIS, а с меткой в начале — в UTF-8.
+fn plain_text(bytes: &[u8]) -> String {
+    match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(text) => String::from_utf8_lossy(text).into_owned(),
+        None => mmd_format::text::decode_sjis(bytes),
+    }
+}
+
+/// Свой текст человека из `_data` рядом с программой.
+pub(super) fn own_text(name: &str) -> Option<String> {
+    beside(name).and_then(|path| std::fs::read(path).ok()).map(|text| plain_text(&text))
+}
+
+/// Пределы звеньев IK этого запуска: свои из `_data/IKLimit.txt`, а без него — обычные.
+pub(crate) fn ik_limits() -> &'static IkLimits {
+    static LIMITS: LazyLock<IkLimits> = LazyLock::new(|| own_text("IKLimit.txt").map(|text| IkLimits::parse(&text)).unwrap_or_default());
+    &LIMITS
 }
 
 /// Цвета этого запуска. Файлы лежат там же, где у PMX Editor: в `_data/ListItemColor` рядом с программой.
@@ -330,6 +350,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_texts_are_read_in_both_encodings() {
+        assert_eq!(plain_text("\u{feff}привязка".as_bytes()), "привязка");
+        assert_eq!(plain_text(&[0x83, 0x6f, 0x83, 0x6c]), "バネ");
+    }
 
     #[test]
     fn colour_files_replace_the_usual_colours() {
