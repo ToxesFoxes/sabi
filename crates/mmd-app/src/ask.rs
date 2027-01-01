@@ -179,10 +179,7 @@ impl App {
             self.inform(title, text);
             return false;
         };
-        // MMD сравнивает байты до нуля: имя, которое не поместилось в файл целиком, для него чужое.
-        let own = mmd_format::text::encode_sjis(&model.asset.pmx.info.name, 49);
-        let end = vmd.model_name.iter().position(|b| *b == 0);
-        if end.is_some_and(|end| vmd.model_name[..end] == own) {
+        if vmd.is_of(&model.asset.pmx.info.name) {
             return true;
         }
         let name = vmd.model_name();

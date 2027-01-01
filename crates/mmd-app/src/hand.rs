@@ -5,7 +5,7 @@ use eframe::egui::emath::TSTransform;
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use mmd_scene::CameraValue;
 use pmx_render::Lens;
-use pmx_render::glam::{Quat, Vec3};
+use pmx_render::glam::Vec3;
 
 /// За что взялась мышь.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,11 +77,10 @@ pub fn reach(camera: &CameraValue, depth: f32, picture: Vec2, screen: Vec2) -> V
     vec2(picture.x / picture.y / screen.x, 1.0 / screen.y) * rate * depth / unit
 }
 
-/// Сдвиг в осях сцены на `by` единиц вправо и вниз. Наклона камеры вбок и поворота кости, которая её ведёт,
-/// MMD здесь не учитывает.
-pub fn shift(part: Part, camera: &CameraValue, by: Vec2) -> Vec3 {
-    let turn = Quat::from_rotation_y(-camera.rotation.y) * Quat::from_rotation_x(-camera.rotation.x);
-    let (right, up) = (turn * Vec3::X * by.x, turn * Vec3::Y * -by.y);
+/// Сдвиг в осях сцены на `by` единиц вправо и вниз по экрану. MMD забывает здесь наклон камеры вбок и поворот
+/// кости, которая её ведёт, и кость уходит от мыши в сторону: это огрех, и он не повторён.
+pub fn shift(part: Part, lens: &Lens, by: Vec2) -> Vec3 {
+    let (right, up) = (lens.right() * by.x, lens.up() * -by.y);
     match part {
         Part::Right => right,
         Part::Up => up,
@@ -283,12 +282,22 @@ mod tests {
     }
 
     #[test]
-    fn a_tilted_camera_does_not_tilt_the_shift() {
-        let mut camera = CameraValue { rotation: Vec3::new(0.0, 0.0, 1.0), ..CameraValue::default() };
-        assert!(shift(Part::Palm, &camera, vec2(2.0, -3.0)).distance(Vec3::new(2.0, 3.0, 0.0)) < 1e-5);
-        camera.rotation = Vec3::new(0.4, 0.7, 1.0);
-        let level = Lens::new(Vec3::ZERO, CameraValue { rotation: Vec3::new(0.4, 0.7, 0.0), ..camera }.turn(), 45.0, 30.0, false, 1.0);
-        assert!(shift(Part::Right, &camera, vec2(2.0, 9.0)).distance(level.right() * 2.0) < 1e-5);
-        assert!(shift(Part::Up, &camera, vec2(9.0, -3.0)).distance(level.up() * 3.0) < 1e-5);
+    fn a_shift_goes_where_the_mouse_goes() {
+        let lens =
+            |rotation: Vec3| Lens::new(Vec3::ZERO, CameraValue { rotation, ..CameraValue::default() }.turn(), 45.0, 30.0, false, 1.0);
+        let level = lens(Vec3::ZERO);
+        assert!(shift(Part::Palm, &level, vec2(2.0, -3.0)).distance(Vec3::new(2.0, 3.0, 0.0)) < 1e-5);
+        for rotation in [Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.4, 0.7, -1.0)] {
+            let lens = lens(rotation);
+            let seen = |part: Part, by: Vec2| {
+                let to = shift(part, &lens, by);
+                vec2(to.dot(lens.right()), -to.dot(lens.up()))
+            };
+            assert!((seen(Part::Palm, vec2(2.0, -3.0)) - vec2(2.0, -3.0)).length() < 1e-5);
+            assert!((seen(Part::Right, vec2(2.0, 9.0)) - vec2(2.0, 0.0)).length() < 1e-5);
+            assert!((seen(Part::Up, vec2(9.0, -3.0)) - vec2(0.0, -3.0)).length() < 1e-5);
+        }
+        let tilted = shift(Part::Right, &lens(Vec3::new(0.0, 0.0, 1.0)), vec2(1.0, 0.0));
+        assert!(tilted.y.abs() > 0.8, "наклонённая камера наклоняет и сдвиг: {tilted}");
     }
 }

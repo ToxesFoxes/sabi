@@ -868,7 +868,7 @@ fn bodies_and_joints_are_edited_as_in_mmd() {
     assert!((joint.position[0] - 1.23456).abs() < 1e-3);
 }
 
-/// Без тел соединять нечего, а скопированное тело переживает закрытие окна и вставляется без группы и трения.
+/// Без тел соединять нечего, а скопированное тело переживает закрытие окна и вставляется целиком, кроме имени.
 #[test]
 fn a_copied_body_outlives_its_window() {
     let Some(_gpu) = gpu() else { return };
@@ -877,6 +877,7 @@ fn a_copied_body_outlives_its_window() {
     remodel(&mut h, |pmx| {
         let mut other = pmx.rigid_bodies[0].clone();
         (other.group, other.friction, other.mass) = (5, 0.9, 7.0);
+        (other.collision_mask, other.restitution) = (0x0FF0, 0.7);
         pmx.rigid_bodies[0].size = [3.0; 3];
         pmx.rigid_bodies.insert(0, other);
     });
@@ -888,13 +889,16 @@ fn a_copied_body_outlives_its_window() {
     click(&mut h, "отмена");
     assert_eq!(h.state().studio().model().unwrap().asset.pmx.rigid_bodies, before);
 
-    remodel(&mut h, |pmx| pmx.rigid_bodies.swap(0, 1));
+    remodel(&mut h, |pmx| {
+        pmx.rigid_bodies.swap(0, 1);
+        pmx.rigid_bodies[0].name = "своё".into();
+    });
     run(&mut h, Command::PhysicsModel);
     rig_button(&mut h, "встав.");
     rig_button(&mut h, "ОК");
     let bodies = h.state().studio().model().unwrap().asset.pmx.rigid_bodies.clone();
-    assert_eq!((bodies[0].mass, bodies[0].size), (7.0, before[0].size));
-    assert_eq!((bodies[0].group, bodies[0].friction), (before[1].group, before[1].friction));
+    assert_eq!(bodies[0], RigidBody { name: "своё".into(), ..before[0].clone() });
+    assert_eq!((bodies[0].group, bodies[0].collision_mask, bodies[0].restitution, bodies[0].friction), (5, 0x0FF0, 0.7, 0.9));
 
     rig_button(&mut h, "ОК");
     remodel(&mut h, |pmx| pmx.rigid_bodies.clear());

@@ -190,15 +190,6 @@ impl Default for GravityValue {
     }
 }
 
-impl GravityValue {
-    /// Притяжению без направления MMD задаёт своё: вверх. Число 0,1 остаётся и в самих значениях.
-    pub fn aim(&mut self) {
-        if self.direction == Vec3::ZERO {
-            self.direction.y = 0.1;
-        }
-    }
-}
-
 impl Blend for GravityValue {
     fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
         Self {

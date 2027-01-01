@@ -1177,7 +1177,8 @@ fn first_bone(h: &Harness<App>) -> mmd_scene::BoneValue {
     h.state().studio().model().unwrap().now.bones[0]
 }
 
-/// Путь кости под рукояткой сдвига считается от монитора: угол обзора и наклон камеры его не меняют.
+/// Путь кости под рукояткой сдвига считается от монитора: угол обзора его не меняет.
+/// Кость идёт туда же, куда мышь, и при камере, наклонённой вбок.
 #[test]
 fn the_move_handle_goes_by_the_monitor() {
     let Some(_gpu) = gpu() else { return };
@@ -1198,7 +1199,11 @@ fn the_move_handle_goes_by_the_monitor() {
         let palm = h.state().bone_place(0).unwrap();
         pull(&mut h, palm, palm + vec2(40.0, -40.0));
         let moved = first_bone(&h).position;
-        assert!((moved - Vec3::new(wanted.x, wanted.y, 0.0)).length() < 0.02, "{fov} {tilt}: {moved} вместо {wanted:?}");
+        let screen = Vec3::new(wanted.x, wanted.y, 0.0);
+        assert!((moved.length() - screen.length()).abs() < 0.02 && moved.z.abs() < 0.02, "{fov} {tilt}: {moved} вместо {wanted:?}");
+        assert!(tilt != 0.0 || (moved - screen).length() < 0.02, "{fov}: {moved} вместо {wanted:?}");
+        let way = (h.state().bone_place(0).unwrap() - palm).normalized();
+        assert!((way - vec2(wanted.x, -wanted.y).normalized()).length() < 0.02, "{fov} {tilt}: по экрану {way:?}");
     }
 }
 

@@ -295,6 +295,17 @@ impl Vmd {
         crate::text::decode_sjis(&self.model_name[..end])
     }
 
+    /// Сделано ли движение для модели с таким именем. Длинное имя в файл целиком не помещается, и сверяется
+    /// только то, что поместилось: MMD сравнивает с полным именем и своё же движение принимает за чужое.
+    pub fn is_of(&self, model: &str) -> bool {
+        let room = self.model_name.len();
+        let end = self.model_name.iter().position(|b| *b == 0).unwrap_or(room);
+        let written = &self.model_name[..end];
+        // Мы обрезаем имя по границе знака, а MMD — где придётся, хоть посреди него.
+        let whole = crate::text::encode_sjis(model, room + 1);
+        written == crate::text::encode_sjis(model, room) || end == room && whole.starts_with(written)
+    }
+
     /// Номер последнего кадра.
     pub fn last_frame(&self) -> u32 {
         let frames = self.bones.iter().map(|k| k.frame).chain(self.morphs.iter().map(|k| k.frame));

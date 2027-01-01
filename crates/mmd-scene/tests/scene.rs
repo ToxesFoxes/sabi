@@ -946,7 +946,11 @@ fn bones_are_reset_by_the_rules_of_mmd() {
     assert_eq!((m.now.bones[0].position, m.now.bones[0].rotation), (Vec3::new(1.0, 0.0, 3.0), Quat::IDENTITY));
     assert_eq!(m.now.bones[1].rotation, Quat::IDENTITY);
     assert_eq!(m.now.bones[4].position, Vec3::new(1.0, 0.0, 3.0), "кость без родителя идёт за первой");
-    assert_eq!(m.now.changed, [false, true, false, false, true]);
+    assert_eq!(m.now.changed, [true, true, false, false, true]);
+    // X и Z сброс у первой кости не трогает, и второй раз сдвигать её некуда.
+    s.model_mut().unwrap().now.changed[0] = false;
+    s.reset_bones();
+    assert!(!s.model().unwrap().now.changed[0]);
     // Первая кость не выбрана и повёрнута: вторая без родителя встаёт вслед за ней.
     s.select_bone(4, false);
     let m = s.model_mut().unwrap();

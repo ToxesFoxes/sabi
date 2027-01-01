@@ -286,12 +286,8 @@ fn bodies(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
         Some(_) => {
             if let (Some(to), Some(from)) = (rig.bodies.get_mut(rig.body), &rig.copied.body) {
                 let kept = std::mem::take(to);
+                // MMD забывает вставить группу, столкновения, упругость и трение: это огрех, и он не повторён.
                 *to = RigidBody { name: kept.name, name_en: kept.name_en, ..from.clone() };
-                if legacy {
-                    // Группы, упругость и трение MMD не вставляет.
-                    (to.group, to.collision_mask) = (kept.group, kept.collision_mask);
-                    (to.restitution, to.friction) = (kept.restitution, kept.friction);
-                }
             }
         }
         None => {}

@@ -593,11 +593,7 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
     for (x, text) in [(34.0, "-1"), (78.0, "0"), (120.5, "1")] {
         s.text(x, 66.0, 8.0, text);
     }
-    let now = &mut app.studio.project.gravity_now;
-    if (now.acceleration, now.direction) != (before.acceleration, before.direction) {
-        now.aim();
-    }
-    if *now != before {
+    if app.studio.project.gravity_now != before {
         app.studio.touch_row(mmd_scene::Channel::Gravity);
     }
     if s.button([30.0, 81.0, 40.0, 15.0], t!("записать"), true) {
