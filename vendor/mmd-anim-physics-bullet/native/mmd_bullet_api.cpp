@@ -89,8 +89,6 @@ static btCollisionShape *make_shape(const mmd_anim_bullet_rigidbody_desc &desc) 
             btMax(desc.shape_size[2], 0.0001f)));
     case MMD_ANIM_BULLET_SHAPE_CAPSULE:
         return new btCapsuleShape(btMax(desc.shape_size[0], 0.0001f), btMax(desc.shape_size[1], 0.0001f));
-    case MMD_ANIM_BULLET_SHAPE_GROUND:
-        return new btStaticPlaneShape(btVector3(0.0f, 1.0f, 0.0f), desc.shape_size[0]);
     default:
         return nullptr;
     }

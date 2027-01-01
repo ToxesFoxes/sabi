@@ -63,16 +63,16 @@ fn place(world: &World) -> Vec3 {
     world.body(1).unwrap().w_axis.truncate()
 }
 
-/// Пол — плоскость без краёв: тело ложится на него и там, где плита давно бы кончилась.
+/// Ящик, упавший углом, ложится на пол, а не тонет в нём.
 #[test]
-fn the_floor_has_no_edge() {
-    for x in [0.0, 20_000.0] {
-        let pmx = pair((BodyShape::Sphere, [0.3, 0.0, 0.0]), 50.0, [x, 2.0, 0.0]);
-        let bones = bones(&pmx);
-        let mut world = world(&pmx, &bones);
-        run(&mut world, &bones, 240);
-        assert!((place(&world).y - 0.3).abs() < 1e-3, "{}", place(&world));
-    }
+fn a_tilted_box_comes_to_rest_on_the_floor() {
+    let mut pmx = pair((BodyShape::Box, [0.5, 0.3, 0.4]), 50.0, [0.0, 2.0, 0.0]);
+    pmx.rigid_bodies[1].rotation = [0.4, 0.0, 0.3];
+    let bones = bones(&pmx);
+    let mut world = world(&pmx, &bones);
+    run(&mut world, &bones, 600);
+    let y = place(&world).y;
+    assert!((0.25..0.55).contains(&y), "{}", place(&world));
 }
 
 /// Мотор ползунка доводит тело до предела. Место снято с работающего PMX Editor 0.2.3.6.

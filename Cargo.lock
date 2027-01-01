@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "mmd-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cpal",
  "eframe",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "mmd-format"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "encoding_rs",
  "gltf",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "mmd-scene"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "glam 0.34.4",
  "mmd-format",
@@ -2723,7 +2723,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "pmx-anim"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "glam 0.34.4",
  "mmd-format",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mmd-format",
  "pmx-doc",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-doc"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "earcutr",
  "flate2",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-effect"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "glam 0.34.4",
  "image",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-physics"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "glam 0.34.4",
  "mmd-anim-physics-bullet",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-render"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bytemuck",
  "glam 0.34.4",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "pmx-script"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mmd-format",
  "pmx-doc",
@@ -3234,7 +3234,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sabi-avi"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "image",
  "windows",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "sabi-report"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "egui",
  "image",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "sabi-ui"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "egui",
  "raw-window-handle",

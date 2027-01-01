@@ -232,12 +232,7 @@ impl World {
             }
             let group = mask.trailing_zeros() as u16;
             let slab = world.add_rigidbody(RigidBodyDesc {
-                // Ящик встаёт на плоскость не так, как на плиту: касается её сперва одним углом.
-                shape: if self.editor {
-                    RigidBodyShape::Ground { height: THICKNESS }
-                } else {
-                    RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] }
-                },
+                shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
                 position: [0.0, -THICKNESS, 0.0],
                 rotation_euler: [0.0; 3],
                 mass: 0.0,

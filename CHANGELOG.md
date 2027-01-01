@@ -2,7 +2,7 @@
 
 Your version is shown in Help → About.
 
-## Unreleased
+## 0.7.1 — 2027-01-02
 
 - Legacy look, compared by running PMX Editor itself on the same models: "BDEF" and "QDEF" sort the bones by weight, leave the sums as they are and make BDEF1 of a vertex with one bone.
 - Legacy look: a spray sorts the bones of a vertex and picks its kind only when the stroke ends, so a long stroke keeps adding to the same bone.

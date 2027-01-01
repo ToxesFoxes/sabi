@@ -2,7 +2,7 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
-## Unreleased
+## 0.2.1 — 2027-01-02
 
 - Poses are counted by the rules of MikuMikuDance itself, checked against the running program: IK takes the same steps, in the same order of layers, so feet, toes and IK hair stand where MMD puts them (before, a knee or a hair chain could differ by several centimetres). A chain of bones that lend their movement to each other passes on all of it, and a bone morph turns a turned bone the way MMD does. A bone also gets the turn of a bone that is calculated after it.
 - Where MMD errs, it is not repeated: a completely straight leg still bends when its IK goal is raised, helper bones of knees are not left behind, and the skirt helpers of old models follow the leg also with IK off.
