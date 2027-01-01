@@ -1083,3 +1083,171 @@ fn a_plugin_keeps_its_weights_and_its_files() {
         |v: usize| matches!(p.vertices[v].skinning, mmd_format::pmx::Skinning::Bdef2 { weight, .. } if (weight - 0.5).abs() < 1e-6);
     assert!(halves(0) && halves(1), "{:?}", &p.vertices[..2]);
 }
+
+/// У видов «Редактора морфа» свои файлы параметров: «Сохранить» их пишет, а редактор при открытии читает.
+#[test]
+fn the_views_of_the_morph_editor_keep_their_own_look() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("морф-показ");
+    let settings = fixture.dir.join("settings.json");
+    let [left, right] = ["_MorphEditL.vdt", "_MorphEditR.vdt"].map(|name| fixture.dir.join("ViewSetting").join(name));
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    legacy(&mut harness);
+    let h = &mut harness;
+    let main = h.state().look_text();
+    let look = |h: &mut Harness<'_, App>, side: usize| h.state_mut().sculpted().expect("редактор открыт")[side].look_text();
+    run(h, "Собрать морф правкой…");
+    press(h, Role::Button, "Морф: Вид");
+    press(h, Role::CheckBox, "Параметры правого...");
+    press(h, Role::CheckBox, "Норм");
+    assert!(look(h, 1).contains("<ShowNormal>true<") && !right.exists());
+    press(h, Role::Button, "Файл");
+    press(h, Role::Button, "Сохранить");
+    press(h, Role::Button, "Да");
+    assert!(fs::read_to_string(&right).unwrap().contains("<ShowNormal>true<"));
+    assert!(!left.exists(), "левый вид не сохраняли");
+    fs::write(&left, look(h, 0).replace("<BackColor>-1<", "<BackColor>-16777216<")).unwrap();
+    drop(harness);
+
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    let h = &mut harness;
+    run(h, "Собрать морф правкой…");
+    let (one, two) = (look(h, 0), look(h, 1));
+    assert!(one.contains("<BackColor>-16777216<") && one.contains("<ShowNormal>false<"), "{one}");
+    assert!(two.contains("<BackColor>-1<") && two.contains("<ShowNormal>true<"), "{two}");
+    assert_eq!(h.state().look_text(), main, "главного окна это не касается");
+}
+
+/// Ctrl+I и Ctrl+L возвращают вершины целиком: PMX Editor по Ctrl+I забывал о развёртке, и правка морфа
+/// UV не сбрасывалась. Вопросы редактора — словами PMX Editor.
+#[test]
+fn the_morph_editor_resets_vertices_and_asks_in_old_words() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("морф-сброс");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let base = pmx(h).vertices[1].clone();
+    let mut other = pmx(h).clone();
+    (other.vertices[1].position[1], other.vertices[1].normal, other.vertices[1].uv) = (11.0, [1.0, 0.0, 0.0], [0.5, 0.25]);
+    let file = fixture.path.with_file_name("другая.pmx");
+    other.save(&file).unwrap();
+    let vertex =
+        |h: &mut Harness<'_, App>| h.state_mut().sculpted().expect("редактор открыт")[0].document().unwrap().pmx().vertices[1].clone();
+    run(h, "Собрать морф правкой…");
+    for key in [Key::I, Key::L] {
+        h.state_mut().sculpt_from(file.clone());
+        h.run();
+        assert_eq!(vertex(h).uv, [0.5, 0.25]);
+        h.state_mut().sculpted().unwrap()[0].pick_vertices([1]);
+        h.key_press_modifiers(Modifiers::COMMAND, key);
+        h.run();
+        let now = vertex(h);
+        assert_eq!((now.position, now.normal, now.uv), (base.position, base.normal, base.uv), "{key:?}");
+    }
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run();
+    assert_eq!(h.state().asked(), Some("Применить изменения зеркальной копии?"));
+    press(h, Role::Button, "Нет");
+    h.state_mut().sculpt_from(file.clone());
+    h.run();
+    press(h, Role::Button, "Добавить");
+    assert_eq!(h.state().asked(), Some("Морф (добавить). Вы уверены?"));
+    press(h, Role::Button, "Да");
+    assert_eq!(h.state().asked(), Some("Оставить или создать?"));
+    press(h, Role::Button, "Да");
+    h.state_mut().sculpt_files(vec![file]);
+    h.run();
+    assert_eq!(h.state().asked(), Some("Вы хотите создать морф?"));
+    press(h, Role::Button, "Да");
+    press(h, Role::Button, "OK");
+    press(h, Role::Button, "OK");
+    assert_eq!(h.state().asked(), Some("Сохранить или создать?"));
+    press(h, Role::Button, "Нет");
+    run(h, "Открыть редактор морфа");
+    press(h, Role::Button, "Применить");
+    assert_eq!(h.state().asked(), Some("Морф (обновить). Вы уверены?"));
+}
+
+/// Плагин меняет размер и свет: C вершин SDEF встаёт на линию костей, а свет проходит через ползунки по сотым.
+#[test]
+fn a_plugin_sets_the_size_and_the_light_as_in_the_old_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагин-размер", |p| {
+        p.vertices[1].skinning =
+            mmd_format::pmx::Skinning::Sdef { bones: [0, 1], weight: 0.5, c: [3.0, 3.0, 3.0], r0: [0.0; 3], r1: [0.0, 8.0, 0.0] };
+    });
+    let mut harness = open(&fixture.path, "Инфо");
+    let ctx = harness.ctx.clone();
+    let light = |h: &mut Harness<'_, App>, to: &str| {
+        let told = h.state_mut().answer_plugin(&["view", "direction", to], &ctx).unwrap().join(",");
+        told.split(',').map(|n| n.parse::<f32>().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(light(&mut harness, "0.126,-3,0.5"), [0.126, -3.0, 0.5], "новый вид берёт числа как есть");
+    legacy(&mut harness);
+    let h = &mut harness;
+    assert_eq!(light(h, "0.129,-0.999,1"), [0.12, -0.99, 1.0]);
+    assert_eq!(light(h, "0.5,-1.5,0.25"), [0.33, -1.0, 0.16], "длинный вектор укорачивается целиком");
+    assert_eq!(light(h, "0,0,0"), [0.0; 3]);
+    let ctx = h.ctx.clone();
+    h.state_mut().answer_plugin(&["resize", "2", "0"], &ctx).unwrap();
+    let mmd_format::pmx::Skinning::Sdef { c, .. } = pmx(h).vertices[1].skinning else { panic!("SDEF") };
+    assert!(near(c, [0.0, 20.0, 0.0], 1e-4), "{c:?}");
+}
+
+/// Плагин слышит «мышь над моделью» раньше «вошла», а пока левая кнопка выбирает — не слышит движений вовсе.
+#[test]
+fn plugins_hear_no_moves_while_the_left_button_selects() {
+    use eframe::egui::vec2;
+    const MOVE: u32 = 2;
+    const DOWN: u32 = 3;
+    const OVER: u32 = 1011;
+    const ENTER: u32 = 1014;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-рамка");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let ctx = h.ctx.clone();
+    let told =
+        |h: &mut Harness<'_, App>, words: &[&str]| h.state_mut().answer_plugin(&[&["guest"], words].concat(), &ctx).unwrap().join("|");
+    let file = fixture.dir.join("доска.pmx");
+    sample_model().save(&file).unwrap();
+    let id = told(h, &["add", &file.display().to_string(), &fixture.dir.display().to_string(), "доска", "", "1", "1"]);
+    told(h, &["keys", &id, ""]);
+    told(h, &["listen", "models", &id]);
+    told(h, &["listen", "views", "1"]);
+    // Первое событие уходит сразу, остальные ждут ответа на него.
+    let empty = at(h, [-7.0, 5.0, 0.0]);
+    h.hover_at(empty);
+    h.run();
+    h.hover_at(empty + vec2(0.0, 5.0));
+    h.run();
+    let before = h.state().plugin_mouse_events().len();
+    let board = at(h, [1.0, 4.0, 0.0]);
+    h.hover_at(board);
+    h.run();
+    let heard = h.state().plugin_mouse_events();
+    let places = [OVER, ENTER].map(|kind| heard.iter().position(|k| *k == kind).expect("событие"));
+    assert!(places[0] < places[1], "{heard:?} после {before}");
+
+    h.hover_at(empty);
+    h.run();
+    h.drag_at(empty);
+    h.run();
+    let pressed = h.state().plugin_mouse_events();
+    assert_eq!(pressed.last(), Some(&DOWN), "{pressed:?}");
+    for to in [empty + vec2(0.0, 20.0), board] {
+        h.hover_at(to);
+        h.run();
+    }
+    assert_eq!(h.state().plugin_mouse_events(), pressed, "рамка");
+    h.drop_at(board);
+    h.run();
+    let released = h.state().plugin_mouse_events().len();
+    h.hover_at(board + vec2(0.0, 5.0));
+    h.run();
+    let heard = h.state().plugin_mouse_events();
+    assert!(heard[released..].contains(&MOVE) && heard.contains(&OVER), "{heard:?}");
+}

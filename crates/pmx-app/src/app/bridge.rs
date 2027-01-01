@@ -692,7 +692,10 @@ impl App {
             "resize" => {
                 let factor: f32 = word(1).parse().unwrap_or(1.0);
                 model.doc.edit("Размер модели", Sections::ALL, |p| {
-                    pmx_doc::merge::transform(p, factor, [0.0; 3]);
+                    match legacy {
+                        true => pmx_doc::merge::resize(p, factor),
+                        false => pmx_doc::merge::transform(p, factor, [0.0; 3]),
+                    }
                     if word(2) == "1" && factor > 0.0 {
                         p.materials.iter_mut().for_each(|m| m.edge_size *= factor);
                     }
@@ -770,7 +773,7 @@ impl App {
         }
         let known = if name == "smooth" { self.sample_counts() } else { Vec::new() };
         let shown = crate::theme::view_background(&self.settings, ctx.global_style().visuals.dark_mode);
-        let light = self.usual_light();
+        let (light, legacy) = (self.usual_light(), self.legacy());
         let show = self.settings.show_mut();
         let values = match name {
             "background" => {
@@ -782,6 +785,13 @@ impl App {
                 values
             }
             "light" => three(&mut show.light_color, new),
+            // Числа проходят через ползунки от -1 до 1, доли после сотых отбрасываются. Вектор длиннее
+            // укорачивается целиком: PMX Editor бросал его на полпути, и свет светил не туда.
+            "direction" if legacy && new.len() == 3 => {
+                let most = new.iter().fold(1.0_f32, |most, x| most.max(x.abs()));
+                show.light = [0, 1, 2].map(|n| (new[n] / most * 100.0).trunc() / 100.0);
+                show.light.to_vec()
+            }
             // Нулевое направление света ничего бы не осветило.
             "direction" if new.len() == 3 && new.iter().all(|x| *x == 0.0) => show.light.to_vec(),
             "direction" => three(&mut show.light, new),

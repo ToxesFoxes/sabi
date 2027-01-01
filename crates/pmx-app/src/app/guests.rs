@@ -243,6 +243,8 @@ pub(super) struct Guests {
     /// Последнее нажатие: кнопка, время, место. Второе рядом с ним — двойной щелчок.
     last_press: Option<(usize, f64, egui::Pos2)>,
     clicks: u8,
+    /// Куда мышь сдвинулась в том же кадре, в котором нажали левую кнопку.
+    late: Option<egui::Pos2>,
     /// Левый верхний угол 3D-вида на экране.
     screen: egui::Pos2,
     /// Масштаб интерфейса: плагины считают точки без него.
@@ -580,7 +582,9 @@ impl App {
         };
         let (events, time, modifiers) = ui.input(|i| (i.events.clone(), i.time, i.modifiers));
         let mut place = ui.input(|i| i.pointer.latest_pos());
-        let mut moved = None;
+        // Чем занялась левая кнопка, видно только после прошлого кадра.
+        let mut moved = self.guests.late.take();
+        let mut fresh = false;
         for event in events {
             match event {
                 egui::Event::PointerMoved(at) => (moved, place) = (Some(at), Some(at)),
@@ -592,8 +596,12 @@ impl App {
                     let spot = spot(pos);
                     if pressed && over {
                         self.guest_press(button, spot, pos, time, &camera, modifiers);
+                        fresh |= button == 0;
                     } else if !pressed {
                         self.guest_release(button, spot, &camera, modifiers);
+                        if button == 0 {
+                            (self.old.selecting, fresh) = (false, false);
+                        }
                     }
                     taken |= self.guests.drags.iter().any(Option::is_some);
                 }
@@ -607,7 +615,10 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(at) = moved {
+        if fresh && !taken && self.legacy() {
+            self.guests.late = moved;
+            ui.ctx().request_repaint();
+        } else if let Some(at) = moved {
             self.guest_move(spot(at), over, &camera, modifiers);
         }
         self.send_guest_event();
@@ -654,6 +665,9 @@ impl App {
 
     fn guest_move(&mut self, spot: Spot, over: bool, camera: &Mat4, modifiers: egui::Modifiers) {
         let dragged = self.guests.drags;
+        if dragged.iter().all(Option::is_none) && self.old.selecting {
+            return;
+        }
         if dragged.iter().any(Option::is_some) {
             for (button, drag) in dragged.into_iter().enumerate() {
                 if let Some((target, from)) = drag {
@@ -663,15 +677,14 @@ impl App {
         } else {
             let (now, before) = (if over { self.guests.find(&spot, camera) } else { None }, self.guests.under);
             let held = self.guests.pressed.iter().position(|p| *p);
-            if now != before {
-                for (kind, target) in [(kind::MODEL_LEAVE, before), (kind::MODEL_ENTER, now)] {
-                    if target.is_some() {
-                        self.guest_mouse(kind, target, held, 0, 0, spot, modifiers, None);
-                    }
+            let changed = now != before;
+            let (over, crossed) = ((kind::MODEL_OVER, now), [(kind::MODEL_LEAVE, before), (kind::MODEL_ENTER, now)]);
+            // PMX Editor сообщал «мышь над моделью» раньше, чем «ушла» и «вошла».
+            let order = if self.legacy() { [over, crossed[0], crossed[1]] } else { [crossed[0], crossed[1], over] };
+            for (kind, target) in order {
+                if target.is_some() && (changed || kind == kind::MODEL_OVER) {
+                    self.guest_mouse(kind, target, held, 0, 0, spot, modifiers, None);
                 }
-            }
-            if now.is_some() {
-                self.guest_mouse(kind::MODEL_OVER, now, held, 0, 0, spot, modifiers, None);
             }
             self.guests.under = now;
         }
@@ -772,6 +785,12 @@ impl App {
     pub fn plugin_events(&self) -> Vec<(u32, u32)> {
         let plain = |event: &GuestEvent| if let GuestEvent::Plain(kind, value) = event { Some((*kind, *value)) } else { None };
         self.guests.queue.iter().filter_map(plain).collect()
+    }
+
+    /// Номера событий мыши, которые ещё не ушли плагинам.
+    pub fn plugin_mouse_events(&self) -> Vec<u32> {
+        let mouse = |event: &GuestEvent| if let GuestEvent::Mouse(mouse) = event { Some(mouse.kind) } else { None };
+        self.guests.queue.iter().filter_map(mouse).collect()
     }
 
     pub(super) fn guest_undone(&mut self, redone: bool) {

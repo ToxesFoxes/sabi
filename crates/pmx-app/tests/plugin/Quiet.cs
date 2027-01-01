@@ -461,6 +461,7 @@ public class QuietMotion : PEPluginClass
     public override void Run(IPERunArgs args)
     {
         var host = args.Host;
+        Check(host.Name == "PmxEditor_PluginHost" && host.Version == "1.0", "имя узла плагинов");
         Motion(host);
         Chain(host);
         Path(host);

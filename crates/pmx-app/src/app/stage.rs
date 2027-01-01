@@ -617,9 +617,7 @@ impl App {
             child.settings.gravity = stage.form.pull_down();
             child.stage = Some(Box::new(stage));
             child.data_folder = self.data_folder.clone();
-            if let Some(text) = child.transform_look().and_then(|path| std::fs::read_to_string(path).ok()) {
-                child.put_look(&text);
-            }
+            child.take_own_look(self.data_folder.as_deref(), vdt::TRANSFORM_FILE);
             if let Some(model) = &self.model {
                 child.copy_model(model, true);
             }

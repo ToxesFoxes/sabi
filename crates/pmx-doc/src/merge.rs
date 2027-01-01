@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use glam::Vec3;
 use mmd_format::pmx::{Bone, BoneFlags, DisplayFrame, FrameItem, MorphOffsets, NONE, Pmx, Skinning, Toon};
 
 use crate::frames;
@@ -137,6 +138,21 @@ pub fn transform(pmx: &mut Pmx, scale: f32, offset: [f32; 3]) {
             MorphOffsets::Vertex(rows) => rows.iter_mut().for_each(|row| row.offset = length(row.offset)),
             MorphOffsets::Bone(rows) => rows.iter_mut().for_each(|row| row.translation = length(row.translation)),
             _ => {}
+        }
+    }
+}
+
+/// Изменить размер модели, как это делал PMX Editor: точка C вершин SDEF встаёт на линию между
+/// их костями. Без одной из костей линии нет, и точка меняется со всей моделью: PMX Editor
+/// оставлял её на прежнем месте, хотя R0 и R1 увеличивал.
+pub fn resize(pmx: &mut Pmx, scale: f32) {
+    transform(pmx, scale, [0.0; 3]);
+    let place = |bone: i32| usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map(|b| Vec3::from(b.position));
+    for vertex in &mut pmx.vertices {
+        let Skinning::Sdef { bones, c, .. } = &mut vertex.skinning else { continue };
+        if let [Some(from), Some(to)] = bones.map(place) {
+            let axis = (to - from).normalize_or_zero();
+            *c = (axis * axis.dot(Vec3::from(vertex.position) - from) + from).into();
         }
     }
 }

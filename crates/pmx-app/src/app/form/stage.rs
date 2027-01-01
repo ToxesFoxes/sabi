@@ -832,8 +832,6 @@ impl App {
             let names: Vec<String> = stage.clips.iter().enumerate().map(|(n, c)| format!("{n} : {}", c.name)).collect();
             let form = &mut stage.form;
             form.chosen = form.chosen.filter(|c| *c < names.len());
-            let running = stage.running.as_ref().filter(|_| stage.motion);
-            let running = running.and_then(|path| stage.clips.iter().position(|c| c.path == *path));
             let least = vec2(445.0, 261.0);
             tool::stretch(ctx, t!("Список движений VMD"), least, &mut open, |f, size| {
                 let grown = size - least;
@@ -854,14 +852,13 @@ impl App {
                 let rect = f.at(12.0, 36.0, 196.0 + grown.x, 208.0 + grown.y);
                 let (text, now) = (|i: usize| names[i].clone(), form.chosen);
                 let chosen = |i: usize| now == Some(i);
-                let mark = |i: usize| running == Some(i);
                 let rows = Rows {
                     count: names.len(),
                     text: &text,
                     chosen: &chosen,
                     main: now,
                     reveal: false,
-                    marked: Some(&mark),
+                    marked: None,
                     checks: None,
                     colors: None,
                     many: false,

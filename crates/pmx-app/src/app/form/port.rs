@@ -41,7 +41,7 @@ impl Size {
         if factor == 1.0 {
             return;
         }
-        merge::transform(p, factor, [0.0; 3]);
+        merge::resize(p, factor);
         if self.edge {
             p.materials.iter_mut().for_each(|m| m.edge_size *= factor);
         }
