@@ -11,6 +11,10 @@ pub enum VersionPolicy {
     Keep,
     /// Наименьшая версия, в которую модель помещается без потерь.
     Auto,
+    /// Версия из заголовка, а если модель в неё не помещается — 2.1.
+    Enough,
+    /// 2.0 с BDEF4 на месте QDEF. Остальное из 2.1 — ошибка.
+    Flat,
 }
 
 /// Какие размеры индексов писать.
@@ -29,6 +33,11 @@ pub struct WriteOptions {
     pub index_sizes: IndexSizePolicy,
 }
 
+impl WriteOptions {
+    /// Для копий, которые делаются без спроса: записать их нужно при любой версии в заголовке.
+    pub const ENOUGH: Self = Self { version: VersionPolicy::Enough, index_sizes: IndexSizePolicy::Preserve };
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Texture,
@@ -42,6 +51,7 @@ struct Writer {
     out: Vec<u8>,
     encoding: Encoding,
     sizes: IndexSizes,
+    version: f32,
     /// Размеры, которых реально потребовали записанные значения.
     needed: IndexSizes,
 }
@@ -125,9 +135,9 @@ impl Writer {
 
     // ─────────────── разделы ───────────────
 
-    fn header(&mut self, h: &Header, version: f32) {
+    fn header(&mut self, h: &Header) {
         self.out.extend_from_slice(b"PMX ");
-        self.f32(version);
+        self.f32(self.version);
         self.u8(8 + h.extra_globals.len() as u8);
         self.u8(match h.encoding {
             Encoding::Utf16Le => 0,
@@ -160,7 +170,8 @@ impl Writer {
                 self.f32(*weight);
             }
             Skinning::Bdef4 { bones, weights } | Skinning::Qdef { bones, weights } => {
-                self.u8(if matches!(v.skinning, Skinning::Bdef4 { .. }) { 2 } else { 4 });
+                // В 2.0 вида QDEF нет.
+                self.u8(if matches!(v.skinning, Skinning::Qdef { .. }) && self.version >= 2.1 { 4 } else { 2 });
                 for b in bones {
                     self.index(Kind::Bone, *b);
                 }
@@ -394,8 +405,8 @@ impl Writer {
         }
     }
 
-    fn model(&mut self, p: &Pmx, version: f32) {
-        self.header(&p.header, version);
+    fn model(&mut self, p: &Pmx) {
+        self.header(&p.header);
         self.text(&p.info.name);
         self.text(&p.info.name_en);
         self.text(&p.info.comment);
@@ -438,7 +449,7 @@ impl Writer {
         for j in &p.joints {
             self.joint(j);
         }
-        if version >= 2.1 {
+        if self.version >= 2.1 {
             self.count(p.soft_bodies.len());
             for s in &p.soft_bodies {
                 self.soft_body(s);
@@ -489,6 +500,14 @@ pub(super) fn write(p: &Pmx, options: &WriteOptions) -> Result<Vec<u8>, WriteErr
             v
         }
         VersionPolicy::Auto => p.required_version(),
+        VersionPolicy::Enough => p.header.version.clamp(p.required_version(), 2.1),
+        VersionPolicy::Flat => {
+            let rest = V21Features { qdef_vertices: 0, ..p.v21_features() };
+            if rest.required_version() > 2.0 {
+                return Err(WriteError::RequiresV21(rest));
+            }
+            2.0
+        }
     };
 
     let minimal = p.minimal_index_sizes();
@@ -502,8 +521,9 @@ pub(super) fn write(p: &Pmx, options: &WriteOptions) -> Result<Vec<u8>, WriteErr
     // значение; здесь запись повторяется с расширенным индексом.
     let mut capacity = 0;
     loop {
-        let mut w = Writer { out: Vec::with_capacity(capacity), encoding: p.header.encoding, sizes, needed: IndexSizes::default() };
-        w.model(p, version);
+        let mut w =
+            Writer { out: Vec::with_capacity(capacity), encoding: p.header.encoding, sizes, version, needed: IndexSizes::default() };
+        w.model(p);
         if fits(sizes, w.needed) {
             return Ok(w.out);
         }

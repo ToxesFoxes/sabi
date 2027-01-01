@@ -4,7 +4,7 @@ use pmx_doc::names::{self, Language};
 use pmx_doc::ops::classic;
 use pmx_doc::tags;
 
-use super::tool::{Item, drop_rows, tool};
+use super::tool::{Item, drop_rows, stretch, tool};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,7 +35,25 @@ pub(in crate::app) struct Little {
     // Копирование UV и декаль.
     from: usize,
     to: usize,
-    corner: Option<[f32; 2]>,
+    decal: Option<Decal>,
+    /// Картинка, с которой окно декали закрыли в прошлый раз.
+    image: Option<PathBuf>,
+}
+
+/// Область декали, пока открыто её окно.
+struct Decal {
+    area: [f32; 4],
+    image: Option<PathBuf>,
+    picture: Option<egui::TextureHandle>,
+    /// Откуда тянут рамку.
+    corner: Option<egui::Pos2>,
+}
+
+impl Decal {
+    fn new(area: [f32; 4], image: Option<PathBuf>, ctx: &egui::Context) -> Self {
+        let picture = image.as_deref().and_then(|path| super::frames::picture(ctx, path));
+        Self { area, image, picture, corner: None }
+    }
 }
 
 impl Default for Little {
@@ -56,7 +74,8 @@ impl Default for Little {
             breaks: [true, false],
             from: 0,
             to: 1,
-            corner: None,
+            decal: None,
+            image: None,
         }
     }
 }
@@ -446,57 +465,81 @@ impl App {
         }
     }
 
+    /// Изменённое остаётся, только если нажать «OK».
     fn old_decal(&mut self, ctx: &egui::Context) {
+        const SIZE: egui::Vec2 = vec2(345.0, 313.0);
+        let s = &mut self.form.little;
         if !self.dialogs.decal {
+            s.decal = None;
             return;
         }
-        let Some(model) = &self.model else { return };
-        let p = model.doc.pmx();
-        let texture = model.selection.material.primary().and_then(|m| usize::try_from(p.materials.get(m)?.texture).ok());
-        let (area, pictures, corner) = (&mut self.classic.decal, &mut self.dialogs.pictures, &mut self.form.little.corner);
-        let (mut open, mut done) = (true, false);
-        tool(ctx, t!("Область декали"), vec2(345.0, 313.0), &mut open, |f| {
+        let d = s.decal.get_or_insert_with(|| Decal::new(self.classic.decal, s.image.clone(), ctx));
+        let (mut open, mut done, mut cancel, mut dropped) = (true, false, false, None);
+        stretch(ctx, t!("Область декали"), SIZE, &mut open, |f, size| {
+            let grown = size - SIZE;
             for (n, title, lx, ly, x, y) in [
                 (0, "U-", 8.0, 8.0, 33.0, 12.0),
                 (2, "V-", 8.0, 22.0, 98.0, 12.0),
-                (1, "U+", 184.0, 243.0, 209.0, 242.0),
-                (3, "V+", 184.0, 257.0, 274.0, 242.0),
+                (1, "U+", 184.0 + grown.x, 243.0 + grown.y, 209.0 + grown.x, 242.0 + grown.y),
+                (3, "V+", 184.0 + grown.x, 257.0 + grown.y, 274.0 + grown.x, 242.0 + grown.y),
             ] {
                 f.label(lx, ly, 19.0, title);
-                if let Some(v) = f.num(&t!("Область {}", title), x, y, 59.0, (area[n] * 1000.0).round() / 1000.0) {
-                    area[n] = v;
+                if let Some(v) = f.num(&t!("Область {}", title), x, y, 59.0, d.area[n]) {
+                    d.area[n] = v;
                 }
             }
-            if f.press(253.0, 8.0, 80.0, 23.0, t!("Сброс")) {
-                *area = [0.0, 1.0, 0.0, 1.0];
+            if f.press(253.0 + grown.x, 8.0, 80.0, 23.0, t!("Сброс")) {
+                d.area = [0.0, 1.0, 0.0, 1.0];
             }
-            let rect = f.at(12.0, 37.0, 321.0, 199.0);
-            if let Some((picture, _)) = texture.and_then(|t| pictures.picture(ctx, model, t)) {
-                f.c.ui.painter().image(picture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let rect = f.at(12.0, 37.0, 321.0 + grown.x, 199.0 + grown.y);
+            f.c.ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
+            let inner = rect.shrink(1.0);
+            if let Some(picture) = &d.picture {
+                f.c.ui.painter().image(picture.id(), inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             let id = f.c.ui.scope_id().with("область декали");
             let response = f.c.ui.interact(rect, id, egui::Sense::DRAG);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("Область на картинке")));
-            let share = |at: egui::Pos2| {
-                let part = ((at - rect.min) / rect.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));
-                [part.x, part.y]
-            };
             if response.drag_started() {
-                *corner = f.c.ui.input(|i| i.pointer.press_origin()).map(share);
+                d.corner = f.c.ui.input(|i| i.pointer.press_origin());
             }
-            if let (Some(a), Some(b)) = (*corner, response.interact_pointer_pos().filter(|_| response.dragged()).map(share)) {
-                *area = [a[0].min(b[0]), a[0].max(b[0]), a[1].min(b[1]), a[1].max(b[1])];
+            if let (Some(from), Some(to)) = (d.corner, response.interact_pointer_pos()) {
+                let frame = framed(inner, from, to);
+                // Рамка видна, только пока её тянут, а поля заполняются, когда отпустили.
+                let painter = f.c.ui.painter();
+                painter.rect_stroke(frame, 0.0, Stroke::new(2.0, Color32::BLACK), StrokeKind::Inside);
+                painter.rect_stroke(frame.shrink(2.0), 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                if response.drag_stopped() {
+                    // Старый редактор делил на размер картинки с лишней точкой: ровно единица выходит только за краем.
+                    let share = |at: egui::Pos2| (at - inner.min) / (inner.size() + egui::Vec2::splat(1.0));
+                    let (low, high) = (share(frame.min), share(frame.max));
+                    d.area = [low.x, high.x, low.y, high.y];
+                }
             }
-            let spot = |u: f32, v: f32| rect.min + vec2(u, v) * rect.size();
-            let painter = f.c.ui.painter().with_clip_rect(rect);
-            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
-            let frame = Rect::from_two_pos(spot(area[0], area[2]), spot(area[1], area[3]));
-            painter.rect_stroke(frame, 0.0, Stroke::new(1.5, Color32::RED), StrokeKind::Inside);
-            f.label(10.0, 257.0, 165.0, t!("※Можно тянуть рамку."));
-            done = f.press(258.0, 278.0, 75.0, 23.0, "OK");
+            if !response.dragged() {
+                d.corner = None;
+            }
+            f.label(10.0, 257.0 + grown.y, 165.0, t!("※Можно тянуть рамку."));
+            done = f.press(174.0 + grown.x, 278.0 + grown.y, 75.0, 23.0, "OK");
+            cancel = f.press(258.0 + grown.x, 278.0 + grown.y, 75.0, 23.0, t!("Отмена"));
+            dropped = f.c.ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).first().map(|d| d.path().to_owned());
         });
-        self.dialogs.decal = open && !done;
+        if let Some(path) = dropped {
+            (d.picture, d.image) = (super::frames::picture(ctx, &path), Some(path));
+        }
+        if done {
+            self.classic.decal = d.area;
+            s.image = d.image.take();
+        }
+        self.dialogs.decal = open && !done && !cancel;
     }
+}
+
+/// Рамка между двумя точками в целых точках картинки. За край она заходит не больше чем на одну.
+fn framed(inner: Rect, from: egui::Pos2, to: egui::Pos2) -> Rect {
+    let most = inner.size() + egui::Vec2::splat(1.0);
+    let [a, b] = [from, to].map(|at| (at - inner.min).floor().clamp(egui::Vec2::ZERO, most));
+    Rect::from_min_max(inner.min + a.min(b), inner.min + a.max(b))
 }
 
 #[cfg(test)]

@@ -385,7 +385,11 @@ impl App {
         self.say(t!("Скрыто вершин: {}. Модель при этом не меняется", count));
     }
 
+    /// Показать скрытое. Старый редактор при этом заново накладывал маску окна «Маскировка».
     pub(super) fn unmask(&mut self) {
+        if self.legacy() {
+            return self.apply_mask();
+        }
         self.form.forget_mask();
         if let Some(model) = &mut self.model {
             model.set_mask(vec![false; model.masked.len()]);

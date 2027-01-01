@@ -34,6 +34,7 @@ pub(super) mod texture;
 mod tool;
 mod weigh;
 
+pub(super) use anchors::Place;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_format::pmx::IkLimit;
 use sabi_ui::classic::{Classic, Right, Rows, fit};
@@ -286,6 +287,14 @@ impl Typed {
     }
 }
 
+/// Набранное, но ещё не принятое: текст и значение, поверх которого его набрали.
+struct Waiting {
+    of: String,
+    text: String,
+}
+
+type Draft = Option<Waiting>;
+
 pub(super) struct Form<'a> {
     c: Classic<'a>,
     /// На сколько страница шире и выше прежней.
@@ -465,6 +474,25 @@ impl Form<'_> {
         let (rect, text) = (self.at(x, y, w, 20.0), self.shown(text));
         let typed = self.c.field_aligned(name, rect, &text, self.live(), Align2::RIGHT_CENTER)?;
         typed.trim().replace(',', ".").parse().ok().filter(|v: &f32| self.on && v.is_finite())
+    }
+
+    /// Поле, которое отдаёт набранное только по Enter. Ушли без него — набранное остаётся
+    /// в поле, но не действует, пока не сменится само значение `own`.
+    fn waiting(&mut self, name: &str, (x, y, w): (f32, f32, f32), own: &str, draft: &mut Draft) -> Option<String> {
+        let id = sabi_ui::classic::own(self.c.ui.ctx(), ("поле", name));
+        if draft.take_if(|d| d.of != own).is_some() {
+            self.c.ui.data_mut(|d| d.remove::<String>(id));
+        }
+        let shown = draft.as_ref().map_or(own, |d| &d.text).to_owned();
+        let before = std::mem::replace(&mut self.c.by_enter, true);
+        let entered = self.c.field_aligned(name, self.at(x, y, w, 20.0), &shown, self.live(), Align2::RIGHT_CENTER);
+        self.c.by_enter = before;
+        if entered.is_some() {
+            *draft = None;
+        } else if let Some(text) = self.c.ui.data(|d| d.get_temp::<String>(id)) {
+            *draft = (text != own).then(|| Waiting { of: own.to_owned(), text });
+        }
+        entered.filter(|_| self.on)
     }
 
     fn int(&mut self, name: &str, x: f32, y: f32, w: f32, value: i32) -> Option<i32> {

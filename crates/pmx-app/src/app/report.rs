@@ -55,7 +55,7 @@ impl App {
         if let Some(model) = &self.model {
             // Рядом с прочитанным файлом, но под своим именем: их можно сравнить, а текстуры у них общие.
             let own = model.base_dir().join(format!("{} (now).pmx", draft.name));
-            match model.doc.pmx().to_bytes() {
+            match model.doc.pmx().to_bytes_with(&pmx::WriteOptions::ENOUGH) {
                 Ok(bytes) => draft.scene.push((files.places().of(&own), bytes)),
                 Err(e) => draft.problems.push(e.to_string()),
             }

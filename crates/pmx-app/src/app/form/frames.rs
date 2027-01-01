@@ -35,6 +35,11 @@ fn preview(image: &RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small)
 }
 
+/// Картинка из файла для показа в окне.
+pub(super) fn picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    Some(ctx.load_texture("картинка", preview(&read(path)?), egui::TextureOptions::LINEAR))
+}
+
 /// Картинка без прозрачности: старый редактор терял её при чтении.
 fn read(path: &Path) -> Option<RgbaImage> {
     let read = pmx_render::read_picture(path).ok()?;
@@ -232,6 +237,10 @@ impl App {
         let s = &self.form.frames;
         let Some(sheet) = &s.sheet else { return };
         if vertices.is_empty() {
+            return;
+        }
+        if self.legacy() && self.model.as_ref().is_some_and(|m| m.fresh && m.doc.path().is_none()) {
+            self.error = Some(t!("Сначала сохраните PMX: это нужно для записи текстуры.").to_owned());
             return;
         }
         let side = if s.sixteen { 4 } else { 2 };

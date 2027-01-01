@@ -919,6 +919,13 @@ pub struct V21Features {
 }
 
 impl V21Features {
+    /// Наименьшая версия, где всё это есть.
+    pub fn required_version(&self) -> f32 {
+        // Флаги материалов 2.1 лежат в том же байте, что и в 2.0, и не ломают
+        // структуру файла, поэтому сами по себе версию не поднимают.
+        if self.qdef_vertices + self.flip_morphs + self.impulse_morphs + self.extended_joints + self.soft_bodies > 0 { 2.1 } else { 2.0 }
+    }
+
     pub fn any(&self) -> bool {
         *self != Self::default()
     }
@@ -964,10 +971,7 @@ impl Pmx {
 
     /// Минимальная версия формата, в которой модель сохраняется без потерь.
     pub fn required_version(&self) -> f32 {
-        let f = self.v21_features();
-        // Флаги материалов 2.1 лежат в том же байте, что и в 2.0, и не ломают
-        // структуру файла, поэтому сами по себе версию не поднимают.
-        if f.qdef_vertices + f.flip_morphs + f.impulse_morphs + f.extended_joints + f.soft_bodies > 0 { 2.1 } else { 2.0 }
+        self.v21_features().required_version()
     }
 
     /// Число треугольников.

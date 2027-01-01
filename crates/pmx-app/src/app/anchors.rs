@@ -61,6 +61,8 @@ pub(super) struct Anchors {
     pub reveal: bool,
     /// Набранное в полях «Уточнение», пока не нажали Enter.
     pub masks: [Option<String>; 4],
+    /// Набранное в полях точки.
+    pub place: Option<super::form::Place>,
     pub colored: bool,
     mirrors: bool,
     skip_short: bool,
@@ -84,6 +86,7 @@ impl Default for Anchors {
             chosen: BTreeSet::new(),
             node: None,
             corner: None,
+            place: None,
             target: None,
             ticked: BTreeSet::new(),
             closed: Vec::new(),
@@ -590,17 +593,15 @@ impl App {
 
     /// Оставить на виду материалы анкера; без них — показать все, если так просят.
     fn show_materials_of(&mut self, rules: &Anchor, or_all: bool) {
-        let Some(model) = &mut self.model else { return };
         if rules.materials.is_empty() && rules.except_materials.is_empty() {
             if or_all {
-                model.hidden.fill(false);
+                self.tick_all_materials();
             }
             return;
         }
-        for (m, hidden) in model.hidden.iter_mut().enumerate() {
-            let shown = (rules.materials.is_empty() || rules.materials.contains(&m)) && !rules.except_materials.contains(&m);
-            *hidden = !shown;
-        }
+        let count = self.document().map_or(0, |d| d.pmx().materials.len());
+        let shown = |m: usize| (rules.materials.is_empty() || rules.materials.contains(&m)) && !rules.except_materials.contains(&m);
+        self.mask_to_materials((0..count).map(shown).collect());
     }
 
     /// Выбрать вершины, названные у анкера.
@@ -890,7 +891,8 @@ impl App {
                     return self.result(text);
                 }
                 let mut place = None;
-                self.edit_list("Отразить анкер", |list, pmx| place = volumes::add_mirror(list, pmx, index));
+                let add = if self.legacy() { volumes::add_numbered_mirror } else { volumes::add_mirror };
+                self.edit_list("Отразить анкер", |list, pmx| place = add(list, pmx, index));
                 if let Some(place) = place {
                     self.choose_node(Node::Anchor(place));
                 }

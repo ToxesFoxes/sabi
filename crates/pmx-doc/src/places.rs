@@ -112,6 +112,51 @@ impl Places {
         self.choose();
     }
 
+    /// Положить вес кости так, как это делает кисть старого редактора: она знает только два первых
+    /// места. Новая кость садится на свободное или на слабое, второе получает остаток до единицы.
+    pub fn lay(&mut self, bone: i32, new: impl Fn(f32) -> f32) {
+        let at = match self.bones[..2].iter().position(|b| *b == bone) {
+            Some(at) => at,
+            None if self.bones[0] < 0 => 0,
+            None if self.bones[1] < 0 => 1,
+            None => usize::from(self.weights[0] >= self.weights[1]),
+        };
+        let weight = new(self.weights[at]).clamp(0.0, 1.0);
+        (self.bones[at], self.weights[at]) = (bone, weight);
+        if self.bones[1 - at] >= 0 {
+            self.weights[1 - at] = 1.0 - weight;
+        }
+    }
+
+    /// Веса между весами двух вершин; остаются `most` самых сильных костей.
+    pub fn between(a: &Self, b: &Self, t: f32, most: usize) -> Self {
+        let mut list: Vec<(i32, f32)> = Vec::new();
+        for (own, share) in [(a, 1.0 - t), (b, t)] {
+            for (bone, weight) in own.bones.iter().zip(own.weights) {
+                match list.iter_mut().find(|w| w.0 == *bone) {
+                    Some(own) => own.1 += weight * share,
+                    None => list.push((*bone, weight * share)),
+                }
+            }
+        }
+        list.retain(|w| w.0 >= 0 && w.1 > 0.0);
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut made = Self { deform: Deform::Bdef2, bones: [NONE; 4], weights: [0.0; 4], points: [[0.0; 3]; 3] };
+        for (k, (bone, weight)) in list.into_iter().take(most.min(4)).enumerate() {
+            (made.bones[k], made.weights[k]) = (bone, weight);
+        }
+        made
+    }
+
+    /// Закончить мазок кисти: вид выбирается по числу весов, у двух и больше костей — и кватернионный.
+    /// Веса BDEF4 и QDEF остаются как есть, какой бы ни вышла их сумма.
+    /// Кость, оставшаяся без веса, своё место сохраняет.
+    pub fn settle(&mut self, qdef: bool) {
+        self.deform = if qdef { Deform::Qdef } else { Deform::Bdef2 };
+        self.normalize(false);
+        self.complete();
+    }
+
     fn sort(&mut self) {
         let mut order = [0, 1, 2, 3];
         order.sort_by(|a: &usize, b| self.weights[*b].abs().total_cmp(&self.weights[*a].abs()));
@@ -129,11 +174,14 @@ impl Places {
     }
 }
 
+/// Сколько прежних состояний вершины помнится: к ним возвращает отмена.
+const STATES: usize = 8;
+
 /// Места, которых в модели нет: помнятся, пока вершину не поправили иначе и пока у вершин и
 /// костей прежние номера.
 #[derive(Default)]
 pub struct Kept {
-    of: HashMap<usize, (Skinning, Places)>,
+    of: HashMap<usize, Vec<(Skinning, Places)>>,
     revision: Option<u64>,
     numbers: u64,
 }
@@ -154,16 +202,23 @@ impl Kept {
     }
 
     pub fn places(&self, vertex: usize, skinning: &Skinning) -> Places {
-        self.of.get(&vertex).filter(|(own, _)| own == skinning).map_or_else(|| skinning.into(), |(_, places)| *places)
+        let states = self.of.get(&vertex).map_or(&[][..], Vec::as_slice);
+        states.iter().find(|(own, _)| own == skinning).map_or_else(|| skinning.into(), |(_, places)| *places)
     }
 
     /// Запомнить места вершины. Возвращает привязку для модели.
     pub fn keep(&mut self, vertex: usize, places: Places) -> Skinning {
         let skinning = places.skinning();
-        if Places::from(&skinning) == places {
-            self.of.remove(&vertex);
-        } else {
-            self.of.insert(vertex, (skinning, places));
+        let plain = Places::from(&skinning) == places;
+        if let Some(states) = self.of.get_mut(&vertex) {
+            states.retain(|(own, _)| *own != skinning);
+        }
+        if !plain {
+            let states = self.of.entry(vertex).or_default();
+            if states.len() == STATES {
+                states.remove(0);
+            }
+            states.push((skinning, places));
         }
         skinning
     }
@@ -201,6 +256,41 @@ mod tests {
         pmx.bones.push(Default::default());
         kept.refresh(3, &pmx);
         assert_eq!(kept.places(5, &two).bones, [1, 2, -1, -1]);
+    }
+
+    #[test]
+    fn a_painted_over_bone_keeps_its_place() {
+        let mut kept = Kept::default();
+        let paint = |kept: &mut Kept, skin: &Skinning, weight: f32, qdef| {
+            let mut places = kept.places(0, skin);
+            places.lay(2, |_| weight);
+            places.settle(qdef);
+            kept.keep(0, places)
+        };
+        let whole = paint(&mut kept, &Skinning::Bdef1 { bone: 1 }, 1.0, false);
+        assert_eq!(whole, Skinning::Bdef1 { bone: 2 });
+        assert_eq!(kept.places(0, &whole).bones, [2, 1, -1, -1]);
+        let half = paint(&mut kept, &whole, 0.5, false);
+        assert_eq!(half, Skinning::Bdef2 { bones: [2, 1], weight: 0.5 });
+        // Отмена второго мазка возвращает и место без веса.
+        assert_eq!(paint(&mut kept, &whole, 0.25, false), Skinning::Bdef2 { bones: [1, 2], weight: 0.75 });
+        // Одна кость и у кватернионной кисти — BDEF1.
+        assert_eq!(paint(&mut kept, &half, 1.0, true), Skinning::Bdef1 { bone: 2 });
+        assert!(matches!(paint(&mut kept, &half, 0.25, true), Skinning::Qdef { bones: [1, 2, 0, 0], .. }));
+        // Третья кость садится на слабое место из первых двух.
+        let mut places = Places::from(&four([1, 3, 4, 5], [0.5, 0.25, 0.125, 0.125]));
+        places.lay(2, |_| 0.5);
+        assert_eq!(places.bones, [1, 2, 4, 5]);
+        // Сумма трёх и больше весов к единице не приводится, двух — приводится.
+        places.settle(false);
+        assert_eq!(places.skinning(), four([1, 2, 4, 5], [0.5, 0.5, 0.125, 0.125]));
+        let mut places = Places::from(&four([1, 3, 4, 5], [1.0, 0.5, 0.0, 0.0]));
+        places.settle(true);
+        assert!(matches!(places.skinning(), Skinning::Qdef { weights: [1.0, 0.5, 0.0, 0.0], .. }));
+        let mut places = Places::from(&four([1, 3, 4, 5], [0.75, 0.25, 0.0, 0.0]));
+        places.weights[0] = 0.25;
+        places.settle(false);
+        assert_eq!(places.skinning(), Skinning::Bdef2 { bones: [1, 3], weight: 0.5 });
     }
 
     #[test]
