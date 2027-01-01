@@ -830,7 +830,7 @@ impl App {
         self.pl().paths[part as usize] = path;
         match part {
             Part::Motion => {
-                let own = here.then(|| Motion::from_vmd(vmd));
+                let own = here.then(|| Motion::for_editor(vmd));
                 let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
                 let p = self.pl();
                 (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
@@ -1149,9 +1149,9 @@ fn without_physics(vmd: &Vmd, fix: &Fix, pmx: &Pmx) -> Vmd {
         .filter(|body| body.mode != pmx::BodyMode::Static)
         .filter_map(|body| usize::try_from(body.bone).ok().filter(|b| *b < pmx.bones.len()))
         .collect();
-    let names: std::collections::HashSet<String> = led.iter().map(|b| motion_name(&pmx.bones[*b].name)).collect();
+    let names: std::collections::HashSet<&str> = led.iter().map(|b| pmx.bones[*b].name.as_str()).collect();
     let mut out = vmd.clone();
-    out.bones.retain(|key| !names.contains(&key.name.text()));
+    out.bones.retain(|key| !names.contains(key.name.text().as_str()));
     let home = |bone: usize| Vec3::from(pmx.bones[bone].position);
     for (frame, places) in fix.0.iter().step_by(2).enumerate() {
         for &bone in led.iter().filter(|b| **b < places.len()) {

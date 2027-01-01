@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::*;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
-use pmx_anim::glam::{Quat, Vec3};
-use pmx_anim::{Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
+use pmx_anim::glam::{Mat4, Quat, Vec3};
+use pmx_anim::{BoneShift, Inputs, Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
 
 fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
     Bone { name: name.into(), parent, position, ..Bone::default() }
@@ -402,7 +402,6 @@ fn real_models_hold_their_pose_and_survive_a_motion() {
 
 #[test]
 fn a_bone_placed_from_outside_carries_its_children_and_survives_the_second_pass() {
-    use glam::{Mat4, Quat, Vec3};
     // Цепочка: корень → волос → кончик; «после» — кость, считаемая после физики, потомок кончика.
     let mut pmx = Pmx::default();
     let bone = |name: &str, parent: i32, y: f32| Bone { name: name.into(), parent, position: [0.0, y, 0.0], ..Bone::default() };
@@ -514,4 +513,185 @@ fn a_flip_morph_shows_one_of_its_morphs() {
     assert_eq!(shown([0.6, 0.0, 1.0, 0.0]), [0.0, 0.25], "величина задаётся, а не прибавляется");
     assert_eq!(shown([1.0, 0.7, 0.0, 0.0]), [0.7, 0.0], "последнего морфа в модели нет");
     assert_eq!(shown([0.0, 0.0, 0.0, 1.0]), [0.0, 0.25]);
+}
+
+/// PMX Editor передаёт по цепочке влияния и то, что средняя кость унаследовала, и её собственное движение.
+#[test]
+fn a_chain_of_influence_passes_the_own_movement_on_in_pmx_editor() {
+    let (own, above) = (Quat::from_rotation_x(0.4), Quat::from_rotation_z(0.6));
+    let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
+    let under = |name: &str, source| Bone { flags, inherit_parent: source, inherit_ratio: 1.0, ..bone(name, -1, [0.0; 3]) };
+    let pmx =
+        Pmx { bones: vec![bone("первая", -1, [0.0; 3]), under("средняя", 0), under("третья", 1)], ..Pmx::default() };
+    let shift = |rotation, x| BoneShift { rotation, translation: Vec3::new(x, 0.0, 0.0), ..BoneShift::default() };
+    let shifts = [shift(above, 1.0), shift(own, 2.0), BoneShift::default()];
+    let third = |editor| {
+        let pose = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shifts, editor, ..Inputs::default() }).finish();
+        (pose.bone_position(2).x, Quat::from_mat4(&pose.global[2]))
+    };
+    let (x, turn) = third(false);
+    assert!((x - 1.0).abs() < 1e-5 && turn.angle_between(above) < 1e-3, "MMD: {x} {turn}");
+    let (x, turn) = third(true);
+    assert!((x - 3.0).abs() < 1e-5 && turn.angle_between(own * above) < 1e-3, "PMX Editor: {x} {turn}");
+}
+
+#[test]
+fn children_of_bodies_stay_where_they_were_in_pmx_editor() {
+    let mut pmx = chain();
+    pmx.bones.push(bone("после", 1, [0.0, 7.0, 0.0]));
+    pmx.bones[3].flags |= BoneFlags::AFTER_PHYSICS;
+    let rig = Rig::new(&pmx);
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, Mat4::from_translation(Vec3::new(4.0, 5.0, 0.0)))], &[]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [4.0, 5.0, 0.0]));
+    assert!(close(pose.bone_position(2), [0.0, 10.0, 0.0]), "{}", pose.bone_position(2));
+    assert!(close(pose.bone_position(3), [4.0, 7.0, 0.0]), "кость «после физики» идёт за родителем");
+
+    // Кости тел «физика + кость» держатся друг за друга: место даёт родитель, поворот — тело.
+    let quarter = Mat4::from_rotation_translation(Quat::from_rotation_z(FRAC_PI_2), Vec3::new(9.0, 9.0, 9.0));
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, quarter), (2, quarter)], &[1, 2]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [0.0, 5.0, 0.0]) && close(pose.bone_position(2), [-5.0, 5.0, 0.0]));
+}
+
+/// Поза, посчитанная, как в окне «Трансформации» PMX Editor.
+fn edited(pmx: &Pmx, shifts: &[BoneShift]) -> pmx_anim::Pose {
+    Rig::new(pmx).begin_with(pmx, &Inputs { shifts, editor: true, ..Inputs::default() }).finish()
+}
+
+fn turned(rotation: Quat) -> BoneShift {
+    BoneShift { rotation, ..BoneShift::default() }
+}
+
+#[test]
+fn local_influence_takes_the_whole_place_of_its_source_in_pmx_editor() {
+    let mut pmx = chain();
+    let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
+    for (name, local) in [("обычная", BoneFlags::empty()), ("локальная", BoneFlags::INHERIT_LOCAL)] {
+        let follower = Bone { flags: flags | local, inherit_parent: 1, inherit_ratio: 1.0, ..bone(name, -1, [0.0; 3]) };
+        pmx.bones.push(follower);
+    }
+    // Сама кость-источник стоит, её ведёт родитель.
+    let quarter = Quat::from_rotation_z(FRAC_PI_2);
+    let pose = edited(&pmx, &[turned(quarter)]);
+    assert!(close(pose.bone_position(3), [0.0; 3]) && Quat::from_mat4(&pose.global[3]).angle_between(Quat::IDENTITY) < 1e-3);
+    assert!(close(pose.bone_position(4), [-5.0, -5.0, 0.0]), "{}", pose.bone_position(4));
+    assert!(Quat::from_mat4(&pose.global[4]).angle_between(quarter) < 1e-3);
+}
+
+#[test]
+fn a_bone_counted_before_its_parent_tears_off_in_pmx_editor() {
+    let mut pmx = chain();
+    let shift = [BoneShift { translation: Vec3::new(3.0, 0.0, 0.0), ..BoneShift::default() }];
+    assert!(close(edited(&pmx, &shift).bone_position(2), [3.0, 10.0, 0.0]));
+    // Слой родителя выше: потомок считается от кости, которой ещё нет на месте.
+    pmx.bones[1].layer = 1;
+    let pose = edited(&pmx, &shift);
+    assert!(close(pose.bone_position(1), [3.0, 5.0, 0.0]) && close(pose.bone_position(2), [0.0, 5.0, 0.0]), "{}", pose.bone_position(2));
+    assert!(close(deform(&pmx, &pose)[2].position, [0.0, 7.0, 0.0]), "вершины отрываются вместе с костью");
+    let mmd = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shift, ..Inputs::default() }).finish();
+    assert!(close(mmd.bone_position(2), [3.0, 10.0, 0.0]));
+
+    // Кость «после физики» для тел стоит на исходном месте, пока до неё не дошла очередь.
+    pmx.bones[1].layer = 0;
+    pmx.bones[2].flags |= BoneFlags::AFTER_PHYSICS;
+    let rig = Rig::new(&pmx);
+    let start = || rig.begin_with(&pmx, &Inputs { shifts: &shift, editor: true, ..Inputs::default() });
+    assert!(close(start().globals()[2].w_axis.truncate(), [0.0, 10.0, 0.0]));
+    assert!(close(start().finished_globals()[2].w_axis.truncate(), [3.0, 10.0, 0.0]));
+}
+
+#[test]
+fn a_bone_morph_turns_after_the_bone_itself_in_pmx_editor() {
+    let mut pmx = chain();
+    let (own, first, second) = (Quat::from_rotation_x(0.9), Quat::from_rotation_y(0.7), Quat::from_rotation_z(0.5));
+    let morph = |offsets| Morph { name: "м".into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+    let turn = |by: Quat| morph(MorphOffsets::Bone(vec![BoneOffset { bone: 1, translation: [0.0; 3], rotation: by.to_array() }]));
+    // Группа стоит первой, поэтому и её состав действует раньше.
+    pmx.morphs = vec![morph(MorphOffsets::Group(vec![GroupOffset { morph: 2, ratio: 1.0 }])), turn(second), turn(first)];
+    let shifts = [BoneShift::default(), turned(own)];
+    let inputs = Inputs { shifts: &shifts, morphs: &[1.0, 1.0, 0.0], editor: true, ..Inputs::default() };
+    let pose = Rig::new(&pmx).begin_with(&pmx, &inputs).finish();
+    assert!(Quat::from_mat4(&pose.global[1]).angle_between(second * first * own) < 1e-3);
+    assert!(pose.morphed[1].0.angle_between(second * first) < 1e-3);
+}
+
+/// Нога: бедро, колено, стопа, кость IK и кость на голени, которая считается раньше IK.
+fn limb(limits: [Option<IkLimit>; 2], loops: i32, angle: f32) -> Pmx {
+    let links = vec![IkLink { bone: 1, limit: limits[0] }, IkLink { bone: 0, limit: limits[1] }];
+    let mut goal = bone("IK", -1, [0.0, 0.0, 0.0]);
+    goal.flags |= BoneFlags::IK;
+    goal.ik = Ik { target: 2, loop_count: loops, limit_angle: angle, links };
+    Pmx {
+        bones: vec![
+            bone("бедро", -1, [0.0, 10.0, 0.0]),
+            bone("колено", 0, [0.0, 5.0, 0.0]),
+            bone("стопа", 1, [0.0, 0.0, 0.0]),
+            bone("голень", 1, [0.0, 2.0, 0.0]),
+            goal,
+        ],
+        ..Pmx::default()
+    }
+}
+
+fn knee() -> IkLimit {
+    IkLimit { lower: [-PI, 0.0, 0.0], upper: [-0.01, 0.0, 0.0] }
+}
+
+fn to(x: f32, y: f32, z: f32) -> [BoneShift; 5] {
+    let mut shifts = [BoneShift::default(); 5];
+    shifts[4].translation = Vec3::new(x, y, z);
+    shifts
+}
+
+fn own_turn(pose: &pmx_anim::Pose, bone: usize, parent: usize) -> Quat {
+    let turn = Quat::from_mat4(&(pose.global[parent].inverse() * pose.global[bone]));
+    if turn.w < 0.0 { -turn } else { turn }
+}
+
+#[test]
+fn ik_of_pmx_editor_bends_the_knee_and_reaches_the_goal() {
+    let pmx = limb([Some(knee()), None], 40, 2.0);
+    let pose = edited(&pmx, &to(1.0, 4.0, 0.5));
+    assert!(pose.bone_position(2).distance(pose.bone_position(4)) < 0.05, "{}", pose.bone_position(2));
+    let (axis, angle) = own_turn(&pose, 1, 0).to_axis_angle();
+    assert!(angle > 0.5 && axis.x < -0.99, "колено гнётся только вокруг X и в свою сторону: {axis} {angle}");
+    // Кость на голени посчитана раньше IK и за ней не идёт.
+    assert!(close(pose.bone_position(3), [0.0, 2.0, 0.0]), "{}", pose.bone_position(3));
+}
+
+#[test]
+fn a_step_of_ik_grows_towards_the_root_in_pmx_editor() {
+    let pmx = limb([None, None], 1, 0.1);
+    let pose = edited(&pmx, &to(20.0, 10.0, 0.0));
+    let angle = |turn: Quat| turn.angle_between(Quat::IDENTITY);
+    assert!((angle(own_turn(&pose, 1, 0)) - 0.1).abs() < 1e-3);
+    assert!((angle(Quat::from_mat4(&pose.global[0])) - 0.2).abs() < 1e-3);
+}
+
+#[test]
+fn a_link_with_zero_limits_keeps_its_own_turn_in_pmx_editor() {
+    let shut = IkLimit { lower: [0.0; 3], upper: [0.0; 3] };
+    let pmx = limb([Some(shut), None], 20, 2.0);
+    let mut shifts = to(3.0, 4.0, 0.0);
+    shifts[1] = turned(Quat::from_rotation_x(-0.6));
+    let pose = edited(&pmx, &shifts);
+    assert!(own_turn(&pose, 1, 0).angle_between(shifts[1].rotation) < 1e-3);
+}
+
+#[test]
+fn ik_of_pmx_editor_always_starts_from_zero() {
+    let pmx = limb([Some(knee()), None], 3, 0.3);
+    let rig = Rig::new(&pmx);
+    let shifts = to(2.0, 5.0, 1.0);
+    let begin = |ik_from: &[Quat]| rig.begin_with(&pmx, &Inputs { shifts: &shifts, ik_from, editor: true, ..Inputs::default() });
+    let first = begin(&[]);
+    let turns = first.ik_rotations();
+    let (first, second) = (first.finish(), begin(&turns).finish());
+    assert!(close(first.bone_position(2), second.bone_position(2)));
+    // Прежние повороты достаются только кости, посчитанной раньше IK.
+    assert!(close(first.bone_position(3), [0.0, 2.0, 0.0]));
+    assert!(second.bone_position(3).distance(Vec3::new(0.0, 2.0, 0.0)) > 0.1, "{}", second.bone_position(3));
 }

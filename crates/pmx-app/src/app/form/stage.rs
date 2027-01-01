@@ -1009,9 +1009,10 @@ impl App {
             Err(e) => return self.error = Some(format!("{}: {e}", file_name(&path))),
         };
         let text = mmd_format::text::decode_any(&bytes);
+        let standard = self.motion_list();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
-            // Пропавшие файлы редактор молча пропускал, а короткие имена считал от папки списка.
-            let file = path.parent().map_or_else(|| PathBuf::from(line), |folder| folder.join(line));
+            // Пропавшие файлы редактор молча пропускал, а короткие имена в любом списке считал от папки обычного.
+            let file = standard.as_deref().unwrap_or(&path).with_file_name(line);
             if file.is_file() {
                 self.list_clip(file);
             }

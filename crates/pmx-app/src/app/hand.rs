@@ -99,7 +99,8 @@ impl Playback {
     /// Как кость сдвинута в ручной позе: рукой или движением, которое её ведёт.
     pub fn shift(&self, bone: usize) -> Option<BoneShift> {
         let (hand, driven) = (self.hand.get(bone), self.driven.get(bone).copied().flatten());
-        let shift = if self.led || self.hand.is_grown(bone) { driven.or(hand) } else { hand.or(driven) }?;
+        // Кость стоит так, как её поставили последней: рука, берясь за кость, забывает позу движения.
+        let shift = driven.or(hand)?;
         // Размеров в движении нет: он всегда тот, что поставлен рукой.
         Some(BoneShift { scale: hand.unwrap_or(shift).scale, ..shift })
     }
@@ -107,10 +108,30 @@ impl Playback {
     /// Поставить кость рукой.
     pub fn put(&mut self, bone: usize, shift: BoneShift) {
         self.hand.set(bone, shift);
-        if self.hand.is_grown(bone)
-            && let Some(driven) = self.driven.get_mut(bone)
-        {
+        self.free(bone);
+    }
+
+    /// Забыть, куда кость привело движение.
+    fn free(&mut self, bone: usize) {
+        self.touches += 1;
+        if let Some(driven) = self.driven.get_mut(bone) {
             *driven = None;
+        }
+    }
+
+    /// Вернуть запомненную ручную позу. Кости, которых она не меняет, остаются там, куда их привело движение.
+    pub fn put_back(&mut self, hand: Hand) {
+        let before = std::mem::replace(&mut self.hand, hand);
+        for bone in (0..self.driven.len()).filter(|b| before.get(*b) != self.hand.get(*b)).collect::<Vec<_>>() {
+            self.free(bone);
+        }
+    }
+
+    /// Движение ведёт кость. С `exclude` те, которых касалась рука, оно не трогает.
+    pub fn lead(&mut self, bone: usize, shift: BoneShift, exclude: bool) {
+        let held = exclude && self.hand.get(bone).is_some() && !self.hand.is_grown(bone);
+        if let Some(driven) = self.driven.get_mut(bone).filter(|_| !held) {
+            *driven = Some(shift);
         }
     }
 
@@ -118,6 +139,7 @@ impl Playback {
     pub fn grow(&mut self, bone: usize, scale: Vec3) {
         let shift = BoneShift { scale, ..self.shift(bone).unwrap_or_default() };
         let first = self.hand.get(bone).is_none();
+        self.touches += 1;
         self.hand.set(bone, shift);
         if first && let Some(grown) = self.hand.grown.get_mut(bone) {
             *grown = true;
@@ -127,9 +149,7 @@ impl Playback {
     /// Вернуть кость на место, как будто её не трогали.
     pub fn let_go(&mut self, bone: usize) {
         self.hand.clear(bone);
-        if let Some(driven) = self.driven.get_mut(bone) {
-            *driven = None;
-        }
+        self.free(bone);
     }
 
     /// Сдвиг и поворот кости в показанном кадре или в ручной позе.
@@ -165,5 +185,27 @@ mod tests {
         assert_eq!((hand.get(2), hand.get(3).map(|s| s.translation)), (None, Some(Vec3::X)));
         hand.fit(&named(&["a"]));
         assert!(hand.is_still());
+    }
+
+    #[test]
+    fn the_last_one_to_move_a_bone_decides() {
+        let at = |x: f32| BoneShift { translation: Vec3::new(x, 0.0, 0.0), ..Default::default() };
+        let mut playback = Playback::new(String::new(), Motion::default(), true);
+        let bones = ["a", "b"].map(|n| pmx::Bone { name: n.into(), ..Default::default() }).to_vec();
+        playback.hand.fit(&Pmx { bones, ..Pmx::default() });
+        playback.driven.resize(2, None);
+        let x = |playback: &Playback| [0, 1].map(|b| playback.shift(b).unwrap_or_default().translation.x);
+
+        playback.put(0, at(1.0));
+        let first = playback.hand.clone();
+        for (exclude, shown) in [(true, [1.0, 5.0]), (false, [5.0, 5.0])] {
+            [0, 1].into_iter().for_each(|b| playback.lead(b, at(5.0), exclude));
+            assert_eq!(x(&playback), shown);
+        }
+        playback.put(0, at(2.0));
+        assert_eq!(x(&playback), [2.0, 5.0]);
+        // Отмена возвращает свою кость, а чужую оставляет там, куда её привело движение.
+        playback.put_back(first);
+        assert_eq!(x(&playback), [1.0, 5.0]);
     }
 }

@@ -144,6 +144,7 @@ impl App {
         if all {
             playback.hand.clear_all();
             playback.driven.clear();
+            playback.touches += 1;
             model.morph_weights.fill(0.0);
         } else {
             for bone in model.selection.bone.all() {
@@ -189,10 +190,11 @@ impl App {
         }
         let mut missing = 0;
         for bone in &vpd.bones {
-            // Имя в файле целое; урезанным оно бывает у поз, прошедших через VMD.
+            // Имя в файле целое; урезанным оно бывает у поз, прошедших через VMD. «Трансформации» урезанных не узнают.
             let short = motion_name(&bone.name);
-            let same = pmx.bones.iter().position(|b| b.name == bone.name);
-            let Some(index) = same.or_else(|| pmx.bones.iter().position(|b| motion_name(&b.name) == short)) else {
+            let same = pmx.bones.iter().position(|b| b.name == bone.name && !(staged && b.name.is_empty()));
+            let alike = || pmx.bones.iter().position(|b| !staged && motion_name(&b.name) == short);
+            let Some(index) = same.or_else(alike) else {
                 missing += 1;
                 continue;
             };
@@ -219,7 +221,7 @@ impl App {
         model.morph_weights.fill(0.0);
         for (name, weight) in &vpd.morphs {
             let track = motion_name(name);
-            match pmx.morphs.iter().position(|m| motion_name(&m.name) == track) {
+            match pmx.morphs.iter().position(|m| if staged { m.name == *name } else { motion_name(&m.name) == track }) {
                 Some(index) if index < model.morph_weights.len() => model.morph_weights[index] = *weight,
                 _ => missing += 1,
             }

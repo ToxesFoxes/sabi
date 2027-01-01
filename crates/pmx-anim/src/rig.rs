@@ -8,6 +8,8 @@ use mmd_format::pmx::{BoneFlags, MorphOffsets, Pmx};
 
 use crate::motion::{BoneSample, Motion, motion_name};
 
+mod editor;
+
 #[derive(Clone, Copy)]
 struct IkLinkData {
     bone: usize,
@@ -56,8 +58,15 @@ struct State {
     in_ik: bool,
     inherited_rotation: Quat,
     inherited_translation: Vec3,
+    /// Унаследованное вместе с собственным движением: это PMX Editor передаёт дальше по цепочке.
+    passed_rotation: Quat,
+    passed_translation: Vec3,
+    /// У PMX Editor — поворот и сдвиг кости от родителя без поворота IK.
+    own: (Quat, Vec3),
     local: Mat4,
     global: Mat4,
+    /// У PMX Editor — место, по которому идут вершины и тела: к концу очереди кости или от её тела.
+    shown: Mat4,
     /// Положение кости задано извне (её ведёт физика) и по родителю не пересчитывается.
     pinned: bool,
     /// Кость привязана к чужой: её положение отсчитывается отсюда, а не от родителя.
@@ -75,8 +84,12 @@ impl Default for State {
             in_ik: false,
             inherited_rotation: Quat::IDENTITY,
             inherited_translation: Vec3::ZERO,
+            passed_rotation: Quat::IDENTITY,
+            passed_translation: Vec3::ZERO,
+            own: (Quat::IDENTITY, Vec3::ZERO),
             local: Mat4::IDENTITY,
             global: Mat4::IDENTITY,
+            shown: Mat4::IDENTITY,
             pinned: false,
             outside: None,
         }
@@ -118,6 +131,8 @@ pub struct Pose {
     pub morph_weights: Vec<f32>,
     /// Размер костей меняет и вершины SDEF.
     pub sdef_scale: bool,
+    /// Поворот и сдвиг каждой кости от костных морфов. Только при расчёте PMX Editor, иначе список пуст.
+    pub morphed: Vec<(Quat, Vec3)>,
 }
 
 impl Pose {
@@ -134,13 +149,16 @@ pub struct Inputs<'a> {
     pub bones: &'a [BoneSample],
     /// То же вместе с размером костей; если список не пуст, `bones` не нужен.
     pub shifts: &'a [BoneShift],
-    /// С каких поворотов звеньев начинать IK; без списка — с нулевых.
+    /// С каких поворотов звеньев начинать IK; без списка — с нулевых. У PMX Editor с ними стоят
+    /// только кости, посчитанные раньше своего IK, а сам он начинает с нулевых.
     pub ik_from: &'a [Quat],
     pub morphs: &'a [f32],
     /// Выключенные кости IK.
     pub ik_off: &'a [bool],
     /// Кости, привязанные к чужим: номер и положение чужой кости.
     pub outside: &'a [(usize, Mat4)],
+    /// Считать, как «Трансформации» PMX Editor, а не как MMD.
+    pub editor: bool,
 }
 
 /// Поза в работе: кости «до физики» уже посчитаны, кости «после физики» — ещё нет.
@@ -148,8 +166,10 @@ pub struct Staged<'a> {
     rig: &'a Rig,
     /// Кости, чей IK сейчас выключен.
     ik_off: Vec<bool>,
+    editor: bool,
     state: Vec<State>,
     morph_weights: Vec<f32>,
+    morphed: Vec<(Quat, Vec3)>,
 }
 
 /// Морф-переключатель показывает ровно один из своих морфов — тот, до которого дошёл его вес, — и задаёт ему величину.
@@ -188,6 +208,9 @@ impl Staged<'_> {
     /// Посчитать по порядку кости одной из двух очередей.
     fn run(&mut self, after_physics: bool) {
         let rig = self.rig;
+        if self.editor {
+            return rig.run_as_editor(&mut self.state, &self.ik_off, after_physics);
+        }
         for &i in &rig.order {
             if rig.nodes[i].after_physics != after_physics {
                 continue;
@@ -214,9 +237,16 @@ impl Staged<'_> {
         self.state[bone].global
     }
 
-    /// Положения всех костей на этот момент расчёта.
+    /// Положения всех костей на этот момент расчёта: по ним ставятся тела. У PMX Editor кости
+    /// «после физики» до своей очереди стоят для тел на исходных местах.
     pub fn globals(&self) -> Vec<Mat4> {
-        self.state.iter().map(|s| s.global).collect()
+        self.state.iter().map(|s| if self.editor { s.shown } else { s.global }).collect()
+    }
+
+    /// То же, когда посчитаны и кости «после физики».
+    pub fn finished_globals(mut self) -> Vec<Mat4> {
+        self.run(true);
+        self.globals()
     }
 
     /// Повороты, найденные IK.
@@ -231,20 +261,40 @@ impl Staged<'_> {
         if !global.is_finite() {
             return;
         }
-        state.global = global;
-        state.pinned = true;
+        (state.global, state.shown, state.pinned) = (global, global, true);
+        if self.editor {
+            return;
+        }
         let rig = self.rig;
         for &child in &rig.nodes[bone].children {
             rig.update_global(&mut self.state, child);
         }
     }
 
+    /// Поставить кости по телам, как это делает PMX Editor: потомки за ними не идут. Костям из `kept`
+    /// тело даёт только поворот, а место — родитель, каким он был до физики или уже стал в этом же списке.
+    pub fn set_globals(&mut self, places: &[(usize, Mat4)], kept: &[usize]) {
+        for (bone, place) in places.iter().filter(|(_, place)| place.is_finite()) {
+            if let Some(state) = self.state.get_mut(*bone) {
+                state.shown = *place;
+            }
+        }
+        for &bone in kept {
+            let Some(node) = self.rig.nodes.get(bone) else { continue };
+            let at = node.parent.map_or(node.offset, |parent| self.state[parent].global.transform_point3(node.offset));
+            let state = &mut self.state[bone];
+            state.shown.w_axis = at.extend(1.0);
+            state.global = state.shown;
+        }
+        self.state.iter_mut().for_each(|state| state.global = state.shown);
+    }
+
     /// Досчитать кости «после физики» и выдать готовую позу.
     pub fn finish(mut self) -> Pose {
         self.run(true);
         let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
-        let skin = global.iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
-        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false }
+        let skin = self.globals().iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
+        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false, morphed: self.morphed }
     }
 }
 
@@ -432,7 +482,7 @@ impl Rig {
                 *weight += extra;
             }
         }
-        self.stage(pmx, state, weights, ik_off)
+        self.stage(pmx, state, weights, ik_off, false)
     }
 
     /// То же по готовым числам кадра.
@@ -454,7 +504,7 @@ impl Rig {
         }
         let mut weights: Vec<f32> = inputs.morphs.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
         weights.resize(pmx.morphs.len(), 0.0);
-        self.stage(pmx, state, weights, inputs.ik_off.to_vec())
+        self.stage(pmx, state, weights, inputs.ik_off.to_vec(), inputs.editor)
     }
 
     /// Поза, заданная прямо: сдвиг каждой кости по её номеру и веса морфов.
@@ -465,10 +515,10 @@ impl Rig {
         }
         let mut weights: Vec<f32> = weights.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
         weights.resize(pmx.morphs.len(), 0.0);
-        self.stage(pmx, state, weights, Vec::new()).finish()
+        self.stage(pmx, state, weights, Vec::new(), false).finish()
     }
 
-    fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>) -> Staged<'_> {
+    fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>, editor: bool) -> Staged<'_> {
         flip(pmx, &mut morph_weights);
         // Групповой морф раздаёт свой вес составляющим морфам.
         let direct = morph_weights.clone();
@@ -482,6 +532,18 @@ impl Rig {
                     }
                 }
             }
+        }
+        if editor {
+            // У PMX Editor поворот морфа идёт после поворота самой кости.
+            let morphed = editor::morphed(pmx, &direct);
+            for (s, (turn, shift)) in state.iter_mut().zip(&morphed) {
+                s.rotation = *turn * s.rotation;
+                s.translation += *shift;
+            }
+            self.ready_as_editor(&mut state, &ik_off);
+            let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, morphed };
+            staged.run(false);
+            return staged;
         }
         // Костные морфы добавляются к движению костей.
         for (morph, &weight) in pmx.morphs.iter().zip(&morph_weights) {
@@ -503,7 +565,7 @@ impl Rig {
         for &root in &self.roots {
             self.update_global(&mut state, root);
         }
-        let mut staged = Staged { rig: self, ik_off, state, morph_weights };
+        let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, morphed: Vec::new() };
         staged.run(false);
         staged
     }

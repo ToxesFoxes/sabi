@@ -74,6 +74,17 @@ pub(crate) fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) ->
 
 impl Motion {
     pub fn from_vmd(vmd: &Vmd) -> Self {
+        Self::named(vmd, motion_name)
+    }
+
+    /// Движение для «Трансформаций» и проигрывателя PMX Editor: дорожки начинаются с покоя,
+    /// а имена сравниваются с именами модели целиком.
+    pub fn for_editor(vmd: &Vmd) -> Self {
+        Self::named(vmd, str::to_owned).starting_at_rest()
+    }
+
+    /// `ik_name` — под каким именем искать кость из ключа IK: места для имени там больше, чем в остальных ключах.
+    fn named(vmd: &Vmd, ik_name: impl Fn(&str) -> String) -> Self {
         let mut motion = Motion { last_frame: vmd.last_frame(), ..Motion::default() };
         for key in &vmd.bones {
             let rotation = Quat::from_array(key.rotation);
@@ -91,7 +102,7 @@ impl Motion {
         for key in vmd.ik.iter().flatten() {
             motion.ik_frames.push(key.frame);
             for (name, enabled) in &key.states {
-                motion.ik.entry(motion_name(&name.text())).or_default().push((key.frame, *enabled != 0));
+                motion.ik.entry(ik_name(&name.text())).or_default().push((key.frame, *enabled != 0));
             }
         }
         // Ключи в файле идут в произвольном порядке.
@@ -100,6 +111,17 @@ impl Motion {
         motion.ik.values_mut().for_each(|keys| keys.sort_by_key(|k| k.0));
         motion.ik_frames.sort_unstable();
         motion
+    }
+
+    /// Начать каждую дорожку с покоя, как PMX Editor: у кого нет ключа в нулевом кадре, получает там нулевой.
+    fn starting_at_rest(mut self) -> Self {
+        for keys in self.bones.values_mut().filter(|keys| keys.first().is_some_and(|k| k.frame > 0)) {
+            keys.insert(0, BoneKey { frame: 0, translation: Vec3::ZERO, rotation: Quat::IDENTITY, curves: [[0.25, 0.25, 0.75, 0.75]; 4] });
+        }
+        for keys in self.morphs.values_mut().filter(|keys| keys.first().is_some_and(|k| k.0 > 0)) {
+            keys.insert(0, (0, 0.0));
+        }
+        self
     }
 
     /// Добавить второе движение: его дорожки заменяют одноимённые. Так тело и
@@ -190,10 +212,10 @@ impl Motion {
     }
 
     /// Последний кадр движения для этой модели: ключи костей и морфов, которых в ней нет, не в счёт,
-    /// а ключи IK считаются все.
+    /// а ключи IK считаются все. Имена сравниваются целиком.
     pub fn last_frame_of(&self, pmx: &Pmx) -> u32 {
-        let bones = pmx.bones.iter().filter_map(|b| Some(self.bones.get(&motion_name(&b.name))?.last()?.frame));
-        let morphs = pmx.morphs.iter().filter_map(|m| Some(self.morphs.get(&motion_name(&m.name))?.last()?.0));
+        let bones = pmx.bones.iter().filter_map(|b| Some(self.bones.get(&b.name)?.last()?.frame));
+        let morphs = pmx.morphs.iter().filter_map(|m| Some(self.morphs.get(&m.name)?.last()?.0));
         bones.chain(morphs).chain(self.ik_frames.last().copied()).max().unwrap_or(0)
     }
 
@@ -263,6 +285,26 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_of_the_editor_starts_starting_at_rest() {
+        let linear = [20, 20, 107, 107];
+        let morph = |name: &str, frame| MorphKey { name: name.into(), frame, weight: 1.0 };
+        let vmd = Vmd {
+            bones: vec![bone_key("поздняя", 10, 4.0, 1.0, linear), bone_key("ранняя", 0, 4.0, 1.0, linear)],
+            morphs: vec![morph("あ", 10), morph("い", 0)],
+            ..Vmd::default()
+        };
+        let (mmd, editor) = (Motion::from_vmd(&vmd), Motion::for_editor(&vmd));
+        let at = |motion: &Motion, name: &str, frame| motion.bone(name, frame).unwrap();
+        assert_eq!((at(&mmd, "поздняя", 0.0).translation.x, mmd.morph("あ", 0.0)), (4.0, Some(1.0)));
+        assert_eq!((at(&editor, "поздняя", 0.0).translation.x, editor.morph("あ", 0.0)), (0.0, Some(0.0)));
+        let half = at(&editor, "поздняя", 5.0);
+        assert!((half.translation.x - 2.0).abs() < 1e-4 && (half.rotation.to_axis_angle().1 - 0.5).abs() < 1e-4);
+        assert_eq!(editor.morph("あ", 5.0), Some(0.5));
+        assert_eq!((at(&editor, "ранняя", 0.0).translation.x, editor.morph("い", 0.0)), (4.0, Some(1.0)));
+        assert!(editor.bone("чужая", 0.0).is_none());
+    }
+
+    #[test]
     fn easing_curves_bend_the_timing() {
         // Плавный разгон и торможение: (0.4, 0) и (0.6, 1).
         let ease = [51, 0, 76, 127];
@@ -325,5 +367,9 @@ mod tests {
     fn long_model_names_match_their_truncated_motion_names() {
         assert_eq!(motion_name("左足ＩＫ"), "左足ＩＫ");
         assert_eq!(motion_name("とても長い名前のボーン"), "とても長い名前");
+        // PMX Editor имён не режет; в ключах IK помещается двадцать байт.
+        let name = "とても長い名前ＩＫ";
+        let vmd = Vmd { ik: Some(vec![IkKey { frame: 0, visible: 1, states: vec![(name.into(), 0)] }]), ..Vmd::default() };
+        assert_eq!((Motion::for_editor(&vmd).ik_key(name, 0.0), Motion::from_vmd(&vmd).ik_key(name, 0.0)), (Some(false), None));
     }
 }

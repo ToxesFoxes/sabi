@@ -932,10 +932,11 @@ fn a_bone_that_was_only_scaled_still_follows_the_motion() {
     assert!((x - 1.1).abs() < 1e-3 && size == 2.0, "{x} {size}");
 
     // Сброшенную кость ведёт движение, а сдвинутую рукой — уже нет, сколько её ни увеличивай.
+    // Сам сброс — тоже правка позы и ведёт движение на кадр вперёд.
     press(&mut harness, Role::Button, "Сброс");
     transform::next_frame(&mut harness, 1);
     let (x, size) = stands(&harness, 0);
-    assert!((x - 1.2).abs() < 1e-3 && size == 1.0, "{x} {size}");
+    assert!((x - 1.3).abs() < 1e-3 && size == 1.0, "{x} {size}");
     harness.state_mut().transform_mut().unwrap().set_pose(0, [7.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
     grow(&mut harness, "0 : центр", "2");
     transform::next_frame(&mut harness, 1);
@@ -1206,4 +1207,193 @@ fn the_list_of_fixes_outlives_another_motion_and_another_model() {
     press(h, Role::Button, "Выгрузить движения VMD");
     press(h, Role::Button, "Да");
     assert_eq!(rows(h), Vec::<String>::new());
+}
+
+/// Новый поворот идёт после прежнего: вокруг осей, неподвижных относительно родителя.
+#[test]
+fn typed_turns_go_around_the_axes_of_the_parent() {
+    use pmx_render::glam::Quat;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("правка-поворот-по-осям");
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    press(h, Role::ListBoxOption, "0 : центр");
+    press(h, Role::Tab, "Значения");
+    for (axis, angle) in [("X", "40"), ("Y", "70"), ("Z", "20")] {
+        fill(h, &format!("Вращ {axis}"), angle);
+    }
+    press(h, Role::Button, "Вращ");
+    let [x, y, z] = [40.0f32, 70.0, 20.0].map(f32::to_radians);
+    let wanted = Quat::from_rotation_y(y) * Quat::from_rotation_x(x) * Quat::from_rotation_z(z);
+    let turned = h.state().transform().unwrap().shift_of(0).rotation;
+    assert!(turned.angle_between(wanted) < 1e-3, "{turned} вместо {wanted}");
+}
+
+/// Движение для первой кости и морфа «по ключу»; два других морфа и вторая кость ключей не имеют.
+fn led_model(name: &str) -> (Fixture, Harness<'static, App>) {
+    let fixture = Fixture::with(name, |p| {
+        p.bones.iter_mut().for_each(|b| b.flags |= mmd_format::pmx::BoneFlags::MOVABLE | mmd_format::pmx::BoneFlags::ROTATABLE);
+        for (name, z) in [("по ключу", 3.0), ("без ключа", 5.0)] {
+            let row = mmd_format::pmx::BoneOffset { bone: 1, translation: [0.0, 0.0, z], rotation: [0.0, 0.0, 0.0, 1.0] };
+            p.morphs.push(Morph { name: name.into(), offsets: MorphOffsets::Bone(vec![row]), ..p.morphs[0].clone() });
+        }
+    });
+    let path = long_motion(&fixture, |vmd| {
+        vmd.morphs.push(mmd_format::vmd::MorphKey { name: "по ключу".into(), frame: 0, weight: 1.0 });
+    });
+    transform::standard_list(&fixture, &[&path]);
+    let harness = transform::transforming(&fixture);
+    (fixture, harness)
+}
+
+#[test]
+fn a_motion_takes_over_bones_and_morphs_without_keys() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let (_fixture, mut harness) = led_model("правка-движение-без-ключей");
+    let h = &mut harness;
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let depth = |h: &Harness<'_, App>| h.state().transform().unwrap().posed_bone(1).unwrap()[2];
+    let child = h.state_mut().transform_mut().unwrap();
+    child.set_pose(0, [7.0, 0.0, 0.0], still);
+    child.set_pose(1, [2.0, 0.0, 0.0], still);
+    child.set_morph_weight(2, 1.0);
+    h.run();
+    assert_eq!(depth(h), 5.0);
+
+    // Исключённое стоит, как его поставили, а остальное берётся из движения.
+    switch(h, "Движения");
+    transform::next_frame(h, 11);
+    assert_eq!((stands(h, 0).0, stands(h, 1).0, depth(h)), (7.0, 2.0, 8.0));
+
+    // Без исключения кость без ключей встаёт на место, а ползунок морфа без ключей не действует.
+    transform::choose(h, transform::MODE, "Отключить расчёт деформации");
+    transform::next_frame(h, 1);
+    let x = stands(h, 0).0;
+    assert!((x - 1.1).abs() < 1e-3, "{x}");
+    assert_eq!((stands(h, 1).0, depth(h)), (0.0, 3.0));
+
+    // Движение выключили: кости остались в последней позе, а морфы снова слушаются ползунков.
+    switch(h, "Движения");
+    h.run();
+    assert!((stands(h, 0).0 - x).abs() < 1e-3, "{}", stands(h, 0).0);
+    assert_eq!((stands(h, 1).0, depth(h)), (0.0, 5.0));
+    h.state_mut().transform_mut().unwrap().set_morph_weight(2, 0.0);
+    h.run();
+    assert_eq!(depth(h), 0.0, "морф из движения не застревает");
+}
+
+#[test]
+fn editing_the_pose_steps_a_paused_motion() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let (_fixture, mut harness) = led_model("правка-шаг-движения");
+    let h = &mut harness;
+    switch(h, "Движения");
+    transform::next_frame(h, 1);
+    assert_eq!(stands(h, 0).0, 0.0);
+    // Правка показывает следующий кадр, а простое ожидание ничего не двигает.
+    h.state_mut().transform_mut().unwrap().set_morph_weight(2, 0.5);
+    h.run();
+    h.run();
+    assert!((stands(h, 0).0 - 0.1).abs() < 1e-3, "{}", stands(h, 0).0);
+    // И тогда, когда рука каждый раз ставит кость в одно и то же место.
+    for shown in [0.2, 0.3] {
+        h.state_mut().transform_mut().unwrap().set_pose(1, [2.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        h.run();
+        assert!((stands(h, 0).0 - shown).abs() < 1e-3, "{} вместо {shown}", stands(h, 0).0);
+    }
+    // Сами переключатели движение не двигают.
+    transform::choose(h, transform::MODE, "Отключить расчёт деформации");
+    transform::next_frame(h, 1);
+    assert!((stands(h, 0).0 - 0.4).abs() < 1e-3, "{}", stands(h, 0).0);
+}
+
+/// Имена файлов сравниваются с именами модели целиком, а из одноимённых двигается только первый.
+#[test]
+fn motions_and_poses_find_bones_by_their_whole_names() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let (long, short) = ("とても長い名前のボーン", "とても長い名前");
+    let fixture = Fixture::with("правка-целые-имена", |p| {
+        for name in [long, "центр"] {
+            p.bones.push(Bone { name: name.into(), ..Bone::default() });
+        }
+        for name in [long, "улыбка"] {
+            p.morphs.push(Morph { name: name.into(), ..p.morphs[0].clone() });
+        }
+    });
+    let path = long_motion(&fixture, |vmd| {
+        vmd.bones.push(mmd_format::vmd::BoneKey { name: short.into(), position: [5.0, 0.0, 0.0], ..vmd.bones[0] });
+        vmd.morphs = [short, "улыбка"].map(|name| mmd_format::vmd::MorphKey { name: name.into(), frame: 0, weight: 1.0 }).to_vec();
+    });
+    transform::standard_list(&fixture, &[&path]);
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    switch(h, "Движения");
+    transform::next_frame(h, 31);
+    assert_eq!([0, 2, 3].map(|b| stands(h, b).0), [3.0, 0.0, 0.0]);
+    press(h, Role::Button, "Трансформации: Движения");
+    h.run();
+
+    let shift = [7.0, 0.0, 0.0];
+    let vpd = pose_file(&fixture, "короткие.vpd", &[(short, shift)]);
+    h.state_mut().transform_mut().unwrap().load_pose(vpd);
+    h.run();
+    assert_eq!(stands(h, 2).0, 0.0);
+    let vpd = pose_file(&fixture, "целые.vpd", &[(long, shift), ("центр", shift)]);
+    h.state_mut().transform_mut().unwrap().load_pose(vpd);
+    h.run();
+    assert_eq!([0, 2, 3].map(|b| stands(h, b).0), [7.0, 7.0, 0.0]);
+}
+
+/// Короткий путь из любого списка движений считается от папки обычного списка.
+#[test]
+fn short_paths_of_a_motion_list_start_at_the_standard_one() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("правка-короткие-пути");
+    let own = transform::motion(&fixture, "one.vmd", 3.0);
+    let folder = fixture.dir.join("чужие");
+    fs::create_dir(&folder).unwrap();
+    fs::copy(&own, folder.join("one.vmd")).unwrap();
+    fs::copy(&own, folder.join("two.vmd")).unwrap();
+    let list = folder.join("список.txt");
+    fs::write(&list, format!("one.vmd\r\ntwo.vmd\r\n{}\r\n", folder.join("two.vmd").display())).unwrap();
+    let mut harness = transform::transforming(&fixture);
+    let child = harness.state_mut().transform_mut().unwrap();
+    child.load_clips(list);
+    let saved = fixture.dir.join("записан.txt");
+    child.save_clips(saved.clone(), "не вышло");
+    let text = mmd_format::text::decode_any(&fs::read(saved).unwrap());
+    assert_eq!(text.lines().collect::<Vec<_>>(), [own.display().to_string(), folder.join("two.vmd").display().to_string()]);
+}
+
+/// «Морф кости к нормали» не меняет показанную позу: поворот морфа идёт после поворота кости.
+#[test]
+fn a_bone_morph_written_into_the_pose_leaves_the_bone_in_place() {
+    use pmx_render::glam::Quat;
+    let Some(_gpu) = gpu_slot() else { return };
+    let (own, first, second) = (Quat::from_rotation_x(0.9), Quat::from_rotation_y(0.7), Quat::from_rotation_z(0.5));
+    let fixture = Fixture::with("правка-морф-в-позу", |p| {
+        for (name, turn) in [("первый", first), ("второй", second)] {
+            let row = mmd_format::pmx::BoneOffset { bone: 0, translation: [1.0, 0.0, 0.0], rotation: turn.to_array() };
+            p.morphs.push(Morph { name: name.into(), offsets: MorphOffsets::Bone(vec![row]), ..p.morphs[0].clone() });
+        }
+    });
+    let mut harness = transform::transforming(&fixture);
+    let h = &mut harness;
+    let child = h.state_mut().transform_mut().unwrap();
+    child.set_pose(0, [0.0; 3], own.to_array());
+    child.set_morph_weight(1, 1.0);
+    child.set_morph_weight(2, 1.0);
+    h.run();
+    let head = |h: &Harness<'_, App>| h.state().transform().unwrap().posed_bone(1).unwrap();
+    let before = head(h);
+    press(h, Role::Button, "Трансформации: Правка");
+    press(h, Role::Button, "Морф кости к нормали");
+    press(h, Role::Button, "Да");
+    h.run();
+    let child = h.state().transform().unwrap();
+    assert_eq!((child.morph_weight(1), child.morph_weight(2)), (0.0, 0.0));
+    let shift = child.shift_of(0);
+    assert!(shift.rotation.angle_between(second * first * own) < 1e-3 && (shift.translation.x - 2.0).abs() < 1e-5, "{shift:?}");
+    let after = head(h);
+    assert!((0..3).all(|a| (after[a] - before[a]).abs() < 1e-3), "{before:?} → {after:?}");
 }

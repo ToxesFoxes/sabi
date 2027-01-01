@@ -585,8 +585,8 @@ struct Playback {
     /// Сама ручная поза и кости, которые поверх неё ведёт движение.
     hand: hand::Hand,
     driven: Vec<Option<BoneShift>>,
-    /// Движение ведёт и те кости, которых касалась рука.
-    led: bool,
+    /// Сколько раз кости ставили рукой.
+    touches: u64,
     /// Показанная поза целиком: по ней поза записывается в модель.
     pose: Option<Pose>,
     /// Веса морфов, с которыми поза показана.
@@ -613,7 +613,7 @@ impl Playback {
             manual,
             hand: Default::default(),
             driven: Vec::new(),
-            led: false,
+            touches: 0,
             pose: None,
             weights: Vec::new(),
             physics_view: None,

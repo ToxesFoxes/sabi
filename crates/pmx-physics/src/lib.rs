@@ -530,6 +530,9 @@ impl World {
 
     pub fn drive_model(&self, model: usize, staged: &mut Staged<'_>) {
         let Some(group) = self.models.get(model) else { return };
+        if self.editor {
+            return self.drive_as_editor(model, staged);
+        }
         for &index in &group.drivers {
             let (Some(body), Some(pose)) = (group.bodies[index].as_ref(), self.body_of(model, index)) else { continue };
             let Some(bone) = body.bone.filter(|b| *b < staged.bone_count()) else { continue };
@@ -540,5 +543,23 @@ impl World {
             }
             staged.set_global(bone, global);
         }
+    }
+
+    /// PMX Editor сначала ставит все кости по телам, идя по номерам тел, а потом возвращает на места
+    /// кости тел «физика + кость».
+    fn drive_as_editor(&self, model: usize, staged: &mut Staged<'_>) {
+        let group = &self.models[model];
+        let mut order = group.drivers.clone();
+        order.sort_unstable();
+        let (mut places, mut kept) = (Vec::new(), Vec::new());
+        for index in order {
+            let (Some(body), Some(pose)) = (group.bodies[index].as_ref(), self.body_of(model, index)) else { continue };
+            let Some(bone) = body.bone else { continue };
+            places.push((bone, pose * body.inverse_offset));
+            if body.kind == Kind::FreeKeepPosition && self.fit {
+                kept.push(bone);
+            }
+        }
+        staged.set_globals(&places, &kept);
     }
 }

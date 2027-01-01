@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
 use mmd_format::pmx::{BodyMode, BodyShape, Bone, ImpulseOffset, Joint, JointKind, Morph, MorphOffsets, MorphPanel, Pmx, RigidBody};
-use pmx_anim::Rig;
+use pmx_anim::{Inputs, Rig};
 use pmx_physics::{World, pushes};
 
 /// Тело-шар без затухания, сталкивается со всеми группами.
@@ -625,7 +625,7 @@ fn a_body_without_a_bone_follows_the_first_one_in_pmx_editor() {
 
     run(&mut world, &moved, 0.5);
     let rig = Rig::new(&pmx);
-    let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
     world.drive(&mut staged);
     assert_eq!(staged.finish().bone_position(0), Vec3::new(0.0, 10.0, 0.0));
 
@@ -665,4 +665,25 @@ fn the_floor_comes_and_goes_under_moving_bodies() {
     laid.set_floor(true);
     run(&mut laid, 180);
     assert!((height(&laid) - 0.5).abs() < 0.05, "пол вернулся на место: {}", height(&laid));
+}
+
+/// Кость без своего тела у MMD едет за родителем, которого ведёт физика, а у PMX Editor стоит на месте.
+#[test]
+fn bones_without_bodies_do_not_follow_the_physics_in_pmx_editor() {
+    let pmx = Pmx {
+        bones: vec![bone("волос", -1, [0.0, 10.0, 0.0]), bone("кончик", 0, [0.0, 8.0, 0.0])],
+        rigid_bodies: vec![ball([0.0, 10.0, 0.0], BodyMode::Dynamic, 0)],
+        ..Pmx::default()
+    };
+    let (rig, bones) = (Rig::new(&pmx), rest(&pmx));
+    let tip = |mut world: World, editor| {
+        run(&mut world, &bones, 0.5);
+        let mut staged = rig.begin_with(&pmx, &Inputs { editor, ..Inputs::default() });
+        world.drive(&mut staged);
+        let pose = staged.finish();
+        assert!(pose.bone_position(0).y < 5.0);
+        pose.bone_position(1).y
+    };
+    assert!(tip(World::new(&pmx, &bones), false) < 3.0);
+    assert_eq!(tip(editor_world(&pmx, &bones), true), 8.0);
 }
