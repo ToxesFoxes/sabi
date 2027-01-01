@@ -1066,13 +1066,15 @@ fn qdef_axes_and_new_objects_of_the_old_menu_follow_pmx_editor() {
     assert_eq!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }, "один вес — BDEF1");
     assert!(matches!(p.vertices[1].skinning, Skinning::Qdef { .. }));
 
-    // Кость без направления закрепляется с нулевой осью и тоже считается.
-    harness.state_mut().select_many(List::Bones, &[1]);
-    run(&mut harness, "Закрепить ось вращения");
-    press(&mut harness, Role::Button, "Да");
-    told(&mut harness, "1 костей изменено.");
-    let bone = &pmx(&harness).bones[1];
-    assert!(bone.flags.contains(BoneFlags::FIXED_AXIS) && bone.fixed_axis == [0.0; 3]);
+    // Кость без направления пропускается.
+    for (bones, said) in [(&[1][..], "Целевая кость не найдена."), (&[0, 1], "1 костей изменено.")] {
+        harness.state_mut().select_many(List::Bones, bones);
+        run(&mut harness, "Закрепить ось вращения");
+        press(&mut harness, Role::Button, "Да");
+        told(&mut harness, said);
+    }
+    let fixed = |b: usize| pmx(&harness).bones[b].flags.contains(BoneFlags::FIXED_AXIS);
+    assert_eq!([0, 1].map(fixed), [true, false]);
 
     harness.state_mut().pick_vertices([0, 1, 2]);
     for title in ["Кость посередине вершин", "Шар вокруг вершин", "Коробка вокруг вершин"]

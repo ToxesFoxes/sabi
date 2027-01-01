@@ -615,8 +615,8 @@ fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     if d.old.face_color != face {
         d.old.face_alpha = veil(or_zero(&drafts.take(f, t!("Непрозрачность выбранных полигонов")).unwrap_or(alpha_text)));
     }
-    // Подпись у этого цвета в PMX Editor перепутана: он — для вершин без веса.
-    let title = t!("Вершины с весом");
+    // В PMX Editor этот цвет по ошибке подписан «Вершины с весом».
+    let title = t!("Вершины без веса");
     let lines: Vec<&str> = title.split_once(' ').map_or(vec![title], |(first, rest)| vec![first, rest]);
     for (n, line) in (0..).zip(&lines) {
         let middle = (25.0 - 12.0 * lines.len() as f32) * 0.5;

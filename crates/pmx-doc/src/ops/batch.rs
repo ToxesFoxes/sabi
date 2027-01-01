@@ -239,15 +239,10 @@ fn dedup_frames(pmx: &mut Pmx) {
 /// ссылалось на остальные (вершины, потомки, IK, тела, морфы, рамки),
 /// переходит на неё. Кости без имени не трогаются. Возвращает число удалённых костей.
 pub fn merge_same_name_bones(pmx: &mut Pmx) -> usize {
-    merge_bones(pmx, false)
-}
-
-/// То же; с `unnamed` кости без имени — тоже одноимённые.
-pub(super) fn merge_bones(pmx: &mut Pmx, unnamed: bool) -> usize {
     let mut first: HashMap<&str, usize> = HashMap::new();
     let mut kept_of: HashMap<i32, i32> = HashMap::new();
     for (index, bone) in pmx.bones.iter().enumerate() {
-        if bone.name.is_empty() && !unnamed {
+        if bone.name.is_empty() {
             continue;
         }
         let kept = *first.entry(bone.name.as_str()).or_insert(index);

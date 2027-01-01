@@ -213,7 +213,7 @@ impl App {
                 button(ui, t!("Выдел"), t!("Выбирать точки анкеров"), Act::Pick);
                 edge(ui);
                 word(ui, t!("Вес:"));
-                button(ui, t!("Видим+"), t!("Применить к выделенным анкерам"), Act::Weigh(super::super::anchors::From::Shown));
+                button(ui, t!("Видим+"), t!("Применить вес видимых анкеров"), Act::Weigh(super::super::anchors::From::Shown));
                 button(ui, t!("Все+"), t!("Применить ко всем анкерам"), Act::Weigh(super::super::anchors::From::All));
             });
             f.when(ready, |f| {

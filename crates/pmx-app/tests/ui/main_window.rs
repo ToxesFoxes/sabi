@@ -386,12 +386,26 @@ fn replacing_vertices_from_a_file_leaves_no_options_in_the_import_window() {
     let off = |h: &Harness<'_, App>, role, name: &str| h.get_by_role_and_label(role, name).accesskit_node().is_disabled();
     let left = |h: &Harness<'_, App>, role, name: &str| h.get_by_role_and_label(role, name).rect().left();
     assert_eq!(left(&harness, Role::CheckBox, "Контур") - left(&harness, Role::RadioButton, "Другое"), 123.0);
-    for (way, sized) in [("Новый", true), ("Добавить", true), ("Поз. Верш/Норм", false), ("Вершины UV", false)]
+    for (way, sized) in [("Новый", true), ("Добавить", true), ("Поз. Верш/Норм", true), ("Вершины UV", false)]
     {
         press(&mut harness, Role::RadioButton, way);
         assert_eq!(off(&harness, Role::CheckBox, "Контур"), !sized, "{way}");
         assert_eq!(off(&harness, Role::RadioButton, "10 раз"), !sized, "{way}");
     }
+    // Размер действует и на взятые из файла места вершин.
+    let before = pmx(&harness).vertices[0].position;
+    press(&mut harness, Role::RadioButton, "Поз. Верш/Норм");
+    shot(&mut harness, "main_import_shape");
+    press(&mut harness, Role::RadioButton, "10 раз");
+    press(&mut harness, Role::Button, "OK");
+    for _ in 0..200 {
+        if pmx(&harness).vertices[0].position != before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        harness.run_steps(1);
+    }
+    assert!(near(pmx(&harness).vertices[0].position, before.map(|v| v * 10.0), 1e-3));
 }
 
 #[test]

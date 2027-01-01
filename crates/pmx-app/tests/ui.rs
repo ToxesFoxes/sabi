@@ -6225,7 +6225,7 @@ fn legacy_anchors_hold_weights_like_pmx_editor() {
     assert_eq!(list(&harness).iter().map(|a| a.visible).collect::<Vec<_>>(), [false, false, false, true]);
     shot(&mut harness, "анкеры-шар");
     let before = pmx(&harness).clone();
-    press(&mut harness, Role::Button, "Анкеры: Применить к выделенным анкерам");
+    press(&mut harness, Role::Button, "Анкеры: Применить вес видимых анкеров");
     press(&mut harness, Role::Button, "Да");
     press(&mut harness, Role::Button, "OK");
     assert!(pmx(&harness).vertices.iter().all(|v| pmx_doc::weights::weight_of(&v.skinning, 1) > 0.99));

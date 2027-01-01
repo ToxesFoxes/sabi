@@ -31,7 +31,7 @@ pub struct MergeOptions {
     pub source_dir: Option<PathBuf>,
     pub target_dir: Option<PathBuf>,
     /// Как в PMX Editor: рамки срастаются только по именам, и системные тоже, а с `merge_bones`
-    /// в первую одноимённую уходит каждая кость общей модели, и безымянная.
+    /// в первую одноимённую уходит каждая кость общей модели.
     pub classic: bool,
 }
 
