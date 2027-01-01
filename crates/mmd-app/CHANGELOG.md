@@ -14,6 +14,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The splitter keeps its share of the window: a wider window gets a wider timeline. A width saved by an earlier version is converted.
 - Leaving a frame with an unregistered pose no longer loses it: undo brings back the pose and the frame. Undoing or redoing a change of keys returns to the frame it was made on, and going to the current frame again drops the unregistered pose and scrolls the timeline to it, as in MikuMikuDance.
 - The timeline answers the mouse as in MikuMikuDance: a click below the names clears the selection, Shift on a group flips every member by itself, the strip with "+" and "-" only opens groups, a quick second press is ignored, and cells and frame numbers do not react while the scene is playing.
+- After playback the timeline of the old look stays where it was; with "frame stop" it begins six frames before the frame it stopped on.
+- The move handle of a bone goes at MikuMikuDance's speed, which depends on the monitor and not on the view angle. The handle is taken before the signs in the corner, the word "local" / "global" changes as soon as it is pressed, and the view buttons choose the camera row while a model is edited too.
+- While the physics window is open, the rotation handle leaves the bone alone, and without an active bone the signs in the corner are grey.
 - Scroll bars move by a page when clicked beside the thumb and repeat while the button is held.
 - "Select all accessory keys" takes every accessory, and the window for stretching frames opens with zeros for empty fields and with the cursor in the first one.
 - The picture size is remembered between runs and by "new"; a fresh start gives 640×360, as in MikuMikuDance. A size the graphics card cannot draw is refused with a message.

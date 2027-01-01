@@ -115,8 +115,12 @@ impl Lens {
 
     /// Сколько единиц сцены в одном пикселе у этой точки.
     pub fn units_per_pixel(&self, point: Vec3, height: f32) -> f32 {
-        let w = (self.view_projection() * point.extend(1.0)).w.abs().max(1e-3);
-        2.0 * w / (self.projection.y_axis.y * height.max(1.0))
+        2.0 * self.depth(point) / (self.projection.y_axis.y * height.max(1.0))
+    }
+
+    /// Глубина точки; без перспективы — всегда единица.
+    pub fn depth(&self, point: Vec3) -> f32 {
+        (self.view_projection() * point.extend(1.0)).w.abs().max(1e-3)
     }
 
     pub fn right(&self) -> Vec3 {

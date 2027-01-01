@@ -480,6 +480,40 @@ fn refresh(window: windows::Win32::Foundation::HWND) {
     let _ = unsafe { SetWindowPos(window, None, 0, 0, 0, 0, still) };
 }
 
+/// Наибольшая ширина и наибольшая высота среди мониторов. Размеры такие, какими их видит программа, которая, как MMD,
+/// масштаба Windows не знает. `None` — без главного окна.
+#[cfg(windows)]
+pub fn largest_screen() -> Option<[f32; 2]> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::core::BOOL;
+    unsafe extern "system" fn measure(monitor: HMONITOR, _: HDC, place: *mut RECT, most: LPARAM) -> BOOL {
+        let (mut x, mut y) = (96, 96);
+        // SAFETY: `place` даёт Windows, `most` — запись ниже, обе живут до конца перебора.
+        unsafe {
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y);
+            let (place, most) = (*place, &mut *(most.0 as *mut [f32; 2]));
+            let scale = 96.0 / x.max(1) as f32;
+            most[0] = most[0].max((place.right - place.left) as f32 * scale);
+            most[1] = most[1].max((place.bottom - place.top) as f32 * scale);
+        }
+        true.into()
+    }
+    if !has_main() {
+        return None;
+    }
+    let mut most = [0.0f32; 2];
+    // SAFETY: перебор кончается раньше, чем пропадает `most`.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(measure), LPARAM(&raw mut most as isize)) };
+    (most[0] > 0.0 && most[1] > 0.0).then_some(most)
+}
+
+#[cfg(not(windows))]
+pub fn largest_screen() -> Option<[f32; 2]> {
+    None
+}
+
 /// Середина рабочей части экрана, на котором стоит главное окно, в точках экрана.
 #[cfg(windows)]
 pub fn middle() -> Option<[f32; 2]> {

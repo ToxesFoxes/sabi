@@ -1120,3 +1120,165 @@ fn choosing_bones_by_buttons_leaves_other_rows_alone() {
     click(&mut h, "незапис.");
     assert_eq!(state(&h), (vec![false, false, true], NO_BONE, true, rows));
 }
+
+/// После проигрывания шкала стоит, где стояла, а со «стоп-кадром» слева остаётся шесть кадров.
+#[test]
+fn stopping_scrolls_the_timeline_only_to_the_kept_frame() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("шкала после проигрывания");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().go(300.0);
+    (0..2).for_each(|_| h.step());
+    let first = h.state().timeline_first();
+    assert!(first > 100.0);
+    h.state_mut().studio_mut().seek(100.0);
+    for (to, keep, at, scrolled) in [(20, false, 100, first), (20, true, 20, 14.0), (4, true, 4, 0.0)] {
+        let set = &mut h.state_mut().studio_mut().project.settings;
+        (set.from, set.to, set.stop_here) = (0, to, keep);
+        run(&mut h, Command::Play);
+        assert!(play_until(&mut h, |h| !h.state().is_playing()));
+        h.step();
+        assert_eq!((h.state().studio().at(), h.state().timeline_first()), (at, scrolled), "до {to}, стоп-кадр {keep}");
+    }
+}
+
+/// Кнопки вида выбирают строку камеры и при правке модели, и когда вид ведёт кость, а клавиши — только у сцены.
+#[test]
+fn view_buttons_choose_the_camera_row() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("кнопки вида");
+    let mut h = with_model(&folder, Look::Legacy);
+    let rows = |h: &mut Harness<App>| std::mem::replace(&mut h.state_mut().studio_mut().stage_rows, vec![Channel::Light]);
+    rows(&mut h);
+    for command in [Command::ViewFront, Command::ViewBack, Command::ViewLeft, Command::ViewRight, Command::ViewTop, Command::ViewCamera] {
+        run(&mut h, command);
+        assert_eq!(rows(&mut h), [Channel::Light], "{command:?}");
+    }
+    for text in ["перед", "зад", "сверху", "слева", "справа", "камера"] {
+        click(&mut h, text);
+        assert_eq!(rows(&mut h), [Channel::Camera], "{text}");
+    }
+    h.state_mut().studio_mut().project.settings.tracking = true;
+    follow(&mut h, -45.0);
+    let before = camera(&h);
+    click(&mut h, "зад");
+    assert_eq!((camera(&h), rows(&mut h)), (before, vec![Channel::Camera]));
+}
+
+/// Активна только кость 0, вид спереди.
+fn posed(h: &mut Harness<App>) {
+    run(h, Command::ViewFront);
+    let model = h.state_mut().studio_mut().model_mut().unwrap();
+    (model.selected, model.active) = (vec![true, false, false], 0);
+    (0..2).for_each(|_| h.step());
+}
+
+fn first_bone(h: &Harness<App>) -> mmd_scene::BoneValue {
+    h.state().studio().model().unwrap().now.bones[0]
+}
+
+/// Путь кости под рукояткой сдвига считается от монитора: угол обзора и наклон камеры его не меняют.
+#[test]
+fn the_move_handle_goes_by_the_monitor() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("путь рукоятки");
+    let mut h = with_model(&folder, Look::Legacy);
+    posed(&mut h);
+    run(&mut h, Command::ToolMove);
+    let picture = h.state().picture().unwrap();
+    // Без окна монитором считается 1920×1080; кость стоит в 45 единицах от глаза.
+    let unit = picture.width() * 1.2 / 1280.0;
+    let wanted = vec2(40.0 * 45.0 * picture.aspect_ratio() / 1920.0, 40.0 * 45.0 * 1.05 / 1080.0) / unit;
+    for (fov, tilt) in [(30.0, 0.0), (45.0, 0.0), (30.0, 0.5)] {
+        let view = &mut h.state_mut().studio_mut().project.camera_now;
+        (view.fov, view.rotation.z) = (fov, tilt);
+        h.state_mut().studio_mut().model_mut().unwrap().now.bones[0].position = Vec3::ZERO;
+        (0..2).for_each(|_| h.step());
+        rest(&mut h);
+        let palm = h.state().bone_place(0).unwrap();
+        pull(&mut h, palm, palm + vec2(40.0, -40.0));
+        let moved = first_bone(&h).position;
+        assert!((moved - Vec3::new(wanted.x, wanted.y, 0.0)).length() < 0.02, "{fov} {tilt}: {moved} вместо {wanted:?}");
+    }
+}
+
+/// Пока открыто окно тел, рукоятка поворота кость не крутит, а сдвига — двигает; без активной кости значки серые.
+#[test]
+fn the_physics_window_stops_the_turn_handle() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("рукоятки при окне тел");
+    let mut h = with_model(&folder, Look::Legacy);
+    posed(&mut h);
+    run(&mut h, Command::PhysicsModel);
+    run(&mut h, Command::ToolRotate);
+    let (before, revision) = (first_bone(&h), h.state().studio().revision());
+    let middle = h.state().bone_place(0).unwrap();
+    rest(&mut h);
+    pull(&mut h, middle + vec2(40.0, 0.0), middle + vec2(0.0, 40.0));
+    assert_eq!((first_bone(&h), h.state().studio().revision()), (before, revision));
+    run(&mut h, Command::ToolMove);
+    rest(&mut h);
+    pull(&mut h, middle, middle + vec2(30.0, 0.0));
+    assert!(first_bone(&h).position.x > 0.3);
+
+    let picture = h.state().picture().unwrap();
+    let signs = [68.0, 26.0].map(|y| picture.right_bottom() - vec2(73.0, y) * (picture.width() / 1141.0));
+    let live = |h: &mut Harness<App>| {
+        signs.map(|at| {
+            h.hover_at(at);
+            (0..2).for_each(|_| h.step());
+            h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand
+        })
+    };
+    assert_eq!(live(&mut h), [true; 2]);
+    h.state_mut().studio_mut().model_mut().unwrap().active = mmd_scene::NO_BONE;
+    (0..2).for_each(|_| h.step());
+    assert_eq!(live(&mut h), [false; 2]);
+    let grey = |text| h.get_by_role_and_label(Role::Button, text).accesskit_node().is_disabled();
+    assert!(grey("вращать") && grey("сдвиг"));
+}
+
+/// Слово осей меняется уже нажатием; над ним не берётся рукоятка, а сама рукоятка берётся раньше значков в углу.
+#[test]
+fn the_word_goes_before_the_handle_and_the_handle_before_signs() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("слово, рукоятка, значки");
+    let mut h = with_model(&folder, Look::Legacy);
+    posed(&mut h);
+    run(&mut h, Command::ToolRotate);
+    let picture = h.state().picture().unwrap();
+    let corner = |x: f32, y: f32| picture.right_bottom() - vec2(x, y) * (picture.width() / 1141.0);
+    let (word, sign) = (corner(75.0, 107.0), corner(73.0, 68.0));
+    let local = |h: &Harness<App>| h.state().checked(Command::LocalAxes);
+    // Сдвинуть вид так, чтобы кость встала в эту точку.
+    let put = |h: &mut Harness<App>, at: Pos2| {
+        for _ in 0..3 {
+            let away = at - h.state().bone_place(0).unwrap();
+            let units = 2.0 * 45.0 * 15f32.to_radians().tan() / picture.height();
+            let target = &mut h.state_mut().studio_mut().project.camera_now.target;
+            *target += Vec3::new(-away.x, away.y, 0.0) * units;
+            (0..2).for_each(|_| h.step());
+        }
+        assert!(h.state().bone_place(0).unwrap().distance(at) < 1.0);
+    };
+    // Обод проходит через слово.
+    put(&mut h, word - vec2(40.0, 0.0));
+    let (was, before) = (local(&h), first_bone(&h));
+    rest(&mut h);
+    mouse(&mut h, word, true);
+    assert_ne!(local(&h), was, "меняется нажатием");
+    h.hover_at(word - vec2(20.0, 40.0));
+    (0..2).for_each(|_| h.step());
+    mouse(&mut h, word - vec2(20.0, 40.0), false);
+    assert_ne!(local(&h), was, "и остаётся, куда бы мышь ни ушла");
+    assert_eq!(first_bone(&h), before, "рукоятка под словом не берётся");
+    // Обод проходит через значок поворота вокруг Y: крутит он, то есть вокруг взгляда.
+    put(&mut h, sign - vec2(40.0, 0.0));
+    h.hover_at(sign);
+    (0..2).for_each(|_| h.step());
+    shot_of(&mut h, "рукоятка на значках");
+    rest(&mut h);
+    pull(&mut h, sign, sign + vec2(-12.0, -28.0));
+    let (axis, angle) = first_bone(&h).rotation.to_axis_angle();
+    assert!(axis.z.abs() > 0.99 && angle > 0.3, "{axis} {angle}");
+}

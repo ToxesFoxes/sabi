@@ -3,8 +3,9 @@
 
 use eframe::egui::emath::TSTransform;
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use mmd_scene::CameraValue;
 use pmx_render::Lens;
-use pmx_render::glam::Vec3;
+use pmx_render::glam::{Quat, Vec3};
 
 /// За что взялась мышь.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,13 @@ pub enum Part {
     Up,
     /// Рука: сразу в обе стороны.
     Palm,
+}
+
+impl Part {
+    /// Часть рукоятки поворота, а не сдвига.
+    pub fn turns(self) -> bool {
+        matches!(self, Part::Across | Part::Along | Part::Round)
+    }
 }
 
 /// Часть рукоятки поворота под указателем; `d` отсчитано от кости. Обод важнее полос.
@@ -53,15 +61,27 @@ pub fn turn(part: Part, lens: &Lens, from: Vec2, to: Vec2, pace: f32) -> (Vec3, 
         Part::Along => (lens.right(), -by.y),
         Part::Round if from.length_sq() > 1.0 && to.length_sq() > 1.0 => {
             let angle = (from.x * to.y - from.y * to.x).atan2(from.dot(to));
+            // У MMD с Ctrl кость скачет на 36°, когда указатель проходит над ней: это огрех, и он не повторён.
             (lens.right().cross(lens.up()), -angle * pace)
         }
         _ => (Vec3::Z, 0.0),
     }
 }
 
-/// Сдвиг в осях сцены; `units` — размер точки экрана у кости.
-pub fn shift(part: Part, lens: &Lens, by: Vec2, units: f32) -> Vec3 {
-    let (right, up) = (lens.right() * by.x * units, lens.up() * -by.y * units);
+/// Сколько единиц сцены кость проходит вправо и вверх за одну точку мыши. MMD считает это от размера монитора
+/// `screen`, а не от угла обзора, поэтому точно под указателем кость не остаётся. `depth` — глубина кости,
+/// `picture` — размер картинки.
+pub fn reach(camera: &CameraValue, depth: f32, picture: Vec2, screen: Vec2) -> Vec2 {
+    let unit = picture.x * 1.2 / 1280.0;
+    let rate = if camera.flat { vec2(0.9, 0.95) * -camera.distance } else { vec2(1.0, 1.05) };
+    vec2(picture.x / picture.y / screen.x, 1.0 / screen.y) * rate * depth / unit
+}
+
+/// Сдвиг в осях сцены на `by` единиц вправо и вниз. Наклона камеры вбок и поворота кости, которая её ведёт,
+/// MMD здесь не учитывает.
+pub fn shift(part: Part, camera: &CameraValue, by: Vec2) -> Vec3 {
+    let turn = Quat::from_rotation_y(-camera.rotation.y) * Quat::from_rotation_x(-camera.rotation.x);
+    let (right, up) = (turn * Vec3::X * by.x, turn * Vec3::Y * -by.y);
     match part {
         Part::Right => right,
         Part::Up => up,
@@ -247,5 +267,28 @@ mod tests {
         ] {
             assert_eq!(move_part(vec2(x, y)), part, "{x} {y}");
         }
+    }
+
+    /// Ждать числа, посчитанные по формуле MMD руками.
+    #[test]
+    fn a_bone_is_moved_by_the_size_of_the_monitor() {
+        let camera = CameraValue { flat: false, distance: -45.0, ..CameraValue::default() };
+        let picture = vec2(1280.0, 720.0);
+        let close = |a: Vec2, b: Vec2| assert!((a - b).length() < 1e-5, "{a:?} {b:?}");
+        close(reach(&camera, 48.0, picture, vec2(1920.0, 1080.0)), vec2(0.037_037, 0.038_889));
+        close(reach(&camera, 48.0, picture, vec2(2560.0, 1440.0)), vec2(0.027_778, 0.029_167));
+        // Угол обзора ничего не меняет, а без перспективы вместо глубины — расстояние камеры.
+        close(reach(&CameraValue { fov: 90.0, ..camera }, 48.0, picture, vec2(1920.0, 1080.0)), vec2(0.037_037, 0.038_889));
+        close(reach(&CameraValue { flat: true, ..camera }, 1.0, picture, vec2(1920.0, 1080.0)), vec2(0.031_25, 0.032_986));
+    }
+
+    #[test]
+    fn a_tilted_camera_does_not_tilt_the_shift() {
+        let mut camera = CameraValue { rotation: Vec3::new(0.0, 0.0, 1.0), ..CameraValue::default() };
+        assert!(shift(Part::Palm, &camera, vec2(2.0, -3.0)).distance(Vec3::new(2.0, 3.0, 0.0)) < 1e-5);
+        camera.rotation = Vec3::new(0.4, 0.7, 1.0);
+        let level = Lens::new(Vec3::ZERO, CameraValue { rotation: Vec3::new(0.4, 0.7, 0.0), ..camera }.turn(), 45.0, 30.0, false, 1.0);
+        assert!(shift(Part::Right, &camera, vec2(2.0, 9.0)).distance(level.right() * 2.0) < 1e-5);
+        assert!(shift(Part::Up, &camera, vec2(9.0, -3.0)).distance(level.up() * 3.0) < 1e-5);
     }
 }
