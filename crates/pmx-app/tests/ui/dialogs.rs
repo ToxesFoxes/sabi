@@ -761,3 +761,128 @@ fn loaded_csv_follows_the_rules_of_the_look() {
     harness.run();
     assert_eq!(found(&harness), (2.1, 0));
 }
+
+/// Щёлкнуть по строке списка с этими клавишами.
+fn row(h: &mut Harness<'_, App>, label: &str, keys: Modifiers) {
+    h.get_by_role_and_label(Role::ListBoxOption, label).click_modifiers(keys);
+    h.run();
+}
+
+#[test]
+fn vertex_rows_are_copied_from_the_list_and_not_from_the_3d_window() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("csv-вершин");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    assert_eq!(h.state().copy_rows(), None);
+    row(h, "1 : (-5, 10, 0)", Modifiers::NONE);
+    // Список за выбором нескольких вершин не следует, и снятый в 3D-окне выбор в нём остаётся.
+    for chosen in [&[0, 2, 3][..], &[]] {
+        h.state_mut().pick_vertices(chosen.iter().copied());
+        h.run();
+        let text = h.state().copy_rows().unwrap();
+        let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with(';')).collect();
+        assert!(rows.len() == 1 && rows[0].starts_with("Vertex,1,"), "{text}");
+    }
+}
+
+#[test]
+fn bones_pasted_into_the_list_are_raised_to_their_parents() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("уровни-csv", |p| p.bones[0].layer = 3);
+    let mut harness = open(&fixture.path, "bones");
+    harness.state_mut().select(List::Bones, Some(1));
+    harness.run();
+    let text = harness.state().copy_rows().unwrap();
+    harness.state_mut().paste_rows(&text);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].layer, 0);
+    legacy(&mut harness);
+    harness.state_mut().paste_rows(&text);
+    harness.run();
+    assert_eq!(pmx(&harness).bones[1].layer, 3);
+}
+
+#[test]
+fn the_archive_takes_the_top_one_of_the_chosen_rows() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("архив-верхняя");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    for name in ["первая", "вторая", "третья"] {
+        fill(h, "Имя", name);
+        h.key_press(Key::Enter);
+        h.run();
+        run(h, "Отложить в архив");
+    }
+    run(h, "Архив…");
+    let click = |h: &mut Harness<'_, App>, name: &str, keys: Modifiers| {
+        let wanted = format!(" | {name}");
+        let found = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.ends_with(&wanted));
+        h.get_all_by_role(Role::ListBoxOption).find(found).unwrap().click_modifiers(keys);
+        h.run_steps(3);
+    };
+    let chosen = |h: &Harness<'_, App>| -> Vec<bool> {
+        let rows = h.query_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(" | ")));
+        rows.map(|n| n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)).collect()
+    };
+    // Ряд с Shift отсчитывается от первоначальной строки.
+    click(h, "вторая", Modifiers::NONE);
+    click(h, "третья", Modifiers::SHIFT);
+    click(h, "первая", Modifiers::SHIFT);
+    assert_eq!(chosen(h), [true, true, false]);
+    // Сняли выбор со всех: удалять и заменять нечем.
+    click(h, "первая", Modifiers::NONE);
+    click(h, "первая", Modifiers::COMMAND);
+    assert_eq!(chosen(h), [false; 3]);
+    h.key_press(Key::Delete);
+    h.run_steps(3);
+    assert_eq!(h.state().asked(), None);
+    press(h, Role::Button, "Заменить");
+    assert_eq!((pmx(h).info.name.as_str(), chosen(h).len()), ("третья", 0), "окно закрылось, модель прежняя");
+
+    run(h, "Архив…");
+    click(h, "вторая", Modifiers::NONE);
+    click(h, "третья", Modifiers::COMMAND);
+    press(h, Role::Button, "Заменить");
+    assert_eq!(pmx(h).info.name, "вторая");
+}
+
+#[test]
+fn going_back_from_a_jump_is_always_black_in_the_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("отмена-перехода");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    press(h, Role::Button, "Правка");
+    press(h, Role::Button, "Списки");
+    assert!(!off(h, Role::Button, "Отмена перехода"));
+    press(h, Role::Button, "Отмена перехода");
+    assert!(!is_dirty(h));
+}
+
+#[test]
+fn unsaved_changes_are_asked_about_in_the_words_of_the_action() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("вопросы-о-правках");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    fill(h, "Имя", "другая");
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(is_dirty(h));
+    run(h, "Открыть…");
+    answer(h, "Есть несохранённые изменения, продолжить?", "Отмена");
+    run(h, "Выход");
+    answer(h, "Все несохранённые изменения будут потеряны. Продолжить?", "Отмена");
+    h.state_mut().import_files(vec![fixture.path.clone()], false);
+    h.run();
+    press(h, Role::RadioButton, "Новый");
+    press(h, Role::Button, "OK");
+    answer(h, "Несохранённые изменения будут потеряны. Продолжить?", "Отмена");
+    assert_eq!(pmx(h).info.name, "другая");
+}

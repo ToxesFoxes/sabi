@@ -250,6 +250,24 @@ pub fn flatten_layers(pmx: &mut Pmx) -> usize {
     moved
 }
 
+/// Поднять уровень каждой кости до наибольшего среди её предков. Если чьи-то родители замкнуты в круг, не меняется ничего.
+pub fn raise_layers(pmx: &mut Pmx) {
+    let len = pmx.bones.len();
+    let mut layers = Vec::with_capacity(len);
+    for bone in &pmx.bones {
+        let (mut layer, mut at, mut steps) = (bone.layer, bone, 0);
+        while let Some(parent) = usize::try_from(at.parent).ok().and_then(|i| pmx.bones.get(i)) {
+            steps += 1;
+            if steps > len {
+                return;
+            }
+            (layer, at) = (layer.max(parent.layer), parent);
+        }
+        layers.push(layer);
+    }
+    pmx.bones.iter_mut().zip(layers).for_each(|(bone, layer)| bone.layer = layer);
+}
+
 /// Вставить общую родительскую кость `name` первой, даже если такая уже есть. Рамки не меняются.
 pub fn insert_master(pmx: &mut Pmx, name: &str) {
     retarget(pmx, List::Bones, &Remap::insertion(pmx.bones.len(), 0));

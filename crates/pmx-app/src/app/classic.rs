@@ -8,9 +8,8 @@ use pmx_doc::ops::classic::{self, Nearest};
 use pmx_doc::ops::shape;
 use pmx_render::glam::Vec2;
 
-use std::collections::BTreeSet;
-
 use super::*;
+use crate::selection::Picked;
 use crate::settings::Habits;
 
 /// Модель, отложенная в архив: он живёт, пока открыта программа.
@@ -27,8 +26,8 @@ pub(super) struct Classic {
     /// Архив открыт из «Редактора морфа»: добавить к модели нельзя, только заменить.
     pub lone: bool,
     pub chosen: usize,
-    /// Все выбранные строки архива, его вид и что в нём показано.
-    pub picked: BTreeSet<usize>,
+    /// Выбранные строки архива прежнего вида, сам его вид и что в нём показано.
+    pub picked: Picked,
     pub view: Option<Box<App>>,
     pub viewed: Option<(SystemTime, usize)>,
     pub reveal: bool,
@@ -55,7 +54,7 @@ impl Default for Classic {
             archive_open: false,
             lone: false,
             chosen: 0,
-            picked: BTreeSet::new(),
+            picked: Picked::default(),
             view: None,
             viewed: None,
             reveal: false,
@@ -236,7 +235,7 @@ impl App {
     pub(super) fn show_archive(&mut self) {
         self.classic.archive_open = true;
         self.classic.chosen = self.classic.archive.len().saturating_sub(1);
-        self.classic.picked = [self.classic.chosen].into();
+        self.classic.picked.set(self.classic.archive.len().checked_sub(1));
         self.classic.reveal = true;
     }
 
@@ -733,7 +732,12 @@ impl App {
 
     /// Выбранные строки списка — в файл CSV.
     pub(super) fn save_rows(&mut self) {
-        let Some(text) = self.copy_rows() else { return self.say(t!("Сначала выберите строки")) };
+        let Some(text) = self.copy_rows() else {
+            if !self.legacy() {
+                self.say(t!("Сначала выберите строки"));
+            }
+            return;
+        };
         let Some(path) = self.save_csv_dialog("rows.csv") else { return };
         match std::fs::write(&path, pmx_doc::csv::to_file_bytes(&text)) {
             Ok(()) => self.say(t!("Сохранено: {}", file_name(&path))),

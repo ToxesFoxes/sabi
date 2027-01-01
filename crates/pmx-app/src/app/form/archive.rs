@@ -39,13 +39,15 @@ impl App {
         let mut view = self.classic.view.take().unwrap_or_else(|| Box::new(self.archive_view()));
         let state = &mut self.classic;
         let count = state.archive.len();
-        state.picked.retain(|n| *n < count);
-        // Показать копию, выбранную в списке; пустой список — пустой вид.
-        let now = state.archive.get(state.chosen).map(|kept| (kept.at, state.chosen));
-        if state.viewed != now {
+        state.picked.truncate(count);
+        // Действует верхняя из выбранных строк. Она и показана; сняли выбор — вид прежний; пустой список — пустой вид.
+        let first = state.picked.first();
+        let chosen = first.and_then(|n| state.archive.get(n));
+        let now = chosen.map(|kept| kept.at).zip(first);
+        if state.viewed != now && (now.is_some() || count == 0) {
             state.viewed = now;
             view.model = None;
-            if let Some(kept) = state.archive.get(state.chosen) {
+            if let Some(kept) = chosen {
                 view.install_new(kept.pmx.clone(), kept.source.clone());
             }
         }
@@ -91,8 +93,8 @@ impl App {
                             let kept = &state.archive[n];
                             format!("{} | {}", crate::clock::time_of(kept.at), kept.pmx.info.name)
                         },
-                        chosen: &|n| state.picked.contains(&n),
-                        main: (state.chosen < count).then_some(state.chosen),
+                        chosen: &|n| state.picked.contains(n),
+                        main: state.picked.primary(),
                         reveal,
                         marked: None,
                         checks: None,
@@ -103,8 +105,8 @@ impl App {
                     let mut menu = |ui: &mut Ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (label, keys, on, deed) in [
-                            ("Выше|U", "Ctrl+Up", one && state.chosen > 0, Deed::Up),
-                            ("Ниже|D", "Ctrl+Down", one && state.chosen + 1 < count, Deed::Down),
+                            ("Выше|U", "Ctrl+Up", one && first != Some(0), Deed::Up),
+                            ("Ниже|D", "Ctrl+Down", one && first.is_none_or(|n| n + 1 < count), Deed::Down),
                             ("", "", true, Deed::Cancel),
                             ("Удалить|R", "Delete", true, Deed::Remove),
                         ] {
@@ -177,48 +179,39 @@ impl App {
 
     fn archive_do(&mut self, deed: Deed, ctx: &egui::Context) {
         let state = &mut self.classic;
-        let (at, count) = (state.chosen, state.archive.len());
+        let (at, count) = (state.picked.first(), state.archive.len());
         match deed {
-            Deed::Choose(n, keys) => {
-                if keys.shift {
-                    state.picked = (at.min(n)..=at.max(n)).collect();
-                } else if keys.command {
-                    if !state.picked.remove(&n) {
-                        state.picked.insert(n);
-                    }
-                } else {
-                    state.picked = [n].into();
-                }
-                state.chosen = n;
-            }
+            Deed::Choose(n, keys) => pick(&mut state.picked, n, count, keys),
             Deed::Up | Deed::Down => {
+                let Some(at) = at.filter(|_| state.picked.len() < 2) else { return };
                 let to = if deed == Deed::Up { at.checked_sub(1) } else { Some(at + 1).filter(|n| *n < count) };
-                if let Some(to) = to.filter(|_| at < count && state.picked.len() < 2) {
+                if let Some(to) = to {
                     state.archive.swap(at, to);
-                    (state.chosen, state.picked, state.reveal) = (to, [to].into(), true);
+                    state.picked.set(Some(to));
+                    state.reveal = true;
                     state.viewed = state.viewed.map(|(time, _)| (time, to));
                 }
             }
-            Deed::Remove if at < count => self.confirm(t!("Удалить?"), ctx, |app, _| {
+            Deed::Remove if at.is_some() => self.confirm(t!("Удалить?"), ctx, |app, _| {
                 let state = &mut app.classic;
                 let mut n = 0..;
                 let picked = std::mem::take(&mut state.picked);
-                state.archive.retain(|_| !n.next().is_some_and(|n| picked.contains(&n)));
+                state.archive.retain(|_| !n.next().is_some_and(|n| picked.contains(n)));
                 app.show_archive();
             }),
             Deed::Clear => self.confirm(t!("Очистить список?"), ctx, |app, _| {
                 app.classic.archive.clear();
                 app.show_archive();
             }),
-            Deed::Join if at < count => {
-                self.confirm(t!("Добавить выбранное к открытой модели?"), ctx, move |app, _| {
-                    app.close_archive();
+            Deed::Join => self.confirm(t!("Добавить выбранное к открытой модели?"), ctx, move |app, _| {
+                app.close_archive();
+                if let Some(at) = at {
                     app.archive_take(at, true);
-                })
-            }
+                }
+            }),
             Deed::Swap => {
                 self.close_archive();
-                if at < count {
+                if let Some(at) = at {
                     self.archive_take(at, false);
                 }
             }

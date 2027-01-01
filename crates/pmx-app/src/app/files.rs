@@ -482,6 +482,7 @@ impl App {
         match self.tab.list() {
             Some(List::Textures) => false,
             Some(list) => model.selection.get(list).len() > 0,
+            None if self.legacy() && self.tab == Tab::Vertices => self.form.vertices.len() > 0,
             None => matches!(self.tab, Tab::Vertices | Tab::Faces) && model.vertex_selection.contains(&true),
         }
     }
@@ -497,6 +498,8 @@ impl App {
         let text = match self.tab.list() {
             Some(List::Materials) if self.legacy() && self.faces_in_csv => csv::materials_with_faces(pmx, &model.selection.material.all()),
             Some(list) => csv::rows(pmx, list, &model.selection.get(list).all()),
+            // В прежнем виде выбор в списке вершин живёт отдельно от выбора в 3D-окне.
+            None if self.legacy() && self.tab == Tab::Vertices => csv::vertices(pmx, &self.form.vertices.all()),
             None => csv::vertices(pmx, &model.selected_vertices()),
         };
         (!text.is_empty()).then_some(text)
@@ -506,7 +509,8 @@ impl App {
     /// списке уже есть, заменяет прежний, новые встают в конец.
     pub fn paste_rows(&mut self, text: &str) {
         if self.tab == Tab::Vertices {
-            let report = self.edit("Вставить вершины", Sections::VERTICES, |p| csv::paste_vertices(p, text));
+            let classic = self.legacy();
+            let report = self.edit("Вставить вершины", Sections::VERTICES, |p| csv::paste_vertices(p, text, classic));
             if let Some(report) = report {
                 self.say(t!("Вставка: {}", report));
                 self.choose_last_row();
@@ -824,16 +828,19 @@ impl App {
             let Some(action) = self.pending.take() else { return };
             // Крестик, нажатый ещё раз, второго вопроса не задаёт.
             if self.messages.is_empty() {
-                self.agree(
-                    t!("Все несохранённые изменения будут потеряны. Продолжить?"),
-                    move |a, ctx| {
-                        a.keep_point(pmx_doc::points::Kind::Discarded, None);
-                        if a.spare_copy.as_ref().is_some_and(|(_, job)| job.is_some()) {
-                            a.drop_spare_copy();
-                        }
-                        a.perform(action, ctx);
-                    },
-                );
+                // Старый редактор спрашивал об одном и том же разными словами.
+                let question = match action {
+                    Pending::Open(_) | Pending::OpenDialog => t!("Есть несохранённые изменения, продолжить?"),
+                    Pending::OldImport { .. } => t!("Несохранённые изменения будут потеряны. Продолжить?"),
+                    Pending::New | Pending::Close | Pending::Update => t!("Все несохранённые изменения будут потеряны. Продолжить?"),
+                };
+                self.agree(question, move |a, ctx| {
+                    a.keep_point(pmx_doc::points::Kind::Discarded, None);
+                    if a.spare_copy.as_ref().is_some_and(|(_, job)| job.is_some()) {
+                        a.drop_spare_copy();
+                    }
+                    a.perform(action, ctx);
+                });
             }
             return;
         }

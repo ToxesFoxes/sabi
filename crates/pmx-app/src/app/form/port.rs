@@ -347,7 +347,7 @@ impl App {
                 None if open => self.port.import = Some(ask),
                 _ if ask.fixed => self.open_sized(ask, done == Some(true), ctx),
                 Some(true) if ask.way == Way::New && self.is_dirty() => {
-                    self.agree(t!("Все несохранённые изменения будут потеряны. Продолжить?"), move |a, _| a.take_in(ask));
+                    self.agree(t!("Несохранённые изменения будут потеряны. Продолжить?"), move |a, _| a.take_in(ask));
                 }
                 Some(true) => self.take_in(ask),
                 _ => {}
