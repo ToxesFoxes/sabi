@@ -28,6 +28,7 @@ impl App {
         child.enter_look();
         child.settings.old_display = crate::settings::Display::classic();
         (child.show_bones, child.view.gizmo) = (false, false);
+        child.old.turn_rows = 0;
         child.view.kinds = [false; 5];
         child.settings.show_view_tools = true;
         let show = child.settings.show_mut();

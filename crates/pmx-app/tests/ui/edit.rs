@@ -1,7 +1,7 @@
 //! Прежний вид Sabi ведёт себя как PMX Editor: edit.
 
 use super::*;
-use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBody, SoftBodyFlags};
+use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBody, SoftBodyFlags, VertexOffset};
 use pmx_doc::ops::List;
 
 /// Открыть «Создание примитивов» на нужной вкладке.
@@ -2189,4 +2189,175 @@ fn the_frame_counter_comes_with_the_drawing_time() {
     h.run_steps(2);
     let text = h.state().transform().unwrap().stage_counter().unwrap();
     assert!(text.contains("(max:"), "{text}");
+}
+
+fn sculpted<'a>(h: &'a mut Harness<'_, App>, side: usize) -> &'a mut App {
+    h.state_mut().sculpted().expect("редактор открыт")[side]
+}
+
+/// Готовый морф открывается с маской по нему; Ctrl+J показывает все вершины, а не только его.
+#[test]
+fn the_morph_editor_shows_every_vertex() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("морф-все-вершины", |p| {
+        p.morphs[0].offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 1, offset: [0.0, 1.0, 0.0] }]);
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().select(List::Morphs, Some(0));
+    h.run();
+    run(h, "Открыть редактор морфа");
+    assert_eq!(sculpted(h, 0).hidden().1, [true, false, true, true]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::J);
+    h.run();
+    assert_eq!(sculpted(h, 0).hidden().1, [false; 4]);
+}
+
+/// «Показать только выбранное» показывает и те выбранные вершины, что были скрыты.
+#[test]
+fn narrowing_shows_chosen_vertices_that_were_hidden() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("сузить-скрытые");
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    for chosen in [vec![0], vec![0, 1]] {
+        h.state_mut().pick_vertices([1, 2]);
+        run_command(h, "Показать только выбранное");
+        h.run();
+        assert_eq!(h.state().hidden().1, [true, false, false, true]);
+        h.state_mut().pick_vertices(chosen.clone());
+        run_command(h, "Показать только выбранное");
+        h.run();
+        let shown: Vec<usize> = (0..4).filter(|v| !h.state().hidden().1[*v]).collect();
+        assert_eq!((shown, h.state().selected_vertices()), (chosen.clone(), chosen));
+    }
+}
+
+/// Строки «Центра вращения камеры» в меню значка камеры последнего из открытых видов.
+fn turn_rows(h: &mut Harness<'_, App>, view: usize) -> Vec<String> {
+    let sign: Vec<_> = h.get_all_by_role_and_label(Role::Button, "Камера: сдвиг 0").collect();
+    sign[view].click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label("Управление камерой").is_some(), "меню открыто");
+    if h.query_all_by_label("Центр вращения камеры").next().is_none() {
+        shot(h, "меню-камеры-без-центра");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        return Vec::new();
+    }
+    let before: Vec<String> = labels(h);
+    h.get_all_by_label("Центр вращения камеры").last().unwrap().click();
+    h.run_steps(3);
+    shot(h, &format!("меню-камеры-{view}"));
+    let mut rows = labels(h);
+    for label in before {
+        if let Some(at) = rows.iter().position(|r| *r == label) {
+            rows.remove(at);
+        }
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    rows
+}
+
+fn labels(h: &Harness<'_, App>) -> Vec<String> {
+    h.get_all_by_role(Role::Button).filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+#[test]
+fn only_some_windows_have_the_turning_centre_in_the_camera_menu() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = transform::movable("центр-вращения-в-меню");
+    let all = ["Сброс", "Вершина", "Кость", "Полигон"];
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    assert_eq!(turn_rows(h, 0), all);
+    run(h, "Дополнительное окно");
+    assert_eq!(turn_rows(h, 1), ["Сброс", "Прикрепить к вершине", "К кости", "К полигону"]);
+    run(h, "Дополнительное окно");
+    run(h, "Собрать морф правкой…");
+    let count = h.get_all_by_role_and_label(Role::Button, "Камера: сдвиг 0").count();
+    assert_eq!(turn_rows(h, count - 2), all[..2]);
+    assert!(turn_rows(h, count - 1).is_empty());
+    drop(harness);
+
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    run(&mut harness, "Отложить в архив");
+    run(&mut harness, "Архив…");
+    harness.run_steps(6);
+    for h in [&mut harness, &mut transform::transforming(&fixture)] {
+        let count = h.get_all_by_role_and_label(Role::Button, "Камера: сдвиг 0").count();
+        assert!(count > 1 && turn_rows(h, count - 1).is_empty());
+    }
+}
+
+/// Номера вершин из одного морфа вставляются в другой, вершинный или UV, со сдвигом ноль.
+#[test]
+fn vertex_numbers_are_pasted_into_another_morph() {
+    use mmd_format::pmx::{IkLink, MorphPanel, UvOffset};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("номера-вершин-морфа", |p| {
+        let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+        let row = |vertex| VertexOffset { vertex, offset: [1.0, 0.0, 0.0] };
+        p.morphs = vec![
+            morph("источник", MorphOffsets::Vertex(vec![row(2), row(3)])),
+            morph("приёмник", MorphOffsets::Vertex(vec![row(0)])),
+            morph("развёртка", MorphOffsets::Uv { channel: 0, offsets: vec![UvOffset { vertex: 0, offset: [0.0; 4] }] }),
+        ];
+        p.bones[0].flags |= mmd_format::pmx::BoneFlags::IK;
+        p.bones[0].ik.links = vec![IkLink { bone: 1, limit: None }];
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let row = |h: &mut Harness<'_, App>, text: &str| {
+        let rows = h.get_all_by_role(Role::ListBoxOption).filter_map(|n| n.accesskit_node().label());
+        let rows: Vec<String> = rows.collect();
+        let found = rows.iter().find(|l| l.contains(text)).unwrap_or_else(|| panic!("нет строки «{text}»: {rows:?}")).clone();
+        h.get_by_label(&found).click();
+        h.run();
+    };
+    // Сначала скопированы кости: номера вершин должны их заменить.
+    h.state_mut().select(List::Bones, Some(0));
+    h.run();
+    command_key(h, Key::X);
+    press(h, Role::Tab, "Морф");
+    row(h, "источник");
+    row(h, "0 : 2");
+    command_key(h, Key::A);
+    command_key(h, Key::X);
+    let before = pmx(h).clone();
+    row(h, "приёмник");
+    row(h, "0 : 0");
+    command_key(h, Key::V);
+    h.run();
+    let zero = |vertex| VertexOffset { vertex, offset: [0.0; 3] };
+    assert_eq!(pmx(h).morphs[1].offsets, MorphOffsets::Vertex(vec![VertexOffset { vertex: 0, offset: [1.0, 0.0, 0.0] }, zero(2), zero(3)]));
+    undo(h);
+    assert_eq!(*pmx(h), before, "одна отмена убирает обе строки");
+    row(h, "развёртка");
+    row(h, "0 : 0");
+    command_key(h, Key::V);
+    h.run();
+    let flat = |vertex| UvOffset { vertex, offset: [0.0; 4] };
+    assert_eq!(pmx(h).morphs[2].offsets, MorphOffsets::Uv { channel: 0, offsets: vec![flat(0), flat(2), flat(3)] });
+    // Звеньям IK вершины не подходят.
+    press(h, Role::Tab, "Кости");
+    row(h, "0 : центр");
+    row(h, "0 : 1 |");
+    command_key(h, Key::V);
+    h.run();
+    assert_eq!(pmx(h).bones[0].ik.links.len(), 1);
+    row(h, "0 : центр");
+    command_key(h, Key::X);
+    row(h, "0 : 1 |");
+    command_key(h, Key::V);
+    h.run();
+    assert_eq!(pmx(h).bones[0].ik.links.len(), 2, "а номера костей вставляются");
 }

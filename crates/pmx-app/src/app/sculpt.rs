@@ -50,6 +50,7 @@ pub(super) enum Act {
     Push,
     MirrorAll,
     MirrorChosen,
+    ShowEvery,
     ChooseEdited,
     ResetChosen,
     ResetAll,
@@ -89,7 +90,7 @@ const MENU: &[(&str, &[Item])] = &[
             Line,
             Do("Инвертировать выбор|R", "Ctrl+R", "Обратить выбор вершин"),
             Line,
-            Do("Показать все вершины|J", "Ctrl+J", "Показать всё скрытое"),
+            Own("Показать все вершины|J", "Ctrl+J", Act::ShowEvery),
             Line,
             Sub(
                 "Вершины|V",
@@ -283,6 +284,7 @@ impl App {
         };
         let [mut left, mut right] = vdt::SCULPT_FILES.map(|look| self.sculpt_view(model, look));
         right.view.gizmo = false;
+        (left.old.turn_rows, right.old.turn_rows) = (2, 0);
         right.view.kinds = [false; 5];
         if let (Some(own), Some(at), Some(copy)) = (own, morph, &mut left.model) {
             // Модель сразу принимает вид морфа: его и продолжают лепить.
@@ -561,6 +563,7 @@ impl App {
                     });
                 });
             }
+            Act::ShowEvery => s.left.show_every_vertex(),
             Act::ChooseEdited => {
                 let found = rows(&s.found);
                 if !found.is_empty() {

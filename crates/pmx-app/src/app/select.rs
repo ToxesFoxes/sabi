@@ -389,12 +389,15 @@ impl App {
 
     /// Скрыть выбранные вершины вместе с их гранями; с `rest` — всё, кроме них.
     pub(super) fn mask_selection(&mut self, rest: bool) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         if !model.vertex_selection.contains(&true) {
             self.say(t!("Сначала выберите вершины или грани"));
             return;
         }
-        let mask = model.vertex_selection.iter().zip(&model.masked).map(|(chosen, masked)| *masked || *chosen != rest).collect();
+        // Прежний вид показывал ровно выбранное, хотя бы оно и было скрыто.
+        let afresh = rest && legacy;
+        let mask = model.vertex_selection.iter().zip(&model.masked).map(|(chosen, masked)| *masked && !afresh || *chosen != rest).collect();
         model.set_mask(mask);
         let count = model.masked.iter().filter(|m| **m).count();
         self.say(t!("Скрыто вершин: {}. Модель при этом не меняется", count));

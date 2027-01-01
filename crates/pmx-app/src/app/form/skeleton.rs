@@ -312,7 +312,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     let mut asked = state.asked.take();
     // Звенья правят только у единственной выбранной кости: у нескольких список закрыт вместе с меню.
     let open = form.idle || single;
-    let copied = copied(state, &[List::Bones]).filter(|_| on);
+    let copied = copied(state, &[Some(List::Bones)]).filter(|_| on);
     let mut can = able(&[], copied.is_some(), !chosen.is_empty());
     can.retain(|a| *a != RowAct::Numbers);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::IK_MENU, &can, &mut asked);
@@ -352,7 +352,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
 }
 
 /// Скопированные номера, если они из этих списков.
-fn copied(state: &FormState, lists: &[List]) -> Option<(List, Vec<usize>)> {
+fn copied(state: &FormState, lists: &[Option<List>]) -> Option<(Option<List>, Vec<usize>)> {
     state.copied.clone().filter(|(list, all)| lists.contains(list) && !all.is_empty())
 }
 
@@ -365,7 +365,7 @@ impl FormState {
 
     /// Скопированные номера костей.
     pub(super) fn copied_bones(&self) -> Vec<usize> {
-        copied(self, &[List::Bones]).map(|(_, all)| all).unwrap_or_default()
+        copied(self, &[Some(List::Bones)]).map(|(_, all)| all).unwrap_or_default()
     }
 }
 
@@ -382,7 +382,7 @@ fn able(extra: &[ListAction], paste: bool, some: bool) -> Vec<RowAct> {
     can
 }
 
-fn copy_numbers(form: &Form<'_>, state: &mut FormState, list: List, numbers: Vec<i32>) {
+fn copy_numbers(form: &Form<'_>, state: &mut FormState, list: Option<List>, numbers: Vec<i32>) {
     let all: Vec<usize> = numbers.into_iter().filter_map(|n| usize::try_from(n).ok()).collect();
     form.c.ui.ctx().copy_text(super::super::bridge::joined(&all));
     state.copied = Some((list, all));
@@ -590,7 +590,13 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let places = (form.at(182.0, 95.0, 54.0, 20.0), form.at(274.0, 102.0, 100.0, 12.0), form.at(182.0, 118.0, 192.0, 170.0 + form.low));
     let mut asked = state.asked.take();
     let list = list_of(&m.offsets);
-    let copied = list.and_then(|l| copied(state, &[l]));
+    let mut copied = copied(state, &[list]);
+    if list.is_none() {
+        // Строка с вершиной, которой в модели нет, испортила бы файл.
+        let count = doc.pmx().vertices.len();
+        copied.iter_mut().for_each(|(_, all)| all.retain(|v| *v < count));
+        copied = copied.filter(|(_, all)| !all.is_empty());
+    }
     let can = able(&[ListAction::Add, ListAction::Duplicate], copied.is_some(), state.row.len() > 0);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::OFFSET_MENU, &can, &mut asked);
     (form.c.right, form.c.drag) = (Right::Alone, Drag::Line);
@@ -616,10 +622,7 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         Some(RowAct::Numbers) => {
             let all = targets(&m.offsets);
             let chosen = state.row.all().into_iter().map(|n| all[n]).collect();
-            match list {
-                Some(list) => copy_numbers(form, state, list, chosen),
-                None => form.c.ui.ctx().copy_text(super::super::bridge::joined(chosen)),
-            }
+            copy_numbers(form, state, list, chosen);
         }
         Some(RowAct::Paste) => {
             let all = copied.map(|(_, all)| all).unwrap_or_default();
@@ -877,8 +880,8 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     );
     let on = form.on;
     let mut asked = state.asked.take();
-    let copied = copied(state, &[List::Bones, List::Morphs]);
-    let copied = copied.filter(|(list, _)| *list == List::Morphs || !faces_only);
+    let copied = copied(state, &[Some(List::Bones), Some(List::Morphs)]);
+    let copied = copied.filter(|(list, _)| *list == Some(List::Morphs) || !faces_only);
     let can = able(&[], copied.is_some(), state.row.len() > 0);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::FRAME_MENU, &can, &mut asked);
     form.c.drag = Drag::Range(state.row.anchor());
@@ -909,7 +912,7 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
                 _ => None,
             };
             let numbers = chosen.iter().filter_map(number).collect();
-            copy_numbers(form, state, if of_morphs { List::Morphs } else { List::Bones }, numbers);
+            copy_numbers(form, state, Some(if of_morphs { List::Morphs } else { List::Bones }), numbers);
         }
         Some(RowAct::Paste) => pasted = copied,
         None => {}
@@ -944,7 +947,9 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
 
     // И скопированное вставляется так же: то, что уже стоит в какой-нибудь рамке, пропускается.
     let mut add: Vec<FrameItem> = match pasted {
-        Some((List::Morphs, all)) => all.iter().filter(|n| morphs.get(**n) == Some(&false)).map(|n| FrameItem::Morph(*n as i32)).collect(),
+        Some((Some(List::Morphs), all)) => {
+            all.iter().filter(|n| morphs.get(**n) == Some(&false)).map(|n| FrameItem::Morph(*n as i32)).collect()
+        }
         Some((_, all)) => all.iter().filter(|n| bones.get(**n) == Some(&false)).map(|n| FrameItem::Bone(*n as i32)).collect(),
         None => Vec::new(),
     };
