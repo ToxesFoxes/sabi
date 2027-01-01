@@ -1,12 +1,15 @@
 //! «Рисование веса и UV» прежнего вида: окно и сама кисть.
 
 use egui::Stroke as Pen;
-use pmx_doc::weights::{self, Slots};
+use pmx_doc::places::Places;
 use pmx_render::glam::Vec2;
 
 use super::tool::{Item, rows, tool};
 use super::*;
 use crate::vertices::SelectMode;
+
+/// Четыре места «кость, вес».
+type Slots = [(i32, f32); 4];
 
 /// Чем красят.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,6 +158,12 @@ impl Weigher {
         let puff = if times == 0 { 0.0 } else { self.value * 5.0 / times as f32 };
         if self.minus { -puff } else { puff }
     }
+}
+
+/// Ближайшее из мест не дальше `radius`.
+fn nearest_within(places: &[(usize, Vec2)], at: Vec2, radius: f32) -> Option<usize> {
+    let near = places.iter().map(|(i, place)| (*i, place.distance(at))).filter(|(_, far)| *far <= radius);
+    near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
 impl App {
@@ -307,8 +316,9 @@ impl App {
         let picked = |i: usize| !s.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
         let by_bone = matches!(s.way, Way::Fill | Way::Fade);
         let p = model.doc.pmx();
-        let suits =
-            |i: usize| picked(i) && !(by_bone && s.only_weighted && !weights::slots(&p.vertices[i].skinning).iter().any(|w| w.0 == bone));
+        model.kept.refresh(model.doc.revision(), p);
+        let bound = |i: usize| model.kept.places(i, &p.vertices[i].skinning).bones[..2].contains(&bone);
+        let suits = |i: usize| picked(i) && (!by_bone || !s.only_weighted || bound(i));
         let mut touched: Vec<(usize, f32)> = Vec::new();
         for at in path {
             let near = places.iter().filter(|(_, place)| place.distance(*at) <= radius);
@@ -320,6 +330,7 @@ impl App {
         let count = p.bones.len() as i32;
         let four: Slots = s.four.map(|(b, w)| if b < count { (b, w) } else { (-1, 0.0) });
         let label = if s.way == Way::Uv { "Кисть UV" } else { "Кисть весов" };
+        let kept = &mut model.kept;
         model.doc.edit_held(label, Sections::VERTICES, key, |p| {
             if s.qdef && s.way != Way::Uv && p.header.version < 2.1 {
                 p.header.version = 2.1;
@@ -337,18 +348,19 @@ impl App {
                     }
                     continue;
                 }
-                let mut slots = weights::slots(&vertex.skinning);
+                let mut places = kept.places(i, &vertex.skinning);
                 if s.way == Way::Four {
                     let own = if s.only_two { 2 } else { 4 };
-                    slots[..own].copy_from_slice(&four[..own]);
+                    four[..own].iter().enumerate().for_each(|(k, w)| (places.bones[k], places.weights[k]) = *w);
                 } else {
                     let force = if s.way == Way::Fade { force } else { 1.0 };
-                    weights::lay(&mut slots, bone, |own| match puff {
+                    places.lay(bone, |own| match puff {
                         Some(puff) => own + puff * force,
                         None => s.value * force,
                     });
                 }
-                vertex.skinning = weights::settle(&slots, s.qdef);
+                places.settle(s.qdef);
+                vertex.skinning = kept.keep(i, places);
             }
         });
     }
@@ -358,7 +370,7 @@ impl App {
         if self.form.weigher.way == Way::Uv {
             return;
         }
-        let Some(bone) = self.nearest_in_circle(&self.old_centres(2, view), at) else { return };
+        let Some(bone) = nearest_within(&self.old_centres(2, view), at, self.view.radius) else { return };
         let Some(model) = &mut self.model else { return };
         model.selection.bone.set(Some(bone));
         if self.form.weigher.way == Way::Four {
@@ -366,23 +378,25 @@ impl App {
         }
     }
 
-    fn nearest_in_circle(&self, places: &[(usize, Vec2)], at: Vec2) -> Option<usize> {
-        let near = places.iter().map(|(i, place)| (*i, place.distance(at))).filter(|(_, far)| *far <= self.view.radius);
-        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
-    }
-
     /// Ctrl: вес или UV ближайшей в круге вершины.
     fn weigh_pipette(&mut self, view: &PickView, at: Vec2) {
         let mut places = self.old_vertices(view);
-        let Some(model) = &self.model else { return };
+        let Some(model) = &mut self.model else { return };
         let p = model.doc.pmx();
+        model.kept.refresh(model.doc.revision(), p);
+        let kept = &model.kept;
         let way = self.form.weigher.way;
         let bone = model.selection.bone.primary_first().first().map_or(-1, |b| *b as i32);
-        let share = |i: usize| weights::slots(&p.vertices[i].skinning).into_iter().find(|w| w.0 == bone && bone >= 0);
+        // Кость считается и тогда, когда весь её вес уже закрашен.
+        let slots = |i: usize| -> Slots {
+            let places = kept.places(i, &p.vertices[i].skinning);
+            std::array::from_fn(|k| (places.bones[k], places.weights[k]))
+        };
+        let share = |i: usize| slots(i).into_iter().find(|w| w.0 == bone && bone >= 0);
         if !matches!(way, Way::Uv | Way::Four) {
             places.retain(|(i, _)| share(*i).is_some());
         }
-        let Some(found) = self.nearest_in_circle(&places, at) else { return };
+        let Some(found) = nearest_within(&places, at, self.view.radius) else { return };
         let vertex = &p.vertices[found];
         let s = &mut self.form.weigher;
         if way == Way::Uv {
@@ -392,7 +406,7 @@ impl App {
             }
             return;
         }
-        s.four = weights::slots(&vertex.skinning);
+        s.four = slots(found);
         s.value = if way == Way::Four { s.four[0].1 } else { share(found).map_or(s.value, |w| w.1) };
         s.only_two = matches!(vertex.skinning, pmx::Skinning::Bdef2 { .. } | pmx::Skinning::Sdef { .. });
         s.seen = false;
@@ -404,19 +418,21 @@ impl App {
         let Some(model) = &mut self.model else { return };
         let s = &self.form.weigher;
         let p = model.doc.pmx();
+        model.kept.refresh(model.doc.revision(), p);
+        let own_places = |i: usize| model.kept.places(i, &p.vertices[i].skinning);
         let along = to - from;
         let part = |place: Vec2| (place - from).dot(along) / along.length_squared();
         let picked = |i: usize| !s.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
         let bone = model.selection.bone.primary_first().first().map_or(-1, |b| *b as i32);
-        let mut made: Vec<(usize, Slots)> = Vec::new();
+        let mut made: Vec<(usize, Places)> = Vec::new();
         let mut bones = std::collections::BTreeSet::new();
         if s.way == Way::Range {
             let [first, last] = if s.down { s.range } else { [s.range[1], s.range[0]] };
             for (i, place) in &places {
-                let mut slots = weights::slots(&p.vertices[*i].skinning);
-                let (t, own) = (part(*place), slots.iter().any(|w| w.0 == bone));
+                let mut slots = own_places(*i);
+                let (t, own) = (part(*place), slots.bones[..2].contains(&bone));
                 if (0.0..=1.0).contains(&t) && picked(*i) && (own || !s.only_weighted) {
-                    weights::lay(&mut slots, bone, |_| first + (last - first) * t);
+                    slots.lay(bone, |_| first + (last - first) * t);
                     made.push((*i, slots));
                 }
             }
@@ -426,14 +442,15 @@ impl App {
             if a == b {
                 return;
             }
-            let ends = [a, b].map(|v| weights::slots(&p.vertices[v].skinning));
+            let ends = [a, b].map(own_places);
+            let blended: Vec<i32> =
+                ends.iter().flat_map(|e| e.bones.into_iter().zip(e.weights)).filter(|w| w.0 >= 0 && w.1 != 0.0).map(|w| w.0).collect();
             for (i, place) in &places {
-                let own = weights::slots(&p.vertices[*i].skinning);
-                let kin = own.iter().any(|w| w.0 >= 0 && ends.iter().flatten().any(|e| e.0 == w.0));
+                let kin = own_places(*i).bones.iter().any(|b| blended.contains(b));
                 let t = part(*place);
                 if (0.0..=1.0).contains(&t) && picked(*i) && (kin || !s.masked) {
-                    let slots = weights::between(&ends[0], &ends[1], t, if s.two { 2 } else { 4 });
-                    bones.extend(slots.iter().filter(|w| w.0 >= 0).map(|w| w.0 as usize));
+                    let slots = Places::between(&ends[0], &ends[1], t, if s.two { 2 } else { 4 });
+                    bones.extend(slots.bones.iter().filter(|b| **b >= 0).map(|b| *b as usize));
                     made.push((*i, slots));
                 }
             }
@@ -441,12 +458,14 @@ impl App {
         if made.is_empty() {
             return;
         }
+        let kept = &mut model.kept;
         model.doc.edit("Переход веса", Sections::VERTICES, |p| {
             if s.qdef && p.header.version < 2.1 {
                 p.header.version = 2.1;
             }
-            for (i, slots) in &made {
-                p.vertices[*i].skinning = weights::settle(slots, s.qdef);
+            for (i, mut places) in made {
+                places.settle(s.qdef);
+                p.vertices[i].skinning = kept.keep(i, places);
             }
         });
         if s.way == Way::Blend && s.take_bones {
