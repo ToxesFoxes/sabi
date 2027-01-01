@@ -5,6 +5,7 @@ use super::super::legacy::{menu_row, split, titled};
 use super::*;
 
 const SIZE: egui::Vec2 = vec2(448.0, 106.0);
+const WIDEST: f32 = 1064.0;
 
 /// Первая строка списка: без файла модель рисуется как в MMD.
 const STANDARD: &str = "[デフォルトエフェクト]";
@@ -29,10 +30,9 @@ impl App {
         }
         let waiting = !self.messages.is_empty() || self.error.is_some();
         let (mut open, mut deeds, mut dropped) = (true, Vec::new(), None);
-        tool::stretch(ctx, t!("Параметры эффекта"), SIZE, &mut open, |f, size| {
-            let wide = size.x - SIZE.x;
-            let low = size.y - SIZE.y;
-            f.menus(size.x, |ui| {
+        tool::widen(ctx, t!("Параметры эффекта"), SIZE, Some(WIDEST), &mut open, |f, width| {
+            let wide = width - SIZE.x;
+            f.menus(width, |ui| {
                 let (name, key) = split("Файл|F");
                 let shown = ui.menu_button(titled(name, key, Color32::BLACK), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -84,10 +84,10 @@ impl App {
             if f.check(99.0, 77.0, 180.0, t!("Рисование контура"), fx.edge) {
                 fx.edge ^= true;
             }
-            if f.press(311.0 + wide, 77.0 + low, 60.0, 23.0, "OK") {
+            if f.press(311.0 + wide, 77.0, 60.0, 23.0, "OK") {
                 deeds.push(Deed::Done);
             }
-            if f.press(377.0 + wide, 77.0 + low, 60.0, 23.0, t!("Отмена")) {
+            if f.press(377.0 + wide, 77.0, 60.0, 23.0, t!("Отмена")) {
                 deeds.push(Deed::Cancel);
             }
             if !waiting {

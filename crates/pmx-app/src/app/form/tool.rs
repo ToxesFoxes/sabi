@@ -97,11 +97,18 @@ pub(super) fn stretch_as(
     });
 }
 
-/// Окно, которое тянется только в ширину.
-pub(super) fn widen(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>, f32)) {
+/// Окно, которое тянется только в ширину, и не дальше `most`.
+pub(super) fn widen(
+    ctx: &egui::Context,
+    title: &str,
+    size: egui::Vec2,
+    most: Option<f32>,
+    open: &mut bool,
+    draw: impl FnOnce(&mut Form<'_>, f32),
+) {
     let window = crate::pane::Window::new(title).frame(plain_frame(ctx)).open(open).collapsible(false).default_pos(first_place(title));
-    window.resizable(true).default_size(size).least(size).low().show(ctx, |ui| {
-        let now = vec2(ui.available_rect_before_wrap().width().max(size.x), size.y);
+    window.resizable(true).default_size(size).least(size).low().most(most).show(ctx, |ui| {
+        let now = vec2(ui.available_rect_before_wrap().width().max(size.x).min(most.unwrap_or(f32::INFINITY)), size.y);
         let (rect, _) = ui.allocate_exact_size(now, egui::Sense::hover());
         sized(ui, rect.min, size, now, |f| draw(f, now.x));
     });

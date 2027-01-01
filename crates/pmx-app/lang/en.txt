@@ -3239,6 +3239,7 @@ Shift — добавить, Ctrl — убрать = Shift: add, Ctrl: remove
 Да = Yes
 Нет = No
 Подтверждение = Confirmation
+Произошла ошибка при загрузке. Проигнорировать и продолжить? = An error occurred while loading. Ignore it and continue?
 Ошибка = Error
 Состояние = Status
 Фильтр: = Filter:

@@ -233,6 +233,70 @@ public class QuietOld : PEPluginClass
     }
 }
 
+/// Веса и заголовок, которых библиотека в файл не пишет, и файлы, которые читает и пишет модель прежнего вида.
+public class QuietFiles : PEPluginClass
+{
+    public QuietFiles() { m_option = new PEPluginOption(false, true, "Quiet files"); }
+
+    static void Check(bool same, string what) { if (!same) throw new System.Exception("не сошлось: " + what); }
+
+    /// PMX 1.0 с одной костью.
+    static System.IO.Stream First(string name)
+    {
+        var stream = new System.IO.MemoryStream();
+        var w = new System.IO.BinaryWriter(stream);
+        w.Write(new byte[] { 0x50, 0x6D, 0x78, 0x20 }); w.Write(1f); w.Write(new byte[] { 5, 1, 1, 1, 1, 1 });
+        w.Write(1f); for (int i = 0; i < 4; i++) w.Write(0);
+        w.Write((byte)0); w.Write(0); w.Write(0); w.Write(0);
+        var text = System.Text.Encoding.GetEncoding(932).GetBytes(name);
+        w.Write(1); w.Write(text.Length); w.Write(text); w.Write(0); w.Write(new byte[] { 255, 0, 1, 0 }); w.Write(1f); w.Write(2f); w.Write(3f);
+        for (int i = 0; i < 7; i++) w.Write(0);
+        w.Flush();
+        stream.Position = 0;
+        return stream;
+    }
+
+    public override void Run(IPERunArgs args)
+    {
+        var link = args.Host.Connector;
+        var pmx = link.Pmx.GetCurrentState();
+        pmx.Header.Version = 2.1f;
+        pmx.Header.UVACount = 2;
+        for (int i = 0; i < 2; i++)
+        {
+            var v = pmx.Vertex[i];
+            v.Bone1 = pmx.Bone[0]; v.Bone2 = pmx.Bone[1];
+            v.Weight1 = v.Weight2 = i == 0 ? 1f : 0.2f;
+        }
+        link.Pmx.Update(pmx);
+        Check(pmx.Vertex[0].Weight1 == 1f && pmx.Vertex[1].Weight2 == 0.2f && pmx.Header.Version == 2.1f && pmx.Header.UVACount == 2, "своя модель");
+
+        var pmd = link.Pmd.GetCurrentState();
+        int vertices = pmd.Vertex.Count, bones = pmd.Bone.Count;
+        string file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "quiet-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".dat");
+        pmd.ToFile(file);
+        Check(pmd.FilePath == file, "путь после записи");
+        pmd.Clear();
+        pmd.InitializeNormalPmd();
+        pmd.ToFileEx(file);
+        pmd.ToStreamEx(null);
+        Check(pmd.Vertex.Count + pmd.Bone.Count + pmd.Face.Count == 0 && pmd.FilePath == "" && pmd.ToonName[1] == "toon02.bmp", "очистка");
+        pmd.FromFile(file);
+        Check(pmd.Vertex.Count == vertices && pmd.Bone.Count == bones && pmd.FilePath == "", "чтение PMD");
+        string name = "очень длинное имя кости";
+        pmd.FromStreamEx(First(name));
+        Check(pmd.Bone.Count == 1 && pmd.Bone[0].Name == name && pmd.Bone[0].Position.Z == 3f, "поток PMX 1.0");
+        using (var to = System.IO.File.Create(file)) First("б").CopyTo(to);
+        pmd.FromFileEx(file);
+        Check(pmd.Bone[0].Name == "б", "файл PMX 1.0");
+        System.IO.File.Delete(file);
+
+        pmd = link.Pmd.GetCurrentState();
+        pmd.Header.ModelName = "прочитано";
+        link.Pmd.Update(pmd);
+    }
+}
+
 /// Окна прежнего вида: «Трансформации» со своими параметрами и «Проигрыватель движений» с событиями из двух кадров.
 public class QuietWindows : PEPluginClass
 {

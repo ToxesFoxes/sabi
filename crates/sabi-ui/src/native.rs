@@ -20,6 +20,26 @@ pub fn set_main(window: isize) {
 /// Какой клавишей набрали каждую цифру в последний раз: `true` — на цифровом блоке.
 static ON_PAD: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
 
+thread_local! {
+    /// Клавиши главного окна, за которыми ещё не пришли: нажата ли и её номер в Windows с Shift, Ctrl и Alt.
+    static KEYS: std::cell::RefCell<Vec<(bool, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Запомнить клавишу. Если за ними никто не приходит, старые забываются.
+pub fn note_key(down: bool, code: u32) {
+    KEYS.with_borrow_mut(|keys| {
+        if keys.len() >= 64 {
+            keys.remove(0);
+        }
+        keys.push((down, code));
+    });
+}
+
+/// Забрать клавиши, нажатые с прошлого раза. Здесь есть и те, о которых молчит egui, и цифровой блок отличим.
+pub fn take_keys() -> Vec<(bool, u32)> {
+    KEYS.take()
+}
+
 pub fn has_main() -> bool {
     cfg!(windows) && MAIN.load(Ordering::Relaxed) != 0
 }
@@ -372,7 +392,7 @@ unsafe extern "system" fn watching(
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
         GW_OWNER, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-        WM_KEYDOWN,
+        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
     use windows::core::w;
     if message == WM_KEYDOWN {
@@ -381,6 +401,13 @@ unsafe extern "system" fn watching(
             key @ 0x60..=0x69 => ON_PAD[key - 0x60].store(true, Ordering::Relaxed),
             _ => {}
         }
+    }
+    if matches!(message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) && window.0 as isize == MAIN.load(Ordering::Relaxed) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+        // SAFETY: вызов принимает любую клавишу; её состояние — на время этого сообщения.
+        let held = |key: u16| u32::from(unsafe { GetKeyState(i32::from(key)) } < 0);
+        let code = (w.0 as u32 & 0xFFFF) | held(VK_SHIFT.0) << 16 | held(VK_CONTROL.0) << 17 | held(VK_MENU.0) << 18;
+        note_key(matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN), code);
     }
     // SAFETY: имя сообщения — постоянная строка. Этим сообщением winit просит окно закрыться.
     static LAST: LazyLock<u32> = LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("Winit::DestroyMsg")) });

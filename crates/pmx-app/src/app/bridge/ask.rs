@@ -28,6 +28,15 @@ fn lettering(words: &[&str]) -> Result<Vec<String>, String> {
     Ok(vec![path.display().to_string()])
 }
 
+/// Записать модель плагина из файла PMX как PMD.
+fn write_pmd(from: &Path, to: &Path) -> Result<Vec<String>, String> {
+    let bytes = std::fs::read(from).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
+    let pmx = Pmx::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    let (pmd, _) = mmd_format::pmd::from_pmx(&pmx)?;
+    std::fs::write(to, pmd.to_bytes()).map_err(|e| t!("не удалось записать {}: {}", to.display(), e))?;
+    Ok(Vec::new())
+}
+
 impl App {
     /// Ответ, для которого модель не нужна; `None` — здесь такого вопроса не знают.
     pub(super) fn form_words(&mut self, words: &[&str], ctx: &egui::Context) -> Option<Result<Vec<String>, String>> {
@@ -81,7 +90,16 @@ impl App {
                 }
                 self.bring(path, word(1) == "add", read).map(|done| vec![u8::from(done).to_string()])
             }
-            "convert" => self.convert_for_plugin(Path::new(word(1))).map(|file| vec![file.display().to_string()]),
+            "convert" if word(2) == "write" => write_pmd(Path::new(word(1)), Path::new(word(3))),
+            "convert" => match self.convert_for_plugin(Path::new(word(1)), word(2)) {
+                Ok(file) => Ok(vec![file.display().to_string()]),
+                // Дальше человека спрашивает сама программа плагинов: плагин ждёт в ней.
+                Err(why) if word(2) == "pmd" => {
+                    let question = t!("Произошла ошибка при загрузке. Проигнорировать и продолжить?");
+                    Ok([String::new(), why, question.to_owned(), t!("Подтверждение").to_owned()].into())
+                }
+                Err(why) => Err(why),
+            },
             "text" => lettering(words),
             "watch" => {
                 if let Some(on) = on.filter(|on| *on != self.settings.watch_textures) {
@@ -144,9 +162,12 @@ impl App {
         self.bridge.modal
     }
 
-    /// Прочитать файл модели и записать его для плагина как PMX.
-    fn convert_for_plugin(&self, path: &Path) -> Result<PathBuf, String> {
-        let mut pmx = crate::loader::read(path, self.legacy())?.pmx;
+    /// Прочитать файл модели и записать его для плагина как PMX. С `format` — «pmd» или «ex» — имя файла ни при чём.
+    fn convert_for_plugin(&self, path: &Path, format: &str) -> Result<PathBuf, String> {
+        let mut pmx = match format {
+            "" => crate::loader::read(path, self.legacy())?.pmx,
+            _ => crate::loader::read_old(path, format == "ex", self.legacy())?,
+        };
         pmx.header.index_sizes.vertex = pmx::IndexSize::Four;
         let file = temp_folder()?.join(format!("converted-{}.pmx", std::process::id()));
         pmx.save(&file).map_err(|e| t!("не удалось записать {}: {}", file.display(), e))?;

@@ -126,13 +126,28 @@ pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String>
     }
     let mut opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
     if plain && opened.format == ModelFormat::Pmd {
-        // Имена, которые материалам PMD давал старый редактор.
-        for (n, material) in opened.pmx.materials.iter_mut().enumerate() {
-            material.name = t!("Материалы{}", n + 1);
-        }
-        crate::app::ik_limits().apply(&mut opened.pmx);
+        as_before(&mut opened.pmx, true);
     }
     Ok(opened)
+}
+
+/// Файл, который прежний вид модели читает сам, как бы тот ни назывался: PMD, а с `first` — PMX 1.0.
+pub fn read_old(path: &Path, first: bool, plain: bool) -> Result<Pmx, String> {
+    let data = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
+    let pmd = || mmd_format::pmd::Pmd::from_bytes(&data).map(|pmd| mmd_format::pmd::to_pmx(&pmd).0);
+    let mut pmx = if first { mmd_format::pmd::read_ex(&data) } else { pmd() }.map_err(|e| e.to_string())?;
+    if plain {
+        as_before(&mut pmx, !first);
+    }
+    Ok(pmx)
+}
+
+/// Пределы звеньев, а с `named` и имена материалов, которые модели PMD давал старый редактор.
+fn as_before(pmx: &mut Pmx, named: bool) {
+    for (n, material) in pmx.materials.iter_mut().enumerate().filter(|_| named) {
+        material.name = t!("Материалы{}", n + 1);
+    }
+    crate::app::ik_limits().apply(pmx);
 }
 
 /// Что удаётся прочитать из повреждённого PMX. `None` — файл не PMX, недоступен или цел.

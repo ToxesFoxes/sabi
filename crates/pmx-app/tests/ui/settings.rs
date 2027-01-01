@@ -888,3 +888,198 @@ fn the_usual_effect_is_kept_in_its_file() {
     run(&mut harness, "Эффекты (.fx)…");
     assert!(typed(&harness, "Файл эффекта").ends_with("второй.fx"), "{}", typed(&harness, "Файл эффекта"));
 }
+
+/// Отдать редактору модель так, как это делает программа плагинов: `tail` — слова после списка номеров.
+fn update(h: &mut Harness<'_, App>, fixture: &Fixture, next: &Pmx, kind: &str, tail: &[&str]) {
+    let file = fixture.dir.join("от плагина.pmx");
+    next.save(&file).unwrap();
+    let file = file.display().to_string();
+    let ctx = h.ctx.clone();
+    let words = [&["update", file.as_str(), "0", kind, "*"], tail].concat();
+    h.state_mut().answer_plugin(&words, &ctx).unwrap();
+    h.run();
+}
+
+/// Веса правки плагина приводятся в порядок, как кнопкой «Нормализ.», а новый вид берёт их как есть.
+#[test]
+fn weights_of_a_plugin_are_normalized() {
+    use mmd_format::pmx::Skinning::{Bdef2, Bdef4};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-веса");
+    let mut harness = open(&fixture.path, "Инфо");
+    let h = &mut harness;
+    let mut next = pmx(h).clone();
+    next.vertices[0].skinning = Bdef2 { bones: [0, 1], weight: 0.25 };
+    next.vertices[1].skinning = Bdef4 { bones: [0, 1, 1, 0], weights: [0.1, 0.5, 0.2, 0.1] };
+    let skins = |h: &Harness<'_, App>| [0, 1].map(|v| pmx(h).vertices[v].skinning);
+    update(h, &fixture, &next, "all", &["2", "0"]);
+    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning));
+    legacy(h);
+    update(h, &fixture, &next, "bones", &["2", "0"]);
+    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning), "вершин плагин не называл");
+    update(h, &fixture, &next, "vertices", &["2", "0"]);
+    // Сумма четырёх весов остаётся какой была.
+    let sorted = Bdef4 { bones: [1, 1, 0, 0], weights: [0.5, 0.2, 0.1, 0.1] };
+    assert_eq!(skins(h), [Bdef2 { bones: [1, 0], weight: 0.75 }, sorted]);
+}
+
+/// Версию и число наборов UV называет плагин: библиотека в файле пересчитывает их по-своему.
+#[test]
+fn a_plugin_names_the_header_itself() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-заголовок");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let next = pmx(h).clone();
+    let header = |h: &Harness<'_, App>| (pmx(h).header.version, pmx(h).header.additional_uv_count);
+    assert_eq!(header(h), (2.0, 0));
+    update(h, &fixture, &next, "bones", &["2.1", "3"]);
+    assert_eq!(header(h), (2.0, 0), "при частичной записи заголовок прежний");
+    update(h, &fixture, &next, "all", &["2.1", "3"]);
+    assert_eq!(header(h), (2.1, 3));
+    update(h, &fixture, &next, "all", &["old", ""]);
+    assert_eq!(header(h), (2.1, 3), "у прежнего вида заголовка PMX нет");
+    update(h, &fixture, &next, "header", &["2", "1"]);
+    assert_eq!(header(h), (2.0, 1));
+    update(h, &fixture, &next, "all", &["7", "9"]);
+    assert_eq!(header(h), (2.0, 4), "такой версии нет");
+}
+
+/// После правки прежнего вида звенья без предела получают его по имени кости, а уровень костей не ниже родительского.
+#[test]
+fn bones_of_an_old_plugin_get_limits_and_layers() {
+    use mmd_format::pmx::{BoneFlags, Ik, IkLimit, IkLink, NONE};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-пределы");
+    let mut harness = open(&fixture.path, "Инфо");
+    let h = &mut harness;
+    let mut next = pmx(h).clone();
+    let own = IkLimit { lower: [-1.0; 3], upper: [1.0; 3] };
+    let first = next.bones.len() as i32;
+    let bone = |name: &str, parent: i32, layer: i32| Bone { name: name.into(), parent, layer, ..Bone::default() };
+    next.bones.extend([bone("左ひざ", NONE, 2), bone("右ひざ", first, 0), bone("нога", first + 1, 1)]);
+    let links = [(first, None), (first + 1, Some(own)), (first + 2, None)].map(|(bone, limit)| IkLink { bone, limit });
+    let chain = &mut next.bones[first as usize + 2];
+    chain.flags.set(BoneFlags::IK, true);
+    chain.ik = Ik { target: 0, links: links.into(), ..Ik::default() };
+    let seen = |h: &Harness<'_, App>| {
+        let bones = &pmx(h).bones[first as usize..];
+        let limits: Vec<_> = bones[2].ik.links.iter().map(|l| l.limit.map(|l| l.lower[1])).collect();
+        (limits, bones.iter().map(|b| b.layer).collect::<Vec<_>>())
+    };
+    let before = (vec![None, Some(-1.0), None], vec![2, 0, 1]);
+    update(h, &fixture, &next, "all", &["old", ""]);
+    assert_eq!(seen(h), before, "новый вид ничего не добавляет");
+    legacy(h);
+    update(h, &fixture, &next, "all", &["2", "0"]);
+    assert_eq!(seen(h), before, "новый вид модели получает то, что записал плагин");
+    update(h, &fixture, &next, "morphs", &["old", ""]);
+    assert_eq!(seen(h), before);
+    update(h, &fixture, &next, "chains", &["old", ""]);
+    assert_eq!(seen(h), (vec![Some(0.0), Some(-1.0), None], vec![2, 2, 2]));
+}
+
+/// Модель прежнего вида сама читает и пишет PMD, как бы ни назывался файл; о повреждённом спрашивают человека.
+#[test]
+fn an_old_plugin_reads_and_writes_pmd() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-pmd");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let ctx = h.ctx.clone();
+    let mut ask = |words: &[&str]| h.state_mut().answer_plugin(words, &ctx);
+    let place = |name: &str| fixture.dir.join(name).display().to_string();
+    let (from, to) = (fixture.path.display().to_string(), place("записан.dat"));
+    assert_eq!(ask(&["convert", &from, "write", &to]).unwrap(), [""; 0]);
+    assert!(mmd_format::pmd::is_pmd(&fs::read(&to).unwrap()));
+    let read = ask(&["convert", &to, "pmd"]).unwrap();
+    assert_eq!(Pmx::from_bytes(&fs::read(&read[0]).unwrap()).unwrap().bones.len(), 2);
+    fs::write(&to, "это не модель").unwrap();
+    let asked = ask(&["convert", &to, "pmd"]).unwrap();
+    assert_eq!((asked[0].as_str(), asked[3].as_str()), ("", "Подтверждение"));
+    assert!(asked[2].contains("Проигнорировать"));
+    assert!(ask(&["convert", &to, "ex"]).is_err() && ask(&["convert", &to]).is_err());
+}
+
+/// Плагин слышит о любой клавише: отдельно о Shift, Ctrl и Alt, о знаках и о цифровом блоке.
+#[test]
+fn plugins_hear_every_key() {
+    use eframe::egui::{Event, Modifiers};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-клавиши");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let ctx = h.ctx.clone();
+    h.state_mut().answer_plugin(&["guest", "listen", "views", "1"], &ctx).unwrap();
+    h.hover_at(h.ctx.content_rect().center());
+    h.run_steps(2);
+    // Первое событие уходит сразу, и следующие ждут ответа на него.
+    let key = |key, pressed, modifiers| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    h.event(key(Key::A, true, Modifiers::NONE));
+    h.run_steps(2);
+    let waiting = h.state().plugin_events().len();
+    h.event(key(Key::ShiftLeft, true, Modifiers::SHIFT));
+    h.event(key(Key::Comma, true, Modifiers::NONE));
+    h.event(key(Key::Comma, false, Modifiers::NONE));
+    h.event(key(Key::AltRight, false, Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().plugin_events()[waiting..], [(11, 16 | 1 << 16), (11, 188), (12, 188), (12, 18)]);
+    // В настоящем окне номера даёт сама Windows: цифры и знаки блока там свои.
+    sabi_ui::native::note_key(true, 97);
+    sabi_ui::native::note_key(false, 106);
+    h.run_steps(2);
+    assert_eq!(h.state().plugin_events()[waiting + 4..], [(11, 97), (12, 106)]);
+}
+
+/// «Параметры эффекта» тянутся только в ширину и не дальше 1064 точек внутри.
+#[test]
+fn the_effect_window_grows_sideways_to_its_limit() {
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("эффект-ширина");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Эффекты (.fx)…");
+    h.run_steps(3);
+    shot(h, "эффект_узкое");
+    let rect = |h: &Harness<'_, App>, name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+    // Место кнопки — от левого края окна: у края экрана оно сдвигается само.
+    let places = |h: &Harness<'_, App>| ["...", "OK", "Отмена"].map(|name| rect(h, name).min - rect(h, "Эффект: Файл").min);
+    let before = places(h);
+    // Дальше предела окно не идёт, сколько ни тяни.
+    for (by, wide) in [(150.0, 150.0), (900.0, 616.0)] {
+        let corner = rect(h, "Отмена").right_bottom() + vec2(12.0, 7.0);
+        drag(h, corner, corner + vec2(by, 90.0));
+        h.run_steps(5);
+        for (now, was) in places(h).into_iter().zip(before) {
+            let moved = now - was;
+            assert!((moved.x - wide).abs() < 8.0 && moved.y.abs() < 0.5, "{by}: {moved:?}");
+        }
+    }
+    shot(h, "эффект_широкое");
+}
+
+/// Модель от настоящей программы плагинов: веса, заголовок, чтение и запись файлов моделью прежнего вида.
+/// Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn a_plugin_keeps_its_weights_and_its_files() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагин-файлы");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    let h = &mut harness;
+    assert!(h.state_mut().run_old_plugin("QuietFiles", None));
+    wait_plugin(h, "файлы", &|a| a.last_error().is_some() || a.document().unwrap().pmx().info.name == "прочитано");
+    assert_eq!(h.state().last_error(), None);
+    let p = pmx(h);
+    assert_eq!((p.header.version, p.header.additional_uv_count), (2.1, 2));
+    let halves =
+        |v: usize| matches!(p.vertices[v].skinning, mmd_format::pmx::Skinning::Bdef2 { weight, .. } if (weight - 0.5).abs() < 1e-6);
+    assert!(halves(0) && halves(1), "{:?}", &p.vertices[..2]);
+}

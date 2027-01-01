@@ -2,11 +2,13 @@
 //! запись корректного файла дают те же байты.
 
 mod convert;
+mod ex;
 mod export;
 
 use crate::text::{Cursor, FixedText, FormatError, Sink};
 
 pub use convert::{kind, to_pmx};
+pub use ex::read_ex;
 pub use export::from_pmx;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

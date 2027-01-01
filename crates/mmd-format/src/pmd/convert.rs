@@ -29,8 +29,8 @@ fn standard_toon(index: usize) -> String {
 /// Таблица текстур PMX, собираемая по мере надобности: в PMD её нет,
 /// материалы хранят имена файлов.
 #[derive(Default)]
-struct Textures {
-    paths: Vec<String>,
+pub(super) struct Textures {
+    pub(super) paths: Vec<String>,
     index: HashMap<String, i32>,
 }
 
@@ -53,7 +53,10 @@ fn bone_ref(index: u16, count: usize) -> i32 {
     if (index as usize) < count { index as i32 } else { NONE }
 }
 
-fn material(m: &PmdMaterial, number: usize, toons: &[String], textures: &mut Textures) -> Material {
+/// Картинка, сфера и её вид.
+type Maps = (String, String, SphereMode);
+
+fn maps(m: &PmdMaterial) -> Maps {
     // В одном поле PMD лежит и текстура, и сфера: «текстура*сфера».
     let (mut texture, mut sphere, mut sphere_mode) = (String::new(), String::new(), SphereMode::None);
     for part in m.texture.text().split('*') {
@@ -66,7 +69,10 @@ fn material(m: &PmdMaterial, number: usize, toons: &[String], textures: &mut Tex
             texture = part.to_owned();
         }
     }
+    (texture, sphere, sphere_mode)
+}
 
+pub(super) fn material(m: &PmdMaterial, (texture, sphere, sphere_mode): Maps, toons: &[String], textures: &mut Textures) -> Material {
     let mut flags = MaterialFlags::empty();
     flags.set(MaterialFlags::EDGE, m.edge != 0);
     flags.set(MaterialFlags::GROUND_SHADOW, m.edge != 0);
@@ -87,8 +93,6 @@ fn material(m: &PmdMaterial, number: usize, toons: &[String], textures: &mut Tex
     };
 
     Material {
-        name: format!("Материал {number}"),
-        name_en: String::new(),
         diffuse: [m.diffuse[0], m.diffuse[1], m.diffuse[2], m.alpha],
         specular: m.specular,
         specular_power: m.specular_power,
@@ -100,8 +104,8 @@ fn material(m: &PmdMaterial, number: usize, toons: &[String], textures: &mut Tex
         sphere,
         sphere_mode,
         toon,
-        memo: String::new(),
         index_count: m.index_count as i32,
+        ..Material::default()
     }
 }
 
@@ -211,7 +215,12 @@ pub fn to_pmx(pmd: &Pmd) -> (Pmx, Vec<String>) {
         None => (0..10).map(standard_toon).collect(),
     };
     let mut textures = Textures::default();
-    pmx.materials = pmd.materials.iter().enumerate().map(|(i, m)| material(m, i + 1, &toons, &mut textures)).collect();
+    pmx.materials = pmd
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(i, m)| Material { name: format!("Материал {}", i + 1), ..material(m, maps(m), &toons, &mut textures) })
+        .collect();
     pmx.textures = textures.paths;
 
     // ── кости и IK ──

@@ -310,6 +310,7 @@ pub struct Window<'a> {
     least: Option<Vec2>,
     /// Растягивается только в ширину.
     low: bool,
+    most: Option<f32>,
     frame: Option<egui::Frame>,
     wanted: Option<Vec2>,
     dialog: bool,
@@ -331,6 +332,7 @@ impl<'a> Window<'a> {
             fixed: None,
             least: None,
             low: false,
+            most: None,
             frame: None,
             wanted: None,
             dialog: false,
@@ -411,6 +413,12 @@ impl<'a> Window<'a> {
         self
     }
 
+    /// Шире этого окно не растянуть.
+    pub fn most(mut self, width: Option<f32>) -> Self {
+        self.most = width;
+        self
+    }
+
     /// Размер, который растягиваемое окно принимает сейчас же.
     pub fn wanted(mut self, size: Option<Vec2>) -> Self {
         self.wanted = size;
@@ -441,6 +449,9 @@ impl<'a> Window<'a> {
         }
         if let Some(width) = self.width {
             window = window.default_width(width);
+        }
+        if let Some(width) = self.most {
+            window = window.max_width(width);
         }
         if let Some(height) = self.height {
             window = window.default_height(height);
@@ -521,7 +532,7 @@ impl<'a> Window<'a> {
         if let Some(least) = self.least {
             builder = builder.with_min_inner_size(least);
             if self.low {
-                builder = builder.with_max_inner_size(vec2(16384.0, least.y));
+                builder = builder.with_max_inner_size(vec2(self.most.unwrap_or(16384.0), least.y));
             }
         }
         let mut draw = Some(draw);
