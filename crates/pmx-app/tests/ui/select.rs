@@ -170,6 +170,7 @@ fn the_mask_window_stretches_its_lists() {
 fn with_anchor(fixture: &Fixture) -> Harness<'static, App> {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
+    in_view(&mut harness);
     harness.key_press(Key::F10);
     harness.run();
     press(&mut harness, Role::Button, "Анкеры: Файл");

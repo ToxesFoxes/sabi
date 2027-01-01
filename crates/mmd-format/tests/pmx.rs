@@ -224,8 +224,6 @@ fn saving_v21_features_as_v20_is_refused() {
         assert_eq!(Pmx::from_bytes(&write(&model, raised).unwrap()).unwrap().header.version, 2.1);
     }
 
-    // Вид QDEF заменить можно, остальное из 2.1 — нет.
-    assert!(matches!(write(&model, VersionPolicy::Flat), Err(WriteError::RequiresV21(_))));
     let mut plain = Pmx::default();
     plain.header.version = 2.0;
     assert_eq!(Pmx::from_bytes(&write(&plain, VersionPolicy::Enough).unwrap()).unwrap().header.version, 2.0);
@@ -233,6 +231,47 @@ fn saving_v21_features_as_v20_is_refused() {
     plain.vertices.push(Vertex { skinning: Skinning::Qdef { bones, weights }, ..Vertex::default() });
     let flat = Pmx::from_bytes(&write(&plain, VersionPolicy::Flat).unwrap()).unwrap();
     assert_eq!((flat.header.version, flat.vertices[0].skinning), (2.0, Skinning::Bdef4 { bones, weights }));
+}
+
+/// С согласия человека в 2.0 пишется и то, чего там нет: с заменами, как у оригинала, но со своими ссылками на морфы.
+#[test]
+fn a_flat_file_holds_what_2_0_can_hold() {
+    let mut model = synthetic(2.1, Encoding::Utf16Le);
+    let impulse = model.morphs.iter().position(|m| matches!(m.offsets, MorphOffsets::Impulse(_))).unwrap();
+    // Выброшенный морф стоит первым: номера остальных сдвигаются.
+    let impulse = model.morphs.remove(impulse);
+    model.morphs.insert(0, impulse);
+    let count = model.morphs.len() as i32;
+    let row = |morph| GroupOffset { morph, ratio: 0.5 };
+    let flip = Morph { name: "флип".into(), offsets: MorphOffsets::Flip(vec![row(0), row(1), row(-1)]), ..model.morphs[1].clone() };
+    model.morphs.push(flip);
+    let items = vec![FrameItem::Morph(0), FrameItem::Morph(count), FrameItem::Bone(0)];
+    model.display_frames.push(DisplayFrame { name: "рамка".into(), name_en: String::new(), special: false, items });
+    let bytes = model.to_bytes_with(&WriteOptions { version: VersionPolicy::Flat, ..Default::default() }).unwrap();
+    let (flat, warnings) = Pmx::from_bytes_with_warnings(&bytes).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((flat.header.version, flat.v21_features().any()), (2.0, false));
+    assert_eq!((flat.joints.len(), flat.morphs.len()), (model.joints.len(), model.morphs.len() - 1));
+    assert_eq!(flat.morphs.last().unwrap().offsets, MorphOffsets::Group(vec![row(0), row(-1)]));
+    assert_eq!(flat.display_frames.last().unwrap().items, [FrameItem::Morph(count - 1), FrameItem::Bone(0)]);
+}
+
+#[test]
+fn a_cut_file_gives_everything_before_the_cut() {
+    let model = synthetic(2.1, Encoding::Utf8);
+    let bytes = model.to_bytes().unwrap();
+    assert_eq!(Pmx::from_bytes_partly(&bytes), (model.clone(), None));
+    let (mut vertices, mut bones) = (false, false);
+    for end in 0..bytes.len() {
+        let (part, error) = Pmx::from_bytes_partly(&bytes[..end]);
+        assert_eq!(error.is_some(), Pmx::from_bytes(&bytes[..end]).is_err());
+        assert_eq!(part.vertices, model.vertices[..part.vertices.len()]);
+        assert_eq!(part.bones, model.bones[..part.bones.len()]);
+        // Список, оборванный посередине, отдаёт свои целые элементы.
+        vertices |= (1..model.vertices.len()).contains(&part.vertices.len());
+        bones |= (1..model.bones.len()).contains(&part.bones.len());
+    }
+    assert!(vertices && bones);
 }
 
 #[test]

@@ -2934,6 +2934,12 @@ fn legacy(harness: &mut Harness<'_, App>) {
     run(harness, "Вид как в PMX Editor");
 }
 
+/// Щёлкнуть мимо модели: клавиши теперь относятся к 3D-окну.
+fn in_view(harness: &mut Harness<'_, App>) {
+    let empty = at(harness, [-7.0, 5.0, 0.0]);
+    drag(harness, empty, empty);
+}
+
 /// Delete в 3D-окне убирает кости, тела и соединения, Shift+Delete — вершины; оба с вопросом, как в PMX Editor.
 #[test]
 fn delete_in_the_old_view_asks_first() {
@@ -3044,6 +3050,7 @@ fn the_old_layout_has_the_old_menus_tabs_and_keys() {
     }
     // Клавиши включают виды объектов независимо от вкладки: V вершины уже включены, B добавляет кости.
     let place = at(&harness, [0.0, 8.0, 0.0]);
+    in_view(&mut harness);
     harness.key_press(Key::B);
     harness.run();
     drag(&mut harness, place, place);
@@ -3146,8 +3153,13 @@ fn a_row_of_numbers_and_the_gizmo_have_menus() {
     // Правый щелчок по рукоятке у выбранной кости.
     harness.get_by_label("1 : голова").click();
     harness.run();
+    in_view(&mut harness);
     harness.key_press(Key::B);
     harness.run();
+    for row in ["0 : центр", "1 : голова"] {
+        harness.get_by_label(row).click();
+        harness.run();
+    }
     let ctx = harness.ctx.clone();
     // Выбор в списке ручку не показывает: она появляется по выбору в виде и по своей кнопке.
     for _ in 0..2 {
@@ -3227,9 +3239,9 @@ fn old_menu_actions_change_the_model() {
     assert_eq!(*pmx(&harness), kept);
     undo(&mut harness);
     assert!(pmx(&harness).vertices.iter().all(|v| v.edge_scale == 1.0));
-    // Версия и стёртая история.
+    // Версия — настройка записи, а не правка. Стёртая история.
     run(&mut harness, "Версия файла 2.1");
-    assert!((pmx(&harness).header.version - 2.1).abs() < 0.01);
+    assert_eq!(pmx(&harness).header.version, 2.0);
     run(&mut harness, "Стереть историю изменений…");
     harness.run();
     press(&mut harness, Role::Button, "Да");
@@ -3291,6 +3303,9 @@ fn the_old_form_edits_fields_at_every_letter() {
     assert_eq!(harness.state().selected(pmx_doc::ops::List::Bones), Some(0));
     undo(&mut harness);
     assert_eq!(pmx(&harness).bones[1].name, "голова");
+    assert_eq!(harness.state().selected(pmx_doc::ops::List::Bones), Some(1), "отмена показывает изменённую кость");
+    harness.get_by_label("0 : центр").click();
+    harness.run();
 
     // EN показывает английские имена и в поле, и в списке.
     harness.get_by_label("EN").click();
@@ -5037,6 +5052,7 @@ fn the_old_view_has_the_handle_modes_and_four_panes() {
     let fixture = Fixture::new("старая-ручка");
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
+    in_view(&mut harness);
     harness.key_press(Key::B);
     harness.run();
     let head = at(&harness, [0.0, 8.0, 0.0]);
@@ -5768,6 +5784,7 @@ fn legacy_second_window_has_its_own_view_and_shares_the_choice() {
     let fixture = Fixture::new("дополнительное");
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
+    in_view(&mut harness);
     harness.key_press(Key::F8);
     harness.run();
     assert!(harness.state().is_second_shown());
@@ -6090,6 +6107,7 @@ fn legacy_anchors_hold_weights_like_pmx_editor() {
     let fixture = Fixture::new("анкеры");
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
+    in_view(&mut harness);
     harness.key_press(Key::F10);
     harness.run();
     shot(&mut harness, "анкеры-пусто");

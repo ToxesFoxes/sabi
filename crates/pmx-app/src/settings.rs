@@ -331,6 +331,8 @@ const RECENT: usize = 12;
 pub struct Habits {
     /// При записи ставить наименьшую подходящую версию и убирать пустые дополнительные UV.
     pub fits_version: bool,
+    /// Выбранная вместо этого версия: 2.1, а не 2.0.
+    pub newer_version: bool,
     pub fits_uv: bool,
     /// Архив: очищать при открытии модели, класть в него открытую, возвращать вместе с файлом.
     pub archive_fresh: bool,
@@ -372,6 +374,7 @@ impl Default for Habits {
     fn default() -> Self {
         Self {
             fits_version: true,
+            newer_version: false,
             fits_uv: true,
             archive_fresh: true,
             archive_auto: true,
@@ -465,6 +468,10 @@ pub struct Settings {
     pub lists_right: bool,
     pub mouse: Mouse,
     pub habits: Habits,
+    /// Записанные отметки меню и слежение за текстурами, пока прежний вид работает со своими: PMX Editor
+    /// начинает каждый запуск с обычных, а новый вид свои помнит.
+    #[serde(skip)]
+    pub kept: Option<(Habits, bool)>,
     pub display: Display,
     /// То же для прежнего вида — только до закрытия программы: пишется лишь то, что сохранили в `old_show`.
     /// Прежние сборки писали его сами, и `load` ещё читает их файлы.
@@ -548,6 +555,7 @@ impl Default for Settings {
             lists_right: false,
             mouse: Mouse::default(),
             habits: Habits::default(),
+            kept: None,
             display: Display::default(),
             old_display: Display::classic(),
             old_show: None,
@@ -610,8 +618,31 @@ impl Settings {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let less = self.guide_forget.then(|| Self { guide_sets: Vec::new(), ..self.clone() });
-        std::fs::write(path, serde_json::to_vec_pretty(less.as_ref().unwrap_or(self)).map_err(std::io::Error::other)?)
+        let mut written = self.clone();
+        if self.guide_forget {
+            written.guide_sets.clear();
+        }
+        written.return_kept();
+        std::fs::write(path, serde_json::to_vec_pretty(&written).map_err(std::io::Error::other)?)
+    }
+
+    /// Программа запущена в прежнем виде: отметки его меню — обычные, а окно знакомства ему не нужно.
+    pub fn start_old(&mut self) {
+        let habits = std::mem::take(&mut self.habits);
+        self.kept = Some((habits, std::mem::replace(&mut self.watch_textures, false)));
+        self.welcomed = true;
+    }
+
+    /// Вернуть отметки, с которыми прежний вид начинал.
+    pub fn return_kept(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            (self.habits, self.watch_textures) = kept;
+        }
+    }
+
+    /// Спрашивать ли о новой версии самой: PMX Editor при запуске этого не делал.
+    pub fn asks_for_updates(&self) -> bool {
+        self.check_updates && self.layout != Layout::Legacy
     }
 
     /// Показаны ли морфы группами: в виде старого редактора списки идут только по номерам.
@@ -649,6 +680,12 @@ mod tests {
         assert_eq!(home(&base), base.join("Sabi"));
         assert!(base.join("Sabi/history/точка").exists() && base.join("PMX Rusted").exists());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_old_look_does_not_look_for_updates_itself() {
+        let asks = |layout| Settings { layout, check_updates: true, ..Settings::default() }.asks_for_updates();
+        assert!(!asks(Layout::Legacy) && asks(Settings::default().layout));
     }
 
     #[test]

@@ -26,6 +26,11 @@ impl Pmx {
         read::read(data)
     }
 
+    /// Разобрать повреждённый файл: модель, прочитанная до первой ошибки, и сама ошибка.
+    pub fn from_bytes_partly(data: &[u8]) -> (Self, Option<ReadError>) {
+        read::read_partly(data)
+    }
+
     /// Записать в память с настройками по умолчанию: версия и размеры индексов
     /// сохраняются, поэтому корректный файл воспроизводится байт в байт.
     pub fn to_bytes(&self) -> Result<Vec<u8>, WriteError> {

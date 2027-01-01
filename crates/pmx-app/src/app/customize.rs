@@ -19,6 +19,8 @@ pub(super) enum Scope {
     Any,
     View,
     Lists,
+    /// 3D-окно прежнего вида. Новому виду с клавишами старого редактора окон не делить: там действует всюду.
+    Window,
 }
 
 impl Scope {
@@ -46,6 +48,7 @@ impl KeyMap {
             (KeySet::PmxEditor | KeySet::ByLayout, Layout::Legacy) => legacy::OWN_KEYS,
             _ => &[],
         };
+        let window = if settings.layout == Layout::Legacy { Scope::View } else { Scope::Any };
         let mut wanted: Vec<(u8, &'static Command, String, Scope)> = COMMANDS
             .iter()
             .map(|c| {
@@ -54,6 +57,7 @@ impl KeyMap {
                 }
                 let old = set.iter().chain(own).find(|(title, ..)| *title == c.title);
                 match old {
+                    Some((_, keys, Scope::Window)) => (1, c, (*keys).to_owned(), window),
                     Some((_, keys, scope)) => (1, c, (*keys).to_owned(), *scope),
                     None => (2, c, c.keys.to_owned(), Scope::Any),
                 }
@@ -489,6 +493,13 @@ mod tests {
             map.active(view).into_iter().filter(|(_, m, k)| (*m, *k) == wanted).map(|(c, ..)| c.title).collect::<Vec<_>>()
         };
         assert_eq!((run(false), run(true)), (vec!["Создать"], vec!["Оставить ближние к камере"]));
+        // Буквы, цифры и F1–F12 в главном окне старого редактора ничего не делали.
+        for keys in ["V", "1", "F1", "F9", "Shift+Delete", "Ctrl+1", "Ctrl+K"] {
+            let wanted = parse_keys(keys).unwrap();
+            let found = |map: &KeyMap, view| map.active(view).iter().any(|(_, m, k)| (*m, *k) == wanted);
+            let modern = KeyMap::new(&Settings { layout: Layout::New, key_set: KeySet::PmxEditor, ..settings.clone() });
+            assert_eq!([found(&map, false), found(&map, true), found(&modern, false)], [false, true, true], "{keys}");
+        }
         // Клавиши, которых у старого редактора не было, новому виду остаются.
         let modern = Settings { layout: Layout::New, key_set: KeySet::PmxEditor, ..settings.clone() };
         assert_eq!(KeyMap::new(&modern).of("Снять выбор"), "Escape");

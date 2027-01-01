@@ -182,7 +182,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Edit, P::Core, "Удалить выбранное", "Строки списка, а в 3D-виде — выбранные вершины или грани", "Delete", when::model, |a, _| a.remove_selected()),
     c(M::Edit, P::Exchange, "Копировать строки", "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель", "", App::can_copy_rows, |a, x| a.copy_rows_to_clipboard(x)).below(),
     c(M::Edit, P::Exchange, "Вставить строки", "Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец", "", |a| a.model.is_some() && (a.tab.list().is_some() || a.tab == Tab::Vertices), |_, x| x.send_viewport_cmd(egui::ViewportCommand::RequestPaste)),
-    c(M::Edit, P::Core, "Теги модели…", "Данные вида <имя>…</имя> в комментарии и заметках материалов", "", when::model, |a, _| a.open_tags()).below(),
+    c(M::Edit, P::Core, "Теги модели…", "Данные вида <имя>…</имя> в комментарии и заметках материалов", "", when::model, |a, _| a.open_tags()).below().switch(|a| a.legacy() && a.tag_rows.is_some()),
     c(M::Edit, P::Core, "Настройки…", "Язык, тема, масштаб, запасные копии, части программы", "Ctrl+Comma", when::always, |a, _| a.windows.settings = true).below(),
     c(M::Edit, P::Core, "Настройка интерфейса…", "Вид как в старом PMX Editor или новый, кнопки, клавиши, поведение мыши", "", when::always, |a, _| a.customize.open = true),
 
@@ -191,7 +191,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Select, P::Core, "Снять выбор", "Ничего не выбрано", "Escape", when::model, |a, _| a.choose_none()),
     c(M::Select, P::Mesh, "Обратить выбор вершин", "Выбранные вершины становятся невыбранными и наоборот", "Ctrl+I", when::model, |a, _| if a.legacy() { a.invert_choice() } else { a.choose_vertices(|m| (0..m.vertex_selection.len()).filter(|v| !m.vertex_selection[*v]).collect()) }),
     c(M::Select, P::Mesh, "Вернуть прежний выбор", "Вершины, выбранные до последнего изменения выбора", "", when::model, |a, _| a.restore_selection()),
-    c(M::Select, P::Core, "Показать в списке", "Прокрутить список к выбранной строке", "", when::model, |a, _| { a.filter.clear(); a.reveal = true; }),
+    c(M::Select, P::Core, "Показать в списке", "Прокрутить список к выбранной строке", "", when::model, |a, _| { a.filter.clear(); a.reveal = true; a.bring_choice(); }),
     c(M::Select, P::Mesh, "Расширить выбор", "Добавить соседние вершины по граням", "Ctrl+Plus", when::vertices, |a, _| a.choose_vertices(|m| shape::grow(m.doc.pmx(), &m.selected_vertices()))).below(),
     c(M::Select, P::Mesh, "Сузить выбор", "Убрать вершины по краю выбранного", "Ctrl+Minus", when::vertices, |a, _| a.choose_vertices(|m| shape::shrink(m.doc.pmx(), &m.selected_vertices()))),
     c(M::Select, P::Mesh, "Связанный кусок", "Все вершины куска сетки, которого касается выбор", "L", when::vertices, |a, _| a.choose_vertices(|m| shape::linked(m.doc.pmx(), &m.selected_vertices()))),
@@ -397,11 +397,14 @@ pub(crate) const COMMANDS: &[Command] = &[
     // ── Старые меню ──
     c(M::Classic, P::Poses, "Проигрыватель движений: подчинённый", "Движения VMD на копии открытой модели", "", when::model, |a, _| a.show_player(true)),
     c(M::Classic, P::Poses, "Проигрыватель движений: независимый", "Движения VMD; модель можно открыть и другую", "", when::model, |a, _| a.show_player(false)),
-    c(M::Classic, P::Core, "3D-окно", "Показать окно с моделью", "", when::always, |a, x| a.show_view_window(x)),
+    c(M::Classic, P::Core, "3D-окно", "Показать окно с моделью", "", when::always, |a, x| a.switch_view_window(x)).switch(|a| a.legacy() && a.is_view_apart()),
     c(M::Classic, P::Exchange, "Импорт…", "Взять из файла всю модель, только вершины или только развёртку", "", when::model, |a, _| a.import_dialog()),
     c(M::Classic, P::Exchange, "Экспорт…", "Записать модель в X, PMD, OBJ или PMX другого размера", "", when::model, |a, _| a.port_export_dialog()),
-    c(M::Classic, P::Core, "Версия файла 2.0", "Записывать модель как PMX 2.0", "", when::model, |a, _| a.set_version(2.0)).switch(|a| !a.settings.habits.fits_version && a.document().is_some_and(|d| d.pmx().header.version < 2.05)),
-    c(M::Classic, P::Core, "Версия файла 2.1", "Записывать модель как PMX 2.1: мягкие тела и QDEF; MMD такие файлы не открывает", "", when::model, |a, _| a.set_version(2.1)).switch(|a| !a.settings.habits.fits_version && a.document().is_some_and(|d| d.pmx().header.version > 2.05)),
+    c(M::Classic, P::Exchange, "Копировать модель в CSV", "Вся модель текстом CSV — в буфер обмена", "", when::model, |a, x| a.copy_model_csv(x)),
+    c(M::Classic, P::Exchange, "Вставить модель из CSV", "Строки CSV из буфера обмена — во все списки модели: одноимённые объекты заменяются, новые встают в конец", "", when::model, |a, x| a.classic.ask_model(x)),
+    c(M::Classic, P::Core, "Версия файла: автовыбор", "При записи ставить наименьшую подходящую версию", "", App::legacy, |a, _| a.auto_version()).switch(|a| a.settings.habits.fits_version),
+    c(M::Classic, P::Core, "Версия файла 2.0", "Записывать модель как PMX 2.0", "", when::model, |a, _| a.set_version(2.0)).switch(|a| a.version_chosen(false)),
+    c(M::Classic, P::Core, "Версия файла 2.1", "Записывать модель как PMX 2.1: мягкие тела и QDEF; MMD такие файлы не открывает", "", when::model, |a, _| a.set_version(2.1)).switch(|a| a.version_chosen(true)),
     c(M::Classic, P::Core, "Архив…", "Копии модели, отложенные за этот запуск программы", "", when::model, |a, _| a.show_archive()),
     c(M::Classic, P::Core, "Отложить в архив", "Запомнить модель такой, какая она сейчас", "", when::model, |a, _| { a.archive_push(); a.say(t!("Копия модели отложена в архив")); }),
     c(M::Classic, P::Core, "Стереть историю изменений…", "Освободить память: отменить уже сделанное будет нельзя", "", when::model, |a, x| if a.legacy() { a.ask_edit(super::asks::Ask::ClearUndo, x) } else { a.classic.clearing = true }),
@@ -958,6 +961,10 @@ impl App {
     }
 
     fn open_tags(&mut self) {
+        // В прежнем виде тот же пункт меню окно и прячет.
+        if self.legacy() && self.tag_rows.take().is_some() {
+            return;
+        }
         let Some(model) = &self.model else { return };
         self.tag_rows = Some(tags::list(&model.doc.pmx().info.comment_en));
     }

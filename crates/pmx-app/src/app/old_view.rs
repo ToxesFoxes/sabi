@@ -486,9 +486,14 @@ impl App {
             self.old.leader = Some(pane);
             return;
         }
+        self.camera_home();
+    }
+
+    /// Поставить камеру в исходное положение, что бы ей ни запретили. Перспектива остаётся какой была.
+    pub(super) fn camera_home(&mut self) {
         let flat = self.camera.is_flat();
         self.camera = self.old.home.unwrap_or_else(|| classic_camera(flat));
-        self.camera.set_flat_classic(flat, fov);
+        self.camera.set_flat_classic(flat, self.settings.show().fov);
     }
 
     /// Клавиши цифрового блока: виды спереди, сбоку, сверху и снизу.

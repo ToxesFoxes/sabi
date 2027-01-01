@@ -19,6 +19,8 @@ struct Reader<'a> {
     section: Section,
     item: Option<usize>,
     warnings: Vec<Warning>,
+    /// Из обрезанного файла берётся всё, что в нём есть, а не только целые списки.
+    partly: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -563,22 +565,40 @@ impl<'a> Reader<'a> {
     }
 
     /// Прочитать список: счётчик, затем элементы; номер элемента попадает в ошибки.
-    fn list<T>(&mut self, section: Section, min_item: usize, mut f: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+    /// Элементы, прочитанные до ошибки, остаются в `out`.
+    fn list<T>(&mut self, out: &mut Vec<T>, section: Section, min_item: usize, mut f: impl FnMut(&mut Self) -> Res<T>) -> Res<()> {
         self.section = section;
         self.item = None;
-        let n = self.count(min_item)?;
-        let mut out = Vec::with_capacity(n);
+        let n = match self.count(min_item) {
+            Err(ReadError { kind: ReadErrorKind::CountTooLarge { count, .. }, .. }) if self.partly => count,
+            counted => counted?,
+        };
+        out.reserve(n.min(self.remaining() / min_item.max(1)));
         for i in 0..n {
             self.item = Some(i);
             out.push(f(self)?);
         }
         self.item = None;
-        Ok(out)
+        Ok(())
     }
 }
 
 pub(super) fn read(data: &[u8]) -> Res<(Pmx, Vec<Warning>)> {
-    let mut r = Reader {
+    let mut pmx = Pmx::default();
+    let mut r = reader(data, false);
+    fill(&mut r, &mut pmx)?;
+    Ok((pmx, r.warnings))
+}
+
+/// Прочитать сколько получится: модель до первой ошибки и сама ошибка.
+pub(super) fn read_partly(data: &[u8]) -> (Pmx, Option<ReadError>) {
+    let mut pmx = Pmx::default();
+    let error = fill(&mut reader(data, true), &mut pmx).err();
+    (pmx, error)
+}
+
+fn reader(data: &[u8], partly: bool) -> Reader<'_> {
+    Reader {
         data,
         pos: 0,
         encoding: Encoding::Utf16Le,
@@ -587,50 +607,39 @@ pub(super) fn read(data: &[u8]) -> Res<(Pmx, Vec<Warning>)> {
         section: Section::Header,
         item: None,
         warnings: Vec::new(),
-    };
+        partly,
+    }
+}
 
-    let header = r.header()?;
+fn fill(r: &mut Reader<'_>, pmx: &mut Pmx) -> Res<()> {
+    pmx.header = r.header()?;
     r.section = Section::ModelInfo;
-    let info = r.model_info()?;
+    pmx.info = r.model_info()?;
 
-    let uv_count = header.additional_uv_count as usize;
+    let uv_count = pmx.header.additional_uv_count as usize;
     let bs = r.sizes.bone.bytes();
     let ts = r.sizes.texture.bytes();
     let rs = r.sizes.rigid_body.bytes();
 
-    let vertices = r.list(Section::Vertices, 32 + 16 * uv_count + 1 + bs + 4, |r| r.vertex(uv_count))?;
-    let faces = r.list(Section::Faces, r.sizes.vertex.bytes(), |r| r.vertex_index())?;
-    let textures = r.list(Section::Textures, 4, |r| r.text())?;
-    let materials = r.list(Section::Materials, 4 * 3 + 65 + 2 * ts + 3 + 4, |r| r.material())?;
-    let bones = r.list(Section::Bones, 4 * 2 + 12 + bs + 4 + 2 + bs, |r| r.bone())?;
-    let morphs = r.list(Section::Morphs, 4 * 2 + 2 + 4, |r| r.morph())?;
-    let display_frames = r.list(Section::DisplayFrames, 4 * 2 + 1 + 4, |r| r.display_frame())?;
-    let rigid_bodies = r.list(Section::RigidBodies, 4 * 2 + bs + 4 + 36 + 20 + 1, |r| r.rigid_body())?;
-    let joints = r.list(Section::Joints, 4 * 2 + 1 + 2 * rs + 96, |r| r.joint())?;
-    let soft_bodies = if header.is_v21() { r.list(Section::SoftBodies, 4 * 2 + 100, |r| r.soft_body())? } else { Vec::new() };
+    r.list(&mut pmx.vertices, Section::Vertices, 32 + 16 * uv_count + 1 + bs + 4, |r| r.vertex(uv_count))?;
+    r.list(&mut pmx.faces, Section::Faces, r.sizes.vertex.bytes(), |r| r.vertex_index())?;
+    r.list(&mut pmx.textures, Section::Textures, 4, |r| r.text())?;
+    r.list(&mut pmx.materials, Section::Materials, 4 * 3 + 65 + 2 * ts + 3 + 4, |r| r.material())?;
+    r.list(&mut pmx.bones, Section::Bones, 4 * 2 + 12 + bs + 4 + 2 + bs, |r| r.bone())?;
+    r.list(&mut pmx.morphs, Section::Morphs, 4 * 2 + 2 + 4, |r| r.morph())?;
+    r.list(&mut pmx.display_frames, Section::DisplayFrames, 4 * 2 + 1 + 4, |r| r.display_frame())?;
+    r.list(&mut pmx.rigid_bodies, Section::RigidBodies, 4 * 2 + bs + 4 + 36 + 20 + 1, |r| r.rigid_body())?;
+    r.list(&mut pmx.joints, Section::Joints, 4 * 2 + 1 + 2 * rs + 96, |r| r.joint())?;
+    if pmx.header.is_v21() {
+        r.list(&mut pmx.soft_bodies, Section::SoftBodies, 4 * 2 + 100, |r| r.soft_body())?;
+    }
 
     r.section = Section::Trailer;
     r.item = None;
-    let trailing = r.data[r.pos..].to_vec();
-    if !trailing.is_empty() {
-        r.warn_at(r.pos, format!("после данных модели осталось {} байт, они сохранены как есть", trailing.len()));
+    pmx.trailing = r.data[r.pos..].to_vec();
+    if !pmx.trailing.is_empty() {
+        r.warn_at(r.pos, format!("после данных модели осталось {} байт, они сохранены как есть", pmx.trailing.len()));
     }
-
-    let pmx = Pmx {
-        header,
-        info,
-        vertices,
-        faces,
-        textures,
-        materials,
-        bones,
-        morphs,
-        display_frames,
-        rigid_bodies,
-        joints,
-        soft_bodies,
-        trailing,
-    };
 
     if !pmx.header.is_v21() {
         let f = pmx.v21_features();
@@ -645,5 +654,5 @@ pub(super) fn read(data: &[u8]) -> Res<(Pmx, Vec<Warning>)> {
         }
     }
 
-    Ok((pmx, r.warnings))
+    Ok(())
 }

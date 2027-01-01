@@ -501,6 +501,11 @@ impl OpenModel {
         self.doc.path().or(Some(&self.source)).and_then(Path::parent).map_or_else(|| PathBuf::from("."), Path::to_owned)
     }
 
+    /// Файл, из которого модель: в отличие от `doc.path()`, он есть и у PMD с X. У новой модели его нет.
+    pub(crate) fn file(&self) -> Option<&Path> {
+        self.doc.path().or_else(|| (!self.fresh).then_some(self.source.as_path()))
+    }
+
     /// Имя для заголовка окна и сообщений.
     pub fn display_name(&self) -> String {
         match self.doc.path() {
@@ -693,6 +698,8 @@ pub struct App {
     entered_text: String,
     /// Вместе с материалами в CSV пишутся и их грани.
     faces_in_csv: bool,
+    /// С тем, что списки вершин и граней замедлят работу, уже согласились.
+    slow_agreed: bool,
     /// Импорт и экспорт прежнего вида.
     port: form::port::Port,
     /// 3D-окно прежнего вида открыто, где было главное и что сохраняли в этом запуске.
@@ -848,10 +855,12 @@ impl App {
         if app.legacy() {
             app.open_look();
             app.show_bones |= show_bones;
+            app.settings.start_old();
         }
         // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.
+        // Тому, кто уже работает в прежнем виде, выбирать нечего: у PMX Editor такого окна нет.
         app.windows.welcome = app.settings_path.is_some() && !app.settings.welcomed;
-        if app.settings.check_updates && app.screenshot.is_none() {
+        if app.settings.asks_for_updates() && app.screenshot.is_none() {
             app.check_updates(false, &cc.egui_ctx);
         }
         if app.settings_path.is_some() {
@@ -905,6 +914,7 @@ impl App {
             messages: Default::default(),
             entered_text: String::new(),
             faces_in_csv: false,
+            slow_agreed: false,
             port: Default::default(),
             view_shown: true,
             bounds: [screen::VIEW_SIZE, second::SIZE, stage::SIZE].map(links::Bounds::new),
@@ -1075,6 +1085,11 @@ impl App {
         self.messages.front().map(|m| m.text())
     }
 
+    /// Его заголовок и значок.
+    pub fn asked_as(&self) -> Option<(&'static str, sabi_ui::native::Sign)> {
+        self.messages.front().map(|m| m.manner())
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -1112,6 +1127,10 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Первый кадр уже на экране.
+        if ctx.cumulative_frame_nr() > 0 {
+            sabi_ui::splash::close();
+        }
         self.follow_windows(&ctx);
         self.poll_loading();
         self.poll_bridge(&ctx);
@@ -1139,7 +1158,7 @@ impl eframe::App for App {
         if self.docked() {
             // 3D-вид уже показан своей панелью.
         } else if !self.settings.one_window && self.legacy() {
-            if self.view_shown && self.settings.welcomed {
+            if self.view_shown && !self.windows.welcome {
                 self.view_window(&ctx);
             } else {
                 self.bounds[0].hide();

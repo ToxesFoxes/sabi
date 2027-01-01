@@ -211,7 +211,7 @@ impl App {
     pub fn undo(&mut self) {
         self.keep_pose();
         if !self.is_posing() || self.model_is_newer() {
-            return self.undo_model();
+            return self.undo_here();
         }
         let Some(mut step) = self.pose_history.undo.pop() else { return };
         // Запись позы могли уже отменить вне режима: тогда модель не трогается.
@@ -227,13 +227,13 @@ impl App {
     pub fn redo(&mut self) {
         self.keep_pose();
         if !self.is_posing() {
-            return self.redo_model();
+            return self.redo_here();
         }
         let steps = self.document().map_or(0, Document::undo_steps);
         let next = self.document().and_then(Document::redo_label).map(str::to_owned);
         let ours = self.pose_history.redo.last().is_some_and(|step| steps >= step.redone_from() || next.is_none());
         if !ours {
-            return self.redo_model();
+            return self.redo_here();
         }
         let Some(mut step) = self.pose_history.redo.pop() else { return };
         if step.baked && steps + 1 == step.model_steps && next.as_deref() == Some(BAKE) {

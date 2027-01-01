@@ -1,7 +1,13 @@
 //! Файлы: открытие, сохранение, импорт и экспорт, буфер обмена.
 
 use super::*;
-use mmd_format::pmx::{V21Features, VersionPolicy, WriteOptions};
+use mmd_format::pmx::{VersionPolicy, WriteOptions};
+use sabi_ui::native::Sign;
+
+/// Запасная копия рядом с самой моделью.
+fn beside(model: &Path) -> PathBuf {
+    model.with_extension("autosave.pmx")
+}
 
 impl App {
     pub(super) fn dialog_here(&self) -> sabi_ui::files::FileDialog {
@@ -10,6 +16,13 @@ impl App {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,
         }
+    }
+
+    /// То же, но файл открытой модели в окне уже выбран, если он ещё есть.
+    pub(super) fn dialog_at_file(&self) -> sabi_ui::files::FileDialog {
+        let file = self.model.as_ref().and_then(OpenModel::file).filter(|f| f.is_file());
+        let dialog = self.dialog_here();
+        file.map_or(dialog.clone(), |f| dialog.set_file_name(file_name(f)))
     }
 
     pub(super) fn append_dialog(&mut self) {
@@ -73,7 +86,8 @@ impl App {
             Ok(()) => {
                 self.error = None;
                 self.say(t!("Записано: {}", file_name(path)));
-                if !notes.is_empty() {
+                // Старый редактор о потерях молчал.
+                if !notes.is_empty() && !self.legacy() {
                     notes.insert(0, t!("В этот формат поместилось не всё:").to_owned());
                     self.clean_report = Some((file_name(path), notes, false));
                 }
@@ -136,14 +150,32 @@ impl App {
             return;
         }
         self.autosaved_at = Instant::now();
+        self.write_spare_copy();
+    }
+
+    /// Записать запасную копию сейчас, если с прошлого раза что-то изменилось.
+    pub fn write_spare_copy(&mut self) {
         let Some(model) = self.model.as_ref().filter(|m| m.doc.is_dirty() && m.doc.revision() != self.autosaved_revision) else { return };
-        let beside = model.doc.path().map(|p| p.with_extension("autosave.pmx"));
-        let Some(path) = beside.or_else(|| self.spare_copy_path()) else { return };
+        // Прежний вид рядом с моделью ничего своего не кладёт: её копия лежит в папке настроек.
+        let own = model.doc.path().and_then(|p| if self.legacy() { self.spare_copy_of(p) } else { Some(beside(p)) });
+        let Some(path) = own.or_else(|| self.spare_copy_path()) else { return };
         self.autosaved_revision = model.doc.revision();
         // Запись идёт в отдельном потоке: у тяжёлой модели она заметна.
         let pmx = model.doc.pmx().clone();
         let target = path.clone();
-        self.spare_copy = Some((path, Some(std::thread::spawn(move || drop(pmx.save_with(target, &WriteOptions::ENOUGH))))));
+        self.spare_copy = Some((
+            path,
+            Some(std::thread::spawn(move || {
+                let _ = target.parent().map(std::fs::create_dir_all);
+                drop(pmx.save_with(target, &WriteOptions::ENOUGH));
+            })),
+        ));
+    }
+
+    /// Запасная копия этой модели в папке настроек.
+    fn spare_copy_of(&self, model: &Path) -> Option<PathBuf> {
+        let name = format!("{}.autosave.pmx", pmx_doc::points::name_of(model));
+        Some(self.settings_path.as_ref()?.parent()?.join("spare").join(name))
     }
 
     /// Где лежит запасная копия модели, которую ещё ни разу не сохраняли.
@@ -160,12 +192,14 @@ impl App {
         let _ = std::fs::remove_file(path);
     }
 
-    /// После сбоя рядом с моделью остаётся копия новее её самой: предложить вернуть правки.
+    /// После сбоя рядом с моделью или в папке настроек остаётся копия новее её самой: предложить вернуть правки.
     fn look_for_spare_copy(&mut self) {
         let modified = crate::thumbs::modified;
         self.recovery = self.document().and_then(|d| d.path()).and_then(|path| {
-            let copy = path.with_extension("autosave.pmx");
-            (modified(&copy)? > modified(path)?).then_some(copy)
+            let opened = modified(path)?;
+            let copies = [Some(beside(path)), self.spare_copy_of(path)].into_iter().flatten();
+            let newer = copies.filter_map(|copy| Some((modified(&copy)?, copy))).filter(|(at, _)| *at > opened);
+            newer.max_by_key(|(at, _)| *at).map(|(_, copy)| copy)
         });
     }
 
@@ -182,11 +216,32 @@ impl App {
         }
     }
 
+    /// Вернуть правки из найденной копии или удалить её.
+    fn answer_recovery(&mut self, restore: bool) {
+        if restore {
+            return self.restore_spare_copy();
+        }
+        self.spare_copy = self.recovery.take().map(|path| (path, None));
+        self.drop_spare_copy();
+    }
+
     /// Вопрос о запасной копии и выбор модели из архива.
     pub(super) fn opening_ui(&mut self, ctx: &egui::Context) {
         let window =
             |title| crate::pane::Window::new(title).collapsible(false).resizable(false).default_pos([460.0, 90.0]).default_width(420.0);
-        if self.recovery.is_some() {
+        if self.recovery.is_some() && self.legacy() {
+            // В прежнем виде это такой же вопрос, как остальные. Пока на него не ответили, копия цела.
+            if self.messages.is_empty() {
+                let question = t!(
+                    "Есть запасная копия этой модели новее файла: похоже, в прошлый раз правки не успели сохранить. Вернуть их?\n※ После ответа «Нет» копия будет удалена."
+                );
+                let asked = self.recovery.take();
+                self.choose(question, move |a, yes| {
+                    a.recovery = asked;
+                    a.answer_recovery(yes);
+                });
+            }
+        } else if self.recovery.is_some() {
             let (mut open, mut restore, mut remove) = (true, false, false);
             window(t!("Есть запасная копия")).open(&mut open).show(ctx, |ui| {
                 ui.label(t!("Рядом с моделью лежит запасная копия новее неё: похоже, в прошлый раз правки не успели сохранить."));
@@ -196,11 +251,8 @@ impl App {
                     remove = ui.button(t!("Удалить копию")).clicked();
                 });
             });
-            if restore {
-                self.restore_spare_copy();
-            } else if remove {
-                self.spare_copy = self.recovery.take().map(|path| (path, None));
-                self.drop_spare_copy();
+            if restore || remove {
+                self.answer_recovery(restore);
             } else if !open {
                 self.recovery = None;
             }
@@ -280,7 +332,7 @@ impl App {
             Pending::Open(path) => self.open(path, ctx),
             Pending::OldImport { module, class, file } => self.old_import(&module, &class, &file),
             Pending::OpenDialog => {
-                let mut dialog = sabi_ui::files::FileDialog::new()
+                let mut dialog = if self.legacy() { self.dialog_at_file() } else { sabi_ui::files::FileDialog::new() }
                     .add_filter(t!("Модели"), &["pmx", "pmd", "x", "obj", "fbx", "glb", "gltf", "vrm", "zip"])
                     .add_filter(t!("Все файлы"), &["*"]);
                 if let Some(dir) = self.document().and_then(|d| d.path()).and_then(Path::parent) {
@@ -316,7 +368,10 @@ impl App {
         if let Some(dir) = suggested.parent() {
             dialog = dialog.set_directory(dir);
         }
-        dialog = dialog.set_file_name(file_name(&suggested));
+        // У новой модели имени ещё нет, и старый редактор его не придумывал.
+        if !self.legacy() || model.file().is_some() {
+            dialog = dialog.set_file_name(file_name(&suggested));
+        }
         match dialog.save_file() {
             Some(path) => self.save_as(path),
             None => false,
@@ -326,14 +381,19 @@ impl App {
     /// Сохранить в указанный файл.
     pub fn save_as(&mut self, path: PathBuf) -> bool {
         self.fit_format();
-        if !self.flattens() {
+        let losses = self.losses();
+        if losses.is_empty() {
             return self.finish_save(path, VersionPolicy::Keep);
         }
         // Старый редактор переспрашивал, прежде чем потерять то, чего в 2.0 нет.
-        let question = t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4");
-        self.choose(question, move |app, yes| {
+        let question = format!("{}\n\n{}", t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?"), losses.join("\n"));
+        self.choose_as(t!("Предупреждение"), question, move |app, yes| {
             if !yes {
-                app.result(t!("Модель будет сохранена как PMX 2.1."));
+                if let Some(model) = &mut app.model {
+                    let count = model.doc.pmx().header.additional_uv_count;
+                    model.doc.set_format(2.1, count);
+                }
+                app.tell_as(t!("Подтверждение"), Sign::None, t!("Модель будет сохранена как PMX 2.1."));
             }
             app.finish_save(path, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
         });
@@ -346,11 +406,17 @@ impl App {
         self.save_as(path)
     }
 
-    /// Просят записать в 2.0 модель, у которой из 2.1 только QDEF.
-    fn flattens(&self) -> bool {
-        let Some(p) = self.document().map(Document::pmx).filter(|_| self.legacy()) else { return false };
+    /// Чего модель лишится в файле 2.0 — строками вопроса.
+    fn losses(&self) -> Vec<&'static str> {
+        let Some(p) = self.document().map(Document::pmx).filter(|p| self.legacy() && p.header.version < 2.05) else { return Vec::new() };
         let found = p.v21_features();
-        p.header.version < 2.05 && found.qdef_vertices > 0 && V21Features { qdef_vertices: 0, ..found }.required_version() < 2.05
+        let lines = [
+            (found.qdef_vertices, t!("Вес вершин: QDEF -> BDEF4")),
+            (found.flip_morphs + found.impulse_morphs, t!("Морф : Удалить")),
+            (found.extended_joints, t!("Joint : расширенный Joint -> обычный Joint (6DOF с пружиной)")),
+            (found.soft_bodies, t!("SoftBody : Удалить")),
+        ];
+        lines.into_iter().filter(|(count, _)| *count > 0).map(|(_, line)| line).collect()
     }
 
     fn finish_save(&mut self, path: PathBuf, version: VersionPolicy) -> bool {
@@ -458,20 +524,48 @@ impl App {
 
     /// Применить файл CSV к открытой модели: одноимённое заменяется, новое добавляется.
     pub fn import_csv(&mut self, path: PathBuf) {
+        self.import_tables(vec![path]);
+    }
+
+    /// Применить несколько файлов CSV подряд — одним шагом истории.
+    pub(super) fn import_tables(&mut self, paths: Vec<PathBuf>) {
         let Some(model) = &mut self.model else {
             self.error = Some(t!("Чтобы импортировать CSV, сначала откройте или создайте модель").to_owned());
             return;
         };
-        let text = match std::fs::read(&path) {
-            Ok(bytes) => csv::from_file_bytes(&bytes),
-            Err(e) => {
-                self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(&path), e));
-                return;
-            }
-        };
         self.error = None;
-        let report = model.doc.edit("Импорт из CSV", Sections::ALL, |p| csv::paste(p, &text, None));
-        self.notice = Some((t!("Импорт {}: {}", file_name(&path), report), Instant::now()));
+        let mut texts = Vec::new();
+        for path in paths {
+            match std::fs::read(&path) {
+                Ok(bytes) => texts.push((file_name(&path), csv::from_file_bytes(&bytes))),
+                Err(e) => self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(&path), e)),
+            }
+        }
+        if texts.is_empty() {
+            return;
+        }
+        let said: Vec<String> = model.doc.edit("Импорт из CSV", Sections::ALL, |p| {
+            texts.iter().map(|(name, text)| t!("Импорт {}: {}", name, csv::paste(p, text, None))).collect()
+        });
+        self.notice = Some((said.join("; "), Instant::now()));
+    }
+
+    /// Вся модель текстом CSV — в буфер обмена.
+    pub(super) fn copy_model_csv(&mut self, ctx: &egui::Context) {
+        if let Some(document) = self.document() {
+            ctx.copy_text(csv::model(document.pmx()));
+        }
+    }
+
+    /// CSV из буфера обмена — во все списки модели. `false` — вставляли не для этого.
+    pub(super) fn model_from(&mut self, text: &str) -> bool {
+        if !self.classic.takes_model() {
+            return false;
+        }
+        if let Some(report) = self.edit("Вставить из буфера", Sections::ALL, |p| csv::paste(p, text, None)) {
+            self.say(t!("Вставка: {}", report));
+        }
+        true
     }
 
     pub(super) fn csv_dialog(&self) -> sabi_ui::files::FileDialog {
@@ -501,8 +595,17 @@ impl App {
                 }
             }
             Ok(Outcome::Choice(models)) => self.choice = models,
-            Err(message) => self.error = Some(format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message))),
+            Err(message) => {
+                let message = format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message));
+                let Some(part) = crate::loader::read_part(&path).filter(|_| self.legacy()) else { return self.error = Some(message) };
+                self.ask_broken(move |a, yes| if yes { a.install_file(part, path) } else { a.error = Some(message) });
+            }
         }
+    }
+
+    /// Файл повреждён: открыть ли то, что из него прочиталось.
+    pub(super) fn ask_broken(&mut self, then: impl FnOnce(&mut App, bool) + 'static) {
+        self.choose(t!("Произошла ошибка при загрузке. Игнорировать?"), then);
     }
 
     pub(super) fn install(&mut self, loaded: Loaded) {
@@ -516,7 +619,8 @@ impl App {
         self.forget_object();
         self.form.guide.forget();
         self.form.forget_limits();
-        if self.model.as_ref().is_none_or(|m| m.source != path) {
+        // Старый редактор искал эффект рядом с моделью при каждом открытии.
+        if self.legacy() || self.model.as_ref().is_none_or(|m| m.source != path) {
             self.pick_effects((!fresh).then_some(&path));
         }
         self.effects.forget_textures();
@@ -558,8 +662,12 @@ impl App {
         });
         self.carry_mask();
         self.transform = None;
-        // Старый редактор камеру не двигал: модель видна оттуда, откуда смотрели.
+        // Старый редактор не подгонял камеру под модель, а ставил её в исходное положение.
+        // Новую модель он показывал оттуда, откуда смотрели.
         self.frame_model = !self.legacy();
+        if self.legacy() && !fresh && self.player.is_none() {
+            self.camera_home();
+        }
         self.old.handle.at = None;
         self.frames_with_model = 0;
         self.filter.clear();
@@ -578,7 +686,10 @@ impl App {
         self.begin_timeline();
         let beside = self.model.as_ref().filter(|m| !m.fresh).map(|m| m.source.clone());
         self.meet_anchors(beside.as_deref());
-        self.archive_opened();
+        self.forget_jump();
+        if !fresh {
+            self.archive_opened();
+        }
     }
 
     pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {
@@ -591,34 +702,34 @@ impl App {
 
     /// Создать пустую модель вместо открытой. На диске её нет, пока её не сохранят.
     pub fn new_model(&mut self) {
-        let mut blank = merge::blank();
-        if self.legacy() {
-            // У старого редактора новая модель без единой кости.
-            blank.bones.clear();
-            blank.info = Default::default();
-            blank.display_frames.iter_mut().for_each(|f| f.items.clear());
+        let mut blank = if self.legacy() { merge::cleared() } else { merge::blank() };
+        if self.legacy() && crate::i18n::is_russian() {
+            // Так кость новой модели зовётся в русском PMX Editor.
+            blank.bones[0].name = "Центр".to_owned();
         }
         self.install_new(blank, PathBuf::from(t!("Новая модель.pmx")));
     }
 
     /// Показать модель, которой ещё нет на диске. Её текстуры ищутся рядом с `path`.
     pub(super) fn install_new(&mut self, pmx: Pmx, path: PathBuf) {
+        self.install_read(pmx, path, ModelFormat::Pmx, true);
+    }
+
+    /// Показать модель, уже прочитанную из файла `path`, так же как её открыли бы из меню.
+    pub(super) fn install_file(&mut self, pmx: Pmx, path: PathBuf) {
+        let format = crate::loader::format_of(&path);
+        self.install_read(pmx, path, format, false);
+        self.look_for_spare_copy();
+    }
+
+    fn install_read(&mut self, pmx: Pmx, path: PathBuf, source_format: ModelFormat, fresh: bool) {
         let started = Instant::now();
         let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let prepared = pmx_render::prepare(&pmx, folder, &self.prepare_options());
         let issues = pmx::check(&pmx);
         self.loading = None;
         self.error = None;
-        self.install(Loaded {
-            path,
-            pmx,
-            prepared,
-            read_warnings: Vec::new(),
-            source_format: ModelFormat::Pmx,
-            fresh: true,
-            issues,
-            elapsed: started.elapsed(),
-        });
+        self.install(Loaded { path, pmx, prepared, read_warnings: Vec::new(), source_format, fresh, issues, elapsed: started.elapsed() });
     }
 
     /// Прочитать вторую модель и показать окно её добавления в открытую.

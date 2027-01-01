@@ -228,17 +228,22 @@ impl App {
         self.effects.on = true;
     }
 
-    /// Эффекты только что открытой модели, как в MME: назначения из `.emd`, иначе
+    /// Эффекты только что открытой модели. В новом виде — как в MME: назначения из `.emd`, иначе
     /// одноимённый `.fx` рядом с ней, иначе запомненные для всех моделей.
     pub(super) fn pick_effects(&mut self, model: Option<&PathBuf>) {
         if self.legacy() {
-            // Старый редактор не ищет эффектов рядом с моделью: один раз берёт стандартные настройки, а дальше — что выбрали.
+            // Старый редактор один раз берёт стандартные настройки, а дальше — что выбрали или что лежит рядом с моделью.
             if !std::mem::replace(&mut self.effects.fx.started, true)
                 && let Some(info) = self.settings.old_effect.clone()
             {
                 self.effects.fx.take(&info);
                 self.apply_fx();
                 self.effects.on &= info.enable;
+            }
+            let near = ["fx", "cfx"].iter().filter_map(|end| model.map(|m| m.with_extension(end)));
+            if let Some(own) = near.into_iter().find(|p| p.is_file()) {
+                self.effects.fx.choose(own);
+                self.apply_fx();
             }
             return;
         }
@@ -311,7 +316,7 @@ impl App {
     }
 
     /// Файлы назначенных эффектов.
-    pub(super) fn effect_files(&self) -> Vec<PathBuf> {
+    pub fn effect_files(&self) -> Vec<PathBuf> {
         self.effects.list.iter().map(|i| i.path.clone()).collect()
     }
 

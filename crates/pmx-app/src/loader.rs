@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use mmd_format::ModelFormat;
 use mmd_format::pmx::{self, Issue, Pmx};
 use pmx_render::{PrepareOptions, PreparedModel, prepare};
 
@@ -17,7 +18,7 @@ pub struct Loaded {
     /// Странности самого файла, замеченные при чтении.
     pub read_warnings: Vec<String>,
     /// В каком формате модель лежала на диске: всё, кроме PMX, переведено в него.
-    pub source_format: mmd_format::ModelFormat,
+    pub source_format: ModelFormat,
     /// Модель только что создана и на диске её ещё нет.
     pub fresh: bool,
     pub issues: Vec<Issue>,
@@ -79,18 +80,56 @@ fn unpack(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Имя модели, если файл — запасная копия.
-fn copy_of(path: &Path) -> Option<PathBuf> {
+pub fn copy_of(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?.strip_suffix(".autosave.pmx")?;
     Some(path.with_file_name(format!("{name}.pmx")))
+}
+
+/// Какого формата файл, судя по имени. Картинка и файл, который читал плагин, — не PMX: писать поверх них нельзя.
+pub fn format_of(path: &Path) -> ModelFormat {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "pmx" => ModelFormat::Pmx,
+        "pmd" => ModelFormat::Pmd,
+        "x" => ModelFormat::X,
+        "fbx" => ModelFormat::Fbx,
+        "glb" | "gltf" | "vrm" => ModelFormat::Gltf,
+        _ => ModelFormat::Obj,
+    }
 }
 
 /// Прочитать модель; с `plain` OBJ берётся без отражения и без грани, у которой нет материала.
 pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String> {
     if plain && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
         let pmx = mmd_format::obj_plain::load(pmx_doc::merge::cleared(), path)?;
-        return Ok(mmd_format::OpenedModel { pmx, format: mmd_format::ModelFormat::Obj, notes: Vec::new() });
+        return Ok(mmd_format::OpenedModel { pmx, format: ModelFormat::Obj, notes: Vec::new() });
     }
-    mmd_format::open_model(path).map_err(|e| e.to_string())
+    let mut opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
+    if plain && opened.format == ModelFormat::Pmd {
+        // Имена, которые материалам PMD давал старый редактор.
+        for (n, material) in opened.pmx.materials.iter_mut().enumerate() {
+            material.name = t!("Материалы{}", n + 1);
+        }
+    }
+    Ok(opened)
+}
+
+/// Что удаётся прочитать из повреждённого PMX. `None` — файл не PMX, недоступен или цел.
+pub fn read_part(path: &Path) -> Option<Pmx> {
+    if !path.extension()?.eq_ignore_ascii_case("pmx") {
+        return None;
+    }
+    let (mut pmx, error) = Pmx::from_bytes_partly(&std::fs::read(path).ok()?);
+    error?;
+    pmx.faces.truncate(pmx.faces.len() / 3 * 3);
+    if pmx.display_frames.is_empty() {
+        // Системные рамки у модели есть всегда.
+        pmx.display_frames = pmx_doc::merge::blank().display_frames;
+        if pmx.bones.is_empty() {
+            pmx.display_frames[0].items.clear();
+        }
+    }
+    Some(pmx)
 }
 
 fn load(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Loaded, String> {

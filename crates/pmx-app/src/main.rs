@@ -10,15 +10,8 @@ use pmx_app::{APP_NAME, App, Launch};
 fn main() -> eframe::Result {
     let mut launch = Launch { settings: Settings::default_path(), updates: pmx_app::update::Source::official(), ..Launch::default() };
     sabi_ui::color::use_system_window();
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--screenshot") => launch.screenshot = args.next().map(PathBuf::from),
-            Some("--tab") => launch.tab = args.next().and_then(|s| s.into_string().ok()),
-            Some("--bones") => launch.show_bones = true,
-            _ => launch.model = Some(PathBuf::from(arg)),
-        }
-    }
+    let legacy = launch.settings.as_deref().is_some_and(|p| Settings::load(p).layout == pmx_app::settings::Layout::Legacy);
+    launch.take_args(std::env::args_os().skip(1), legacy);
 
     if let Some(folder) = Settings::default_path().as_deref().and_then(std::path::Path::parent) {
         sabi_ui::crash::watch(&folder.join("reports"), "sabi", &pmx_app::version_line());
@@ -28,7 +21,12 @@ fn main() -> eframe::Result {
         pmx_effect::keep_compiled(PathBuf::from(folder).join("Sabi").join("effects"));
     }
     // Прежний вид открывается сразу окном PMX Editor, а не ужимается на глазах.
-    let legacy = launch.settings.as_deref().is_some_and(|p| Settings::load(p).layout == pmx_app::settings::Layout::Legacy);
+    if legacy
+        && launch.screenshot.is_none()
+        && let Ok(picture) = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/splash.png"))
+    {
+        sabi_ui::splash::show(picture.width, picture.height, &picture.rgba);
+    }
     let (size, least) = if legacy { (pmx_app::LEGACY_WINDOW, pmx_app::LEGACY_WINDOW) } else { ([1360.0, 860.0], [720.0, 480.0]) };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
