@@ -518,9 +518,12 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     }
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::ANCHOR_MENU, &can, &mut asked);
     (form.c.right, form.c.drag, form.c.bare) = (Right::Keep, Drag::Range(state.row.anchor()), true);
-    if let Some((n, modifiers)) = form.c.list(t!("Анкеры"), rect, &rows, Some(&mut menu)) {
-        pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
+    let picked = form.c.list(t!("Анкеры"), rect, &rows, Some(&mut menu));
+    if form.c.taken {
         state.focus = Focus::Rows;
+    }
+    if let Some((n, modifiers)) = picked {
+        pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
         let a = &b.anchors[n];
         state.anchor_body = usize::try_from(a.rigid_body).map_or(Some(0), |b| Some(b + 1));
         (state.anchor_vertex, state.anchor_near) = (a.vertex.to_string(), a.near);

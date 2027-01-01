@@ -1486,7 +1486,7 @@ impl App {
         if let (Some(list), Some(action)) = (list, action) {
             wishes.push(Wish::List(list, action));
         }
-        if picked.is_some() {
+        if picked.is_some() || form.c.taken {
             self.form.focus = Focus::Main;
         }
         wishes.append(&mut asked);
