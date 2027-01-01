@@ -56,8 +56,10 @@ impl App {
             f.label(12.0, 32.0, 109.0, t!("Эффект:"));
             let shown = fx.path.as_ref().map_or_else(|| STANDARD.to_owned(), |p| p.display().to_string());
             if let Some(typed) = f.line(t!("Файл эффекта"), 14.0, 47.0, 369.0 + wide, &shown) {
-                // Как и там, набранный путь берётся, только если такой файл есть.
-                fx.choose(PathBuf::from(typed.trim()));
+                // Есть ли такой файл, как и там, выяснится по OK.
+                let typed = typed.trim();
+                fx.choose(PathBuf::from(typed));
+                fx.path = (typed != STANDARD).then(|| typed.into());
             }
             let arrow = f.at(382.0 + wide, 47.0, 20.0, 20.0);
             let button = f.c.button(arrow, "▾", false, true);
@@ -109,12 +111,14 @@ impl App {
     }
 
     fn effect_do(&mut self, deed: Deed, ctx: &egui::Context) {
-        let xml = |dialog: sabi_ui::files::FileDialog| dialog.add_filter(t!("Файлы XML"), &["xml"]).add_filter(t!("Все файлы"), &["*"]);
+        let xml = |dialog: sabi_ui::files::FileDialog| {
+            dialog.add_filter(t!("Файлы XML (*.xml)"), &["xml"]).add_filter(t!("Все файлы (*.*)"), &["*"])
+        };
         match deed {
             Deed::Browse => {
-                let mut dialog = self.dialog_here().add_filter(t!("Файлы FX"), &["fx"]).add_filter(t!("Все файлы"), &["*"]);
-                if let Some(dir) = self.effects.fx.path.as_ref().and_then(|p| p.parent()) {
-                    dialog = dialog.set_directory(dir);
+                let mut dialog = self.dialog_here().add_filter(t!("Файлы FX (*.fx)"), &["fx"]).add_filter(t!("Все файлы (*.*)"), &["*"]);
+                if let Some(now) = self.effects.fx.path.as_ref().filter(|p| p.is_file()) {
+                    dialog = dialog.set_file_name(now.display().to_string());
                 }
                 if let Some(path) = dialog.pick_file() {
                     self.effects.fx.choose(path);
@@ -126,7 +130,7 @@ impl App {
                 }
             }
             Deed::SaveAs => {
-                if let Some(path) = xml(self.dialog_here()).set_file_name("fx.xml").save_file()
+                if let Some(path) = xml(self.dialog_here()).save_file()
                     && let Err(e) = std::fs::write(&path, self.fx_info().to_xml())
                 {
                     self.error = Some(t!("не удалось записать {}: {}", path.display(), e));
@@ -140,6 +144,8 @@ impl App {
             Deed::Cancel => {
                 if let Some(before) = self.effects.fx.before.take() {
                     self.effects.fx.take(&before);
+                    // Набранного прежде файла может и не быть.
+                    self.effects.fx.path = before.path;
                 }
             }
         }

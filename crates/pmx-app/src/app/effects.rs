@@ -54,6 +54,50 @@ impl Item {
     }
 }
 
+/// Файл подключённого эффекта, за которым следит прежний вид.
+#[cfg(windows)]
+struct Watched {
+    path: PathBuf,
+    was: Mark,
+}
+
+/// Приметы файла, которые переживают переименование: время создания, время записи и длина.
+#[cfg(windows)]
+type Mark = (std::time::SystemTime, std::time::SystemTime, u64);
+
+#[cfg(windows)]
+enum Seen {
+    Here,
+    Renamed(PathBuf),
+    Gone,
+}
+
+#[cfg(windows)]
+impl Watched {
+    fn new(path: &Path) -> Option<Self> {
+        Some(Self { path: path.to_owned(), was: Self::mark(path)? })
+    }
+
+    fn mark(path: &Path) -> Option<Mark> {
+        let about = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+        Some((about.created().ok()?, about.modified().ok()?, about.len()))
+    }
+
+    /// Что стало с файлом. Переименованный ищется в той же папке.
+    fn look(&mut self) -> Seen {
+        if let Some(now) = Self::mark(&self.path) {
+            self.was = now;
+            return Seen::Here;
+        }
+        let beside = self.path.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+        let found = beside.into_iter().flatten().flatten().map(|e| e.path()).find(|p| Self::mark(p) == Some(self.was));
+        found.map_or(Seen::Gone, |path| {
+            self.path.clone_from(&path);
+            Seen::Renamed(path)
+        })
+    }
+}
+
 /// Состояние, для которого сетка отдана движку: модель, поза, предпросмотр и маска.
 type Key = (u64, u64, u64, u64, u8);
 #[cfg(windows)]
@@ -90,12 +134,7 @@ impl FxInfo {
         };
         let on = |name| value(name).is_some_and(|v| v == "true" || v == "1");
         let path = value("FxPath").unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-        Some(Self {
-            enable: on("Enable"),
-            watch: on("WatchFx"),
-            edge: on("EdgeDraw"),
-            path: (!on("IsDefault") && !path.is_empty()).then(|| path.into()),
-        })
+        Some(Self { enable: on("Enable"), watch: on("WatchFx"), edge: on("EdgeDraw"), path: (!on("IsDefault")).then(|| path.into()) })
     }
 }
 
@@ -104,6 +143,7 @@ pub(super) struct Fx {
     /// Что стояло, когда окно открыли; пока оно закрыто — ничего.
     pub before: Option<FxInfo>,
     pub known: Vec<PathBuf>,
+    /// Набранное в поле файла; такого файла может и не быть.
     pub path: Option<PathBuf>,
     pub watch: bool,
     pub edge: bool,
@@ -128,6 +168,13 @@ impl Fx {
         }
     }
 
+    /// Файл эффекта переименовали.
+    #[cfg(windows)]
+    fn rename(&mut self, old: &Path, new: &Path) {
+        let before = self.before.as_mut().and_then(|b| b.path.as_mut());
+        self.known.iter_mut().chain(&mut self.path).chain(before).filter(|p| *p == old).for_each(|p| *p = new.to_owned());
+    }
+
     pub fn take(&mut self, info: &FxInfo) {
         (self.watch, self.edge) = (info.watch, info.edge);
         match &info.path {
@@ -144,6 +191,12 @@ pub(super) struct Effects {
     /// Цвет света до включения эффектов, пока прежний вид рисует с ними.
     lit: Option<[f32; 3]>,
     pub fx: Fx,
+    /// Контур прежнего вида рисует сам эффект. Это и следующее поле, в отличие от галочек в окне, меняет только OK.
+    own_edge: bool,
+    /// Прежний вид не следит за файлом эффекта.
+    unwatched: bool,
+    #[cfg(windows)]
+    watched: Option<Watched>,
     /// Эффект сейчас собирается.
     building: bool,
     list: Vec<Item>,
@@ -200,7 +253,8 @@ impl App {
     pub(super) fn show_effects(&mut self) {
         if self.legacy() {
             let effects = &mut self.effects;
-            if let Some(path) = effects.list.first().map(|i| i.path.clone()) {
+            // Эффект, подключённый в новом виде, окну ещё не знаком.
+            if let Some(path) = effects.list.first().map(|i| i.path.clone()).filter(|p| !effects.fx.known.contains(p)) {
                 effects.fx.choose(path);
             }
             self.effects.fx.before = Some(self.fx_info());
@@ -224,8 +278,41 @@ impl App {
             self.effects.on = false;
             return;
         }
+        #[cfg(windows)]
+        {
+            self.effects.watched = None;
+        }
+        (self.effects.own_edge, self.effects.unwatched) = (!self.effects.fx.edge, !self.effects.fx.watch);
         self.effects.list = path.into_iter().map(|p| Item::new(p, Scope::Whole)).collect();
+        self.forget_old_effects();
         self.effects.on = true;
+    }
+
+    /// Включить эффекты прежнего вида с подключённым файлом и с контуром, выбранным по OK. Старый редактор о снятой
+    /// галочке контура здесь забывал — это его ошибка.
+    fn restart_fx(&mut self) {
+        self.effects.problem = None;
+        self.dim_light();
+        #[cfg(windows)]
+        self.follow_effect();
+        if self.effects.list.iter().any(|i| !i.path.is_file()) {
+            self.error = Some(t!("Не удалось включить рисование с эффектом.").to_owned());
+            self.effects.on = false;
+            return;
+        }
+        self.reload_effects();
+        self.forget_old_effects();
+        self.effects.on = true;
+    }
+
+    /// Изменившиеся файлы собираются заново при каждом включении, даже если за ними не следят.
+    fn forget_old_effects(&self) {
+        #[cfg(windows)]
+        if let Ok(compiler) = pmx_effect::Compiler::shared() {
+            for item in &self.effects.list {
+                compiler.refresh(&item.path);
+            }
+        }
     }
 
     /// Эффекты только что открытой модели. В новом виде — как в MME: назначения из `.emd`, иначе
@@ -233,6 +320,7 @@ impl App {
     pub(super) fn pick_effects(&mut self, model: Option<&PathBuf>) {
         if self.legacy() {
             // Старый редактор один раз берёт стандартные настройки, а дальше — что выбрали или что лежит рядом с моделью.
+            // Файл из них он только показывал в окне, а рисовал обычным эффектом, пока там не нажмут OK, — это его ошибка.
             if !std::mem::replace(&mut self.effects.fx.started, true)
                 && let Some(info) = self.usual_effect()
             {
@@ -305,7 +393,7 @@ impl App {
     pub(super) fn toggle_effects(&mut self) {
         self.effects.on ^= true;
         if self.legacy() && self.effects.on {
-            self.apply_fx();
+            self.restart_fx();
         }
     }
 
@@ -538,7 +626,7 @@ impl App {
             !self.legacy() || matches!(self.settings.show().old.mode, OldMode::Solid | OldMode::Flat | OldMode::Wire | OldMode::SolidWire);
         // Прежний вид собирает эффект сразу, как его включили, даже если сейчас он не виден: об ошибке говорят тогда же.
         let drawn = match self.load_effects(ui.ctx()) {
-            Ok(()) if shown => self.draw_effects(ui, rect, size),
+            Ok(()) if shown && self.effects.on => self.draw_effects(ui, rect, size),
             other => other.map(|()| None),
         };
         match drawn {
@@ -564,24 +652,28 @@ impl App {
     fn load_effects(&mut self, ctx: &egui::Context) -> Result<(), pmx_effect::Failure> {
         use pmx_effect::{Compiler, Engine, Failure};
         let legacy = self.legacy();
+        let check = self.effects.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        if check {
+            self.effects.checked = Some(Instant::now());
+        }
+        if check && legacy && !self.follow_effect() {
+            ctx.request_repaint();
+            return Ok(());
+        }
         let live = &mut self.effects.live;
         if live.engine.is_none() {
             live.engine = Some(Compiler::shared().map_err(Failure::Problem).and_then(Engine::with)?);
         }
         let Some(engine) = &mut live.engine else { return Ok(()) };
 
-        // Изменившийся файл эффекта собирается заново сам.
-        let check = self.effects.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
-        if check {
-            self.effects.checked = Some(Instant::now());
-        }
         let compiler = Compiler::shared().map_err(Failure::Problem)?;
         let ctx = ctx.clone();
         let wake: pmx_effect::Wake = std::sync::Arc::new(move || ctx.request_repaint());
         let mut again = false;
         for item in self.effects.list.iter_mut().filter(|i| i.on) {
             // Большие эффекты собираются в стороне: до готовности рисует прежний.
-            let watch = !legacy || self.effects.fx.watch;
+            // Изменившийся файл эффекта собирается заново сам.
+            let watch = !legacy || !self.effects.unwatched;
             if check && watch && item.loaded.is_some() && !item.old {
                 item.old = compiler.refresh(&item.path);
             }
@@ -596,6 +688,28 @@ impl App {
             self.dim_light();
         }
         Ok(())
+    }
+
+    /// Слежение прежнего вида за файлом эффекта: удалённый выключает рисование без слов, переименованный остаётся
+    /// подключённым. Возвращает, включено ли рисование.
+    fn follow_effect(&mut self) -> bool {
+        let effects = &mut self.effects;
+        let Some(item) = effects.list.first_mut().filter(|_| !effects.unwatched) else { return effects.on };
+        if effects.watched.is_none() {
+            effects.watched = Watched::new(&item.path);
+        }
+        match effects.watched.as_mut().map(Watched::look) {
+            Some(Seen::Renamed(path)) => {
+                effects.fx.rename(&item.path, &path);
+                item.path = path;
+            }
+            Some(Seen::Gone) => {
+                effects.watched = None;
+                effects.on = false;
+            }
+            Some(Seen::Here) | None => {}
+        }
+        effects.on
     }
 
     fn draw_effects(&mut self, ui: &egui::Ui, rect: egui::Rect, size: (u32, u32)) -> Result<Option<Picture>, pmx_effect::Failure> {
@@ -760,10 +874,10 @@ impl App {
             late: false,
             edges: self.show_edges,
             ghost: false,
-            edge_source: match (legacy, self.effects.fx.edge) {
+            edge_source: match (legacy, self.effects.own_edge) {
                 (false, _) => EdgeSource::Mme,
-                (true, true) => EdgeSource::Usual,
-                (true, false) => EdgeSource::Effect,
+                (true, false) => EdgeSource::Usual,
+                (true, true) => EdgeSource::Effect,
             },
             edge_scale: show.edge_scale,
             time,
