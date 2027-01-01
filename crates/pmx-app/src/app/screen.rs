@@ -938,6 +938,7 @@ impl App {
                 let groups = grouped.then(|| morph_groups(model.doc.pmx()));
                 let Some(map) = model.doc.edit(&t!("Переместить {}", what), sections, |p| match &groups {
                     _ if legacy && list == List::Frames => ops::classic::move_frames(p, &chosen, up || action == ListAction::Top, edge),
+                    _ if legacy && list == List::Bones => ops::classic::move_bones(p, &chosen, up || action == ListAction::Top, edge),
                     _ if legacy => ops::move_block(p, list, &chosen, up || action == ListAction::Top, edge),
                     _ if edge => ops::move_to_edge(p, list, &chosen, action == ListAction::Top),
                     Some(groups) => ops::move_grouped(p, list, &chosen, groups, up),

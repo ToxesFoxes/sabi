@@ -10,14 +10,14 @@ fn sample() -> Pmx {
     let mut p =
         Pmx { info: ModelInfo { name: "образец".into(), name_en: "sample".into(), ..ModelInfo::default() }, ..Pmx::default() };
     for (n, [x, y]) in [[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]].into_iter().enumerate() {
-        let skinning = if n % 2 == 0 { Skinning::Bdef1 { bone: 0 } } else { Skinning::Bdef2 { bones: [0, 1], weight: 0.25 } };
+        let skinning = if n % 2 == 0 { Skinning::Bdef1 { bone: 0 } } else { Skinning::Bdef2 { bones: [1, 0], weight: 0.75 } };
         p.vertices.push(Vertex { position: [x, y, 1.0], normal: [0.0, 0.0, -1.0], uv: [x / 2.0, y / 2.0], skinning, ..Vertex::default() });
     }
     p.faces = vec![0, 1, 2, 0, 2, 3];
     p.textures = vec!["a.png".into(), "b.spa".into()];
     let flat = Material {
         index_count: 3,
-        flags: MaterialFlags::RECEIVE_SHADOW,
+        flags: MaterialFlags::RECEIVE_SHADOW | MaterialFlags::CAST_SHADOW,
         diffuse: [0.5, 0.25, 1.0, 1.0],
         specular_power: 5.0,
         toon: Toon::Shared(1),
@@ -356,5 +356,110 @@ fn the_screen_of_an_accessory_is_known_by_its_name() {
         ("a.bmp", false),
     ] {
         assert_eq!(screens(file) == [0], screen, "{file}");
+    }
+}
+
+/// Числа сняты с самого PMX Editor: он записал такие же модели.
+#[test]
+fn pmd_is_written_the_way_pmx_editor_does() {
+    let mut p = sample();
+    p.info.comment = "one\r\ntwo".into();
+    p.info.name = "LightBloomController2".into();
+    p.display_frames[2].name_en = "legs".into();
+    p.materials[0].flags = MaterialFlags::GROUND_SHADOW | MaterialFlags::RECEIVE_SHADOW;
+    p.materials[1].flags = MaterialFlags::DOUBLE_SIDED | MaterialFlags::RECEIVE_SHADOW | MaterialFlags::CAST_SHADOW;
+    p.textures = vec!["tex\\a.png".into(), "very long folder\\b.spa".into()];
+    p.morphs[0].panel = MorphPanel::System;
+    // Кость 2 — конец первого IK и звено второго, причём скрытое.
+    p.bones[2].flags.set(BoneFlags::VISIBLE, false);
+    let second = Ik { target: 0, loop_count: 3, limit_angle: 1.0, links: vec![IkLink { bone: 2, limit: None }] };
+    p.bones.push(Bone { name: "つま先ＩＫ".into(), ik: second, ..p.bones[3].clone() });
+    // Хвост выключен, но ось смотрит на кость 1.
+    p.bones.push(Bone {
+        name: "捩り".into(),
+        position: [5.0, 2.0, 0.0],
+        flags: BoneFlags::FIXED_AXIS | BoneFlags::VISIBLE,
+        fixed_axis: [-1.0, 0.0, 0.0],
+        ..Bone::default()
+    });
+    let (w, _) = pmd::from_pmx(&p).unwrap();
+    assert_eq!((w.comment.text().as_str(), w.name.text().as_str()), ("one\ntwo", "LightBloomControlle"), "в конце имени остаётся ноль");
+    let english = w.extensions.as_ref().unwrap().english.as_ref().unwrap();
+    assert_eq!((w.frame_names[0].text().as_str(), english.frame_names[0].text().as_str()), ("足\n", "legs"));
+    assert_eq!(w.materials.iter().map(|m| (m.alpha, m.edge)).collect::<Vec<_>>(), [(0.98, 1), (0.99, 0)]);
+    assert_eq!(w.materials[0].texture.text(), "a.png*b.spa", "вместе пути не помещаются");
+    assert_eq!(w.morphs[1].category, 0);
+    assert_eq!((w.bones[2].kind, w.bones[2].ik_parent, w.bones[1].kind, w.bones[0].kind), (4, 4, 4, 6));
+    assert_eq!((w.bones[5].kind, w.bones[5].tail), (8, 1));
+    // У кости, прочитанной из PMD, хвост помнится: ближайшая кость на оси не ищется.
+    p.bones[5].tail_bone = 3;
+    assert_eq!(pmd::from_pmx(&p).unwrap().0.bones[5].tail, 3);
+    // Доля поворота бывает отрицательной: −1 записывается как 65436 и так же читается.
+    p.bones[5] = Bone { flags: BoneFlags::INHERIT_ROTATION, inherit_parent: 1, inherit_ratio: -1.0, ..p.bones[5].clone() };
+    let (w, _) = pmd::from_pmx(&p).unwrap();
+    assert_eq!((w.bones[5].kind, w.bones[5].tail, w.bones[5].ik_parent), (9, 1, 65436));
+    assert_eq!(open_model_bytes(&w.to_bytes()).unwrap().pmx.bones[5].inherit_ratio, -1.0);
+    p.materials[0].sphere_mode = SphereMode::SubTexture;
+    assert_eq!(pmd::from_pmx(&p).unwrap().0.materials[0].texture.text(), "tex\\a.png");
+}
+
+/// Контур и тень на земле в PMD — один признак: оригинал ставит его, если есть хоть одно из двух. О том, чего в модели
+/// не было, сказано в потерях.
+#[test]
+fn an_outline_gained_in_pmd_is_reported() {
+    for (flags, edge, said) in [
+        (MaterialFlags::GROUND_SHADOW, 1, Some("получили контур")),
+        (MaterialFlags::EDGE, 1, Some("получили тень")),
+        (MaterialFlags::EDGE | MaterialFlags::GROUND_SHADOW, 1, None),
+        (MaterialFlags::empty(), 0, None),
+    ] {
+        let mut p = sample();
+        p.materials.iter_mut().for_each(|m| m.flags = flags);
+        let (w, lost) = pmd::from_pmx(&p).unwrap();
+        assert_eq!(w.materials[0].edge, edge);
+        let found: Vec<_> = lost.iter().filter(|l| l.contains("один признак")).collect();
+        assert_eq!(found.len(), usize::from(said.is_some()), "{lost:?}");
+        assert!(said.is_none_or(|s| found[0].contains(s)), "{lost:?}");
+    }
+}
+
+/// Direct3D оставляет вершинам места из файла, вершины другой нормали ставит в конец, а незанятые не выбрасывает.
+#[test]
+fn x_vertices_keep_the_order_of_the_file() {
+    let text = "xof 0302txt 0064\nMesh { 5; 0;0;0;, 1;0;0;, 2;0;0;, 3;1;0;, 4;0;0;; 2; 3;4,3,1;, 3;3,0,1;; \
+        MeshNormals { 2; 0;0;1;, 0;1;0;; 2; 3;0,0,0;, 3;1,0,0;; } }";
+    let (p, _) = xfile::read(text.as_bytes(), "", 1.0).unwrap();
+    assert_eq!(p.vertices.iter().map(|v| v.position[0]).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0, 3.0]);
+    assert_eq!(p.faces, [4, 3, 1, 5, 0, 1]);
+}
+
+/// Имена в файле X: те, на которых PMX Editor (Direct3D) отвечает «Parse error», заменяются.
+#[test]
+fn x_material_names_are_ones_direct3d_can_parse() {
+    let mut p = sample();
+    for (name, written) in
+        [("a_b1", "a_b1"), ("髪", "material_0"), ("1a", "material_0"), ("a-b.c(1)", "material_0"), ("a|b!@", "material_0"), ("Mesh", "Mesh"), ("BYTE", "BYTE"), ("floats", "floats")]
+            .into_iter()
+            .chain("word dword float double char uchar sword sdword string unicode cstring ulonglong template array binary binary_resource FLOAT String".split(' ').map(|w| (w, "material_0")))
+    {
+        p.materials[0].name = name.into();
+        let text = String::from_utf8_lossy(&xfile::write(&p, 1.0)).into_owned();
+        assert!(text.contains(&format!("Material {written} {{")), "{name}");
+    }
+}
+
+/// Нормали файла, в котором их нет: числа выдал Direct3D внутри PMX Editor.
+#[test]
+fn missing_x_normals_weigh_faces_by_their_angle() {
+    let text = "xof 0302txt 0064\nMesh { 4; 0;0;0;, 0;3;0;, 1;0;0;, 0;0;2;; 3; 3;0,1,2;, 3;0,2,3;, 3;0,3,1;; }";
+    let (p, _) = xfile::read(text.as_bytes(), "", 1.0).unwrap();
+    for (place, wanted) in [
+        ([0.0, 0.0, 0.0], [-0.577_350_26, -0.577_350_26, -0.577_350_26]),
+        ([0.0, 3.0, 0.0], [-0.877_253_95, 0.0, -0.480_026_63]),
+        ([1.0, 0.0, 0.0], [0.0, -0.663_320_96, -0.748_335_06]),
+        ([0.0, 0.0, 2.0], [-0.904_408_3, -0.426_668_17, 0.0]),
+    ] {
+        let found = p.vertices.iter().find(|v| v.position == place).unwrap().normal;
+        assert!(found.iter().zip(wanted).all(|(a, b): (_, f32)| (a - b).abs() < 1e-5), "{place:?}: {found:?}");
     }
 }

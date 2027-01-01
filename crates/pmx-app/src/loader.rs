@@ -128,6 +128,9 @@ pub fn read(path: &Path, plain: bool) -> Result<mmd_format::OpenedModel, String>
     if plain && opened.format == ModelFormat::Pmd {
         as_before(&mut opened.pmx, true);
     }
+    if plain && opened.format == ModelFormat::X {
+        pmx_doc::ops::classic::plain_x(&mut opened.pmx, |n| t!("Материалы{}", n));
+    }
     Ok(opened)
 }
 

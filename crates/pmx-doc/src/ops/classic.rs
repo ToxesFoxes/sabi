@@ -30,7 +30,7 @@ pub fn add(pmx: &mut Pmx, list: List, at: usize, base: &str) -> Option<usize> {
         List::SoftBodies => fresh(base, pmx.soft_bodies.iter().map(|b| b.name.as_str())),
         List::Textures | List::Materials | List::Frames => base.to_owned(),
     };
-    let at = super::add(pmx, list, at, None)?;
+    let at = if list == List::Bones { keep_root(pmx, |p| super::add(p, list, at, None)) } else { super::add(pmx, list, at, None) }?;
     match list {
         List::Bones => pmx.bones[at] = Bone { name, ik: Ik { limit_angle: 1.0, ..Ik::default() }, ..Bone::default() },
         List::Morphs => (pmx.morphs[at].name, pmx.morphs[at].name_en) = (name, String::new()),
@@ -46,6 +46,27 @@ pub fn add(pmx: &mut Pmx, list: List, at: usize, base: &str) -> Option<usize> {
         List::Textures | List::Materials => {}
     }
     Some(at)
+}
+
+/// Передвинуть кости блоком, как [`super::move_block`]. Рамка «Root» остаётся на первой кости.
+pub fn move_bones(pmx: &mut Pmx, indices: &[usize], up: bool, edge: bool) -> Option<Remap> {
+    keep_root(pmx, |p| super::move_block(p, List::Bones, indices, up, edge))
+}
+
+/// Правка порядка костей, после которой запись рамки «Root» о первой кости по-прежнему о первой, какая бы кость
+/// там ни встала. Если новая первая уже стояла в этой рамке, записи меняются местами.
+fn keep_root<T>(pmx: &mut Pmx, edit: impl FnOnce(&mut Pmx) -> T) -> T {
+    let root = pmx.display_frames.iter().position(|f| f.special && f.name == crate::frames::ROOT_NAME);
+    let first = root.and_then(|f| Some((f, pmx.display_frames[f].items.iter().position(|i| *i == FrameItem::Bone(0))?)));
+    let done = edit(pmx);
+    if let Some((frame, item)) = first {
+        let items = &mut pmx.display_frames[frame].items;
+        let moved = std::mem::replace(&mut items[item], FrameItem::Bone(0));
+        if let Some(twin) = (0..items.len()).find(|i| *i != item && items[*i] == FrameItem::Bone(0)) {
+            items[twin] = moved;
+        }
+    }
+    done
 }
 
 /// Передвинуть рамки блоком, как [`super::move_block`]. Ничего не двигается, если среди выбранных или рядом
@@ -130,6 +151,7 @@ fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
         pmx.bones.push(Bone { name: "センター".to_owned(), name_en: "center".to_owned(), flags, ..Bone::default() });
         pmx.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 0 });
     }
+    pmx.bones.iter_mut().filter(|b| b.flags.contains(BoneFlags::IK)).for_each(|b| b.ik.links.retain(|l| l.bone >= 0));
     normalize_weights(pmx, false, &mut Kept::default());
     fill_root(pmx);
     map
@@ -404,6 +426,22 @@ pub fn add_offset(pmx: &mut Pmx, morph: usize) -> Option<usize> {
         MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } | MorphOffsets::Material(_) => {}
     }
     Some(row)
+}
+
+/// Модель из файла X такой, какой её открывал PMX Editor: материалы без граней пропадают, у остальных сняты все
+/// признаки, а у материала без картинок стоит режим сферы «умножение»; хвост первой кости без смещения. Имена материалов оригинал тоже не сохранял — `name`.
+pub fn plain_x(pmx: &mut Pmx, name: impl Fn(usize) -> String) {
+    pmx.materials.retain(|m| m.index_count > 0);
+    if let [bone] = pmx.bones.as_mut_slice() {
+        bone.tail_offset = [0.0; 3];
+    }
+    super::remove_unused_textures(pmx);
+    for (n, material) in pmx.materials.iter_mut().enumerate() {
+        (material.name, material.flags) = (name(n + 1), MaterialFlags::empty());
+        if material.texture == NONE && material.sphere == NONE {
+            material.sphere_mode = SphereMode::Multiply;
+        }
+    }
 }
 
 /// У кости, которая ещё не была IK, предельный угол равен одному радиану, а повторов нет.

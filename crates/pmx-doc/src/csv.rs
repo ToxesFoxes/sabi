@@ -297,7 +297,8 @@ fn bone_rows(w: &mut Writer, pmx: &Pmx, b: &Bone, head: bool) {
     row.push(b.external_key.to_string());
     row.push(bone(b.ik.target));
     row.push(b.ik.loop_count.to_string());
-    degrees(&mut row, &[b.ik.limit_angle]);
+    // У кости без IK оригинал хранит предел в 1 радиан: «57.29578», а не ноль.
+    degrees(&mut row, &[if b.ik == Ik::default() { 1.0 } else { b.ik.limit_angle }]);
     w.row(row);
     if b.ik.links.is_empty() {
         return;
@@ -650,48 +651,36 @@ pub fn from_file_bytes(bytes: &[u8]) -> String {
 
 // ───────────────────────────── разбор ─────────────────────────────
 
+/// Поле в кавычках (вместе с ними) и то, что после его запятой. Удвоенная кавычка поля не закрывает.
+fn quoted_end(text: &str) -> Option<(&str, &str)> {
+    let mut at = 1;
+    text.strip_prefix('"')?;
+    loop {
+        at += text[at..].find('"')? + 1;
+        if !text[at..].starts_with('"') {
+            return text[at..].trim_start().strip_prefix(',').map(|after| (&text[..at], after));
+        }
+        at += 1;
+    }
+}
+
 /// Разобрать строку на поля. `None` — пустая строка или пояснение.
 fn split(line: &str) -> Option<Vec<String>> {
     if line.trim().is_empty() || line.starts_with(';') {
         return None;
     }
-    let mut fields = Vec::new();
     // Каждое поле кончается запятой; последнему она дописывается.
-    let mut chars = line.chars().chain(std::iter::once(',')).peekable();
-    while chars.peek().is_some() {
-        while chars.peek().is_some_and(|c| c.is_whitespace()) {
-            chars.next();
-        }
-        let mut field = String::new();
-        if chars.peek() == Some(&'"') {
-            chars.next();
-            // До закрывающей кавычки; удвоенная кавычка — это кавычка в тексте.
-            while let Some(ch) = chars.next() {
-                if ch != '"' {
-                    field.push(ch);
-                } else if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    break;
-                }
-            }
-            // То, что стоит между кавычкой и запятой, отбрасывается.
-            for ch in chars.by_ref() {
-                if ch == ',' {
-                    break;
-                }
-            }
-        } else {
-            for ch in chars.by_ref() {
-                if ch == ',' {
-                    break;
-                }
-                field.push(ch);
-            }
-            field = field.trim().to_owned();
-        }
-        fields.push(field);
+    let line = format!("{line},");
+    let (mut fields, mut rest) = (Vec::new(), line.as_str());
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        // Поле в кавычках — только если за закрывающей сразу запятая. Иначе кавычки ничего не закрывают, и
+        // поле идёт до ближайшей запятой: так же режет строку оригинал.
+        let (field, after) = quoted_end(rest).or_else(|| rest.split_once(',')).unwrap_or((rest, ""));
+        let field = field.trim();
+        let field = field.strip_prefix('"').unwrap_or(field);
+        fields.push(field.strip_suffix('"').unwrap_or(field).replace("\"\"", "\""));
+        rest = after;
     }
     Some(fields)
 }
@@ -708,9 +697,11 @@ impl Row {
         self.text(column).parse().unwrap_or(0.0)
     }
 
+    /// Целое число. «1.5» — ноль, как в оригинале; «1.0» он тоже читал нулём, но это ошибка: число целое.
     fn int(&self, column: usize) -> i32 {
-        let text = self.text(column);
-        text.parse().unwrap_or_else(|_| text.parse::<f32>().map_or(0, |v| v as i32))
+        let text = self.text(column).trim();
+        let whole = || text.split_once('.').filter(|(_, rest)| rest.bytes().all(|b| b == b'0')).and_then(|(n, _)| n.parse().ok());
+        text.parse().ok().or_else(whole).unwrap_or(0)
     }
 
     fn on(&self, column: usize) -> bool {
@@ -871,6 +862,11 @@ fn toon(pmx: &mut Pmx, text: &str) -> Toon {
 }
 
 fn bone_from(r: &Row, bones: &Table) -> Bone {
+    let mut ik = Ik { target: bones.get(r.text(37)), loop_count: r.int(38), limit_angle: r.float(39).to_radians(), links: Vec::new() };
+    if r.text(10) != "1" && ik.target == NONE && ik.loop_count == 0 && (ik.limit_angle - 1.0).abs() < 1e-6 {
+        // Так записана кость, у которой IK никогда не было.
+        ik = Ik::default();
+    }
     let mut flags = BoneFlags::empty();
     for (column, bit) in [
         (4, BoneFlags::AFTER_PHYSICS),
@@ -904,7 +900,7 @@ fn bone_from(r: &Row, bones: &Table) -> Bone {
         local_x: r.floats(29),
         local_z: r.floats(32),
         external_key: r.int(36),
-        ik: Ik { target: bones.get(r.text(37)), loop_count: r.int(38), limit_angle: r.float(39).to_radians(), links: Vec::new() },
+        ik,
     }
 }
 
@@ -1157,6 +1153,8 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
     }
     let wanted = |list: List| only.is_none_or(|o| o == list);
     let mut report = Pasted::default();
+    // Сколько наборов UV было в модели до строки заголовка.
+    let mut declared = 0;
     if classic {
         for (_, owner, children) in OWNERS.iter().filter(|(list, ..)| wanted(*list)) {
             if !by_tag.contains_key(*owner) {
@@ -1182,6 +1180,7 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
             report.skipped += before - infos.len();
         }
         if let Some(row) = if classic { headers.last() } else { headers.first() } {
+            declared = pmx.header.additional_uv_count;
             let version = row.float(1);
             if classic {
                 pmx.header.version = 2.1;
@@ -1233,7 +1232,16 @@ fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pas
     }
 
     if only.is_none() {
-        paste_vertex_rows(pmx, take("Vertex"), &mut report);
+        // Заголовок может назвать меньше наборов UV, чем занято: числа у прежних вершин и у строк текста остаются.
+        let used = |v: &Vertex| v.additional_uv.iter().rposition(|uv| *uv != [0.0; 4]).map_or(0, |set| set as u8 + 1);
+        let before = pmx.vertices.iter().map(used).max().unwrap_or(0).min(declared);
+        let rows = take("Vertex");
+        let bones = Table::of(&pmx.bones, |b| &b.name);
+        let pasted = rows.iter().map(|row| used(&vertex_from(row, &bones))).max().unwrap_or(0);
+        if classic {
+            pmx.header.additional_uv_count = pmx.header.additional_uv_count.max(before).max(pasted);
+        }
+        paste_vertex_rows(pmx, rows, &mut report);
     }
 
     if wanted(List::Bodies) {

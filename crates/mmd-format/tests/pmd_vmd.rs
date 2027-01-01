@@ -196,12 +196,16 @@ fn pmd_converts_to_pmx_the_way_pmx_editor_does() {
     let pmd = sample_pmd();
     let (pmx, notes) = to_pmx(&pmd);
     assert_eq!((pmx.info.name.as_str(), pmx.info.name_en.as_str()), ("テストモデル", "Test model"));
-    assert_eq!(pmx.info.comment, "строка 1\nстрока 2");
+    assert_eq!(pmx.info.comment, "строка 1\r\nстрока 2", "строки PMX разделены двумя знаками");
 
-    // Вершины: вес 100 и 0 — одна кость; иначе две кости и вес в долях.
+    // Вершины: вес 100 и 0 — одна кость; иначе две кости, первой — с большим весом.
     assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 1 });
     assert_eq!(pmx.vertices[1].skinning, Skinning::Bdef1 { bone: 2 });
-    assert_eq!(pmx.vertices[2].skinning, Skinning::Bdef2 { bones: [1, 2], weight: 0.3 });
+    assert_eq!(
+        pmx.vertices[2].skinning,
+        Skinning::Bdef2 { bones: [2, 1], weight: 1.0 - 30.0 * 0.01 },
+        "тем же действием, что в PMX Editor"
+    );
     assert_eq!(pmx.vertices[3].skinning, Skinning::Bdef1 { bone: 2 }, "две одинаковые кости — это одна кость");
     assert_eq!((pmx.vertices[0].edge_scale, pmx.vertices[1].edge_scale), (1.0, 0.0));
     assert_eq!(pmx.faces, vec![0, 1, 2, 1, 2, 3]);
@@ -237,6 +241,7 @@ fn pmd_converts_to_pmx_the_way_pmx_editor_does() {
     // Скручивание: фиксированная ось в сторону кости хвоста.
     assert!(b[5].flags.contains(BoneFlags::FIXED_AXIS) && !b[5].flags.contains(BoneFlags::TAIL_IS_BONE));
     assert_eq!(b[5].fixed_axis, [1.0, 0.0, 0.0]);
+    assert_eq!((b[5].tail_bone, b[7].tail_bone), (1, 2), "хвост выключен, но номер помнится: он нужен при записи в PMD");
     // Наследование вращения: полное и с коэффициентом.
     assert!(b[6].flags.contains(BoneFlags::INHERIT_ROTATION));
     assert_eq!((b[6].inherit_parent, b[6].inherit_ratio, b[6].layer), (1, 1.0, 2));
@@ -278,7 +283,13 @@ fn pmd_converts_to_pmx_the_way_pmx_editor_does() {
     let errors: Vec<_> = pmx::check(&pmx).into_iter().filter(|i| i.severity == pmx::Severity::Error).collect();
     assert_eq!(errors, vec![]);
     assert_eq!(pmx.required_version(), 2.0);
-    assert_eq!(pmx::Pmx::from_bytes(&pmx.to_bytes().unwrap()).unwrap(), pmx);
+    assert_eq!(pmx::Pmx::from_bytes(&pmx.to_bytes().unwrap()).unwrap(), as_saved(pmx));
+}
+
+/// Модель после записи в PMX: номера кости хвоста при выключенном хвосте в файле нет.
+fn as_saved(mut pmx: pmx::Pmx) -> pmx::Pmx {
+    pmx.bones.iter_mut().filter(|b| !b.flags.contains(BoneFlags::TAIL_IS_BONE)).for_each(|b| b.tail_bone = pmx::NONE);
+    pmx
 }
 
 #[test]
@@ -290,7 +301,7 @@ fn models_are_recognised_by_content() {
 
     let pmx_bytes = opened.pmx.to_bytes().unwrap();
     let again = open_model_bytes(&pmx_bytes).unwrap();
-    assert_eq!((again.format, &again.pmx), (ModelFormat::Pmx, &opened.pmx));
+    assert_eq!((again.format, again.pmx), (ModelFormat::Pmx, as_saved(opened.pmx)));
     assert!(open_model_bytes(b"not a model at all").is_err());
 }
 

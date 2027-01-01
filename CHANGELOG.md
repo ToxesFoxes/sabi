@@ -10,6 +10,16 @@ Your version is shown in Help → About.
 - Legacy look: in "nearest bone", bones with a common end no longer differ by rounding: the first of them is taken, as in PMX Editor.
 - SDEF: the centre of a vertex whose two bones are in one place is that place.
 - Averaging the normals of faces that look at each other leaves the normal alone instead of turning it at random.
+- Exported `.x` files open in PMX Editor and MMD also when material names are not Latin: such names are replaced, because Direct3D cannot read them. So are names that are words of the format itself, such as `float` or `array`. Normals missing in an `.x` file are computed as Direct3D does.
+- Export to `.pmd` follows PMX Editor: material flags (edge, double-sided, self shadow), kinds of bones, groups of morphs, texture folders and English names. Negative shares of inherited rotation are kept, and every name ends properly.
+- Opening a `.pmd` keeps negative shares of inherited rotation, puts the heavier bone of a vertex first and the lines of the comment as PMX expects them.
+- Export to `.pmd` tells when a material gains an outline because it had a ground shadow, or the other way round: in PMD both are one flag. The legacy look stays silent, as PMX Editor does.
+- A model opened from `.pmd` remembers which bone a twist bone points at, so it goes back to `.pmd` and to CSV unchanged.
+- Vertices of an `.x` model come in the order of the file, as in PMX Editor, and vertices without faces are kept.
+- Legacy look: the "Root" frame stays on the first bone when a bone is inserted before it or moved over it. A bone turned into an IK bone can bend by 1 radian at once.
+- Legacy look: local axes of bones that lie almost along Z are exact, the SDEF centre of two bones in one place is put there, and removing a bone also removes its IK links.
+- Legacy look: an `.x` model opens as in PMX Editor, without flags of materials and without materials that have no faces.
+- CSV: an unclosed quote ends at the next comma, as in PMX Editor, and a pasted header no longer takes away extra UV sets that are in use. A fraction such as `1.5` in a column of whole numbers is read as 0, as there; `2.0` is still 2.
 
 ## 0.7.0 — 2027-01-02
 

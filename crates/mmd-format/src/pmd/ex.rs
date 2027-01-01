@@ -305,7 +305,7 @@ mod tests {
     fn every_part_of_the_first_pmx_is_read() {
         let p = read_ex(&file()).unwrap();
         assert_eq!((p.info.name.as_str(), p.info.comment_en.as_str()), ("модель", "about"));
-        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 1], weight } if (weight - 0.3).abs() < 1e-6));
+        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [1, 0], weight } if (weight - 0.7).abs() < 1e-6));
         assert_eq!([1, 2].map(|i| p.vertices[i].skinning), [Skinning::Bdef1 { bone: 1 }, Skinning::Bdef1 { bone: 0 }]);
         assert_eq!(p.faces, [0, 1, 2]);
         let m = &p.materials[0];

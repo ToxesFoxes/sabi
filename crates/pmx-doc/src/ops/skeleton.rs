@@ -155,6 +155,9 @@ pub fn intermediate(pmx: &mut Pmx, bones: &[usize], copies: Copies) -> Vec<usize
             bone.inherit_parent = NONE;
         } else if !bone.flags.contains(BoneFlags::VISIBLE) {
             bone.flags = pmx.bones[parent].flags;
+            if bone.flags.contains(BoneFlags::IK) {
+                super::classic::fresh_ik(&mut bone);
+            }
         }
         bone.parent = parent as i32;
         bone.tail_bone = child as i32;
@@ -229,7 +232,9 @@ pub fn set_local_axes(pmx: &mut Pmx, bones: &[usize]) -> usize {
         if x == Vec3::ZERO {
             continue;
         }
-        let z = if x.z.abs() > 0.999 { Vec3::NEG_X * x.z.signum() } else { (Vec3::Z - x * x.z).normalize() };
+        // Только у кости точно вдоль Z поперечной оси нет, и её приходится выбирать.
+        let across = Vec3::Z - x * x.z;
+        let z = if across.length() < 1e-5 { Vec3::NEG_X * x.z.signum() } else { across.normalize() };
         let own = &mut pmx.bones[bone];
         (own.local_x, own.local_z) = (x.into(), z.into());
         own.flags.set(BoneFlags::LOCAL_AXES, true);

@@ -31,6 +31,10 @@ pub(crate) struct MeshFile {
     pub bones: Vec<(String, Option<usize>, Vec3)>,
     /// По позициям: кости и веса.
     pub weights: Vec<Vec<(usize, f32)>>,
+    /// Вершины идут, как позиции в файле: так их ставит Direct3D. Копии позиции с другой нормалью или развёрткой — в конце.
+    pub file_order: bool,
+    /// Развёртка каждой позиции, если она своя у позиции, а не у угла: с ней остаются и вершины, не занятые гранями.
+    pub position_uvs: Vec<Option<usize>>,
     /// Имя морфа и сдвиги позиций.
     pub morphs: Vec<(String, Vec<(usize, Vec3)>)>,
 }
@@ -120,36 +124,54 @@ impl MeshFile {
         // углы сравниваются по значениям, иначе вершин выходит по три на каждый треугольник.
         let (same_uv, same_normal) = (first_equal(&self.uvs), first_equal(&self.normals));
         let mut made: std::collections::HashMap<Corner, u32> = std::collections::HashMap::new();
+        // По вершинам: номер позиции, если это первая её вершина.
+        let mut first: Vec<Option<usize>> = Vec::new();
+        let mut used = vec![false; self.positions.len()];
         let mut faces: Vec<Vec<u32>> = vec![Vec::new(); self.materials.len()];
-        for (corners, material) in &self.triangles {
-            for corner in corners {
-                let corner = (corner.0, corner.1.map(|t| same_uv[t]), corner.2.map(|n| same_normal[n]));
-                let index = *made.entry(corner).or_insert_with(|| {
-                    let mut list = self.weights.get(corner.0).cloned().unwrap_or_default();
-                    list.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    list.truncate(4);
-                    let total: f32 = list.iter().map(|w| w.1).sum();
-                    let skinning = match list.as_slice() {
-                        [] => Skinning::Bdef1 { bone: 0 },
-                        [(bone, _)] => Skinning::Bdef1 { bone: *bone as i32 },
-                        [(a, wa), (b, _)] => Skinning::Bdef2 { bones: [*a as i32, *b as i32], weight: wa / total },
-                        many => {
-                            let (mut bones, mut weights) = ([many[0].0 as i32; 4], [0.0; 4]);
-                            many.iter().enumerate().for_each(|(k, (b, w))| (bones[k], weights[k]) = (*b as i32, w / total));
-                            Skinning::Bdef4 { bones, weights }
-                        }
-                    };
-                    pmx.vertices.push(Vertex {
-                        position: self.positions[corner.0],
-                        normal: unit(corner.2.map_or(smooth[corner.0], |n| self.normals[n])),
-                        uv: corner.1.map_or([0.0; 2], |t| self.uvs[t]),
-                        skinning,
-                        ..Vertex::default()
-                    });
-                    pmx.vertices.len() as u32 - 1
+        // Вершины без граней Direct3D оставляет, поэтому при порядке файла они добавляются после остальных.
+        let mut seen = vec![false; self.positions.len()];
+        self.triangles.iter().flat_map(|(corners, _)| corners).for_each(|c| seen[c.0] = true);
+        let spare =
+            self.position_uvs.iter().enumerate().filter(|(p, _)| self.file_order && !seen[*p]).map(|(p, uv)| (None, (p, *uv, None)));
+        let corners = self.triangles.iter().flat_map(|(corners, material)| corners.iter().map(|c| (Some(*material), *c)));
+        for (material, corner) in corners.chain(spare) {
+            let corner = (corner.0, corner.1.map(|t| same_uv[t]), corner.2.map(|n| same_normal[n]));
+            let index = *made.entry(corner).or_insert_with(|| {
+                let mut list = self.weights.get(corner.0).cloned().unwrap_or_default();
+                list.sort_by(|a, b| b.1.total_cmp(&a.1));
+                list.truncate(4);
+                let total: f32 = list.iter().map(|w| w.1).sum();
+                let skinning = match list.as_slice() {
+                    [] => Skinning::Bdef1 { bone: 0 },
+                    [(bone, _)] => Skinning::Bdef1 { bone: *bone as i32 },
+                    [(a, wa), (b, _)] => Skinning::Bdef2 { bones: [*a as i32, *b as i32], weight: wa / total },
+                    many => {
+                        let (mut bones, mut weights) = ([many[0].0 as i32; 4], [0.0; 4]);
+                        many.iter().enumerate().for_each(|(k, (b, w))| (bones[k], weights[k]) = (*b as i32, w / total));
+                        Skinning::Bdef4 { bones, weights }
+                    }
+                };
+                first.push((!std::mem::replace(&mut used[corner.0], true)).then_some(corner.0));
+                pmx.vertices.push(Vertex {
+                    position: self.positions[corner.0],
+                    normal: unit(corner.2.map_or(smooth[corner.0], |n| self.normals[n])),
+                    uv: corner.1.map_or([0.0; 2], |t| self.uvs[t]),
+                    skinning,
+                    ..Vertex::default()
                 });
-                faces[(*material).min(last)].push(index);
+                pmx.vertices.len() as u32 - 1
+            });
+            if let Some(material) = material {
+                faces[material.min(last)].push(index);
             }
+        }
+        if self.file_order {
+            let mut order: Vec<usize> = (0..first.len()).collect();
+            order.sort_by_key(|v| first[*v].unwrap_or(usize::MAX));
+            let mut place = vec![0u32; order.len()];
+            order.iter().enumerate().for_each(|(new, old)| place[*old] = new as u32);
+            pmx.vertices = order.iter().map(|v| pmx.vertices[*v].clone()).collect();
+            faces.iter_mut().flatten().chain(made.values_mut()).for_each(|v| *v = place[*v as usize]);
         }
         // Одна позиция на стыке развёртки становится несколькими вершинами: морф двигает их все.
         let mut copies: std::collections::HashMap<usize, Vec<u32>> = std::collections::HashMap::new();
