@@ -757,8 +757,7 @@ impl App {
         if !self.is_legacy() {
             return backdrop::fitted(path, size, frame);
         }
-        let screen = self.view.last.map_or(frame.map(|v| v as f32), |(rect, _)| rect.size().into());
-        backdrop::stretched(path, size, screen)
+        backdrop::stretched(path, size, frame)
     }
 
     pub(crate) fn load_back_picture(&mut self, path: &Path) {
@@ -1204,13 +1203,6 @@ impl App {
         }
     }
 
-    /// Перед счётом физики MMD сам направляет притяжение, у которого направления нет.
-    fn aim_gravity(&mut self, mode: PhysicsMode) {
-        if self.is_legacy() && mode != PhysicsMode::Never && !self.studio.project.gravity_now.noisy {
-            self.studio.project.gravity_now.aim();
-        }
-    }
-
     /// Догнать движение: пока до нынешнего кадра дальше одного шага физики, MMD ставит позу на каждую шестидесятую
     /// секунды и делает шаг. `place` ставит сцену на кадр. Возвращает, сколько секунд осталось на сам кадр.
     fn catch_up(&mut self, mode: PhysicsMode, seconds: f32, place: fn(&mut Self, f32)) -> f32 {
@@ -1223,7 +1215,6 @@ impl App {
         while left > MMD_STEP * 1.001 {
             left -= MMD_STEP;
             place(self, frame - left * FPS);
-            self.aim_gravity(mode);
             self.stage.update(&self.studio.project, mode, Staging::Advance(MMD_STEP));
             self.recall(mode);
         }
@@ -1241,7 +1232,6 @@ impl App {
             let late = (seconds - LATE).max(0.0);
             seconds = self.catch_up(mode, seconds - late, |app, frame| app.studio.play_to(frame, app.releases()));
         }
-        self.aim_gravity(mode);
         let project = &self.studio.project;
         let now = Now {
             frame: self.studio.frame(),
@@ -1290,7 +1280,6 @@ impl App {
     /// Прожить столько секунд физики на месте: для снимков.
     pub fn rest(&mut self, seconds: f32) {
         let mode = self.physics();
-        self.aim_gravity(mode);
         for _ in 0..(seconds * 60.0) as u32 {
             self.stage.update(&self.studio.project, mode, Staging::Advance(1.0 / 60.0));
         }
@@ -1328,7 +1317,6 @@ impl App {
         {
             staging = Staging::Advance(self.catch_up(mode, seconds, Self::shoot));
         }
-        self.aim_gravity(mode);
         self.stage.update(&self.studio.project, mode, staging);
         self.recall(mode);
         self.redraw();

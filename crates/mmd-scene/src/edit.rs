@@ -669,17 +669,16 @@ impl Studio {
     }
 
     /// То же по правилам MMD: у первой кости остаются X и Z, а кости без родителя встают туда, куда их
-    /// привела бы первая. Незаписанными считаются только те, что и правда сдвинулись, и не первая.
+    /// привела бы первая. Незаписанными считаются только те, что и правда сдвинулись. Первую MMD отметить
+    /// забывает: это огрех, и он не повторён.
     fn reset_bones_classic(&mut self) {
         let Some(m) = self.model_mut() else { return };
         let asset = m.asset.clone();
         for (bone, source) in asset.pmx.bones.iter().enumerate().filter(|(b, _)| m.selected[*b]) {
-            if bone == 0 {
-                (m.now.bones[0].position.y, m.now.bones[0].rotation) = (0.0, Quat::IDENTITY);
-                continue;
-            }
             let root = m.now.bones[0];
-            let to = if source.parent < 0 {
+            let to = if bone == 0 {
+                (root.position.with_y(0.0), Quat::IDENTITY)
+            } else if source.parent < 0 {
                 let origin = Vec3::from(source.position);
                 (root.rotation * origin - origin + root.position, root.rotation)
             } else {

@@ -499,25 +499,25 @@ fn a_mapping_is_saved_even_when_it_is_empty() {
     }
 }
 
-/// Притяжение без направления MMD сам направляет вверх: и перед счётом физики, и при правке в окне.
+/// Притяжения без направления нет, и нули остаются нулями: и при счёте физики, и при правке в окне.
 #[test]
-fn gravity_without_a_direction_points_up() {
+fn gravity_without_a_direction_stays_so() {
     let Some(_gpu) = gpu() else { return };
-    let folder = Folder::new("притяжение вверх");
-    for (look, noisy, y) in [(Look::Legacy, false, 0.1), (Look::Legacy, true, 0.0), (Look::Modern, false, 0.0)] {
+    let folder = Folder::new("притяжение без направления");
+    for (look, noisy) in [(Look::Legacy, false), (Look::Legacy, true), (Look::Modern, false)] {
         let mut h = with_model(&folder, look);
         let project = &mut h.state_mut().studio_mut().project;
         project.settings.physics = mmd_scene::PhysicsMode::Anytime;
         project.gravity_now.direction = [0.0; 3].into();
         project.gravity_now.noisy = noisy;
         step(&mut h);
-        assert_eq!(h.state().studio().project.gravity_now.direction.y, y, "{look:?}, дрожит: {noisy}");
+        assert_eq!(h.state().studio().project.gravity_now.direction, Vec3::ZERO, "{look:?}, дрожит: {noisy}");
     }
     let mut h = with_model(&folder, Look::Legacy);
     h.state_mut().studio_mut().project.settings.physics = mmd_scene::PhysicsMode::Never;
     run(&mut h, Command::Gravity);
     enter(&mut h, "направление Y", "0");
-    assert_eq!(h.state().studio().project.gravity_now.direction.y, 0.1);
+    assert_eq!(h.state().studio().project.gravity_now.direction, Vec3::ZERO);
 }
 
 /// Файл модели помнит видимость, заданную прямо.
@@ -898,7 +898,7 @@ fn a_project_keeps_the_window_of_mmd() {
     }
 }
 
-/// MMD сравнивает имя в файле с именем модели целиком и спрашивает о любом другом.
+/// О движении с любым другим именем модели спрашивают, а о своём — нет, даже когда имя в файл не поместилось.
 #[test]
 fn a_motion_of_another_model_is_asked_about() {
     let Some(_gpu) = gpu() else { return };
@@ -941,6 +941,16 @@ fn a_motion_of_another_model_is_asked_about() {
         step(&mut h);
     }
     assert!(h.state().studio().project.camera.get(3).is_none(), "в модель ключи камеры не попадают");
+    menus::remodel(&mut h, |pmx| pmx.info.name = "あいうえおかきくけこさ".into());
+    h.state_mut().studio_mut().model_mut().unwrap().name = "あいうえおかきくけこさ".into();
+    step(&mut h);
+    run(&mut h, Command::Register);
+    answer(&mut h, &path);
+    run(&mut h, Command::SaveMotion);
+    let saved = mmd_format::vmd::Vmd::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.model_name(), "あいうえおかきくけこ");
+    throw(&mut h, &path);
+    assert!(!says(&h, "Это движение"), "своё движение — не чужое");
 }
 
 /// Ключей силы тяжести в движении камеры нет: когда выбраны только они, MMD просит выбрать ключи.
@@ -978,10 +988,8 @@ fn a_new_background_takes_the_whole_width() {
             assert_eq!((back.x, back.y, back.scale), (460, 0, 1.8));
             continue;
         }
-        let size = h.state().picture().unwrap().size();
-        let y = ((size.y / 2.0).trunc() - 400.0 * size.x / 200.0 / 2.0) as i32;
-        assert_eq!((back.x, back.y, back.scale), (0, y, 6.4));
-        assert!(y < 0);
+        assert_ne!(h.state().picture().unwrap().width(), 1280.0);
+        assert_eq!((back.x, back.y, back.scale), (0, (720 - 2560) / 2, 6.4), "место не зависит от окна");
     }
 }
 

@@ -718,7 +718,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
                         let camera = &app.studio.project.camera_now;
                         let screen = sabi_ui::native::largest_screen().unwrap_or([1920.0, 1080.0]);
                         let units = hand::reach(camera, lens.depth(h.at), rect.size(), screen.into());
-                        let by = hand::shift(part, camera, delta * units * pace(modifiers));
+                        let by = hand::shift(part, lens, delta * units * pace(modifiers));
                         app.studio.move_bones(pose, by, false);
                     } else if Rig::opened(app).is_none() {
                         let (axis, angle) = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));

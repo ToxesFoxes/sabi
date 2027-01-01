@@ -10,8 +10,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 - The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
 - A project keeps the folded panels, the first visible frame, the last edited model and the chosen accessory, as in MikuMikuDance, and returns gravity that was changed but not registered.
-- A motion is loaded without a question only when its model name is exactly the same; a pose keeps bones only and is signed with the name of the model; camera motions of the oldest VMD files open; saving a motion with only gravity or accessory keys selected asks to select keys.
-- A new background picture or video takes the whole width of the frame, as in MikuMikuDance.
+- A motion made for another model is asked about, by its exact model name; a motion of a model with a long name, which VMD files cut, is no longer taken for a foreign one; a pose keeps bones only and is signed with the name of the model; camera motions of the oldest VMD files open; saving a motion with only gravity or accessory keys selected asks to select keys.
+- A new background picture or video takes the whole width of the frame, as in MikuMikuDance, and stands in the middle of its height at any window size.
 - Scripts of effect passes run completely: targets, clearing, loops and drawing in the written order. A script that names no clear colour clears with the background of the frame.
 - "revers" pastes only bones and is grey when no bone keys are copied; copying with nothing selected empties what was copied before.
 - A camera key keeps a whole view angle, and the field shows its whole part between keys. Loading a camera motion leaves moved accessories where they are, and closing the gravity window between two keys brings back the same noise.
@@ -28,7 +28,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The timeline answers the mouse as in MikuMikuDance: a click below the names clears the selection, Shift on a group flips every member by itself, the strip with "+" and "-" only opens groups, a quick second press is ignored, and cells and frame numbers do not react while the scene is playing.
 - A click on the name of a group in the old timeline chooses its bones but keeps the active one, and the keys set by random blinking and lip sync are chosen right away.
 - After playback the timeline of the old look stays where it was; with "frame stop" it begins six frames before the frame it stopped on.
-- The move handle of a bone goes at MikuMikuDance's speed, which depends on the monitor and not on the view angle. The handle is taken before the signs in the corner, the word "local" / "global" changes as soon as it is pressed, and the view buttons choose the camera row while a model is edited too.
+- The move handle of a bone goes at MikuMikuDance's speed, which depends on the monitor and not on the view angle, and the bone follows the mouse when the camera is tilted too. The handle is taken before the signs in the corner, the word "local" / "global" changes as soon as it is pressed, and the view buttons choose the camera row while a model is edited too.
 - While the physics window is open, the rotation handle leaves the bone alone, and without an active bone the signs in the corner are grey.
 - Scroll bars move by a page when clicked beside the thumb and repeat while the button is held.
 - "Select all accessory keys" takes every accessory, and the window for stretching frames opens with zeros for empty fields and with the cursor in the first one.
@@ -51,6 +51,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
 - Random blinking and lip sync of the old look place keys by MikuMikuDance's rules: lips start at the times of the song, not at the current frame, and the timeline goes to the end of the last note.
 - The physics window of the old look works as in MikuMikuDance: bodies and joints are drawn on the model while it is open, the signs in the corner move and turn the chosen one, new ones get MikuMikuDance's names and values, limits around Y stay under 90°, and a copied body survives closing the window.
+- "paste" in the physics window brings the whole copied body, with its group, collisions, restitution and friction.
 - The physics window closes instead of changing another model when a different model is chosen.
 - When a project's accessory is missing, the old look opens MikuMikuDance's file window for accessories; cancelling it, or choosing a file that does not open, stops opening the project.
 - While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
@@ -60,7 +61,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
 - "auto" of the curve panel works as in MikuMikuDance: the panel always shows and edits the keys chosen on the timeline, and a registered bone key gets smooth curves from its neighbours, which change too; deleting a key smooths the next one. A rewritten camera key becomes linear. In "all", copy and paste keep a curve of its own for every axis.
 - A cross of the curve is taken only by pressing on it, and the black lines from the corners are back. "copy", "paste" and "linear" of the curve are grey when MikuMikuDance greys them.
-- "paste" and "revers" of a pose select the bones they changed, "select all" and "unregisted" switch to "select", and "reset" treats the first bone and bones without a parent as MikuMikuDance does.
+- "paste" and "revers" of a pose select the bones they changed, "select all" and "unregisted" switch to "select", and "reset" treats the first bone and bones without a parent as MikuMikuDance does, and marks the first bone as unregistered when it moved.
 - "reset" of the camera keeps the view angle, perspective and the followed bone. Following a model and putting an accessory on one start with its first bone.
 - Number fields of the panels behave as in MikuMikuDance: a click places the cursor and only Tab selects everything; what is typed is taken by Enter or by going to another field, Escape cancels nothing, and a click elsewhere drops it. Text is read up to the first wrong character, and the view angle, light and shadow range take any number.
 - Sliders of the old look move by a fifth of their length towards the pointer and repeat while the button is held; the thumb no longer jumps under the pointer. Facial weights have four digits and go by hundredths, and "<<" and ">>" go round in a circle.
@@ -78,7 +79,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The scene is painted in MikuMikuDance's order: outlines go on after the surfaces of all models, models with added colour have none, and the ground shadow is there for any light from above. In the old look, transparent models have no outline or ground shadow, and the wireframe keeps the colours of materials.
 - Scripts of effects are read by the rules of MikuMikuEffect: commands in any case, faces of cube maps, only the techniques an effect lists, and `main_default`, which draws an object in an extra picture with the effect it brought itself. An effect whose script names something it does not have is refused with MikuMikuEffect's message.
 - An `.emm` file with a mistake is refused as a whole, and the message names the line or what is missing. The mapping is saved with every project, even an empty one, and "Auto Reload" is on at every start, as in MikuMikuEffect.
-- Gravity without a direction points up, as in MikuMikuDance.
+- Gravity whose direction is all zeros does not pull; MikuMikuDance turns it up at full strength.
 - Editing keys in the old look re-reads only what was edited, as in MikuMikuDance: unregistered poses of other models and unregistered light, shadow and gravity stay. "Delete" with no keys selected returns to the keys, and inserting or deleting a frame after the last bone key leaves the pose and undo alone.
 - The gravity window of the old look takes any direction and noise, and numbers that were not registered are dropped when it closes.
 - Hair and clothes of the old look keep moving when another model or an accessory is deleted, the order of models is changed, physics of keys is switched or camera keys are pasted; pasting to another bone and centre bias put them back on the pose.

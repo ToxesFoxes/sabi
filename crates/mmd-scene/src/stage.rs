@@ -63,6 +63,7 @@ impl Pull {
     /// Каким притяжение станет через столько секунд. Дрожит оно, как в MMD, рывками: сила только прибавляется,
     /// а направление чуть отклоняется от заданного.
     fn step(&mut self, gravity: &GravityValue, seconds: f32) -> Vec3 {
+        // Нулевое направление MMD подменяет на «вверх»: это огрех, и он не повторён — притяжения нет.
         let steady = gravity.direction.normalize_or_zero() * gravity.acceleration * 10.0;
         if !gravity.noisy {
             return *self.now.insert(steady);
@@ -318,16 +319,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pull_without_a_direction_is_aimed_up() {
+    fn a_pull_without_a_direction_is_no_pull() {
         let mut gravity = GravityValue { direction: Vec3::ZERO, ..GravityValue::default() };
         assert_eq!(Pull::default().step(&gravity, 0.1), Vec3::ZERO);
-        gravity.aim();
-        assert_eq!(gravity.direction, Vec3::new(0.0, 0.1, 0.0));
+        gravity.direction.y = 0.1;
         assert!((Pull::default().step(&gravity, 0.1).y - 98.0).abs() < 1e-3, "сила полная, как ни мала стрелка");
-        let down = GravityValue::default();
-        gravity = down;
-        gravity.aim();
-        assert_eq!(gravity, down);
     }
 
     #[test]
