@@ -635,18 +635,26 @@ const SHOWN: &[Shown] = &[
     Edge,
 ];
 
-/// Меню «Режим»: пустая подпись — черта.
-const MODES: &[(&str, OldMode)] = &[
-    ("Обычный|N", OldMode::Solid),
-    ("Плоский|F", OldMode::Flat),
-    ("", OldMode::Solid),
-    ("Сетка цветная|W", OldMode::Wire),
-    ("Сетка с заливкой|P", OldMode::SolidWire),
-    ("Сетка|E", OldMode::EdgeWire),
-    ("", OldMode::Solid),
-    ("Вес|D", OldMode::Weight),
-    ("Тип веса|T", OldMode::WeightType),
-    ("UV|U", OldMode::Uv),
+/// Меню «Режим»: подпись, подсказка и режим; пустая подпись — черта.
+const MODES: &[(&str, &str, OldMode)] = &[
+    ("Обычный|N", "Обычная заливка", OldMode::Solid),
+    ("Плоский|F", "Плоская заливка", OldMode::Flat),
+    ("", "", OldMode::Solid),
+    ("Сетка цветная|W", "Показать сетку", OldMode::Wire),
+    ("Сетка с заливкой|P", "Сетка с заливкой", OldMode::SolidWire),
+    ("Сетка|E", "Mesh", OldMode::EdgeWire),
+    ("", "", OldMode::Solid),
+    ("Вес|D", "Воздействие кости на вершины", OldMode::Weight),
+    ("Тип веса|T", "Метод деформации вершин под влиянием кости", OldMode::WeightType),
+    ("UV|U", "Показать UV", OldMode::Uv),
+];
+
+/// Подменю «Добавленные UV»: подпись и подсказка.
+const MORE_UV: [(&str, &str); 4] = [
+    ("UV1|1", "Показать добавленные UV1"),
+    ("UV2|2", "Показать добавленные UV2"),
+    ("UV3|3", "Показать добавленные UV3"),
+    ("UV4|4", "Показать добавленные UV4"),
 ];
 
 /// Подсказки верхней полосы — слово в слово как в PMX Editor.
@@ -897,7 +905,7 @@ impl App {
             }
             edge(ui);
             self.strip_switch(ui, Face::Sign(12), "Показывать манипулятор", Told::Button);
-            self.strip_switch(ui, Face::Icon(Icon::Quad), "Четыре вида", Told::Button);
+            self.strip_switch(ui, Face::Sign(13), "Четыре вида", Told::Button);
             self.strip_switch(ui, Face::Text("Fx"), "Рисовать эффекты", Told::Button);
         });
     }
@@ -937,33 +945,31 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         let now = self.settings.show().old;
         let mut next = now;
-        for (label, mode) in MODES {
+        for (label, tip, mode) in MODES {
             if label.is_empty() {
                 ui.separator();
                 continue;
             }
             let row = menu_row(ui, label, "", Some(now.mode == *mode), true);
-            let row = if *mode == OldMode::WeightType {
-                row.on_hover_text(t!("Метод деформации вершин под влиянием кости"))
-            } else {
-                row
-            };
-            if row.clicked() {
+            if row.on_hover_text(crate::i18n::tr(tip)).clicked() {
                 ui.close();
                 next.mode = *mode;
             }
         }
         let row = menu_row(ui, "Добавленные UV|A", SUBMENU, Some(now.mode == OldMode::Uva), true);
+        hint_beside_submenu(&row, t!("Показать добавленные UV"));
         egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, label) in ["UV1|1", "UV2|2", "UV3|3", "UV4|4"].into_iter().enumerate() {
-                if menu_row(ui, label, "", Some(now.mode == OldMode::Uva && now.uva == n), true).clicked() {
+            for (n, (label, tip)) in MORE_UV.into_iter().enumerate() {
+                let row = menu_row(ui, label, "", Some(now.mode == OldMode::Uva && now.uva == n), true);
+                if row.on_hover_text(crate::i18n::tr(tip)).clicked() {
                     ui.close();
                     (next.mode, next.uva) = (OldMode::Uva, n);
                 }
             }
             ui.separator();
-            if menu_row(ui, "W=1.0 фикс|F", "", Some(now.fixed_w), true).clicked() {
+            let row = menu_row(ui, "W=1.0 фикс|F", "", Some(now.fixed_w), true);
+            if row.on_hover_text(t!("Считать W добавленных UV равным 1.0")).clicked() {
                 ui.close();
                 next.fixed_w ^= true;
             }
@@ -1005,6 +1011,22 @@ impl App {
             (command.run)(self, &ui.ctx().clone());
         }
     }
+}
+
+/// Подсказка строки, открывшей подменю: обычную egui при нём прячет.
+fn hint_beside_submenu(row: &egui::Response, tip: &str) {
+    let delay = row.ctx.global_style().interaction.tooltip_delay;
+    let still = row.ctx.input(|i| i.pointer.time_since_last_movement());
+    if !row.hovered() {
+        return;
+    }
+    if still < delay {
+        row.ctx.request_repaint_after(std::time::Duration::from_secs_f32(delay - still));
+        return;
+    }
+    egui::Tooltip::always_open(row.ctx.clone(), row.layer_id, row.id.with("подсказка"), egui::PopupAnchor::Pointer)
+        .gap(12.0)
+        .show(|ui| ui.label(tip));
 }
 
 /// Плоская кнопка полосы Windows: рамка видна только у нажатой и под указателем.
@@ -1155,6 +1177,18 @@ fn sign(painter: &egui::Painter, at: egui::Pos2, which: usize, strength: f32) {
             painter.line_segment([at - vec2(6.5, 0.0), at + vec2(6.5, 0.0)], Stroke::new(2.0, color(0, 220, 0)));
             painter.line_segment([at - vec2(0.0, 6.5), at + vec2(0.0, 6.5)], Stroke::new(2.0, color(230, 0, 0)));
             painter.circle_stroke(at, 7.0, Stroke::new(1.8, color(0, 0, 230)));
+        }
+        13 => {
+            // Четыре вида: голубой — главный, жёлтые — боковые.
+            let corner = at.round() - vec2(8.0, 8.0);
+            let cell = |x: f32, y: f32, w: f32, h: f32, color| {
+                painter.rect_filled(egui::Rect::from_min_size(corner + vec2(x, y), vec2(w, h)), 0.0, color);
+            };
+            cell(0.0, 0.0, 16.0, 16.0, color(64, 64, 64));
+            for (x, y, w, h) in [(9.0, 1.0, 6.0, 7.0), (1.0, 9.0, 7.0, 6.0), (9.0, 9.0, 6.0, 6.0)] {
+                cell(x, y, w, h, color(255, 252, 107));
+            }
+            cell(1.0, 1.0, 7.0, 7.0, color(117, 255, 250));
         }
         _ => {
             // Вес цветом: от синего к красному.

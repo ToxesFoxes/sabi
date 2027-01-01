@@ -4,6 +4,10 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: "Front" in the selection window is about faces again: with it, the face tool and the rotation centre leave out faces seen from behind. A masked face hides the one behind it from the face tool, a click takes the vertex drawn last within its square, and the circle, "Φ" and the lasso also take hidden bones. Bones in one place are walked by their numbers.
+- Legacy look, transform window: bones are not chosen with Shift or Ctrl held, and a click prefers a bone that can be moved.
+- Legacy look: the weight brush paints only where the mouse came, with the chosen bone of the lowest number. The right and middle buttons together turn and move the camera at once.
+- Legacy look: the signs of the camera and of "Four views" look as in PMX Editor, and every row of the "Mode" menu has its hint.
 - Plugins of PMX Editor in the legacy look: opening a file is immediate and answers whether it worked, the path of the model and the centre of camera rotation can be set, each kind of selection is reported by its own event, and plugins are found by menu text as in PMX Editor.
 - Legacy look: the name dictionary is the one of PMX Editor, read from `_data/EnTable.txt` beside the program when it is there, and names are matched exactly. `_data/_toon.txt` names the folder of the shared toons.
 - Legacy look: models in the archive keep their anchors, and taking a model brings them back. Bones loaded from a `.psk` file are read by the rules of PMX Editor, and replacing all bones also normalizes the weights.

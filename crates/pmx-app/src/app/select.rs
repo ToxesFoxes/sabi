@@ -288,14 +288,29 @@ impl App {
 
     /// Номер видимой грани под точкой 3D-вида.
     pub(super) fn face_under(&self, view: &PickView, at: Vec2, positions: &[[f32; 3]]) -> Option<usize> {
+        let masked = self.model.as_ref()?.masked_faces();
+        self.face_among(view, at, positions, |n, _, _| !masked.get(n).copied().unwrap_or(false))
+    }
+
+    /// Ближайшая под точкой грань видимых материалов из тех, что пропускает `allowed`:
+    /// он получает номер грани, её материал и углы.
+    pub(super) fn face_among(
+        &self,
+        view: &PickView,
+        at: Vec2,
+        positions: &[[f32; 3]],
+        allowed: impl Fn(usize, Option<usize>, [u32; 3]) -> bool,
+    ) -> Option<usize> {
         let model = self.model.as_ref()?;
         let pmx = model.doc.pmx();
-        let (hidden, masked) = (|m: usize| model.hidden.get(m).copied().unwrap_or(false), model.masked_faces());
+        let hidden = |m: usize| model.hidden.get(m).copied().unwrap_or(false);
         let shown = mesh::triangles(pmx)
             .into_iter()
             .enumerate()
-            .filter(|(n, t)| !t.material.is_some_and(hidden) && !masked.get(*n).copied().unwrap_or(false))
-            .map(|(n, t)| (n, [pmx.faces[t.start], pmx.faces[t.start + 1], pmx.faces[t.start + 2]]));
+            .filter(|(_, t)| !t.material.is_some_and(hidden))
+            .map(|(n, t)| (n, t.material, [pmx.faces[t.start], pmx.faces[t.start + 1], pmx.faces[t.start + 2]]))
+            .filter(|(n, material, corners)| allowed(*n, *material, *corners))
+            .map(|(n, _, corners)| (n, corners));
         pick::triangle(view, positions, shown, at)
     }
 
@@ -441,8 +456,13 @@ impl App {
     pub(super) fn surface_at(&self, at: egui::Vec2, view: &PickView) -> Option<Vec3> {
         let at = Vec2::new(at.x, at.y);
         let (positions, _) = self.shown_vertices();
-        let (origin, direction) = view.ray(at);
         let n = self.face_under(view, at, &positions)?;
+        self.place_on_face(n, at, view, &positions)
+    }
+
+    /// Где луч через точку вида пересекает плоскость этой грани.
+    pub(super) fn place_on_face(&self, n: usize, at: Vec2, view: &PickView, positions: &[[f32; 3]]) -> Option<Vec3> {
+        let (origin, direction) = view.ray(at);
         let f = &self.document()?.pmx().faces;
         let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[f[n * 3 + k] as usize]));
         let normal = (b - a).cross(c - a);

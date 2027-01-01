@@ -499,8 +499,8 @@ impl App {
                     }
                 });
             }
-            if f.check(106.0, 137.0, 68.0, t!("Перед"), self.vertex_tools.facing_only) {
-                self.vertex_tools.facing_only ^= true;
+            if f.check(106.0, 137.0, 68.0, t!("Перед"), self.old.front_faces) {
+                self.old.front_faces ^= true;
             }
             f.when(free, |f| {
                 if f.check(106.0, 156.0, 68.0, t!("Вкл"), self.old.auto_face) {

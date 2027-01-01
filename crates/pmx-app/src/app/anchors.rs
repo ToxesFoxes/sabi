@@ -385,6 +385,12 @@ pub(super) fn shade(row: usize) -> [f32; 3] {
     super::form::kinds::colors().anchors[row].map(|v| f32::from(v) / 255.0)
 }
 
+/// Попала ли мышь в точку анкера: ловится ровно тот квадрат, которым она нарисована.
+/// Его сторона задана первым числом `Anchor.txt`.
+fn on_dot(dot: Vec2, size: f32, at: Vec2) -> bool {
+    (dot - at).abs().max_element() <= size * 0.5
+}
+
 fn volume(anchor: &Anchor) -> Volume<'_> {
     let at = |n: usize| Vec3::from(anchor.points[n]);
     match anchor.shape {
@@ -1296,7 +1302,8 @@ impl App {
         if !self.anchors.show || !self.anchors.pick {
             return;
         }
-        let on = |p: &Vec2| (*p - at).abs().max_element() <= 5.0;
+        let size = shade(0)[0] * 255.0 / self.old.pixels;
+        let on = |p: &Vec2| on_dot(*p, size, at);
         let mut found: Vec<(usize, usize)> = self.anchor_points(view).into_iter().find(|(_, p)| on(p)).map(|f| f.0).into_iter().collect();
         if found.is_empty() {
             let (origin, direction) = view.ray(at);
@@ -1368,4 +1375,16 @@ fn name_faults(list: &[Anchor]) -> Option<String> {
         text += &format!("\n{}", t!("Эти имена повторяются: {}.", twice.join(", ")));
     }
     (!text.is_empty()).then(|| format!("{}{text}", t!("Исправьте имена анкеров.")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_is_caught_by_the_square_it_is_drawn_with() {
+        let caught = |size, x| on_dot(Vec2::new(50.0, 50.0), size, Vec2::new(x, 50.0));
+        assert!(caught(10.0, 55.0) && !caught(10.0, 55.5));
+        assert!(caught(20.0, 60.0) && !caught(4.0, 53.0), "другой размер в Anchor.txt");
+    }
 }

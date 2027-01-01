@@ -246,7 +246,7 @@ impl App {
         show.old.weight_colors |= weigher.way != Way::Uv;
         let Some(model) = &mut self.model else { return };
         let bones = &mut model.selection.bone;
-        let first = bones.primary_first().first().copied().or((!model.doc.pmx().bones.is_empty()).then_some(0));
+        let first = bones.lead().or((!model.doc.pmx().bones.is_empty()).then_some(0));
         if weigher.way != Way::Blend || bones.len() == 0 {
             bones.set(first);
         }
@@ -310,7 +310,6 @@ impl App {
         });
         let Some(pointer) = now else { return };
         let mut at = Vec2::new(pointer.x - rect.min.x, pointer.y - rect.min.y);
-        let radius = self.view.radius;
         if pressed && response.contains_pointer() {
             if keys.shift && !keys.command {
                 return self.weigh_bone(view, at);
@@ -323,7 +322,7 @@ impl App {
                 let sprays = self.weigh_sprays();
                 if !sprays {
                     let places = self.old_vertices(view);
-                    self.dab(&places, &[at], None);
+                    self.dab(&places, at, None);
                 }
             }
         }
@@ -353,7 +352,7 @@ impl App {
             let puffs = (((time - next) / every).floor() + 1.0).max(0.0);
             if puffs > 0.0 {
                 let places = self.old_vertices(view);
-                self.dab(&places, &[at], Some(self.form.weigher.puff() * puffs as f32));
+                self.dab(&places, at, Some(self.form.weigher.puff() * puffs as f32));
                 if let Some(stroke) = &mut self.form.weigher.stroke {
                     stroke.next += puffs * every;
                 }
@@ -362,14 +361,9 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(every));
             }
         } else if last != at {
-            // Быстрое движение не оставляет пропусков. Складывать и умножать UV лишний раз нельзя.
-            let steps = match self.form.weigher.way {
-                Way::Uv => 1,
-                _ => (last.distance(at) / (radius * 0.25).max(1.0)).ceil().clamp(1.0, 64.0) as usize,
-            };
-            let path: Vec<Vec2> = (1..=steps).map(|n| last.lerp(at, n as f32 / steps as f32)).collect();
+            // Мазок кладётся там, куда пришла мышь: быстрое движение оставляет пропуски.
             let places = self.old_vertices(view);
-            self.dab(&places, &path, None);
+            self.dab(&places, at, None);
         }
         match &mut self.form.weigher.stroke {
             Some(stroke) if held => stroke.last = at,
@@ -392,30 +386,35 @@ impl App {
         s.stroke = Some(Stroke { from: at, last: at, next, key: 0x7765_6967_6800_0000 | s.strokes });
     }
 
-    /// Мазки кисти в этих точках; с `puff` вес не задаётся, а прибавляется.
-    fn dab(&mut self, places: &[(usize, Vec2)], path: &[Vec2], puff: Option<f32>) {
+    /// Кость, которой красят: из выбранных первая по номеру, её вес и показан цветом.
+    fn weigh_with(model: &OpenModel) -> i32 {
+        model.selection.bone.first().map_or(-1, |b| b as i32)
+    }
+
+    /// Мазок кисти в этой точке; с `puff` вес не задаётся, а прибавляется.
+    fn dab(&mut self, places: &[(usize, Vec2)], at: Vec2, puff: Option<f32>) {
         let radius = self.view.radius;
         let Some(model) = &mut self.model else { return };
         let s = &self.form.weigher;
         let Some(key) = s.stroke.as_ref().map(|s| s.key) else { return };
-        let bone = model.selection.bone.primary_first().first().map_or(-1, |b| *b as i32);
+        let bone = Self::weigh_with(model);
         let picked = |i: usize| !s.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
         let by_bone = matches!(s.way, Way::Fill | Way::Fade);
         let p = model.doc.pmx();
         model.kept.refresh(model.doc.revision(), p);
         let bound = |i: usize| model.kept.places(i, &p.vertices[i].skinning).bones[..2].contains(&bone);
         let suits = |i: usize| picked(i) && (!by_bone || !s.only_weighted || bound(i));
-        let mut touched: Vec<(usize, f32)> = Vec::new();
-        for at in path {
-            let near = places.iter().filter(|(_, place)| place.distance(*at) <= radius);
-            let mut left = 1.0;
-            touched.extend(near.filter(|(i, _)| suits(*i)).map(|(i, place)| {
-                let force = 1.0 - place.distance_squared(*at) / (radius * radius);
+        let near = places.iter().filter(|(_, place)| place.distance(at) <= radius);
+        let mut left = 1.0;
+        let touched: Vec<(usize, f32)> = near
+            .filter(|(i, _)| suits(*i))
+            .map(|(i, place)| {
+                let force = 1.0 - place.distance_squared(at) / (radius * radius);
                 // При распылении PMX Editor копит ослабление от вершины к вершине.
                 left *= force;
                 (*i, if puff.is_some() { left } else { force })
-            }));
-        }
+            })
+            .collect();
         if touched.is_empty() {
             return;
         }
@@ -466,7 +465,7 @@ impl App {
         if self.form.weigher.way == Way::Uv {
             return;
         }
-        let bone = nearest_within(&self.old_centres(2, view), at, self.view.radius);
+        let bone = nearest_within(&self.bone_places(view), at, self.view.radius);
         let Some(model) = &mut self.model else { return };
         model.selection.bone.set(bone);
         if let (Way::Four, Some(bone)) = (self.form.weigher.way, bone) {
@@ -482,7 +481,7 @@ impl App {
         model.kept.refresh(model.doc.revision(), p);
         let kept = &model.kept;
         let way = self.form.weigher.way;
-        let bone = model.selection.bone.primary_first().first().map_or(-1, |b| *b as i32);
+        let bone = Self::weigh_with(model);
         // Кость считается и тогда, когда весь её вес уже закрашен.
         let slots = |i: usize| -> Slots {
             let places = kept.places(i, &p.vertices[i].skinning);
@@ -519,7 +518,7 @@ impl App {
         let along = to - from;
         let part = |place: Vec2| (place - from).dot(along) / along.length_squared();
         let picked = |i: usize| !s.only_chosen || model.vertex_selection.get(i).copied().unwrap_or(false);
-        let bone = model.selection.bone.primary_first().first().map_or(-1, |b| *b as i32);
+        let bone = Self::weigh_with(model);
         let mut made: Vec<(usize, Places)> = Vec::new();
         let mut bones = std::collections::BTreeSet::new();
         if s.way == Way::Range {
@@ -528,7 +527,7 @@ impl App {
                 let mut slots = own_places(*i);
                 let (t, own) = (part(*place), slots.bones[..2].contains(&bone));
                 if (0.0..=1.0).contains(&t) && picked(*i) && (own || !s.only_weighted) {
-                    slots.lay(bone, |_| first + (last - first) * t);
+                    slots.lay_range(bone, first + (last - first) * t);
                     made.push((*i, slots));
                 }
             }
@@ -586,7 +585,7 @@ impl App {
         let (mut open, mut start, mut bone) = (true, false, None);
         let Some(model) = &self.model else { return };
         let p = model.doc.pmx();
-        let chosen = model.selection.bone.primary_first();
+        let chosen = model.selection.bone.all();
         let s = &mut self.form.weigher;
         tool(ctx, t!("Рисование Веса и UV"), vec2(201.0, 419.0), &mut open, |f| {
             let frame = f.at(2.0, 40.0, 197.0, 377.0);
