@@ -252,7 +252,6 @@ impl Effects {
 impl App {
     pub(super) fn show_effects(&mut self) {
         if self.legacy() {
-            self.start_fx();
             let effects = &mut self.effects;
             // Эффект, подключённый в новом виде, окну ещё не знаком.
             if let Some(path) = effects.list.first().map(|i| i.path.clone()).filter(|p| !effects.fx.known.contains(p)) {
@@ -289,18 +288,6 @@ impl App {
         self.effects.on = true;
     }
 
-    /// Один раз взять стандартные настройки. Старый редактор при запуске показывал их в окне, а рисовал обычным
-    /// эффектом, пока там не нажмут OK, — это его ошибка.
-    fn start_fx(&mut self) {
-        if !std::mem::replace(&mut self.effects.fx.started, true)
-            && let Some(info) = self.usual_effect()
-        {
-            self.effects.fx.take(&info);
-            self.apply_fx();
-            self.effects.on &= info.enable;
-        }
-    }
-
     /// Включить эффекты прежнего вида с подключённым файлом и с контуром, выбранным по OK. Старый редактор о снятой
     /// галочке контура здесь забывал — это его ошибка.
     fn restart_fx(&mut self) {
@@ -332,7 +319,15 @@ impl App {
     /// одноимённый `.fx` рядом с ней, иначе запомненные для всех моделей.
     pub(super) fn pick_effects(&mut self, model: Option<&PathBuf>) {
         if self.legacy() {
-            self.start_fx();
+            // Старый редактор один раз берёт стандартные настройки, а дальше — что выбрали или что лежит рядом с моделью.
+            // Файл из них он только показывал в окне, а рисовал обычным эффектом, пока там не нажмут OK, — это его ошибка.
+            if !std::mem::replace(&mut self.effects.fx.started, true)
+                && let Some(info) = self.usual_effect()
+            {
+                self.effects.fx.take(&info);
+                self.apply_fx();
+                self.effects.on &= info.enable;
+            }
             let near = ["fx", "cfx"].iter().filter_map(|end| model.map(|m| m.with_extension(end)));
             if let Some(own) = near.into_iter().find(|p| p.is_file()) {
                 self.effects.fx.choose(own);
@@ -353,7 +348,6 @@ impl App {
     /// Подключить эффект и включить показ с эффектами.
     pub fn add_effect(&mut self, path: PathBuf, materials: Option<Vec<usize>>) {
         if self.legacy() && materials.is_none() {
-            self.start_fx();
             self.effects.fx.choose(path);
             return self.apply_fx();
         }
@@ -397,9 +391,6 @@ impl App {
     }
 
     pub(super) fn toggle_effects(&mut self) {
-        if self.legacy() {
-            self.start_fx();
-        }
         self.effects.on ^= true;
         if self.legacy() && self.effects.on {
             self.restart_fx();
