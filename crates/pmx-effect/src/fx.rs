@@ -11,7 +11,7 @@ use std::rc::Rc;
 use glam::Mat4;
 use windows::Win32::Graphics::Direct3D9::*;
 
-use crate::d3dx::{Handle, Kind, Parameter, RawEffect};
+use crate::d3dx::{Handle, Kind, Parameter, RawEffect, code};
 use crate::engine::Paint;
 
 /// Когда выполняется эффект.
@@ -127,6 +127,15 @@ pub enum Offscreen {
     Basic,
     Hidden,
     With(Rc<Effect>),
+    /// `main_default`: тем, что объект принёс в основной кадр сам.
+    Main,
+}
+
+/// Что правила стороннего кадра велят делать с объектом.
+pub enum Ruled {
+    Hidden,
+    With(Paint),
+    Main,
 }
 
 /// Дополнительный кадр, который рисуется до основного.
@@ -139,14 +148,20 @@ pub struct OffscreenPlan {
 }
 
 impl OffscreenPlan {
-    /// Чем рисовать объект с таким именем файла; `own` — кадр просит эффект самого объекта. `None` — не рисовать.
-    pub fn pick(&self, name: &str, own: bool) -> Option<Paint> {
+    /// Чем рисовать объект с таким именем файла; `own` — кадр просит эффект самого объекта.
+    pub fn pick(&self, name: &str, own: bool) -> Ruled {
         let rule = self.rules.iter().find(|r| (own && r.pattern.eq_ignore_ascii_case("self")) || matches(&r.pattern, name));
         match rule.map(|r| &r.how) {
-            Some(Offscreen::Hidden) => None,
-            Some(Offscreen::With(effect)) => Some(Paint::One(effect.clone())),
-            Some(Offscreen::Basic) | None => Some(Paint::Plain),
+            Some(Offscreen::Hidden) => Ruled::Hidden,
+            Some(Offscreen::Main) => Ruled::Main,
+            Some(Offscreen::With(effect)) => Ruled::With(Paint::One(effect.clone())),
+            Some(Offscreen::Basic) | None => Ruled::With(Paint::Plain),
         }
+    }
+
+    /// Есть ли среди правил `main_default`.
+    pub fn asks_main(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.how, Offscreen::Main))
     }
 
     /// Правила так, как их пишут в эффекте: «self=hide; *=…».
@@ -154,6 +169,7 @@ impl OffscreenPlan {
         let how = |how: &Offscreen| match how {
             Offscreen::Hidden => "hide".to_owned(),
             Offscreen::Basic => "none".to_owned(),
+            Offscreen::Main => "main_default".to_owned(),
             Offscreen::With(effect) => name(&effect.path),
         };
         self.rules.iter().map(|r| format!("{}={}; ", r.pattern, how(&r.how))).collect::<String>().trim_end().to_owned()
@@ -164,6 +180,8 @@ impl OffscreenPlan {
 pub struct TargetPlan {
     pub parameter: Parameter,
     pub depth: bool,
+    /// Картинка из шести граней: сценарий рисует в каждую отдельно.
+    pub cube: bool,
     pub size: Size,
     pub levels: u32,
     pub format: D3DFORMAT,
@@ -174,6 +192,14 @@ pub struct TargetPlan {
     pub link: bool,
 }
 
+impl TargetPlan {
+    pub fn size_of(&self, frame: (u32, u32)) -> (u32, u32) {
+        let size = self.size.of(frame);
+        // Грани кубической картинки квадратные.
+        if self.cube { (size.0, size.0) } else { size }
+    }
+}
+
 /// Цели, в которые сценарии просят нарисовать сцену.
 pub fn exposed(scripts: &[&[Step]]) -> HashSet<String> {
     let mut found = HashSet::new();
@@ -181,7 +207,7 @@ pub fn exposed(scripts: &[&[Step]]) -> HashSet<String> {
         let mut now: [Option<&String>; 4] = [None; 4];
         for step in *script {
             match step {
-                Step::Target(slot, name) => now[*slot] = name.as_ref(),
+                Step::Target(slot, spot) => now[*slot] = spot.as_ref().map(|s| &s.name),
                 Step::External => found.extend(now.iter().flatten().map(|n| (*n).clone())),
                 _ => {}
             }
@@ -193,8 +219,10 @@ pub fn exposed(scripts: &[&[Step]]) -> HashSet<String> {
 /// Созданная цель. У глубины картинки нет, только поверхность.
 #[derive(Clone)]
 pub struct Target {
-    pub texture: Option<IDirect3DTexture9>,
+    pub texture: Option<IDirect3DBaseTexture9>,
     pub surface: IDirect3DSurface9,
+    /// Грани кубической картинки; `surface` у неё — первая из них.
+    pub faces: Vec<IDirect3DSurface9>,
     /// Сглаженная пара: рисуют в неё, потом она сводится в `surface`.
     pub smooth: Option<IDirect3DSurface9>,
     /// Сглаженная пара глубины: вид точек и сама поверхность, если она уже понадобилась.
@@ -202,6 +230,14 @@ pub struct Target {
     /// Уменьшенные копии картинки считаются заново после рисования.
     pub mips: bool,
     pub size: (u32, u32),
+}
+
+impl Target {
+    /// Эта же цель или одна её грань.
+    pub fn at(&self, face: Option<usize>) -> Option<Self> {
+        let Some(face) = face else { return Some(self.clone()) };
+        Some(Self { surface: self.faces.get(face)?.clone(), ..self.clone() })
+    }
 }
 
 /// Картинка с кадрами (`ANIMATEDTEXTURE`).
@@ -224,16 +260,38 @@ pub enum Stage {
     Other,
 }
 
+/// Куда сценарий велит рисовать: цель и, если она кубическая, номер грани.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub name: String,
+    pub face: Option<usize>,
+}
+
+impl Spot {
+    /// `Имя` или `Имя[2]`.
+    fn read(text: &str) -> Self {
+        let face = text.strip_suffix(']').and_then(|t| t.split_once('[')).filter(|(_, n)| n.len() == 1);
+        match face.and_then(|(name, n)| Some((name, n.parse().ok().filter(|n| *n < 6)?))) {
+            Some((name, face)) => Self { name: name.to_owned(), face: Some(face) },
+            None => Self { name: text.to_owned(), face: None },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    Target(usize, Option<String>),
-    Depth(Option<String>),
+    Target(usize, Option<Spot>),
+    Depth(Option<Spot>),
     ClearColorFrom(String),
     ClearDepthFrom(String),
     ClearColor,
     ClearDepth,
     External,
     Pass(String),
+    /// Команда прохода: прямоугольник на весь кадр или сама модель.
+    Draw {
+        buffer: bool,
+    },
     LoopBy(String),
     LoopIndex(String),
     LoopEnd,
@@ -513,15 +571,18 @@ pub fn target(parameter: &Parameter, notes: &Notes, load: &mut dyn FnMut(&str) -
                 let how = match value.to_lowercase().as_str() {
                     "" | "none" => Offscreen::Basic,
                     "hide" => Offscreen::Hidden,
+                    "main_default" => Offscreen::Main,
                     _ => load(&value).map_or(Offscreen::Basic, Offscreen::With),
                 };
                 OffscreenRule { pattern, how }
             })
             .collect(),
     });
+    let round = || parameter.code == code::CUBE || notes.text("ResourceType").is_some_and(|t| t.eq_ignore_ascii_case("cube"));
     Some(TargetPlan {
         parameter: parameter.clone(),
         depth,
+        cube: !depth && !aside && round(),
         size,
         levels: notes.number("Miplevels").or_else(|| notes.number("Levels")).map_or(1, |n| n.max(0.0) as u32),
         format: notes.text("Format").and_then(|f| format(&f)).unwrap_or(fallback),
@@ -562,61 +623,199 @@ fn subset(text: &str) -> Vec<std::ops::RangeInclusive<usize>> {
         .collect()
 }
 
-fn script(text: &str) -> Vec<Step> {
-    text.split(';')
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            let value = value.trim().to_owned();
-            let name = (!value.is_empty()).then(|| value.clone());
-            Some(match key.trim() {
-                "RenderColorTarget" | "RenderColorTarget0" => Step::Target(0, name),
-                "RenderColorTarget1" => Step::Target(1, name),
-                "RenderColorTarget2" => Step::Target(2, name),
-                "RenderColorTarget3" => Step::Target(3, name),
-                "RenderDepthStencilTarget" => Step::Depth(name),
-                "ClearSetColor" => Step::ClearColorFrom(value),
-                "ClearSetDepth" => Step::ClearDepthFrom(value),
-                "Clear" if value.eq_ignore_ascii_case("depth") => Step::ClearDepth,
-                "Clear" => Step::ClearColor,
-                "ScriptExternal" => Step::External,
-                "Pass" => Step::Pass(value),
-                "LoopByCount" => Step::LoopBy(value),
-                "LoopGetIndex" => Step::LoopIndex(value),
-                "LoopEnd" => Step::LoopEnd,
-                _ => return None,
-            })
-        })
-        .collect()
+/// Что MME говорит о командах эффекта. С ошибками он эффект не загружает.
+#[derive(Default)]
+pub struct Remarks {
+    pub warnings: String,
+    pub errors: String,
 }
 
-pub fn techniques(raw: &RawEffect) -> Vec<Technique> {
-    raw.techniques()
+impl Remarks {
+    fn warn(&mut self, what: &str, name: &str, place: &str) {
+        self.warnings += &format!("Warning: {what}: {name}  ({place})\n");
+    }
+
+    fn fail(&mut self, what: &str, name: &str, place: &str) {
+        self.errors += &format!("Error: {what}: {name}  ({place})\n");
+    }
+}
+
+/// Строка из команд через точку с запятой: команда строчными буквами и её значение как есть.
+/// Где команда не разобралась, там весь остаток строки.
+fn commands(text: &str) -> Vec<Result<(String, String), String>> {
+    let lines: Vec<&str> = text.split(';').map(str::trim).filter(|l| !l.is_empty()).collect();
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let read = |(i, line): (usize, &&str)| match line.split_once('=').map(|(k, v)| (k.trim_end(), v.trim_start())) {
+        Some((key, value)) if word(key) && !value.contains(|c: char| c == '=' || c.is_whitespace()) => {
+            Ok((key.to_lowercase(), value.to_owned()))
+        }
+        _ => Err(lines[i..].iter().map(|l| format!("{l};")).collect()),
+    };
+    lines.iter().enumerate().map(read).collect()
+}
+
+/// Чей это сценарий: имена в нём должны быть известны эффекту.
+struct Words<'a> {
+    parameters: &'a [Parameter],
+    /// Имена проходов; у сценария самого прохода их нет.
+    passes: Option<&'a [String]>,
+    place: String,
+}
+
+impl Words<'_> {
+    fn read(&self, text: &str, remarks: &mut Remarks) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for command in commands(text) {
+            match command {
+                Ok((key, value)) => steps.extend(self.step(&key, value, remarks)),
+                Err(rest) => remarks.fail("script syntax error", &rest, &self.place),
+            }
+        }
+        steps
+    }
+
+    fn step(&self, key: &str, value: String, remarks: &mut Remarks) -> Option<Step> {
+        let of_technique = self.passes.is_some();
+        Some(match key {
+            "rendercolortarget" | "rendercolortarget0" => Step::Target(0, self.spot(&value, false, remarks)),
+            "rendercolortarget1" => Step::Target(1, self.spot(&value, false, remarks)),
+            "rendercolortarget2" => Step::Target(2, self.spot(&value, false, remarks)),
+            "rendercolortarget3" => Step::Target(3, self.spot(&value, false, remarks)),
+            "renderdepthstenciltarget" => Step::Depth(self.spot(&value, true, remarks)),
+            "clearsetcolor" => {
+                let fits = |p: &Parameter| p.code == code::FLOAT && p.columns == 4 && p.numbers == 4;
+                self.parameter(&value, fits, "type of clear color must be 'float4'", remarks);
+                Step::ClearColorFrom(value)
+            }
+            "clearsetdepth" => {
+                let fits = |p: &Parameter| p.code == code::FLOAT && p.numbers == 1;
+                self.parameter(&value, fits, "type of clear depth must be 'float'", remarks);
+                Step::ClearDepthFrom(value)
+            }
+            "clear" => match value.to_lowercase().as_str() {
+                "color" => Step::ClearColor,
+                "depth" => Step::ClearDepth,
+                _ => {
+                    remarks.warn("unknown clear type", &value, &self.place);
+                    return None;
+                }
+            },
+            "scriptexternal" if of_technique => {
+                if !value.eq_ignore_ascii_case("color") {
+                    remarks.warn("unknown script external type", &value, &self.place);
+                    return None;
+                }
+                Step::External
+            }
+            "draw" if !of_technique => match value.to_lowercase().as_str() {
+                "buffer" => Step::Draw { buffer: true },
+                "geometry" => Step::Draw { buffer: false },
+                _ => {
+                    remarks.warn("unknown draw type", &value, &self.place);
+                    return None;
+                }
+            },
+            "pass" if of_technique => {
+                if !self.passes.is_some_and(|all| all.contains(&value)) {
+                    remarks.fail("unknown pass name", &value, &self.place);
+                }
+                Step::Pass(value)
+            }
+            "loopbycount" => {
+                self.parameter(&value, counts, "type of loop count must be 'int' or 'bool'", remarks);
+                Step::LoopBy(value)
+            }
+            "loopgetindex" => {
+                self.parameter(&value, counts, "type of loop index must be 'int' or 'bool'", remarks);
+                Step::LoopIndex(value)
+            }
+            "loopend" => Step::LoopEnd,
+            "renderport" => return None,
+            _ => {
+                remarks.warn("unsupported script command", key, &self.place);
+                return None;
+            }
+        })
+    }
+
+    fn parameter(&self, name: &str, fits: impl Fn(&Parameter) -> bool, wrong: &str, remarks: &mut Remarks) {
+        match self.parameters.iter().find(|p| p.name == name) {
+            Some(parameter) if fits(parameter) => {}
+            Some(_) => remarks.fail(wrong, name, &self.place),
+            None => remarks.fail("unknown parameter name", name, &self.place),
+        }
+    }
+
+    /// Цель рисования; пустое имя возвращает обычную.
+    fn spot(&self, value: &str, depth: bool, remarks: &mut Remarks) -> Option<Spot> {
+        if value.is_empty() {
+            return None;
+        }
+        let spot = Spot::read(value);
+        let flat = if spot.face.is_some() { code::CUBE } else { code::TEXTURE_2D };
+        let wrong = match self.parameters.iter().find(|p| p.name == spot.name) {
+            None => Some("unknown texture name"),
+            Some(p) if p.code != code::TEXTURE && p.code != flat => Some("invalid texture name"),
+            Some(p) if depth && p.semantic != "RENDERDEPTHSTENCILTARGET" => Some("invalid render depth stencil target"),
+            Some(p) if !depth && p.semantic != "RENDERCOLORTARGET" => Some("invalid render color target"),
+            Some(_) => None,
+        };
+        if let Some(wrong) = wrong {
+            remarks.fail(wrong, value, &self.place);
+        }
+        Some(spot)
+    }
+}
+
+/// Годится ли параметр для счёта кругов.
+fn counts(p: &Parameter) -> bool {
+    matches!(p.code, code::BOOL | code::INT | code::FLOAT) && p.numbers == 1
+}
+
+/// Техники эффекта. `listed` — их имена по порядку, если эффект перечислил их сам: остальных тогда нет.
+pub fn techniques(raw: &RawEffect, parameters: &[Parameter], listed: Option<&[String]>, remarks: &mut Remarks) -> Vec<Technique> {
+    let all = raw.techniques();
+    let order: Vec<usize> = match listed {
+        Some(names) => names.iter().filter_map(|n| all.iter().position(|t| t.1 == *n)).collect(),
+        None => (0..all.len()).collect(),
+    };
+    order
         .into_iter()
-        .map(|(handle, name, notes, passes)| {
+        .map(|i| {
+            let (handle, name, notes, passes) = all[i].clone();
             let notes = Notes::new(raw, notes);
+            let place = format!("technique: {name}");
+            let mode = notes.text("MMDPass").map(|s| s.to_lowercase());
+            let stage = match mode.as_deref() {
+                None | Some("object") => Stage::Object,
+                Some("object_ss") => Stage::ObjectShadowed,
+                Some("edge") => Stage::Edge,
+                Some("shadow") => Stage::GroundShadow,
+                Some("zplot") => Stage::Depth,
+                Some(other) => {
+                    remarks.fail("unknown pass mode", other, &place);
+                    Stage::Other
+                }
+            };
+            let names: Vec<String> = passes.iter().map(|p| p.0.clone()).collect();
+            let words = Words { parameters, passes: Some(&names), place };
+            let script = words.read(&notes.text("Script").unwrap_or_default(), remarks);
+            let passes = passes.into_iter().map(|(pass, notes)| {
+                let words = Words { parameters, passes: None, place: format!("pass: {pass}, technique: {name}") };
+                let steps = words.read(&Notes::new(raw, notes).text("Script").unwrap_or_default(), remarks);
+                Pass { name: pass, buffer: steps.contains(&Step::Draw { buffer: true }) }
+            });
+            let passes = passes.collect();
             Technique {
                 handle,
-                name,
-                stage: match notes.text("MMDPass").map(|s| s.to_lowercase()).as_deref() {
-                    None | Some("object") => Stage::Object,
-                    Some("object_ss") => Stage::ObjectShadowed,
-                    Some("edge") => Stage::Edge,
-                    Some("shadow") => Stage::GroundShadow,
-                    Some("zplot") => Stage::Depth,
-                    Some(_) => Stage::Other,
-                },
+                stage,
                 subset: subset(&notes.text("Subset").unwrap_or_default()),
                 texture: notes.flag("UseTexture"),
                 sphere: notes.flag("UseSphereMap"),
                 toon: notes.flag("UseToon"),
-                passes: passes
-                    .into_iter()
-                    .map(|(name, notes)| {
-                        let script = Notes::new(raw, notes).text("Script").unwrap_or_default();
-                        Pass { name, buffer: script.replace(' ', "").to_lowercase().contains("draw=buffer") }
-                    })
-                    .collect(),
-                script: script(&notes.text("Script").unwrap_or_default()),
+                passes,
+                script,
+                name,
                 valid: true,
                 known: true,
             }
@@ -624,8 +823,8 @@ pub fn techniques(raw: &RawEffect) -> Vec<Technique> {
         .collect()
 }
 
-/// Порядок эффекта и имя техники из `STANDARDSGLOBAL`.
-pub fn standards(raw: &RawEffect, parameters: &[Parameter]) -> (Order, Option<String>) {
+/// Порядок эффекта и имена техник из `STANDARDSGLOBAL`, если он их перечисляет.
+pub fn standards(raw: &RawEffect, parameters: &[Parameter], remarks: &mut Remarks) -> (Order, Option<Vec<String>>) {
     let Some(global) = parameters.iter().find(|p| p.semantic == "STANDARDSGLOBAL") else { return (Order::Object, None) };
     let notes = Notes::new(raw, raw.annotations_of(global));
     let word = |name: &str| notes.text(name).unwrap_or_default().to_lowercase();
@@ -634,11 +833,48 @@ pub fn standards(raw: &RawEffect, parameters: &[Parameter]) -> (Order, Option<St
         ("scene" | "sceneorobject", "preprocess") => Order::Before,
         _ => Order::Object,
     };
-    // `Technique=a;` или `Technique=Technique?a:b;` — с выбором; берётся первая.
-    let script = notes.text("Script").unwrap_or_default();
-    let chosen = script.split(';').find_map(|s| s.trim().strip_prefix("Technique")?.trim().strip_prefix('=').map(str::to_owned));
-    let chosen = chosen.map(|c| c.rsplit('?').next().unwrap_or_default().split(':').next().unwrap_or_default().trim().to_owned());
-    (order, chosen.filter(|c| !c.is_empty()))
+    let known: Vec<String> = raw.techniques().into_iter().map(|t| t.1).collect();
+    let listed = notes.text("Script").map(|script| listed(&script, &known, &format!("parameter: {}", global.name), remarks));
+    // Новый вид с ошибочным списком справляется как может: берёт все техники.
+    (order, listed.filter(|l| !l.is_empty() || remarks.errors.is_empty()))
+}
+
+/// `Technique=a;` или `Technique=Technique?a:b;` — с выбором.
+fn listed(script: &str, known: &[String], place: &str, remarks: &mut Remarks) -> Vec<String> {
+    let mut list = Vec::new();
+    let script: String = script.split_whitespace().collect();
+    for command in commands(&script) {
+        let (key, value) = match command {
+            Ok(pair) => pair,
+            Err(rest) => {
+                remarks.fail("script syntax error", &rest, place);
+                continue;
+            }
+        };
+        if key != "technique" {
+            remarks.warn("unsupported script command", &key, place);
+            continue;
+        }
+        let choice = value.split_once('?').map(|(_, names)| names);
+        for name in choice.unwrap_or(&value).split(|c| c == ':' && choice.is_some()).filter(|n| !n.is_empty()) {
+            if known.iter().any(|k| k == name) {
+                list.push(name.to_owned());
+            } else if choice.is_some() {
+                remarks.warn("unknown technique name", name, place);
+            } else {
+                remarks.fail("unknown technique name", name, place);
+            }
+        }
+    }
+    list
+}
+
+/// Ошибки, из-за которых MME не загружает собранный эффект.
+pub fn wrong(raw: &RawEffect, parameters: &[Parameter]) -> String {
+    let mut remarks = Remarks::default();
+    let (_, listed) = standards(raw, parameters, &mut remarks);
+    techniques(raw, parameters, listed.as_deref(), &mut remarks);
+    remarks.errors.trim_end().to_owned()
 }
 
 /// Путь из эффекта: относительно его папки, с любой косой чертой.
@@ -658,9 +894,95 @@ mod tests {
         let covered: Vec<usize> = (0..10).filter(|n| materials.iter().any(|r| r.contains(n))).collect();
         assert_eq!(covered, [0, 2, 3, 4, 7, 8, 9]);
         assert_eq!(rules("self = hide; *=a\\b.fx;"), [("self".into(), "hide".into()), ("*".into(), "a\\b.fx".into())]);
-        let steps =
+        assert_eq!(Spot::read("Куб[5]"), Spot { name: "Куб".into(), face: Some(5) });
+        assert_eq!(Spot::read("Куб[6]"), Spot { name: "Куб[6]".into(), face: None });
+    }
+
+    fn parameter(name: &str, semantic: &str, code: u32, numbers: u32) -> Parameter {
+        Parameter {
+            handle: std::ptr::null(),
+            name: name.into(),
+            semantic: semantic.into(),
+            kind: Kind::Other,
+            code,
+            columns: numbers,
+            numbers,
+            shared: false,
+            annotations: 0,
+        }
+    }
+
+    /// Сценарий техники с проходом `P`: шаги, предупреждения и ошибки.
+    fn script(text: &str) -> (Vec<Step>, String, String) {
+        let parameters = [
+            parameter("Buf", "RENDERCOLORTARGET", code::TEXTURE_2D, 0),
+            parameter("Cube", "RENDERCOLORTARGET", code::CUBE, 0),
+            parameter("Z", "RENDERDEPTHSTENCILTARGET", code::TEXTURE, 0),
+            parameter("C", "", code::FLOAT, 4),
+            parameter("N", "", code::INT, 1),
+        ];
+        let (passes, mut remarks) = (["P".to_owned()], Remarks::default());
+        let words = Words { parameters: &parameters, passes: Some(&passes), place: "technique: T".into() };
+        let steps = words.read(text, &mut remarks);
+        (steps, remarks.warnings, remarks.errors)
+    }
+
+    #[test]
+    fn commands_of_scripts_have_no_case() {
+        let (steps, warnings, errors) =
             script("RenderColorTarget0=Buf; ClearSetColor=C; Clear=Color; Clear=Depth; ScriptExternal=Color; RenderColorTarget0=; Pass=P;");
         assert_eq!(steps.len(), 7);
-        assert_eq!((&steps[0], &steps[5]), (&Step::Target(0, Some("Buf".into())), &Step::Target(0, None)));
+        let buf = Step::Target(0, Some(Spot { name: "Buf".into(), face: None }));
+        assert_eq!((&steps[0], &steps[5], warnings + &errors), (&buf, &Step::Target(0, None), String::new()));
+        let (same, ..) =
+            script(";;rendercolortarget = Buf;CLEARSETCOLOR=C;clear=COLOR;Clear=depth;scriptexternal=color;RenderColortarget0=;pass=P");
+        assert_eq!(same, steps);
+    }
+
+    #[test]
+    fn what_mme_does_not_know_is_skipped_with_a_warning() {
+        let (steps, warnings, errors) = script("Clear=Stencil;ScriptExternal=Depth;Draw=Buffer;RenderPort=a;Pass=P;");
+        assert_eq!((steps, errors.as_str()), (vec![Step::Pass("P".into())], ""));
+        assert_eq!(
+            warnings,
+            "Warning: unknown clear type: Stencil  (technique: T)\n\
+             Warning: unknown script external type: Depth  (technique: T)\n\
+             Warning: unsupported script command: draw  (technique: T)\n"
+        );
+    }
+
+    #[test]
+    fn faces_of_a_cube_are_targets() {
+        let (steps, _, errors) = script("RenderColorTarget0=Cube[3];RenderDepthStencilTarget=Z;");
+        assert_eq!((&steps[0], errors.as_str()), (&Step::Target(0, Some(Spot { name: "Cube".into(), face: Some(3) })), ""));
+        for (text, error) in [
+            ("RenderColorTarget0=Cube;", "invalid texture name: Cube"),
+            ("RenderColorTarget0=Buf[3];", "invalid texture name: Buf[3]"),
+            ("RenderColorTarget0=Cube[6];", "unknown texture name: Cube[6]"),
+            ("RenderColorTarget0=Z;", "invalid render color target: Z"),
+            ("RenderDepthStencilTarget=Buf;", "invalid render depth stencil target: Buf"),
+            ("Pass=p;", "unknown pass name: p"),
+            ("LoopByCount=M;", "unknown parameter name: M"),
+            ("LoopByCount=C;", "type of loop count must be 'int' or 'bool': C"),
+            ("ClearSetColor=N;", "type of clear color must be 'float4': N"),
+            ("Pass=P;Pass P;Clear=Color", "script syntax error: Pass P;Clear=Color;"),
+        ] {
+            assert_eq!(script(text).2, format!("Error: {error}  (technique: T)\n"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_list_of_techniques_is_read_like_in_mme() {
+        let known = ["A".to_owned(), "B".to_owned(), "C".to_owned()];
+        let of = |text: &str| {
+            let mut remarks = Remarks::default();
+            let list = listed(text, &known, "parameter: S", &mut remarks).concat();
+            (list, remarks.warnings + &remarks.errors)
+        };
+        assert_eq!(of("technique = Technique ? C : A;"), ("CA".into(), String::new()));
+        assert_eq!(of("Technique=B;Technique=A"), ("BA".into(), String::new()));
+        assert_eq!(of(""), (String::new(), String::new()));
+        assert_eq!(of("Technique=Technique?X::B;"), ("B".into(), "Warning: unknown technique name: X  (parameter: S)\n".into()));
+        assert_eq!(of("Technique=a;"), (String::new(), "Error: unknown technique name: a  (parameter: S)\n".into()));
     }
 }

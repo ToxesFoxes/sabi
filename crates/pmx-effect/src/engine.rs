@@ -442,7 +442,8 @@ impl Engine {
             })?;
             let shadow = Target {
                 surface: shadow_texture.GetSurfaceLevel(0)?,
-                texture: Some(shadow_texture),
+                texture: Some(shadow_texture.cast()?),
+                faces: Vec::new(),
                 deep: None,
                 smooth: None,
                 mips: false,
@@ -450,7 +451,8 @@ impl Engine {
             };
             let raw = d3dx.effect_from_source(&device, include_str!("basic.fx")).map_err(Failure::Problem)?;
             let surface = depth_surface(&device, (SHADOW, SHADOW), D3DFMT_D24X8, D3DMULTISAMPLE_NONE)?;
-            let shadow_depth = Target { texture: None, surface, smooth: None, deep: None, mips: false, size: (SHADOW, SHADOW) };
+            let shadow_depth =
+                Target { texture: None, surface, faces: Vec::new(), smooth: None, deep: None, mips: false, size: (SHADOW, SHADOW) };
             let engine = Self {
                 compiler,
                 check: Check::Any,
@@ -481,7 +483,7 @@ impl Engine {
 
     /// Прочитать и собрать эффект. Текст ошибки — от компилятора, со строкой и столбцом.
     pub fn load(&self, path: &Path) -> Result<Rc<Effect>, String> {
-        let raw = open(&self.d3dx, &self.device, &self.compiler, path)?;
+        let raw = open(&self.d3dx, &self.device, &self.compiler, path, self.check)?;
         Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, Some(&self.compiler), self.check)))
     }
 
@@ -661,6 +663,7 @@ impl Engine {
         let color = Target {
             texture: None,
             surface: target(D3DMULTISAMPLE_NONE)?,
+            faces: Vec::new(),
             smooth: smooth.then(|| target(D3DMULTISAMPLE_4_SAMPLES).ok()).flatten(),
             deep: None,
             mips: false,
@@ -678,7 +681,7 @@ impl Engine {
 
     fn make_depth(&self, size: (u32, u32), format: D3DFORMAT) -> Result<Target, Failure> {
         let surface = depth_surface(&self.device, size, format, D3DMULTISAMPLE_NONE)?;
-        Ok(Target { texture: None, surface, smooth: None, deep: Some((format, Rc::default())), mips: false, size })
+        Ok(Target { texture: None, surface, faces: Vec::new(), smooth: None, deep: Some((format, Rc::default())), mips: false, size })
     }
 
     /// Контур MMD — оболочка, раздутая на постоянную толщину в точках экрана.
@@ -764,7 +767,13 @@ impl Engine {
                 continue;
             }
             let own = object.paint.effects().iter().any(|e| Rc::ptr_eq(e, effect));
-            let ruled = || aside.pick(object.name, own).map(|paint| Look { paint, hidden: Vec::new() });
+            let paint = match aside.pick(object.name, own) {
+                fx::Ruled::Hidden => None,
+                fx::Ruled::With(paint) => Some(paint),
+                // О том, что объект принёс с собой, знает программа: без её слова это его нынешний вид.
+                fx::Ruled::Main => Some(object.paint.clone()),
+            };
+            let ruled = || paint.map(|paint| Look { paint, hidden: Vec::new() });
             let look = (frame.aside)(owner, name, i).unwrap_or_else(ruled);
             for inner in look.iter().flat_map(|l| l.paint.effects()) {
                 self.prepare_targets(inner, target.size)?;
@@ -1077,8 +1086,8 @@ impl Engine {
         let grown = stage == Stage::Edge && !effect.sizes_edges();
         // Карта теней MMD лежит в первой ячейке: многие эффекты берут её оттуда. Класть её надо до прохода:
         // если первая ячейка нужна самому эффекту, в ней должна оказаться его картинка.
-        let map = self.shadow.texture.as_ref().filter(|_| stage == Stage::ObjectShadowed).map(base).transpose()?;
-        unsafe { self.device.SetTexture(0, map.as_ref())? };
+        let map = self.shadow.texture.as_ref().filter(|_| stage == Stage::ObjectShadowed);
+        unsafe { self.device.SetTexture(0, map)? };
         self.run(effect, technique, &|| Ok(()), &|_| self.draw_mesh(mesh, index, grown))?;
         unsafe { self.device.SetTexture(0, None)? };
         Ok(())
@@ -1167,6 +1176,10 @@ impl Engine {
         }
         let Some(home) = self.place.borrow().clone() else { return Ok(()) };
         let number = |name: &str| effect.raw.parameter(name).map(|p| effect.raw.numbers(&p)).unwrap_or_default();
+        let spot = |spot: &Option<fx::Spot>| {
+            let spot = spot.as_ref()?;
+            effect.targets.borrow().get(&spot.name)?.at(spot.face)
+        };
         let (mut clear_color, mut clear_depth) = ([1.0; 4], 1.0);
         let mut loops: Vec<(usize, usize, usize)> = Vec::new();
         let mut at = 0;
@@ -1174,12 +1187,12 @@ impl Engine {
             at += 1;
             match step {
                 Step::Target(slot, name) => {
-                    let target = name.as_ref().and_then(|n| effect.targets.borrow().get(n).cloned());
+                    let target = spot(name);
                     let target = target.or_else(|| home.colors[*slot].clone());
                     self.turn(|p| p.colors[*slot] = target);
                 }
                 Step::Depth(name) => {
-                    let depth = name.as_ref().and_then(|n| effect.targets.borrow().get(n).cloned());
+                    let depth = spot(name);
                     self.turn(|p| p.depth = depth.unwrap_or_else(|| home.depth.clone()));
                 }
                 Step::ClearColorFrom(name) => {
@@ -1199,6 +1212,8 @@ impl Engine {
                         pass(i)?;
                     }
                 }
+                // Это команда прохода: её выполняет он сам.
+                Step::Draw { .. } => {}
                 Step::LoopBy(name) => {
                     let count = number(name).first().map_or(0, |n| *n as usize).min(LOOPS);
                     if count == 0 {
@@ -1251,7 +1266,7 @@ impl Engine {
     /// Создать цели эффекта под размер кадра и раздать их параметрам.
     fn prepare_targets(&self, effect: &Effect, frame: (u32, u32)) -> Result<(), Failure> {
         for plan in effect.plans.iter().filter(|p| !p.link) {
-            let (name, size) = (&plan.parameter.name, plan.size.of(frame));
+            let (name, size) = (&plan.parameter.name, plan.size_of(frame));
             if effect.targets.borrow().get(name).is_some_and(|t| t.size == size) {
                 continue;
             }
@@ -1264,7 +1279,7 @@ impl Engine {
                 self.shared.borrow_mut().insert(name.clone(), target.clone());
             }
             if let Some(texture) = &target.texture {
-                effect.raw.set_texture(&plan.parameter, Some(&base(texture)?));
+                effect.raw.set_texture(&plan.parameter, Some(texture));
             }
             effect.targets.borrow_mut().insert(name.clone(), target);
         }
@@ -1280,13 +1295,13 @@ impl Engine {
                 Some(target) => target,
                 // Хозяина нет: побочную картинку рисовать некому, а обычную эффект может завести и так.
                 None if plan.parameter.semantic == "OFFSCREENRENDERTARGET" => continue,
-                None => self.make_target(plan, plan.size.of(frame))?,
+                None => self.make_target(plan, plan.size_of(frame))?,
             };
             if effect.targets.borrow().get(name).is_some_and(|t| t.surface == target.surface) {
                 continue;
             }
             if let Some(texture) = &target.texture {
-                effect.raw.set_texture(&plan.parameter, Some(&base(texture)?));
+                effect.raw.set_texture(&plan.parameter, Some(texture));
             }
             self.shared.borrow_mut().insert(name.clone(), target.clone());
             effect.targets.borrow_mut().insert(name.clone(), target);
@@ -1300,12 +1315,21 @@ impl Engine {
         }
         let usage = D3DUSAGE_RENDERTARGET | if plan.levels == 1 { 0 } else { D3DUSAGE_AUTOGENMIPMAP };
         let levels = u32::from(plan.levels == 1);
-        let make = |format| {
-            made(|out| unsafe {
-                let pool = D3DPOOL_DEFAULT;
-                self.device.CreateTexture(size.0, size.1, levels, usage as u32, format, pool, out, std::ptr::null_mut())
-            })
-        };
+        let (pool, none) = (D3DPOOL_DEFAULT, std::ptr::null_mut);
+        if plan.cube {
+            let make =
+                |format| made(|out| unsafe { self.device.CreateCubeTexture(size.0, levels, usage as u32, format, pool, out, none()) });
+            let texture = make(plan.format).or_else(|_| make(D3DFMT_A8R8G8B8))?;
+            let face = |i| unsafe { texture.GetCubeMapSurface(D3DCUBEMAP_FACES(i), 0) };
+            let faces = (0..6).map(face).collect::<windows::core::Result<Vec<_>>>()?;
+            for face in &faces {
+                unsafe { self.device.ColorFill(face, std::ptr::null(), 0)? };
+            }
+            let (texture, surface) = (Some(texture.cast()?), faces[0].clone());
+            return Ok(Target { texture, surface, faces, smooth: None, deep: None, mips: plan.levels != 1, size });
+        }
+        let make =
+            |format| made(|out| unsafe { self.device.CreateTexture(size.0, size.1, levels, usage as u32, format, pool, out, none()) });
         // Редкий вид точек видеокарта может не уметь.
         let (texture, format) = match make(plan.format) {
             Ok(texture) => (texture, plan.format),
@@ -1315,7 +1339,7 @@ impl Engine {
         unsafe { self.device.ColorFill(&surface, std::ptr::null(), 0)? };
         let smooth =
             plan.smooth.unwrap_or(false).then(|| color_surface(&self.device, size, format, D3DMULTISAMPLE_4_SAMPLES).ok()).flatten();
-        Ok(Target { texture: Some(texture), surface, smooth, deep: None, mips: plan.levels != 1, size })
+        Ok(Target { texture: Some(texture.cast()?), surface, faces: Vec::new(), smooth, deep: None, mips: plan.levels != 1, size })
     }
 
     fn set_matrices(&self, effect: &Effect, scene: &Scene) {
@@ -1355,7 +1379,7 @@ impl Engine {
                 Role::Control { object, item } if !object.starts_with('(') && !item.eq_ignore_ascii_case(ATTACHED_BONE) => {
                     control(effect, parameter, object, frame.objects.iter().find(|o| o.name.eq_ignore_ascii_case(object)), item);
                 }
-                Role::Texture(Slot::Shadow) => raw.set_texture(parameter, self.shadow.texture.as_ref().map(base).transpose()?.as_ref()),
+                Role::Texture(Slot::Shadow) => raw.set_texture(parameter, self.shadow.texture.as_ref()),
                 // Собственная тень MMD и её вид 2.
                 Role::Fixed(name) if name == "sabi_sun" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind > 0)),
                 Role::Fixed(name) if name == "parthf" => raw.set_flag(parameter, frame.shadow.is_some_and(|s| s.kind == 2)),
@@ -1626,8 +1650,11 @@ fn control(effect: &Effect, parameter: &Parameter, name: &str, object: Option<&O
     }
 }
 
-fn open(d3dx: &D3dx, device: &IDirect3DDevice9, compiler: &Compiler, path: &Path) -> Result<crate::d3dx::RawEffect, String> {
-    d3dx.effect_from_code(device, compiler.get(path).code.as_deref().map_err(Clone::clone)?)
+/// Собрать эффект. Где техники выбираются как в MME, там не годятся и эффекты, от которых он отказывается.
+fn open(d3dx: &D3dx, device: &IDirect3DDevice9, compiler: &Compiler, path: &Path, check: Check) -> Result<crate::d3dx::RawEffect, String> {
+    let ready = compiler.get(path);
+    let code = if check == Check::Any { ready.code.as_deref().map_err(Clone::clone)? } else { ready.checked()? };
+    d3dx.effect_from_code(device, code)
 }
 
 /// Разобрать собранный эффект и загрузить его картинки. Без `compiler` это
@@ -1641,11 +1668,9 @@ fn understand(
     check: Check,
 ) -> Effect {
     let parameters = raw.parameters();
-    let (order, chosen) = fx::standards(&raw, &parameters);
-    let mut techniques = fx::techniques(&raw);
-    if let Some(at) = chosen.and_then(|name| techniques.iter().position(|t| t.name == name)) {
-        techniques.swap(0, at);
-    }
+    let mut remarks = fx::Remarks::default();
+    let (order, listed) = fx::standards(&raw, &parameters, &mut remarks);
+    let mut techniques = fx::techniques(&raw, &parameters, listed.as_deref(), &mut remarks);
     let (mut roles, mut plans, mut animated, mut problems) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     // Эффекты сторонних кадров MME загружает вслед за тем, который их просит.
     let (mut story, mut others) = (String::new(), String::new());
@@ -1654,7 +1679,7 @@ fn understand(
         let mut open = |name: &str| {
             let compiler = compiler?;
             let path = fx::beside(path, name);
-            match open(d3dx, device, compiler, &path) {
+            match open(d3dx, device, compiler, &path, check) {
                 Ok(raw) => {
                     let effect = understand(d3dx, device, raw, &path, None, check);
                     others += &effect.story;
@@ -1707,6 +1732,7 @@ fn understand(
             Err(message) => problems.push(format!("{name}: {message}")),
         }
     }
+    story += &remarks.warnings;
     let caps = capabilities(device);
     for technique in &mut techniques {
         let [vertex, pixel] = raw.shaders(technique.handle);

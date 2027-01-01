@@ -1,6 +1,6 @@
 //! Кадр сцены с эффектами: модели и аксессуары уходят в движок MME, а готовая картинка — в обычный вид.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
-use pmx_effect::{Check, Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
+use pmx_effect::{Check, Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer, Ruled, Table};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
 
 use crate::backdrop::Backs;
 use crate::cast::{Cast, Shown};
-use crate::effects::{Answer, Effects, Tab, file_name, objects};
+use crate::effects::{Answer, Effects, Tab, bring, file_name, objects, told};
 
 /// Аксессуар в MMD вдесятеро больше своего файла, и эффекты видят этот размер в его матрице.
 const ACCESSORY: f32 = 10.0;
@@ -68,6 +68,8 @@ pub struct Live {
     pub building: usize,
     /// Какие эффекты назначены каждому объекту.
     owners: HashMap<Id, Vec<PathBuf>>,
+    /// Что объекты приносят в основной кадр сами: это спрашивает правило `main_default` сторонних кадров.
+    brought: HashMap<Id, (Arc<Asset>, Table<Id>)>,
     sent: HashMap<Id, Sent>,
     images: (Sender<Image>, Receiver<Image>),
     /// Сколько картинок ещё читается.
@@ -99,6 +101,7 @@ impl Default for Live {
             building: 0,
             aged: HashSet::new(),
             owners: HashMap::new(),
+            brought: HashMap::new(),
             sent: HashMap::new(),
             images: channel(),
             pending: 0,
@@ -174,9 +177,37 @@ impl Live {
     }
 
     /// Что эффект с таким сторонним кадром сам велит делать с объектом.
-    pub fn rule(&self, owner: Id, target: &str, name: &str, own: bool) -> Option<Answer> {
-        let paint = self.plan(owner, target)?.pick(name, own);
-        Some(Answer { hidden: paint.is_none(), effect: paint.and_then(|p| p.effects().first().map(|e| e.path.clone())), scene: false })
+    pub fn rule(&self, owner: Id, target: &str, id: Id, name: &str, part: Option<usize>) -> Option<Answer> {
+        Some(match self.plan(owner, target)?.pick(name, owner == id) {
+            Ruled::Hidden => Answer { hidden: true, ..Answer::default() },
+            Ruled::With(paint) => Answer { effect: paint.effects().first().map(|e| e.path.clone()), ..Answer::default() },
+            Ruled::Main => self.brought.get(&id).and_then(|(_, table)| told(table, id, part)).unwrap_or_default(),
+        })
+    }
+
+    /// Сторонние кадры, где правило `main_default` спрашивает о том, что объекты принесли сами.
+    fn asking(&self) -> impl Iterator<Item = (Id, String)> + '_ {
+        let of = |id: Id, path: &PathBuf| {
+            let plans = self.effect(path, None).into_iter().flat_map(|e| e.asides());
+            plans.filter(|(_, plan)| plan.asks_main()).map(|(target, _)| (id, target.to_owned())).collect::<Vec<_>>()
+        };
+        self.owners.iter().flat_map(move |(id, paths)| paths.iter().flat_map(move |p| of(*id, p)))
+    }
+
+    /// Вспомнить, что принесли сами объекты, если об этом кто-нибудь спрашивает.
+    fn recall(&mut self, all: &[(Id, &Arc<Asset>)], default: Option<&PathBuf>) {
+        if self.asking().next().is_none() {
+            return self.brought.clear();
+        }
+        self.brought.retain(|id, (was, _)| all.iter().any(|(other, asset)| other == id && Arc::ptr_eq(was, asset)));
+        for (id, asset) in all {
+            let (_, table) = self.brought.entry(*id).or_insert_with(|| {
+                let mut table = Table::default();
+                bring(&mut table, *id, asset);
+                ((*asset).clone(), table)
+            });
+            table.default = default.cloned();
+        }
     }
 
     pub fn files(&self) -> Vec<PathBuf> {
@@ -339,6 +370,10 @@ impl Effects {
             }
         }
         if let Some(engine) = &mut self.live.engine {
+            // Новый вид берёт и эффекты с ошибками, от которых прежний отказывается.
+            if (engine.check == Check::Any) != (scene.check == Check::Any) {
+                self.live.loaded.retain(|_, l| l.effect.is_ok() && scene.check == Check::Any);
+            }
             engine.check = scene.check;
         }
         let drawn = self.draw(scene, ctx);
@@ -393,7 +428,9 @@ impl Effects {
             }
             self.live.owners.insert(id, paths);
         }
-        let aside = self.asides.values().flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
+        self.live.recall(&objects(scene.project), self.main.default.as_ref());
+        let tables = self.asides.values().chain(self.live.brought.values().map(|(_, table)| table));
+        let aside = tables.flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
         let aside: HashSet<PathBuf> = aside.collect();
         for path in &aside {
             self.live.load(path, None, &build);
@@ -410,18 +447,23 @@ impl Effects {
 
     /// Чем рисовать объект в этом кадре; `None` — человек ничего не назначал.
     fn paint(&self, tab: &Tab, id: Id, asset: &Asset) -> Option<(Paint, Vec<bool>)> {
-        let table = self.table(tab)?;
         let load = |a: &Answer| a.effect.as_deref().and_then(|p| self.live.effect(p, Some(id))).cloned();
         let whole = self.chosen(tab, id, None);
-        // Чем рисует объект сам эффект, пока человек об этом молчит; `Some(None)` — никак.
+        // Чем рисует объект сам эффект, пока человек об этом молчит.
         let rule = match tab {
             Tab::Main => None,
             Tab::Aside(owner, target) => self.live.plan(*owner, target).map(|plan| plan.pick(&file_name(asset), *owner == id)),
         };
-        let own = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id).count() > 0;
+        if matches!(rule, Some(Ruled::Main)) {
+            let part = |i| self.answer(tab, id, asset, Some(i));
+            let parts = (0..asset.pmx.materials.len()).map(part).map(|a| (load(&a).filter(|_| !a.hidden), a.hidden));
+            let (paint, hidden) = parts.unzip();
+            return Some((Paint::Each(paint), hidden));
+        }
+        let own = self.table(tab)?.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id).count() > 0;
         if !own {
             // Спрятанное эффектом человек может показать.
-            if whole.is_none() && matches!(rule, Some(None)) && self.said_shown(tab, id, None) == Some(true) {
+            if whole.is_none() && matches!(rule, Some(Ruled::Hidden)) && self.said_shown(tab, id, None) == Some(true) {
                 return Some((Paint::Plain, Vec::new()));
             }
             let whole = whole?;
@@ -430,8 +472,8 @@ impl Effects {
         }
         let part = |i: usize| match (self.chosen(tab, id, Some(i)), &rule) {
             (Some(answer), _) => (load(&answer), answer.hidden),
-            (None, Some(Some(Paint::One(effect)))) => (Some(effect.clone()), false),
-            (None, Some(None)) => (None, self.said_shown(tab, id, Some(i)) != Some(true)),
+            (None, Some(Ruled::With(Paint::One(effect)))) => (Some(effect.clone()), false),
+            (None, Some(Ruled::Hidden)) => (None, self.said_shown(tab, id, Some(i)) != Some(true)),
             (None, _) => (None, false),
         };
         let (paint, hidden) = (0..asset.pmx.materials.len()).map(part).unzip();
@@ -534,9 +576,10 @@ impl Effects {
             })
             .collect();
 
-        // Что человек назначил в сторонних кадрах.
+        // Что в сторонних кадрах назначил человек или принесли сами объекты.
         let mut told: HashMap<(usize, &str, usize), Option<Look>> = HashMap::new();
-        for (owner, target) in self.asides.keys() {
+        let tabs: BTreeSet<(Id, String)> = self.asides.keys().cloned().chain(self.live.asking()).collect();
+        for (owner, target) in &tabs {
             let Some(from) = all.iter().position(|(id, _)| id == owner) else { continue };
             let tab = Tab::Aside(*owner, target.clone());
             for (i, (id, asset)) in all.iter().enumerate() {

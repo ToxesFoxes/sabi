@@ -98,6 +98,106 @@ pub fn is_known_version(bytes: &[u8]) -> bool {
     true
 }
 
+/// Почему MME не взял бы файл назначений.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Flaw {
+    /// Номер строки, которую он не понимает, и она сама.
+    Line(usize, String),
+    NoSection(&'static str),
+    /// Раздел и ключ, которого в нём нет.
+    NoKey(String, &'static str),
+    /// Раздел и объект, которого нет в `[Object]`.
+    NoObject(String, String),
+}
+
+/// Имя цели с номером кадра: `Имя` или `Имя(2)`.
+fn is_target(name: &str) -> bool {
+    let number = name.strip_suffix(')').and_then(|n| n.rsplit_once('(')).filter(|(_, n)| is_number(n));
+    let word = number.map_or(name, |(word, _)| word);
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Объект из записи `Pmd4` или `Pmd4[2]`.
+fn object_of(text: &str) -> Option<&str> {
+    let (name, part) = text.split_once('[').map_or((text, None), |(name, rest)| (name, Some(rest)));
+    let whole = part.is_none_or(|p| p.strip_suffix(']').is_some_and(is_number));
+    let digits = name.strip_prefix("Pmd").or_else(|| name.strip_prefix("Acs"))?;
+    (whole && is_number(digits)).then_some(name)
+}
+
+/// Чей это кадр: `Pmd4`, `Pmd4[2]` и, если кадр принёс другой кадр, `Pmd4@Имя(2)`.
+fn owner_of(text: &str) -> Option<&str> {
+    let (object, target) = text.split_once('@').map_or((text, None), |(object, target)| (object, Some(target)));
+    object_of(object).filter(|_| target.is_none_or(is_target))
+}
+
+/// Раздел файла: имя и ключи со значениями.
+type Section<'a> = (&'a str, BTreeMap<&'a str, &'a str>);
+
+/// Понимает ли MME такую строку в этом разделе.
+fn is_known_line(section: &str, key: &str, value: &str) -> bool {
+    match section {
+        "Info" => key == "Version",
+        "Object" => object_of(key) == Some(key),
+        "Effect" if key == "Default" => true,
+        "Effect" => is_row(key, value),
+        _ => key == "Owner" && owner_of(value).is_some() || is_row(key, value),
+    }
+}
+
+fn is_row(key: &str, value: &str) -> bool {
+    match key.strip_suffix(".show") {
+        Some(key) => object_of(key).is_some() && matches!(value, "true" | "false"),
+        None => object_of(key).is_some(),
+    }
+}
+
+/// Взял бы этот файл MME: одна ошибка — и он не берёт из него ничего.
+pub fn check_emm(bytes: &[u8]) -> Result<(), Flaw> {
+    let text = std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned);
+    let mut sections: Vec<Section> = Vec::new();
+    for (i, whole) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = whole.split([';', '#']).next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let wrong = || Flaw::Line(i + 1, whole.trim_end().to_owned());
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let known = matches!(name, "Info" | "Object" | "Effect") || name.strip_prefix("Effect@").is_some_and(is_target);
+            if !known {
+                return Err(wrong());
+            }
+            sections.push((name, BTreeMap::new()));
+            continue;
+        }
+        let (key, value) = line.split_once('=').map(|(k, v)| (k.trim_end(), v.trim_start())).ok_or_else(wrong)?;
+        let (section, keys) = sections.last_mut().ok_or_else(wrong)?;
+        if !is_known_line(section, key, value) || keys.insert(key, value).is_some() {
+            return Err(wrong());
+        }
+    }
+    let find = |name: &'static str| sections.iter().find(|s| s.0 == name).map(|s| &s.1).ok_or(Flaw::NoSection(name));
+    if !find("Info")?.contains_key("Version") {
+        return Err(Flaw::NoKey("Info".into(), "Version"));
+    }
+    let objects = find("Object")?;
+    find("Effect")?;
+    for (section, keys) in sections.iter().filter(|s| s.0.starts_with("Effect")) {
+        let first = if *section == "Effect" { "Default" } else { "Owner" };
+        let value = keys.get(first).filter(|v| !v.is_empty()).ok_or_else(|| Flaw::NoKey((*section).into(), first))?;
+        let owner = owner_of(value).filter(|_| first == "Owner");
+        let named = keys.keys().filter(|k| **k != first).filter_map(|k| object_of(k.strip_suffix(".show").unwrap_or(k)));
+        if let Some(name) = owner.into_iter().chain(named).find(|name| !objects.contains_key(name)) {
+            return Err(Flaw::NoObject((*section).into(), name.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// Прочитать назначения. Незнакомые строки пропускаются.
 pub fn read_emm(bytes: &[u8]) -> Emm {
     let text = std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned);
@@ -188,6 +288,32 @@ mod tests {
             assert_eq!(is_known_version(format!("[Info]\r\nVersion = {text}\r\n").as_bytes()), known, "{text}");
         }
         assert!(is_known_version(b"[Object]\r\nVersion = 9\r\n"));
+    }
+
+    #[test]
+    fn a_broken_file_is_refused_with_the_reason() {
+        let source = "; заметка\r\n[Info]\r\nVersion = 3\r\n[Object]\r\nPmd1 = a.pmd # ещё\r\nAcs2 = b.x\r\n[Effect]\r\nDefault = none\r\n\
+            Pmd1[3].show = false\r\n[Effect@Map(1)]\r\nOwner = Acs2\r\nPmd1 = c.fx\r\n";
+        let check = |from: &str, to: &str| {
+            assert!(source.contains(from), "{from}");
+            check_emm(source.replace(from, to).as_bytes())
+        };
+        assert_eq!(check("Pmd1 = c", "Pmd1 = c"), Ok(()));
+        let line = |n: usize, text: &str| Err(Flaw::Line(n, text.to_owned()));
+        assert_eq!(check("; заметка", "мусор"), line(1, "мусор"));
+        assert_eq!(check("; заметка", "Version = 3"), line(1, "Version = 3"), "раздела ещё нет");
+        assert_eq!(check("[Effect@Map(1)]", "[Effects]"), line(10, "[Effects]"));
+        assert_eq!(check("Acs2 = b.x", "Pmd1 = b.x"), line(6, "Pmd1 = b.x"), "ключ повторился");
+        assert_eq!(check("show = false", "show = no"), line(9, "Pmd1[3].show = no"));
+        assert_eq!(check("Owner", "Default = none\r\nOwner"), line(11, "Default = none"), "он бывает только в [Effect]");
+        assert_eq!(check("[Info]\r\nVersion = 3\r\n", ""), Err(Flaw::NoSection("Info")));
+        assert_eq!(check("Version = 3\r\n", ""), Err(Flaw::NoKey("Info".into(), "Version")));
+        assert_eq!(check("Default = none\r\n", ""), Err(Flaw::NoKey("Effect".into(), "Default")));
+        assert_eq!(check("Owner = Acs2\r\n", ""), Err(Flaw::NoKey("Effect@Map(1)".into(), "Owner")));
+        assert_eq!(check("Pmd1 = c", "Pmd7 = c"), Err(Flaw::NoObject("Effect@Map(1)".into(), "Pmd7".into())));
+        // То, что пишем мы сами, годится всегда.
+        let emm = read_emm(source.as_bytes());
+        assert_eq!(check_emm(&write_emm(&emm)), Ok(()));
     }
 
     #[test]
