@@ -246,6 +246,25 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     app.dialogs = open;
 }
 
+/// Открыть окно, которое у MME одно на программу: прежний вид вместо второго выносит вперёд открытое.
+pub(crate) fn open_once(app: &mut App, ctx: &egui::Context, dialog: Dialog) {
+    let kind = std::mem::discriminant(&dialog);
+    if !app.is_legacy() || !app.dialogs.iter().any(|d| std::mem::discriminant(d) == kind) {
+        app.dialogs.push(dialog);
+        return;
+    }
+    if sabi_ui::pane::is_apart(ctx) {
+        ctx.send_viewport_cmd_to(egui::ViewportId(egui::Id::unique(("окно", kind))), egui::ViewportCommand::Focus);
+    } else {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("окно", 0usize, kind))));
+    }
+}
+
+/// Открыто ли в этом окне меню: тогда Esc закрывает его, а не окно.
+fn in_menu(ctx: &egui::Context, dialog: &Dialog) -> bool {
+    matches!(dialog, Dialog::Effects(_)) && egui::Popup::is_any_open(ctx)
+}
+
 /// Окна со списками растягиваются за край; число — размер, с которым они открываются.
 fn stretches(dialog: &Dialog) -> Option<egui::Vec2> {
     match dialog {
@@ -273,6 +292,7 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     let mut stay = true;
     let mut keep = true;
     let legacy = app.is_legacy();
+    let menu = in_menu(ctx, dialog);
     let title = if legacy { dialog.legacy_title(app) } else { dialog.title() };
     // У Windows такие окна уже есть.
     let shown = match dialog {
@@ -335,7 +355,7 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     } else {
         window.show(ctx, |ui| keep = body(app, ui, dialog));
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(dialog, Dialog::Missing(_)) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(dialog, Dialog::Missing(_)) && !menu {
         keep = false;
     }
     if !(keep && stay)
@@ -357,6 +377,9 @@ fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
     {
         app.answered(ask, false, ctx);
     }
+    if let Dialog::Effects(mapping) = dialog {
+        mapping.cancel(app);
+    }
 }
 
 /// То же отдельным окном Windows.
@@ -369,10 +392,11 @@ fn apart(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, title: &str) -
         window = window.resizable(true).default_size(size);
     }
     window.show(ctx, |ui| {
+        let menu = in_menu(ui.ctx(), dialog);
         ui.spacing_mut().item_spacing.y = 3.0;
         keep = crate::sheets::show(app, ui, dialog)
             .unwrap_or_else(|| egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| body(app, ui, dialog)).inner);
-        keep &= !ui.input(|i| i.key_pressed(egui::Key::Escape));
+        keep &= menu || !ui.input(|i| i.key_pressed(egui::Key::Escape));
     });
     if !(keep && stay) {
         refuse(app, ctx, dialog);
@@ -404,7 +428,8 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         Dialog::Box { text, ask, .. } => {
             ui.set_max_width(460.0);
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| ui.label(text.as_str()));
-            let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // Следующее сообщение той же клавишей не закрыть: его ещё не видели.
+            let entered = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             let answer = if ask.is_some() { buttons(ui, &done) } else { buttons(ui, &[t!("ОК")]) }.or(entered.then_some(0));
             if let (Some(answer), Some(ask)) = (answer, if answer.is_some() { ask.take() } else { None }) {
                 app.answered(ask, answer == 0, &ctx);

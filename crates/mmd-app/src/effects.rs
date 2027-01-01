@@ -1,6 +1,7 @@
 //! Эффекты MikuMikuEffect: что кому назначено и файлы назначений. Рисует кадр `pmx-effect`.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,8 +31,19 @@ pub struct Effects {
     pub asides: BTreeMap<(Id, String), Table<Id>>,
     /// Назначения поменяли после сохранения.
     pub changed: bool,
+    /// Растёт, когда сцену меняют на другую: номера объектов там начинаются заново.
+    pub scene: u32,
     #[cfg(windows)]
     pub(crate) live: crate::effect_frame::Live,
+}
+
+/// Чего не хватило файлу назначений.
+#[derive(Default)]
+pub struct Lost {
+    /// Объекты сцены, о которых файл не говорит.
+    pub objects: Vec<String>,
+    /// Эффекты, которых нет на диске.
+    pub files: BTreeSet<PathBuf>,
 }
 
 impl Default for Effects {
@@ -41,6 +53,7 @@ impl Default for Effects {
             main: Table::default(),
             asides: BTreeMap::new(),
             changed: false,
+            scene: 0,
             #[cfg(windows)]
             live: crate::effect_frame::Live::default(),
         }
@@ -66,6 +79,7 @@ pub fn file_name(asset: &Asset) -> String {
 impl Effects {
     pub fn clear(&mut self) {
         (self.main, self.asides, self.changed) = (Table::default(), BTreeMap::new(), false);
+        self.scene += 1;
         self.forget();
     }
 
@@ -118,10 +132,17 @@ impl Effects {
     pub fn chosen(&self, tab: &Tab, id: Id, part: Option<usize>) -> Option<Answer> {
         let table = self.table(tab)?;
         let (whole, own) = (table.row(&id, None), part.and_then(|p| table.row(&id, Some(p))));
-        let hidden = [whole, own].into_iter().flatten().any(|e| e.shown == Some(false));
+        let hidden = self.said_shown(tab, id, part) == Some(false);
         let effect = own.and_then(|e| e.effect.clone()).or_else(|| whole.and_then(|e| e.effect.clone()));
         let effect = effect.or_else(|| table.default.clone().map(Some));
         (hidden || effect.is_some()).then(|| Answer { effect: effect.flatten(), hidden, scene: false })
+    }
+
+    /// Что человек сказал о видимости. Слово о материале, как в MME, важнее слова об объекте.
+    pub fn said_shown(&self, tab: &Tab, id: Id, part: Option<usize>) -> Option<bool> {
+        let table = self.table(tab)?;
+        let of = |part| table.row(&id, part).and_then(|e| e.shown);
+        part.and_then(|p| of(Some(p))).or_else(|| of(None))
     }
 
     /// Чем объект рисуется на самом деле.
@@ -130,8 +151,9 @@ impl Effects {
         #[cfg(windows)]
         if let Tab::Aside(owner, target) = tab
             && answer.as_ref().is_none_or(|a| a.hidden && a.effect.is_none())
-            && let Some(rule) = self.live.rule(*owner, target, &file_name(asset), *owner == id)
+            && let Some(mut rule) = self.live.rule(*owner, target, &file_name(asset), *owner == id)
         {
+            rule.hidden &= self.said_shown(tab, id, part) != Some(true);
             answer.get_or_insert(rule);
         }
         let _ = asset;
@@ -156,6 +178,20 @@ impl Effects {
         }
         let _ = id;
         false
+    }
+
+    /// Место объекта в списке MME: сначала обычные, потом с эффектами до модели и последними — с эффектами кадра.
+    pub fn rank(&self, id: Id) -> u8 {
+        #[cfg(windows)]
+        if let Some(path) = self.chosen(&Tab::Main, id, None).and_then(|a| a.effect) {
+            return self.live.order(&path).map_or(0, |order| match order {
+                pmx_effect::Order::Object => 0,
+                pmx_effect::Order::Before => 1,
+                pmx_effect::Order::After => 2,
+            });
+        }
+        let _ = id;
+        0
     }
 
     /// Сторонние кадры всех эффектов сцены: чей, имя цели и описание автора.
@@ -190,9 +226,9 @@ impl Effects {
 
     // ─────────────── файл .emm ───────────────
 
-    /// Взять назначения сцены из файла.
-    pub fn read(&mut self, path: &Path, project: &Project) -> Result<(), String> {
-        let emm = pmx_effect::read_emm(&std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?);
+    /// Взять назначения сцены из файла `path` с таким содержимым.
+    pub fn read(&mut self, path: &Path, bytes: &[u8], project: &Project) -> Lost {
+        let emm = pmx_effect::read_emm(bytes);
         // Объекты узнаются по пути; одинаковые идут в том же порядке, что и в файле.
         let mut free = objects(project);
         let mut names: BTreeMap<String, Id> = BTreeMap::new();
@@ -214,7 +250,14 @@ impl Effects {
             }
         }
         roots.extend(path.ancestors().skip(1).map(Path::to_owned));
-        let place = |file: &PathBuf| roots.iter().map(|r| r.join(file)).find(|p| p.is_file()).unwrap_or_else(|| roots[0].join(file));
+        let files = RefCell::default();
+        let place = |file: &PathBuf| {
+            roots.iter().map(|r| r.join(file)).find(|p| p.is_file()).unwrap_or_else(|| {
+                let path = roots[0].join(file);
+                BTreeSet::insert(&mut files.borrow_mut(), path.clone());
+                path
+            })
+        };
         let convert = |table: &Table<String>| {
             let mut table = table.rename(|name| names.get(name).copied());
             table.default = table.default.as_ref().map(place);
@@ -231,7 +274,9 @@ impl Effects {
         }
         self.main = main;
         self.asides = emm.asides.iter().filter_map(|a| Some(((*names.get(&a.owner)?, a.target.clone()), convert(&a.table)))).collect();
-        Ok(())
+        let known = |id: &Id| names.values().any(|known| known == id);
+        let objects = objects(project).into_iter().filter(|(id, _)| !known(id)).map(|(_, asset)| file_name(asset)).collect();
+        Lost { objects, files: files.into_inner() }
     }
 
     /// Записать назначения сцены в файл рядом с проектом.
@@ -270,7 +315,8 @@ impl Effects {
                     if part.is_none() || said.is_some_and(|e| e.effect.is_some()) {
                         row.effect = Some(answer.effect.as_deref().map(short));
                     }
-                    row.shown = if part.is_none() { answer.hidden.then_some(false) } else { said.and_then(|e| e.shown) };
+                    let told = said.and_then(|e| e.shown);
+                    row.shown = if part.is_none() && answer.hidden { Some(false) } else { told };
                 }
             }
             table
@@ -298,9 +344,12 @@ impl Effects {
 /// Назначить объекту то, что записано в файле модели.
 pub fn take(table: &mut Table<Id>, id: Id, emd: &Emd, file: &Path) {
     let place = |p: &PathBuf| file.parent().unwrap_or(Path::new("")).join(p);
-    table.row_mut(&id, None).effect = Some(emd.whole.as_ref().map(place));
+    table.row_mut(&id, None).effect = emd.whole.as_ref().map(|e| e.as_ref().map(place));
     for (part, effect) in &emd.parts {
         table.row_mut(&id, Some(*part)).effect = Some(effect.as_ref().map(place));
+    }
+    for (part, shown) in &emd.shown {
+        table.row_mut(&id, *part).shown = Some(*shown);
     }
 }
 
@@ -310,7 +359,9 @@ pub fn give(table: &Table<Id>, id: Id, file: &Path) -> Emd {
     let rows = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id);
     let parts = rows.filter_map(|((_, part), e)| Some(((*part)?, e.effect.as_ref()?.as_ref().map(short))));
     let whole = table.row(&id, None).and_then(|e| e.effect.clone()).unwrap_or_else(|| table.default.clone());
-    Emd { whole: whole.as_ref().map(short), parts: parts.collect() }
+    let all = table.rows.range((id, None)..).take_while(|((i, _), _)| *i == id);
+    let shown = all.filter_map(|((_, part), e)| Some((*part, e.shown?)));
+    Emd { whole: Some(whole.as_ref().map(short)), parts: parts.collect(), shown: shown.collect() }
 }
 
 /// Папка, от которой путь к файлу записан как `end`.

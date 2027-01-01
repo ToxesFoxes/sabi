@@ -312,7 +312,7 @@ impl App {
         };
         let emd = pmx_effect::read_emd(&bytes);
         let place = |p: PathBuf| path.parent().map_or_else(|| p.clone(), |dir| dir.join(&p));
-        let mut list: Vec<Item> = emd.whole.map(|p| Item::new(place(p), Scope::Whole)).into_iter().collect();
+        let mut list: Vec<Item> = emd.whole.flatten().map(|p| Item::new(place(p), Scope::Whole)).into_iter().collect();
         for (n, file) in emd.parts {
             let Some(file) = file.map(place) else { continue };
             match list.iter_mut().find(|i| i.path == file && i.scope != Scope::Whole) {
@@ -330,7 +330,7 @@ impl App {
         let mut emd = pmx_effect::Emd::default();
         for item in self.effects.list.iter().filter(|i| i.on && !after_model(i)) {
             match &item.scope {
-                Scope::Whole => emd.whole = Some(short(&item.path)),
+                Scope::Whole => emd.whole = Some(Some(short(&item.path))),
                 Scope::Materials(own) => emd.parts.extend(own.iter().map(|n| (*n, Some(short(&item.path))))),
             }
         }

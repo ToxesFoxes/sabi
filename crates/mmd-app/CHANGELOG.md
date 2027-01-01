@@ -34,6 +34,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - When a project's accessory is missing, the old look opens MikuMikuDance's file window for accessories; cancelling it, or choosing a file that does not open, stops opening the project.
 - While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
+- The effect mapping window works on the scene itself, as in MikuMikuEffect: every change is seen at once, "Apply" makes it final and "Cancel" brings back the rest. There is one such window; its Edit menu also opens with the right button, a tick changes every selected line, and a material can be shown while its model is hidden.
+- Effects of the whole picture and broken files can no longer be assigned to an object, and opening a mapping tells which objects it does not mention and which effect files are missing. Mappings of a model remember what is shown and hidden.
 
 ## 0.1.1 — 2026-12-30
 

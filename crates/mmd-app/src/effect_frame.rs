@@ -144,8 +144,13 @@ impl Live {
         own.or_else(|| self.loaded.get(&(path.to_owned(), None)))?.effect.as_ref().ok()
     }
 
+    /// Когда выполняется эффект, если он уже собран.
+    pub fn order(&self, path: &Path) -> Option<Order> {
+        self.effect(path, None).map(|e| e.order)
+    }
+
     pub fn is_scene(&self, path: &Path) -> bool {
-        self.effect(path, None).is_some_and(|e| e.order != Order::Object)
+        self.order(path).is_some_and(|order| order != Order::Object)
     }
 
     pub fn asides(&self, path: &Path) -> Vec<(String, String)> {
@@ -359,14 +364,29 @@ impl Effects {
         let table = self.table(tab)?;
         let load = |a: &Answer| a.effect.as_deref().and_then(|p| self.live.effect(p, Some(id))).cloned();
         let whole = self.chosen(tab, id, None);
+        // Чем рисует объект сам эффект, пока человек об этом молчит; `Some(None)` — никак.
+        let rule = match tab {
+            Tab::Main => None,
+            Tab::Aside(owner, target) => self.live.plan(*owner, target).map(|plan| plan.pick(&file_name(asset), *owner == id)),
+        };
         let own = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id).count() > 0;
         if !own {
+            // Спрятанное эффектом человек может показать.
+            if whole.is_none() && matches!(rule, Some(None)) && self.said_shown(tab, id, None) == Some(true) {
+                return Some((Paint::Plain, Vec::new()));
+            }
             let whole = whole?;
             let hidden = if whole.hidden { vec![true; asset.pmx.materials.len()] } else { Vec::new() };
             return Some((load(&whole).map_or(Paint::Plain, Paint::One), hidden));
         }
-        let parts: Vec<Answer> = (0..asset.pmx.materials.len()).map(|i| self.chosen(tab, id, Some(i)).unwrap_or_default()).collect();
-        Some((Paint::Each(parts.iter().map(load).collect()), parts.iter().map(|a| a.hidden).collect()))
+        let part = |i: usize| match (self.chosen(tab, id, Some(i)), &rule) {
+            (Some(answer), _) => (load(&answer), answer.hidden),
+            (None, Some(Some(Paint::One(effect)))) => (Some(effect.clone()), false),
+            (None, Some(None)) => (None, self.said_shown(tab, id, Some(i)) != Some(true)),
+            (None, _) => (None, false),
+        };
+        let (paint, hidden) = (0..asset.pmx.materials.len()).map(part).unzip();
+        Some((Paint::Each(paint), hidden))
     }
 
     fn draw(&mut self, scene: &Scene, ctx: &egui::Context) -> Result<Vec<u8>, Failure> {

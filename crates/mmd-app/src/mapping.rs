@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, CornerRadius, CursorIcon, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_scene::Id;
-use pmx_effect::Table;
+use pmx_effect::{Entry, Table};
 
 use crate::app::App;
 use crate::effects::{Answer, Tab, file_name, objects};
@@ -15,10 +15,38 @@ use crate::settings::Look;
 /// Строка списка: «для всех», объект или его материал.
 type Key = Option<(Id, Option<usize>)>;
 
-/// Правки окна. До «ОК» или «применить» сцена о них не знает.
-pub struct Mapping {
+/// Назначения сцены и отметка, что в файл они ещё не записаны.
+#[derive(Clone)]
+struct Kept {
     main: Table<Id>,
     asides: BTreeMap<(Id, String), Table<Id>>,
+    changed: bool,
+}
+
+impl Kept {
+    fn of(app: &App) -> Self {
+        Self { main: app.effects.main.clone(), asides: app.effects.asides.clone(), changed: app.effects.changed }
+    }
+
+    fn swap(&mut self, app: &mut App) {
+        std::mem::swap(&mut self.main, &mut app.effects.main);
+        std::mem::swap(&mut self.asides, &mut app.effects.asides);
+        std::mem::swap(&mut self.changed, &mut app.effects.changed);
+    }
+}
+
+/// Окно назначений. Правит оно всегда назначения самой сцены.
+///
+/// В прежнем виде, как в MME, правка видна сразу, а `kept` — то, что вернёт «отмена». В новом сцена до «ОК» или
+/// «применить» о правках не знает: они лежат в `kept` и меняются местами со сценой, пока окно работает.
+pub struct Mapping {
+    kept: Kept,
+    /// Правки видны сразу.
+    live: bool,
+    /// Чья это сцена: см. [`crate::effects::Effects::scene`].
+    scene: u32,
+    /// Объекты, о которых `kept` уже знает.
+    known: BTreeSet<Id>,
     tab: Tab,
     picked: BTreeSet<Key>,
     /// От какой строки тянется выбор с Shift.
@@ -50,21 +78,23 @@ enum Act {
     Set,
     Remove,
     Toggle,
+    /// Щелчок по галочке строки.
+    Tick(Key),
     Reset,
     Parts,
 }
 
 impl Mapping {
     pub fn new(app: &App) -> Self {
-        let (main, asides) = (app.effects.main.clone(), app.effects.asides.clone());
-        let open = main.rows.keys().chain(asides.values().flat_map(|t| t.rows.keys())).filter(|k| k.1.is_some()).map(|k| k.0).collect();
         Self {
-            main,
-            asides,
+            kept: Kept::of(app),
+            live: app.is_legacy(),
+            scene: app.effects.scene,
+            known: objects(&app.studio.project).into_iter().map(|o| o.0).collect(),
             tab: Tab::Main,
             picked: BTreeSet::new(),
             anchor: None,
-            open,
+            open: parted(app),
             changed: false,
             split: 0.3,
             scroll: 0.0,
@@ -72,83 +102,157 @@ impl Mapping {
         }
     }
 
-    /// Посмотреть на сцену так, будто правки уже применены.
-    fn with<R>(&mut self, app: &mut App, look: impl FnOnce(&mut App) -> R) -> R {
-        std::mem::swap(&mut self.main, &mut app.effects.main);
-        std::mem::swap(&mut self.asides, &mut app.effects.asides);
-        let result = look(app);
-        std::mem::swap(&mut self.main, &mut app.effects.main);
-        std::mem::swap(&mut self.asides, &mut app.effects.asides);
-        result
-    }
-
-    fn apply(&mut self, app: &mut App) {
+    /// Правки приняты: «отмена» вернёт уже их.
+    fn apply(&mut self, app: &App) {
         if self.changed {
-            (app.effects.main, app.effects.asides) = (self.main.clone(), self.asides.clone());
-            app.effects.changed = true;
+            self.kept = Kept::of(app);
             self.changed = false;
         }
     }
 
-    fn rows(&mut self, app: &mut App) -> Vec<Row> {
-        let (tab, open) = (self.tab.clone(), self.open.clone());
-        self.with(app, |app| {
-            let effects = &app.effects;
-            let default = effects.table(&tab).and_then(|t| t.default.clone());
-            #[cfg(windows)]
-            let rules = if let Tab::Aside(owner, target) = &tab { effects.live.rules(*owner, target) } else { None };
-            #[cfg(not(windows))]
-            let rules = None;
-            let mut rows =
-                vec![Row { key: None, name: "(default)".into(), answer: Answer { effect: default, ..Answer::default() }, rules }];
-            // Как в MME: сначала модели, потом аксессуары.
-            let mut all = objects(&app.studio.project);
-            all.sort_by_key(|(_, asset)| asset.is_accessory());
-            for (id, asset) in all {
-                rows.push(Row {
-                    key: Some((id, None)),
-                    name: file_name(asset),
-                    answer: effects.answer(&tab, id, asset, None),
-                    rules: None,
-                });
-                if open.contains(&id) {
-                    rows.extend(asset.pmx.materials.iter().enumerate().map(|(i, m)| Row {
-                        key: Some((id, Some(i))),
-                        name: format!("    [{i}] {}", m.name),
-                        answer: effects.answer(&tab, id, asset, Some(i)),
-                        rules: None,
-                    }));
-                }
-            }
-            rows
-        })
+    /// Вернуть сцене то, что было до правок.
+    pub fn cancel(&mut self, app: &mut App) {
+        if self.live && self.changed && self.scene == app.effects.scene {
+            self.follow(app);
+            (app.effects.main, app.effects.asides) = (self.kept.main.clone(), self.kept.asides.clone());
+            app.effects.changed = self.kept.changed;
+        }
     }
 
-    fn table(&mut self) -> &mut Table<Id> {
-        match &self.tab {
-            Tab::Main => &mut self.main,
-            Tab::Aside(owner, target) => self.asides.entry((*owner, target.clone())).or_default(),
+    /// Учесть то, что случилось со сценой мимо окна, пока правки видны в ней самой.
+    fn follow(&mut self, app: &App) {
+        let effects = &app.effects;
+        for (id, _) in objects(&app.studio.project) {
+            // Назначения нового объекта — не правка окна: «отмена» их не трогает.
+            if self.known.insert(id) {
+                self.kept.main.rows.extend(own_rows(&effects.main, id));
+            }
         }
+        // Проект за это время сохранили: в файле лежит то, что сейчас в сцене.
+        if !effects.changed {
+            self.kept.changed = self.kept.main != effects.main || self.kept.asides != effects.asides;
+        }
+    }
+
+    fn rows(&self, app: &App) -> Vec<Row> {
+        let (effects, tab) = (&app.effects, &self.tab);
+        let default = effects.table(tab).and_then(|t| t.default.clone());
+        #[cfg(windows)]
+        let rules = if let Tab::Aside(owner, target) = tab { effects.live.rules(*owner, target) } else { None };
+        #[cfg(not(windows))]
+        let rules = None;
+        let mut rows = vec![Row { key: None, name: "(default)".into(), answer: Answer { effect: default, ..Answer::default() }, rules }];
+        let mut all = objects(&app.studio.project);
+        if self.live {
+            // Как в MME: в порядке рисования, а эффекты всего кадра — последними.
+            all.sort_by_key(|(id, _)| effects.rank(*id));
+        } else {
+            all.sort_by_key(|(_, asset)| asset.is_accessory());
+        }
+        for (id, asset) in all {
+            rows.push(Row { key: Some((id, None)), name: file_name(asset), answer: effects.answer(tab, id, asset, None), rules: None });
+            if self.open.contains(&id) {
+                rows.extend(asset.pmx.materials.iter().enumerate().map(|(i, m)| Row {
+                    key: Some((id, Some(i))),
+                    name: format!("    [{i}] {}", m.name),
+                    answer: effects.answer(tab, id, asset, Some(i)),
+                    rules: None,
+                }));
+            }
+        }
+        rows
+    }
+
+    fn table<'a>(&self, app: &'a mut App) -> &'a mut Table<Id> {
+        match &self.tab {
+            Tab::Main => &mut app.effects.main,
+            Tab::Aside(owner, target) => app.effects.asides.entry((*owner, target.clone())).or_default(),
+        }
+    }
+
+    fn edited(&mut self, app: &mut App) {
+        self.changed = true;
+        app.effects.changed = true;
     }
 
     /// Назначить выбранным строкам эффект; внешний `None` — вернуть то, что было бы само собой.
-    fn set(&mut self, effect: Option<Option<PathBuf>>, rows: &[Row]) {
-        for key in rows.iter().filter(|r| self.picked.contains(&r.key) && free(&self.tab, r)).map(|r| r.key).collect::<Vec<_>>() {
-            match key {
-                None => self.table().default = effect.clone().flatten(),
-                Some((id, part)) => self.table().row_mut(&id, part).effect = effect.clone(),
+    fn set(&mut self, app: &mut App, effect: Option<Option<PathBuf>>, rows: &[Row]) {
+        for row in rows.iter().filter(|r| self.picked.contains(&r.key) && free(&self.tab, r)) {
+            match row.key {
+                None => self.table(app).default = effect.clone().flatten(),
+                Some((id, part)) => self.table(app).row_mut(&id, part).effect = effect.clone(),
             }
         }
-        self.changed = true;
+        self.edited(app);
     }
 
-    fn toggle(&mut self, rows: &[Row]) {
-        for row in rows.iter().filter(|r| self.picked.contains(&r.key)).collect::<Vec<_>>() {
-            if let Some((id, part)) = row.key {
-                self.table().row_mut(&id, part).shown = Some(row.answer.hidden);
-                self.changed = true;
+    /// Скрыть или показать выбранное.
+    fn toggle(&mut self, app: &mut App, rows: &[Row]) {
+        if self.live {
+            let shown = !rows.iter().any(|r| r.key.is_some() && self.picked.contains(&r.key) && !r.answer.hidden);
+            self.reveal(app, rows, &self.picked.clone(), shown);
+            return;
+        }
+        for row in rows {
+            if let Some((id, part)) = row.key.filter(|_| self.picked.contains(&row.key)) {
+                self.table(app).row_mut(&id, part).shown = Some(row.answer.hidden);
+                self.edited(app);
             }
         }
+    }
+
+    /// Галочка. В MME она меняет всё выбранное, если стоит у выбранной строки, а выбор не трогает.
+    fn tick(&mut self, app: &mut App, rows: &[Row], key: Key) {
+        if !self.live {
+            self.picked = BTreeSet::from([key]);
+            self.toggle(app, rows);
+        } else if let Some(row) = rows.iter().find(|r| r.key == key) {
+            let all = if self.picked.contains(&key) { self.picked.clone() } else { BTreeSet::from([key]) };
+            self.reveal(app, rows, &all, row.answer.hidden);
+        }
+    }
+
+    /// Всё перечисленное показать или скрыть. Материал, который стал таким же, как объект, снова следует за ним.
+    fn reveal(&mut self, app: &mut App, rows: &[Row], keys: &BTreeSet<Key>, shown: bool) {
+        let mut whole = true;
+        for row in rows {
+            let (Some((id, part)), told) = (row.key, keys.contains(&row.key)) else { continue };
+            if part.is_none() {
+                whole = if told { shown } else { !row.answer.hidden };
+            }
+            if told {
+                let follows = part.is_some() && whole == shown;
+                self.table(app).row_mut(&id, part).shown = (!follows).then_some(shown);
+                self.edited(app);
+            }
+        }
+    }
+
+    /// Показаны ли по материалам все объекты, где что-нибудь выбрано.
+    fn is_parted(&self) -> bool {
+        self.picked.iter().any(Option::is_some) && self.picked.iter().flatten().all(|k| self.open.contains(&k.0))
+    }
+
+    /// Показать выбранные объекты по материалам или убрать материалы из списка.
+    fn part(&mut self, app: &mut App) {
+        let ids: BTreeSet<Id> = self.picked.iter().flatten().map(|k| k.0).collect();
+        if !self.live {
+            for (id, _) in self.picked.iter().flatten() {
+                if !self.open.remove(id) {
+                    self.open.insert(*id);
+                }
+            }
+        } else if self.is_parted() {
+            // В MME вместе со строками материалов уходит и назначенное им.
+            let whole = |key: &(Id, Option<usize>)| key.1.is_none() || !ids.contains(&key.0);
+            app.effects.main.rows.retain(|k, _| whole(k));
+            app.effects.asides.values_mut().for_each(|t| t.rows.retain(|k, _| whole(k)));
+            self.open.retain(|id| !ids.contains(id));
+            self.edited(app);
+        } else {
+            self.open.extend(ids);
+        }
+        self.picked.retain(|k| k.is_none_or(|k| k.1.is_none()));
     }
 
     /// Какой объект выбран, если он один.
@@ -162,33 +266,37 @@ impl Mapping {
         let asset = self.object().and_then(|id| objects(&app.studio.project).into_iter().find(|o| o.0 == id).map(|o| o.1.clone()));
         match act {
             Act::Open => {
-                if let Some(path) = app.pick("emm", t!("открыть назначения сцены"), &["emm"]) {
-                    let read = self.with(app, |app| app.effects.read(&path, &app.studio.project));
-                    match read {
-                        Ok(()) => self.changed = true,
-                        Err(e) => app.fail(e),
+                if let Some(path) = app.pick("emm", t!("открыть назначения сцены"), &["emm"])
+                    && app.read_effects(&path)
+                {
+                    self.edited(app);
+                    if self.live {
+                        self.open.extend(parted(app));
                     }
                 }
             }
             Act::Save => {
                 let name = app.path.as_deref().map_or_else(|| "scene.emm".into(), |p| files::name(&p.with_extension("emm")));
-                if let Some(path) = app.pick_new("emm", t!("сохранить назначения сцены"), &name, &["emm"]) {
-                    let written = self.with(app, |app| app.effects.write(&path, &app.studio.project));
-                    if let Err(e) = written {
-                        app.fail(e);
-                    }
+                if let Some(path) = app.pick_new("emm", t!("сохранить назначения сцены"), &name, &["emm"])
+                    && let Err(e) = app.effects.write(&path, &app.studio.project)
+                {
+                    app.fail(e);
                 }
             }
             Act::OpenModel => {
-                if let (Some(id), Some(path)) = (self.object(), app.pick("emd", t!("открыть назначения модели"), &["emd"]))
+                if let Some(id) = self.object()
+                    && let Some(path) = app.pick("emd", t!("открыть назначения модели"), &["emd"])
+                    && let Some(bytes) = app.mapping_file(&path)
                 {
-                    match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            self.table().rows.retain(|k, _| k.0 != id);
-                            crate::effects::take(self.table(), id, &pmx_effect::read_emd(&bytes), &path);
-                            (self.open, self.changed) = (self.open.iter().copied().chain([id]).collect(), true);
-                        }
-                        Err(e) => app.fail(t!("не удалось прочитать файл: {}", e)),
+                    let table = self.table(app);
+                    table.rows.retain(|k, _| k.0 != id);
+                    crate::effects::take(table, id, &pmx_effect::read_emd(&bytes), &path);
+                    let files = own_rows(table, id).into_iter().filter_map(|(_, e)| e.effect.flatten());
+                    let missing = files.filter(|p| !p.is_file()).collect();
+                    self.open.insert(id);
+                    self.edited(app);
+                    if app.is_legacy() {
+                        app.tell_missing(&missing);
                     }
                 }
             }
@@ -196,28 +304,33 @@ impl Mapping {
                 let (Some(id), Some(asset)) = (self.object(), asset) else { return };
                 let name = files::name(&asset.path.with_extension("emd"));
                 if let Some(path) = app.pick_new("emd", t!("сохранить назначения модели"), &name, &["emd"]) {
-                    let emd = crate::effects::give(self.table(), id, &path);
+                    let emd = crate::effects::give(self.table(app), id, &path);
                     if let Err(e) = mmd_format::write_file(&path, &pmx_effect::write_emd(&emd)) {
                         app.fail(t!("не удалось сохранить: {}", e));
                     }
                 }
             }
             Act::Set => {
-                if let Some(path) = app.pick("effect", t!("назначить эффект"), &["fx", "fxsub"]) {
-                    self.set(Some(Some(path)), rows);
+                if let Some(path) = app.pick("effect", t!("назначить эффект"), &["fx", "fxsub"])
+                    && app.suits_object(&path)
+                {
+                    self.set(app, Some(Some(path)), rows);
                 }
             }
-            Act::Remove => self.set(Some(None), rows),
-            Act::Reset => self.set(None, rows),
-            Act::Toggle => self.toggle(rows),
-            Act::Parts => {
-                for (id, _) in self.picked.iter().flatten() {
-                    if !self.open.remove(id) {
-                        self.open.insert(*id);
-                    }
-                }
-                self.picked.retain(|k| k.is_none_or(|k| k.1.is_none()));
-            }
+            Act::Remove => self.set(app, Some(None), rows),
+            Act::Reset => self.set(app, None, rows),
+            Act::Toggle => self.toggle(app, rows),
+            Act::Tick(key) => self.tick(app, rows, key),
+            Act::Parts => self.part(app),
+        }
+    }
+
+    /// Правая кнопка в прежнем виде, как в любом списке Windows: чужую строку выбирает, а мимо строк снимает выбор.
+    fn point(&mut self, key: Option<Key>) {
+        match key {
+            Some(key) if self.picked.contains(&key) => {}
+            Some(key) => (self.picked, self.anchor) = (BTreeSet::from([key]), key),
+            None => self.picked.clear(),
         }
     }
 
@@ -240,6 +353,17 @@ impl Mapping {
     }
 }
 
+/// Строки одного объекта.
+fn own_rows(table: &Table<Id>, id: Id) -> Vec<((Id, Option<usize>), Entry)> {
+    table.rows.range((id, None)..).take_while(|(k, _)| k.0 == id).map(|(k, e)| (*k, e.clone())).collect()
+}
+
+/// Объекты, где что-нибудь сказано о материалах.
+fn parted(app: &App) -> BTreeSet<Id> {
+    let asides = app.effects.asides.values().flat_map(|t| t.rows.keys());
+    app.effects.main.rows.keys().chain(asides).filter(|k| k.1.is_some()).map(|k| k.0).collect()
+}
+
 /// Можно ли сменить эффект строки. Эффект всего кадра объект приносит сам, а «для всех» в стороннем кадре решает эффект.
 fn free(tab: &Tab, row: &Row) -> bool {
     !row.answer.scene && (row.key.is_some() || *tab == Tab::Main)
@@ -251,14 +375,66 @@ pub fn short(path: &Path) -> String {
     base.and_then(|b| path.strip_prefix(b).ok()).unwrap_or(path).display().to_string()
 }
 
+/// Что можно сделать с выбранным.
+#[derive(Clone, Copy)]
+struct Can {
+    /// Сменить эффект.
+    set: bool,
+    /// Скрыть или показать.
+    hide: bool,
+    /// Показать по материалам.
+    part: bool,
+    parted: bool,
+}
+
+/// Меню «правка»; в прежнем виде оно же открывается правой кнопкой.
+fn edit_menu(ui: &mut Ui, can: Can, act: &mut Option<Act>) {
+    let parts = if can.parted {
+        format!("✔ {}", t!("показать по материалам"))
+    } else {
+        t!("показать по материалам").to_owned()
+    };
+    let items = [
+        (can.set, t!("назначить эффект"), Act::Set),
+        (can.set, t!("убрать эффект"), Act::Remove),
+        (can.hide, t!("скрыть или показать"), Act::Toggle),
+        (can.set, t!("вернуть как было задумано"), Act::Reset),
+        (can.part, &parts, Act::Parts),
+    ];
+    for (on, text, what) in items {
+        if let Act::Parts = what {
+            ui.separator();
+        }
+        if ui.add_enabled(on, egui::Button::new(text)).clicked() {
+            *act = Some(what);
+            ui.close();
+        }
+    }
+}
+
 /// Содержимое окна. `false` — пора закрыть.
 pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
+    if m.live && m.scene != app.effects.scene {
+        // Открыли другой проект: прежние номера объектов ничего не значат.
+        *m = Mapping { split: m.split, wide: m.wide, ..Mapping::new(app) };
+    }
+    if m.live {
+        m.follow(app);
+        return work(app, ui, m);
+    }
+    m.kept.swap(app);
+    let keep = work(app, ui, m);
+    m.kept.swap(app);
+    keep
+}
+
+fn work(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
     let classic = app.settings.look == Look::Legacy;
     if classic {
         *ui.visuals_mut() = egui::Visuals::light();
         ui.style_mut().override_font_id = Some(crate::theme::dialog(12.0));
     }
-    let tabs = m.with(app, |app| app.effects.tabs(&app.studio.project));
+    let tabs = app.effects.tabs(&app.studio.project);
     if !tabs.iter().any(|t| t.0 == m.tab) {
         m.tab = Tab::Main;
     }
@@ -268,6 +444,7 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
     let free = rows.iter().any(|r| m.picked.contains(&r.key) && free(&m.tab, r));
     let seen = m.picked.iter().any(Option::is_some);
     let one = m.object().is_some();
+    let can = Can { set: free, hide: seen, part: if m.live { free } else { one }, parted: m.live && m.is_parted() };
     let mut act = None;
     let mut keep = true;
     // Список занимает всё, что остаётся между вкладками и кнопками.
@@ -295,17 +472,15 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
                 item(ui, one, t!("сохранить назначения модели"), Act::SaveModel);
                 ui.separator();
                 if ui.button(t!("закрыть")).clicked() {
+                    if m.live {
+                        m.apply(app);
+                    }
                     keep = false;
                     ui.close();
                 }
             });
             ui.menu_button(format!("{}(E)", t!("правка")), |ui| {
-                item(ui, free, t!("назначить эффект"), Act::Set);
-                item(ui, free, t!("убрать эффект"), Act::Remove);
-                item(ui, seen, t!("скрыть или показать"), Act::Toggle);
-                item(ui, free, t!("вернуть как было задумано"), Act::Reset);
-                ui.separator();
-                item(ui, one, t!("показать по материалам"), Act::Parts);
+                edit_menu(ui, can, &mut act);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Отдельное окно разворачивает сама Windows.
@@ -324,7 +499,7 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
             ui.add(egui::Label::new(if about.trim().is_empty() { " " } else { about.trim() }).wrap());
         });
         ui.add_space(3.0);
-        list(ui, m, &rows, &mut act);
+        list(ui, m, &rows, can, &mut act);
     }
     {
         let ui = &mut child(ui, foot, "низ окна назначения");
@@ -350,6 +525,8 @@ pub fn show(app: &mut App, ui: &mut Ui, m: &mut Mapping) -> bool {
     }
     if let Some(act) = act {
         m.act(app, &rows, act);
+        // Сцена может быть в другом окне.
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
     keep
 }
@@ -409,7 +586,7 @@ fn strip(ui: &mut Ui, m: &mut Mapping, tabs: &[(Tab, String)]) {
     }
 }
 
-fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
+fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], can: Can, act: &mut Option<Act>) {
     let height = 17.0;
     let wide = ui.available_width();
     let split = (wide * m.split).clamp(80.0, wide - 80.0);
@@ -427,6 +604,13 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
     let place = Rect::from_min_max(pos2(outer.left() + 1.0, head.bottom() + 1.0), outer.max - vec2(1.0, 1.0));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt("назначения"));
     inner.spacing_mut().item_spacing.y = 0.0;
+    if m.live {
+        let blank = inner.interact(place, inner.scope_id().with("пустое место"), Sense::click());
+        if blank.secondary_clicked() {
+            m.point(None);
+        }
+        blank.context_menu(|ui| edit_menu(ui, can, act));
+    }
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut inner, height, rows.len(), |ui, range| {
         for i in range {
             let row = &rows[i];
@@ -462,8 +646,7 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
                 let mark = ui.interact(tick.expand(2.0), response.id.with("галочка"), Sense::click());
                 mark.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, row.name.trim()));
                 if mark.clicked() {
-                    m.picked = BTreeSet::from([row.key]);
-                    *act = Some(Act::Toggle);
+                    *act = Some(Act::Tick(row.key));
                 }
             }
             let text = |x: f32, right: f32, text: &str, color: Color32| {
@@ -482,6 +665,12 @@ fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], act: &mut Option<Act>) {
                 *act = Some(Act::Set);
             } else if response.clicked() {
                 m.click(rows, i, ui.input(|i| i.modifiers));
+            }
+            if m.live {
+                if response.secondary_clicked() {
+                    m.point(Some(row.key));
+                }
+                response.context_menu(|ui| edit_menu(ui, can, act));
             }
             let response = response.on_hover_cursor(CursorIcon::Default);
             if row.answer.scene {

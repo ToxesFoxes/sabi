@@ -1,6 +1,6 @@
 //! Состояние программы и то, что происходит между кадрами окна: загрузка, проигрывание, физика.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,9 @@ use crate::timeline::Timeline;
 use crate::view::View;
 
 pub const APP_NAME: &str = "Sabi Dance";
+
+/// Заголовок сообщений об эффектах: в MMD их показывает MME.
+const MME: &str = "MikuMikuEffect";
 
 /// Параметры запуска.
 #[derive(Default)]
@@ -318,7 +321,7 @@ impl App {
             "wav" => self.load_sound(path),
             "vsq" if self.is_legacy() => self.load_lips(path),
             "fx" | "fxsub" => self.give_effect(path),
-            "emm" => self.read_effects(path),
+            "emm" => drop(self.read_effects(path)),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
             "png" | "jpg" | "jpeg" | "bmp" | "tga" => self.load_back_picture(path),
             // Как MMD: запись датчика ложится только на модель.
@@ -692,11 +695,63 @@ impl App {
 
     // ─────────────── эффекты ───────────────
 
-    pub(crate) fn read_effects(&mut self, path: &Path) {
+    /// Взять назначения сцены из файла. `false` — он не прочитался.
+    pub(crate) fn read_effects(&mut self, path: &Path) -> bool {
         self.touch(path);
-        if let Err(e) = self.effects.read(path, &self.studio.project) {
-            self.fail(e);
+        let Some(bytes) = self.mapping_file(path) else { return false };
+        let lost = self.effects.read(path, &bytes, &self.studio.project);
+        if self.is_legacy() {
+            if !lost.objects.is_empty() {
+                let head = t!("Не удалось загрузить назначение эффектов для объектов:");
+                self.inform(MME, format!("{}\n{head}\n\n  {}", path.display(), lost.objects.join("\n  ")));
+            }
+            self.tell_missing(&lost.files);
         }
+        true
+    }
+
+    /// Содержимое `.emm` или `.emd`, если его удалось прочитать.
+    pub(crate) fn mapping_file(&mut self, path: &Path) -> Option<Vec<u8>> {
+        match std::fs::read(path) {
+            Ok(bytes) if self.is_legacy() && !pmx_effect::is_known_version(&bytes) => {
+                self.inform(MME, format!("{}\n{}", t!("MikuMikuEffect 0.37 не знает файлов EMM такого вида:"), path.display()));
+                None
+            }
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                self.fail(t!("не удалось прочитать файл: {}", e));
+                None
+            }
+        }
+    }
+
+    /// Назвать назначенные эффекты, которых нет на диске.
+    pub(crate) fn tell_missing(&mut self, files: &BTreeSet<PathBuf>) {
+        if !files.is_empty() {
+            let list: String = files.iter().map(|p| format!("\n{}", p.display())).collect();
+            self.inform(MME, format!("{}\n{list}", t!("Этих файлов эффектов нет:")));
+        }
+    }
+
+    /// Можно ли назначить эффект объекту. Прежний вид, как MME, отказывает эффектам всего кадра и тем, что не собираются.
+    pub(crate) fn suits_object(&mut self, path: &Path) -> bool {
+        #[cfg(windows)]
+        if self.is_legacy()
+            && let Ok(compiler) = pmx_effect::Compiler::shared()
+        {
+            use pmx_effect::Order;
+            let file = path.display();
+            let refusal = match compiler.order(path) {
+                Ok(Order::Object) => return true,
+                Ok(Order::After) => t!("Эффект после кадра назначить нельзя: {}", file),
+                Ok(Order::Before) => t!("Эффект до кадра назначить нельзя: {}", file),
+                Err(e) => format!("{}\n{file}\n\n{}", t!("Не удалось загрузить файл эффекта:"), crate::i18n::dynamic(&e)),
+            };
+            self.inform(MME, refusal);
+            return false;
+        }
+        let _ = path;
+        true
     }
 
     /// Записать назначения рядом с проектом, если так велено и есть что писать.
@@ -716,6 +771,9 @@ impl App {
     fn give_effect(&mut self, path: &Path) {
         let target = if let Target::Model(id) = self.studio.target { Some(id) } else { self.studio.accessory };
         let Some(id) = target else { return self.fail(t!("сначала выберите модель или аксессуар")) };
+        if !self.suits_object(path) {
+            return;
+        }
         self.effects.main.row_mut(&id, None).effect = Some(Some(path.to_owned()));
         self.effects.changed = true;
     }
@@ -1266,7 +1324,7 @@ impl App {
     }
 
     /// Есть ли несохранённое: в проекте или в назначениях эффектов, которые пишутся вместе с ним.
-    pub(crate) fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.studio.is_dirty() || self.effects.changed && self.settings.effects_save
     }
 

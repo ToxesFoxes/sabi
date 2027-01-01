@@ -859,7 +859,7 @@ fn effects_are_mapped_in_the_window_and_kept_with_the_project() {
     (0..3).for_each(|_| h.step());
     assert!(!seen(&h, "образец.pmx"));
     row(&h, "зелёный.fx");
-    assert_eq!(green(&mut h, &folder), all, "без «применить» сцена прежняя");
+    assert_eq!(green(&mut h, &folder), 0, "модель скрыта сразу");
     click(&mut h, "применить");
     assert_eq!(green(&mut h, &folder), 0, "модель скрыта");
     click(&mut h, "отмена");

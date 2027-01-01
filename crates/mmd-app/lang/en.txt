@@ -702,3 +702,9 @@ OpenNI не работает: похоже, он установлен неуда
 добавить соединение = add joint
 Тел нет.\nСначала добавьте тело. = There is no Body.\nPlease add body first.
 файл аксессуара = accessory file
+Не удалось загрузить назначение эффектов для объектов: = Failed to load effect mapping for the following objects:
+Этих файлов эффектов нет: = The following effect files do not exist:
+MikuMikuEffect 0.37 не знает файлов EMM такого вида: = MikuMikuEffect ver.0.37 cannot support this EMM file format:
+Эффект после кадра назначить нельзя: {} = Post Effect cannot be specified: {}
+Эффект до кадра назначить нельзя: {} = PreEffect cannot be specified: {}
+Не удалось загрузить файл эффекта: = Failed to load effect file:

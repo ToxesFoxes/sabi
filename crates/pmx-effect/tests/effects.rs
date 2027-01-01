@@ -492,6 +492,17 @@ fn effects_are_compiled_aside_and_kept() {
     write("части/b.fxsub", "float4 PS() : COLOR { return wrong; }");
     assert!(again.refresh(&main));
     wait(&again);
+    // Порядок эффекта узнаётся и без рисования, и у сохранённого, и у изменившегося файла.
+    let post = "float S : STANDARDSGLOBAL < string ScriptClass = \"scene\"; string ScriptOrder = \"postprocess\"; > = 0.8;";
+    let plain = "float4 PS() : COLOR { return 0.5; }";
+    write("post.fx", &format!("{post}\n{plain}\n{technique}"));
+    let after = folder.join("post.fx");
+    assert_eq!(again.order(&after), Ok(Order::After));
+    assert_eq!(Compiler::new(Some(kept.clone())).unwrap().order(&after), Ok(Order::After));
+    write("post.fx", &format!("{plain}\n{technique}"));
+    assert_eq!(again.order(&after), Ok(Order::Object));
+    assert!(again.refresh(&after), "рисующий ещё узнает, что файл изменился");
+    assert!(again.order(&side).is_err());
     let error = again.get(&side).code.clone().unwrap_err();
     assert!(error.contains("error X3") && error.contains("b.fxsub("), "{error}");
     std::fs::remove_dir_all(folder).unwrap();

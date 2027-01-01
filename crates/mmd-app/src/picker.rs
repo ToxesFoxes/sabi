@@ -119,7 +119,7 @@ impl App {
     /// Спросить файл. Папка каждого рода файлов запоминается отдельно.
     pub(crate) fn pick(&mut self, kind: &str, title: &str, extensions: &[&str]) -> Option<PathBuf> {
         if self.headless {
-            return None;
+            return self.answer.take();
         }
         if let Some(form) = form(kind, false).filter(|_| self.is_legacy()) {
             let path = form.dialog(&self.settings, &self.home).pick_file()?;
