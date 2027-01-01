@@ -59,6 +59,8 @@ pub struct Classic {
     pub ambient: [f32; 3],
     /// Тень, как в «Параметрах тени»; `None` — тень, как в MMD.
     pub shadow: Option<crate::ShadowLook>,
+    /// Показать карту теней в правой верхней четверти вида, за моделью.
+    pub shadow_map: bool,
 }
 
 /// Сетка ±50 с шагом `step` и оси по 100 единиц от начала; ось Z — к зрителю.

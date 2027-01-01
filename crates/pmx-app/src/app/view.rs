@@ -1094,9 +1094,11 @@ impl App {
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("3D-вид") });
         self.renderer.render(&self.gpu.queue, &mut encoder, &viewport.target, &self.camera, self.model.as_ref().map(|m| &m.gpu), &settings);
         self.gpu.queue.submit([encoder.finish()]);
+        let texture = viewport.texture;
+        self.forget_shadow_map();
 
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter().image(viewport.texture, rect, uv, Color32::WHITE);
+        ui.painter().image(texture, rect, uv, Color32::WHITE);
         if let Some(frame) = self.selection_rect.filter(|_| live) {
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(frame, 0.0, Color32::from_rgba_unmultiplied(255, 160, 40, 30));

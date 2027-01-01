@@ -610,6 +610,30 @@ fn an_obj_of_the_old_look_is_not_mirrored() {
     assert!(harness.query_by_label_contains("Нет вершины или материала.").is_some() && !empty.exists());
 }
 
+/// Поле пути меняют руками и перетаскиванием; библиотека, выбранная кнопкой «...», в него не пишется.
+#[test]
+fn the_plugin_path_is_written_only_by_hand_or_by_dropping() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-путь");
+    let [dropped, chosen] = ["брошенный.dll", "выбранный.dll"].map(|name| fixture.dir.join(name));
+    fs::write(&dropped, "").unwrap();
+    fs::write(&chosen, "").unwrap();
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run_command(h, "Загрузка внешних плагинов…");
+    h.run_steps(3);
+    let path = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "Файл плагина").value().unwrap_or_default();
+    super::transform::drop_file(h, &dropped);
+    assert_eq!(path(h), dropped.display().to_string());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_plugin_file(&chosen, &ctx);
+    h.run();
+    assert_eq!(path(h), dropped.display().to_string());
+    super::transform::drop_file(h, &fixture.path);
+    assert_eq!(path(h), dropped.display().to_string(), "это не библиотека");
+}
+
 /// Окно «Загрузка внешних плагинов» тянется только в ширину: путь и список растут, кнопки держатся правого края.
 #[test]
 fn the_plugin_file_window_grows_sideways() {

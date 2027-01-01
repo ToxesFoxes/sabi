@@ -44,6 +44,8 @@ pub(super) struct Soft {
     copy: wgpu::RenderPipeline,
     cast: wgpu::RenderPipeline,
     pub(super) floor: wgpu::RenderPipeline,
+    /// Сама карта теней: сплошная и рёбрами.
+    pub(super) map: [wgpu::RenderPipeline; 2],
 }
 
 /// Уменьшение за шаг и размер последней картинки относительно вида.
@@ -65,6 +67,7 @@ pub(super) struct Parts<'a> {
     pub buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     /// Тень на полу: рисуется вместе со сценой.
     pub floor: wgpu::RenderPipeline,
+    pub map: [wgpu::RenderPipeline; 2],
 }
 
 fn depth_state() -> wgpu::DepthStencilState {
@@ -109,6 +112,7 @@ impl Soft {
             copy: make("размытие тени", parts.picture, "vs_whole", Some("fs_whole"), &[], None, None),
             cast: make("карта теней без отступа", parts.line, "vs_shadow", None, parts.buffers, None, Some(depth_state())),
             floor: parts.floor,
+            map: parts.map,
         }
     }
 }

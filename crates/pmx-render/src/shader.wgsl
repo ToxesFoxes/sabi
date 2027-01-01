@@ -485,6 +485,41 @@ fn fs_floor_shadow(in: FloorOut) -> @location(0) vec4<f32> {
     return vec4<f32>(g.ground_color.rgb, g.ground_color.a * dark);
 }
 
+struct MapOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+// Карта теней: правая верхняя четверть вида; углы нумеруются построчно снизу.
+fn map_corner(n: u32) -> MapOut {
+    let at = vec2<f32>(f32(n & 1u), f32(n >> 1u));
+    var out: MapOut;
+    out.clip = vec4<f32>(at, 0.0, 1.0);
+    out.uv = vec2<f32>(at.x, 1.0 - at.y);
+    return out;
+}
+
+@vertex
+fn vs_shadow_map(@builtin(vertex_index) i: u32) -> MapOut {
+    var corners = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u);
+    return map_corner(corners[i]);
+}
+
+// В режимах сетки от двух её треугольников остаются рёбра.
+@vertex
+fn vs_shadow_map_wire(@builtin(vertex_index) i: u32) -> MapOut {
+    var corners = array<u32, 10>(0u, 1u, 1u, 3u, 3u, 2u, 2u, 0u, 1u, 2u);
+    return map_corner(corners[i]);
+}
+
+// У Direct3D 9 карта одноцветная: недостающие зелёный и синий читаются единицей.
+@fragment
+fn fs_shadow_map(in: MapOut) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(t_shadow));
+    let at = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
+    return vec4<f32>(textureLoad(t_shadow, at, 0), 1.0, 1.0, 1.0);
+}
+
 struct Whole {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,

@@ -234,7 +234,7 @@ impl App {
         if self.legacy() {
             // Старый редактор один раз берёт стандартные настройки, а дальше — что выбрали или что лежит рядом с моделью.
             if !std::mem::replace(&mut self.effects.fx.started, true)
-                && let Some(info) = self.settings.old_effect.clone()
+                && let Some(info) = self.usual_effect()
             {
                 self.effects.fx.take(&info);
                 self.apply_fx();
