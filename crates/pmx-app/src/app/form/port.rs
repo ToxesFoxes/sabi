@@ -349,7 +349,8 @@ impl App {
                 }
                 f.group(148.0, 12.0, 219.0, 177.0, t!("Настройка модели"));
                 let x = is(&ask.paths[0], &["x"]);
-                // У «Поз. Верш/Норм» закрыто всё, хотя выбранный размер действует и там.
+                // Размер действует и у «Поз. Верш/Норм», хотя PMX Editor его там по ошибке закрывал.
+                let sized = ask.way != Way::Uv;
                 let whole = matches!(ask.way, Way::New | Way::Add);
                 f.when(ask.way == Way::Add, |f| {
                     ask.name_bone ^= f.check(166.0, 30.0, 190.0, t!("Автоименование костей"), ask.name_bone);
@@ -360,7 +361,7 @@ impl App {
                     ask.glow ^= f.check(166.0, 96.0, 190.0, t!("Излучение -> Фон"), ask.glow);
                 });
                 let words = [t!("Размер"), t!("Другое"), t!("10 раз"), t!("1／10 раз"), t!("Контур")];
-                f.when(whole, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), (75.0, 135.0), words, &mut ask.size));
+                f.when(sized, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), (75.0, 135.0), words, &mut ask.size));
                 if f.press(211.0, 195.0, 75.0, 23.0, "OK") {
                     done = Some(true);
                 }

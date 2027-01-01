@@ -267,10 +267,9 @@ impl App {
         Some(
             match what {
                 "draw" => i32::from(drawing),
-                // Ответ и запись у старого редактора противоположны друг другу.
                 "fade" => {
                     if let Some(on) = new {
-                        s.way = if on != 0 { Way::Fill } else { Way::Fade };
+                        s.way = if on != 0 { Way::Fade } else { Way::Fill };
                     }
                     i32::from(s.way == Way::Fade)
                 }
@@ -285,12 +284,18 @@ impl App {
                     s.spray = new.map_or(s.spray, |on| on != 0);
                     i32::from(s.spray)
                 }
-                // Оба числа старый редактор писал в одно поле — время распыления.
-                "power" | "interval" => {
+                "power" => {
                     if let Some(v) = new {
-                        s.time = v.clamp(1, if what == "power" { 30 } else { i32::MAX }) as u32;
+                        (s.time, s.drafts.time) = (v.clamp(1, 30) as u32, None);
                     }
                     s.time as i32
+                }
+                // Старый редактор писал промежуток в то же поле, что и силу.
+                "interval" => {
+                    if let Some(v) = new {
+                        (s.every, s.drafts.every) = (v.max(1) as u32, None);
+                    }
+                    s.every as i32
                 }
                 "plus" => {
                     s.minus = new.map_or(s.minus, |on| on == 0);
@@ -835,8 +840,11 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
             }
             let rect = f.at(x, y, 75.0, 20.0);
             let area = f.c.ui.interact(rect, f.c.ui.scope_id().with(("меню кости", n)), egui::Sense::hover());
-            let paste = [Item::Row("Копировать индекс|V", "", None, !pasted.is_empty(), Wish::Paste(n))];
-            egui::Popup::context_menu(&area).show(|ui| rows(ui, &paste, &mut wish));
+            let paste = [Item::Row("Вставить индекс|V", "", None, !pasted.is_empty(), Wish::Paste(n))];
+            // Щелчки забирает сам список, поэтому правая кнопка спрашивается у мыши.
+            let asked = area.contains_pointer() && f.c.ui.input(|i| i.pointer.secondary_clicked());
+            let menu = egui::Popup::menu(&area).open_memory(asked.then_some(egui::SetOpenCommand::Bool(true)));
+            menu.at_pointer_fixed().show(|ui| rows(ui, &paste, &mut wish));
         });
         f.when(n == 0 || !two, |f| {
             // Щелчок по этим полям выделяет в них всё.
@@ -982,7 +990,7 @@ fn uv_part(f: &mut Form<'_>, s: &mut Weigher) {
     }
     f.label(17.0, 354.0, 60.0, t!("Режим:"));
     let modes = [UvBlend::Replace, UvBlend::Add, UvBlend::Multiply, UvBlend::Mix];
-    let titles = [t!("Перезапись"), t!("Добавление"), t!("Вставка"), t!("Прозр. смеш")].map(str::to_owned);
+    let titles = [t!("Перезапись"), t!("Добавление"), t!("Умножение"), t!("Прозр. смеш")].map(str::to_owned);
     let now = modes.iter().position(|m| *m == s.blend);
     if let Some(n) = f.combo(t!("Смешение UV"), 80.0, 351.0, 100.0, &titles, now) {
         s.blend = modes[n];

@@ -513,7 +513,7 @@ fn the_import_and_export_windows_open_the_fields_of_pmx_editor() {
     assert!(!off(h, Role::RadioButton, "10 раз"));
     shot(h, "импорт-добавить");
     press(h, Role::RadioButton, "Поз. Верш/Норм");
-    assert!(checks.iter().all(|c| off(h, Role::CheckBox, c)) && off(h, Role::RadioButton, "10 раз"));
+    assert!(checks.iter().all(|c| off(h, Role::CheckBox, c)) && !off(h, Role::RadioButton, "10 раз"));
     press(h, Role::Button, "Отмена");
 
     h.state_mut().export_file(fixture.dir.join("другой.pmx"));

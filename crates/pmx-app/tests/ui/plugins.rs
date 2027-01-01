@@ -641,8 +641,8 @@ fn plugins_drive_the_helper_windows() {
     assert_eq!(say(&["mask", "object", "1"]), "1");
     assert_eq!(say(&["selected", "unmasked"]), "1,2");
     say(&["mask", "object", "0"]);
-    // Запись любого значения переключает связь; со связью строка выбирает и кость.
-    assert_eq!(["0", "1", "1"].map(|on| say(&["mask", "sync", on])), ["1", "0", "1"]);
+    // Со связью строка выбирает и кость.
+    assert_eq!(["1", "0", "0", "1"].map(|on| say(&["mask", "sync", on])), ["1", "0", "0", "1"]);
     assert_eq!(say(&["mask", "row:bones", "1"]), "1");
     assert_eq!(say(&["selected", "bones"]), "1");
     assert_eq!(say(&["mask", "row:morphs", "99"]), "-1");
@@ -666,10 +666,10 @@ fn plugins_drive_the_helper_windows() {
     say(&["sets", "choose"]);
     assert_eq!(say(&["selected", "vertices"]), "0,3");
 
-    // Запись «градации» у старого редактора обратна ответу.
-    assert_eq!(["1", "0"].map(|on| say(&["paint", "fade", on])), ["0", "1"]);
+    assert_eq!(["1", "0"].map(|on| say(&["paint", "fade", on])), ["1", "0"]);
     assert_eq!(["29", "150"].map(|v| say(&["paint", "weight", v])), ["29", "150"]);
     assert_eq!([("power", "99"), ("interval", "99")].map(|(what, v)| say(&["paint", what, v])), ["30", "99"]);
+    assert_eq!(["power", "interval"].map(|what| say(&["paint", what])), ["30", "99"], "сила и промежуток — разные числа");
     assert_eq!(["spray", "plus", "draw"].map(|what| say(&["paint", what, "0"])), ["0", "0", "0"]);
     assert_eq!(["1", "0"].map(|on| say(&["paint", "draw", on])), ["1", "0"]);
     assert!(ask(&mut harness, &["paint", "чепуха"]).is_err() && ask(&mut harness, &["object", "memory:5"]).is_err());

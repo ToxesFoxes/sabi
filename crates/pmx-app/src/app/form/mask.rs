@@ -479,9 +479,8 @@ impl App {
                 }
                 u8::from(mask.parts).to_string()
             }
-            // Так у старого редактора: запись любого значения переключает.
             ("sync", _) => {
-                mask.sync ^= first.is_some();
+                mask.sync = first.map_or(mask.sync, |n| n != 0);
                 u8::from(mask.sync).to_string()
             }
             ("row", Some(kind)) => {

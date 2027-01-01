@@ -460,6 +460,12 @@ fn typed_weights_are_painted_as_they_are() {
         harness.get_all_by_label(&name.replace(" : ", ":")).last().unwrap().click();
         harness.run();
     }
+    harness.get_by_role_and_label(Role::ComboBox, "Кость 4 из четырёх").click_secondary();
+    harness.run();
+    assert!(harness.query_by_role_and_label(Role::Button, "Вставить индекс").is_some());
+    shot(&mut harness, "кисть-меню-кости");
+    harness.key_press(Key::Escape);
+    harness.run();
     for (n, share) in [(1, "100"), (2, "50"), (3, "25")] {
         enter(&mut harness, &format!("Доля {n} из четырёх"), share);
     }
@@ -686,7 +692,7 @@ fn the_uv_brush_paints_what_is_typed_into_a_set_the_model_lacks() {
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Смешение UV").click();
     h.run();
-    for name in ["Перезапись", "Добавление", "Вставка", "Прозр. смеш"] {
+    for name in ["Перезапись", "Добавление", "Умножение", "Прозр. смеш"] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
     shot(h, "кисть-uv-режимы");
