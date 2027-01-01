@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use crate::asset::Asset;
 use crate::edit::{Channel, Clipboard, PoseClip};
-use crate::project::{Id, Project};
+use crate::project::{Id, Project, Reading};
+use crate::stage::PhysicsMode;
 use crate::track::Lane;
+use crate::vac::Vac;
 
 /// Сколько правок можно отменить.
 const UNDO: usize = 200;
@@ -121,18 +123,33 @@ impl Studio {
     /// Перейти на кадр. Незаписанные правки пропадают.
     pub fn seek(&mut self, frame: f32) {
         let kept: Option<Vec<_>> = self.holds_stage().then(|| self.project.accessories.iter().map(|a| a.now).collect());
-        self.play_to(frame);
+        self.read(frame, self.reading());
         for (accessory, now) in self.project.accessories.iter_mut().zip(kept.into_iter().flatten()) {
             accessory.now = now;
         }
     }
 
-    /// То же при проигрывании: аксессуары, как в MMD, играют всегда.
-    pub fn play_to(&mut self, frame: f32) {
+    /// Как читаются ключи на месте: от физики MMD отпускает кость заранее только в режиме «trace».
+    fn reading(&self) -> Reading {
+        Reading { classic: self.classic, release: self.classic && self.project.settings.physics == PhysicsMode::Trace }
+    }
+
+    /// То же при проигрывании: аксессуары, как в MMD, играют всегда. `release` — отпускать ли кости от физики
+    /// заранее: на ходу MMD делает это и в режиме «on/off».
+    pub fn play_to(&mut self, frame: f32, release: bool) {
+        self.read(frame, Reading { classic: self.classic, release: self.classic && release });
+    }
+
+    /// Поставить по ключам камеру, свет и аксессуары.
+    pub fn seek_stage(&mut self, frame: f32) {
+        self.project.seek_stage(frame, self.classic);
+    }
+
+    fn read(&mut self, frame: f32, reading: Reading) {
         self.frame = frame.max(0.0);
         let p = &self.project;
         let kept = self.holds_stage().then_some((p.camera_now, p.light_now, p.shadow_now, p.gravity_now));
-        self.project.seek(self.frame);
+        self.project.seek_by(self.frame, reading);
         if let Some(kept) = kept {
             let p = &mut self.project;
             (p.camera_now, p.light_now, p.shadow_now, p.gravity_now) = kept;
@@ -149,7 +166,7 @@ impl Studio {
     pub fn set_target(&mut self, target: Target) {
         let before = std::mem::replace(&mut self.target, target);
         if !self.holds_stage() {
-            self.project.seek_stage(self.frame);
+            self.seek_stage(self.frame);
         } else if before == Target::Stage {
             self.project.light_now = Default::default();
         }
@@ -265,7 +282,7 @@ impl Studio {
 
     /// Вернуть только то, что правится сейчас; выбор строк остаётся.
     fn restore_part(&mut self, snapshot: Snapshot) {
-        let old = snapshot.project;
+        let (old, reading) = (snapshot.project, self.reading());
         match self.target {
             Target::Model(id) => {
                 if let (Some(now), Some(old)) = (self.project.model_mut(id), old.model(id)) {
@@ -274,7 +291,7 @@ impl Studio {
                     if keys || snapshot.left {
                         self.frame = snapshot.frame;
                     } else if self.frame != snapshot.frame {
-                        now.now = now.sample(self.frame);
+                        now.seek(self.frame, reading);
                     }
                 }
                 self.revision += 1;
@@ -302,6 +319,7 @@ impl Studio {
     /// Возврат правки модели по правилам MMD: ключи встают вместе с кадром правки, а поза берётся из них.
     /// Возвращённая поза ложится на тот кадр, где стоим.
     fn repeat_part(&mut self, id: Id, before: &Snapshot, after: &Snapshot) {
+        let reading = self.reading();
         let (Some(now), Some(old), Some(new)) = (self.project.model_mut(id), before.project.model(id), after.project.model(id)) else {
             return;
         };
@@ -309,7 +327,7 @@ impl Studio {
             if now.put_back(new) {
                 self.frame = before.frame;
             }
-            now.now = now.sample(self.frame);
+            now.seek(self.frame, reading);
         } else if self.frame == before.frame {
             now.put_back(new);
         } else {
@@ -408,10 +426,25 @@ impl Studio {
         })
     }
 
+    /// Поставить прочитанный аксессуар, с `.vac` — туда, куда он велит. Тени у нового `.x` по правилам MMD нет.
+    pub fn bring_accessory(&mut self, asset: Arc<Asset>, vac: Option<&Vac>) -> Id {
+        let (classic, target) = (self.classic, self.target);
+        let id = self.project.add_accessory(asset);
+        match vac {
+            Some(vac) => self.project.place_accessory(id, vac, target, classic),
+            None if classic => self.project.accessory_mut(id).into_iter().for_each(|a| {
+                a.now.shadow = false;
+                a.track = crate::track::Track::new(a.now);
+            }),
+            None => {}
+        }
+        id
+    }
+
     pub fn load_accessory(&mut self, path: &Path) -> Result<Id, String> {
         let asset = Asset::load(path)?;
         Ok(self.change(|s| {
-            let id = s.project.add_accessory(asset);
+            let id = s.bring_accessory(asset, None);
             s.accessory = Some(id);
             id
         }))

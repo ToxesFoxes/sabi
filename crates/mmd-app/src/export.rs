@@ -378,7 +378,9 @@ impl Export {
         let size = app.studio.project.settings.size;
         // Кодировщики MP4 знают только две частоты.
         let rate = |wave: &Wave| if wave.rate == 44_100 { 44_100 } else { 48_000 };
-        let sound = app.player.as_ref().filter(|_| plan.sound).map(|p| (p.wave.clone(), rate(&p.wave)));
+        // MMD пишет звук, только когда запись идёт с самого начала.
+        let heard = plan.sound && (plan.from == 0 || !app.is_legacy());
+        let sound = app.player.as_ref().filter(|_| heard).map(|p| (p.wave.clone(), rate(&p.wave)));
         let heard = sound.as_ref().map(|s| (s.1, 2));
         let (send, receive) = sync_channel::<Piece>(3);
         let (own, format, fps, bits) = (path.to_owned(), plan.format, plan.fps, plan.rate.saturating_mul(1_000_000));

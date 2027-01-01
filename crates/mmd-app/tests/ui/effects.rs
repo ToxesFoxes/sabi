@@ -984,3 +984,97 @@ fn a_new_background_takes_the_whole_width() {
         assert!(y < 0);
     }
 }
+
+/// Новый аксессуар в прежнем виде тени не бросает, пока её не включат.
+#[test]
+fn a_new_accessory_casts_no_shadow() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тень аксессуара");
+    for (look, shadow) in [(Look::Legacy, false), (Look::Modern, true)] {
+        let mut h = with_model(&folder, look);
+        accessory(&mut h, &folder, "плита.x");
+        let a = &h.state().studio().project.accessories[0];
+        assert_eq!((a.now.shadow, a.track.at(0.0).shadow), (shadow, shadow));
+    }
+}
+
+/// Звук в прежнем виде попадает в видео, только когда запись идёт с нулевого кадра.
+#[test]
+fn sound_is_recorded_only_from_the_first_frame() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("звук видео");
+    let sound = folder.file("тон.wav");
+    let samples = 44_100u32;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((36 + samples * 2).to_le_bytes());
+    wave.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wave.extend([samples.to_le_bytes(), (samples * 2).to_le_bytes()].concat());
+    wave.extend(b"\x02\0\x10\0data");
+    wave.extend((samples * 2).to_le_bytes());
+    wave.resize(wave.len() + samples as usize * 2, 1);
+    std::fs::write(&sound, wave).unwrap();
+    for (look, from, heard) in [(Look::Legacy, 0, true), (Look::Legacy, 1, false), (Look::Modern, 1, true)] {
+        let mut h = with_model(&folder, look);
+        throw(&mut h, &sound);
+        h.state_mut().studio_mut().project.settings.size = [64, 36];
+        let path = folder.file(&format!("{look:?}{from}.avi"));
+        h.state_mut().record(&path, from..=3, 30).unwrap();
+        for _ in 0..2000 {
+            h.step();
+            if !h.state().is_recording() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(data.windows(4).any(|w| w == b"auds"), heard, "{look:?} {from}");
+    }
+}
+
+/// На ходу кость, у которой следующий ключ выключает физику, отпущена сразу после ключа с физикой.
+#[test]
+fn playing_lets_a_bone_go_before_its_key() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("отпущенная кость");
+    for (look, off) in [(Look::Legacy, true), (Look::Modern, false)] {
+        let mut h = with_model(&folder, look);
+        let m = h.state_mut().studio_mut().model_mut().unwrap();
+        let bone = m.asset.physical.iter().position(|p| *p).expect("кость с физикой");
+        m.bones[bone].set(100_000, mmd_scene::BoneValue { physics_off: true, ..Default::default() });
+        run(&mut h, Command::Play);
+        for _ in 0..200 {
+            h.step();
+            if h.state().studio().frame() > 0.5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.state().is_playing() && h.state().studio().frame() > 0.5);
+        assert_eq!(h.state().studio().model().unwrap().now.bones[bone].physics_off, off);
+        run(&mut h, Command::Play);
+    }
+}
+
+/// Проект прежнего вида хранит непрозрачность целыми процентами без дроби, а дальность тени открытого проекта
+/// стоит на прошлом ключе.
+#[test]
+fn a_project_comes_back_by_the_rules_of_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("правила проекта");
+    for (look, opacity, distance) in [(Look::Legacy, 0.55, 0.0), (Look::Modern, 0.56, 0.5)] {
+        let mut h = with_model(&folder, look);
+        accessory(&mut h, &folder, "плита.x");
+        let studio = h.state_mut().studio_mut();
+        studio.project.shadow.set(0, mmd_scene::ShadowValue { mode: 1, distance: 0.0 });
+        studio.project.shadow.set(10, mmd_scene::ShadowValue { mode: 1, distance: 1.0 });
+        studio.seek(5.0);
+        studio.project.accessories[0].now.opacity = 0.557;
+        let path = folder.file(&format!("{look:?}.pmm"));
+        assert!(h.state_mut().save_project(&path));
+        throw(&mut h, &path);
+        let studio = h.state().studio();
+        assert_eq!(studio.at(), 5);
+        assert!((studio.project.accessories[0].now.opacity - opacity).abs() < 1e-6, "{}", studio.project.accessories[0].now.opacity);
+        assert!((studio.project.shadow_now.distance - distance).abs() < 1e-4, "{}", studio.project.shadow_now.distance);
+    }
+}

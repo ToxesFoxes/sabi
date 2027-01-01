@@ -84,6 +84,11 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The axes of the grid are longer than the grid itself, as in MikuMikuDance.
 - The magnifier and the arrows move and stretch the background of the old look: the video with Shift, the picture with Ctrl. Shift and Ctrl change what the right button does while it is held, and a camera that follows a bone moves at MikuMikuDance's speeds.
 - Without an active bone the number fields under the picture show "-----". Dragging the camera by the corner signs leaves no undo step, and editing one model for long no longer uses up the last 30 undo steps of another.
+- Keys play by MikuMikuDance's rules in the old look: accessories change only size and opacity smoothly, the shadow distance stays until its next key, and keys of hidden bones are kept but not played. A bone does not glide across a change of its outside parent.
+- A bone whose next key switches physics off leaves physics at once and goes to that key from where physics held it, as in MikuMikuDance.
+- A new accessory of the old look casts no shadow until it is switched on. A `.vac` names the accessory after its `.x` file, and the number in its seventh line decides about the shadow.
+- Loading a motion into the old look starts new display keys with every IK on and no outside parents, and each movement curve is read from its own row of the file.
+- The old look records sound into a video only when the recording starts at frame 0, as MikuMikuDance does, and cuts the opacity of accessories to whole percents when a project is saved.
 
 ## 0.1.1 — 2026-12-30
 

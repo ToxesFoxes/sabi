@@ -590,7 +590,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             set!(tracking);
             if tracking {
                 let frame = app.studio.frame();
-                app.studio.project.seek_stage(frame);
+                app.studio.seek_stage(frame);
             }
         }
         C::FollowModel | C::FollowBone => {
@@ -879,7 +879,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ViewBottom => view::side(app, [-90.0, 0.0]),
         // У сцены цифра 0 — тоже вид снизу.
         C::ViewCamera if app.is_legacy() && app.studio.target == Target::Stage => view::side(app, [-90.0, 0.0]),
-        C::ViewCamera => app.studio.project.seek_stage(app.studio.frame()),
+        C::ViewCamera => app.studio.seek_stage(app.studio.frame()),
         C::LoadModel => {
             if let Some(path) = app.pick("model", t!("загрузить модель"), MODELS) {
                 app.load(&path, false, ctx);
