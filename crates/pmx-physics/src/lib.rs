@@ -6,12 +6,16 @@
 //! Соединение держит два тела друг относительно друга в заданных пределах и
 //! может тянуть их пружиной к исходному положению.
 
+pub mod cloth;
 pub mod soft;
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use mmd_anim_physics_bullet::{BulletWorld, RigidBodyDesc, RigidBodyHandle, RigidBodyShape, SixDofSpringJointDesc, Transform};
+pub use mmd_anim_physics_bullet::{SoftBodyCounts, SoftBodySettings};
 use mmd_format::pmx::{BodyMode, BodyShape, Joint, JointKind, MorphOffsets, Pmx};
-use pmx_anim::Staged;
+use pmx_anim::{Deformed, Staged};
+
+use cloth::Cloth;
 
 /// Шаг расчёта, секунды. Мельче кадра: цепочки лёгких тел на тугих соединениях
 /// при крупном шаге разбалтываются.
@@ -66,6 +70,10 @@ struct Group {
     joints: usize,
     /// Соединения без хода: два тела и наибольшее расстояние между ними.
     locked: Vec<(usize, usize, f32)>,
+    /// Мягкие тела. Считаются только по правилам PMX Editor.
+    cloths: Vec<Cloth>,
+    /// Где кости стоят в исходной позе: по ним к костям привязаны вершины мягких тел.
+    home: Vec<Vec3>,
 }
 
 /// Мир физики: одна модель или несколько, тела которых сталкиваются между собой.
@@ -87,7 +95,8 @@ pub struct World {
     /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
     pub pull: Option<f32>,
     /// Считать, как PMX Editor: соединения каждого вида PMX 2.1 — свои, тело без кости
-    /// ходит за первой костью, шаг — одна шестидесятая секунды. Ставится до того, как добавлены модели.
+    /// ходит за первой костью, шаг — одна шестидесятая секунды, а мягкие тела считаются вместе с твёрдыми.
+    /// Ставится до того, как добавлены модели.
     pub editor: bool,
     /// Считать, как MMD: шагом `MMD_STEP`, а ведомые тела ставить на новое место сразу.
     pub mmd: bool,
@@ -263,6 +272,12 @@ impl World {
 
     /// То же, но у отмеченных костей физика выключена: их тела идут за костями.
     pub fn add_held(&mut self, pmx: &Pmx, bones: &[Mat4], held: &[bool]) -> usize {
+        // Мир с мягкими телами Bullet устроен иначе. Остальным моделям он не нужен, и они считаются в прежнем.
+        let soft = self.editor && cloth::has_cloth(pmx);
+        if soft && self.models.is_empty() && self.slabs.is_empty() && self.physics.is_some() {
+            self.physics = BulletWorld::new_soft().ok();
+            self.set_gravity(self.gravity);
+        }
         let physics = &mut self.physics;
         let mut bodies: Vec<Option<Body>> = Vec::with_capacity(pmx.rigid_bodies.len());
         for body in &pmx.rigid_bodies {
@@ -362,9 +377,16 @@ impl World {
                 }
             }));
         }
-        for body in pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static && b.collision_mask != 0) {
-            if !self.masks.contains(&body.collision_mask) {
-                self.masks.push(body.collision_mask);
+        let mut cloths = Vec::new();
+        if let Some(world) = physics.as_mut().filter(|_| soft) {
+            let handles: Vec<_> = bodies.iter().map(|b| b.as_ref().map(|b| b.handle)).collect();
+            cloths.extend(pmx.soft_bodies.iter().filter_map(|soft| Cloth::new(world, pmx, soft, &handles)));
+        }
+        let moved = pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static).map(|b| b.collision_mask);
+        let laid = pmx.soft_bodies.iter().filter(|_| !cloths.is_empty()).map(|b| b.collision_mask);
+        for mask in moved.chain(laid).filter(|mask| *mask != 0) {
+            if !self.masks.contains(&mask) {
+                self.masks.push(mask);
             }
         }
         if self.floor {
@@ -374,7 +396,8 @@ impl World {
         let mut drivers: Vec<usize> =
             (0..bodies.len()).filter(|&i| bodies[i].as_ref().is_some_and(|b| b.kind != Kind::Follow && b.tied)).collect();
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
-        self.models.push(Group { bodies, drivers, joints, locked });
+        let home = pmx.bones.iter().map(|b| b.position.into()).collect();
+        self.models.push(Group { bodies, drivers, joints, locked, cloths, home });
         self.place(self.models.len() - 1, bones);
         self.models.len() - 1
     }
@@ -413,6 +436,11 @@ impl World {
         if let Some(world) = &mut self.physics {
             let _ = world.settle_to_current();
         }
+        if let (Some(world), Some(before)) = (&mut self.physics, &old.physics) {
+            for (group, was) in self.models.iter().zip(from.iter().filter_map(|m| old.models.get(*m))) {
+                group.cloths.iter().zip(&was.cloths).for_each(|(cloth, was)| cloth.take(world, was, before));
+            }
+        }
         self.pending = old.pending;
     }
 
@@ -446,6 +474,11 @@ impl World {
         }
         if let Some(world) = &mut self.physics {
             let _ = world.settle_to_current();
+            let group = &self.models[model];
+            if !group.cloths.is_empty() {
+                let skin = cloth::skin(bones, &group.home);
+                group.cloths.iter().for_each(|cloth| cloth.place(world, &skin));
+            }
         }
     }
 
@@ -484,6 +517,14 @@ impl World {
         let wanted = (self.pending / length).floor() as usize;
         let steps = wanted.min(most);
         self.pending = if wanted > most { 0.0 } else { self.pending - steps as f32 * length };
+        if steps > 0
+            && let Some(world) = &mut self.physics
+        {
+            for (group, bones) in self.models.iter().zip(bones).filter(|(group, _)| !group.cloths.is_empty()) {
+                let skin = cloth::skin(bones, &group.home);
+                group.cloths.iter().for_each(|cloth| cloth.hold(world, &skin));
+            }
+        }
         for step in 1..=steps {
             // Ведомые тела идут к новому месту равными долями, а не скачком на первом шаге.
             // MMD и PMX Editor ставят их туда сразу.
@@ -510,6 +551,15 @@ impl World {
             }
         }
         if steps > 0 {
+            if let Some(world) = &mut self.physics {
+                for group in &self.models {
+                    let body = |index: usize| {
+                        let body = group.bodies.get(index)?.as_ref()?;
+                        Some((body.handle, body.kind == Kind::Follow))
+                    };
+                    group.cloths.iter().for_each(|cloth| cloth.draw_near(world, body));
+                }
+            }
             self.pull_far();
             for (group, bones) in self.models.iter_mut().zip(bones) {
                 for body in group.bodies.iter_mut().flatten().filter(|b| b.kind == Kind::Follow) {
@@ -560,6 +610,25 @@ impl World {
         let body = self.models.get(model)?.bodies.get(index)?.as_ref()?;
         let pose = from_pose(&self.physics.as_ref()?.rigidbody_transform(body.handle).ok()?);
         pose.is_finite().then_some(pose)
+    }
+
+    /// Вершины первой модели, которые ведут мягкие тела: номер, место и нормаль, нулевая у верёвки.
+    /// Тела, чьи числа разошлись, сюда не входят: их вершины остаются в позе.
+    pub fn cloth(&self) -> Vec<(usize, [f32; 3], [f32; 3])> {
+        let (Some(world), Some(group)) = (&self.physics, self.models.first()) else { return Vec::new() };
+        group.cloths.iter().flat_map(|cloth| cloth.vertices(world)).collect()
+    }
+
+    /// Поставить вершины первой модели туда, куда их привели мягкие тела.
+    pub fn put_cloth(&self, posed: &mut [Deformed]) {
+        cloth::put(&self.cloth(), posed);
+    }
+
+    /// Что Bullet держит о мягких телах первой модели: из чего они построены и с какими настройками.
+    pub fn cloth_state(&self) -> Vec<(SoftBodyCounts, SoftBodySettings)> {
+        let (Some(world), Some(group)) = (&self.physics, self.models.first()) else { return Vec::new() };
+        let state = |cloth: &Cloth| Some((world.soft_body_counts(cloth.handle).ok()?, world.soft_body_settings(cloth.handle).ok()?));
+        group.cloths.iter().filter_map(state).collect()
     }
 
     /// Поставить кости туда, куда их привели тела. Кости идут от корня к

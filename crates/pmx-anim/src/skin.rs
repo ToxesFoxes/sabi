@@ -54,8 +54,8 @@ fn parted(m: &Mat4) -> (Vec3, Quat, Vec3) {
     if size.min_element() < 1e-6 { (size, Quat::IDENTITY, m.w_axis.truncate()) } else { m.to_scale_rotation_translation() }
 }
 
-fn deform_vertex(skinning: &Skinning, pose: &Pose, position: Vec3, normal: Vec3) -> (Vec3, Vec3) {
-    let skin = pose.skin.as_slice();
+/// Место и нормаль одной вершины по матрицам костей, как их даёт `Pose::skin`.
+pub fn skin_vertex(skinning: &Skinning, skin: &[Mat4], sdef_scale: bool, position: Vec3, normal: Vec3) -> (Vec3, Vec3) {
     let blended = match *skinning {
         Skinning::Bdef1 { bone } => bone_matrix(skin, bone),
         Skinning::Bdef2 { bones, weight } => bone_matrix(skin, bones[0]) * weight + bone_matrix(skin, bones[1]) * (1.0 - weight),
@@ -82,7 +82,7 @@ fn deform_vertex(skinning: &Skinning, pose: &Pose, position: Vec3, normal: Vec3)
             // Повороты берутся без размера костей: растянутая матрица поворотом не является.
             let ((s0, q0, _), (s1, q1, _)) = (parted(&m0), parted(&m1));
             let rotation = Mat3::from_quat(q0.slerp(q1, w1));
-            let arm = if pose.sdef_scale { (position - centre) * (s0 * w0 + s1 * w1) } else { position - centre };
+            let arm = if sdef_scale { (position - centre) * (s0 * w0 + s1 * w1) } else { position - centre };
             let moved = rotation * arm + m0.transform_point3(c0) * w0 + m1.transform_point3(c1) * w1;
             return (moved, (rotation * normal).normalize_or_zero());
         }
@@ -105,7 +105,7 @@ pub fn deform(pmx: &Pmx, pose: &Pose) -> Vec<Deformed> {
 pub fn deform_into<T: Send>(pmx: &Pmx, pose: &Pose, out: &mut Vec<T>, make: impl Fn(usize, Deformed) -> T + Sync) {
     let skinned = |i: usize, mut vertex: Deformed| {
         let skinning = &pmx.vertices[i].skinning;
-        let (position, normal) = deform_vertex(skinning, pose, Vec3::from(vertex.position), Vec3::from(vertex.normal));
+        let (position, normal) = skin_vertex(skinning, &pose.skin, pose.sdef_scale, Vec3::from(vertex.position), Vec3::from(vertex.normal));
         // Битая привязка не должна давать нечисловых координат: вершина остаётся на месте.
         if position.is_finite() {
             vertex.position = position.into();
