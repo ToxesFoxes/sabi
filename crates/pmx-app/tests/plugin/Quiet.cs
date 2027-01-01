@@ -286,6 +286,14 @@ public class QuietTools : PEPluginClass
         foreach (var end in new[] { ".pmx", ".pmd" }) System.IO.File.Delete(copy + end);
         Check(form.IKItemsCount == 0 && form.SelectedIKLinkIndex == -1 && form.RedoCount == 0, "счёт");
         Check(link.System.FindRegisteredPluginsFromMenuText("нет такого") == null, "поиск без толку");
+        // Признак «содержит» старый редактор понимал наоборот.
+        Check(link.System.FindRegisteredPluginsFromMenuText("Quiet tools").Length == 1, "поиск плагина");
+        Check(link.System.FindRegisteredPluginsFromMenuText("Quiet too") == null, "поиск по части подписи");
+        Check(link.System.FindRegisteredPluginsFromMenuText("Quiet ", false).Length > 1, "поиск всех по части подписи");
+        string place = link.Pmx.CurrentPath;
+        link.Pmd.CurrentPath = place + ".pmx";
+        Check(link.Pmx.CurrentPath == place + ".pmx", "путь модели");
+        link.Pmx.CurrentPath = place;
 
         var pmx = args.Host.Builder.Pmx.Pmx();
         pmx.Clear();
@@ -308,6 +316,9 @@ public class QuietTools : PEPluginClass
 
         link.View.PmxView.CameraPosition = new V3(0f, 10f, -40f);
         Check(System.Math.Abs(link.View.PmxView.CameraPosition.Z + 40f) < 0.01f, "камера");
+        var target = link.View.PmxView.CameraTarget;
+        link.View.PmxView.CameraRotateCenter = new V3(1f, 2f, 3f);
+        Check(link.View.PmxView.CameraRotateCenter.Z == 3f && link.View.PmxView.CameraTarget.Z == target.Z, "центр вращения");
         form.InitializePMX();
         form.SelectedTabPage = 4;
     }

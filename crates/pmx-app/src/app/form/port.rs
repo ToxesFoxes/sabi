@@ -417,17 +417,45 @@ impl App {
     }
 
     /// Просьба плагина: открыть файл вместо модели или добавить к ней. `read` — что из файла уже прочитал плагин импорта.
-    pub(in crate::app) fn bring(&mut self, path: PathBuf, add: bool, read: Option<Pmx>) -> Result<(), String> {
+    /// `false` — такие файлы здесь не открывают.
+    pub(in crate::app) fn bring(&mut self, path: PathBuf, add: bool, read: Option<Pmx>) -> Result<bool, String> {
+        let known = read.is_some() || is(&path, &["pmx", "pmd", "x"]);
+        // Повреждённый файл открывают после вопроса; плагин ждать ответа не может и узнаёт, что не вышло.
+        if !add
+            && read.is_none()
+            && self.legacy()
+            && let Some(part) = crate::loader::read_part(&path)
+        {
+            let why = t!("Не удалось прочитать {}", file_name(&path));
+            self.ask_broken(move |a, yes| {
+                if yes {
+                    a.keep_discarded();
+                    a.install_file(part, path);
+                }
+            });
+            return Err(why);
+        }
         let ask = Import::plain(path, if add { Way::Add } else { Way::New });
-        if !add && self.is_dirty() {
-            self.keep_point(pmx_doc::points::Kind::Discarded, None);
+        if !add {
+            self.keep_discarded();
         }
         self.error = None;
         match read {
             Some(p) => self.take_read(&ask, vec![(ask.paths[0].clone(), p)]),
             None => self.take_files(&ask),
         }
-        self.error.take().map_or(Ok(()), Err)
+        match self.error.take() {
+            None => Ok(true),
+            Some(_) if !known && !add && self.legacy() => Ok(false),
+            Some(why) => Err(why),
+        }
+    }
+
+    /// Вместо несохранённой модели сейчас откроют другую: она остаётся среди точек возврата.
+    fn keep_discarded(&mut self) {
+        if self.is_dirty() {
+            self.keep_point(pmx_doc::points::Kind::Discarded, None);
+        }
     }
 
     fn read_by_plugin(&mut self, job: Job, plugin: OldPlugin) {
