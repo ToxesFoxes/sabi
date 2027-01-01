@@ -542,6 +542,7 @@ impl App {
             load_time: elapsed,
             serial: self.next_serial(),
         });
+        self.carry_mask();
         self.transform = None;
         // Старый редактор камеру не двигал: модель видна оттуда, откуда смотрели.
         self.frame_model = !self.legacy();

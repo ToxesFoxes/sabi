@@ -224,6 +224,9 @@ impl App {
             // Прежний вид из-за маски граней не прячет, а новый прячет.
             model.mask_version += 1;
         }
+        if !legacy {
+            self.show_loose();
+        }
     }
 
     fn place_sides(&mut self) {

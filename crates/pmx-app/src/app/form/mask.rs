@@ -2,7 +2,7 @@
 
 use super::tool::{Item, drop_rows, rows, stretch};
 use super::*;
-use crate::app::build::fresh;
+use pmx_doc::places::Kept;
 
 const SIZE: egui::Vec2 = vec2(209.0, 341.0);
 
@@ -24,7 +24,7 @@ enum MaskBy {
 /// Что окно помнит между кадрами.
 pub(in crate::app) struct Mask {
     by: MaskBy,
-    range: [usize; 2],
+    range: [i32; 2],
     bones: Vec<bool>,
     morphs: Vec<bool>,
     materials: Vec<bool>,
@@ -41,6 +41,8 @@ pub(in crate::app) struct Mask {
     /// По какому виду модели посчитана маска.
     of: (u64, usize),
     faces: u64,
+    /// Сколько вершин и граней стало, когда построитель поставил вершину: пока их столько, она видна.
+    built: Option<(usize, usize)>,
 }
 
 impl Default for Mask {
@@ -58,6 +60,7 @@ impl Default for Mask {
             row: [None; 3],
             of: (0, 0),
             faces: 0,
+            built: None,
         }
     }
 }
@@ -91,8 +94,22 @@ impl Mask {
         self.materials.resize(p.materials.len(), true);
     }
 
+    /// Открыта другая модель: отметки переходят к ней по номерам. Отмеченного номера в ней нет — видно всё.
+    fn carry(&mut self, p: &Pmx) {
+        let lost = |list: &[bool], what: bool, count: usize| {
+            list.iter().enumerate().filter(|(_, on)| **on == what).take(count).any(|(i, _)| i >= count)
+        };
+        if lost(&self.materials, false, p.materials.len())
+            || lost(&self.bones, true, p.bones.len())
+            || lost(&self.morphs, true, p.morphs.len())
+        {
+            self.by = MaskBy::Nothing;
+        }
+        self.fit(p);
+    }
+
     /// Какие вершины остаются видны; `None` — все.
-    fn shown(&self, p: &Pmx) -> Option<Vec<bool>> {
+    fn shown(&self, p: &Pmx, kept: &Kept) -> Option<Vec<bool>> {
         let count = p.vertices.len();
         let on = |list: &[bool], i: usize| list.get(i).copied().unwrap_or(false);
         let of = |found: &mut dyn Iterator<Item = usize>| {
@@ -106,18 +123,18 @@ impl Mask {
         };
         match self.by {
             MaskBy::Nothing => None,
-            // Пока видно всё, вершины без граней тоже не прячутся.
-            MaskBy::Materials if self.materials.iter().all(|on| *on) => None,
             MaskBy::Range => {
                 let [from, to] = self.range;
-                Some((0..count).map(|v| (from.min(to)..=from.max(to)).contains(&v)).collect())
+                Some((0..count).map(|v| (from.min(to)..=from.max(to)).contains(&(v as i32))).collect())
             }
             MaskBy::Bones => {
-                let held = |v: &pmx::Vertex| {
-                    let holds = |(b, w): &(i32, f32)| *b >= 0 && (self.weak || *w >= 0.5) && on(&self.bones, *b as usize);
-                    pmx_doc::weights::influences(&v.skinning).iter().any(holds)
+                // Каждое место считается само по себе, и то, где вес нулевой, тоже.
+                let held = |(i, v): (usize, &pmx::Vertex)| {
+                    let places = kept.places(i, &v.skinning);
+                    let holds = |(b, w): (i32, f32)| b >= 0 && (self.weak || w >= 0.5) && on(&self.bones, b as usize);
+                    places.bones.into_iter().zip(places.weights).any(holds)
                 };
-                Some(p.vertices.iter().map(held).collect())
+                Some(p.vertices.iter().enumerate().map(held).collect())
             }
             MaskBy::Morphs => {
                 let morphs = (0..p.morphs.len()).filter(|m| on(&self.morphs, *m));
@@ -152,7 +169,9 @@ impl App {
         let Some(model) = &mut self.model else { return };
         let (mask, p) = (&mut self.form.mask, model.doc.pmx());
         mask.fit(p);
-        let shown = mask.shown(p);
+        mask.built = None;
+        model.kept.refresh(model.doc.revision(), p);
+        let shown = mask.shown(p, &model.kept);
         let hides = mask.by == MaskBy::Materials && mask.parts;
         model.hidden = mask.materials.iter().map(|on| hides && !on).collect();
         mask.of = (model.faces_serial, p.vertices.len());
@@ -172,6 +191,34 @@ impl App {
         if let Some(faces) = faces {
             model.choose_faces(faces);
         }
+    }
+
+    /// Новая модель открывается с прежней маской.
+    pub(in crate::app) fn carry_mask(&mut self) {
+        let legacy = self.legacy();
+        let Some(model) = self.model.as_ref().filter(|_| legacy) else { return };
+        self.form.mask.carry(model.doc.pmx());
+        self.apply_mask();
+    }
+
+    /// Новый вид вершины без граней не прячет; прежний, вернувшись, спрячет их снова.
+    pub(in crate::app) fn show_loose(&mut self) {
+        let mask = &mut self.form.mask;
+        let Some(model) = self.model.as_mut().filter(|_| mask.by == MaskBy::Materials && mask.materials.iter().all(|on| *on)) else {
+            return;
+        };
+        mask.of = (0, usize::MAX);
+        let p = model.doc.pmx();
+        let mut loose = vec![true; p.vertices.len()];
+        p.faces.iter().for_each(|v| loose.get_mut(*v as usize).into_iter().for_each(|loose| *loose = false));
+        let masked = model.masked.iter().zip(loose).map(|(masked, loose)| *masked && !loose).collect();
+        model.set_mask(masked);
+    }
+
+    /// Построитель поставил вершину: она видна, хотя граней у неё ещё нет.
+    pub(in crate::app) fn show_built(&mut self) {
+        let Some(p) = self.model.as_ref().map(|m| m.doc.pmx()) else { return };
+        self.form.mask.built = Some((p.vertices.len(), p.faces.len()));
     }
 
     /// Оставить видимыми только вершины этого морфа, как если бы его отметили в «Маскировке».
@@ -221,8 +268,30 @@ impl App {
                 mask.row[0] = Some(*first);
             }
         }
-        if mask.by != MaskBy::Nothing && mask.of != (model.faces_serial, p.vertices.len()) && !ctx.input(|i| i.pointer.any_down()) {
-            self.apply_mask();
+        if mask.built == Some((p.vertices.len(), p.faces.len())) {
+            mask.of = (model.faces_serial, p.vertices.len());
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.renew_mask();
+        }
+    }
+
+    /// Пересчитать маску, если грани или число вершин с прошлого раза изменились. Правка к этому времени
+    /// уже назвала новый выбор, и он остаётся, даже если граней у вершин больше нет.
+    fn renew_mask(&mut self) {
+        let Some(model) = &self.model else { return };
+        let mask = &self.form.mask;
+        if mask.by == MaskBy::Nothing || mask.of == (model.faces_serial, model.doc.pmx().vertices.len()) {
+            return;
+        }
+        let (vertices, faces) = (model.selected_vertices(), model.own_faces());
+        self.apply_mask();
+        let Some(model) = &mut self.model else { return };
+        if model.selected_vertices() != vertices {
+            model.select_vertices(vertices, SelectMode::Replace);
+        }
+        if let Some(faces) = faces.filter(|faces| model.chosen_faces() != *faces) {
+            model.choose_faces(faces);
         }
     }
 
@@ -300,15 +369,18 @@ impl App {
                     changed = true;
                 }
             }
+            // Маска следует за каждой набранной цифрой.
+            f.c.live = true;
             f.when(mask.by == MaskBy::Range, |f| {
                 for (n, (x, name)) in [(66.0, t!("Маска: от вершины")), (146.0, t!("Маска: до вершины"))].into_iter().enumerate()
                 {
-                    if let Some(v) = f.int(name, x, 49.0, 53.0, mask.range[n] as i32) {
-                        mask.range[n] = v.max(0) as usize;
+                    if let Some(v) = f.int(name, x, 49.0, 53.0, mask.range[n]) {
+                        mask.range[n] = v;
                         changed = true;
                     }
                 }
             });
+            f.c.live = false;
             f.label(125.0, 53.0, 20.0, t!("до"));
             f.when(mask.by == MaskBy::Materials, |f| {
                 if f.toggle(66.0, 92.0, 53.0, 22.0, t!("Показ"), mask.parts) {
@@ -454,9 +526,7 @@ impl App {
         faces.retain(|n| all[*n].material == Some(at));
         let made = model.doc.edit("Отделить в новый материал", mesh::SECTIONS, |p| {
             let made = mesh::split_material(p, &faces);
-            for new in &made {
-                p.materials[*new].name = fresh(t!("Новый"), p.materials.iter().map(|m| m.name.as_str()));
-            }
+            made.iter().for_each(|new| t!("Новый").clone_into(&mut p.materials[*new].name));
             made
         });
         for new in &made {

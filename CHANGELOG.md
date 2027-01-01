@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: vertices that belong to no face are hidden while the mask window works by materials, the "from – to" range acts at every typed digit, another model opens with the same mask settings, and "Include under influence" also sees bones with zero weight.
+- Legacy look: W4 and QDEF weights are painted exactly as typed, without bringing their sum to 100. The QDEF brush no longer switches the file to version 2.1; saving a QDEF model as 2.0 asks first and then writes BDEF4. Shift+click past the bones drops the chosen bone, "↓" returns to the bone "↑" came from, and right-click on "UV value" resets it with Shift and changes its signs with Ctrl.
 - Legacy look: a bone whose weight the brush painted away keeps its place on the vertex, so painting again at 50% gives the other half back to it, as in PMX Editor. A single bone painted by the QDEF brush is stored as BDEF1.
 - Legacy look: "Show all vertices" cancels only hiding by selection and leaves the mask window as it was. Erasing ticked materials no longer hides the rest of the model unless PMX Editor would. The mask window can be stretched.
 - Legacy look: "Decal area" has Cancel and changes nothing until OK, can be stretched, shows a picture dropped on it and remembers it, and draws the frame only while it is dragged.

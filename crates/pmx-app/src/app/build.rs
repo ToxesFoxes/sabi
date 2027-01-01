@@ -510,9 +510,15 @@ impl App {
 
     fn add_vertex(&mut self, place: Vec3) {
         let made = self.document().map_or(0, |d| d.pmx().vertices.len());
+        // Скрытое остаётся скрытым.
+        if let Some(model) = &mut self.model {
+            model.masked.push(false);
+            model.mask_version += 1;
+        }
         self.build_edit(mesh::SECTIONS, |p| {
             p.vertices.push(pmx::Vertex { position: place.into(), normal: [0.0, 1.0, 0.0], ..pmx::Vertex::default() });
         });
+        self.show_built();
         self.builder.edit = Some(made);
         self.choose_built(VERTICES, [made]);
     }

@@ -842,7 +842,12 @@ fn rows_of_the_old_menu_open_and_close_their_windows() {
 #[test]
 fn halves_and_masks_of_the_old_menu_follow_what_is_seen() {
     let Some(_gpu) = gpu_slot() else { return };
-    let fixture = Fixture::with("половины", |p| p.vertices.push(Vertex::default()));
+    let fixture = Fixture::with("половины", |p| {
+        p.vertices.push(Vertex::default());
+        // Без грани вершину спрятала бы маска.
+        p.faces.extend([4, 4, 4]);
+        p.materials[1].index_count = 6;
+    });
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     let chosen = |h: &Harness<App>| h.state().selected_vertices();
