@@ -1242,6 +1242,17 @@ fn the_physics_button_is_written_into_keys() {
         assert_eq!((off(&s, led, frame), off(&s, free, frame)), (wanted, false), "кадр {frame}");
         assert_eq!(s.model().unwrap().now.bones[led].physics_off, wanted);
     }
+    // У кости без тела признак прежнего ключа остаётся (случаи phys3 и phys5 сверки с живой MMD), а новый ключ пишется без него,
+    // что бы ни стояло в нынешней позе.
+    (s.classic, s.physics_button) = (true, true);
+    s.model_mut().unwrap().bones[free].set(7, BoneValue { physics_off: true, ..BoneValue::default() });
+    for (frame, wanted) in [(7, true), (8, false)] {
+        s.seek(frame as f32);
+        s.model_mut().unwrap().now.bones[free].physics_off = !wanted;
+        s.select_bones(|_| true, false);
+        s.register_bones(None);
+        assert_eq!(off(&s, free, frame), wanted, "кадр {frame}");
+    }
 }
 
 /// Мать, центр, кость IK сбоку и скрученная кость с осью X.

@@ -493,9 +493,10 @@ impl Studio {
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
-                // Кости без физики MMD пишет со включённой, что бы ни стояло в прежнем ключе.
+                // Кость без тела признак не задаёт: в прежнем ключе он остаётся каким был, а в новом его нет.
                 if let Some(off) = physics_off {
-                    m.now.bones[bone].physics_off = off && m.asset.physical[bone];
+                    let kept = || m.bones[bone].get(frame).is_some_and(|k| k.value.physics_off);
+                    m.now.bones[bone].physics_off = if m.asset.physical[bone] { off } else { kept() };
                 }
                 let mut value = m.now.bones[bone];
                 value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([LINEAR; 4], |k| k.value.curves));

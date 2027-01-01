@@ -1345,6 +1345,16 @@ fn motions_and_poses_find_bones_by_their_whole_names() {
     h.state_mut().transform_mut().unwrap().load_pose(vpd);
     h.run();
     assert_eq!([0, 2, 3].map(|b| stands(h, b).0), [7.0, 7.0, 0.0]);
+
+    // Обычный вид узнаёт длинное имя и целым, и обрезанным по целым знакам: половину знака в текст позы не записать.
+    harness.state_mut().set_physics(false);
+    harness.state_mut().enter_pose();
+    for name in [short, long] {
+        let vpd = pose_file(&fixture, "обрезок.vpd", &[(name, shift)]);
+        harness.state_mut().load_pose(vpd);
+        harness.run();
+        assert_eq!(harness.state().pose_of(2).unwrap().0, shift, "{name}");
+    }
 }
 
 /// Короткий путь из любого списка движений считается от папки обычного списка.

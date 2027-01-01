@@ -1,7 +1,7 @@
 //! Движение, подготовленное к выборке: ключи разложены по костям и морфам
 //! и отсортированы по кадрам.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Quat, Vec3};
 use mmd_format::pmx::Pmx;
@@ -72,10 +72,61 @@ pub fn motion_name(name: &str) -> String {
     if name.ends_with(char::REPLACEMENT_CHARACTER) { name.to_owned() } else { FixedText::<15>::cut(name).text() }
 }
 
+/// Под какими именами движение может знать кость или морф модели.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    /// Имя, обрезанное по байтам, как его пишет MMD.
+    cut: String,
+    /// Имя, обрезанное по целым знакам: так пишут другие программы и Sabi до 0.7.0 включительно. Его нет, если оно то же самое
+    /// или если это настоящее имя другой кости: «右前スカート裾先» обрезается до «右前スカート裾».
+    whole: Option<String>,
+}
+
+impl Track {
+    /// Для всех костей модели или для всех её морфов сразу: чужие имена нужны, чтобы не отдать их длинным соседям.
+    pub fn all<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Self> {
+        let names: Vec<(&str, String)> = names.map(|name| (name, motion_name(name))).collect();
+        let taken: HashSet<&str> = names.iter().map(|(_, cut)| cut.as_str()).collect();
+        let whole = |name: &str| Some(FixedText::<15>::new(name).text()).filter(|whole| !taken.contains(whole.as_str()));
+        names.iter().map(|(name, cut)| Self { cut: cut.clone(), whole: whole(name) }).collect()
+    }
+
+    /// Это имя из файла — имя этой дорожки.
+    pub fn is(&self, name: &str) -> bool {
+        self.cut == motion_name(name) || self.whole.as_deref() == Some(name)
+    }
+
+    fn keys<'a, T>(&self, tracks: &'a HashMap<String, T>) -> Option<&'a T> {
+        tracks.get(&self.cut).or_else(|| tracks.get(self.whole.as_ref()?))
+    }
+}
+
 /// Найти ключи вокруг кадра: последний не позже него и первый после.
 pub(crate) fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) -> (Option<&T>, Option<&T>) {
     let next = keys.partition_point(|k| frame_of(k) as f32 <= frame);
     (next.checked_sub(1).map(|i| &keys[i]), keys.get(next))
+}
+
+/// Положение по ключам кости: до первого и после последнего держится крайнее значение.
+fn bone_at(keys: &[BoneKey], frame: f32) -> Option<BoneSample> {
+    let sample = |k: &BoneKey| BoneSample { translation: k.translation, rotation: k.rotation };
+    Some(match around(keys, frame, |k| k.frame) {
+        (Some(a), Some(b)) => {
+            let t = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
+            let axis = |i: usize| a.translation[i] + (b.translation[i] - a.translation[i]) * bezier(b.curves[i], t);
+            BoneSample { translation: Vec3::new(axis(0), axis(1), axis(2)), rotation: a.rotation.slerp(b.rotation, bezier(b.curves[3], t)) }
+        }
+        (Some(only), None) | (None, Some(only)) => sample(only),
+        (None, None) => return None,
+    })
+}
+
+fn morph_at(keys: &[(u32, f32)], frame: f32) -> Option<f32> {
+    Some(match around(keys, frame, |k| k.0) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (frame - a.0 as f32) / (b.0 - a.0) as f32,
+        (Some(only), None) | (None, Some(only)) => only.1,
+        (None, None) => return None,
+    })
 }
 
 impl Motion {
@@ -178,30 +229,22 @@ impl Motion {
     /// Положение кости на кадре. `None` — движение эту кость не трогает.
     /// До первого ключа и после последнего держится крайнее значение.
     pub fn bone(&self, name: &str, frame: f32) -> Option<BoneSample> {
-        let keys = self.bones.get(name)?;
-        let sample = |k: &BoneKey| BoneSample { translation: k.translation, rotation: k.rotation };
-        Some(match around(keys, frame, |k| k.frame) {
-            (Some(a), Some(b)) => {
-                let t = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
-                let axis = |i: usize| a.translation[i] + (b.translation[i] - a.translation[i]) * bezier(b.curves[i], t);
-                BoneSample {
-                    translation: Vec3::new(axis(0), axis(1), axis(2)),
-                    rotation: a.rotation.slerp(b.rotation, bezier(b.curves[3], t)),
-                }
-            }
-            (Some(only), None) | (None, Some(only)) => sample(only),
-            (None, None) => return None,
-        })
+        bone_at(self.bones.get(name)?, frame)
+    }
+
+    /// То же, как бы ни было обрезано имя кости в файле.
+    pub fn bone_of(&self, track: &Track, frame: f32) -> Option<BoneSample> {
+        bone_at(track.keys(&self.bones)?, frame)
     }
 
     /// Вес морфа на кадре; между ключами меняется равномерно.
     pub fn morph(&self, name: &str, frame: f32) -> Option<f32> {
-        let keys = self.morphs.get(name)?;
-        Some(match around(keys, frame, |k| k.0) {
-            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (frame - a.0 as f32) / (b.0 - a.0) as f32,
-            (Some(only), None) | (None, Some(only)) => only.1,
-            (None, None) => return None,
-        })
+        morph_at(self.morphs.get(name)?, frame)
+    }
+
+    /// То же, как бы ни было обрезано имя морфа в файле.
+    pub fn morph_of(&self, track: &Track, frame: f32) -> Option<f32> {
+        morph_at(track.keys(&self.morphs)?, frame)
     }
 
     /// Что ключи движения говорят об IK кости на кадре; до первого ключа — ничего.
@@ -226,8 +269,8 @@ impl Motion {
     }
 
     /// Включён ли IK кости на кадре. Если движение об этом молчит, IK включён.
-    pub fn ik_enabled(&self, name: &str, frame: f32) -> bool {
-        self.ik_key(name, frame).unwrap_or(true)
+    pub fn ik_enabled(&self, track: &Track, frame: f32) -> bool {
+        track.keys(&self.ik).and_then(|keys| around(keys, frame, |k| k.0).0).is_none_or(|key| key.1)
     }
 }
 
@@ -335,9 +378,10 @@ mod tests {
         assert_eq!(motion.morph("あ", 15.0), Some(0.5));
         assert_eq!(motion.morph("あ", 0.0), Some(0.0));
         assert_eq!(motion.morph("い", 15.0), None);
-        assert!(motion.ik_enabled("左足ＩＫ", 49.0));
-        assert!(!motion.ik_enabled("左足ＩＫ", 50.0));
-        assert!(motion.ik_enabled("右足ＩＫ", 50.0), "о чём движение молчит, то включено");
+        let track = |name| Track::all([name].into_iter()).remove(0);
+        assert!(motion.ik_enabled(&track("左足ＩＫ"), 49.0));
+        assert!(!motion.ik_enabled(&track("左足ＩＫ"), 50.0));
+        assert!(motion.ik_enabled(&track("右足ＩＫ"), 50.0), "о чём движение молчит, то включено");
     }
 
     #[test]

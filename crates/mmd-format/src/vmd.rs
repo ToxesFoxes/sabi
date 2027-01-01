@@ -343,8 +343,10 @@ pub struct MotionMatch {
 /// Сверить движение с моделью.
 pub fn match_motion(vmd: &Vmd, pmx: &Pmx) -> MotionMatch {
     fn compare<'a>(used: BTreeSet<String>, model: impl Iterator<Item = &'a str> + Clone) -> (usize, Vec<String>, Vec<String>) {
-        // В движении имя обрезано до 15 байт, поэтому имена модели сравниваются в том же виде.
-        let reachable: BTreeSet<String> = model.clone().map(|name| FixedText::<15>::new(name).text()).collect();
+        // В движении имя обрезано до 15 байт, поэтому имена модели сравниваются в том же виде: MMD режет по байтам,
+        // другие программы — по целым знакам.
+        let forms = |name| [FixedText::<15>::cut(name).text(), FixedText::<15>::new(name).text()];
+        let reachable: BTreeSet<String> = model.clone().flat_map(forms).collect();
         let missing = used.iter().filter(|name| !reachable.contains(*name)).cloned().collect();
         let unreachable = model.filter(|name| !crate::text::fits_sjis(name, 15)).map(str::to_owned).collect();
         (used.len(), missing, unreachable)

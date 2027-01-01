@@ -8,7 +8,7 @@ mod scene;
 mod skin;
 
 pub use glam;
-pub use motion::{BoneSample, Motion, bezier, bezier_in, motion_name};
+pub use motion::{BoneSample, Motion, Track, bezier, bezier_in, motion_name};
 pub use rig::{BoneShift, Inputs, Pose, Rig, Staged};
 pub use scene::{CameraSample, CameraTrack, LightTrack};
 pub use skin::{Deformed, Tints, deform, deform_into, morphed_materials, morphed_materials_strictly, skin_vertex};

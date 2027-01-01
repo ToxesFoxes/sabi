@@ -6,7 +6,7 @@ use mmd_format::pmx::*;
 use mmd_format::text::FixedText;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
 use pmx_anim::glam::{Mat4, Quat, Vec3};
-use pmx_anim::{BoneSample, BoneShift, Inputs, Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
+use pmx_anim::{BoneSample, BoneShift, Inputs, Motion, Rig, Track, deform, morphed_materials, morphed_materials_strictly};
 
 fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
     Bone { name: name.into(), parent, position, ..Bone::default() }
@@ -17,7 +17,18 @@ fn vertex(position: [f32; 3], skinning: Skinning) -> Vertex {
 }
 
 fn key(name: &str, frame: u32, position: [f32; 3], rotation: Quat) -> BoneKey {
-    BoneKey { name: FixedText::cut(name), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
+    key_named(whole, name, frame, position, rotation)
+}
+
+/// Как обрезано длинное имя в файле: `whole` — по целым знакам, `FixedText::cut` — по байтам, как пишет MMD.
+type Spelling = fn(&str) -> FixedText<15>;
+
+fn whole(name: &str) -> FixedText<15> {
+    name.into()
+}
+
+fn key_named(spelling: Spelling, name: &str, frame: u32, position: [f32; 3], rotation: Quat) -> BoneKey {
+    BoneKey { name: spelling(name), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
 }
 
 fn motion(keys: Vec<BoneKey>) -> Motion {
@@ -55,6 +66,11 @@ fn without_a_motion_the_model_stays_in_its_original_pose() {
 
 #[test]
 fn rotations_and_translations_carry_down_the_chain() {
+    rotations_and_translations_carry_down_the_chain_with(whole);
+}
+
+fn rotations_and_translations_carry_down_the_chain_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let pmx = chain();
     let rig = Rig::new(&pmx);
     let quarter = Quat::from_rotation_z(FRAC_PI_2);
@@ -97,6 +113,11 @@ fn a_motion_plays_between_its_keys() {
 
 #[test]
 fn skinning_blends_bones_by_weight() {
+    skinning_blends_bones_by_weight_with(whole);
+}
+
+fn skinning_blends_bones_by_weight_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let mut pmx = chain();
     pmx.vertices = vec![
         vertex([0.0, 5.0, 0.0], Skinning::Bdef2 { bones: [0, 1], weight: 0.25 }),
@@ -135,6 +156,11 @@ fn spherical_skinning_follows_a_shared_rotation_rigidly() {
 
 #[test]
 fn inherited_rotation_and_translation_use_the_ratio() {
+    inherited_rotation_and_translation_use_the_ratio_with(whole);
+}
+
+fn inherited_rotation_and_translation_use_the_ratio_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let mut pmx = chain();
     let follower = |ratio: f32, flags: BoneFlags| Bone {
         flags: BoneFlags::ROTATABLE | flags,
@@ -231,6 +257,10 @@ fn a_motion_can_switch_ik_off() {
 
 #[test]
 fn morphs_move_vertices_bones_and_materials() {
+    morphs_move_vertices_bones_and_materials_with(whole);
+}
+
+fn morphs_move_vertices_bones_and_materials_with(spelling: Spelling) {
     let mut pmx = chain();
     pmx.materials = vec![Material { name: "а".into(), ..Material::default() }, Material { name: "б".into(), ..Material::default() }];
     let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
@@ -260,7 +290,7 @@ fn morphs_move_vertices_bones_and_materials() {
     ];
     let rig = Rig::new(&pmx);
     let weights = |pairs: &[(&str, f32)]| {
-        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: FixedText::cut(name), frame: 0, weight: *weight }).collect();
+        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: spelling(name), frame: 0, weight: *weight }).collect();
         Motion::from_vmd(&Vmd { morphs, ..Vmd::default() })
     };
 
@@ -533,6 +563,68 @@ fn a_chain_of_influence_passes_the_own_movement_on() {
     for editor in [false, true] {
         let (x, turn) = third(editor);
         assert!((x - 3.0).abs() < 1e-5 && turn.angle_between(own * above) < 1e-3, "{editor}: {x} {turn}");
+    }
+}
+
+#[test]
+fn children_of_bodies_stay_where_they_were_in_pmx_editor() {
+    let mut pmx = chain();
+    pmx.bones.push(bone("после", 1, [0.0, 7.0, 0.0]));
+    pmx.bones[3].flags |= BoneFlags::AFTER_PHYSICS;
+    let rig = Rig::new(&pmx);
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, Mat4::from_translation(Vec3::new(4.0, 5.0, 0.0)))], &[]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [4.0, 5.0, 0.0]));
+    assert!(close(pose.bone_position(2), [0.0, 10.0, 0.0]), "{}", pose.bone_position(2));
+    assert!(close(pose.bone_position(3), [4.0, 7.0, 0.0]), "кость «после физики» идёт за родителем");
+
+    // Кости тел «физика + кость» держатся друг за друга: место даёт родитель, поворот — тело.
+    let quarter = Mat4::from_rotation_translation(Quat::from_rotation_z(FRAC_PI_2), Vec3::new(9.0, 9.0, 9.0));
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, quarter), (2, quarter)], &[1, 2]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [0.0, 5.0, 0.0]) && close(pose.bone_position(2), [-5.0, 5.0, 0.0]));
+}
+
+/// То же движение из MMD: длинные имена в нём обрезаны посреди знака.
+#[test]
+fn motions_with_names_cut_by_bytes_move_the_same() {
+    rotations_and_translations_carry_down_the_chain_with(FixedText::cut);
+    skinning_blends_bones_by_weight_with(FixedText::cut);
+    inherited_rotation_and_translation_use_the_ratio_with(FixedText::cut);
+    morphs_move_vertices_bones_and_materials_with(FixedText::cut);
+}
+
+/// Обрезанное по целым знакам имя кончика — это имя самой юбки: её ключи кончику не достаются, как бы ни были записаны.
+#[test]
+fn a_short_name_belongs_to_its_own_bone() {
+    let (skirt, tip) = ("右前スカート裾", "右前スカート裾先");
+    let pmx = Pmx { bones: vec![bone(tip, -1, [0.0; 3]), bone(skirt, -1, [0.0; 3])], ..Pmx::default() };
+    let rig = Rig::new(&pmx);
+    let moved = |keys: Vec<BoneKey>| {
+        let pose = rig.pose(&pmx, Some(&motion(keys)), 0.0);
+        [pose.bone_position(0).x, pose.bone_position(1).x]
+    };
+    let at = |spelling, name, x| key_named(spelling, name, 0, [x, 0.0, 0.0], Quat::IDENTITY);
+    assert_eq!(moved(vec![at(whole, skirt, 1.0)]), [0.0, 1.0]);
+    assert_eq!(moved(vec![at(FixedText::cut, tip, 2.0)]), [2.0, 0.0]);
+    assert_eq!(moved(vec![at(FixedText::cut, tip, 2.0), at(whole, skirt, 1.0)]), [2.0, 1.0]);
+    // Без соседа оба обрезка — одна и та же кость, а байтовый важнее.
+    let alone = Pmx { bones: vec![bone(tip, -1, [0.0; 3])], ..Pmx::default() };
+    let x = |keys| Rig::new(&alone).pose(&alone, Some(&motion(keys)), 0.0).bone_position(0).x;
+    assert_eq!(x(vec![at(whole, tip, 3.0)]), 3.0);
+    assert_eq!(x(vec![at(whole, tip, 3.0), at(FixedText::cut, tip, 2.0)]), 2.0);
+}
+
+/// Выключение IK находит кость при любом обрезке её имени.
+#[test]
+fn ik_keys_find_a_long_name_in_both_spellings() {
+    let name = "とても長い名前のＩＫ";
+    let tracks = Track::all([name].into_iter());
+    for written in [FixedText::<15>::from(name).text(), FixedText::<15>::cut(name).text(), name.to_owned()] {
+        let ik = Some(vec![IkKey { frame: 0, visible: 1, states: vec![(written.as_str().into(), 0)] }]);
+        assert!(!Motion::from_vmd(&Vmd { ik, ..Vmd::default() }).ik_enabled(&tracks[0], 0.0), "{written}");
     }
 }
 

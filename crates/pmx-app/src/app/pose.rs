@@ -186,11 +186,11 @@ impl App {
             playback.driven.clear();
         }
         let mut missing = 0;
+        let tracks = Track::all(pmx.bones.iter().map(|b| b.name.as_str()));
         for bone in &vpd.bones {
             // Имя в файле целое; урезанным оно бывает у поз, прошедших через VMD. «Трансформации» урезанных не узнают.
-            let short = motion_name(&bone.name);
             let same = pmx.bones.iter().position(|b| b.name == bone.name && !(staged && b.name.is_empty()));
-            let alike = || pmx.bones.iter().position(|b| !staged && motion_name(&b.name) == short);
+            let alike = || tracks.iter().position(|track| !staged && track.is(&bone.name));
             let Some(index) = same.or_else(alike) else {
                 missing += 1;
                 continue;
@@ -216,9 +216,10 @@ impl App {
         }
         // Веса морфов из файла встают на ползунки вкладки «Морфы».
         model.morph_weights.fill(0.0);
+        let tracks = Track::all(pmx.morphs.iter().map(|m| m.name.as_str()));
         for (name, weight) in &vpd.morphs {
-            let track = motion_name(name);
-            match pmx.morphs.iter().position(|m| if staged { m.name == *name } else { motion_name(&m.name) == track }) {
+            let same = pmx.morphs.iter().position(|m| m.name == *name);
+            match same.or_else(|| tracks.iter().position(|track| !staged && track.is(name))) {
                 Some(index) if index < model.morph_weights.len() => model.morph_weights[index] = *weight,
                 _ => missing += 1,
             }
@@ -257,12 +258,13 @@ impl App {
     pub(super) fn vpd_with(&self, all: bool, turns: &HashMap<usize, Quat>) -> Option<Vpd> {
         let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
         let pmx = model.doc.pmx();
+        let tracks = Track::all(pmx.bones.iter().map(|b| b.name.as_str()));
         let bones = pmx
             .bones
             .iter()
             .enumerate()
             .filter_map(|(index, bone)| {
-                let sample = playback.sample(index, &bone.name);
+                let sample = playback.sample(index, &tracks[index]);
                 let translation = sample.map_or(Vec3::ZERO, |s| s.translation);
                 let rotation = turns.get(&index).copied().or(sample.map(|s| s.rotation)).unwrap_or(Quat::IDENTITY);
                 // Кости, оставшиеся на месте, в файл не пишутся — как это делает MMD.

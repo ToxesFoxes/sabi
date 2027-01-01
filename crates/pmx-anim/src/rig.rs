@@ -6,7 +6,7 @@
 use glam::{Mat4, Quat, Vec3};
 use mmd_format::pmx::{BoneFlags, MorphOffsets, Pmx};
 
-use crate::motion::{BoneSample, Motion, motion_name};
+use crate::motion::{BoneSample, Motion, Track};
 
 mod editor;
 mod mmd;
@@ -46,7 +46,7 @@ struct Node {
     after_physics: bool,
     ik: Option<IkData>,
     /// Имя, под которым кость ищется в движении.
-    track: String,
+    track: Track,
 }
 
 /// Меняющаяся часть кости во время расчёта.
@@ -112,7 +112,7 @@ pub struct Rig {
     /// Сколько раз повторить расчёт, см. `mmd::late`.
     late: usize,
     roots: Vec<usize>,
-    morph_tracks: Vec<String>,
+    morph_tracks: Vec<Track>,
     /// Модель из файла PMD: IK у неё свой.
     pmd: bool,
 }
@@ -320,11 +320,13 @@ fn is_ancestor(nodes: &[Node], ancestor: usize, mut bone: usize) -> bool {
 impl Rig {
     pub fn new(pmx: &Pmx) -> Self {
         let count = pmx.bones.len();
+        let tracks = Track::all(pmx.bones.iter().map(|b| b.name.as_str()));
         let mut nodes: Vec<Node> = pmx
             .bones
             .iter()
+            .zip(tracks)
             .enumerate()
-            .map(|(i, bone)| {
+            .map(|(i, (bone, track))| {
                 let finite = |v: [f32; 3]| if v.iter().all(|x| x.is_finite()) { Vec3::from(v) } else { Vec3::ZERO };
                 let flags = bone.flags;
                 // Кость не может быть своим же источником наследования.
@@ -361,7 +363,7 @@ impl Rig {
                     inherit_ratio: if bone.inherit_ratio.is_finite() { bone.inherit_ratio } else { 0.0 },
                     after_physics: flags.contains(BoneFlags::AFTER_PHYSICS),
                     ik,
-                    track: motion_name(&bone.name),
+                    track,
                 }
             })
             .collect();
@@ -398,7 +400,7 @@ impl Rig {
             order,
             turns,
             roots,
-            morph_tracks: pmx.morphs.iter().map(|m| motion_name(&m.name)).collect(),
+            morph_tracks: Track::all(pmx.morphs.iter().map(|m| m.name.as_str())),
             pmd: false,
         }
     }
@@ -480,12 +482,12 @@ impl Rig {
         let mut ik_off = Vec::new();
         if let Some(motion) = motion {
             for (node, s) in self.nodes.iter().zip(&mut state) {
-                if let Some(sample) = motion.bone(&node.track, frame) {
+                if let Some(sample) = motion.bone_of(&node.track, frame) {
                     (s.translation, s.rotation) = (sample.translation, sample.rotation);
                 }
             }
             for (weight, track) in weights.iter_mut().zip(&self.morph_tracks) {
-                *weight = motion.morph(track, frame).unwrap_or(0.0);
+                *weight = motion.morph_of(track, frame).unwrap_or(0.0);
             }
             ik_off = self.nodes.iter().map(|node| node.ik.is_some() && !motion.ik_enabled(&node.track, frame)).collect();
         }

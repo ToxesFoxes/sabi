@@ -153,11 +153,11 @@ impl Playback {
     }
 
     /// Сдвиг и поворот кости в показанном кадре или в ручной позе.
-    pub fn sample(&self, bone: usize, name: &str) -> Option<BoneSample> {
+    pub fn sample(&self, bone: usize, track: &Track) -> Option<BoneSample> {
         if self.manual {
             self.shift(bone).map(|s| BoneSample { translation: s.translation, rotation: s.rotation })
         } else {
-            self.motion.bone(&motion_name(name), self.frame)
+            self.motion.bone_of(track, self.frame)
         }
     }
 
