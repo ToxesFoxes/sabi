@@ -650,7 +650,7 @@ fn an_accessory_comes_with_its_place_and_shows_the_screen() {
     h.state_mut().load(&vac, true, &ctx);
     wait(&mut h);
     let accessory = &h.state().studio().project.accessories[0];
-    assert_eq!((accessory.name.as_str(), accessory.now.position.y), ("щит", -4.0));
+    assert_eq!((accessory.name.as_str(), accessory.now.position.y), ("щит.x", -4.0));
     assert_eq!(accessory.now.parent.map(|p| p.bone), Some(0));
 
     h.state_mut().studio_mut().project.settings.size = [320, 180];

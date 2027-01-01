@@ -394,7 +394,7 @@ impl Project {
         });
         let place_value = |p: &pmm::Placement| PlaceValue {
             visible: p.look & 1 != 0,
-            opacity: (1.0 - f32::from(p.look >> 1) / 100.0).clamp(0.0, 1.0),
+            opacity: f32::from(100 - (p.look >> 1).min(100)) / 100.0,
             shadow: p.shadow != 0,
             parent: bone_ref(p.parent),
             position: p.position.into(),
@@ -473,7 +473,7 @@ impl Project {
         };
         let frame = p.frame.max(0) as u32;
         // Нынешнее положение в файле лежит отдельно от ключей: незаписанные правки возвращаются вместе с проектом.
-        project.seek_stage(frame as f32);
+        project.seek_stage(frame as f32, false);
         let now = &pmm.camera_now;
         (project.camera_now.target, project.camera_now.distance) = apart(project.camera_now.follow, now.eye, now.target[2]);
         project.camera_now.rotation = now.rotation.into();
@@ -516,11 +516,16 @@ impl Project {
 
     /// Собрать проект MMD.
     pub fn to_pmm(&self, frame: u32, target: Target) -> Pmm {
-        self.to_pmm_with(frame, target, &Path::to_owned)
+        self.to_pmm_with(frame, target, &Path::to_owned, false)
     }
 
-    /// То же, но файлы записаны под теми путями, какие назовёт `place`.
-    pub fn to_pmm_with(&self, frame: u32, target: Target, place: &dyn Fn(&Path) -> PathBuf) -> Pmm {
+    /// То же, но файлы записаны под теми путями, какие назовёт `place`. `classic` — от процентов непрозрачности
+    /// дробь отбрасывается, как у MMD, а не округляется.
+    pub fn to_pmm_with(&self, frame: u32, target: Target, place: &dyn Fn(&Path) -> PathBuf, classic: bool) -> Pmm {
+        let percent = |opacity: f32| {
+            let all = opacity.clamp(0.0, 1.0) * 100.0;
+            (if classic { all } else { all.round() }) as u8
+        };
         let index = |id: Id| self.models.iter().position(|m| m.id == id);
         let link = |parent: Option<BoneRef>| match parent.and_then(|p| Some((index(p.model)?, p.bone))) {
             Some((model, bone)) => [model as i32, bone as i32],
@@ -616,7 +621,7 @@ impl Project {
             })
             .collect();
         let place = |v: &PlaceValue| pmm::Placement {
-            look: flag(v.visible) | (((1.0 - v.opacity.clamp(0.0, 1.0)) * 100.0).round() as u8) << 1,
+            look: flag(v.visible) | (100 - percent(v.opacity)) << 1,
             parent: link(v.parent),
             position: v.position.to_array(),
             rotation: v.rotation.to_array(),
@@ -855,7 +860,7 @@ impl Studio {
                 let value = BoneValue {
                     position: finite3(k.position),
                     rotation: quat(k.rotation),
-                    curves: k.curves(),
+                    curves: if classic { k.curves_by_rows() } else { k.curves() },
                     physics_off: k.physics_off(),
                 };
                 if classic {
@@ -873,7 +878,13 @@ impl Studio {
             }
         }
         for k in vmd.ik.iter().flatten() {
-            let mut value = m.show.at((at + k.frame) as f32);
+            // Новый ключ по правилам MMD начинается с исходного: все IK включены, чужих родителей нет.
+            let fresh = classic && m.show.get(at + k.frame).is_none();
+            let mut value = if fresh {
+                ShowValue { visible: true, ik: vec![true; m.asset.ik.len()], parents: vec![None; m.asset.parentable.len()] }
+            } else {
+                m.show.at((at + k.frame) as f32)
+            };
             value.visible = k.visible != 0;
             for (name, on) in &k.states {
                 if let Some(slot) = m.asset.bone(&name.text()).and_then(|b| m.asset.ik.iter().position(|i| *i == b)) {

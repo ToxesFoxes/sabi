@@ -466,10 +466,7 @@ impl App {
             Ok(Done::Accessory(ready, vac)) => {
                 let before = self.studio.accessory;
                 self.studio.checkpoint();
-                let id = self.studio.project.add_accessory(ready.asset.clone());
-                if let Some(vac) = vac {
-                    self.studio.project.place_accessory(id, &vac, self.studio.target);
-                }
+                let id = self.studio.bring_accessory(ready.asset.clone(), vac.as_ref());
                 self.studio.accessory = Some(id).or(before);
                 self.studio.touch_row(Channel::Accessory(id));
                 if by_button {
@@ -579,13 +576,16 @@ impl App {
         self.folded = PANELS.iter().zip(desk.panels).filter(|(_, open)| !open).fold(0, |folded, (bit, _)| folded | 1 << bit);
         self.studio.accessory = desk.accessory.or(self.studio.accessory);
         self.view.edited = desk.model;
+        // Дальность тени MMD между ключами держит.
+        let (frame, p) = (self.studio.frame(), &mut self.studio.project);
+        p.shadow_now = p.shadow.at_by(frame, true);
         self.timeline.start_at(desk.first as f32);
     }
 
     /// Проект для записи вместе с тем, что MMD помнит об окне.
     pub(crate) fn pmm(&self, place: &dyn Fn(&Path) -> PathBuf) -> mmd_format::pmm::Pmm {
         let (project, target) = (&self.studio.project, self.studio.target);
-        let mut pmm = project.to_pmm_with(self.studio.at(), target, place);
+        let mut pmm = project.to_pmm_with(self.studio.at(), target, place, self.is_legacy());
         pmm.playback.bone_tool = self.view.tool.number();
         if self.is_legacy() {
             let desk = Desk {
@@ -1009,7 +1009,7 @@ impl App {
             return self.say(t!("проигрывать нечего"));
         }
         self.play = Some(Play { since: Instant::now(), from, to, home: self.studio.frame() });
-        self.studio.play_to(from);
+        self.studio.play_to(from, self.releases());
         self.jump = true;
         self.sound_from(from);
     }
@@ -1031,7 +1031,7 @@ impl App {
         if let Some(play) = self.play.take() {
             let here = self.studio.project.settings.stop_here;
             let frame = if here { self.studio.frame().floor() } else { play.home };
-            self.studio.play_to(frame);
+            self.studio.play_to(frame, self.releases());
             if !self.is_legacy() {
                 self.timeline.follow(frame);
             } else if here {
@@ -1079,7 +1079,7 @@ impl App {
         let (from, to) = (play.from, play.to);
         let was = self.studio.frame();
         if frame < to {
-            self.studio.play_to(frame);
+            self.studio.play_to(frame, self.releases());
             // У MMD шкала во время проигрывания стоит.
             if !self.is_legacy() {
                 self.timeline.follow(frame);
@@ -1089,14 +1089,14 @@ impl App {
         if self.studio.project.settings.repeat {
             // На каждом круге MMD читает поле «с кадра» заново, откуда бы ни начали.
             let from = if self.is_legacy() { self.studio.project.settings.from as f32 } else { from };
-            self.studio.play_to(from);
+            self.studio.play_to(from, self.releases());
             if let Some(play) = &mut self.play {
                 (play.since, play.from) = (Instant::now(), from);
             }
             self.sound_from(from);
             self.jump = true;
         } else {
-            self.studio.play_to(to.max(from));
+            self.studio.play_to(to.max(from), self.releases());
             self.stop();
         }
         0.0
@@ -1104,6 +1104,15 @@ impl App {
 
     pub(crate) fn physics(&self) -> PhysicsMode {
         if self.play.is_some() && self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics }
+    }
+
+    /// Отпускать ли кости от физики раньше ключа, который её выключает: на ходу — и в режиме «on/off».
+    fn releases(&self) -> bool {
+        match self.physics() {
+            PhysicsMode::Trace => true,
+            PhysicsMode::OnOff => self.play.is_some(),
+            _ => false,
+        }
     }
 
     /// Привязать камеру к кости или отвязать. Картинка по возможности не прыгает: углы и расстояние
@@ -1224,14 +1233,22 @@ impl App {
         }
         self.jump = false;
         self.stage.update(project, mode, staging);
+        self.recall(mode);
         if mode == PhysicsMode::Trace && staging != Staging::Hold {
-            self.stage.trace(&mut self.studio.project);
+            self.stage.trace(&mut self.studio.project, self.studio.classic);
             // Найденное физикой — не правка: от неё поза не должна идти дальше сама.
             if still && let Some(now) = &mut self.now {
                 now.models = states(&self.studio.project);
             }
         }
         self.redraw();
+    }
+
+    /// MMD помнит, где физика держит кости: оттуда они идут, когда ключ её выключает.
+    fn recall(&mut self, mode: PhysicsMode) {
+        if self.is_legacy() {
+            self.stage.remember(&mut self.studio.project, mode);
+        }
     }
 
     /// Прожить столько секунд физики на месте: для снимков.
@@ -1241,6 +1258,7 @@ impl App {
         for _ in 0..(seconds * 60.0) as u32 {
             self.stage.update(&self.studio.project, mode, Staging::Advance(1.0 / 60.0));
         }
+        self.recall(mode);
         self.redraw();
     }
 
@@ -1255,11 +1273,12 @@ impl App {
         self.studio.seek(frame);
         if self.studio.target != Target::Stage {
             // Запись всегда идёт из камеры сцены.
-            self.studio.project.seek_stage(frame);
+            self.studio.seek_stage(frame);
         }
         let mode = if self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics };
         self.aim_gravity(mode);
         self.stage.update(&self.studio.project, mode, staging);
+        self.recall(mode);
         self.redraw();
         self.now = None;
     }

@@ -1,5 +1,6 @@
 //! Данные сцены. Копия проекта дешёвая: модели и дорожки общие, пока их не правят.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use glam::{Quat, Vec3};
 use pmx_anim::bezier;
 
 use crate::asset::Asset;
-use crate::track::{Blend, Track};
+use crate::track::{Blend, Key, Track};
 
 /// Модель или аксессуар сцены. Номер не меняется при перестановке и не достаётся другим.
 pub type Id = u32;
@@ -169,6 +170,10 @@ impl Blend for ShadowValue {
     fn blend(&self, next: &Self, t: f32, _: bool) -> Self {
         Self { mode: self.mode, distance: self.distance + (next.distance - self.distance) * t }
     }
+
+    fn blend_classic(&self, _: &Self, _: f32, _: bool) -> Self {
+        *self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -202,6 +207,12 @@ impl Blend for GravityValue {
             ..*self
         }
     }
+
+    fn blend_classic(&self, next: &Self, t: f32, cut: bool) -> Self {
+        // Дробь отбрасывается.
+        let noise = (next.noise.wrapping_sub(self.noise) as f32 * t) as i32;
+        Self { noise: self.noise.wrapping_add(noise), ..self.blend(next, t, cut) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,6 +244,10 @@ impl Blend for PlaceValue {
             ..*self
         }
     }
+
+    fn blend_classic(&self, next: &Self, t: f32, cut: bool) -> Self {
+        Self { position: self.position, rotation: self.rotation, ..self.blend(next, t, cut) }
+    }
 }
 
 /// Нынешнее состояние модели: то, что на экране.
@@ -243,6 +258,23 @@ pub struct ModelNow {
     pub changed: Vec<bool>,
     pub morphs: Vec<f32>,
     pub show: ShowValue,
+}
+
+/// Как читать ключи моделей.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// По правилам MMD.
+    pub classic: bool,
+    /// Между ключом с физикой и ключом без неё отпускать кость сразу: она идёт из позы, где её застала физика.
+    pub release: bool,
+}
+
+/// Кость, которую водит физика: где та её держала и откуда отпустила.
+#[derive(Clone, Copy, Debug, Default)]
+struct Led {
+    found: Option<(Vec3, Quat)>,
+    /// Кадр ключа, с которого кость отпущена, и её поза тогда.
+    caught: Option<(u32, Vec3, Quat)>,
 }
 
 /// Главной кости нет: в MMD так после кнопки «unregisted».
@@ -258,6 +290,7 @@ pub struct Model {
     pub morphs: Vec<Track<f32>>,
     pub show: Track<ShowValue>,
     pub now: ModelNow,
+    led: BTreeMap<usize, Led>,
     pub edge_width: f32,
     /// Сложение цвета вместо смешивания.
     pub additive: bool,
@@ -289,6 +322,7 @@ impl Model {
             morphs: vec![Track::new(0.0); morphs],
             show: Track::new(show.clone()),
             now: ModelNow { bones: vec![BoneValue::default(); bones], changed: vec![false; bones], morphs: vec![0.0; morphs], show },
+            led: BTreeMap::new(),
             edge_width: 1.0,
             additive: false,
             self_shadow: true,
@@ -312,6 +346,87 @@ impl Model {
         }
     }
 
+    /// Взять нынешнее состояние из ключей.
+    pub(crate) fn seek(&mut self, frame: f32, reading: Reading) {
+        let mut now = self.sample(frame);
+        if reading.classic {
+            for (bone, value) in now.bones.iter_mut().enumerate() {
+                *value = self.bone_by_rules(bone, frame, reading.release);
+            }
+        }
+        self.now = now;
+    }
+
+    /// Положение кости по правилам MMD.
+    fn bone_by_rules(&mut self, bone: usize, frame: f32, release: bool) -> BoneValue {
+        // Ключи скрытых костей MMD не исполняет: такая кость стоит, где стояла.
+        if self.asset.is_hidden(bone) {
+            return self.now.bones[bone];
+        }
+        let ((mut from, key), next) = self.bones[bone].around(frame);
+        let (mut start, next) = (key.value, next.map(|(to, key)| (to, key.value)));
+        let exact = frame <= from as f32;
+        let slot = self.asset.parentable.iter().position(|b| *b == bone);
+        let Some((to, next)) = next else {
+            if !exact && slot.is_some_and(|s| from < self.parent_span(s, frame).0) {
+                // Последний ключ записан ещё при прежнем родителе.
+                (start.position, start.rotation) = (Vec3::ZERO, Quat::IDENTITY);
+            }
+            return start;
+        };
+        if release && self.asset.physical[bone] && !start.physics_off && next.physics_off {
+            (from, start.position, start.rotation) = self.catch(bone, from, to, exact);
+            start.physics_off = true;
+        }
+        if exact {
+            return start;
+        }
+        if let Some(slot) = slot {
+            let (since, until) = self.parent_span(slot, frame);
+            if from < since && since < to {
+                return BoneValue { physics_off: start.physics_off, ..next };
+            }
+            if until.is_some_and(|until| from < until && until <= to) {
+                return BoneValue { curves: next.curves, ..start };
+            }
+        }
+        start.blend_classic(&next, (frame - from as f32) / (to - from) as f32, to - from == 1)
+    }
+
+    /// С какого кадра у кости нынешний внешний родитель и с какого — следующий.
+    fn parent_span(&self, slot: usize, frame: f32) -> (u32, Option<u32>) {
+        let whole = frame.max(0.0).floor() as u32;
+        let parent = |key: &Key<ShowValue>| key.value.parents.get(slot).copied().flatten();
+        let now = parent(self.show.around(frame).0.1);
+        let past = self.show.range(0, whole).map(|(f, k)| (f, parent(k)));
+        let since = past.fold((0, None), |(since, was), (f, p)| if was == Some(p) { (since, was) } else { (f, Some(p)) }).0;
+        let until = self.show.range(whole.saturating_add(1), u32::MAX).find(|(_, k)| parent(k) != now).map(|(f, _)| f);
+        (since, until)
+    }
+
+    /// Откуда отпущена кость между ключами `from` и `to`. Поза запоминается один раз на отрезок, а на самом ключе — заново.
+    fn catch(&mut self, bone: usize, from: u32, to: u32, anew: bool) -> (u32, Vec3, Quat) {
+        let key = self.bones[bone].get(from).map_or_else(BoneValue::default, |k| k.value);
+        let led = self.led.entry(bone).or_default();
+        match led.caught.filter(|(at, ..)| !anew && (from..to).contains(at)) {
+            Some(caught) => caught,
+            None => {
+                let (position, rotation) = led.found.unwrap_or((key.position, key.rotation));
+                *led.caught.insert((from, position, rotation))
+            }
+        }
+    }
+
+    /// Кости, которые физика ведёт, а какой-нибудь ключ отпускает: надо помнить, где она их держит.
+    pub(crate) fn released(&self) -> Vec<usize> {
+        let lets_go = |b: &usize| self.asset.physical[*b] && self.bones[*b].keys().any(|(_, k)| k.value.physics_off);
+        (0..self.bones.len()).filter(lets_go).collect()
+    }
+
+    pub(crate) fn remember(&mut self, found: &crate::stage::Found) {
+        self.led.entry(found.bone).or_default().found = Some((found.position, found.rotation));
+    }
+
     pub fn last_frame(&self) -> u32 {
         let bones = self.bones.iter().map(Track::last_frame);
         bones.chain(self.morphs.iter().map(Track::last_frame)).chain([self.show.last_frame()]).max().unwrap_or(0)
@@ -330,6 +445,7 @@ impl Model {
         std::mem::swap(&mut old.selected, &mut self.selected);
         std::mem::swap(&mut old.morph_rows, &mut self.morph_rows);
         std::mem::swap(&mut old.open, &mut self.open);
+        std::mem::swap(&mut old.led, &mut self.led);
         (old.active, old.panel_morphs, old.show_row) = (self.active, self.panel_morphs, self.show_row);
         if !keys {
             std::mem::swap(&mut old.bones, &mut self.bones);
@@ -567,20 +683,24 @@ impl Project {
 
     /// Заполнить нынешнее состояние из ключей. Незаписанные правки пропадают, как в MMD.
     pub fn seek(&mut self, frame: f32) {
+        self.seek_by(frame, Reading::default());
+    }
+
+    pub fn seek_by(&mut self, frame: f32, reading: Reading) {
         for model in &mut self.models {
-            model.now = model.sample(frame);
+            model.seek(frame, reading);
         }
-        self.seek_stage(frame);
+        self.seek_stage(frame, reading.classic);
     }
 
     /// То же для камеры, света и аксессуаров.
-    pub fn seek_stage(&mut self, frame: f32) {
-        self.camera_now = self.camera.at(frame);
-        self.light_now = self.light.at(frame);
-        self.shadow_now = self.shadow.at(frame);
-        self.gravity_now = self.gravity.at(frame);
+    pub fn seek_stage(&mut self, frame: f32, classic: bool) {
+        self.camera_now = self.camera.at_by(frame, classic);
+        self.light_now = self.light.at_by(frame, classic);
+        self.shadow_now = self.shadow.at_by(frame, classic);
+        self.gravity_now = self.gravity.at_by(frame, classic);
         for accessory in &mut self.accessories {
-            accessory.now = accessory.track.at(frame);
+            accessory.now = accessory.track.at_by(frame, classic);
         }
     }
 

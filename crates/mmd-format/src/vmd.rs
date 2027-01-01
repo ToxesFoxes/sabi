@@ -33,6 +33,11 @@ impl BoneKey {
         curves
     }
 
+    /// То же, но каждая кривая из своей строки таблицы: так читает MMD. В его файлах строки согласованы.
+    pub fn curves_by_rows(&self) -> [[u8; 4]; 4] {
+        std::array::from_fn(|c| std::array::from_fn(|n| self.interpolation[c * 16 + n * 4]))
+    }
+
     fn physics_mark(&self) -> Option<bool> {
         match (self.interpolation[2], self.interpolation[3]) {
             // Нули бывают и настоящими числами кривой: тогда они повторены в следующей строке.

@@ -1250,3 +1250,248 @@ fn a_pose_of_mmd_has_no_morphs() {
         assert_eq!(s.model().unwrap().now.morphs[0], if classic { 0.5 } else { 1.0 });
     }
 }
+
+/// Между ключами аксессуара MMD ведёт плавно только размер и непрозрачность, дальность тени держит, а дрожание
+/// притяжения считает целыми числами.
+#[test]
+fn what_mmd_holds_between_keys_does_not_glide() {
+    let mut s = studio();
+    s.target = Target::Stage;
+    let id = s.project.add_accessory(asset());
+    let far = PlaceValue { opacity: 0.0, position: Vec3::X, rotation: Vec3::Y, scale: 3.0, ..PlaceValue::default() };
+    s.project.accessory_mut(id).unwrap().track.set(10, far);
+    s.project.shadow.set(0, ShadowValue { mode: 1, distance: 0.0 });
+    s.project.shadow.set(10, ShadowValue { mode: 2, distance: 1.0 });
+    s.project.gravity.set(0, GravityValue { noise: 10, ..GravityValue::default() });
+    s.project.gravity.set(10, GravityValue { noise: 3, acceleration: 19.8, ..GravityValue::default() });
+    for (classic, place, distance, noise) in [(true, 0.0, 0.0, 7), (false, 0.5, 0.5, 10)] {
+        s.classic = classic;
+        for play in [false, true] {
+            if play {
+                s.play_to(5.0, false)
+            } else {
+                s.seek(5.0)
+            }
+            let now = s.project.accessories[0].now;
+            assert_eq!((now.position.x, now.rotation.y), (place, place));
+            assert_eq!((now.opacity, now.scale), (0.5, 2.0));
+            assert_eq!((s.project.shadow_now.mode, s.project.shadow_now.distance), (1, distance));
+            assert_eq!(s.project.gravity_now.noise, noise);
+            assert!((s.project.gravity_now.acceleration - 14.8).abs() < 1e-4);
+        }
+    }
+    s.classic = true;
+    s.seek(10.0);
+    assert_eq!(s.project.accessories[0].now, far);
+}
+
+#[test]
+fn keys_of_a_hidden_bone_are_kept_but_not_played() {
+    let mut pmx = asset().pmx.clone();
+    pmx.bones[1].flags = BoneFlags(PLAIN & !BoneFlags::VISIBLE.0);
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/скрытая.pmx".into(), pmx));
+    let away = BoneValue { rotation: Quat::from_rotation_z(1.0), ..BoneValue::default() };
+    s.model_mut().unwrap().bones[1].set(10, away);
+    s.seek(10.0);
+    assert_eq!(s.model().unwrap().now.bones[1], away);
+    s.seek(0.0);
+    s.classic = true;
+    s.seek(10.0);
+    assert_eq!(s.model().unwrap().now.bones[1], BoneValue::default());
+    s.play_to(5.0, true);
+    assert_eq!(s.model().unwrap().now.bones[1], BoneValue::default());
+    assert!(s.model().unwrap().bones[1].get(10).is_some());
+    // Что пришло как нынешнее, остаётся.
+    s.model_mut().unwrap().now.bones[1] = away;
+    s.seek(3.0);
+    assert_eq!(s.model().unwrap().now.bones[1], away);
+}
+
+/// Кость, сменившая внешнего родителя между ключами, держится прежнего ключа, а с кадра смены встаёт на следующий.
+#[test]
+fn a_bone_does_not_glide_over_a_change_of_its_outside_parent() {
+    let mut s = studio();
+    let other = s.project.add_model(asset());
+    let at = |x: f32| BoneValue { position: Vec3::X * x, rotation: Quat::from_rotation_z(x / 10.0), ..BoneValue::default() };
+    let hand = Some(BoneRef { model: other, bone: 1 });
+    let m = s.model_mut().unwrap();
+    for (frame, x) in [(0, 0.0), (10, 1.0), (20, 5.0), (30, 7.0)] {
+        m.bones[0].set(frame, at(x));
+    }
+    let show = |parent| ShowValue { visible: true, ik: vec![], parents: vec![parent] };
+    m.show.set(5, show(None));
+    m.show.set(15, show(hand));
+    m.show.set(17, show(hand));
+    m.show.set(30, show(None));
+    let place = |s: &mut Studio, frame: f32| {
+        s.seek(frame);
+        let sought = s.model().unwrap().now.bones[0];
+        s.play_to(frame, true);
+        assert_eq!(s.model().unwrap().now.bones[0], sought, "{frame}");
+        sought.position.x
+    };
+    s.classic = true;
+    assert!((place(&mut s, 5.0) - 0.5).abs() < 1e-3, "запись показа без смены родителя не мешает");
+    assert_eq!([10.0, 14.5, 15.0, 17.5, 20.0].map(|f| place(&mut s, f)), [1.0, 1.0, 5.0, 5.0, 5.0]);
+    assert_eq!([21.0, 29.0, 30.0, 40.0].map(|f| place(&mut s, f)), [5.0, 5.0, 7.0, 7.0], "смена на самом ключе держит прежний");
+    // Ключей после смены больше нет.
+    s.model_mut().unwrap().show.set(35, show(hand));
+    assert_eq!([34.0, 35.0, 50.0].map(|f| place(&mut s, f)), [7.0, 0.0, 0.0]);
+    assert_eq!(s.model().unwrap().now.bones[0].rotation, Quat::IDENTITY);
+    s.classic = false;
+    assert!((place(&mut s, 15.0) - 3.0).abs() < 1e-3, "новый вид ведёт кость, как вёл");
+}
+
+/// Кость, у которой следующий ключ выключает физику, отпускается сразу и идёт из позы, где её держала физика.
+#[test]
+fn a_bone_leaves_physics_from_where_it_was_held() {
+    let fallen = |classic: bool, mode: PhysicsMode| {
+        let (mut s, mut stage) = (studio(), Stage::new());
+        s.classic = classic;
+        s.project.settings.physics = mode;
+        let off = BoneValue { physics_off: true, ..BoneValue::default() };
+        s.model_mut().unwrap().bones[3].set(10, BoneValue::default());
+        s.model_mut().unwrap().bones[3].set(20, off);
+        stage.update(&s.project, mode, Staging::Jump);
+        for _ in 0..30 {
+            stage.update(&s.project, mode, Staging::Advance(1.0 / 60.0));
+        }
+        stage.remember(&mut s.project, mode);
+        let y = stage.pose(s.model().unwrap().id).unwrap().global[3].w_axis.y - 16.0;
+        assert!(y < -4.0);
+        (s, y)
+    };
+    let hair = |s: &Studio| s.model().unwrap().now.bones[3];
+    for mode in [PhysicsMode::OnOff, PhysicsMode::Trace] {
+        let (mut s, y) = fallen(true, mode);
+        s.play_to(9.5, true);
+        assert!(!hair(&s).physics_off, "до ключа физика работает");
+        s.play_to(10.5, true);
+        assert!(hair(&s).physics_off);
+        assert!((hair(&s).position.y - y * 0.95).abs() < 1e-2, "{} из {y}", hair(&s).position.y);
+        s.play_to(15.0, true);
+        assert!((hair(&s).position.y - y * 0.5).abs() < 1e-2);
+        s.play_to(20.0, true);
+        assert_eq!((hair(&s).position, hair(&s).physics_off), (Vec3::ZERO, true));
+    }
+    // На месте так делает только «trace», и на самом ключе кость уже отпущена.
+    let (mut s, y) = fallen(true, PhysicsMode::Trace);
+    s.seek(10.0);
+    assert!(hair(&s).physics_off && (hair(&s).position.y - y).abs() < 1e-3);
+    s.seek(15.0);
+    assert!((hair(&s).position.y - y * 0.5).abs() < 1e-2);
+    for (classic, mode) in [(true, PhysicsMode::OnOff), (false, PhysicsMode::Trace)] {
+        let (mut s, _) = fallen(classic, mode);
+        s.seek(15.0);
+        assert_eq!((hair(&s).position, hair(&s).physics_off), (Vec3::ZERO, false));
+    }
+    let (mut s, _) = fallen(false, PhysicsMode::OnOff);
+    s.play_to(15.0, true);
+    assert!(!hair(&s).physics_off, "новый вид отпускает на самом ключе");
+}
+
+/// Новый ключ показа из движения начинается с исходного, а стоявший хранит то, чего в файле нет.
+#[test]
+fn a_show_key_of_a_motion_starts_afresh() {
+    let mut pmx = asset().pmx.clone();
+    pmx.bones[2].flags = BoneFlags(MOVABLE | BoneFlags::IK.0);
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/ик.pmx".into(), pmx));
+    let other = s.project.add_model(asset());
+    let m = s.model_mut().unwrap();
+    let parents = vec![Some(BoneRef { model: other, bone: 0 }); m.asset.parentable.len()];
+    let held = ShowValue { visible: true, ik: vec![false], parents };
+    m.show.set(0, held.clone());
+    let key = |frame| mmd_format::vmd::IkKey { frame, visible: 0, states: vec![] };
+    let vmd = Vmd { ik: Some(vec![key(0), key(5)]), ..Vmd::default() };
+    for (classic, ik, attached) in [(false, false, true), (true, true, false)] {
+        s.classic = classic;
+        s.model_mut().unwrap().show.remove(5);
+        s.load_vmd(&vmd);
+        let show = |frame| s.model().unwrap().show.get(frame).unwrap().value.clone();
+        assert_eq!(show(0), ShowValue { visible: false, ..held.clone() });
+        assert_eq!((show(5).visible, show(5).ik[0], show(5).parents[0].is_some()), (false, ik, attached));
+    }
+}
+
+/// Непрозрачность в проекте — целые проценты: прежний вид, как MMD, отбрасывает дробь, новый округляет.
+#[test]
+fn opacity_is_cut_to_whole_percents() {
+    let mut s = Studio::new();
+    let id = s.project.add_accessory(asset());
+    let look = |project: &Project, classic| project.to_pmm_with(0, Target::Stage, &Path::to_owned, classic).accessories[0].now.look;
+    for (opacity, cut, round) in [(0.557, 55, 56), (1.0, 100, 100), (0.0, 0, 0), (0.999, 99, 100)] {
+        s.project.accessory_mut(id).unwrap().now.opacity = opacity;
+        assert_eq!([true, false].map(|c| look(&s.project, c)), [cut, round].map(|p| (100 - p) << 1 | 1), "{opacity}");
+    }
+    let folder = std::env::temp_dir().join(format!("sabi-opacity-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("a.x");
+    std::fs::write(&file, "xof 0303txt 0032\nMesh { 3; 0;0;0;, 0;1;0;, 1;0;0;; 1; 3;0,1,2;; }\n").unwrap();
+    let mut s = Studio::new();
+    s.project.add_accessory(Asset::load(&file).unwrap());
+    let mut pmm = s.project.to_pmm(0, Target::Stage);
+    let mut lost = |classic| {
+        let changed = |n: &u8| {
+            pmm.accessories[0].now.look = n << 1;
+            let project = Project::from_pmm(&pmm, None, &mut |_| Resolution::Cancel).unwrap().project;
+            look(&project, classic) != n << 1
+        };
+        (0..=100u8).filter(changed).collect::<Vec<_>>()
+    };
+    // 59 % и 53 % при записи теряют процент и в MMD: 0,59 × 100 в его числах чуть меньше пятидесяти девяти.
+    assert_eq!((lost(true), lost(false)), (vec![41, 47], vec![]));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Кривая каждой дорожки берётся из своей строки таблицы; в файлах самого MMD это одно и то же.
+#[test]
+fn curves_of_a_motion_are_read_by_rows() {
+    let curves = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]];
+    let mut key = mmd_format::vmd::BoneKey {
+        name: mmd_format::text::FixedText::new("左腕"),
+        frame: 0,
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        interpolation: mmd_format::vmd::BoneKey::pack(curves, true),
+    };
+    assert_eq!((key.curves(), key.curves_by_rows()), (curves, curves));
+    (0..4).for_each(|n| key.interpolation[16 + n * 4] = 40);
+    let vmd = Vmd { bones: vec![key], ..Vmd::default() };
+    for (classic, second) in [(true, [40; 4]), (false, curves[1])] {
+        let mut s = studio();
+        s.classic = classic;
+        s.load_vmd(&vmd);
+        let read = s.model().unwrap().bones[1].get(0).unwrap().value.curves;
+        assert_eq!(read, [curves[0], second, curves[2], curves[3]]);
+    }
+}
+
+/// Аксессуар из `.vac` MMD зовёт файлом `.x` вместе с подпапкой и слушает строку о тени; у самого `.x` тени нет.
+#[test]
+fn a_new_accessory_has_the_shadow_of_mmd() {
+    let vac = |shadow| Vac {
+        name: "ネギ".into(),
+        model: "sub\\negi.x".into(),
+        file: PathBuf::new(),
+        scale: 1.0,
+        position: Vec3::ZERO,
+        rotation: Vec3::ZERO,
+        bone: String::new(),
+        shadow,
+    };
+    for (classic, vac, name, shadow) in [
+        (true, None, "проба.pmx", false),
+        (true, Some(vac(true)), "sub\\negi.x", true),
+        (true, Some(vac(false)), "sub\\negi.x", false),
+        (false, None, "проба.pmx", true),
+        (false, Some(vac(false)), "ネギ", true),
+    ] {
+        let mut s = Studio::new();
+        s.classic = classic;
+        let id = s.bring_accessory(asset(), vac.as_ref());
+        let a = s.project.accessory(id).unwrap();
+        assert_eq!((a.name.as_str(), a.now.shadow, a.track.at(0.0).shadow), (name, shadow, shadow));
+    }
+}

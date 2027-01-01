@@ -10,6 +10,11 @@ pub trait Blend: Clone {
     /// ключ хранит кривую отрезка, который им заканчивается.
     /// `cut` — между ключами один кадр.
     fn blend(&self, next: &Self, t: f32, cut: bool) -> Self;
+
+    /// То же по правилам MMD: часть чисел он не ведёт плавно, а держит до следующего ключа.
+    fn blend_classic(&self, next: &Self, t: f32, cut: bool) -> Self {
+        self.blend(next, t, cut)
+    }
 }
 
 impl Blend for f32 {
@@ -23,6 +28,9 @@ pub struct Key<T> {
     pub value: T,
     pub selected: bool,
 }
+
+/// Ключ вместе со своим кадром.
+type At<'a, T> = (u32, &'a Key<T>);
 
 /// На кадре 0 ключ есть всегда.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,16 +172,25 @@ impl<T: Blend> Track<T> {
         self.keep_first();
     }
 
-    /// Значение на кадре, в том числе дробном.
-    pub fn at(&self, frame: f32) -> T {
+    /// Ключ, который действует на кадре, и следующий за ним.
+    pub fn around(&self, frame: f32) -> (At<'_, T>, Option<At<'_, T>>) {
         let whole = frame.max(0.0).floor() as u32;
         let (from, key) = self.keys.range(..=whole).next_back().or_else(|| self.keys.iter().next()).expect("дорожка не бывает пустой");
-        match self.keys.range((Excluded(whole.max(*from)), Unbounded)).next() {
-            Some((to, next)) if frame > *from as f32 => {
-                key.value.blend(&next.value, (frame - *from as f32) / (to - from) as f32, to - from == 1)
-            }
-            _ => key.value.clone(),
-        }
+        let next = self.keys.range((Excluded(whole.max(*from)), Unbounded)).next();
+        ((*from, key), next.map(|(to, next)| (*to, next)))
+    }
+
+    /// Значение на кадре, в том числе дробном.
+    pub fn at(&self, frame: f32) -> T {
+        self.at_by(frame, false)
+    }
+
+    /// То же; `classic` — по правилам MMD.
+    pub fn at_by(&self, frame: f32, classic: bool) -> T {
+        let ((from, key), next) = self.around(frame);
+        let Some((to, next)) = next.filter(|_| frame > from as f32) else { return key.value.clone() };
+        let (t, cut) = ((frame - from as f32) / (to - from) as f32, to - from == 1);
+        if classic { key.value.blend_classic(&next.value, t, cut) } else { key.value.blend(&next.value, t, cut) }
     }
 }
 

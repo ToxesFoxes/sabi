@@ -287,6 +287,11 @@ impl Asset {
         matches!(self.kinds.get(bone), Some(&(kind::IK_TARGET | kind::HIDDEN)))
     }
 
+    /// Скрытая кость, которой не водит IK: её ключи MMD хранит, но не исполняет.
+    pub fn is_hidden(&self, bone: usize) -> bool {
+        self.kinds.get(bone) == Some(&kind::HIDDEN)
+    }
+
     /// Поворот, каким он достаётся кости: вокруг заданной оси, если она есть, на прежний угол.
     pub fn fitted(&self, bone: usize, rotation: Quat) -> Quat {
         let kind = self.kinds.get(bone);

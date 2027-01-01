@@ -232,7 +232,22 @@ impl Stage {
             let on = mode == PhysicsMode::Anytime || !model.now.bones[*b].physics_off;
             on && mode != PhysicsMode::Never && model.selected[*b] && model.asset.physical[*b]
         };
-        let bones: Vec<usize> = (0..model.now.bones.len()).filter(led).collect();
+        self.found_at(model, (0..model.now.bones.len()).filter(led).collect())
+    }
+
+    /// Запомнить, где физика держит кости, которые какой-нибудь ключ от неё отпускает.
+    pub fn remember(&self, project: &mut Project, mode: PhysicsMode) {
+        if mode == PhysicsMode::Never {
+            return;
+        }
+        for model in &mut project.models {
+            let mut bones = model.released();
+            bones.retain(|b| mode == PhysicsMode::Anytime || !model.now.bones[*b].physics_off);
+            self.found_at(model, bones).iter().for_each(|f| model.remember(f));
+        }
+    }
+
+    fn found_at(&self, model: &Model, bones: Vec<usize>) -> Vec<Found> {
         let Some(pose) = self.poses.get(&model.id).filter(|_| !bones.is_empty()) else { return Vec::new() };
         // Поза без физики показывает, что кость получает сверх своего: от связки поворота и от морфов.
         let places = self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect();
@@ -254,12 +269,13 @@ impl Stage {
     }
 
     /// Перенести найденное физикой в нынешнее положение костей, чтобы его можно было записать ключом.
-    pub fn trace(&self, project: &mut Project) {
+    /// Скрытых костей, чьи ключи MMD не исполняет, это по его правилам не касается: вернуть их было бы нечему.
+    pub fn trace(&self, project: &mut Project, classic: bool) {
         for model in &mut project.models {
             let Some(pose) = self.poses.get(&model.id) else { continue };
             let asset = model.asset.clone();
             for (bone, _) in asset.physical.iter().enumerate().filter(|(_, p)| **p) {
-                if model.now.bones[bone].physics_off {
+                if model.now.bones[bone].physics_off || classic && asset.is_hidden(bone) {
                     continue;
                 }
                 let data = &asset.pmx.bones[bone];
