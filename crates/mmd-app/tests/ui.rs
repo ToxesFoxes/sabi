@@ -22,6 +22,8 @@ use sabi_ui::dock::{Dock, Float, row, tabs};
 
 #[path = "ui/effects.rs"]
 mod effects;
+#[path = "ui/files.rs"]
+mod files;
 #[path = "ui/menus.rs"]
 mod menus;
 #[path = "ui/panels.rs"]

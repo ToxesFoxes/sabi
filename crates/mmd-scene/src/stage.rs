@@ -88,6 +88,8 @@ pub struct Stage {
     built_for: Vec<Id>,
     held: Vec<Vec<bool>>,
     pull: Pull,
+    /// Прежний вид: физика идёт шагами MMD.
+    pub classic: bool,
 }
 
 /// Поза модели по её нынешнему состоянию и уже известным позам остальных.
@@ -217,12 +219,20 @@ impl Stage {
         }
         let Some(world) = &mut self.world else { return false };
         world.set_floor(project.settings.floor);
+        world.mmd = self.classic;
         let seconds = if let Staging::Advance(seconds) = staging { seconds } else { 0.0 };
         world.set_gravity(self.pull.step(&project.gravity_now, seconds).to_array());
         match staging {
             Staging::Hold if !fresh => return false,
             Staging::Advance(seconds) if !fresh => {
                 world.advance_all(bones, seconds);
+            }
+            // MMD трижды ставит тела на кости, и после каждого раза проходит один шаг.
+            _ if self.classic => {
+                for _ in 0..3 {
+                    world.reset_all(bones);
+                    world.advance_all(bones, pmx_physics::MMD_STEP);
+                }
             }
             _ => {
                 world.reset_all(bones);

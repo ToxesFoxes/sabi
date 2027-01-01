@@ -30,6 +30,13 @@ pub struct Question {
     pub answer: Sender<Resolution>,
 }
 
+impl Question {
+    /// MMD сообщает о потере и сразу открывает выбор файла: так у аксессуаров и у моделей проектов «0001».
+    pub fn is_blunt(&self) -> bool {
+        self.missing.accessory || self.missing.old.is_some()
+    }
+}
+
 pub struct Job {
     /// Что читается: показывается в окне.
     pub title: String,

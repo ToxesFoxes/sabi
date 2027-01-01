@@ -1180,8 +1180,7 @@ impl Engine {
             effect.raw.with_pass(technique.handle, i, || result = if buffer { self.draw_quad() } else { geometry(i) });
             result
         };
-        let plain = technique.script.is_empty();
-        if plain && technique.passes.iter().all(|p| p.script.is_none()) {
+        if technique.script.is_none() && technique.passes.iter().all(|p| p.script.is_none()) {
             return (0..technique.passes.len()).try_for_each(|i| draw(i, false));
         }
         let Some(home) = self.place.borrow().clone() else { return Ok(()) };
@@ -1194,10 +1193,8 @@ impl Engine {
                 _ => Ok(()),
             }),
         };
-        if plain {
-            (0..technique.passes.len()).try_for_each(pass)?;
-        } else {
-            self.follow(&technique.script, &course, &|step| match step {
+        if let Some(script) = &technique.script {
+            self.follow(script, &course, &|step| match step {
                 Step::External => {
                     external()?;
                     self.usual_states()
@@ -1205,6 +1202,8 @@ impl Engine {
                 Step::Pass(name) => technique.passes.iter().position(|p| p.name == *name).map_or(Ok(()), pass),
                 _ => Ok(()),
             })?;
+        } else {
+            (0..technique.passes.len()).try_for_each(pass)?;
         }
         self.turn(|p| *p = course.home);
         Ok(())
@@ -1771,7 +1770,7 @@ fn understand(
     }
     story.extend(problems.iter().map(|p| format!("{p}\n")));
     let story = format!("Loading effect file: {}\n{story}done.\n\n{others}", path.display());
-    let scene = fx::exposed(&techniques.iter().map(|t| t.script.as_slice()).collect::<Vec<_>>());
+    let scene = fx::exposed(&techniques.iter().filter_map(|t| t.script.as_deref()).collect::<Vec<_>>());
     for plan in &mut plans {
         plan.smooth.get_or_insert(scene.contains(&plan.parameter.name));
     }

@@ -155,7 +155,7 @@ impl Dialog {
             Dialog::ShiftLips(_) => t!("на сколько кадров сдвинуть").into(),
             Dialog::Video(_) => t!("вывод AVI").into(),
             Dialog::Stretch(_) => t!("растянуть или сжать").into(),
-            Dialog::Missing(q) if q.missing.accessory => t!("чтение файла").into(),
+            Dialog::Missing(q) if q.is_blunt() => t!("чтение файла").into(),
             Dialog::Missing(_) => t!("загрузка pmm").into(),
             Dialog::Effects(_) => t!("назначение файлов эффектов").into(),
             Dialog::EffectLog => "MMEffect Log".into(),
@@ -292,16 +292,19 @@ fn stretches(dialog: &Dialog, legacy: bool) -> Option<egui::Vec2> {
     }
 }
 
-/// Что MMD говорит о ненайденном аксессуаре.
+/// Что MMD говорит о ненайденном аксессуаре или модели проекта прежнего вида.
 fn lost(question: &Question) -> String {
     let path = &question.missing.path;
+    if let Some(name) = &question.missing.old {
+        return t!("Не открывается файл модели: {}\n\nВыберите ту же самую модель.", name);
+    }
     t!("Не открывается файл: {}\n\nВыберите аксессуар {}.", path.display(), files::name(path))
 }
 
-/// Спросить файл вместо ненайденного аксессуара. Без него MMD проект не открывает.
-fn replace_accessory(app: &mut App, question: &Question) {
+/// Спросить файл вместо ненайденного. Без него MMD проект не открывает.
+fn replace_lost(app: &mut App, question: &Question) {
     let name = files::name(&question.missing.path);
-    let _ = question.answer.send(app.pick_missing(true, &name).map_or(Resolution::Cancel, Resolution::Use));
+    let _ = question.answer.send(app.pick_missing(question.missing.accessory, &name).map_or(Resolution::Cancel, Resolution::Use));
 }
 
 /// Нарисовать окно. `false` — оно закрыто.
@@ -317,13 +320,13 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
         Dialog::Box { text, ask, .. } => sabi_ui::native::message(&title, text, ask.is_some()),
         _ => None,
     };
-    // Об аксессуаре MMD предупреждает и сразу открывает выбор файла.
+    // О таких файлах MMD предупреждает и сразу открывает выбор файла.
     if let Dialog::Missing(question) = dialog
-        && question.missing.accessory
+        && question.is_blunt()
         && legacy
         && sabi_ui::native::message(&title, &lost(question), false).is_some()
     {
-        replace_accessory(app, question);
+        replace_lost(app, question);
         return false;
     }
     if let Some(yes) = shown {
@@ -472,11 +475,11 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             });
             buttons(ui, &[t!("ОК")]).is_none()
         }
-        Dialog::Missing(question) if app.is_legacy() && question.missing.accessory => {
+        Dialog::Missing(question) if app.is_legacy() && question.is_blunt() => {
             ui.label(lost(question));
             let open = buttons(ui, &[t!("ОК")]).is_none();
             if !open {
-                replace_accessory(app, question);
+                replace_lost(app, question);
             }
             open
         }

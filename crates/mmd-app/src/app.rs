@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use eframe::{egui, egui_wgpu};
 use mmd_scene::{
-    Channel, Curve, Desk, Id, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging, Studio, Target,
+    Channel, Curve, Desk, Id, MMD_STEP, ModelNow, Opened, PhysicsMode, PlaceValue, Project, Settings as SceneSettings, Stage, Staging,
+    Studio, Target,
 };
 use pmx_render::{PrepareOptions, Quality, Renderer};
 
@@ -41,6 +42,9 @@ pub struct Launch {
     /// Работа без человека: системные окна выбора файла не открываются, звук молчит.
     pub headless: bool,
 }
+
+/// Сколько секунд движения физика догоняет за один показанный кадр.
+const LATE: f32 = 1.0;
 
 /// Идущее проигрывание.
 pub(crate) struct Play {
@@ -1012,8 +1016,9 @@ impl App {
             return self.say(t!("проигрывать нечего"));
         }
         self.play = Some(Play { since: Instant::now(), from, to, home: self.studio.frame() });
+        // С кадра, на котором стоим, волосы и одежда в MMD движутся дальше.
+        self.jump |= !self.is_legacy() || from != self.studio.frame();
         self.studio.play_to(from, self.releases());
-        self.jump = true;
         self.sound_from(from);
     }
 
@@ -1066,7 +1071,7 @@ impl App {
             && !self.settings.sound_off
             && let Some(player) = &mut self.player
         {
-            player.blip(frame);
+            player.blip(frame, self.settings.look == Look::Legacy);
         }
     }
 
@@ -1077,7 +1082,8 @@ impl App {
         self.last = now;
         self.beat.step(real);
         self.fps += (1.0 / real.max(1e-3) - self.fps) * 0.1;
-        let Some(play) = &self.play else { return real.min(0.1) };
+        // Сколько из этого посчитает физика, в прежнем виде решает она сама: не больше десяти шагов.
+        let Some(play) = &self.play else { return if self.is_legacy() { real } else { real.min(0.1) } };
         let frame = play.from + play.since.elapsed().as_secs_f32() * FPS;
         let (from, to) = (play.from, play.to);
         let was = self.studio.frame();
@@ -1205,9 +1211,36 @@ impl App {
         }
     }
 
+    /// Догнать движение: пока до нынешнего кадра дальше одного шага физики, MMD ставит позу на каждую шестидесятую
+    /// секунды и делает шаг. `place` ставит сцену на кадр. Возвращает, сколько секунд осталось на сам кадр.
+    fn catch_up(&mut self, mode: PhysicsMode, seconds: f32, place: fn(&mut Self, f32)) -> f32 {
+        let bodies = self.studio.project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
+        if !self.is_legacy() || mode == PhysicsMode::Never || !bodies {
+            return seconds;
+        }
+        let (frame, mut left) = (self.studio.frame(), seconds);
+        // Погрешность частоты не должна прибавить лишний шаг.
+        while left > MMD_STEP * 1.001 {
+            left -= MMD_STEP;
+            place(self, frame - left * FPS);
+            self.aim_gravity(mode);
+            self.stage.update(&self.studio.project, mode, Staging::Advance(MMD_STEP));
+            self.recall(mode);
+        }
+        if left < seconds {
+            place(self, frame);
+        }
+        left
+    }
+
     /// Пересчитать позы и вершины, если что-то изменилось или физика ещё не успокоилась.
-    fn settle(&mut self, seconds: f32) {
+    fn settle(&mut self, mut seconds: f32) {
         let mode = self.physics();
+        if self.play.is_some() && !self.jump {
+            // Программа простояла дольше — остальное время физика пропускает, чтобы не встать совсем.
+            let late = (seconds - LATE).max(0.0);
+            seconds = self.catch_up(mode, seconds - late, |app, frame| app.studio.play_to(frame, app.releases()));
+        }
         self.aim_gravity(mode);
         let project = &self.studio.project;
         let now = Now {
@@ -1271,14 +1304,30 @@ impl App {
         self.cast.update(&self.gpu.device, &self.gpu.queue, &self.renderer, &self.studio.project, &self.stage, shown);
     }
 
-    /// Поставить сцену на кадр и посчитать её: для записи картинок и видео.
-    pub(crate) fn stand(&mut self, frame: f32, staging: Staging) {
-        self.studio.seek(frame);
+    /// Как считается физика при записи: так же, как при проигрывании.
+    fn recorded_physics(&self) -> PhysicsMode {
+        if self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics }
+    }
+
+    /// Поставить сцену на кадр записи. Кости отпускаются от физики заранее, как на ходу.
+    fn shoot(&mut self, frame: f32) {
+        let release = matches!(self.recorded_physics(), PhysicsMode::Trace | PhysicsMode::OnOff);
+        self.studio.play_to(frame, release);
         if self.studio.target != Target::Stage {
             // Запись всегда идёт из камеры сцены.
             self.studio.seek_stage(frame);
         }
-        let mode = if self.settings.physics_play { PhysicsMode::OnOff } else { self.studio.project.settings.physics };
+    }
+
+    /// Поставить сцену на кадр и посчитать её: для записи видео. `first` — первый кадр: движения до него нет.
+    pub(crate) fn stand(&mut self, frame: f32, mut staging: Staging, first: bool) {
+        self.shoot(frame);
+        let mode = self.recorded_physics();
+        if let Staging::Advance(seconds) = staging
+            && !first
+        {
+            staging = Staging::Advance(self.catch_up(mode, seconds, Self::shoot));
+        }
         self.aim_gravity(mode);
         self.stage.update(&self.studio.project, mode, staging);
         self.recall(mode);

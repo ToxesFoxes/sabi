@@ -56,6 +56,8 @@ pub struct Asset {
     kinds: Vec<u8>,
     /// Кость ведут тела физики.
     pub physical: Vec<bool>,
+    /// Материалы файла X, на которых MMD показывает экран.
+    pub screens: Vec<usize>,
 }
 
 impl std::fmt::Debug for Asset {
@@ -120,7 +122,8 @@ impl Asset {
         if is_x(path) {
             let data = std::fs::read(path).map_err(|e| format!("не удалось прочитать файл: {e}"))?;
             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            return Ok(Self::new(path.to_owned(), xfile::read_accessory(&data, &name)?));
+            let (pmx, screens) = xfile::read_with_screens(&data, &name)?;
+            return Ok(Self::with(path.to_owned(), pmx, None, None, screens));
         }
         let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
         let pmd = (opened.format == mmd_format::ModelFormat::Pmd)
@@ -128,12 +131,12 @@ impl Asset {
             .flatten();
         let base = pmd.as_ref().and_then(|p| p.morphs.first()).map(|m| m.name.text());
         let kinds = pmd.map(|p| p.bones.iter().map(|b| b.kind).collect());
-        Ok(Self::with(path.to_owned(), opened.pmx, base, kinds))
+        Ok(Self::with(path.to_owned(), opened.pmx, base, kinds, Vec::new()))
     }
 
     /// Та же модель с правками.
     pub fn changed(&self, pmx: Pmx) -> Arc<Self> {
-        Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone())
+        Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone(), self.screens.clone())
     }
 
     /// Кость, которую MMD двигает рукояткой: IK или видимая подвижная, но не звено IK и не с заданной осью.
@@ -152,10 +155,10 @@ impl Asset {
     }
 
     pub fn new(path: PathBuf, pmx: Pmx) -> Arc<Self> {
-        Self::with(path, pmx, None, None)
+        Self::with(path, pmx, None, None, Vec::new())
     }
 
-    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, pmd_kinds: Option<Vec<u8>>) -> Arc<Self> {
+    fn with(path: PathBuf, pmx: Pmx, base: Option<String>, pmd_kinds: Option<Vec<u8>>, screens: Vec<usize>) -> Arc<Self> {
         // Имена, совпавшие после обрезки до 15 байт, достаются первой кости, как в MMD.
         let index = |names: Vec<&str>| {
             let mut map = HashMap::new();
@@ -203,6 +206,7 @@ impl Asset {
             kinds: pmd_kinds.clone().filter(|k| k.len() == pmx.bones.len()).unwrap_or_else(|| kinds(&pmx)),
             pmd_kinds,
             physical,
+            screens,
             path,
             pmx,
         })

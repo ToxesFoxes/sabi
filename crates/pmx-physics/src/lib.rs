@@ -19,8 +19,10 @@ pub const STEP: f32 = 1.0 / 120.0;
 /// Больше стольких шагов за один вызов не делается: если кадр рисовался долго,
 /// физика отстаёт, а не подвешивает программу.
 const MAX_STEPS: usize = 8;
-/// Шаг PMX Editor, секунды.
-const EDITOR_STEP: f32 = 1.0 / 60.0;
+/// Шаг расчёта MMD и PMX Editor, секунды.
+pub const MMD_STEP: f32 = 1.0 / 60.0;
+/// Сколько таких шагов MMD делает за один вызов самое большее.
+const MMD_MAX_STEPS: usize = 10;
 /// Через сколько шагов повторяются толчки импульсных морфов.
 const PUSH_EVERY: usize = 2;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
@@ -87,6 +89,8 @@ pub struct World {
     /// Считать, как PMX Editor: соединения каждого вида PMX 2.1 — свои, тело без кости
     /// ходит за первой костью, шаг — одна шестидесятая секунды. Ставится до того, как добавлены модели.
     pub editor: bool,
+    /// Считать, как MMD: шагом `MMD_STEP`, а ведомые тела ставить на новое место сразу.
+    pub mmd: bool,
     /// Толчки импульсных морфов первой модели: тела получают их шестьдесят раз в секунду.
     pub pushes: Vec<Push>,
     /// Сколько шагов сделано с тех пор, как тела стояли на местах.
@@ -244,6 +248,7 @@ impl World {
             fit: true,
             pull: None,
             editor: false,
+            mmd: false,
             pushes: Vec::new(),
             beat: 0,
         };
@@ -453,8 +458,14 @@ impl World {
         self.pending = 0.0;
     }
 
+    /// Длина одного шага расчёта.
     fn step(&self) -> f32 {
-        if self.editor { EDITOR_STEP } else { STEP }
+        if self.as_original() { MMD_STEP } else { STEP }
+    }
+
+    /// Крупный шаг оригиналов: ведомые тела встают на место сразу, толчки — на каждом шаге.
+    fn as_original(&self) -> bool {
+        self.editor || self.mmd
     }
 
     /// Продвинуть физику на `seconds`. `bones` — положения костей, посчитанные
@@ -469,14 +480,14 @@ impl World {
             return 0;
         }
         self.pending += seconds;
-        let length = self.step();
+        let (length, most) = (self.step(), if self.mmd { MMD_MAX_STEPS } else { MAX_STEPS });
         let wanted = (self.pending / length).floor() as usize;
-        let steps = wanted.min(MAX_STEPS);
-        self.pending = if wanted > MAX_STEPS { 0.0 } else { self.pending - steps as f32 * length };
+        let steps = wanted.min(most);
+        self.pending = if wanted > most { 0.0 } else { self.pending - steps as f32 * length };
         for step in 1..=steps {
             // Ведомые тела идут к новому месту равными долями, а не скачком на первом шаге.
-            // PMX Editor ставит их туда сразу.
-            let share = if self.editor { 1.0 } else { step as f32 / steps as f32 };
+            // MMD и PMX Editor ставят их туда сразу.
+            let share = if self.as_original() { 1.0 } else { step as f32 / steps as f32 };
             for (group, bones) in self.models.iter().zip(bones) {
                 for body in group.bodies.iter().flatten().filter(|b| b.kind == Kind::Follow) {
                     let target = bone_global(bones, body.bone) * body.offset;
@@ -489,7 +500,7 @@ impl World {
                 }
             }
             // PMX Editor толкает тела перед каждым своим шагом, а его шаг — одна шестидесятая секунды.
-            if self.editor || self.beat.is_multiple_of(PUSH_EVERY) {
+            if self.as_original() || self.beat.is_multiple_of(PUSH_EVERY) {
                 self.push();
             }
             self.beat = self.beat.wrapping_add(1);

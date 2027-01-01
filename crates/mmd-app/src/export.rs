@@ -14,8 +14,8 @@ use crate::app::App;
 use crate::cast::Shown;
 use crate::media::Mp4;
 use crate::sheets::{Moved, Sheet};
-use crate::sound::{FPS, Wave};
-use sabi_avi::{Avi, Coding};
+use crate::sound::{FPS, Original, Wave};
+use sabi_avi::{Avi, Coding, Pcm};
 
 /// Нарисовать нынешнюю сцену без сетки и значков. `transparent` — пустое место остаётся прозрачным.
 pub fn frame(app: &mut App, target: &RenderTarget, transparent: bool) -> Result<image::RgbaImage, String> {
@@ -353,7 +353,39 @@ pub fn dialog(app: &mut App, ui: &mut egui::Ui, plan: &mut Plan) -> bool {
 }
 
 /// Кадр и его звук.
-type Piece = (image::RgbaImage, Vec<i16>);
+type Piece = (image::RgbaImage, Vec<u8>);
+
+/// Звук видео.
+enum Track {
+    /// Переведённый в 16 бит стерео с такой частотой.
+    Mixed(Arc<Wave>, u32),
+    /// Из файла WAV как есть.
+    Own(Original),
+}
+
+impl Track {
+    fn pcm(&self) -> Pcm {
+        match self {
+            Track::Mixed(_, rate) => (*rate, 2).into(),
+            Track::Own(original) => original.pcm.clone(),
+        }
+    }
+}
+
+/// Сколько кадров в видео, если шкала уходит от первого кадра на столько. MMD пишет, пока не кончится последний
+/// кадр отрезка.
+fn count(frames: u32, fps: f32, classic: bool) -> u32 {
+    if classic {
+        return ((f64::from(frames) + 1.0) * f64::from(fps) / f64::from(FPS)).ceil() as u32;
+    }
+    ((f64::from(frames) * f64::from(fps) / f64::from(FPS)) as u32).saturating_add(1)
+}
+
+/// На сколько кадров шкалы от первого отстоит последний записанный, если записано `done` из `count`.
+/// Когда запись кончилась, а файл ещё дописывается, это остаётся последний кадр.
+fn reached(done: u32, count: u32, fps: f32) -> u32 {
+    (f64::from(done.min(count).saturating_sub(1)) * f64::from(FPS) / f64::from(fps)) as u32
+}
 
 /// Идущая запись видео: рисует окно, сжимает и пишет отдельный поток.
 pub struct Export {
@@ -361,8 +393,9 @@ pub struct Export {
     target: RenderTarget,
     send: Option<SyncSender<Piece>>,
     writer: Option<JoinHandle<Result<(), String>>>,
-    sound: Option<(Arc<Wave>, u32)>,
+    sound: Option<Track>,
     from: u32,
+    to: u32,
     fps: f32,
     done: u32,
     count: u32,
@@ -380,8 +413,13 @@ impl Export {
         let rate = |wave: &Wave| if wave.rate == 44_100 { 44_100 } else { 48_000 };
         // MMD пишет звук, только когда запись идёт с самого начала.
         let heard = plan.sound && (plan.from == 0 || !app.is_legacy());
-        let sound = app.player.as_ref().filter(|_| heard).map(|p| (p.wave.clone(), rate(&p.wave)));
-        let heard = sound.as_ref().map(|s| (s.1, 2));
+        let own = || {
+            let avi = app.is_legacy() && plan.format != Format::Mp4;
+            app.studio.project.settings.sound.as_deref().filter(|_| avi).and_then(Original::load).map(Track::Own)
+        };
+        let player = app.player.as_ref().filter(|_| heard);
+        let sound = player.map(|p| own().unwrap_or_else(|| Track::Mixed(p.wave.clone(), rate(&p.wave))));
+        let heard = sound.as_ref().map(Track::pcm);
         let (send, receive) = sync_channel::<Piece>(3);
         let (own, format, fps, bits) = (path.to_owned(), plan.format, plan.fps, plan.rate.saturating_mul(1_000_000));
         let codec = plan.codec.clone();
@@ -397,9 +435,10 @@ impl Export {
             writer: Some(writer),
             sound,
             from: plan.from,
+            to: plan.to,
             fps: plan.fps,
             done: 0,
-            count: ((f64::from(frames) * f64::from(plan.fps) / f64::from(FPS)) as u32).saturating_add(1),
+            count: count(frames, plan.fps, app.is_legacy()),
             shown: None,
             before: Some((app.studio.project.clone(), app.studio.frame())),
         })
@@ -439,9 +478,9 @@ impl Export {
         if self.done == 0 {
             return t!("Запись…").to_owned();
         }
-        let at = |done: u32| self.from + (f64::from(done) * f64::from(FPS) / f64::from(self.fps)) as u32;
+        let at = self.from + reached(self.done, self.count, self.fps);
         // Пробел впереди — тоже от MMD.
-        format!(" {}", t!("записывается кадр {} (до кадра {})", at(self.done), at(self.count - 1)))
+        format!(" {}", t!("записывается кадр {} (до кадра {})", at, self.to))
     }
 
     /// Окно записи MMD: в нём ровно тот кадр, что пишется, точка в точку. Истина — просят остановить.
@@ -467,17 +506,26 @@ impl Export {
     }
 
     /// Звук одного кадра видео.
-    fn heard(&self) -> Vec<i16> {
-        let Some((wave, rate)) = &self.sound else { return Vec::new() };
-        let place = |frame: u32| (f64::from(frame) * f64::from(*rate) / f64::from(self.fps)) as u64;
+    fn heard(&self) -> Vec<u8> {
+        let Some(track) = &self.sound else { return Vec::new() };
+        let rate = track.pcm().rate();
+        let place = |frame: u32| (f64::from(frame) * f64::from(rate) / f64::from(self.fps)) as u64;
         let start = f64::from(self.from) / f64::from(FPS);
+        let wave = match track {
+            Track::Mixed(wave, _) => wave,
+            Track::Own(original) => {
+                let skipped = (start * f64::from(rate)) as u64;
+                return original.part(skipped + place(self.done), skipped + place(self.done + 1));
+            }
+        };
         (place(self.done)..place(self.done + 1))
             .flat_map(|i| {
-                let at = (start + i as f64 / f64::from(*rate)) * f64::from(wave.rate);
+                let at = (start + i as f64 / f64::from(rate)) * f64::from(wave.rate);
                 let (index, part) = (at as usize, at.fract() as f32);
                 let [a, b] = [index, index + 1].map(|k| wave.samples.get(k).copied().unwrap_or_default());
                 [0, 1].map(|c| ((a[c] + (b[c] - a[c]) * part).clamp(-1.0, 1.0) * 32767.0) as i16)
             })
+            .flat_map(i16::to_le_bytes)
             .collect()
     }
 }
@@ -490,14 +538,7 @@ fn stops() -> bool {
 
 /// Записать AVI, отдавая кадры кодеку Windows.
 #[cfg(windows)]
-fn squeeze(
-    path: &Path,
-    size: [u32; 2],
-    codec: &Codec,
-    fps: f32,
-    sound: Option<(u32, u16)>,
-    receive: &Receiver<Piece>,
-) -> Result<(), String> {
+fn squeeze(path: &Path, size: [u32; 2], codec: &Codec, fps: f32, sound: Option<Pcm>, receive: &Receiver<Piece>) -> Result<(), String> {
     let encoder = sabi_avi::codec::Encoder::new(&codec.name, &codec.state, size, fps).map_err(|e| format!("{}: {e:?}", codec.name))?;
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let file = std::io::BufWriter::with_capacity(1 << 20, file);
@@ -514,7 +555,7 @@ fn squeeze(
 }
 
 #[cfg(not(windows))]
-fn squeeze(_: &Path, _: [u32; 2], codec: &Codec, _: f32, _: Option<(u32, u16)>, _: &Receiver<Piece>) -> Result<(), String> {
+fn squeeze(_: &Path, _: [u32; 2], codec: &Codec, _: f32, _: Option<Pcm>, _: &Receiver<Piece>) -> Result<(), String> {
     Err(codec.name.clone())
 }
 
@@ -524,14 +565,14 @@ fn write(
     format: Format,
     fps: f32,
     bits: u32,
-    sound: Option<(u32, u16)>,
+    sound: Option<Pcm>,
     receive: &Receiver<Piece>,
 ) -> Result<(), String> {
     if format == Format::Mp4 {
-        let mut out = Mp4::create(path, size, fps, bits, sound)?;
+        let mut out = Mp4::create(path, size, fps, bits, sound.map(|s| (s.rate(), 2)))?;
         for (image, heard) in receive {
             out.frame(&image)?;
-            out.sound(&heard)?;
+            out.sound(&heard.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect::<Vec<_>>())?;
         }
         return out.finish();
     }
@@ -573,8 +614,10 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     let mut failed = None;
     while !cancelled && failed.is_none() && export.done < export.count && began.elapsed().as_millis() < 60 {
         let frame = export.from as f32 + export.done as f32 * FPS / export.fps;
-        let staging = if export.done == 0 { Staging::Jump } else { Staging::Advance(1.0 / export.fps) };
-        app.stand(frame, staging);
+        let first = export.done == 0;
+        // С кадра, на котором стоим, волосы и одежда в MMD движутся дальше.
+        let jump = first && (!legacy || app.jump || frame != app.studio.frame());
+        app.stand(frame, if jump { Staging::Jump } else { Staging::Advance(1.0 / export.fps) }, first);
         app.film(true);
         let heard = export.heard();
         match self::frame(app, &export.target, false) {
@@ -627,11 +670,31 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// MMD пишет, пока не кончится последний кадр отрезка.
+    #[test]
+    fn the_last_frame_is_filmed_whole_in_the_old_look() {
+        for (frames, fps, classic, modern) in
+            [(300, 30.0, 301, 301), (300, 15.0, 151, 151), (300, 60.0, 602, 601), (301, 24.0, 242, 241), (300, 29.97, 301, 300)]
+        {
+            assert_eq!((count(frames, fps, true), count(frames, fps, false)), (classic, modern), "{frames} {fps}");
+        }
+    }
+
+    /// В названии окна стоит кадр, который уже записан, а не следующий.
+    #[test]
+    fn the_title_names_the_frame_just_written() {
+        let named = |done, fps| reached(done, count(300, fps, true), fps);
+        assert_eq!([1, 2, 301, 302].map(|done| named(done, 30.0)), [0, 1, 300, 300]);
+        assert_eq!([1, 2, 3, 602].map(|done| named(done, 60.0)), [0, 0, 1, 300]);
+        assert_eq!([1, 2].map(|done| named(done, 15.0)), [0, 2]);
+    }
+
     /// Кодеком Windows записано — проигрывателем Windows прочитано.
+    #[cfg(windows)]
     #[test]
     fn a_film_squeezed_by_a_codec_plays() {
         let name = "MJPEG Compressor".to_owned();
@@ -642,10 +705,10 @@ mod tests {
         let (send, receive) = sync_channel::<Piece>(8);
         for i in 0..6u8 {
             let image = image::RgbaImage::from_pixel(64, 48, image::Rgba([200, i * 10, 30, 255]));
-            send.send((image, vec![0; 3200])).unwrap();
+            send.send((image, vec![0; 6400])).unwrap();
         }
         drop(send);
-        squeeze(&path, [64, 48], &Codec { name, state: Vec::new() }, 30.0, Some((48_000, 2)), &receive).unwrap();
+        squeeze(&path, [64, 48], &Codec { name, state: Vec::new() }, 30.0, Some((48_000, 2).into()), &receive).unwrap();
         let mut film = crate::media::Movie::open(&path).unwrap();
         assert_eq!(film.size(), (64, 48));
         let [r, _, b, _] = film.frame(0.0).unwrap().get_pixel(30, 20).0;

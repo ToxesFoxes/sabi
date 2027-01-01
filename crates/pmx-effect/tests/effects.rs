@@ -738,10 +738,23 @@ fn only_listed_techniques_are_used() {
     .into_iter()
     .enumerate()
     {
-        let effect = stand.engine.load(&stand.write(&format!("{i}.fx"), &colored(list, ""))).unwrap();
+        let effect = stand.engine.load(&stand.write(&format!("{i}.fx"), &colored(list, "Pass=P;"))).unwrap();
         let warned = effect.story.contains("Warning: unknown technique name: None  (parameter: S)\n");
         assert_eq!(warned, i == 1, "{}", effect.story);
         assert_eq!(at(&stand.draw(Paint::One(effect), None, |_| ()), 100, 100), wanted, "{list}");
+    }
+}
+
+/// Сценарий техники, в котором выполнять нечего, не рисует ничего, а техника без сценария рисует все проходы.
+#[test]
+fn an_empty_script_of_a_technique_draws_nothing() {
+    let Some(mut stand) = Stand::new("empty") else { return };
+    for (i, script) in ["Pass=P;", "", "Sing=Song;"].into_iter().enumerate() {
+        let effect = stand.engine.load(&stand.write(&format!("{i}.fx"), &colored("", script))).unwrap();
+        let picture = stand.draw(Paint::One(effect), None, |_| ());
+        let wanted = if i == 0 { [255, 0, 0] } else { at(&picture, 2, 2) };
+        assert_eq!(at(&picture, 100, 100), wanted, "{script}");
+        assert_ne!(at(&picture, 2, 2), [255, 0, 0]);
     }
 }
 

@@ -61,6 +61,10 @@ struct Figure {
     wired: bool,
     /// Материалы с текстурой `screen.bmp`: на ней может быть виден сам кадр.
     screens: Vec<usize>,
+    /// Они же по правилам нового вида и прежнего.
+    rules: [Vec<usize>; 2],
+    /// Правила сменились, а на текстурах ещё то, что было.
+    stale: bool,
     /// Что на ней сейчас, если не файл.
     seen: Option<wgpu::TextureView>,
     /// Материалы, какими их записали в последний раз.
@@ -140,6 +144,8 @@ pub struct Cast {
     grid: Option<(bool, LineSet)>,
     /// Прошлый кадр для текстур `screen.bmp`.
     screen: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// По каким правилам узнаются эти текстуры: прежнего ли вида.
+    classic: bool,
 }
 
 impl Cast {
@@ -154,14 +160,18 @@ impl Cast {
         let (vertices, paint) = self.figures.get(&id).map_or((0, 0), |f| (f.vertices + 1, f.paint + 1));
         let mut plain = describe_materials(&ready.asset.pmx);
         as_in_mmd(&ready.asset, &mut plain);
-        let screens = plain.iter().enumerate().filter(|(_, m)| is_screen(&ready.asset.pmx, m.texture)).map(|(i, _)| i).collect();
+        let usual: Vec<usize> = plain.iter().enumerate().filter(|(_, m)| is_screen(&ready.asset.pmx, m.texture)).map(|(i, _)| i).collect();
+        let classic = if ready.asset.is_accessory() { ready.asset.screens.clone() } else { usual.clone() };
+        let rules = [usual, classic];
         let figure = Figure {
             asset: ready.asset.clone(),
             gpu,
             light,
             painted: plain.clone(),
             plain,
-            screens,
+            screens: rules[usize::from(self.classic)].clone(),
+            rules,
+            stale: false,
             seen: None,
             written: None,
             fresh: false,
@@ -214,6 +224,13 @@ impl Cast {
         stage: &Stage,
         shown: Shown,
     ) {
+        if std::mem::replace(&mut self.classic, shown.classic) != shown.classic {
+            for figure in self.figures.values_mut() {
+                let screens = figure.rules[usize::from(shown.classic)].clone();
+                figure.stale |= figure.screens != screens;
+                figure.screens = screens;
+            }
+        }
         let edge_color = project.settings.edge_color.map(|c| f32::from(c) / 255.0);
         for model in &project.models {
             let (Some(figure), Some(pose)) = (self.figures.get_mut(&model.id), stage.pose(model.id)) else { continue };
@@ -470,7 +487,7 @@ impl Figure {
 
     /// Показать на текстурах `screen.bmp` эту картинку, а без неё — сам файл.
     fn reflect(&mut self, device: &wgpu::Device, renderer: &Renderer, view: Option<&wgpu::TextureView>) {
-        if self.screens.is_empty() || self.seen.as_ref() == view {
+        if !std::mem::take(&mut self.stale) && (self.screens.is_empty() || self.seen.as_ref() == view) {
             return;
         }
         let mut materials = self.painted.clone();

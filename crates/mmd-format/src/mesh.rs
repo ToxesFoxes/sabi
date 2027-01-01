@@ -14,6 +14,8 @@ pub(crate) struct MeshMaterial {
     pub ambient: [f32; 3],
     pub texture: String,
     pub sphere: String,
+    /// На текстуре аксессуара MMD показывает экран.
+    pub screen: bool,
 }
 
 /// Сетка в осях PMX: X вправо, Y вверх, Z от зрителя, развёртка сверху вниз.
