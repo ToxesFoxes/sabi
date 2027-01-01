@@ -17,6 +17,7 @@ use pmx_render::{Lens, RenderTarget};
 use crate::app::App;
 use crate::hand::{self, Part};
 use crate::rig::Rig;
+use crate::settings::Place;
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +116,8 @@ pub struct View {
     drag: Option<Drag>,
     /// Рамка выбора прежнего вида: точка, где нажали.
     frame: Option<Pos2>,
+    /// Открытое отдельное окно прежнего вида: где оно открылось и где стоит теперь.
+    apart: Option<[Place; 2]>,
     /// Кадр, запомненный кнопкой «set».
     pub mark: u32,
     /// Где в прошлый раз стоял вид: место картинки в окне и объектив.
@@ -231,6 +234,10 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect, slot: usize) {
     let response = ui.interact(area, view_id(slot), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, t!("3D-вид")));
     let lens = crate::cast::lens(&app.stage, &app.studio.project, rect.width() / rect.height());
+    // Кость, которую не сдвинуть, MMD сам переводит на «вращать».
+    if app.is_legacy() && app.view.tool == Tool::Move && able(app) == (true, false) {
+        app.view.tool = Tool::Rotate;
+    }
     if app.play.is_none() || app.studio.target != Target::Stage {
         mouse(app, ui, &response, rect, &lens);
     }
@@ -302,9 +309,32 @@ fn handle(app: &App) -> Option<Handle> {
         at: global.w_axis.truncate(),
         axes: if app.view.local { turn * own } else { Mat3::IDENTITY },
         own: if app.view.local { own } else { Mat3::IDENTITY },
-        turns: bone.flags.contains(BoneFlags::ROTATABLE),
-        moves: bone.flags.contains(BoneFlags::MOVABLE),
+        // Рукоятки MMD работают с любой костью: негодную не даёт взять кнопка.
+        turns: app.is_legacy() || bone.flags.contains(BoneFlags::ROTATABLE),
+        moves: app.is_legacy() || bone.flags.contains(BoneFlags::MOVABLE),
     })
+}
+
+/// Можно ли в прежнем виде вращать и двигать: от этого зависят кнопки и значки в углу. Если кроме активной выбраны
+/// другие кости, MMD разрешает и то и другое, только когда активная двигается, а среди других есть IK.
+pub fn able(app: &App) -> (bool, bool) {
+    if app.studio.target == Target::Stage {
+        return (true, true);
+    }
+    if app.play.is_some() {
+        return (false, false);
+    }
+    if Rig::opened(app).is_some() {
+        return (true, true);
+    }
+    let Some(m) = app.studio.model().filter(|m| m.selected.get(m.active) == Some(&true)) else { return (false, false) };
+    let mut others = m.selected_bones().filter(|b| *b != m.active).peekable();
+    let moves = m.asset.is_movable(m.active);
+    if others.peek().is_none() {
+        return (true, moves);
+    }
+    let both = moves && others.any(|b| m.asset.bone_flag(b, BoneFlags::IK));
+    (both, both)
 }
 
 /// Кольцо вокруг оси на экране: точка за точкой.
@@ -350,9 +380,13 @@ fn corner_words(rect: Rect, k: f32) -> Rect {
     Rect::from_center_size(rect.max - vec2(75.0, 107.0) * k, vec2(80.0, 24.0) * k)
 }
 
-/// Значок в углу картинки под указателем.
+/// Значок в углу картинки под указателем. Серого в прежнем виде для мыши нет.
 fn corner_at(app: &App, rect: Rect, at: Pos2) -> Option<Drag> {
-    let all = [true, false].into_iter().flat_map(|turns| (0..3).map(move |axis| (turns, axis)));
+    let (turning, moving) = if app.is_legacy() { able(app) } else { (true, true) };
+    let all = [(true, turning), (false, moving)]
+        .into_iter()
+        .filter(|(_, live)| *live)
+        .flat_map(|(turns, _)| (0..3).map(move |axis| (turns, axis)));
     all.into_iter()
         .find(|(turns, axis)| corner(rect, grade(app, rect), *turns, *axis).contains(at))
         .map(|(turns, axis)| Drag::Corner(turns, axis))
@@ -504,8 +538,21 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             None => touch_camera(app),
         }
     }
+    // Пока модель играет, в прежнем виде мышь двигает только камеру.
+    let still = !app.is_legacy() || app.play.is_none();
+    if !still && !matches!(app.view.drag, Some(Drag::Turn | Drag::Pan | Drag::Zoom)) {
+        app.view.drag = None;
+    }
     if app.is_legacy() {
         touch_bones(app, ui, response, rect, lens);
+        if still && response.contains_pointer() && pointer.is_some_and(|at| is_hot(app, rect, lens, at)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Строку камеры подсвечивает и правая кнопка, которую просто держат.
+        let held = ui.input(|i| i.pointer.secondary_down() && !i.pointer.secondary_pressed());
+        if held && !app.view.accessory && response.is_pointer_button_down_on() {
+            touch_camera(app);
+        }
     }
     if response.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
@@ -522,27 +569,19 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         } else if response.dragged_by(PointerButton::Middle) {
             Some(Drag::Pan)
         } else {
-            grab(app, rect, lens, origin)
+            still.then(|| grab(app, rect, lens, origin)).flatten()
         };
         // Значки в углу правят открытое окно тел, а не проект.
         let rig = Rig::opened(app).is_some() && matches!(drag, Some(Drag::Corner(..)));
         if !rig && matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
             app.studio.checkpoint();
         }
-        if matches!(drag, Some(Drag::Corner(..))) {
-            app.view.anchor = sabi_ui::native::tug(None).map(|t| t.0);
-        }
         app.view.drag = drag;
     }
     if response.dragged()
         && let Some(Drag::Corner(turns, axis)) = app.view.drag
     {
-        // Указатель прячется и стоит на значке: край экрана тянуть не мешает.
-        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-        let by = match sabi_ui::native::tug(app.view.anchor) {
-            Some((_, by)) if !response.drag_started() => by.1 / ui.ctx().pixels_per_point(),
-            _ => delta.y,
-        };
+        let by = tow(app, response, delta).y;
         if by != 0.0 {
             match Rig::opened_mut(app) {
                 Some(rig) => rig.pull(turns, axis, by, modifiers.shift),
@@ -621,7 +660,9 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         && let Some(at) = response.interact_pointer_pos()
     {
         if corner_words(rect, grade(app, rect)).contains(at) {
-            next_axes(app);
+            if still {
+                next_axes(app);
+            }
         } else if !app.is_legacy() {
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
         }
@@ -636,16 +677,62 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         };
         if app.play.is_none() {
             app.run(command, &ui.ctx().clone());
+            if command == Command::ToolSelect
+                && let Some(at) = pointer
+            {
+                throw(app, ui.ctx(), rect, at);
+            }
         }
     }
-    // В окне прежнего вида колесо слушают все панели справа от разделителя.
-    if response.hovered() && !(app.is_legacy() && response.id == view_id(0) && !app.view.full_screen) {
+    // В окнах прежнего вида колесо слушают и панели вокруг картинки.
+    if response.hovered() && (!app.is_legacy() || response.id == view_id(0) && app.view.full_screen) {
         wheel(app, ui);
     }
 }
 
-/// Колесо мыши приближает и отдаляет камеру.
+/// Двойной щелчок правой кнопкой в MMD ещё и переносит указатель: без «выбора» — к значкам в углу, а от них,
+/// когда «выбор» включился, — к шкале главного окна.
+fn throw(app: &App, ctx: &egui::Context, rect: Rect, at: Pos2) {
+    let k = grade(app, rect);
+    let (window, to) = if app.view.tool == Tool::Off {
+        (ctx.viewport_id(), rect.max - vec2(110.0, 65.0) * k)
+    } else if Rect::from_min_max(rect.max - vec2(127.0, 80.0) * k, rect.max).contains(at) {
+        (egui::ViewportId::ROOT, pos2(40.0, 150.0 + crate::legacy::MENU))
+    } else {
+        return;
+    };
+    ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Focus);
+    ctx.send_viewport_cmd_to(window, egui::ViewportCommand::CursorPosition(to));
+}
+
+/// Прежний вид: над этим местом картинки указатель — рука.
+fn is_hot(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> bool {
+    corner_at(app, rect, at).is_some()
+        || corner_words(rect, grade(app, rect)).contains(at)
+        || handle(app).is_some_and(|h| part_at(app, &h, lens, rect, at).is_some())
+}
+
+/// Путь мыши, пока тянут значок: указатель спрятан и стоит на месте, и край экрана тянуть не мешает.
+/// `moved` — путь, который видит сам egui.
+pub fn tow(app: &mut App, response: &egui::Response, moved: Vec2) -> Vec2 {
+    response.ctx.set_cursor_icon(egui::CursorIcon::None);
+    if response.drag_started() {
+        app.view.anchor = sabi_ui::native::tug(None).map(|t| t.0);
+        return moved;
+    }
+    sabi_ui::native::tug(app.view.anchor).map_or(moved, |(_, (x, y))| vec2(x, y) / response.ctx.pixels_per_point())
+}
+
+/// Колесо мыши приближает и отдаляет камеру, а прежний вид ещё и подсвечивает её строку — и тогда, когда
+/// правится модель.
 pub fn wheel(app: &mut App, ui: &Ui) {
+    if zoom(app, ui) {
+        app.studio.touch_row(Channel::Camera);
+    }
+}
+
+/// То же без подсветки: так отвечает отдельное окно.
+pub fn zoom(app: &mut App, ui: &Ui) -> bool {
     {
         let steps: f32 = ui.input(|i| {
             let step = |e: &Event| {
@@ -661,9 +748,8 @@ pub fn wheel(app: &mut App, ui: &Ui) {
             let modern = app.settings.look == crate::settings::Look::Modern;
             let c = &mut app.studio.project.camera_now;
             c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 };
-            // Колесо подсвечивает камеру и тогда, когда правится модель.
-            app.studio.touch_row(Channel::Camera);
         }
+        steps != 0.0
     }
 }
 
@@ -977,6 +1063,10 @@ fn classic_skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens)
     let all: Vec<(BoneHandle, Pos2)> = classic_handles(app).into_iter().filter_map(|h| Some((h, spot(lens, rect, h.head)?))).collect();
     let is_active = |h: &BoneHandle| h.selected && h.bone == m.active;
     let flag = |h: &BoneHandle, flag| m.asset.bone_flag(h.bone, flag);
+    let bones = &m.asset.pmx.bones;
+    // Включённые IK и то, звено ли кость хоть одного из данных.
+    let working: Vec<usize> = m.asset.ik.iter().zip(&m.now.show.ik).filter(|(_, on)| **on).map(|(ik, _)| *ik).collect();
+    let linked = |iks: &[usize], bone: usize| iks.iter().any(|ik| bones[*ik].ik.links.iter().any(|l| l.bone == bone as i32));
     let tail = |h: &BoneHandle| {
         // У кости с заданной осью линий нет, а хвост в первой кости MMD считает отсутствующим.
         let none = h.kind == BoneKind::Twist || flag(h, BoneFlags::TAIL_IS_BONE) && m.asset.pmx.bones[h.bone].tail_bone == 0;
@@ -987,11 +1077,18 @@ fn classic_skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens)
             _ if is_active(h) => Color32::from_rgb(255, 0, 0),
             _ if h.selected => Color32::from_rgb(200, 0, 0),
             _ if h.moved => Color32::from_rgb(100, 255, 100),
-            BoneKind::IkChain => Color32::from_rgb(255, 155, 0),
+            BoneKind::IkChain if linked(&working, h.bone) => Color32::from_rgb(255, 155, 0),
             _ => Color32::from_rgb(100, 100, 230),
         };
         if let Some(tail) = tail(h) {
             tail_lines(painter, *head, tail, k, color);
+        }
+    }
+    // От каждого включённого IK к кости, которую он тянет, идёт чёрная линия.
+    for ik in working.iter().filter(|_| picking) {
+        let place = |bone: usize| all.iter().find(|(h, _)| h.bone == bone).map(|(_, at)| *at);
+        if let (Some(from), Some(to)) = (place(*ik), usize::try_from(bones[*ik].ik.target).ok().and_then(place)) {
+            painter.line_segment([from, to], Stroke::new(1.0, Color32::BLACK));
         }
     }
     let active = all.iter().find(|(h, _)| is_active(h));
@@ -1001,10 +1098,15 @@ fn classic_skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens)
         tail_lines(painter, *head, tail, k, Color32::from_rgb(255, 50, 50));
     }
     let sign = |h: &BoneHandle, head: Pos2, own: Color32| {
-        let rim = matches!(h.kind, BoneKind::Ik | BoneKind::IkChain).then_some(orange);
-        // Звено IK с заданной осью — крест в оранжевом ободе.
-        let crossed = h.kind == BoneKind::IkChain && flag(h, BoneFlags::FIXED_AXIS);
-        mark(painter, head, k, if crossed { BoneKind::Twist } else { h.kind }, own, rim, (if is_active(h) { 3.0 } else { 2.0 }, 8.0));
+        let kind = match h.kind {
+            // Кость, которую IK тянет к цели, у MMD обычная.
+            BoneKind::IkChain if !linked(&m.asset.ik, h.bone) => BoneKind::Rotate,
+            // Звено IK с заданной осью — крест в оранжевом ободе.
+            BoneKind::IkChain if flag(h, BoneFlags::FIXED_AXIS) => BoneKind::Twist,
+            kind => kind,
+        };
+        let rim = (h.kind == BoneKind::Ik || h.kind == BoneKind::IkChain && kind != BoneKind::Rotate).then_some(orange);
+        mark(painter, head, k, kind, own, rim, (if is_active(h) { 3.0 } else { 2.0 }, 8.0));
     };
     for (h, head) in all.iter().filter(|(h, _)| !is_active(h)) {
         let shown = if picking { !led_by_physics(app, h.bone) } else { h.selected && m.asset.is_movable(h.bone) };
@@ -1035,13 +1137,7 @@ fn axes(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: Op
         drag => drag,
     };
     let live = match sign {
-        Some(Drag::Corner(turns, _)) => {
-            if turns {
-                h.turns
-            } else {
-                h.moves
-            }
-        }
+        Some(Drag::Corner(..)) => true,
         // MMD показывает оси и тогда, когда тянут правую стрелку рукоятки сдвига.
         Some(Drag::Hand(Part::Right)) => true,
         _ => false,
@@ -1132,8 +1228,8 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     );
     let bone = handle(app);
     let stage = app.studio.target == Target::Stage;
-    for turns in [true, false].into_iter().filter(|_| !modern) {
-        let able = stage || bone.as_ref().is_some_and(|h| if turns { h.turns } else { h.moves });
+    let (turning, moving) = able(app);
+    for (turns, able) in [(true, turning), (false, moving)].into_iter().filter(|_| !modern) {
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
             let place = corner(rect, k, turns, axis);
             let hot = pointer.is_some_and(|p| place.contains(p)) || app.view.drag == Some(Drag::Corner(turns, axis));
@@ -1378,7 +1474,7 @@ pub fn full_screen(app: &mut App, ui: &mut Ui) {
 /// Отдельное окно с картинкой: например, на втором экране.
 pub fn separate(app: &mut App, ctx: &egui::Context) {
     if !app.view.separate {
-        return;
+        return keep_apart(app);
     }
     let level = if app.view.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
     let size = app.studio.project.settings.size.map(|v| v as f32);
@@ -1386,13 +1482,55 @@ pub fn separate(app: &mut App, ctx: &egui::Context) {
         .with_title(if app.is_legacy() { crate::app::APP_NAME.to_owned() } else { t!("{}: картинка", crate::app::APP_NAME) })
         .with_inner_size(size)
         .with_window_level(level);
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("отдельное окно"), builder, |ui, _| {
+    let legacy = app.is_legacy();
+    let builder = if legacy { reopened(app, builder) } else { builder };
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("отдельное окно"), builder, |ui, class| {
         let area = ui.max_rect();
-        show(app, ui, area, 1);
+        if legacy {
+            if class == egui::ViewportClass::Immediate {
+                listen(app, ui.ctx());
+            }
+            crate::legacy::apart(app, ui);
+        } else {
+            show(app, ui, area, 1);
+        }
         if ui.input(|i| i.viewport().close_requested()) {
             app.view.separate = false;
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
     });
+}
+
+/// Отдельное окно MMD открывается там, где его закрыли. Просят об этом каждый кадр об одном и том же, иначе
+/// окно не дало бы себя сдвинуть.
+fn reopened(app: &mut App, builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    let first = Place { at: [92.0, 69.0], size: [770.0, 480.0], maximized: false };
+    let last = app.settings.apart.unwrap_or(first);
+    let [opened, _] = *app.view.apart.get_or_insert([last; 2]);
+    let builder = builder.with_inner_size(opened.size).with_maximized(opened.maximized);
+    if sabi_ui::native::is_on_screen(opened.at, opened.size[0]) { builder.with_position(opened.at) } else { builder }
+}
+
+/// Запомнить, где стоит или стояло отдельное окно.
+pub fn keep_apart(app: &mut App) {
+    if let Some([_, now]) = app.view.apart.take() {
+        app.settings.apart = Some(now);
+    }
+}
+
+/// Отдельное окно слушает те же клавиши и брошенные файлы, что и главное.
+fn listen(app: &mut App, ctx: &egui::Context) {
+    crate::app::leave_buttons(ctx);
+    app.pressed_outside |= ctx.input(|i| i.pointer.any_down());
+    app.drops(ctx);
+    app.walk_fields(ctx);
+    app.keys(ctx);
+    sabi_ui::pane::hold(ctx, app.dialogs.iter().any(|d| d.waits(true)));
+    if let Some([_, now]) = &mut app.view.apart
+        && let Some(place) = ctx.input(|i| Place::of(i.viewport(), Some(*now)))
+    {
+        *now = place;
+    }
 }
 
 #[cfg(test)]

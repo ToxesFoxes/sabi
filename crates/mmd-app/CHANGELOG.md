@@ -54,6 +54,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The mouse chooses bones of the old look as in MikuMikuDance: only with "select", at the press, bones in one place go by their number, and Shift flips all of them. The box is blue, selects while it is dragged, takes bones moved by physics too, and an empty one leaves no active bone.
 - Turning by the handle or the corner signs turns only the active bone; the other chosen movable and IK bones go round it. A chosen child of a chosen bone is no longer moved twice.
 - Marks of the old look tell apart the active, chosen and unregistered (green) bones. With "rotate" and "move" only the bones that will follow are shown, the active one with its line, and they stay in sight while the camera turns. Pointing at a corner sign shows the three axes of the bone.
+- The separate picture window takes the whole picture area with its buttons and number fields, and the timeline fills the main window. It opens where it was closed, answers the same keys and dropped files, and the wheel works anywhere in it.
+- The signs in the corner and the "rotate" and "move" buttons are grey when MikuMikuDance does not let the chosen bones be turned or moved; a playing model leaves the mouse only the camera.
+- A black line joins every working IK to its bone, the pointer is a hand over everything that can be dragged, and it hides while the magnifier and the arrows are dragged. These two signs are visible again.
+- The axes of the grid are longer than the grid itself, as in MikuMikuDance.
 
 ## 0.1.1 — 2026-12-30
 

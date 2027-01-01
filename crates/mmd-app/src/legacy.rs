@@ -14,10 +14,13 @@ use crate::theme;
 use crate::timeline::{self, Look};
 use crate::widgets::{Classic, classic, shade};
 
+/// Высота полосы меню. У MMD она не входит в место окна, у нас — входит.
+pub(crate) const MENU: f32 = 20.0;
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::top("меню")
         .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin { left: 3, right: 5, top: 0, bottom: 0 }))
-        .exact_size(20.0)
+        .exact_size(MENU)
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 18.0;
@@ -167,7 +170,13 @@ fn items(app: &mut App, ui: &mut Ui, list: &[Item]) {
 
 /// Кнопка, за которой стоит команда.
 fn press(app: &mut App, c: &mut Classic, rect: Rect, text: &str, command: C) {
-    let (on, enabled) = (app.checked(command) == Some(true), app.enabled(command));
+    // Серыми эти кнопки бывают из-за выбранных костей, а клавиши MMD на это не смотрят.
+    let able = match command {
+        C::ToolRotate => crate::view::able(app).0,
+        C::ToolMove => crate::view::able(app).1,
+        _ => true,
+    };
+    let (on, enabled) = (app.checked(command) == Some(true), able && app.enabled(command));
     if c.button(rect, text, on, enabled).clicked() {
         app.press(command, &c.ui.ctx().clone());
     }
@@ -186,11 +195,29 @@ fn share(split: f32, w: f32) -> f32 {
     }
 }
 
+fn colors(app: &App) -> Colors {
+    Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors })
+}
+
+/// Отдельное окно: картинка со всеми своими полосами. Колесо приближает камеру над любым его местом.
+pub(crate) fn apart(app: &mut App, ui: &mut Ui) {
+    let area = ui.max_rect();
+    let mut c = classic(ui, area.min, colors(app));
+    (c.mmd, c.middle, c.locked) = (true, true, app.play.is_some());
+    scene(app, &mut c, 0.0, area.width(), area.height(), 1);
+    ui.expand_to_include_rect(area);
+    if ui.rect_contains_pointer(area) {
+        crate::view::zoom(app, ui);
+    }
+}
+
 fn window(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     let (w, h) = (area.width(), area.height());
-    let colors = Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors });
-    let l = (w * share(app.settings.split, w)).trunc().max(NARROWEST) - 2.0;
+    let colors = colors(app);
+    // Картинка в отдельном окне: разделитель стоит у правого края, и тянуть его нельзя.
+    let apart = app.view.separate;
+    let l = if apart { w - 3.0 } else { (w * share(app.settings.split, w)).trunc().max(NARROWEST) } - 2.0;
     let mut c = classic(ui, area.min, colors);
     // Сверху фон ровный, книзу темнеет только полоса с панелями.
     let bottom = h - 161.0;
@@ -200,18 +227,22 @@ fn window(app: &mut App, ui: &mut Ui) {
     // Разделитель: левую часть можно расширить.
     let bar = c.at(l + 2.0, 0.0, 6.0, bottom);
     c.ui.painter().rect(bar, 0.0, Color32::from_gray(220), Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
-    let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
     app.timeline.count_presses(c.ui);
-    if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged() && !app.timeline.twice) {
-        // MMD ставит край разделителя прямо под указатель и помнит не точки, а долю ширины окна.
-        app.settings.split = (at.x - area.left()).floor().max(NARROWEST).min(w - 5.0).max(1.0) / w;
+    if !apart {
+        let response = c.ui.interact(bar, egui::Id::unique("разделитель"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+        if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged() && !app.timeline.twice) {
+            // MMD ставит край разделителя прямо под указатель и помнит не точки, а долю ширины окна.
+            app.settings.split = (at.x - area.left()).floor().max(NARROWEST).min(w - 5.0).max(1.0) / w;
+        }
     }
 
     c.mmd = true;
     c.middle = true;
     c.locked = app.play.is_some();
     left(app, &mut c, l, h);
-    scene(app, &mut c, l + 11.0, w, h);
+    if !apart {
+        scene(app, &mut c, l + 11.0, w, h - 169.0, 0);
+    }
 
     curve_panel(app, &mut c, h);
     model_panel(app, &mut c, h);
@@ -376,8 +407,9 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
     press(app, c, row(c, 179.0, 181.0, 60.0), t!("растянуть"), C::Stretch);
 }
 
-fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
-    let place = c.at(x, 0.0, (w - x).max(10.0), (h - 169.0).max(80.0));
+/// Картинка и полосы вокруг неё: от `x` до `w` и от верха до `h`. `slot` — номер её места, как у `view::show`.
+fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32, slot: usize) {
+    let place = c.at(x, 0.0, (w - x).max(10.0), h.max(80.0));
     c.ui.painter().rect_filled(place, 0.0, Color32::BLACK);
     let picture =
         crate::view::fit(place.with_min_y(place.top() + 24.0).with_max_y(place.bottom() - 32.0), app.studio.project.settings.size);
@@ -389,7 +421,7 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     let steel = (Color32::from_gray(150), Color32::from_gray(98));
     shade(c.ui, top, steel);
     shade(c.ui, bottom, (Color32::from_gray(125), Color32::from_gray(200)));
-    crate::view::show(app, c.ui, picture, 0);
+    crate::view::show(app, c.ui, picture, slot);
 
     let title = if app.play.is_some() { t!("проигрывается").to_owned() } else { subject(app) };
     let room = (top.width() - 460.0).max(40.0);
@@ -439,13 +471,16 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
 /// Значок по точкам, как растровые значки MMD: цвет точки по её месту от середины.
 fn pixels(ui: &Ui, at: Pos2, color: fn(f32, f32) -> Option<Color32>) {
     let at = at.round();
+    // Отдельный прямоугольник в одну точку egui не рисует.
+    let mut mesh = egui::Mesh::default();
     for y in -10..=11 {
         for x in -10..=11 {
             if let Some(color) = color(x as f32, y as f32) {
-                ui.painter().rect_filled(Rect::from_min_size(at + vec2(x as f32, y as f32), vec2(1.0, 1.0)), 0.0, color);
+                mesh.add_colored_rect(Rect::from_min_size(at + vec2(x as f32, y as f32), vec2(1.0, 1.0)), color);
             }
         }
     }
+    ui.painter().add(mesh);
 }
 
 fn glass(x: f32, y: f32) -> Option<Color32> {
@@ -480,12 +515,14 @@ fn corner_tools(app: &mut App, c: &mut Classic, at: Pos2) {
         app.view.last.map_or(0.05, |(rect, lens)| lens.units_per_pixel(app.stage.camera_target(&app.studio.project), rect.height()));
     for (i, centre) in [at, m].into_iter().enumerate() {
         let id = egui::Id::unique(("значок камеры", i));
-        let response = c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
+        let response =
+            c.ui.interact(Rect::from_center_size(centre, vec2(22.0, 22.0)), id, Sense::drag()).on_hover_cursor(CursorIcon::PointingHand);
         if response.contains_pointer() && c.ui.input(|i| i.pointer.primary_pressed()) {
             crate::view::touch_camera(app);
         }
         if response.dragged() && !crate::view::refuses(app) {
             let (delta, keys) = c.ui.input(|i| (i.pointer.delta(), i.modifiers));
+            let delta = crate::view::tow(app, &response, delta);
             let pace = crate::view::pace(keys);
             if i == 0 {
                 app.studio.project.camera_now.distance -= delta.y * 0.1 * pace;

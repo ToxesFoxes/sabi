@@ -1435,19 +1435,9 @@ impl App {
 
     /// Запомнить, где стоит окно: развёрнутое и свёрнутое своих размеров не меняют.
     fn keep_place(&mut self, ctx: &egui::Context) {
-        let (outer, inner, maximized, small, full) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized == Some(true), v.minimized == Some(true), v.fullscreen == Some(true))
-        });
-        let (Some(outer), Some(inner)) = (outer, inner) else { return };
-        if self.headless || small || full {
-            return;
+        if !self.headless {
+            self.settings.window = ctx.input(|i| crate::settings::Place::of(i.viewport(), self.settings.window));
         }
-        let now = crate::settings::Place { at: outer.min.into(), size: inner.size().into(), maximized };
-        self.settings.window = match self.settings.window {
-            Some(old) if maximized => Some(crate::settings::Place { maximized, ..old }),
-            _ => Some(now),
-        };
     }
 
     pub(crate) fn save_settings(&mut self) {
@@ -1559,6 +1549,7 @@ impl eframe::App for App {
             // Место окна — только перед закрытием: пока его тащат, писать в файл незачем.
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.keep_place(&ctx);
+                crate::view::keep_apart(self);
             }
             self.save_settings();
         }

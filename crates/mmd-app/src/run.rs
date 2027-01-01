@@ -114,7 +114,7 @@ impl App {
             }
             After::Exit => {
                 self.leaving = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
         }
     }
@@ -598,7 +598,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Wireframe => flip(&mut app.view.wireframe),
         C::FullScreen => {
             flip(&mut app.view.full_screen);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(app.view.full_screen));
+            // Клавишу могли нажать и в отдельном окне.
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Fullscreen(app.view.full_screen));
         }
         C::FpsFree => app.studio.project.settings.fps_limit = None,
         C::Fps30 => app.studio.project.settings.fps_limit = Some(30),

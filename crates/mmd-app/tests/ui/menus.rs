@@ -28,7 +28,7 @@ fn silence(folder: &Folder) -> PathBuf {
 }
 
 /// Включить проигрывание, которое само не кончится.
-fn play(h: &mut Harness<App>) {
+pub(super) fn play(h: &mut Harness<App>) {
     h.state_mut().studio_mut().project.settings.to = 100_000;
     if !h.state().is_playing() {
         run(h, Command::Play);
@@ -37,7 +37,7 @@ fn play(h: &mut Harness<App>) {
 }
 
 /// Заменить описание модели, не трогая истории правок.
-fn remodel(h: &mut Harness<App>, change: impl FnOnce(&mut Pmx)) {
+pub(super) fn remodel(h: &mut Harness<App>, change: impl FnOnce(&mut Pmx)) {
     let model = h.state_mut().studio_mut().model_mut().unwrap();
     let mut pmx = model.asset.pmx.clone();
     change(&mut pmx);

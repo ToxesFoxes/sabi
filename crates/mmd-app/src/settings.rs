@@ -22,6 +22,20 @@ pub struct Place {
     pub maximized: bool,
 }
 
+impl Place {
+    /// Где окно теперь, если в прошлый раз оно было в `old`. Развёрнутое помнит прежний размер, а свёрнутое и
+    /// полноэкранное — всё прежнее.
+    pub(crate) fn of(window: &eframe::egui::ViewportInfo, old: Option<Self>) -> Option<Self> {
+        let (Some(outer), Some(inner)) = (window.outer_rect, window.inner_rect) else { return old };
+        if window.minimized == Some(true) || window.fullscreen == Some(true) {
+            return old;
+        }
+        let maximized = window.maximized == Some(true);
+        let now = Self { at: outer.min.into(), size: inner.size().into(), maximized };
+        Some(old.filter(|_| maximized).map_or(now, |old| Self { maximized, ..old }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -65,6 +79,8 @@ pub struct Settings {
     /// Прежний вид: открыто ли отдельное окно и стоит ли оно поверх других.
     pub separate: bool,
     pub on_top: bool,
+    /// Где отдельное окно прежнего вида стояло в последний раз.
+    pub apart: Option<Place>,
     /// Окно «Что нового в этой программе» уже показывали.
     pub welcomed: bool,
 }
@@ -100,6 +116,7 @@ impl Default for Settings {
             screen: [640, 360],
             separate: false,
             on_top: false,
+            apart: None,
             welcomed: false,
         }
     }
@@ -133,5 +150,29 @@ impl Settings {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(10);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::Place;
+    use eframe::egui::{Rect, ViewportInfo, pos2, vec2};
+
+    #[test]
+    fn a_window_remembers_its_ordinary_size() {
+        let old = Place { at: [10.0, 20.0], size: [300.0, 200.0], maximized: false };
+        let rect = Rect::from_min_size(pos2(50.0, 60.0), vec2(700.0, 400.0));
+        let window = |maximized, small| ViewportInfo {
+            outer_rect: Some(rect),
+            inner_rect: Some(rect),
+            maximized: Some(maximized),
+            minimized: Some(small),
+            ..ViewportInfo::default()
+        };
+        let moved = Place { at: [50.0, 60.0], size: [700.0, 400.0], maximized: false };
+        assert_eq!(Place::of(&window(false, false), Some(old)), Some(moved));
+        assert_eq!(Place::of(&window(true, false), Some(old)), Some(Place { maximized: true, ..old }));
+        assert_eq!(Place::of(&window(false, true), Some(old)), Some(old));
+        assert_eq!(Place::of(&ViewportInfo::default(), Some(old)), Some(old));
     }
 }
