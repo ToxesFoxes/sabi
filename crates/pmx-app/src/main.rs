@@ -33,7 +33,9 @@ fn main() -> eframe::Result {
             .with_title(APP_NAME)
             .with_inner_size(size)
             .with_min_inner_size(least)
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/sabi.png")).expect("свой значок"))
+            .with_icon(sabi_ui::emblem::at_start(|| {
+                eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/sabi.png")).expect("свой значок")
+            }))
             .with_drag_and_drop(true)
             // Служебный запуск для снимка не должен отбирать фокус у того, чем занят человек.
             .with_active(launch.screenshot.is_none()),

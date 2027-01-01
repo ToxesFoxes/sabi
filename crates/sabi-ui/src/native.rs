@@ -14,6 +14,7 @@ pub fn set_main(window: isize) {
     unsafe {
         let window = windows::Win32::Foundation::HWND(window as *mut _);
         let _ = windows::Win32::UI::Shell::SetWindowSubclass(window, Some(watching), 0x5ab2, 0);
+        crate::emblem::put_on(window);
     }
 }
 
@@ -392,7 +393,7 @@ unsafe extern "system" fn watching(
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
         GW_OWNER, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WM_KEYDOWN, WM_KEYUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
     use windows::core::w;
     if message == WM_KEYDOWN {
@@ -408,6 +409,9 @@ unsafe extern "system" fn watching(
         let held = |key: u16| u32::from(unsafe { GetKeyState(i32::from(key)) } < 0);
         let code = (w.0 as u32 & 0xFFFF) | held(VK_SHIFT.0) << 16 | held(VK_CONTROL.0) << 17 | held(VK_MENU.0) << 18;
         note_key(matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN), code);
+    }
+    if message == WM_SETTINGCHANGE && window.0 as isize == MAIN.load(Ordering::Relaxed) {
+        crate::emblem::put_on(window);
     }
     // SAFETY: имя сообщения — постоянная строка. Этим сообщением winit просит окно закрыться.
     static LAST: LazyLock<u32> = LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("Winit::DestroyMsg")) });

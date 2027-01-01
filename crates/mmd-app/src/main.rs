@@ -22,7 +22,9 @@ fn main() -> eframe::Result {
         .with_title(APP_NAME)
         .with_inner_size([1584.0, 961.0])
         .with_min_inner_size([900.0, 600.0])
-        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/sabi-dance.png")).expect("свой значок"))
+        .with_icon(sabi_ui::emblem::at_start(|| {
+            eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/sabi-dance.png")).expect("свой значок")
+        }))
         .with_drag_and_drop(true);
     // Как MMD, окно открывается там, где его закрыли.
     if let Some(place) = launch.settings.as_deref().and_then(|p| Settings::load(p).window) {

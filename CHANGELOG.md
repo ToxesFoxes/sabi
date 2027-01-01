@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- New icon: an S of two jointed bones. The taskbar button is dark, and bright when the taskbar of Windows is light.
 - Legacy look: removing and joining vertices and "Exclude" also take away materials without faces, with their soft bodies, and morphs without rows, as in PMX Editor.
 - Legacy look: export to `.pmx` follows the saving format, with the question about what PMX 2.0 cannot hold. SDEF points R0 and R1 are ordered as in PMX Editor.
 - Legacy look: numbers copied in the fields and in the 3D window are the same ones, so "Apply position" takes a copied row and "Paste vector" a copied place. Missing numbers are 0. The "Material" tick of soft bodies goes off with every new model.

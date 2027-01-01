@@ -4,6 +4,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
 ## Unreleased
 
+- New icon: a dancer with joints. The taskbar button is dark, and bright when the taskbar of Windows is light.
+
 ### Legacy look
 
 - The buttons under the timeline choose keys exactly as in MikuMikuDance: "v-sel" takes every key on the frames of the selected ones, "range-sel" clears only the rows it is about, and an empty frame field is zero. The list beside them has every bone and facial expression by name and remembers its line for each model.
