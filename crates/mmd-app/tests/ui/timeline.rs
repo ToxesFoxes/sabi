@@ -831,10 +831,11 @@ fn height(h: &Harness<App>, model: usize) -> f32 {
 }
 
 #[test]
-fn deleting_nothing_returns_to_the_keys() {
+fn deleting_nothing_changes_nothing() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("удалить ничего");
-    for (look, kept) in [(Look::Legacy, 0.0), (Look::Modern, 3.0)] {
+    // MMD при этом бросает незаписанную позу, и отменить это нельзя.
+    for look in [Look::Legacy, Look::Modern] {
         let mut h = with_two(&folder, look);
         h.state_mut().studio_mut().clear_key_selection();
         h.state_mut().studio_mut().mark_saved();
@@ -842,13 +843,12 @@ fn deleting_nothing_returns_to_the_keys() {
         (0..2).for_each(|model| lift(&mut h, model, 3.0));
         h.key_press(Key::Delete);
         (0..2).for_each(|_| h.step());
-        assert_eq!((height(&h, 0), height(&h, 1)), (kept, 3.0), "{look:?}");
-        assert!(!h.state().is_dirty(), "{look:?}: клавиша проект не помечает");
+        assert_eq!((height(&h, 0), height(&h, 1)), (3.0, 3.0), "{look:?}");
+        assert!(!h.state().is_dirty(), "{look:?}");
         if look == Look::Legacy {
-            lift(&mut h, 0, 3.0);
             click(&mut h, "удалить");
-            assert_eq!(height(&h, 0), 0.0);
-            assert!(h.state().is_dirty(), "а кнопка помечает");
+            assert_eq!(height(&h, 0), 3.0);
+            assert!(!h.state().is_dirty(), "и кнопка проект не помечает");
         }
         assert_eq!(h.state().studio().can_undo(), undo, "{look:?}: отменять нечего");
     }
@@ -879,7 +879,7 @@ fn shifting_no_bone_keys_leaves_the_pose_alone() {
 }
 
 #[test]
-fn stage_keys_pasted_reread_the_last_model() {
+fn stage_keys_pasted_leave_the_models_alone() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("вставка у сцены");
     let mut h = with_two(&folder, Look::Legacy);
@@ -892,7 +892,7 @@ fn stage_keys_pasted_reread_the_last_model() {
     run(&mut h, Command::DeleteKeys);
     assert_eq!((height(&h, 0), height(&h, 1)), (3.0, 3.0), "удаление у сцены моделей не трогает");
     run(&mut h, Command::PasteKeys);
-    assert_eq!((height(&h, 0), height(&h, 1)), (0.0, 3.0));
+    assert_eq!((height(&h, 0), height(&h, 1)), (3.0, 3.0), "и вставка тоже");
     assert!(body(&h) < 9.0, "волосы на позу не встали: {}", body(&h));
 }
 

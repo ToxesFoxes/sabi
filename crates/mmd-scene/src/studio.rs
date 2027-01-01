@@ -202,13 +202,17 @@ impl Studio {
 
     fn remember(&mut self, snapshot: Snapshot) {
         let (classic, target) = (self.classic, snapshot.target);
+        self.push_undo(snapshot);
+        self.redo.retain(|s| classic && s.before.target != target);
+    }
+
+    fn push_undo(&mut self, snapshot: Snapshot) {
         self.undo.push_back(snapshot);
         if self.undo.len() > UNDO
             && let Some(extra) = self.extra()
         {
             self.undo.remove(extra);
         }
-        self.redo.retain(|s| classic && s.before.target != target);
     }
 
     /// Какое состояние забыть, когда их стало слишком много.
@@ -223,14 +227,25 @@ impl Studio {
     /// Перед уходом с кадра MMD запоминает позу каждой модели, у которой есть незаписанные кости: отмена
     /// вернёт и позу, и кадр.
     pub fn leave_frame(&mut self) {
-        if !self.classic {
-            return;
+        if self.classic {
+            self.poses(None).into_iter().for_each(|s| self.remember(s));
+            self.along = None;
         }
-        let posed = self.project.models.iter().filter(|m| m.now.changed.contains(&true));
-        for id in posed.map(|m| m.id).collect::<Vec<_>>() {
-            self.remember(Snapshot { target: Target::Model(id), left: true, ..self.snapshot() });
+    }
+
+    /// Незаписанные позы всех моделей, кроме `except`.
+    fn poses(&self, except: Option<Id>) -> Vec<Snapshot> {
+        let posed = self.project.models.iter().filter(|m| Some(m.id) != except && m.now.changed.contains(&true));
+        posed.map(|m| Snapshot { target: Target::Model(m.id), left: true, ..self.snapshot() }).collect()
+    }
+
+    /// Вернуться на кадр правки этой модели. MMD меняет только номер кадра, а остальную сцену оставляет на старом;
+    /// здесь на кадр встаёт всё, а незаписанные позы других моделей вернёт их отмена. Их возврат при этом не пропадает.
+    fn come_back(&mut self, id: Id, frame: f32) {
+        if self.frame != frame {
+            self.poses(Some(id)).into_iter().for_each(|s| self.push_undo(s));
+            self.seek(frame);
         }
-        self.along = None;
     }
 
     /// Изменение проекта, которое в MMD не отменяется: загрузка и удаление моделей, настройки сцены.
@@ -286,12 +301,14 @@ impl Studio {
         let (old, reading) = (snapshot.project, self.reading());
         match self.target {
             Target::Model(id) => {
+                // Правка ключей и уход с кадра возвращают и кадр, а правка позы — нет.
+                let keys = self.project.model(id).zip(old.model(id)).is_some_and(|(now, old)| !now.same_keys(old));
+                if keys || snapshot.left {
+                    self.come_back(id, snapshot.frame);
+                }
                 if let (Some(now), Some(old)) = (self.project.model_mut(id), old.model(id)) {
-                    let keys = now.put_back(old);
-                    // Правка ключей и уход с кадра возвращают и кадр, а правка позы — нет.
-                    if keys || snapshot.left {
-                        self.frame = snapshot.frame;
-                    } else if self.frame != snapshot.frame {
+                    now.put_back(old);
+                    if self.frame != snapshot.frame {
                         now.seek(self.frame, reading);
                     }
                 }
@@ -321,13 +338,16 @@ impl Studio {
     /// Возвращённая поза ложится на тот кадр, где стоим.
     fn repeat_part(&mut self, id: Id, before: &Snapshot, after: &Snapshot) {
         let reading = self.reading();
-        let (Some(now), Some(old), Some(new)) = (self.project.model_mut(id), before.project.model(id), after.project.model(id)) else {
+        let (Some(now), Some(old), Some(new)) = (self.project.model(id), before.project.model(id), after.project.model(id)) else {
             return;
         };
-        if !new.same_keys(old) || before.left {
-            if now.put_back(new) {
-                self.frame = before.frame;
-            }
+        let whole = !new.same_keys(old) || before.left;
+        if whole && !now.same_keys(new) {
+            self.come_back(id, before.frame);
+        }
+        let Some(now) = self.project.model_mut(id) else { return };
+        if whole {
+            now.put_back(new);
             now.seek(self.frame, reading);
         } else if self.frame == before.frame {
             now.put_back(new);

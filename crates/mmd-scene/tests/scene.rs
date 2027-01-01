@@ -713,6 +713,69 @@ fn undo_by_the_rules_of_mmd_returns_to_the_frame_of_the_edit() {
     assert!(near(&s, 40.0) && !changed(&s));
 }
 
+/// С кадром правки возвращается вся сцена, а не одна модель, как в MMD; незаписанная поза другой модели не теряется.
+#[test]
+fn undo_by_the_rules_of_mmd_brings_the_whole_scene_to_the_frame() {
+    for tracking in [true, false] {
+        let mut s = studio();
+        s.classic = true;
+        s.project.settings.tracking = tracking;
+        let first = s.target;
+        let second = s.add_model(asset());
+        turn(&mut s, 1, 10, 60.0);
+        for (frame, distance) in [(0, 10.0), (10, 20.0)] {
+            s.project.camera.set(frame, mmd_scene::CameraValue { distance, ..Default::default() });
+        }
+        let other = |s: &Studio| s.project.model(second).unwrap().now.bones[1].rotation.to_scaled_axis().z.to_degrees();
+        s.set_target(first);
+        s.seek(5.0);
+        pose(&mut s, 1, 40.0);
+        s.edit(|s| s.register_bones(None));
+        let there = s.project.camera_now.distance;
+        s.leave_frame();
+        s.seek(10.0);
+        for redo in [false, true] {
+            let held = s.project.camera_now.distance;
+            s.set_target(Target::Model(second));
+            pose(&mut s, 1, 15.0);
+            s.set_target(first);
+            if redo {
+                s.redo()
+            } else {
+                s.undo()
+            }
+            assert_eq!(s.at(), 5);
+            assert!((other(&s) - 30.0).abs() < 0.01, "вторая модель осталась на старом кадре: {}", other(&s));
+            assert!((degrees(&s, 1) - 40.0).abs() < 0.01);
+            assert_eq!(s.project.camera_now.distance, if tracking { there } else { held }, "камера идёт по ключам, если за ней следят");
+            // Незаписанную позу второй модели возвращает её отмена, а возврат у первой остаётся.
+            s.set_target(Target::Model(second));
+            s.undo();
+            assert_eq!(s.at(), 10);
+            assert!((other(&s) - 15.0).abs() < 0.01, "поза второй модели вернулась: {}", other(&s));
+            s.undo();
+            assert!((other(&s) - 60.0).abs() < 0.01);
+        }
+    }
+}
+
+/// Отмена на том же кадре других моделей не трогает.
+#[test]
+fn undo_on_the_same_frame_leaves_other_models_alone() {
+    let mut s = studio();
+    s.classic = true;
+    let first = s.target;
+    let second = s.add_model(asset());
+    s.set_target(first);
+    s.seek(5.0);
+    pose(&mut s, 1, 40.0);
+    s.edit(|s| s.register_bones(None));
+    s.project.model_mut(second).unwrap().now.bones[1].position.y = 3.0;
+    s.undo();
+    s.redo();
+    assert_eq!(s.project.model(second).unwrap().now.bones[1].position.y, 3.0);
+}
+
 #[test]
 fn a_pose_undone_by_the_rules_of_mmd_can_be_redone_on_another_frame() {
     let mut s = studio();
@@ -1020,6 +1083,35 @@ fn the_handle_turns_the_active_bone_and_others_go_round_it() {
     assert!(s.model().unwrap().now.bones[5].rotation.angle_between(Quat::from_rotation_x(0.5)) < 1e-3);
 }
 
+/// Чьи бы родители ни были повёрнуты, выбранные кости обходят активную как одно целое. MMD здесь ошибается.
+#[test]
+fn bones_go_round_the_active_one_under_turned_parents() {
+    for (active, other) in [(1, 3), (3, 1)] {
+        let (mut s, mut stage, id) = handled();
+        let now = &mut s.model_mut().unwrap().now;
+        now.bones[0].rotation = Quat::from_rotation_x(1.2);
+        now.bones[other].rotation = Quat::from_rotation_y(0.7);
+        stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+        let places = |stage: &Stage| {
+            let pose = stage.pose(id).unwrap();
+            [active, other].map(|b| {
+                let (_, turn, at) = pose.global[b].to_scale_rotation_translation();
+                (turn, at)
+            })
+        };
+        let [(from, centre), (other_from, other_at)] = places(&stage);
+        choose(&mut s, &[active, other]);
+        s.turn_active(stage.pose(id).unwrap(), Vec3::Z, 0.9);
+        stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+        let turn = Quat::from_rotation_z(0.9);
+        let [(to, kept), (other_to, other_now)] = places(&stage);
+        assert!((kept - centre).length() < 1e-4 && to.angle_between(turn * from) < 2e-3, "активная {active}");
+        let wanted = centre + turn * (other_at - centre);
+        assert!((other_now - wanted).length() < 1e-3, "активная {active}: {other_now} вместо {wanted}");
+        assert!(other_to.angle_between(turn * other_from) < 2e-3, "активная {active}");
+    }
+}
+
 #[test]
 fn a_child_of_a_chosen_bone_is_moved_once() {
     let (mut s, stage, id) = handled();
@@ -1162,8 +1254,11 @@ fn unused_keys_are_found_by_the_rules_of_mmd() {
         }
     }
     s.model_mut().unwrap().bones[2].each(|f, _| f == 10, |k| k.value.physics_off = true);
+    assert_eq!(s.delete_unused_keys(), 0);
+    assert_eq!(frames(&s, 2), [0, 5, 10, 15, 20], "ключи вокруг смены физики нужны");
+    s.model_mut().unwrap().bones[2].each(|_, _| true, |k| k.value.physics_off = false);
     assert_eq!(s.delete_unused_keys(), 3);
-    assert_eq!(frames(&s, 2), [0, 20], "последний ключ остаётся, а физика не в счёт");
+    assert_eq!(frames(&s, 2), [0, 20], "последний ключ остаётся");
     assert_eq!(frames(&s, 4), [0, 5, 10, 15, 20], "конец IK не трогается");
 }
 
@@ -1583,15 +1678,15 @@ fn a_show_key_of_a_motion_starts_afresh() {
     }
 }
 
-/// Непрозрачность в проекте — целые проценты: прежний вид, как MMD, отбрасывает дробь, новый округляет.
+/// Непрозрачность в проекте — целые проценты. MMD отбрасывает дробь и теряет процент при каждом сохранении.
 #[test]
-fn opacity_is_cut_to_whole_percents() {
+fn opacity_is_rounded_to_whole_percents() {
     let mut s = Studio::new();
     let id = s.project.add_accessory(asset());
-    let look = |project: &Project, classic| project.to_pmm_with(0, Target::Stage, &Path::to_owned, classic).accessories[0].now.look;
-    for (opacity, cut, round) in [(0.557, 55, 56), (1.0, 100, 100), (0.0, 0, 0), (0.999, 99, 100)] {
+    let look = |project: &Project| project.to_pmm(0, Target::Stage).accessories[0].now.look;
+    for (opacity, percent) in [(0.557, 56), (1.0, 100), (0.0, 0), (0.999, 100)] {
         s.project.accessory_mut(id).unwrap().now.opacity = opacity;
-        assert_eq!([true, false].map(|c| look(&s.project, c)), [cut, round].map(|p| (100 - p) << 1 | 1), "{opacity}");
+        assert_eq!(look(&s.project), (100 - percent) << 1 | 1, "{opacity}");
     }
     let folder = std::env::temp_dir().join(format!("sabi-opacity-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -1600,16 +1695,13 @@ fn opacity_is_cut_to_whole_percents() {
     let mut s = Studio::new();
     s.project.add_accessory(Asset::load(&file).unwrap());
     let mut pmm = s.project.to_pmm(0, Target::Stage);
-    let mut lost = |classic| {
-        let changed = |n: &u8| {
-            pmm.accessories[0].now.look = n << 1;
-            let project = Project::from_pmm(&pmm, None, &mut |_| Resolution::Cancel).unwrap().project;
-            look(&project, classic) != n << 1
-        };
-        (0..=100u8).filter(changed).collect::<Vec<_>>()
+    let changed = |n: &u8| {
+        pmm.accessories[0].now.look = n << 1;
+        let project = Project::from_pmm(&pmm, None, &mut |_| Resolution::Cancel).unwrap().project;
+        look(&project) != n << 1
     };
-    // 59 % и 53 % при записи теряют процент и в MMD: 0,59 × 100 в его числах чуть меньше пятидесяти девяти.
-    assert_eq!((lost(true), lost(false)), (vec![41, 47], vec![]));
+    // У MMD 59 % и 53 % становятся 58 и 52: 0,59 × 100 в его числах чуть меньше пятидесяти девяти.
+    assert_eq!((0..=100u8).find(changed), None);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

@@ -438,8 +438,8 @@ impl Model {
         bones && self.morphs.iter().zip(&other.morphs).all(|(a, b)| a.same(b)) && self.show.same(&other.show)
     }
 
-    /// Сделать модель прежней, не трогая того, что в ней выбрано. Возвращает, изменились ли ключи.
-    pub(crate) fn put_back(&mut self, old: &Self) -> bool {
+    /// Сделать модель прежней, не трогая того, что в ней выбрано.
+    pub(crate) fn put_back(&mut self, old: &Self) {
         let keys = !self.same_keys(old);
         let mut old = old.clone();
         std::mem::swap(&mut old.selected, &mut self.selected);
@@ -453,7 +453,6 @@ impl Model {
             std::mem::swap(&mut old.show, &mut self.show);
         }
         *self = old;
-        keys
     }
 
     pub fn selected_bones(&self) -> impl Iterator<Item = usize> + '_ {
