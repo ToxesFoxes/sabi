@@ -98,7 +98,8 @@ fn kinds(pmx: &Pmx) -> Vec<u8> {
     kinds
 }
 
-/// Кости, которым MMD даёт внешнего родителя: все IK и видимые подвижные, кроме тех, которыми управляет IK.
+/// Кости, которым MMD даёт внешнего родителя: все IK и видимые подвижные, кроме тех, которыми управляет
+/// IK, и тех, у кого задана ось.
 fn parentable(pmx: &Pmx) -> Vec<usize> {
     let mut led = vec![false; pmx.bones.len()];
     for ik in pmx.bones.iter().filter(|b| b.flags.contains(BoneFlags::IK)).map(|b| &b.ik) {
@@ -109,7 +110,8 @@ fn parentable(pmx: &Pmx) -> Vec<usize> {
         }
     }
     let free = |(i, b): &(usize, &mmd_format::pmx::Bone)| {
-        b.flags.contains(BoneFlags::IK) || (b.flags.contains(BoneFlags::MOVABLE | BoneFlags::VISIBLE) && !led[*i])
+        let moved = b.flags.contains(BoneFlags::MOVABLE | BoneFlags::VISIBLE) && !b.flags.contains(BoneFlags::FIXED_AXIS);
+        b.flags.contains(BoneFlags::IK) || (moved && !led[*i])
     };
     pmx.bones.iter().enumerate().filter(free).map(|(i, _)| i).collect()
 }
@@ -304,6 +306,11 @@ impl Asset {
     /// Кость, которую выделяет на модели окно английских имён: конец IK, скрытую и ведомую чужим поворотом MMD не трогает.
     pub fn is_shown_by_name(&self, bone: usize) -> bool {
         !matches!(self.kinds.get(bone), Some(&(kind::IK_TARGET | kind::HIDDEN | kind::INHERIT_RATIO)))
+    }
+
+    /// Конец цепочки IK: у MMD это особый вид кости, и в `.pmx` он задаётся самим IK.
+    pub fn is_ik_end(&self, bone: usize) -> bool {
+        self.kinds.get(bone) == Some(&kind::IK_TARGET)
     }
 
     /// Скрытая кость, которой не водит IK: её ключи MMD хранит, но не исполняет.

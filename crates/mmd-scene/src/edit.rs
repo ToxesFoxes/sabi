@@ -493,8 +493,9 @@ impl Studio {
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
-                if let Some(off) = physics_off.filter(|_| m.asset.physical[bone]) {
-                    m.now.bones[bone].physics_off = off;
+                // Кости без физики MMD пишет со включённой, что бы ни стояло в прежнем ключе.
+                if let Some(off) = physics_off {
+                    m.now.bones[bone].physics_off = off && m.asset.physical[bone];
                 }
                 let mut value = m.now.bones[bone];
                 value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([LINEAR; 4], |k| k.value.curves));
@@ -807,11 +808,11 @@ impl Studio {
         }
     }
 
-    /// «select all» MMD: видимые кости прибавляются к выбранным, остальное не меняется — и активная кость тоже.
+    /// «select all» MMD: видимые кости и концы IK прибавляются к выбранным, остальное не меняется — и активная кость тоже.
     pub fn mark_visible_bones(&mut self) {
         if let Some(m) = self.model_mut() {
             for bone in 0..m.selected.len() {
-                m.selected[bone] |= m.asset.bone_flag(bone, mmd_format::pmx::BoneFlags::VISIBLE);
+                m.selected[bone] |= m.asset.bone_flag(bone, mmd_format::pmx::BoneFlags::VISIBLE) || m.asset.is_ik_end(bone);
             }
         }
     }

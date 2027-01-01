@@ -1206,8 +1206,15 @@ fn bones_offered_to_the_camera_are_those_mmd_lists() {
     std::fs::write(&path, pmd.to_bytes()).unwrap();
     let asset = Asset::load(&path);
     std::fs::remove_file(&path).unwrap();
-    let listed = asset.unwrap().listed();
+    let asset = asset.unwrap();
+    let listed = asset.listed();
     assert_eq!([0, 1, 2].map(|b| listed.contains(&b)), [true, false, false]);
+    // И «select all» MMD берёт те же кости: у конца IK есть своя строка на шкале.
+    let mut s = Studio::new();
+    s.add_model(asset);
+    s.model_mut().unwrap().selected.fill(false);
+    s.mark_visible_bones();
+    assert_eq!(s.model().unwrap().selected[..3], [true, false, false]);
 }
 
 #[test]
@@ -1546,6 +1553,44 @@ fn the_last_physical_bone_becomes_active() {
     s.select_bone(2, false);
     s.select_physical_bones();
     assert_eq!(s.model().unwrap().active, 3);
+}
+
+/// За местом кости в `.pmm` идёт «физика выключена», потом «не записана»: проверено на файле, сохранённом MMD.
+#[test]
+fn a_loose_pose_is_written_as_changed_and_not_as_physics_off() {
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let m = s.model_mut().unwrap();
+    m.now.changed[1] = true;
+    m.now.bones[2].physics_off = true;
+    let mut pmm = s.project.to_pmm(0, s.target);
+    for bone in &mut pmm.models[0].bones_now {
+        (bone.position, bone.rotation) = ([7.0; 3], [7.0; 4]);
+    }
+    let bytes = pmm.to_bytes();
+    let place: Vec<u8> = [7.0f32; 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let flags: Vec<[u8; 2]> =
+        (0..bytes.len() - 30).filter(|i| bytes[*i..].starts_with(&place)).map(|i| [bytes[i + 28], bytes[i + 29]]).collect();
+    assert_eq!(flags[..3], [[0, 0], [0, 1], [1, 0]]);
+}
+
+/// Подвижной кости с заданной осью MMD внешнего родителя не даёт: лишняя строка сдвинула бы остальные.
+#[test]
+fn a_bone_with_a_fixed_axis_takes_no_outside_parent() {
+    use mmd_format::pmx::BoneFlags;
+    let mut pmx = limbs();
+    for bone in &mut pmx.bones {
+        bone.flags |= BoneFlags::MOVABLE | BoneFlags::VISIBLE;
+    }
+    let all = Asset::new("а.pmx".into(), pmx.clone()).parentable.clone();
+    pmx.bones[all[1]].flags |= BoneFlags::FIXED_AXIS;
+    let left = Asset::new("а.pmx".into(), pmx).parentable.clone();
+    assert_eq!(left, [&all[..1], &all[2..]].concat());
+}
+
+#[test]
+fn untouched_light_is_written_as_mmd_does() {
+    assert_eq!(Studio::new().project.to_pmm(0, Target::Stage).light_now.color, [0.602; 3]);
 }
 
 /// Удалённый первый ключ камеры MMD возвращает к исходному месту, а угол обзора и «perspective» оставляет.

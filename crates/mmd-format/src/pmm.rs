@@ -273,9 +273,9 @@ record! {
     BoneNow {
         position: [f32; 3],
         rotation: [f32; 4],
+        physics_off: u8,
         /// Положение изменено, а ключ не записан.
         changed: u8,
-        physics_off: u8,
         /// Строка кости выбрана на шкале.
         row_selected: u8,
     }

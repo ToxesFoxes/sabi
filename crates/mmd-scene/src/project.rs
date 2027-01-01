@@ -168,7 +168,8 @@ pub struct LightValue {
 
 impl Default for LightValue {
     fn default() -> Self {
-        Self { color: Vec3::splat(154.0 / 256.0), direction: Vec3::new(-0.5, -1.0, 0.5) }
+        // Не ровно 154/256: таким MMD пишет нетронутый свет в проект.
+        Self { color: Vec3::splat(0.602), direction: Vec3::new(-0.5, -1.0, 0.5) }
     }
 }
 
