@@ -7,6 +7,7 @@ mod anchors;
 mod archive;
 mod check;
 mod effect;
+pub(super) mod entry;
 mod frames;
 mod guide;
 pub(super) mod kinds;

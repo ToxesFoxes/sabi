@@ -145,3 +145,145 @@ fn the_readme_of_a_model_is_shown_when_it_is_taken() {
     h.run();
     assert!(paper(h).is_some());
 }
+
+/// Строка меню «Правка» главного окна: сначала подменю, потом пункт.
+fn edit_row(h: &mut Harness<'_, App>, list: &str, row: &str) {
+    for label in ["Правка", list, row] {
+        press(h, Role::Button, label);
+    }
+}
+
+#[test]
+fn a_number_is_asked_in_the_box_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("число");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices(0..2);
+    let edge = |h: &Harness<'_, App>| pmx(h).vertices[0].edge_scale;
+    let places = |h: &Harness<'_, App>, title: &str| {
+        let text = h.get_by_role_and_label(Role::TextInput, title).rect();
+        let button = |name| {
+            let r = h.get_by_role_and_label(Role::Button, name).rect();
+            let at = r.min - text.min;
+            [at.x, at.y, r.width(), r.height()].map(f32::round)
+        };
+        (text.width().round(), button("OK"), button("Отмена"))
+    };
+    let title = "Множитель контура";
+    run(h, "Толщина контура вершин…");
+    assert_eq!(value(h, title), "1.0");
+    assert_eq!(places(h, title), (140.0, [14.0, 35.0, 60.0, 23.0], [80.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-контур");
+    // Предложенное выделено: набранное его заменяет. Escape окошко не закрывает.
+    h.get_by_role_and_label(Role::TextInput, title).type_text("-2,5");
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(value(h, title), "-2,5");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None), "отрицательное тоже годится");
+    run(h, "Толщина контура вершин…");
+    h.get_by_role_and_label(Role::TextInput, title).type_text("много");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None));
+    // Tab доходит до «Отмены», и Enter нажимает её.
+    run(h, "Толщина контура вершин…");
+    h.get_by_role_and_label(Role::TextInput, title).type_text("7");
+    h.run();
+    for key in [Key::Tab, Key::Tab, Key::Enter] {
+        h.key_press(key);
+        h.run();
+    }
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None));
+
+    let title = "Наибольшее расстояние";
+    run(h, "Слить близкие вершины…");
+    assert_eq!(places(h, title), (255.0, [129.0, 35.0, 60.0, 23.0], [195.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-расстояние");
+    press(h, Role::Button, "Отмена");
+    h.state_mut().select(List::Bones, Some(0));
+    run(h, "Сила сглаживания веса…");
+    assert_eq!(places(h, "Коэффициент сглаживания"), (285.0, [159.0, 35.0, 60.0, 23.0], [225.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-сглаживание");
+    press(h, Role::Button, "Отмена");
+
+    // Одно число и у наших команд спрашивает такое же окошко.
+    run(h, "Размер модели…");
+    assert_eq!(value(h, "Размер модели"), "1");
+    shot(h, "вопрос-размер");
+    h.get_by_role_and_label(Role::TextInput, "Размер модели").type_text("2");
+    press(h, Role::Button, "OK");
+    assert_eq!(pmx(h).vertices[1].position, [-10.0, 20.0, 0.0]);
+}
+
+#[test]
+fn repairs_of_the_edit_menu_count_like_pmx_editor() {
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("починка", |p| {
+        p.vertices[0].skinning = Skinning::Bdef2 { bones: [8, 9], weight: 0.25 };
+        p.vertices[1].normal = [0.0, 0.0, -1.05];
+        p.vertices[2].normal = [0.0, 0.0, -2.0];
+        p.vertices[3].normal = [0.0; 3];
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Вершины", "Исправить кости");
+    answer(h, "Вы хотите исправить кости без ссылок?", "Да");
+    answer(h, "2 исправлено веса костей", "OK");
+    assert_eq!(pmx(h).vertices[0].skinning, Skinning::Bdef2 { bones: [0, 0], weight: 0.25 });
+
+    let question = "Проверить нормали вершин? (Вы можете отрегулировать длину вектора во время осмотра)";
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибок нормалей 1 найдено. Исправить?", "Нет");
+    let normals = [1, 2, 3].map(|v| pmx(h).vertices[v].normal);
+    assert_eq!(normals, [[0.0, 0.0, -1.05], [0.0, 0.0, -1.0], [0.0; 3]], "длину правят молча");
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибок нормалей 1 найдено. Исправить?", "Да");
+    answer(h, "Исправлено.", "OK");
+    assert_eq!(pmx(h).vertices[3].normal, [0.0, 0.0, -1.0]);
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибки нормалей не могут быть проверены.", "OK");
+}
+
+#[test]
+fn similar_and_unnamed_objects_are_merged_like_in_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("слияния", |p| {
+        p.materials[1].ambient = [0.75, 0.0, 0.0];
+        p.bones.iter_mut().for_each(|b| b.name.clear());
+        p.morphs[0].name.clear();
+        p.morphs.push(p.morphs[0].clone());
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Материалы", "Объединить схожие");
+    answer(h, "Объединить похожие материалы?", "Да");
+    answer(h, "Похожий материал не найден.", "OK");
+    for (typed, left) in [("буквы", 2), ("0.25", 2), ("0.3", 1)] {
+        edit_row(h, "Материалы", "Объединить с похожим цветом");
+        h.get_by_role_and_label(Role::TextInput, "Объединить материалы с похожим цветом?").type_text(typed);
+        h.key_press(Key::Enter);
+        h.run();
+        if left == 2 {
+            answer(h, "Похожий материал не найден.", "OK");
+        }
+        assert_eq!(pmx(h).materials.len(), left, "{typed}");
+    }
+
+    edit_row(h, "Кости", "Объединить с похожим именем");
+    answer(h, "Кости с похожим именем 2 найдено. Объединить?", "Да");
+    assert_eq!(pmx(h).bones.len(), 1);
+    edit_row(h, "Морфы", "Объединить со схожим именем");
+    answer(h, "Морфы с одинаковым именем: 2. Объединить? (Сливаются только морфы одного вида)", "Да");
+    assert_eq!((pmx(h).morphs.len(), h.state().asked()), (1, None));
+}

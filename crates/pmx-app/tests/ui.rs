@@ -5533,6 +5533,8 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     run(&mut harness, "Скопировать UV между наборами…");
     shot(&mut harness, "копирование-uv");
     press(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().asked(), Some("Скопирован."));
+    press(&mut harness, Role::Button, "OK");
     let p = pmx(&harness);
     assert_eq!(p.header.additional_uv_count, 1);
     assert_eq!(p.vertices[2].additional_uv[0][..2], p.vertices[2].uv);

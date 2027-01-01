@@ -8,6 +8,7 @@ use pmx_doc::{assist, tags};
 use pmx_render::Shading;
 
 use super::classic::OnBones;
+use super::form::entry::{ENTRY, Entry};
 use super::form::texture::Role;
 use super::select::{Build, SelectTool};
 use super::*;
@@ -249,7 +250,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Пересчитать нормали", "Нормали выбранных вершин — по их граням", "", when::vertices, |a, x| a.confirm(t!("Усреднить нормали выбранных вершин по граням?"), x, |a, _| { let how = if a.legacy() { mesh::average_face_normals } else { mesh::recompute_normals }; a.count_edit("Пересчитать нормали", Sections::VERTICES, |p, v, _| how(p, v)); })).below(),
     c(M::Mesh, P::Mesh, "Сгладить нормали", "Общая нормаль у выбранных вершин, стоящих в одной точке", "", when::vertices, |a, _| a.soften_normals()),
     c(M::Mesh, P::Mesh, "Развернуть нормали", "Нормали выбранных вершин смотрят в обратную сторону", "", when::vertices, |a, _| a.count_edit("Развернуть нормали", Sections::VERTICES, |p, v, _| mesh::flip_normals(p, v))),
-    c(M::Mesh, P::Mesh, "Толщина контура вершин…", "Во сколько раз контур у выбранных вершин толще обычного; 0 — без контура", "", when::vertices, |a, _| a.ask("Толщина контура вершин", &[("Во сколько раз", 1.0, 0.01)], |a, v| { let size = v[0].max(0.0); a.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| { v.iter().for_each(|i| p.vertices[*i].edge_scale = size); v.len() }); })),
+    c(M::Mesh, P::Mesh, "Толщина контура вершин…", "Во сколько раз контур у выбранных вершин толще обычного; 0 — без контура", "", when::vertices, |a, _| if a.legacy() { a.ask_edge() } else { a.ask("Толщина контура вершин", &[("Во сколько раз", 1.0, 0.01)], |a, v| { let size = v[0].max(0.0); a.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| { v.iter().for_each(|i| p.vertices[*i].edge_scale = size); v.len() }); }) }),
     c(M::Mesh, P::Mesh, "Развёртка с вида", "Выбранные вершины получают развёртку такой, какой их сейчас видит камера", "", when::vertices, |a, _| a.project_uv()),
     c(M::Mesh, P::Mesh, "Выровнять по X", "Все выбранные вершины получают одно значение X — среднее", "", when::vertices, |a, _| a.align([true, false, false])).below(),
     c(M::Mesh, P::Mesh, "Выровнять по Y", "Все выбранные вершины получают одно значение Y — среднее", "", when::vertices, |a, _| a.align([false, true, false])),
@@ -989,8 +990,16 @@ impl App {
         }
     }
 
-    /// Спросить числа и выполнить действие с ними.
+    /// Спросить числа и выполнить действие с ними. В прежнем виде одно число спрашивает обычное окошко.
     pub(super) fn ask(&mut self, title: &'static str, fields: &[(&'static str, f32, f64)], run: fn(&mut App, &[f32])) {
+        if let (true, [(label, value, _)]) = (self.legacy(), fields) {
+            let entry = Entry { note: crate::i18n::tr(label).to_owned(), wide: ENTRY, text: value.to_string() };
+            return self.type_in(crate::i18n::tr(title), entry, move |app, typed| {
+                if let Some(value) = typed.as_deref().and_then(old_menu::number) {
+                    run(app, &[value.clamp(-100_000.0, 100_000.0)]);
+                }
+            });
+        }
         self.question = Some(Question { title, fields: fields.to_vec(), run });
     }
 }

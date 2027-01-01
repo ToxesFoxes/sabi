@@ -483,7 +483,12 @@ impl App {
         self.dialogs.copy_uv = open && !done && !cancel;
         if done {
             let (from, to) = (s.from, s.to);
-            self.count_edit("Скопировать UV", Sections::VERTICES | Sections::HEADER, |p, v, _| classic::copy_uv(p, v, from, to));
+            if from != to && !self.selected_vertices().is_empty() {
+                self.count_edit("Скопировать UV", Sections::VERTICES | Sections::HEADER, |p, v, _| {
+                    classic::copy_uv(p, v, from, to)
+                });
+                self.result(t!("Скопирован."));
+            }
         }
     }
 

@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: numbers and names are asked in the small window of PMX Editor, with the offered value selected and Enter for OK. The edge scale may be negative. Copying UVs between sets reports the result.
+- Legacy look: "Edit" repairs bones and normals and merges similar materials, bones and morphs by the rules of PMX Editor: weights are kept, only broken normals are counted, notes of materials must match, and objects without a name are merged too.
 - Legacy look: a model whose English comment has a `<readme>` tag shows that text file when it is opened, added or used for its vertices, with a choice of ShiftJIS or UTF-8. For a file of another kind the program asks before opening it, and programs and scripts are never offered.
 - Legacy look: "Clear" in the tag editor removes the tag from the chosen comment after a question. Tag names may have any characters, the finished line can be copied with a double click, adding reports the result, and the menu item also closes the window. As in PMX Editor, tags can no longer be written to material notes from there.
 - Legacy look: undo in the form goes back letter by letter. The material of a soft body is set for every selected one. The material morph editor starts from plain values when several offsets are selected and writes all of them, and its "Reset" brings back the numbers it opened with. Joining morphs says nothing and clears the selection, and only the first row stays selected after offsets are copied.

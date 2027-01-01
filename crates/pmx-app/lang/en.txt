@@ -4329,3 +4329,5 @@ Shift+: Выб кость = Shift+: Pick bone
 Текст файла = File text
 В теге <readme> указан не текстовый файл.\n\n{}\n\nОткрыть его? ※Файл может оказаться вредоносным. = The <readme> tag names a file that is not a text.\n\n{}\n\nOpen it? ※The file may be harmful.
 Кодировка файла = File encoding
+Множитель контура = Edge scale
+Скопирован. = Copied.

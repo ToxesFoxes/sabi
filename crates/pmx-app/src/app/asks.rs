@@ -51,18 +51,19 @@ impl App {
         match what {
             Ask::New => {}
             Ask::RepairBones => self.confirm(t!("Вы хотите исправить кости без ссылок?"), ctx, |a, _| {
-                let fixed = a.edit("Исправить ссылки вершин на кости", Sections::VERTICES, batch::fix_vertex_bones).unwrap_or(0);
-                a.result(t!("{} исправлено веса костей", fixed));
+                let fixed = a.edit("Исправить ссылки вершин на кости", Sections::VERTICES, classic::repair_bones).unwrap_or(0);
+                a.remark(t!("{} исправлено веса костей", fixed));
             }),
             Ask::RepairNormals => {
-                let bad = batch::fix_normals(&mut p.clone());
                 let question = t!("Проверить нормали вершин? (Вы можете отрегулировать длину вектора во время осмотра)");
-                self.confirm(question, ctx, move |a, ctx| {
+                self.confirm(question, ctx, |a, ctx| {
+                    // Слишком длинные и короткие нормали старый редактор правит, пока ищет негодные, и о них не говорит.
+                    let bad = a.edit("Исправить нормали", Sections::VERTICES, classic::settle_normals).map_or(0, |bad| bad.len());
                     if bad == 0 {
                         return a.result(t!("Ошибки нормалей не могут быть проверены."));
                     }
                     a.confirm(t!("Ошибок нормалей {} найдено. Исправить?", bad), ctx, |a, _| {
-                        a.edit("Исправить нормали", Sections::VERTICES, batch::fix_normals);
+                        a.edit("Исправить нормали", Sections::VERTICES, classic::repair_normals);
                         a.result(t!("Исправлено."));
                     });
                 });
@@ -115,7 +116,7 @@ impl App {
                 t!("Объединить материалы с похожим цветом?"),
                 COLOR_STEP.to_string(),
                 |a, text| {
-                    // Непонятное число старый редактор читал как ноль: совпасть должно всё.
+                    // Непонятное число старый редактор читал как ноль, а с ним не совпадает ничего.
                     a.join_same(text.trim().replace(',', ".").parse().unwrap_or(0.0));
                 },
             ),
@@ -125,7 +126,7 @@ impl App {
                     t!("Кости с похожим именем {} найдено. Объединить?", more + 1),
                     ctx,
                     |a, _| {
-                        a.edit("Объединить одноимённые кости", Sections::ALL, batch::merge_same_name_bones);
+                        a.edit("Объединить одноимённые кости", Sections::ALL, classic::merge_same_name_bones);
                         a.settle_selection();
                     },
                 ),
@@ -187,7 +188,7 @@ impl App {
                 more => {
                     let question = t!("Морфы с одинаковым именем: {}. Объединить? (Сливаются только морфы одного вида)", more + 1);
                     self.confirm(question, ctx, |a, _| {
-                        a.edit("Объединить одноимённые морфы", Sections::ALL, batch::merge_same_name_morphs);
+                        a.edit("Объединить одноимённые морфы", Sections::ALL, classic::merge_same_name_morphs);
                         a.settle_selection();
                     });
                 }
@@ -224,9 +225,9 @@ impl App {
     }
 
     fn join_same(&mut self, step: f32) {
-        let merge = |p: &mut Pmx| batch::merge_similar_materials(p, step);
+        let merge = |p: &mut Pmx| classic::merge_similar_materials(p, step);
         if self.edit("Объединить схожие материалы", Sections::ALL, merge) == Some(0) {
-            self.result(t!("Похожий материал не найден."));
+            self.remark(t!("Похожий материал не найден."));
         }
         self.settle_selection();
     }

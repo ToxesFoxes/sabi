@@ -275,7 +275,7 @@ impl App {
         match wish {
             Some(Press::Scale(k)) => viewer.resize(full * k, auto),
             Some(Press::Auto) => self.form.viewers.auto[role as usize] ^= true,
-            Some(Press::Any) => self.enter("Выберите масштаб %", "100".to_owned(), move |a, text| {
+            Some(Press::Any) => self.enter_in("Выберите масштаб %", 194.0, "100".to_owned(), move |a, text| {
                 let Ok(percent) = text.trim().replace(',', ".").parse::<f32>() else { return };
                 if percent > 0.0 && percent.is_finite() {
                     a.form.viewers.all[role as usize].resize(full * (percent / 100.0).min(64.0), auto);
