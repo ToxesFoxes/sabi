@@ -12,12 +12,26 @@ const REACHED: f32 = 1e-8;
 /// Дальше этого средний из трёх углов звена не заходит: за ним остальные два сливаются.
 const STEEP: f32 = 1.535_889;
 
-/// Что дают костям костные морфы: повороты складываются от первого морфа к последнему, состав группы стоит на её месте.
-pub(super) fn morphed(pmx: &Pmx, weights: &[f32]) -> Vec<(Quat, Vec3)> {
+/// Какие морфы и с каким весом действуют, по порядку: состав группы стоит на её месте, а группа внутри группы не в счёт.
+pub(super) fn uses(pmx: &Pmx, weights: &[f32]) -> Vec<(usize, f32)> {
+    let mut all = Vec::new();
+    for (i, (morph, &weight)) in pmx.morphs.iter().zip(weights).enumerate().filter(|(_, (_, w))| **w != 0.0) {
+        let MorphOffsets::Group(rows) = &morph.offsets else {
+            all.push((i, weight));
+            continue;
+        };
+        let members = rows.iter().filter_map(|row| Some((valid(row.morph, pmx.morphs.len())?, weight * row.ratio)));
+        all.extend(members.filter(|(member, weight)| *weight != 0.0 && !matches!(pmx.morphs[*member].offsets, MorphOffsets::Group(_))));
+    }
+    all
+}
+
+/// Что дают костям костные морфы: повороты складываются от первого морфа к последнему.
+pub(super) fn morphed(pmx: &Pmx, uses: &[(usize, f32)]) -> Vec<(Quat, Vec3)> {
     let mut given = vec![(Quat::IDENTITY, Vec3::ZERO); pmx.bones.len()];
-    let mut give = |offsets: &MorphOffsets, weight: f32| {
-        let MorphOffsets::Bone(rows) = offsets else { return };
-        for row in rows.iter().filter(|_| weight != 0.0) {
+    for &(morph, weight) in uses {
+        let MorphOffsets::Bone(rows) = &pmx.morphs[morph].offsets else { continue };
+        for row in rows {
             let Some(bone) = valid(row.bone, pmx.bones.len()) else { continue };
             let (turn, shift) = &mut given[bone];
             let rotation = Quat::from_array(row.rotation);
@@ -25,16 +39,6 @@ pub(super) fn morphed(pmx: &Pmx, weights: &[f32]) -> Vec<(Quat, Vec3)> {
                 *turn = (Quat::IDENTITY.slerp(rotation.normalize(), weight) * *turn).normalize();
             }
             *shift += Vec3::from(row.translation) * weight;
-        }
-    };
-    for (morph, &weight) in pmx.morphs.iter().zip(weights) {
-        give(&morph.offsets, weight);
-        if let MorphOffsets::Group(rows) = &morph.offsets {
-            for row in rows {
-                if let Some(member) = valid(row.morph, pmx.morphs.len()) {
-                    give(&pmx.morphs[member].offsets, weight * row.ratio);
-                }
-            }
         }
     }
     given
@@ -66,13 +70,20 @@ impl Rig {
             if state[i].pinned {
                 continue;
             }
-            self.place(state, i);
-            if let Some(ik) = self.nodes[i].ik.as_ref().filter(|_| !ik_off.get(i).copied().unwrap_or(false)) {
-                self.reach(state, i, ik);
-            }
+            self.place_whole(state, i, ik_off, 0);
         }
         // Вершины идут за костью такой, какой она стала к концу своей очереди.
         turn().for_each(|i| state[i].shown = state[i].global);
+    }
+
+    /// Посчитать кость вместе с её IK. Цель IK бывает и сама костью IK: её IK срабатывает первым. `depth` — сколько их уже
+    /// вложено: два IK, ставшие целями друг друга, у PMX Editor не кончаются никогда.
+    fn place_whole(&self, state: &mut [State], i: usize, ik_off: &[bool], depth: usize) {
+        self.place(state, i);
+        let on = !ik_off.get(i).copied().unwrap_or(false);
+        if let Some(ik) = self.nodes[i].ik.as_ref().filter(|_| on && depth < 8) {
+            self.reach(state, i, ik, ik_off, depth);
+        }
     }
 
     /// Посчитать кость целиком: своё движение, влияние и поворот IK.
@@ -120,14 +131,14 @@ impl Rig {
     }
 
     /// Подтянуть цель IK к кости `goal`. Расчёт всегда начинается с нулевых поворотов, и его итог — последний шаг.
-    fn reach(&self, state: &mut [State], goal: usize, ik: &IkData) {
+    fn reach(&self, state: &mut [State], goal: usize, ik: &IkData, ik_off: &[bool], depth: usize) {
         if ik.links.is_empty() {
             return;
         }
         ik.links.iter().for_each(|link| state[link.bone].ik_rotation = Quat::IDENTITY);
         let wanted = at(&state[goal]);
         let reached = |state: &[State]| at(&state[ik.target]).distance_squared(wanted) < REACHED;
-        self.place(state, ik.target);
+        self.place_whole(state, ik.target, ik_off, depth + 1);
         if reached(state) {
             return;
         }
