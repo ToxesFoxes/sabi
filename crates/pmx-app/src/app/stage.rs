@@ -63,9 +63,12 @@ pub(super) struct Recount {
     then: Box<Counted>,
 }
 
-/// Посчитанное заранее движение: места костей на каждой шестидесятой доле секунды.
+/// Вершины, которые ведут мягкие тела: номер, место и нормаль.
+pub(super) type Cloth = Vec<(usize, [f32; 3], [f32; 3])>;
+
+/// Посчитанное заранее движение: места костей и вершины мягких тел на каждой шестидесятой доле секунды.
 #[derive(Default)]
-pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>);
+pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>, pub Vec<Cloth>);
 
 /// Что на паузе меняет показанную позу сразу. Движение, IK, исключения и тяжесть PMX Editor только запоминает:
 /// они действуют со следующего расчёта.
@@ -148,6 +151,8 @@ pub(super) struct Stage {
     /// Поза события, которое отдал плагин: она стоит вместо движения.
     pub posing: Option<std::rc::Rc<vme::Posing>>,
     pub fix: Option<std::rc::Rc<Fix>>,
+    /// Куда мягкие тела привели свои вершины в последней посчитанной позе. Без физики их ведут кости.
+    pub cloth: Cloth,
     /// Что движение в последний раз сказало об IK каждой кости.
     pub led_ik: Vec<Option<bool>>,
     /// Веса морфов нынешнего кадра движения.
@@ -207,6 +212,7 @@ impl Default for Stage {
             own: None,
             posing: None,
             fix: None,
+            cloth: Cloth::new(),
             led_ik: Vec::new(),
             led: Vec::new(),
             ik_off: Vec::new(),
@@ -1259,8 +1265,6 @@ impl App {
         world.set_gravity(self.settings.gravity);
         (world.fit, world.pull) = (fit, pull.then_some(2.0));
         world.advance(&home, 1.0 / 60.0);
-        let cloth = pmx_anim::deform(pmx, &Rig::new(pmx).pose(pmx, None, 0.0));
-        playback.soft = Some((SoftWorld::new(pmx, &cloth), model.doc.revision()));
         playback.physics = Some((world, model.doc.revision()));
     }
 
@@ -1410,11 +1414,14 @@ impl App {
             let inputs = Inputs { shifts: &shifts, ik_from, morphs: &weights, ik_off: &ik_off, editor: true, ..Inputs::default() };
             let mut staged = rig.begin_with(pmx, &inputs);
             let mut passed = None;
+            s.cloth.clear();
             // Фикс другого движения бывает короче: дальше стоит его последний кадр.
             if let Some(frame) = s.fix.as_ref().and_then(|fix| fix.0.get(s.time as usize).or(fix.0.last())) {
                 for (bone, (at, turn)) in frame.iter().enumerate().take(count) {
                     staged.set_global(bone, Mat4::from_rotation_translation(*turn, *at));
                 }
+                let cloth = s.fix.as_ref().and_then(|fix| fix.1.get(s.time as usize).or(fix.1.last()));
+                s.cloth.extend(cloth.into_iter().flatten());
             } else if s.physics {
                 let bones = staged.globals();
                 if playback.physics.as_ref().is_none_or(|(_, built)| *built != revision) {
@@ -1448,6 +1455,7 @@ impl App {
                         world.advance(&bones, 1.0 / rate);
                     }
                     world.drive(&mut staged);
+                    s.cloth = world.cloth();
                 }
             }
             let turns = staged.ik_rotations();
@@ -1827,13 +1835,11 @@ impl App {
 
     /// Что сейчас решает физика.
     fn led(&self) -> Option<Led> {
-        let (playback, model) = (self.playback.as_ref()?, self.model.as_ref()?);
+        let (playback, model, stage) = (self.playback.as_ref()?, self.model.as_ref()?, self.stage.as_ref()?);
         if !self.physics_enabled {
             return Some(Led { view: None, soft: Vec::new() });
         }
-        let revision = model.doc.revision();
-        let soft = playback.soft.as_ref().filter(|(_, built)| *built == revision);
-        let soft = soft.into_iter().flat_map(|(soft, _)| soft.vertices()).filter_map(|v| Some((v, *playback.posed.get(v)?))).collect();
+        let soft = stage.cloth.iter().filter_map(|(v, ..)| Some((*v, *playback.posed.get(*v)?))).collect();
         let (bodies, joints) = shown_physics(model.doc.pmx(), Some(playback));
         Some(Led { view: Some(Pmx { rigid_bodies: bodies.to_vec(), joints: joints.to_vec(), ..Pmx::default() }), soft })
     }

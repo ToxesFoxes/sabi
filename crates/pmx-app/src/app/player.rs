@@ -1102,6 +1102,7 @@ impl App {
             stage.queue = vec![making.fix.0.len() as u32];
             let Some(ready) = self.stage_pose(&mut stage, 0.0) else { break };
             making.fix.0.push(ready.0.global.iter().map(|m| (m.w_axis.truncate(), turn(m))).collect());
+            making.fix.1.push(stage.cloth.clone());
             seen = Some(ready);
         }
         let done = making.fix.0.len() > end as usize || seen.is_none();

@@ -1,7 +1,7 @@
 //! Прежний вид Sabi ведёт себя как PMX Editor: edit.
 
 use super::*;
-use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBodyFlags};
+use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBody, SoftBodyFlags};
 use pmx_doc::ops::List;
 
 /// Открыть «Создание примитивов» на нужной вкладке.
@@ -1949,6 +1949,28 @@ fn switching_a_ready_fix_waits_for_the_next_frame() {
     assert_eq!(head(h), still);
     seek(h, "20");
     assert!((head(h) - fallen).abs() < 1e-4);
+}
+
+/// Фикс помнит и вершины мягких тел: один и тот же кадр всегда показывает ткань одинаково.
+#[test]
+fn a_fix_keeps_the_cloth_of_every_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-фикс-ткани", |p| {
+        p.header.version = 2.1;
+        p.soft_bodies.push(SoftBody { material: 0, collision_mask: 0, ..SoftBody::default() });
+    });
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    make_fix(h);
+    let vertex = |h: &Harness<'_, App>| h.state().player().unwrap().posed_model().unwrap().vertices[1].position[1];
+    let rest = pmx(h).vertices[1].position[1];
+    seek(h, "20");
+    let low = vertex(h);
+    seek(h, "10");
+    let middle = vertex(h);
+    assert!(low < middle - 1.0 && middle < rest - 1.0, "ткань падает: {rest} {middle} {low}");
+    seek(h, "20");
+    assert_eq!(vertex(h), low);
 }
 
 #[test]
