@@ -138,9 +138,10 @@ impl App {
                 ),
             },
             Ask::HideTips => {
-                let question = t!("Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости.");
+                let question =
+                    t!("Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости. Носки «(左右)つま先» остаются как есть.");
                 self.confirm(question, ctx, |a, _| {
-                    a.edit("Скрыть концевые кости", Sections::BONES, |p| classic::hide_tips(p, true));
+                    a.edit("Скрыть концевые кости", Sections::BONES, classic::hide_tips);
                 });
             }
             Ask::ToOffsets => {

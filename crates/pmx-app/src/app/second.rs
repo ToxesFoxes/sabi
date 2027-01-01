@@ -288,16 +288,15 @@ impl App {
     }
 
     pub(super) fn put_show(&mut self, saved: OldStart) {
-        let fov = saved.display.fov;
         let show = self.settings.show_mut();
-        // «Параметры тени» и цвет выбранной привязки PMX Editor из сохранённого не берёт.
-        let (shadow, joint_color) = (show.old.shadow, show.old.joint_color);
+        // «Параметры тени» PMX Editor из сохранённого не берёт.
+        let shadow = show.old.shadow;
         *show = saved.display;
-        (show.old.shadow, show.old.joint_color) = (shadow, joint_color);
+        show.old.shadow = shadow;
         (self.show_bones, self.show_bodies, self.show_joints) = (saved.bones, saved.bodies, saved.joints);
         (self.show_grid, self.show_edges) = (saved.grid, saved.edges);
         self.vertex_tools.facing_only = saved.facing_only;
-        self.camera.set_flat_classic(saved.flat, fov);
+        self.take_flat(saved.flat);
     }
 
     pub(super) fn second_window(&mut self, ctx: &egui::Context) {

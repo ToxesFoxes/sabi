@@ -523,7 +523,7 @@ impl App {
                 let mut slots = own_places(*i);
                 let (t, own) = (part(*place), slots.bones[..2].contains(&bone));
                 if (0.0..=1.0).contains(&t) && picked(*i) && (own || !s.only_weighted) {
-                    slots.lay_range(bone, first + (last - first) * t);
+                    slots.lay(bone, |_| first + (last - first) * t);
                     made.push((*i, slots));
                 }
             }

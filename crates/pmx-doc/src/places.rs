@@ -128,16 +128,6 @@ impl Places {
         }
     }
 
-    /// То же для перехода вдоль линии. Ошибка старого редактора: кость, вытеснившая первое место,
-    /// получает вес 2, и у вершины с двумя костями её доля выходит 2 / (3 − `weight`).
-    pub fn lay_range(&mut self, bone: i32, weight: f32) {
-        let new = !self.bones[..2].contains(&bone);
-        self.lay(bone, |_| weight);
-        if new && self.bones[0] == bone {
-            self.weights[0] = 2.0;
-        }
-    }
-
     /// Веса между весами двух вершин; остаются `most` самых сильных костей.
     pub fn between(a: &Self, b: &Self, t: f32, most: usize) -> Self {
         let mut list: Vec<(i32, f32)> = Vec::new();
@@ -304,16 +294,15 @@ mod tests {
     }
 
     #[test]
-    fn a_transition_gives_a_new_first_bone_too_much() {
+    fn a_laid_bone_gets_its_weight_on_either_place() {
         let laid = |weight, w, bone| {
             let mut places = Places::from(&Skinning::Bdef2 { bones: [1, 2], weight });
-            places.lay_range(bone, w);
+            places.lay(bone, |_| w);
             places.settle(false);
             places.skinning()
         };
-        // Первый вес меньше второго: новая кость получает 2 / (3 - w), а не w.
-        assert_eq!(laid(0.25, 0.5, 7), Skinning::Bdef2 { bones: [7, 2], weight: 0.8 });
-        // Место второе или кость уже есть — ровно w.
+        // Первый вес меньше второго: новая кость вытесняет первую. PMX Editor давал ей по ошибке вес 2.
+        assert_eq!(laid(0.25, 0.5, 7), Skinning::Bdef2 { bones: [7, 2], weight: 0.5 });
         assert_eq!(laid(0.75, 0.25, 7), Skinning::Bdef2 { bones: [1, 7], weight: 0.75 });
         assert_eq!(laid(0.25, 0.75, 1), Skinning::Bdef2 { bones: [1, 2], weight: 0.75 });
     }

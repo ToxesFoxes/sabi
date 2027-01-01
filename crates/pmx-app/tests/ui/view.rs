@@ -1851,7 +1851,7 @@ fn building_shows_every_vertex_only_while_it_works_with_them() {
 }
 
 #[test]
-fn a_click_on_a_ready_body_also_joins_the_last_two_of_the_chain() {
+fn only_a_new_body_of_the_chain_gets_a_joint() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::new("цепочка-тел");
     let mut harness = open(&fixture.path, "info");
@@ -1866,9 +1866,10 @@ fn a_click_on_a_ready_body_also_joins_the_last_two_of_the_chain() {
     clicks(&mut harness, free, 1, Modifiers::NONE, PRIMARY[0]);
     assert_eq!(joints(&harness), [(0, 2)]);
     clicks(&mut harness, ready, 1, Modifiers::NONE, PRIMARY[0]);
-    assert_eq!(joints(&harness), [(0, 2), (0, 2)]);
-    undo(&mut harness);
-    assert_eq!(joints(&harness), [(0, 2)], "это отдельный шаг");
+    assert_eq!(joints(&harness), [(0, 2)], "второго такого же соединения нет");
+    let next = at(&harness, [7.0, 8.0, 0.0]);
+    clicks(&mut harness, next, 1, Modifiers::NONE, PRIMARY[0]);
+    assert_eq!(joints(&harness), [(0, 2), (2, 3)], "цепочка идёт дальше");
 }
 
 #[test]
@@ -1976,19 +1977,18 @@ fn the_old_knife_cuts_visible_faces_right_under_the_line() {
 }
 
 #[test]
-fn the_first_face_is_a_miss_for_the_centre_of_rotation() {
+fn the_centre_of_rotation_is_found_on_every_face() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::new("первая-грань");
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     let ctx = harness.ctx.clone();
     let spots = [[3.0, 2.0, 0.0], [-4.0, 9.0, 0.0]].map(|p| (at(&harness, p), p));
-    for ((spot, p), hit) in spots.into_iter().zip([true, false]) {
+    for (spot, p) in spots {
         click_with(&mut harness, spot, 2, Modifiers::COMMAND);
         let told = harness.state_mut().answer_plugin(&["camera", "pivot"], &ctx).unwrap();
         let pivot: Vec<f32> = told[0].split(',').map(|v| v.parse().unwrap()).collect();
-        let wanted = if hit { p } else { [0.0; 3] };
-        assert!(near([pivot[0], pivot[1], pivot[2]], wanted, 0.1), "{pivot:?} вместо {wanted:?}");
+        assert!(near([pivot[0], pivot[1], pivot[2]], p, 0.1), "{pivot:?} вместо {p:?}");
     }
 }
 

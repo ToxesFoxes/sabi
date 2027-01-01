@@ -497,9 +497,10 @@ impl App {
                 }
             }
             Work::BodyChain => {
-                self.builder.edit = None;
-                // Соединяются два последних тела, и после щелчка по готовому тоже: так делал старый редактор.
-                if let [.., a, b] = self.builder.bodies[..] {
+                // Новое тело соединяется с предыдущим. Щелчок по готовому PMX Editor по ошибке соединял ещё раз.
+                let made = self.builder.edit.take().is_some();
+                if let (true, [.., a, b]) = (made, &self.builder.bodies[..]) {
+                    let (a, b) = (*a, *b);
                     let of = |p: &pmx::Pmx, i: usize| Vec3::from(p.rigid_bodies[i].position);
                     let Some(middle) = self.document().map(|d| (of(d.pmx(), a) + of(d.pmx(), b)) * 0.5) else { return };
                     self.add_joint(middle, [a as i32, b as i32]);

@@ -1625,7 +1625,7 @@ fn make_fix(h: &mut Harness<'_, App>) {
 }
 
 #[test]
-fn a_fix_starts_from_the_rest_of_the_model_and_leaves_its_last_frame() {
+fn a_fix_starts_from_the_rest_of_the_model_and_leaves_the_limits() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = falling("проигрыватель-начало-фикса", |_| {});
     let mut harness = playing(&fixture, 50.0);
@@ -1633,8 +1633,7 @@ fn a_fix_starts_from_the_rest_of_the_model_and_leaves_its_last_frame() {
     let ends = ["Начало воспроизведения", "Конец воспроизведения"];
     assert_eq!(ends.map(|name| value(h, name)), ["0", "90"]);
     make_fix(h);
-    // Номер кадра шёл и в поле «от», где и остался.
-    assert_eq!(ends.map(|name| value(h, name)), ["30", "90"]);
+    assert_eq!(ends.map(|name| value(h, name)), ["0", "90"], "показ создания границ не меняет");
     let fixed = fixture.dir.join("фикс.vmd");
     assert!(h.state().player().unwrap().write_fix(&fixed));
     let keys = mmd_format::vmd::Vmd::from_bytes(&fs::read(&fixed).unwrap()).unwrap().bones;

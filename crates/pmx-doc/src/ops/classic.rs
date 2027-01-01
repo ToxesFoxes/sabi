@@ -184,11 +184,11 @@ pub fn drop_empty(pmx: &mut Pmx) -> (Remap, Remap) {
 // ───────────────────────────── кости ─────────────────────────────
 
 /// Скрыть концевые кости «…先»; хвост скрытой кости больше не ведёт к другой, а смещение остаётся.
-/// Носки ног «つま先» — обычные кости, но PMX Editor скрывает и их: это `toes`.
+/// Носки ног «つま先» — обычные кости, их не трогают: это обещал и PMX Editor, но искал по переведённым именам.
 /// Возвращает, сколько костей изменилось.
-pub fn hide_tips(pmx: &mut Pmx, toes: bool) -> usize {
+pub fn hide_tips(pmx: &mut Pmx) -> usize {
     let mut hidden = 0;
-    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && (toes || !b.name.ends_with("つま先"))) {
+    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && !b.name.ends_with("つま先")) {
         let before = (bone.flags, bone.tail_bone);
         bone.flags.set(BoneFlags::VISIBLE, false);
         if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
@@ -1181,11 +1181,10 @@ mod tests {
         }
         (p.bones[1].tail_bone, p.bones[2].tail_bone) = (7, 1);
         p.bones[2].flags.set(BoneFlags::TAIL_IS_BONE, true);
-        assert_eq!(hide_tips(&mut p, false), 1);
+        assert_eq!(hide_tips(&mut p), 1);
         assert!(!p.bones[1].flags.contains(BoneFlags::VISIBLE) && p.bones[2].flags.contains(BoneFlags::VISIBLE));
         assert!(!p.bones[1].flags.contains(BoneFlags::TAIL_IS_BONE) && p.bones[1].tail_offset == [0.0, 2.0, 0.0]);
-        assert_eq!(hide_tips(&mut p, false), 0);
-        assert_eq!((hide_tips(&mut p, true), p.bones[2].tail_bone), (1, NONE), "PMX Editor скрывает и носки");
+        assert_eq!((hide_tips(&mut p), p.bones[2].tail_bone), (0, 1), "носок ведёт туда же");
         assert_eq!(offsets_to_tips(&mut p, "Цель"), 2, "смещение скрытой кости осталось");
         assert_eq!((p.bones[3].name.as_str(), p.bones[3].position, p.bones[3].parent), ("腕Цель", [1.0, 2.0, 0.0], 0));
         assert_eq!(p.bones[0].tail_bone, 3);

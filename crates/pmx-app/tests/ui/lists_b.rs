@@ -1502,7 +1502,7 @@ fn fields_stand_where_the_old_editor_had_them() {
 }
 
 #[test]
-fn a_row_pasted_at_a_switch_gives_several_bones_only_the_switch() {
+fn a_row_pasted_at_a_switch_reaches_every_chosen_bone() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::with("вставка-признака", |p| {
         p.bones[0].flags |= BoneFlags::FIXED_AXIS;
@@ -1517,25 +1517,26 @@ fn a_row_pasted_at_a_switch_gives_several_bones_only_the_switch() {
     row_menu(&mut harness, "Поз.:", 0);
     press(&mut harness, Role::Button, "Копировать");
     row(&mut harness, "1 : голова", true);
-    let before = pmx(&harness).bones.clone();
     for caption in ["Смещ.:", "Лимит:"] {
         assert!(row_menu(&mut harness, caption, 0));
         press(&mut harness, Role::Button, "Вставить вектор");
     }
     let now = &pmx(&harness).bones;
-    for (bone, was) in now.iter().zip(&before) {
-        assert_eq!((bone.tail_offset, bone.fixed_axis), (was.tail_offset, was.fixed_axis), "числа в модель не попали");
+    for bone in now {
+        assert_eq!((bone.tail_offset, bone.fixed_axis), ([4.0, 5.0, 6.0], [4.0, 5.0, 6.0]), "числа достались каждой");
         assert!(bone.flags.contains(BoneFlags::FIXED_AXIS) && !bone.flags.contains(BoneFlags::TAIL_IS_BONE));
     }
-    assert_eq!((value(&harness, "Смещение хвоста X"), value(&harness, "Ось Z")), ("4".into(), "6".into()), "а в полях видны");
-    // Набранное в поле идёт в модель одно, без вставленных соседей.
-    let tails = before.iter().map(|b| b.tail_offset).collect::<Vec<_>>();
+    assert_eq!((value(&harness, "Смещение хвоста X"), value(&harness, "Ось Z")), ("4".into(), "6".into()));
+    // Набранное в одном поле соседних не трогает.
     fill(&mut harness, "Смещение хвоста X", "9");
     let now = &pmx(&harness).bones;
-    assert!(now.iter().zip(&tails).all(|(bone, was)| bone.tail_offset == [9.0, was[1], was[2]]));
-    // У другого выбора поля снова свои, а одной кости числа вставляются как обычно.
+    assert!(now.iter().all(|bone| bone.tail_offset == [9.0, 5.0, 6.0]));
+    // Каждая вставка — один шаг отмены, а одной кости числа вставляются как обычно.
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert!(pmx(&harness).bones.iter().all(|bone| bone.fixed_axis != [4.0, 5.0, 6.0]));
     row(&mut harness, "0 : центр", false);
-    assert_ne!(value(&harness, "Ось Z"), "6");
     row_menu(&mut harness, "Лимит:", 0);
     press(&mut harness, Role::Button, "Вставить вектор");
     assert_eq!(pmx(&harness).bones[0].fixed_axis, [4.0, 5.0, 6.0]);
