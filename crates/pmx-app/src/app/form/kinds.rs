@@ -127,9 +127,10 @@ impl Colors {
     }
 }
 
-/// Файл или папка в `_data` рядом с программой, как у PMX Editor.
+/// Файл или папка в папке данных PMX Editor: `_data` рядом с программой или той, что названа в `_data.path`.
 pub(in crate::app) fn beside(name: &str) -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("_data").join(name))
+    static DATA: LazyLock<Option<PathBuf>> = LazyLock::new(|| Some(crate::app::files::data_of(std::env::current_exe().ok()?.parent()?)));
+    Some(DATA.as_ref()?.join(name))
 }
 
 /// Текст в Shift-JIS, а с меткой в начале — в UTF-8.

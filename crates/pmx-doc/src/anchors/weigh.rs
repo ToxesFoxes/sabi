@@ -6,7 +6,7 @@ use glam::Vec3;
 use mmd_format::pmx::{Pmx, Skinning};
 
 use super::{Anchor, CUBE, Guide, Mode, Shape, allowed, at, bone_way, material_vertices};
-use crate::{ops::shape::to_sdef, weights};
+use crate::{ops::shape, weights};
 
 /// Чем анкер меряет удалённость вершины от своего края.
 struct Measure<'a> {
@@ -204,8 +204,9 @@ fn bound(kind: Mode, pairs: &[(i32, f32)]) -> Skinning {
     }
 }
 
-/// Раздать веса вершинам внутри анкеров `chosen`. Возвращает число изменённых вершин.
-pub fn apply(pmx: &mut Pmx, list: &[Anchor], chosen: &[usize]) -> usize {
+/// Раздать веса вершинам внутри анкеров `chosen`; с `classic` точки SDEF ставятся по правилам PMX Editor.
+/// Возвращает число изменённых вершин.
+pub fn apply(pmx: &mut Pmx, list: &[Anchor], chosen: &[usize], classic: bool) -> usize {
     let owners = owners(pmx, list, chosen);
     let measures: Vec<Measure> = list.iter().map(|a| Measure::new(pmx, a)).collect();
     let bone = |n: usize| list[n].bone.max(0);
@@ -280,7 +281,11 @@ pub fn apply(pmx: &mut Pmx, list: &[Anchor], chosen: &[usize]) -> usize {
     }
     let before: Vec<Skinning> = pmx.vertices.iter().map(|v| v.skinning).collect();
     made.into_iter().for_each(|(v, skinning)| pmx.vertices[v].skinning = skinning);
-    to_sdef(pmx, &grouped);
+    if classic {
+        shape::to_sdef_classic(pmx, &grouped);
+    } else {
+        shape::to_sdef(pmx, &grouped);
+    }
     for vertex in &mut pmx.vertices {
         // QDEF остаётся QDEF и с двумя костями.
         if !matches!(vertex.skinning, Skinning::Qdef { .. }) || weights::influences(&vertex.skinning).len() < 2 {

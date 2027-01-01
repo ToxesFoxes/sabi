@@ -552,6 +552,16 @@ pub fn subdivide(pmx: &mut Pmx, numbers: &[usize]) -> usize {
 /// проекция вершины на ось между костями, R0 и R1 — края группы вершин на
 /// этой оси. Вершина на одной кости остаётся BDEF1. Возвращает число переведённых.
 pub fn to_sdef(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    sdef_by(pmx, vertices, false)
+}
+
+/// То же по правилам PMX Editor: края группы меняются местами, если ближний дальше от проекции на ось самого
+/// места первой кости, чем дальний.
+pub fn to_sdef_classic(pmx: &mut Pmx, vertices: &[usize]) -> usize {
+    sdef_by(pmx, vertices, true)
+}
+
+fn sdef_by(pmx: &mut Pmx, vertices: &[usize], classic: bool) -> usize {
     let mut groups: HashMap<(i32, i32), Vec<(usize, f32)>> = HashMap::new();
     for &index in vertices {
         let Some(vertex) = pmx.vertices.get(index) else { continue };
@@ -573,10 +583,11 @@ pub fn to_sdef(pmx: &mut Pmx, vertices: &[usize]) -> usize {
         }
         let along: Vec<f32> = members.iter().map(|(v, _)| axis.dot(Vec3::from(pmx.vertices[*v].position) - from)).collect();
         let (low, high) = along.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+        let root = axis.dot(from);
+        let (r0, r1) = if classic && (low - root).abs() > (high - root).abs() { (high, low) } else { (low, high) };
         let point = |t: f32| -> [f32; 3] { (from + axis * t).into() };
         for ((vertex, weight), t) in members.iter().zip(&along) {
-            pmx.vertices[*vertex].skinning =
-                Skinning::Sdef { bones: [a, b], weight: *weight, c: point(*t), r0: point(low), r1: point(high) };
+            pmx.vertices[*vertex].skinning = Skinning::Sdef { bones: [a, b], weight: *weight, c: point(*t), r0: point(r0), r1: point(r1) };
             changed += 1;
         }
     }
@@ -774,6 +785,23 @@ mod tests {
         let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { unreachable!() };
         assert_eq!(rows.len(), 1, "копии не попадают в морфы");
         assert_eq!(exclude(&mut strip(), &[]), 0);
+    }
+
+    #[test]
+    fn the_old_editor_swaps_the_edges_of_sdef_far_from_the_origin() {
+        let made = |height: f32, convert: fn(&mut Pmx, &[usize]) -> usize| {
+            let at = |y: f32| [0.0, height + y, 0.0];
+            let bones = [0.0, 2.0].map(|y| Bone { position: at(y), ..Bone::default() }).to_vec();
+            let skinning = Skinning::Bdef2 { bones: [0, 1], weight: 0.5 };
+            let vertices = [0.5, 1.5].map(|y| Vertex { position: at(y), skinning, ..Vertex::default() }).to_vec();
+            let mut pmx = Pmx { bones, vertices, ..Pmx::default() };
+            assert_eq!(convert(&mut pmx, &[0, 1]), 2);
+            let Skinning::Sdef { r0, r1, .. } = pmx.vertices[0].skinning else { panic!() };
+            [r0[1] - height, r1[1] - height]
+        };
+        assert_eq!(made(10.0, to_sdef_classic), [1.5, 0.5]);
+        assert_eq!(made(10.0, to_sdef), [0.5, 1.5]);
+        assert_eq!(made(0.0, to_sdef_classic), [0.5, 1.5], "у начала координат порядок прежний");
     }
 
     #[test]

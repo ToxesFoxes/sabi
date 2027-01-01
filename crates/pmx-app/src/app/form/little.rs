@@ -342,7 +342,13 @@ impl App {
                 self.confirm(t!("Автоматическая замена из японских названий. Продолжить?"), ctx, |a, _| a.fill_from_table(&usual_names()));
             }
             NameWish::Table => {
-                let dialog = self.dialog_here().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+                let mut dialog = self.dialog_here().add_filter(t!("Текстовые файлы"), &["txt"]).add_filter(t!("Все файлы"), &["*"]);
+                // В окне уже вписан обычный словарь, если он есть.
+                if let Some(table) = super::kinds::beside("EnTable.txt").filter(|table| table.is_file())
+                    && let Some(folder) = table.parent()
+                {
+                    dialog = dialog.set_directory(folder).set_file_name(file_name(&table));
+                }
                 let Some(path) = dialog.pick_file() else { return };
                 match std::fs::read(path) {
                     Ok(bytes) => self.fill_from_table(&names::ExactTable::parse(&csv::from_file_bytes(&bytes))),

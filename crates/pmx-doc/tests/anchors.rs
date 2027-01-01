@@ -38,7 +38,7 @@ fn neighbours_share_the_vertices_between_them() {
             let mut pmx = arm();
             let mut list = pair(&pmx, shape);
             list.iter_mut().for_each(|a| a.guide = guide);
-            assert!(weigh::apply(&mut pmx, &list, &[0, 1]) > 0, "{shape:?} {guide:?}");
+            assert!(weigh::apply(&mut pmx, &list, &[0, 1], false) > 0, "{shape:?} {guide:?}");
             assert_eq!(pmx.vertices[5].skinning, Skinning::Bdef1 { bone: 0 }, "{shape:?} {guide:?}");
             assert_eq!(pmx.vertices[35].skinning, Skinning::Bdef1 { bone: 1 }, "{shape:?} {guide:?}");
             assert!(matches!(pmx.vertices[20].skinning, Skinning::Bdef2 { .. }), "{shape:?} {guide:?}");
@@ -58,7 +58,7 @@ fn a_mask_limits_the_vertices() {
     (list[0].materials, list[0].vertices) = (vec![], vec![5]);
     assert_eq!(inside(&pmx, &list, 0), [5]);
     list[1].weighs = false;
-    assert_eq!(weigh::apply(&mut pmx, &list, &[1]), 0);
+    assert_eq!(weigh::apply(&mut pmx, &list, &[1], false), 0);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn anchors_are_undone_together_with_the_model() {
     let list = pair(doc.pmx(), Shape::Cube);
     assert!(doc.edit_anchors("Добавить анкеры", Sections::NONE, None, |a, _| *a = list.clone()));
     assert!(doc.edit_anchors("Веса", Sections::VERTICES, None, |a, p| {
-        weigh::apply(p, a, &[0, 1]);
+        weigh::apply(p, a, &[0, 1], false);
     }));
     let weighed = doc.pmx().clone();
     doc.edit("Удалить кость", Sections::BONES, |p| {

@@ -830,12 +830,16 @@ impl App {
             self.list_action(list, ListAction::Remove);
             return;
         }
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let message = if tab == Tab::Faces {
             let faces = model.chosen_faces();
             t!("Удалено граней: {}", model.doc.edit("Удалить грани", mesh::SECTIONS, |p| mesh::remove_triangles(p, &faces)))
         } else if KINDS.contains(&tab) {
             let chosen = model.selected_vertices();
+            if legacy {
+                return self.count_and_tidy("Удалить вершины", |p, v| ops::remove_vertices(p, v).1.vertices);
+            }
             let (_, gone) =
                 model.doc.edit("Удалить вершины", ops::VERTEX_REMOVAL_SECTIONS, |p| ops::remove_vertices(p, &chosen));
             t!("Удалено вершин: {}, треугольников: {}", gone.vertices, gone.triangles)

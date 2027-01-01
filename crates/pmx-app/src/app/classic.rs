@@ -46,7 +46,7 @@ pub(super) struct Classic {
     /// Откуда ушли по имени объекта.
     came_from: Option<(Tab, Option<usize>)>,
     /// Следующая вставка из буфера обмена — место для выбранного.
-    awaits_place: bool,
+    awaits_place: Option<Instant>,
     /// Когда попросили буфер обмена ради свойств материала. Если текста в нём нет, ответа не будет.
     awaits_material: Option<Instant>,
     /// То же ради CSV всей модели.
@@ -69,7 +69,7 @@ impl Default for Classic {
             decal: [0.0, 1.0, 0.0, 1.0],
             leveling: 0.5,
             came_from: None,
-            awaits_place: false,
+            awaits_place: None,
             awaits_material: None,
             awaits_model: None,
         }
@@ -78,6 +78,9 @@ impl Default for Classic {
 
 /// Сколько ждать ответа буфера обмена: он приходит со следующим кадром.
 pub(super) const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Если текста в буфере нет, ответа не будет вовсе: столько ждёт «Позиция из буфера», прежде чем взять прежние числа.
+const EMPTY_CLIPBOARD: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Classic {
     /// Попросить у буфера обмена свойства материала.
@@ -148,6 +151,12 @@ fn numbers_in(text: &str) -> Option<[f32; 3]> {
     found.get(..3)?.try_into().ok()
 }
 
+/// Ряд чисел из буфера, как его читает PMX Editor: через запятую, не больше четырёх, а не число — это ноль.
+fn old_row(text: &str) -> Option<Vec<f32>> {
+    let number = |t: &str| t.trim().parse().ok().filter(|v: &f32| v.is_finite()).unwrap_or(0.0);
+    (!text.is_empty()).then(|| text.split(',').take(4).map(number).collect())
+}
+
 impl App {
     /// Переключить привычку PMX Editor и запомнить это.
     pub(super) fn habit(&mut self, of: fn(&mut Habits) -> &mut bool) {
@@ -193,9 +202,16 @@ impl App {
         if !self.legacy() {
             return;
         }
+        let Some(p) = self.document().map(Document::pmx) else { return };
+        let (version, count) = self.wanted_format(p);
+        if let Some(model) = &mut self.model {
+            model.doc.set_format(version, count);
+        }
+    }
+
+    /// Версия и число дополнительных UV, с которыми модель уйдёт в файл по «Формату сохранения».
+    pub(super) fn wanted_format(&self, p: &Pmx) -> (f32, u8) {
         let Habits { fits_version, newer_version, fits_uv, .. } = self.settings.habits;
-        let Some(model) = &mut self.model else { return };
-        let p = model.doc.pmx();
         let version = match (fits_version, newer_version) {
             (true, _) => p.required_version(),
             (false, newer) => {
@@ -206,8 +222,7 @@ impl App {
                 }
             }
         };
-        let count = if fits_uv { classic::used_uv(p) } else { p.header.additional_uv_count };
-        model.doc.set_format(version, count);
+        (version, if fits_uv { classic::used_uv(p) } else { p.header.additional_uv_count })
     }
 
     // ───────────────────────────── архив и история ─────────────────────────────
@@ -438,7 +453,11 @@ impl App {
         // Прежний вид берёт середину всего выбранного, а без выбора — начало координат.
         let centre = if self.legacy() { Some(self.old_taken().middle().unwrap_or_default()) } else { self.selection_centre() };
         let Some(at) = centre else { return };
-        self.dialogs.memory = Some(at.into());
+        if self.legacy() {
+            form::keep_row(ctx, at.to_array().to_vec());
+        } else {
+            self.dialogs.memory = Some(at.into());
+        }
         ctx.copy_text(format!("{},{},{}", at.x, at.y, at.z));
         self.say(t!("Место скопировано"));
     }
@@ -467,7 +486,12 @@ impl App {
         self.say(t!("Переставлено объектов: {}", count));
     }
 
-    pub(super) fn put_at_copied(&mut self, axes: [bool; 3]) {
+    pub(super) fn put_at_copied(&mut self, ctx: &egui::Context, axes: [bool; 3]) {
+        if self.legacy() {
+            // Ряд чисел один на всю программу: его копируют и подписи полей. Чего в нём нет, то ноль.
+            let row = form::kept_row(ctx);
+            return self.put_at(std::array::from_fn(|n| row.get(n).copied().unwrap_or(0.0)), axes);
+        }
         match self.dialogs.memory {
             Some(at) => self.put_at(at, axes),
             None => self.say(t!("Сначала скопируйте место")),
@@ -476,14 +500,30 @@ impl App {
 
     /// Попросить буфер обмена: его текст придёт событием вставки.
     pub(super) fn put_at_clipboard(&mut self, ctx: &egui::Context) {
-        self.classic.awaits_place = true;
+        self.classic.awaits_place = Some(Instant::now());
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        ctx.request_repaint_after(EMPTY_CLIPBOARD);
+    }
+
+    /// Буфер обмена промолчал: в нём нет текста, и старый редактор брал прежние числа.
+    pub(super) fn place_unanswered(&mut self, ctx: &egui::Context) {
+        if self.legacy() && self.classic.awaits_place.is_some_and(|at| at.elapsed() >= EMPTY_CLIPBOARD) {
+            self.classic.awaits_place = None;
+            self.put_at_copied(ctx, [true; 3]);
+        }
     }
 
     /// Поставить в точку, записанную тремя числами. `false` — вставка предназначалась не нам.
-    pub(super) fn place_from(&mut self, text: &str) -> bool {
-        if !std::mem::take(&mut self.classic.awaits_place) {
+    pub(super) fn place_from(&mut self, text: &str, ctx: &egui::Context) -> bool {
+        if self.classic.awaits_place.take().is_none() {
             return false;
+        }
+        if self.legacy() {
+            if let Some(row) = old_row(text) {
+                form::copy_vector(ctx, row);
+            }
+            self.put_at_copied(ctx, [true; 3]);
+            return true;
         }
         match numbers_in(text) {
             Some(at) => {
@@ -599,13 +639,41 @@ impl App {
         );
     }
 
+    /// Правка, после которой старый редактор убирал опустевшие материалы и морфы. `apply` говорит, сколько
+    /// изменилось; если ничего, не убирается и это.
+    pub(super) fn edit_and_tidy(&mut self, label: &str, apply: impl FnOnce(&mut Pmx) -> usize) -> usize {
+        let Some(model) = &mut self.model else { return 0 };
+        let (count, tidied) = model.doc.edit(label, ops::VERTEX_REMOVAL_CLASSIC, |p| {
+            let count = apply(p);
+            (count, (count > 0).then(|| classic::drop_empty(p)))
+        });
+        if let Some((materials, morphs)) = tidied {
+            let (hidden, weights) = (model.hidden.len(), model.morph_weights.len());
+            materials.apply(&mut model.hidden);
+            morphs.apply(&mut model.morph_weights);
+            // Как и при удалении материалов, перечитанные списки остаются без выбора.
+            if (hidden, weights) != (model.hidden.len(), model.morph_weights.len()) {
+                [List::Materials, List::Morphs, List::Frames].into_iter().for_each(|list| model.selection.of(list).set(None));
+            }
+        }
+        model.reconcile();
+        count
+    }
+
+    /// То же для выбранных вершин, с сообщением о числе изменённого.
+    pub(super) fn count_and_tidy(&mut self, label: &'static str, apply: impl FnOnce(&mut Pmx, &[usize]) -> usize) {
+        let chosen = self.selected_vertices();
+        let count = self.edit_and_tidy(label, |p| apply(p, &chosen));
+        self.say(t!("{}: {}", crate::i18n::tr(label), count));
+    }
+
     /// Собрать выбранные вершины в одну — одним шагом истории.
     pub(super) fn join_vertices(&mut self) {
         let label = "Собрать в одну вершину";
         if self.legacy() {
             let share = self.settings.habits.average_normals;
             if self.selected_vertices().len() > 1 {
-                self.count_edit(label, mesh::SECTIONS, |p, v, _| classic::join_all(p, v, share));
+                self.count_and_tidy(label, |p, v| classic::join_all(p, v, share));
             }
             return;
         }
@@ -908,7 +976,7 @@ impl App {
         if self.legacy() {
             // Старый редактор копирует и нулевое направление; «Применить позицию» берёт эти же числа.
             let [x, y, z] = found.unwrap_or_default();
-            self.dialogs.memory = Some([x, y, z]);
+            form::keep_row(ctx, vec![x, y, z]);
             return ctx.copy_text(format!("{x},{y},{z}"));
         }
         match found {
@@ -958,6 +1026,8 @@ impl App {
             self.say(t!("Выберите кости, между которыми делить вершины"));
             return;
         }
+        // При отборе выбранных костей старый редактор принимал место кости в списке выбранных за её номер и
+        // привязывал к чужой кости. Это его ошибка, она намеренно не повторена.
         let how = Nearest { along, by_face: habits.weights_by_face };
         let count = self.counted_edit("Привязать к ближайшей кости", Sections::VERTICES, |p, v, _| {
             classic::bind_to_nearest(p, v, &bones, how)
@@ -994,7 +1064,16 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::numbers_in;
+    use super::{numbers_in, old_row};
+
+    #[test]
+    fn a_row_from_the_clipboard_is_read_like_in_pmx_editor() {
+        for (text, row) in [("1, -2.5,3e1", vec![1.0, -2.5, 30.0]), ("7", vec![7.0]), ("1 2 3", vec![0.0]), ("а,2", vec![0.0, 2.0])] {
+            assert_eq!(old_row(text), Some(row), "{text}");
+        }
+        assert_eq!(old_row("1,2,3,4,5").map(|row| row.len()), Some(4));
+        assert_eq!(old_row(""), None);
+    }
 
     #[test]
     fn three_numbers_are_found_in_any_notation() {

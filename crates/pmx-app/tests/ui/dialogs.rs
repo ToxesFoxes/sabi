@@ -1103,3 +1103,195 @@ fn a_posed_copy_in_the_archive_has_posed_anchors() {
     let now = first(h);
     assert!((now[1] - 5.0).abs() < 1e-3 && (now[0] - 1.0).abs() < 1e-3, "{now:?}");
 }
+
+#[test]
+fn emptied_materials_and_morphs_go_with_the_vertices() {
+    use mmd_format::pmx::{Material, SoftBody};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("опустевшие", |p| {
+        p.header.version = 2.1;
+        p.materials.insert(0, Material { name: "пустой".into(), ..Material::default() });
+        p.soft_bodies = [0, 1].map(|material| SoftBody { material, ..SoftBody::default() }).to_vec();
+        let mut bare = p.morphs[0].clone();
+        bare.name = "без строк".into();
+        p.morphs[0].offsets = MorphOffsets::Vertex(vec![mmd_format::pmx::VertexOffset { vertex: 1, offset: [1.0; 3] }]);
+        p.morphs.insert(0, bare);
+        p.display_frames[1].items = vec![FrameItem::Morph(0), FrameItem::Morph(1)];
+        // Вершина без граней: её удаление сетку не меняет.
+        p.vertices.push(p.vertices[0].clone());
+    });
+    let mut harness = open(&fixture.path, "materials");
+    let counts = |h: &Harness<'_, App>| {
+        let p = pmx(h);
+        (p.vertices.len(), p.materials.len(), p.soft_bodies.len(), p.morphs.len(), p.display_frames[1].items.len())
+    };
+    let (before, whole) = (pmx(&harness).clone(), (5, 3, 2, 2, 2));
+    assert_eq!(counts(&harness), whole);
+    let erase = |h: &mut Harness<'_, App>| {
+        in_view(h);
+        h.state_mut().pick_vertices([4]);
+        h.run();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+        h.run();
+        press(h, Role::Button, "Да");
+    };
+    legacy(&mut harness);
+    let h = &mut harness;
+    erase(h);
+    assert_eq!(counts(h), (4, 2, 1, 1, 1));
+    assert_eq!((pmx(h).soft_bodies[0].material, &pmx(h).display_frames[1].items[..]), (0, &[FrameItem::Morph(0)][..]));
+    undo(h);
+    assert_eq!(pmx(h), &before, "один шаг отмены");
+
+    for command in ["Собрать в одну вершину", "Слить близкие вершины…"] {
+        h.state_mut().pick_vertices([0, 4]);
+        h.run();
+        run(h, command);
+        if command.ends_with('…') {
+            press(h, Role::Button, "OK");
+            h.run();
+        }
+        assert_eq!(counts(h), (4, 2, 1, 1, 1), "{command}");
+        undo(h);
+        assert_eq!(pmx(h), &before, "{command}");
+    }
+
+    view::only_kinds(h, [false, true, false, false, false]);
+    h.state_mut().pick_vertices([0, 1, 2]);
+    h.run();
+    let faces = h.state().document().unwrap().revision();
+    run(h, "Оторвать грани");
+    assert!(h.state().document().unwrap().revision() != faces);
+    assert_eq!((pmx(h).materials.len(), pmx(h).soft_bodies.len(), pmx(h).morphs.len()), (2, 1, 1));
+}
+
+#[test]
+fn export_to_pmx_follows_the_saving_format() {
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("экспорт-версия", |p| {
+        p.header.version = 2.1;
+        p.header.additional_uv_count = 2;
+        p.vertices[0].skinning = Skinning::Qdef { bones: [0, 1, 0, 0], weights: [0.5, 0.5, 0.0, 0.0] };
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let path = fixture.dir.join("другая.pmx");
+    let export = |h: &mut Harness<'_, App>| {
+        let _ = fs::remove_file(&path);
+        h.state_mut().export_file(path.clone());
+        h.run();
+        press(h, Role::Button, "OK");
+    };
+    let saved = || {
+        let p = Pmx::load(&path).unwrap();
+        (p.header.version, p.header.additional_uv_count, matches!(p.vertices[0].skinning, Skinning::Qdef { .. }))
+    };
+    export(h);
+    assert_eq!(saved(), (2.1, 0, true));
+
+    run(h, "Версия файла 2.0");
+    let question = "При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4";
+    export(h);
+    assert!(!path.exists());
+    answer(h, question, "Да");
+    assert_eq!(saved(), (2.0, 0, false));
+    export(h);
+    answer(h, question, "Нет");
+    answer(h, "Модель будет сохранена как PMX 2.1.", "OK");
+    assert_eq!(saved(), (2.1, 0, true));
+
+    // Без частей из 2.1 автовыбор пишет 2.0, а заголовок самой модели не меняется.
+    run(h, "Версия файла: автовыбор");
+    h.state_mut().pick_vertices([0]);
+    h.run();
+    run(h, "Привязка BDEF");
+    while h.state().asked().is_some() {
+        let button = if h.query_by_role_and_label(Role::Button, "Да").is_some() { "Да" } else { "OK" };
+        press(h, Role::Button, button);
+    }
+    export(h);
+    assert_eq!((saved(), pmx(h).header.version), ((2.0, 0, false), 2.1));
+}
+
+#[test]
+fn numbers_copied_in_the_form_and_in_the_view_are_the_same() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("один-ряд", |p| p.bones[1].position = [1.0, 2.5, -3.0]);
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    view::only_kinds(&mut harness, [true, false, false, false, false]);
+    let h = &mut harness;
+    let place = |h: &Harness<'_, App>| pmx(h).vertices[0].position;
+    let menu = |h: &mut Harness<'_, App>, bone: &str, row: &str| {
+        h.get_by_label(bone).click();
+        h.run();
+        h.get_by_label("Поз.:").click_secondary();
+        h.run();
+        click(h, row);
+    };
+    h.state_mut().pick_vertices([0]);
+    h.run();
+    // Пока ничего не копировали, место — начало координат.
+    run(h, "Поставить в скопированное место");
+    assert_eq!(place(h), [0.0; 3]);
+    menu(h, "1 : голова", "Копировать");
+    run(h, "Поставить в скопированное место");
+    assert_eq!(place(h), [1.0, 2.5, -3.0]);
+
+    let clipboard = |h: &mut Harness<'_, App>, text: &str| {
+        run(h, "Поставить в место из буфера");
+        h.event(eframe::egui::Event::Paste(text.to_owned()));
+        h.run();
+    };
+    for (text, wanted) in [("7, 8", [7.0, 8.0, 0.0]), ("1 2 3", [0.0; 3]), ("4,5,6,7,8", [4.0, 5.0, 6.0])] {
+        clipboard(h, text);
+        assert_eq!(place(h), wanted, "{text}");
+    }
+    // Число из буфера вставляется и в поля, как и место, скопированное в 3D-окне.
+    menu(h, "0 : центр", "Вставить вектор");
+    assert_eq!(pmx(h).bones[0].position, [4.0, 5.0, 6.0]);
+    h.state_mut().pick_vertices([1]);
+    h.run();
+    let from = pmx(h).vertices[1].position;
+    run(h, "Скопировать место");
+    menu(h, "0 : центр", "Вставить вектор");
+    assert_eq!(pmx(h).bones[0].position, from);
+
+    // В буфере нет текста: ответа нет, и берутся прежние числа.
+    h.state_mut().pick_vertices([0]);
+    h.run();
+    run(h, "Поставить в место из буфера");
+    assert_eq!(place(h), [4.0, 5.0, 6.0]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.run();
+    assert_eq!(place(h), from);
+}
+
+#[test]
+fn the_material_tick_of_soft_bodies_goes_off_with_a_new_model() {
+    use mmd_format::pmx::SoftBody;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("галочка-материала", |p| {
+        p.header.version = 2.1;
+        p.soft_bodies.push(SoftBody { material: 0, ..SoftBody::default() });
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let hides = |h: &Harness<'_, App>| h.state().hidden().0.contains(&true) || h.state().hidden().1.contains(&true);
+    press(h, Role::Tab, "Мягкие тела");
+    h.state_mut().select(List::SoftBodies, Some(0));
+    h.run();
+    press(h, Role::CheckBox, "Материал");
+    assert!(hides(h));
+    let ctx = h.ctx.clone();
+    h.state_mut().open(fixture.path.clone(), &ctx);
+    wait(h);
+    assert!(!hides(h), "новая модель видна целиком");
+    press(h, Role::Tab, "Мягкие тела");
+    h.state_mut().select(List::SoftBodies, Some(0));
+    h.run();
+    assert!(!hides(h));
+}

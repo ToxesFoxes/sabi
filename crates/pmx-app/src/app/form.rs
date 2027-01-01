@@ -392,9 +392,31 @@ pub(super) fn takes_row(ctx: &egui::Context) -> bool {
 }
 
 /// Запомнить ряд чисел для «Вставить вектор» и положить его в буфер обмена.
-fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
+pub(super) fn copy_vector(ctx: &egui::Context, values: Vec<f32>) {
     ctx.copy_text(values.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","));
+    keep_row(ctx, values);
+}
+
+/// Запомнить ряд чисел: он один на поля и на 3D-окно.
+pub(super) fn keep_row(ctx: &egui::Context, values: Vec<f32>) {
     ctx.data_mut(|d| d.insert_temp(copied_vector(), values));
+}
+
+/// Ряд, скопированный последним; пока ничего не копировали, он пуст.
+pub(super) fn kept_row(ctx: &egui::Context) -> Vec<f32> {
+    ctx.data(|d| d.get_temp(copied_vector())).unwrap_or_default()
+}
+
+/// Вставленное из меню подписи тоже становится скопированным рядом.
+fn keep_pasted(ctx: &egui::Context, numbers: &[f32]) {
+    if !numbers.is_empty() {
+        keep_row(ctx, numbers.to_vec());
+    }
+}
+
+/// Текст, вставленный в этом кадре.
+fn pasted_text(ui: &egui::Ui) -> Option<String> {
+    ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(text.clone()) } else { None }))
 }
 
 impl Form<'_> {
@@ -632,28 +654,26 @@ impl Form<'_> {
     fn asked_row(&self) -> bool {
         let ui = &*self.c.ui;
         let mine = self.tag.as_ref().is_some_and(|tag| awaiting(ui.ctx()) == Some(tag.id));
-        let came = mine && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-        if came {
+        let text = mine.then(|| pasted_text(ui)).flatten();
+        if let Some(text) = &text {
             ui.data_mut(|d| d.remove::<(egui::Id, Instant)>(closed_row()));
+            keep_pasted(ui.ctx(), &typed_numbers(text));
         }
-        came
+        text.is_some()
     }
 
     /// Ряд из буфера для полей, закрытых для ввода: меню у их подписи действует и тогда.
     fn paste_closed(&self, cells: &[Cell], scale: f32, typed: &mut Typed) {
         let Some(tag) = self.tag.as_ref().filter(|_| self.on && cells.first().is_some_and(|c| !c.on)) else { return };
         let ui = &*self.c.ui;
-        let Some(text) =
-            ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(text) = e { Some(text.clone()) } else { None }))
-        else {
-            return;
-        };
+        let Some(text) = pasted_text(ui) else { return };
         let mine = awaiting(ui.ctx()) == Some(tag.id);
         let numbers = typed_numbers(&text);
         if !mine || numbers.is_empty() {
             return;
         }
         ui.data_mut(|d| d.remove::<(egui::Id, Instant)>(closed_row()));
+        keep_pasted(ui.ctx(), &numbers);
         for (n, (cell, place)) in cells.iter().zip(&mut typed.0).enumerate() {
             *place = Some(numbers.get(n).map_or(cell.value, |v| v / scale));
         }
@@ -679,7 +699,7 @@ impl Form<'_> {
                 ui.close();
             }
             ui.separator();
-            let copied: Vec<f32> = ctx.data(|d| d.get_temp(copied_vector())).unwrap_or_default();
+            let copied = kept_row(&ctx);
             // «Только вход» не трогает поля, для которых чисел не хватило, а обычная вставка их обнуляет.
             // Остальным выбранным ряд достаётся целиком.
             for (title, reset) in [("Вставить вектор (только вход)|P", false), ("Вставить вектор|V", true)]
