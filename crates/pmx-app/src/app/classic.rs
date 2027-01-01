@@ -445,12 +445,22 @@ impl App {
     pub(super) fn keep_nearest(&mut self, only_one: bool) {
         let kinds = self.view_kinds();
         let (eye, ahead) = (self.camera.eye(), (self.camera.target - self.camera.eye()).normalize_or_zero());
+        let legacy = self.legacy();
+        // Старый редактор сравнивает глубину после проекции: с перспективой она растёт как −1/расстояние.
+        let squeezed = legacy && !self.camera.is_flat();
+        let seen = if legacy { self.old_visible_vertices() } else { Vec::new() };
         let Some(model) = &mut self.model else { return };
         let keep = |all: Vec<usize>, place: &dyn Fn(usize) -> [f32; 3]| -> Vec<usize> {
-            let depth: Vec<f32> = all.iter().map(|i| (Vec3::from(place(*i)) - eye).dot(ahead)).collect();
+            let away = |i: &usize| (Vec3::from(place(*i)) - eye).dot(ahead);
+            let depth: Vec<f32> = all.iter().map(|i| if squeezed { -away(i).recip() } else { away(i) }).collect();
             let (near, far) = depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(n, f), d| (n.min(*d), f.max(*d)));
-            let mut kept: Vec<usize> =
-                all.iter().zip(&depth).filter(|(_, d)| **d <= if only_one { near } else { (near + far) * 0.5 }).map(|(i, _)| *i).collect();
+            let middle = (near + far) * 0.5;
+            let close = |d: f32| match (only_one, legacy) {
+                (true, _) => d <= near,
+                (_, true) => d < middle,
+                _ => d <= middle,
+            };
+            let mut kept: Vec<usize> = all.iter().zip(&depth).filter(|(_, d)| close(**d)).map(|(i, _)| *i).collect();
             if only_one {
                 kept.truncate(1);
             }
@@ -458,9 +468,17 @@ impl App {
         };
         if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) {
             let p = model.doc.pmx();
-            let kept = keep(model.selected_vertices(), &|i| p.vertices[i].position);
-            model.remember_selection();
-            model.select_vertices(kept, SelectMode::Replace);
+            let mut chosen = model.selected_vertices();
+            if legacy {
+                // Скрытые маской вершины в счёт не идут.
+                chosen.retain(|v| seen[*v]);
+            }
+            let kept = keep(chosen, &|i| p.vertices[i].position);
+            // В прежнем виде пустой итог выбора не меняет.
+            if !legacy || !kept.is_empty() {
+                model.remember_selection();
+                model.select_vertices(kept, SelectMode::Replace);
+            }
         }
         let p = model.doc.pmx();
         for (tab, list) in [(Tab::Bones, List::Bones), (Tab::Bodies, List::Bodies), (Tab::Joints, List::Joints)] {
@@ -470,7 +488,9 @@ impl App {
                     List::Bodies => p.rigid_bodies[i].position,
                     _ => p.joints[i].position,
                 });
-                model.selection.of(list).set_many(kept, None);
+                if !legacy || !kept.is_empty() {
+                    model.selection.of(list).set_many(kept, None);
+                }
             }
         }
     }
@@ -585,7 +605,12 @@ impl App {
         let count = mask.iter().filter(|m| !**m).count();
         // Старый редактор прячет и всю модель, если показать нечего.
         if count > 0 || legacy {
+            let chosen = model.selected_vertices();
             model.set_mask(mask);
+            if legacy {
+                // А выбор скрытых вершин он не снимает.
+                model.select_vertices(chosen, SelectMode::Replace);
+            }
         }
         self.say(t!("Вершин с необычным контуром: {}", count));
     }
@@ -599,7 +624,9 @@ impl App {
 
     pub(super) fn flatten_normals(&mut self) {
         if self.legacy() {
-            return self.edit_faces("Нормали по граням", old_menu::After::Same, classic::flat_normals);
+            // Без кнопки «В» выбор вершин остаётся прежним.
+            let after = if self.view.kinds[0] { old_menu::After::Corners } else { old_menu::After::Same };
+            return self.edit_faces("Нормали по граням", after, classic::flat_normals);
         }
         self.count_faces("Нормали по граням", classic::flat_normals);
     }
@@ -814,7 +841,10 @@ impl App {
 
     pub(super) fn copy_direction(&mut self, ctx: &egui::Context) {
         let Some(model) = &self.model else { return };
-        let found = model.selection.bone.primary().and_then(|b| classic::direction(model.doc.pmx(), b));
+        let bones = &model.selection.bone;
+        // Старый редактор берёт кость с наименьшим номером.
+        let bone = if self.legacy() { bones.first() } else { bones.primary() };
+        let found = bone.and_then(|b| classic::direction(model.doc.pmx(), b));
         if self.legacy() {
             // Старый редактор копирует и нулевое направление; «Применить позицию» берёт эти же числа.
             let [x, y, z] = found.unwrap_or_default();
