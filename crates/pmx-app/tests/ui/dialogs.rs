@@ -912,6 +912,14 @@ fn the_name_dictionary_is_that_of_pmx_editor() {
     assert_eq!(found(h, "Морф"), ["blink"]);
 }
 
+/// Щёлкнуть в архиве по последней копии с этим именем модели.
+fn kept_last(h: &mut Harness<'_, App>, name: &str) {
+    let wanted = format!(" | {name}");
+    let found = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.ends_with(&wanted));
+    h.get_all_by_role(Role::ListBoxOption).rfind(found).unwrap().click();
+    h.run_steps(3);
+}
+
 /// Щёлкнуть в архиве по копии с этим именем модели.
 fn kept_row(h: &mut Harness<'_, App>, name: &str, keys: Modifiers) {
     let wanted = format!(" | {name}");
@@ -963,12 +971,7 @@ fn a_model_from_the_archive_brings_its_own_anchors() {
         h.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | первая"))).count()
     };
     let (count, steps) = (rows(h), h.state().document().unwrap().undo_steps());
-    h.get_all_by_role(Role::ListBoxOption)
-        .filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | первая")))
-        .last()
-        .unwrap()
-        .click();
-    h.run_steps(3);
+    kept_last(h, "первая");
     press(h, Role::Button, "Заменить");
     assert_eq!((pmx(h).info.name.as_str(), names(h)), ("первая", edited.map(str::to_owned).to_vec()));
     assert_eq!(h.state().document().unwrap().undo_steps(), steps + 1);
@@ -983,12 +986,7 @@ fn a_model_from_the_archive_brings_its_own_anchors() {
 
     // Копия второй модели отложена уже с анкерами.
     run(h, "Архив…");
-    h.get_all_by_role(Role::ListBoxOption)
-        .filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | вторая")))
-        .last()
-        .unwrap()
-        .click();
-    h.run_steps(3);
+    kept_last(h, "вторая");
     press(h, Role::Button, "Заменить");
     assert_eq!(names(h), ["вторая0", "вторая1"]);
 }
@@ -1100,9 +1098,7 @@ fn a_posed_copy_in_the_archive_has_posed_anchors() {
     // Окно трансформации закрыло бы собой архив.
     run(h, "Трансформации");
     run(h, "Архив…");
-    let found = h.get_all_by_role(Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with(" | образец")));
-    found.last().unwrap().click();
-    h.run_steps(3);
+    kept_last(h, "образец");
     press(h, Role::Button, "Заменить");
     let now = first(h);
     assert!((now[1] - 5.0).abs() < 1e-3 && (now[0] - 1.0).abs() < 1e-3, "{now:?}");
