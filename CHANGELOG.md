@@ -5,6 +5,8 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - New icon: an S of two jointed bones. The taskbar button is dark, and bright when the taskbar of Windows is light.
+- Legacy look: the blue axis of the chosen body and joint points the same way as in PMX Editor, the wire of a sphere anchor leans after its radius point, and the anchor tree is built anew, unfolded and without ticks, after the list changes.
+- Legacy look: leaving the face tool puts both the faces button and the display of chosen faces back as they were. In the weight window a right click on the field of four shares no longer changes them, and swapping the shares moves the sliders only while their mark is visible.
 - Legacy look: removing and joining vertices and "Exclude" also take away materials without faces, with their soft bodies, and morphs without rows, as in PMX Editor.
 - Legacy look: export to `.pmx` follows the saving format, with the question about what PMX 2.0 cannot hold. SDEF points R0 and R1 are ordered as in PMX Editor.
 - Legacy look: numbers copied in the fields and in the 3D window are the same ones, so "Apply position" takes a copied row and "Paste vector" a copied place. Missing numbers are 0. The "Material" tick of soft bodies goes off with every new model.

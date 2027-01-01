@@ -169,6 +169,7 @@ impl App {
         }
         self.track_anchors();
         self.skeleton_choice(ctx);
+        self.meet_anchor_tree();
         if !self.anchors.shown {
             self.anchors.keys = false;
             return;
@@ -180,6 +181,11 @@ impl App {
             let grown = size - SIZE;
             let apart = crate::pane::is_apart(f.c.ui.ctx());
             self.anchors.keys = !apart && f.c.ui.ui_contains_pointer();
+            // Окно, нарисованное внутри главного, в работе с нажатия в нём до нажатия вне его.
+            let (focused, pressed) = f.c.ui.input(|i| (i.focused, i.pointer.any_pressed()));
+            if apart || pressed {
+                self.work_in_anchors(if apart { focused } else { self.anchors.keys });
+            }
             f.menus(size.x, |ui| {
                 for (n, (title, items)) in MENU.iter().enumerate() {
                     let (name, key) = split(title);

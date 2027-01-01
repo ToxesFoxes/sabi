@@ -246,6 +246,7 @@ impl App {
         self.view.tool = SelectTool::default();
         self.view.kinds = [true, false, false, false, false];
         self.view.main = Tab::Vertices;
+        self.view.faces_before = [false; 2];
         self.view.radius = if legacy { 20.0 } else { 40.0 };
         self.view.gizmo = true;
         // Инструмент уже новый, возвращать старый ножу нечего.
@@ -292,7 +293,7 @@ impl App {
         }
     }
 
-    /// Кнопка вида объектов: включая выбор, она включает и показ, а выключая — возвращает его как был.
+    /// Кнопка вида объектов: включая выбор, она включает и показ, а выключая — убирает, если раньше его не было.
     pub(super) fn set_old_kind(&mut self, at: usize, on: bool) {
         if self.view.kinds[at] == on {
             return;
@@ -301,8 +302,8 @@ impl App {
         if on {
             self.old.before[at] = *self.kind_shown(at);
             *self.kind_shown(at) = true;
-        } else {
-            *self.kind_shown(at) = self.old.before[at];
+        } else if !self.old.before[at] {
+            *self.kind_shown(at) = false;
         }
         self.sync_face_choice();
         if self.old.handle.at.is_some() {
@@ -341,18 +342,23 @@ impl App {
         }
     }
 
-    /// Инструмент выбора: у граней он включает их кнопку, а уходя — возвращает как было.
+    /// Инструмент выбора. У граней он включает их кнопку и показ, а когда с него уходят, они снова такие, как были.
+    /// Старый редактор ставил их так при любой смене инструмента, и «П» отжималась от перехода с □ на ○.
     pub(super) fn set_old_tool(&mut self, tool: SelectTool) {
-        let faces = |t| t == SelectTool::Face;
-        if self.old.auto_face && faces(tool) != faces(self.view.tool) {
-            if faces(tool) {
-                self.view.faces_before = self.view.kinds[1];
-                self.set_old_kind(1, true);
-            } else if !self.view.faces_before {
-                self.set_old_kind(1, false);
-            }
+        let was = std::mem::replace(&mut self.view.tool, tool);
+        if was == tool || !self.old.auto_face || self.knife.on {
+            return;
         }
-        self.view.tool = tool;
+        if tool == SelectTool::Face {
+            self.view.faces_before = [*self.kind_shown(1), self.view.kinds[1]];
+            // Кнопка первой: иначе она запомнит показ уже включённым и, отжатая, выбранные грани не уберёт.
+            self.set_old_kind(1, true);
+            *self.kind_shown(1) = true;
+        } else if was == SelectTool::Face {
+            let [shown, on] = self.view.faces_before;
+            self.set_old_kind(1, on);
+            *self.kind_shown(1) = shown;
+        }
     }
 
     // ───────────────────────────── ручка ─────────────────────────────

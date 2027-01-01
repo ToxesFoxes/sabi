@@ -167,7 +167,7 @@ fn the_mask_window_stretches_its_lists() {
 }
 
 /// Окно анкеров с капсулой у первой кости.
-fn with_anchor(fixture: &Fixture) -> Harness<'static, App> {
+pub(super) fn with_anchor(fixture: &Fixture) -> Harness<'static, App> {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     in_view(&mut harness);
@@ -436,7 +436,7 @@ fn a_split_material_is_always_named_the_same() {
 }
 
 /// Окно рисования веса с включённой кистью.
-fn painting(fixture: &Fixture) -> Harness<'static, App> {
+pub(super) fn painting(fixture: &Fixture) -> Harness<'static, App> {
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     harness.state_mut().pick_vertices([]);
@@ -598,7 +598,7 @@ fn field(harness: &Harness<'_, App>, name: &str) -> String {
     harness.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
 }
 
-fn slid(harness: &Harness<'_, App>, name: &str) -> f64 {
+pub(super) fn slid(harness: &Harness<'_, App>, name: &str) -> f64 {
     let value = harness.get_by_role_and_label(Role::Slider, name).accesskit_node().numeric_value().unwrap();
     (value * 1000.0).round() / 1000.0
 }

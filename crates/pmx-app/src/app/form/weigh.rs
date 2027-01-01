@@ -875,7 +875,9 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
     let pad = f.at(56.0, 290.0, 84.0, 64.0);
     let response = f.c.ui.interact(pad, f.c.ui.scope_id().with("доли четырёх костей"), egui::Sense::CLICK | egui::Sense::DRAG);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("Доли четырёх костей")));
-    if let Some(at) = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on() || response.clicked()) {
+    // Правая кнопка открывает меню, а точку не двигает: пункты меню меняют доли, какие были.
+    let held = response.is_pointer_button_down_on() && f.c.ui.input(|i| i.pointer.primary_down());
+    if let Some(at) = response.interact_pointer_pos().filter(|_| held || response.clicked()) {
         let part = (at - pad.min) / pad.size();
         spot = Some([part.x.clamp(0.0, 1.0), part.y.clamp(0.0, 1.0)]);
     }
@@ -918,13 +920,18 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
                 s.four[..own].iter_mut().for_each(|w| w.1 /= total);
             }
         }
+        // Точка идёт за долями, только пока метка видна: без неё доли набраны руками и с точкой не связаны.
         Some(Wish::Across) => {
             s.four = [s.four[1], s.four[0], s.four[3], s.four[2]];
-            s.spot[0] = 1.0 - s.spot[0];
+            if s.seen {
+                s.spot[0] = 1.0 - s.spot[0];
+            }
         }
         Some(Wish::Down) => {
             s.four = [s.four[2], s.four[3], s.four[0], s.four[1]];
-            s.spot[1] = 1.0 - s.spot[1];
+            if s.seen {
+                s.spot[1] = 1.0 - s.spot[1];
+            }
         }
         Some(Wish::Paste(_)) | None => {}
     }

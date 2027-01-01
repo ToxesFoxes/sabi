@@ -768,17 +768,22 @@ impl App {
 
     /// Отменить правку модели, не трогая позу.
     pub(super) fn undo_model(&mut self) {
-        let some = self.document().is_some_and(|d| d.undo_label().is_some());
+        let label = self.document().and_then(Document::undo_label).map(str::to_owned);
         self.walk_history(Document::undo);
         self.guest_undone(false);
-        if some {
+        if let Some(label) = label {
             self.old_undone();
+            self.anchors_undone(&label);
         }
     }
 
     pub(super) fn redo_model(&mut self) {
+        let label = self.document().and_then(Document::redo_label).map(str::to_owned);
         self.walk_history(Document::redo);
         self.guest_undone(true);
+        if let Some(label) = label {
+            self.anchors_undone(&label);
+        }
     }
 
     /// Отменить правку по просьбе человека. Из главного окна прежнего вида видно, что именно отменено.

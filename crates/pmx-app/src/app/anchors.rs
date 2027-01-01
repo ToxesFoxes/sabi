@@ -57,6 +57,13 @@ pub(super) struct Anchors {
     /// Отмеченные кости.
     pub ticked: BTreeSet<usize>,
     pub closed: Vec<Node>,
+    /// Окно уже было на экране в прошлом кадре, и работают ли сейчас в нём.
+    seen: bool,
+    active: bool,
+    /// Кости, какими их видели в последний раз, и правка, после которой их сверяли.
+    bones: Option<(u64, Vec<pmx::Bone>)>,
+    /// Кости с тех пор меняли: вернувшись в окно, дерево построят заново.
+    stale: bool,
     pub top: f32,
     pub reveal: bool,
     /// Набранное в полях «Уточнение», пока не нажали Enter.
@@ -90,6 +97,10 @@ impl Default for Anchors {
             target: None,
             ticked: BTreeSet::new(),
             closed: Vec::new(),
+            seen: false,
+            active: false,
+            bones: None,
+            stale: false,
             top: 0.0,
             reveal: false,
             masks: Default::default(),
@@ -108,18 +119,48 @@ impl Default for Anchors {
 }
 
 impl Anchors {
-    /// Номера анкеров, у которых выбрана хотя бы одна точка.
     /// Вместо прежнего списка анкеров встал другой; `ready` — его хотя бы начинали.
     pub(super) fn change(&mut self, ready: bool) {
         self.ready = ready;
         self.chosen.clear();
         (self.corner, self.node) = (None, None);
+        self.rebuild();
     }
 
+    /// Дерево построено заново: все ветви раскрыты, отметок у костей нет.
+    fn rebuild(&mut self) {
+        self.closed.clear();
+        self.ticked.clear();
+        self.stale = false;
+    }
+
+    /// Номера анкеров, у которых выбрана хотя бы одна точка.
     fn chosen_anchors(&self) -> Vec<usize> {
         let mut all: Vec<usize> = self.chosen.iter().map(|c| c.0).collect();
         all.dedup();
         all
+    }
+}
+
+/// Строит ли дерево заново правка с этим названием; `again` — её отмена и повтор. Так у старого редактора:
+/// правки одного анкера дерево не трогают.
+fn rebuilds(label: &str, again: bool) -> bool {
+    match label {
+        "Инициализация анкеров" | "Сброс данных анкера" | "Загрузить скелет" | "Открыть из архива" | "Анкеры по весам" => {
+            true
+        }
+        "Добавить анкер" | "Дублировать анкер" | "Добавить дочерний анкер" | "Удалить анкеры" | "Переставить анкер" => {
+            true
+        }
+        "Отразить анкер" | "Отразить анкеры" | "Отделить отражения" | "Кость анкера" => {
+            true
+        }
+        "Метод веса анкеров" | "Вес анкеров" | "Помощник анкеров" | "Закрепить анкеры" => {
+            true
+        }
+        "Изменить форму анкера" | "Отделить отражение" => !again,
+        "Сброс маски" => again,
+        _ => false,
     }
 }
 
@@ -395,9 +436,9 @@ fn volume(anchor: &Anchor) -> Volume<'_> {
     let at = |n: usize| Vec3::from(anchor.points[n]);
     match anchor.shape {
         Shape::Cube => Volume::Box(&anchor.points, &volumes::CUBE),
-        Shape::Sphere => Volume::Ball(at(0), anchor.radius),
-        Shape::Cylinder => Volume::Tube([at(1), at(0)], anchor.radius),
-        Shape::Capsule => Volume::Capsule([at(1), at(0)], anchor.radius),
+        Shape::Sphere => Volume::Ball([at(0), at(1)], anchor.radius),
+        Shape::Cylinder => Volume::Tube([at(0), at(1)], anchor.radius),
+        Shape::Capsule => Volume::Capsule([at(0), at(1)], anchor.radius),
     }
 }
 
@@ -469,6 +510,7 @@ impl App {
         (own.ready, own.show, own.pick) = (true, true, true);
         own.chosen.clear();
         (own.corner, own.node) = (None, Some(Node::Root));
+        own.rebuild();
     }
 
     /// Прочитать файл .psk. Если в нём не одни анкеры, сначала спрашивают, что взять.
@@ -515,8 +557,47 @@ impl App {
 
     /// Правка списка анкеров с шагом истории.
     fn edit_list(&mut self, label: &str, apply: impl FnOnce(&mut Vec<Anchor>, &Pmx)) {
-        if let Some(model) = &mut self.model {
-            model.doc.edit_anchors(label, Sections::NONE, None, |list, pmx| apply(list, pmx));
+        let Some(model) = &mut self.model else { return };
+        let changed = model.doc.edit_anchors(label, Sections::NONE, None, |list, pmx| apply(list, pmx));
+        if changed && rebuilds(label, false) {
+            self.anchors.rebuild();
+        }
+    }
+
+    /// Отменили или повторили правку с этим названием.
+    pub(super) fn anchors_undone(&mut self, label: &str) {
+        if rebuilds(label, true) {
+            self.anchors.rebuild();
+        }
+    }
+
+    /// Окно анкеров на экране: появившись, оно строит дерево заново, а правку костей только замечает.
+    pub(super) fn meet_anchor_tree(&mut self) {
+        let own = &mut self.anchors;
+        if !own.shown {
+            own.seen = false;
+            return;
+        }
+        if !std::mem::replace(&mut own.seen, true) {
+            own.rebuild();
+            (own.active, own.bones) = (true, None);
+        }
+        let Some(doc) = self.model.as_ref().map(|m| &m.doc) else { return };
+        let (now, bones) = (doc.revision(), &doc.pmx().bones);
+        match &mut own.bones {
+            Some((checked, known)) if *checked == now || known == bones => *checked = now,
+            place => {
+                own.stale |= place.is_some();
+                *place = Some((now, bones.clone()));
+            }
+        }
+    }
+
+    /// Работают ли в окне анкеров: вернувшись в него после правки костей, дерево видят построенным заново.
+    pub(super) fn work_in_anchors(&mut self, active: bool) {
+        let own = &mut self.anchors;
+        if !std::mem::replace(&mut own.active, active) && active && own.stale {
+            own.rebuild();
         }
     }
 
@@ -793,6 +874,15 @@ impl App {
 
     pub(super) fn anchor_do(&mut self, act: Act, ctx: &egui::Context) {
         let now = self.anchor_now();
+        let rebuilt = match act {
+            Act::Update | Act::Colored => true,
+            Act::Fix(_) => !self.anchor_list().is_empty(),
+            Act::Method(..) | Act::Weighs(_) | Act::Helper(_) => !self.anchors.chosen.is_empty(),
+            _ => false,
+        };
+        if rebuilt {
+            self.anchors.rebuild();
+        }
         match act {
             Act::Start if self.has_anchors() => {
                 self.confirm(t!("Анкеры будут начаты заново. Продолжить?"), ctx, |app, _| {

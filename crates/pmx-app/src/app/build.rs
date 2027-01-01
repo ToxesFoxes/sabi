@@ -72,6 +72,8 @@ impl Work {
 struct Before {
     tool: SelectTool,
     kinds: [bool; 5],
+    /// К чему вернутся грани, когда уйдут с их инструмента.
+    faces: [bool; 2],
     handle: bool,
     points: bool,
     marks: bool,
@@ -221,6 +223,7 @@ impl App {
             self.builder.before = Some(Before {
                 tool: self.view.tool,
                 kinds: self.view.kinds,
+                faces: self.view.faces_before,
                 handle: self.view.gizmo,
                 points: self.settings.show().points,
                 marks: *self.kind_shown(VERTICES),
@@ -232,6 +235,7 @@ impl App {
             self.apply_work();
         } else if let Some(before) = self.builder.before.take() {
             self.set_old_tool(before.tool);
+            self.view.faces_before = before.faces;
             for (at, on) in before.kinds.into_iter().enumerate() {
                 self.set_old_kind(at, on);
             }

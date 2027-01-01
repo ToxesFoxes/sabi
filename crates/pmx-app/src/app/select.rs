@@ -47,8 +47,8 @@ pub(super) struct ViewTools {
     /// Радиус круга выбора в точках экрана.
     pub radius: f32,
     path: Vec<egui::Pos2>,
-    /// Была ли нажата кнопка граней, пока не взяли инструмент граней.
-    pub faces_before: bool,
+    /// Были ли видны выбранные грани и нажата ли их кнопка, когда в последний раз брали инструмент граней.
+    pub faces_before: [bool; 2],
     pub build: Option<Build>,
     /// Точки начатой грани или последняя кость цепочки.
     pub corners: Vec<usize>,
@@ -68,7 +68,7 @@ impl Default for ViewTools {
             gizmo: true,
             radius: 40.0,
             path: Vec::new(),
-            faces_before: false,
+            faces_before: [false; 2],
             build: None,
             corners: Vec::new(),
             strip: false,

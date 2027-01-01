@@ -229,7 +229,8 @@ fn round_solid(pen: &mut Pen, (radius, half): (f32, f32)) {
 pub enum Volume<'a> {
     /// Восемь вершин и двенадцать треугольников.
     Box(&'a [[f32; 3]], &'a [[usize; 3]]),
-    Ball(Vec3, f32),
+    /// Середина и точка радиуса: за ней наклоняется каркас.
+    Ball([Vec3; 2], f32),
     Tube([Vec3; 2], f32),
     Capsule([Vec3; 2], f32),
 }
@@ -251,7 +252,12 @@ impl Volumes {
     /// Добавить объём; `fill` — цвет заливки, `line` — каркаса.
     pub fn add(&mut self, volume: Volume<'_>, fill: Color, line: [f32; 3]) {
         let line = Vec3::from(line).extend(1.0).to_array();
-        let between = |[a, b]: [Vec3; 2]| ((a + b) * 0.5, Mat3::from_quat(Quat::from_rotation_arc(Vec3::Y, (a - b).normalize_or(Vec3::Y))));
+        // Ось Y — от второй точки к первой; вдоль самой Y, в любую сторону, поворота нет.
+        let turned = |[a, b]: [Vec3; 2]| {
+            let to = (a - b).normalize_or(Vec3::Y);
+            let upright = Vec3::Y.cross(to).length_squared() < 1e-10;
+            if upright { Mat3::IDENTITY } else { Mat3::from_quat(Quat::from_rotation_arc(Vec3::Y, to)) }
+        };
         let (origin, basis, size) = match volume {
             Volume::Box(points, faces) => {
                 let at = |n: usize| Vec3::from(points[n]);
@@ -269,10 +275,9 @@ impl Volumes {
                 }
                 return;
             }
-            Volume::Ball(origin, radius) => (origin, Mat3::IDENTITY, (radius, 0.0)),
+            Volume::Ball(ends, radius) => (ends[0], turned(ends), (radius, 0.0)),
             Volume::Tube(ends, radius) | Volume::Capsule(ends, radius) => {
-                let (origin, basis) = between(ends);
-                (origin, basis, (radius, ends[0].distance(ends[1]) * 0.5))
+                ((ends[0] + ends[1]) * 0.5, turned(ends), (radius, ends[0].distance(ends[1]) * 0.5))
             }
         };
         let (solids, lines) =
@@ -323,8 +328,9 @@ impl Shapes {
             let [r, g, b] = list.get(at).copied().unwrap_or([255; 3]).map(|c| f32::from(c) / 255.0);
             [r, g, b, alpha]
         };
+        // Синяя ось смотрит вдоль −Z, как и у сетки.
         let axes = |out: &mut Vec<LineVertex>, origin: Vec3, basis: Mat3, ends: [[f32; 2]; 3]| {
-            for ((axis, [from, to]), color) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(ends).zip([RED, GREEN, BLUE]) {
+            for ((axis, [from, to]), color) in [Vec3::X, Vec3::Y, Vec3::NEG_Z].into_iter().zip(ends).zip([RED, GREEN, BLUE]) {
                 Pen { out, origin, basis, color }.put(&[axis * from, axis * to]);
             }
         };
@@ -422,15 +428,41 @@ mod tests {
         assert_eq!(wire(BodyShape::Sphere, [4.0, 0.0, 0.0]), [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
         assert_eq!(wire(BodyShape::Capsule, [4.0, 20.0, 0.0]), [-14.0, -13.0, -12.0, -11.0, -10.0, 10.0, 11.0, 12.0, 13.0, 14.0]);
         let mut anchor = Volumes::default();
-        anchor.add(Volume::Ball(Vec3::ZERO, 4.0), RED, [0.0; 3]);
+        anchor.add(Volume::Ball([Vec3::ZERO, Vec3::Y * 4.0], 4.0), RED, [0.0; 3]);
         assert_eq!(heights(&anchor.lines), [-4.0, -2.0, 0.0, 2.0, 4.0]);
+    }
+
+    #[test]
+    fn the_wire_of_a_ball_leans_after_its_radius_point() {
+        let middle = Vec3::new(1.0, 2.0, 3.0);
+        for to in [Vec3::Y, Vec3::NEG_Y, Vec3::X, Vec3::new(2.0, -1.0, 0.5).normalize()] {
+            let mut out = Volumes::default();
+            out.add(Volume::Ball([middle, middle + to * 4.0], 4.0), RED, [0.0; 3]);
+            // Концы отрезков колец лежат на одной высоте вдоль оси шара; колец без полюсов три.
+            let high = |v: &LineVertex| (Vec3::from(v.position) - middle).dot(to);
+            let level = out.lines.chunks(2).filter(|l| (high(&l[0]) - high(&l[1])).abs() < 1e-4).count();
+            assert!(level >= 3 * 32, "{to}: {level}");
+            // Меридианы — там, куда их ставит поворот от Y к направлению на середину.
+            let turn = if to.x == 0.0 { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, -to) };
+            let side = middle + turn * Vec3::new(4.0, 0.0, 0.0);
+            assert!(out.lines.iter().any(|v| Vec3::from(v.position).distance(side) < 1e-3), "{to}");
+        }
+    }
+
+    #[test]
+    fn the_blue_axis_of_a_chosen_body_and_joint_looks_backwards() {
+        let hinge = Joint { kind: JointKind::Hinge, ..Joint::default() };
+        let shapes = Shapes::new(&[RigidBody::default()], &[hinge], (&[0], &[0]), &STYLE);
+        let blue = |lines: &[LineVertex]| lines.iter().filter(|v| v.color == BLUE).map(|v| v.position[2]).collect::<Vec<_>>();
+        assert_eq!(blue(&shapes.axes), [0.0, -2.0]);
+        assert_eq!(blue(&shapes.edges), [0.6, -1.2], "длинный конец шарнира — к −Z");
     }
 
     #[test]
     fn solid_volumes_look_outwards() {
         let middle = Vec3::new(2.0, 3.0, 4.0);
         let ends = [middle + Vec3::new(1.0, 2.0, 0.0), middle - Vec3::new(1.0, 2.0, 0.0)];
-        for volume in [Volume::Ball(middle, 1.0), Volume::Tube(ends, 1.0), Volume::Capsule(ends, 1.0)] {
+        for volume in [Volume::Ball([middle, ends[0]], 1.0), Volume::Tube(ends, 1.0), Volume::Capsule(ends, 1.0)] {
             let mut out = Volumes::default();
             out.add(volume, RED, [0.0; 3]);
             assert!(!out.lines.is_empty());
