@@ -1,6 +1,6 @@
 //! Позы всех моделей сцены на нынешний момент: кости, привязки к чужим моделям и общая физика.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Mat4, Quat, Vec3};
 use mmd_format::pmx::BoneFlags;
@@ -86,6 +86,8 @@ pub struct Stage {
     /// физику кости, прочих тел не останавливает.
     pub classic: bool,
     poses: HashMap<Id, Pose>,
+    /// См. `rings`: эти привязки не действуют.
+    rings: HashSet<BoneRef>,
     world: Option<World>,
     /// Для каких моделей и с какими выключенными костями построен мир.
     built_for: Vec<Id>,
@@ -95,7 +97,7 @@ pub struct Stage {
 
 /// Где стоят кости всех моделей сцены.
 #[derive(Clone, Default)]
-pub struct Places(HashMap<Id, Vec<Mat4>>);
+pub struct Places(HashMap<Id, Vec<Mat4>>, HashSet<BoneRef>);
 
 impl Places {
     fn bone(&self, at: BoneRef) -> Option<Mat4> {
@@ -122,7 +124,9 @@ impl Places {
     /// Откуда отсчитывается кость, которую внешний родитель увёл от своего; `None` — не увёл.
     fn footing(&self, model: &Model, show: &ShowValue, bone: usize) -> Option<Mat4> {
         let rest = || Mat4::from_translation(model.asset.pmx.bones[bone].position.into());
-        let free = |at: &BoneRef| at.model != model.id || !circles(model, show, bone, at.bone);
+        let free = |at: &BoneRef| {
+            if at.model == model.id { !circles(model, show, bone, at.bone) } else { !self.1.contains(&BoneRef { model: model.id, bone }) }
+        };
         match outer(model, show, bone) {
             Outer::World => Some(rest()),
             Outer::Bone(at) => self.bone(Some(at).filter(free)?),
@@ -175,6 +179,25 @@ fn circles(model: &Model, show: &ShowValue, bone: usize, target: usize) -> bool 
         }
     }
     true
+}
+
+/// Кости, чей внешний родитель в другой модели сам идёт за ними: круг через несколько моделей. Такие привязки тоже
+/// не действуют: в MMD модели разлетаются, и тем дальше, чем дольше на них смотрят.
+fn rings(models: &[&Model]) -> HashSet<BoneRef> {
+    let held = |at: BoneRef| -> Option<BoneRef> {
+        let model = models.iter().find(|m| m.id == at.model)?;
+        let show = &model.now.show;
+        match (outer(model, show, at.bone), upper(model, at.bone)) {
+            (Outer::Own, Some(bone)) => Some(BoneRef { model: model.id, bone }),
+            (Outer::Own, None) => show.root.bone(),
+            (held, _) => held.bone(),
+        }
+    };
+    let far = |m: &&&Model| m.now.show.targets().any(|t| t.model != m.id);
+    let bones: usize = models.iter().map(|m| m.now.bones.len()).sum();
+    let tied = models.iter().filter(far).flat_map(|m| (0..m.now.bones.len()).map(|bone| BoneRef { model: m.id, bone }));
+    let apart = tied.filter(|at| held(*at).is_some_and(|to| to.model != at.model));
+    apart.filter(|at| std::iter::successors(held(*at), |next| held(*next)).take(bones).any(|next| next == *at)).collect()
 }
 
 /// Поза модели по её нынешнему состоянию и по тому, откуда отсчитываются привязанные кости.
@@ -239,7 +262,7 @@ impl Stage {
 
     /// Где сейчас стоят кости всех моделей.
     pub fn places(&self) -> Places {
-        Places(self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect())
+        Places(self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect(), self.rings.clone())
     }
 
     /// Положение аксессуара в сцене.
@@ -284,17 +307,36 @@ impl Stage {
     /// Посчитать позы всех моделей.
     pub fn update(&mut self, project: &Project, mode: PhysicsMode, staging: Staging) {
         let models: Vec<&Model> = project.order.iter().filter_map(|id| project.model(*id)).collect();
+        self.rings = rings(&models);
+        self.pass(project, &models, mode, staging);
+        // Привязанная к модели, которая считается позже, отстаёт на расчёт. Пока время стоит, MMD считает позы снова
+        // и снова, и все встают на места; здесь лишние расчёты идут сразу, пока что-то меняется.
+        let behind =
+            models.iter().enumerate().any(|(i, m)| m.now.show.targets().any(|t| models[i + 1..].iter().any(|next| next.id == t.model)));
+        if behind && !matches!(staging, Staging::Advance(_)) {
+            for _ in 1..models.len() {
+                let past = self.places();
+                self.pass(project, &models, mode, staging);
+                if past.0.iter().all(|(id, place)| self.poses.get(id).is_some_and(|pose| pose.global == *place)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Один расчёт всех моделей по порядку.
+    fn pass(&mut self, project: &Project, models: &[&Model], mode: PhysicsMode, staging: Staging) {
         // Чужие кости берутся из этого же расчёта, а у моделей, чья очередь ещё не дошла, — из прошлого.
         let mut places = self.places();
         let mut staged = Vec::with_capacity(models.len());
-        for model in &models {
+        for model in models {
             staged.push(begin_tied(model, &mut places, |bone| staging != Staging::Jump && comes_late(model, mode, bone)));
         }
         if mode == PhysicsMode::Never {
             self.world = None;
         } else {
             let bones: Vec<&[Mat4]> = models.iter().map(|m| places.0[&m.id].as_slice()).collect();
-            let moved = self.simulate(project, &models, &bones, mode, staging);
+            let moved = self.simulate(project, models, &bones, mode, staging);
             if let Some(world) = self.world.as_ref().filter(|_| moved) {
                 for (index, model) in staged.iter_mut().enumerate() {
                     world.drive_model(index, model);

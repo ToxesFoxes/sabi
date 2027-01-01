@@ -84,15 +84,16 @@ impl App {
         let pmx = model.doc.pmx();
         let mut vmd = Vmd { model_name: FixedText::<20>::new(&pmx.info.name).0.to_vec(), ..Vmd::default() };
         if bones && let Some(playback) = &self.playback {
+            let tracks = Track::all(pmx.bones.iter().map(|b| b.name.as_str()));
             for (index, bone) in pmx.bones.iter().enumerate() {
-                let sample = playback.sample(index, &bone.name);
+                let sample = playback.sample(index, &tracks[index]);
                 let (shift, turn) = sample.map_or((Vec3::ZERO, Quat::IDENTITY), |s| (s.translation, s.rotation));
                 let turn = turns.get(&index).copied().unwrap_or(turn);
                 if shift.length_squared() < 1e-12 && turn.w.abs() > 1.0 - 1e-7 {
                     continue;
                 }
                 vmd.bones.push(BoneKey {
-                    name: FixedText::new(&bone.name),
+                    name: FixedText::cut(&bone.name),
                     frame: 0,
                     position: shift.into(),
                     rotation: turn.into(),
@@ -102,7 +103,7 @@ impl App {
         }
         if morphs {
             for (morph, weight) in pmx.morphs.iter().zip(&model.morph_weights).filter(|(_, w)| **w != 0.0) {
-                vmd.morphs.push(MorphKey { name: FixedText::new(&morph.name), frame: 0, weight: *weight });
+                vmd.morphs.push(MorphKey { name: FixedText::cut(&morph.name), frame: 0, weight: *weight });
             }
         }
         Some(vmd)

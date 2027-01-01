@@ -259,7 +259,30 @@ fn a_bone_left_on_the_ground_stays_and_is_kept_in_the_project() {
     let wanted = [Outer::Own, Outer::World, Outer::Own];
     assert_eq!((&m.now.show.parents[..], &m.show.get(0).unwrap().value.parents[..]), (&wanted[..], &wanted[..]));
     assert_eq!(m.now.show.root, Outer::Bone(BoneRef { model: opened.models[0].id, bone: 2 }));
+
+    // MMD подписывает модель без английского имени «Null_00»: этим словом её не зовут.
+    let mut foreign = pmm;
+    foreign.models[0].name_en = mmd_format::pmm::ShortText::new("Null_00");
+    let opened = Project::from_pmm(&foreign, None, &mut |_| Resolution::Cancel).ok().unwrap().project;
+    assert_eq!(opened.models[0].name_en, opened.models[1].name_en);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Отрезок нынешней привязки MMD отмеряет по ключам, которые её меняют: прочие не в счёт.
+#[test]
+fn a_project_tells_how_long_an_outside_parent_holds() {
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let m = s.model_mut().unwrap();
+    for (frame, held) in [(0, Outer::Own), (20, Outer::World), (51, Outer::World), (54, Outer::Own)] {
+        let mut show = m.now.show.clone();
+        show.parents[1] = held;
+        m.show.set(frame, show);
+    }
+    let spans = |frame| s.project.to_pmm(frame, s.target).models[0].parents_now.iter().map(|p| [p.from, p.to]).collect::<Vec<_>>();
+    assert_eq!(spans(7), [[0, 0], [0, 0], [0, 20], [0, 0]]);
+    assert_eq!(spans(23)[2], [20, 54]);
+    assert_eq!(spans(54)[2], [54, 0]);
 }
 
 /// Строка «root» везёт всю модель: кости без родителя встают в кость-цель со своим исходным местом.
@@ -284,6 +307,44 @@ fn a_model_held_by_its_root_row_follows_the_bone() {
     s.remove_model(other);
     let m = s.project.model(id).unwrap();
     assert_eq!((m.now.show.root, m.show.get(0).unwrap().value.root), (Outer::Own, Outer::Own));
+}
+
+/// Модель, привязанная к той, что считается позже, на стоящем кадре не отстаёт: MMD пересчитывает позы всё время.
+#[test]
+fn a_model_held_by_a_later_one_stands_right_at_once() {
+    let mut s = Studio::new();
+    let ids = ["а", "б", "в"].map(|name| s.add_model(Asset::new(format!("C:/нет/{name}.pmx").into(), limbs())));
+    for pair in ids.windows(2) {
+        s.project.model_mut(pair[0]).unwrap().now.show.root = Outer::Bone(BoneRef { model: pair[1], bone: 2 });
+    }
+    let mut stage = Stage::new();
+    for z in [3.0, 8.0] {
+        s.project.model_mut(ids[2]).unwrap().now.bones[0].position = Vec3::Z * z;
+        stage.update(&s.project, PhysicsMode::Never, if z == 3.0 { Staging::Jump } else { Staging::Hold });
+        let root = stage.pose(ids[0]).unwrap().global[0].w_axis.truncate();
+        assert!(close(root, Vec3::new(0.0, 32.0, z)), "{root}");
+    }
+    // На ходу порядок расчёта остаётся за тем, кто его выбрал.
+    s.project.model_mut(ids[2]).unwrap().now.bones[0].position = Vec3::ZERO;
+    stage.update(&s.project, PhysicsMode::Never, Staging::Advance(1.0 / 30.0));
+    assert!(close(stage.pose(ids[0]).unwrap().global[0].w_axis.truncate(), Vec3::new(0.0, 32.0, 8.0)));
+}
+
+/// Две модели привязаны друг к другу: в MMD они разлетаются, а здесь такой круг не действует.
+#[test]
+fn models_held_by_each_other_stay_where_they_are() {
+    let mut s = Studio::new();
+    let ids = ["а", "б"].map(|name| s.add_model(Asset::new(format!("C:/нет/{name}.pmx").into(), limbs())));
+    s.project.model_mut(ids[0]).unwrap().now.show.root = Outer::Bone(BoneRef { model: ids[1], bone: 2 });
+    s.project.model_mut(ids[1]).unwrap().now.show.parents[2] = Outer::Bone(BoneRef { model: ids[0], bone: 1 });
+    s.project.model_mut(ids[1]).unwrap().now.show.root = Outer::Bone(BoneRef { model: ids[0], bone: 1 });
+    let mut stage = Stage::new();
+    for _ in 0..5 {
+        stage.update(&s.project, PhysicsMode::Never, Staging::Hold);
+        for id in ids {
+            assert!(close(stage.pose(id).unwrap().global[0].w_axis.truncate(), Vec3::ZERO));
+        }
+    }
 }
 
 /// Рука идёт за головой той же модели без отставания, хотя голова считается позже; круг не действует.
@@ -1151,8 +1212,15 @@ fn bones_offered_to_the_camera_are_those_mmd_lists() {
     std::fs::write(&path, pmd.to_bytes()).unwrap();
     let asset = Asset::load(&path);
     std::fs::remove_file(&path).unwrap();
-    let listed = asset.unwrap().listed();
+    let asset = asset.unwrap();
+    let listed = asset.listed();
     assert_eq!([0, 1, 2].map(|b| listed.contains(&b)), [true, false, false]);
+    // И «select all» MMD берёт те же кости: у конца IK есть своя строка на шкале.
+    let mut s = Studio::new();
+    s.add_model(asset);
+    s.model_mut().unwrap().selected.fill(false);
+    s.mark_visible_bones();
+    assert_eq!(s.model().unwrap().selected[..3], [true, false, false]);
 }
 
 #[test]
@@ -1179,6 +1247,17 @@ fn the_physics_button_is_written_into_keys() {
         s.register_bones(None);
         assert_eq!((off(&s, led, frame), off(&s, free, frame)), (wanted, false), "кадр {frame}");
         assert_eq!(s.model().unwrap().now.bones[led].physics_off, wanted);
+    }
+    // У кости без тела признак прежнего ключа остаётся (случаи phys3 и phys5 сверки с живой MMD), а новый ключ пишется без него,
+    // что бы ни стояло в нынешней позе.
+    (s.classic, s.physics_button) = (true, true);
+    s.model_mut().unwrap().bones[free].set(7, BoneValue { physics_off: true, ..BoneValue::default() });
+    for (frame, wanted) in [(7, true), (8, false)] {
+        s.seek(frame as f32);
+        s.model_mut().unwrap().now.bones[free].physics_off = !wanted;
+        s.select_bones(|_| true, false);
+        s.register_bones(None);
+        assert_eq!(off(&s, free, frame), wanted, "кадр {frame}");
     }
 }
 
@@ -1491,6 +1570,82 @@ fn the_last_physical_bone_becomes_active() {
     s.select_bone(2, false);
     s.select_physical_bones();
     assert_eq!(s.model().unwrap().active, 3);
+}
+
+/// За местом кости в `.pmm` идёт «физика выключена», потом «не записана»: проверено на файле, сохранённом MMD.
+#[test]
+fn a_loose_pose_is_written_as_changed_and_not_as_physics_off() {
+    let mut s = Studio::new();
+    s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let m = s.model_mut().unwrap();
+    m.now.changed[1] = true;
+    m.now.bones[2].physics_off = true;
+    let mut pmm = s.project.to_pmm(0, s.target);
+    for bone in &mut pmm.models[0].bones_now {
+        (bone.position, bone.rotation) = ([7.0; 3], [7.0; 4]);
+    }
+    let bytes = pmm.to_bytes();
+    let place: Vec<u8> = [7.0f32; 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let flags: Vec<[u8; 2]> =
+        (0..bytes.len() - 30).filter(|i| bytes[*i..].starts_with(&place)).map(|i| [bytes[i + 28], bytes[i + 29]]).collect();
+    assert_eq!(flags[..3], [[0, 0], [0, 1], [1, 0]]);
+}
+
+/// Подвижной кости с заданной осью MMD внешнего родителя не даёт: лишняя строка сдвинула бы остальные.
+#[test]
+fn a_bone_with_a_fixed_axis_takes_no_outside_parent() {
+    use mmd_format::pmx::BoneFlags;
+    let mut pmx = limbs();
+    for bone in &mut pmx.bones {
+        bone.flags |= BoneFlags::MOVABLE | BoneFlags::VISIBLE;
+    }
+    let all = Asset::new("а.pmx".into(), pmx.clone()).parentable.clone();
+    pmx.bones[all[1]].flags |= BoneFlags::FIXED_AXIS;
+    let left = Asset::new("а.pmx".into(), pmx).parentable.clone();
+    assert_eq!(left, [&all[..1], &all[2..]].concat());
+}
+
+/// Имя длиннее 15 байтов MMD обрывает посреди знака, и ключи скрытого конца не попадают на кость с коротким именем.
+#[test]
+fn a_cut_bone_name_does_not_become_the_name_of_its_neighbour() {
+    let mut pmx = limbs();
+    (pmx.bones[1].name, pmx.bones[2].name) = ("右前スカート裾".into(), "右前スカート裾先".into());
+    let mut s = Studio::new();
+    s.add_model(Asset::new("а.pmx".into(), pmx));
+    let m = s.model_mut().unwrap();
+    let turned = BoneValue { rotation: Quat::from_rotation_x(0.5), ..BoneValue::default() };
+    m.bones[2].insert(0, mmd_scene::Key { value: turned, selected: true });
+    m.bones[2].insert(9, mmd_scene::Key { value: turned, selected: true });
+    let vmd = mmd_scene::model_vmd(s.model().unwrap()).unwrap();
+    assert_eq!(vmd.bones[0].name.0[14], 0x90);
+    s.load_vmd(&vmd);
+    let keys = |s: &Studio, b: usize| s.model().unwrap().bones[b].keys().count();
+    assert_eq!((keys(&s, 1), keys(&s, 2)), (1, 2));
+    // Свои ключи скрытая кость из такого движения получает обратно.
+    s.model_mut().unwrap().bones[2].retain(|_, _| false);
+    s.load_vmd(&vmd);
+    assert_eq!((keys(&s, 1), keys(&s, 2)), (1, 2));
+}
+
+#[test]
+fn untouched_light_is_written_as_mmd_does() {
+    assert_eq!(Studio::new().project.to_pmm(0, Target::Stage).light_now.color, [0.602; 3]);
+}
+
+/// Удалённый первый ключ камеры MMD возвращает к исходному месту, а угол обзора и «perspective» оставляет.
+#[test]
+fn a_removed_first_camera_key_keeps_its_lens_in_mmd() {
+    for classic in [true, false] {
+        let mut s = Studio::new();
+        s.classic = classic;
+        let value = CameraValue { target: Vec3::X, fov: 91.0, flat: true, ..CameraValue::default() };
+        s.project.camera.set(0, value);
+        s.select_range(RangeKind::One(Channel::Camera), 0, 0, false);
+        s.delete_selected_keys();
+        let left = &s.project.camera.get(0).unwrap().value;
+        let lens = if classic { (91.0, true) } else { (30.0, false) };
+        assert_eq!((left.target, (left.fov, left.flat)), (CameraValue::default().target, lens));
+    }
 }
 
 #[test]

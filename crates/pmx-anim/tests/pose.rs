@@ -3,9 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::*;
+use mmd_format::text::FixedText;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
 use pmx_anim::glam::{Mat4, Quat, Vec3};
-use pmx_anim::{BoneShift, Inputs, Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
+use pmx_anim::{BoneSample, BoneShift, Inputs, Motion, Rig, Track, deform, morphed_materials, morphed_materials_strictly};
 
 fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
     Bone { name: name.into(), parent, position, ..Bone::default() }
@@ -16,7 +17,18 @@ fn vertex(position: [f32; 3], skinning: Skinning) -> Vertex {
 }
 
 fn key(name: &str, frame: u32, position: [f32; 3], rotation: Quat) -> BoneKey {
-    BoneKey { name: name.into(), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
+    key_named(whole, name, frame, position, rotation)
+}
+
+/// Как обрезано длинное имя в файле: `whole` — по целым знакам, `FixedText::cut` — по байтам, как пишет MMD.
+type Spelling = fn(&str) -> FixedText<15>;
+
+fn whole(name: &str) -> FixedText<15> {
+    name.into()
+}
+
+fn key_named(spelling: Spelling, name: &str, frame: u32, position: [f32; 3], rotation: Quat) -> BoneKey {
+    BoneKey { name: spelling(name), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
 }
 
 fn motion(keys: Vec<BoneKey>) -> Motion {
@@ -54,6 +66,11 @@ fn without_a_motion_the_model_stays_in_its_original_pose() {
 
 #[test]
 fn rotations_and_translations_carry_down_the_chain() {
+    rotations_and_translations_carry_down_the_chain_with(whole);
+}
+
+fn rotations_and_translations_carry_down_the_chain_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let pmx = chain();
     let rig = Rig::new(&pmx);
     let quarter = Quat::from_rotation_z(FRAC_PI_2);
@@ -96,6 +113,11 @@ fn a_motion_plays_between_its_keys() {
 
 #[test]
 fn skinning_blends_bones_by_weight() {
+    skinning_blends_bones_by_weight_with(whole);
+}
+
+fn skinning_blends_bones_by_weight_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let mut pmx = chain();
     pmx.vertices = vec![
         vertex([0.0, 5.0, 0.0], Skinning::Bdef2 { bones: [0, 1], weight: 0.25 }),
@@ -134,6 +156,11 @@ fn spherical_skinning_follows_a_shared_rotation_rigidly() {
 
 #[test]
 fn inherited_rotation_and_translation_use_the_ratio() {
+    inherited_rotation_and_translation_use_the_ratio_with(whole);
+}
+
+fn inherited_rotation_and_translation_use_the_ratio_with(spelling: Spelling) {
+    let key = |name, frame, position, rotation| key_named(spelling, name, frame, position, rotation);
     let mut pmx = chain();
     let follower = |ratio: f32, flags: BoneFlags| Bone {
         flags: BoneFlags::ROTATABLE | flags,
@@ -230,6 +257,10 @@ fn a_motion_can_switch_ik_off() {
 
 #[test]
 fn morphs_move_vertices_bones_and_materials() {
+    morphs_move_vertices_bones_and_materials_with(whole);
+}
+
+fn morphs_move_vertices_bones_and_materials_with(spelling: Spelling) {
     let mut pmx = chain();
     pmx.materials = vec![Material { name: "а".into(), ..Material::default() }, Material { name: "б".into(), ..Material::default() }];
     let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Other, offsets };
@@ -259,7 +290,7 @@ fn morphs_move_vertices_bones_and_materials() {
     ];
     let rig = Rig::new(&pmx);
     let weights = |pairs: &[(&str, f32)]| {
-        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: (*name).into(), frame: 0, weight: *weight }).collect();
+        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: spelling(name), frame: 0, weight: *weight }).collect();
         Motion::from_vmd(&Vmd { morphs, ..Vmd::default() })
     };
 
@@ -515,9 +546,9 @@ fn a_flip_morph_shows_one_of_its_morphs() {
     assert_eq!(shown([0.0, 0.0, 0.0, 1.0]), [0.0, 0.25]);
 }
 
-/// PMX Editor передаёт по цепочке влияния и то, что средняя кость унаследовала, и её собственное движение.
+/// По цепочке влияния идёт и то, что средняя кость унаследовала, и её собственное движение: так и в PMX Editor, и в MMD.
 #[test]
-fn a_chain_of_influence_passes_the_own_movement_on_in_pmx_editor() {
+fn a_chain_of_influence_passes_the_own_movement_on() {
     let (own, above) = (Quat::from_rotation_x(0.4), Quat::from_rotation_z(0.6));
     let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
     let under = |name: &str, source| Bone { flags, inherit_parent: source, inherit_ratio: 1.0, ..bone(name, -1, [0.0; 3]) };
@@ -529,10 +560,10 @@ fn a_chain_of_influence_passes_the_own_movement_on_in_pmx_editor() {
         let pose = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shifts, editor, ..Inputs::default() }).finish();
         (pose.bone_position(2).x, Quat::from_mat4(&pose.global[2]))
     };
-    let (x, turn) = third(false);
-    assert!((x - 1.0).abs() < 1e-5 && turn.angle_between(above) < 1e-3, "MMD: {x} {turn}");
-    let (x, turn) = third(true);
-    assert!((x - 3.0).abs() < 1e-5 && turn.angle_between(own * above) < 1e-3, "PMX Editor: {x} {turn}");
+    for editor in [false, true] {
+        let (x, turn) = third(editor);
+        assert!((x - 3.0).abs() < 1e-5 && turn.angle_between(own * above) < 1e-3, "{editor}: {x} {turn}");
+    }
 }
 
 #[test]
@@ -554,6 +585,157 @@ fn children_of_bodies_stay_where_they_were_in_pmx_editor() {
     staged.set_globals(&[(1, quarter), (2, quarter)], &[1, 2]);
     let pose = staged.finish();
     assert!(close(pose.bone_position(1), [0.0, 5.0, 0.0]) && close(pose.bone_position(2), [-5.0, 5.0, 0.0]));
+}
+
+/// То же движение из MMD: длинные имена в нём обрезаны посреди знака.
+#[test]
+fn motions_with_names_cut_by_bytes_move_the_same() {
+    rotations_and_translations_carry_down_the_chain_with(FixedText::cut);
+    skinning_blends_bones_by_weight_with(FixedText::cut);
+    inherited_rotation_and_translation_use_the_ratio_with(FixedText::cut);
+    morphs_move_vertices_bones_and_materials_with(FixedText::cut);
+}
+
+/// Обрезанное по целым знакам имя кончика — это имя самой юбки: её ключи кончику не достаются, как бы ни были записаны.
+#[test]
+fn a_short_name_belongs_to_its_own_bone() {
+    let (skirt, tip) = ("右前スカート裾", "右前スカート裾先");
+    let pmx = Pmx { bones: vec![bone(tip, -1, [0.0; 3]), bone(skirt, -1, [0.0; 3])], ..Pmx::default() };
+    let rig = Rig::new(&pmx);
+    let moved = |keys: Vec<BoneKey>| {
+        let pose = rig.pose(&pmx, Some(&motion(keys)), 0.0);
+        [pose.bone_position(0).x, pose.bone_position(1).x]
+    };
+    let at = |spelling, name, x| key_named(spelling, name, 0, [x, 0.0, 0.0], Quat::IDENTITY);
+    assert_eq!(moved(vec![at(whole, skirt, 1.0)]), [0.0, 1.0]);
+    assert_eq!(moved(vec![at(FixedText::cut, tip, 2.0)]), [2.0, 0.0]);
+    assert_eq!(moved(vec![at(FixedText::cut, tip, 2.0), at(whole, skirt, 1.0)]), [2.0, 1.0]);
+    // Без соседа оба обрезка — одна и та же кость, а байтовый важнее.
+    let alone = Pmx { bones: vec![bone(tip, -1, [0.0; 3])], ..Pmx::default() };
+    let x = |keys| Rig::new(&alone).pose(&alone, Some(&motion(keys)), 0.0).bone_position(0).x;
+    assert_eq!(x(vec![at(whole, tip, 3.0)]), 3.0);
+    assert_eq!(x(vec![at(whole, tip, 3.0), at(FixedText::cut, tip, 2.0)]), 2.0);
+}
+
+/// Выключение IK находит кость при любом обрезке её имени.
+#[test]
+fn ik_keys_find_a_long_name_in_both_spellings() {
+    // Места в ключе IK двадцать байт: посреди знака режется только имя длиннее, а до пятнадцати байт его обрезают другие программы.
+    let name = "とても長い名前 のＩＫ";
+    let tracks = Track::all([name].into_iter());
+    let short = whole(name).text();
+    for written in [FixedText::<20>::cut(name), FixedText::new(name), short.as_str().into()] {
+        let shown = written.text();
+        let ik = Some(vec![IkKey { frame: 0, visible: 1, states: vec![(written, 0)] }]);
+        assert!(!Motion::from_vmd(&Vmd { ik, ..Vmd::default() }).ik_enabled(&tracks[0], 0.0), "{shown}");
+    }
+}
+
+/// Кость берёт поворот у той, что считается позже неё: в MMD он доходит из прошлого расчёта, а чужой одолженный
+/// сдвиг — нет (случаи odd23 и odd25 сверки с живой MMD).
+#[test]
+fn a_bone_takes_the_turn_of_a_later_one() {
+    let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
+    let under =
+        |name: &str, parent, source, ratio| Bone { flags, inherit_parent: source, inherit_ratio: ratio, ..bone(name, parent, [0.0; 3]) };
+    let last = Bone { layer: 3, ..bone("поздняя", 1, [0.0; 3]) };
+    let bones = vec![under("первая", -1, 2, 2.0), bone("корень", -1, [0.0; 3]), under("средняя", 1, 3, 0.5), last];
+    let pmx = Pmx { bones, ..Pmx::default() };
+    let shift =
+        |angle, x| BoneShift { rotation: Quat::from_rotation_y(angle), translation: Vec3::new(x, 0.0, 0.0), ..BoneShift::default() };
+    let shifts = [BoneShift::default(), BoneShift::default(), shift(0.3, 1.0), shift(0.4, 5.0)];
+    let pose = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shifts, ..Inputs::default() }).finish();
+    let turn = Quat::from_mat4(&pose.global[0]);
+    assert!(turn.angle_between(Quat::from_rotation_y(1.0)) < 1e-3, "{turn}");
+    assert!((pose.bone_position(0).x - 2.0).abs() < 1e-5, "{}", pose.bone_position(0));
+}
+
+/// Корень, две ноги — прямая и с чуть согнутым коленом, цепочка связок и рука из трёх звеньев, среднее — с осью.
+#[allow(clippy::approx_constant)] // С этим пределом колена снимались числа.
+fn limbs_of_mmd() -> Pmx {
+    let all = BoneFlags::ROTATABLE | BoneFlags::MOVABLE;
+    let ik = |position, target, loop_count, limit_angle, links| Bone {
+        flags: all | BoneFlags::IK,
+        ik: Ik { target, loop_count, limit_angle, links },
+        ..bone("", 0, position)
+    };
+    let free = |bone| IkLink { bone, limit: None };
+    let knee = |bone| IkLink { bone, limit: Some(IkLimit { lower: [-3.14, 0.0, 0.0], upper: [-0.008, 0.0, 0.0] }) };
+    let under = |source, ratio| Bone {
+        flags: all | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION,
+        inherit_parent: source,
+        inherit_ratio: ratio,
+        ..bone("", 0, [5.0, 5.0, 0.0])
+    };
+    let mut bones = vec![
+        bone("", -1, [0.0; 3]),
+        bone("", 0, [1.0, 10.0, 0.0]),
+        bone("", 1, [1.0, 5.0, 0.0]),
+        bone("", 2, [1.0, 0.0, 0.0]),
+        ik([1.0, 0.0, 0.0], 3, 40, 2.0, vec![knee(2), free(1)]),
+        bone("", 0, [-1.0, 10.0, 0.0]),
+        bone("", 5, [-1.0, 5.0, -0.2]),
+        bone("", 6, [-1.0, 0.0, 0.0]),
+        ik([-1.0, 0.0, 0.0], 7, 40, 2.0, vec![knee(6), free(5)]),
+        bone("", 0, [5.0, 5.0, 0.0]),
+        under(9, 0.5),
+        under(10, -1.0),
+        bone("", 11, [5.0, 6.0, 1.0]),
+        bone("", 0, [0.0, 10.0, 3.0]),
+        bone("", 13, [0.0, 8.0, 3.5]),
+        bone("", 14, [0.0, 6.0, 3.0]),
+        bone("", 15, [0.0, 4.0, 3.5]),
+        ik([0.0, 4.0, 3.5], 16, 3, 9.0, vec![free(15), free(14), free(13)]),
+    ];
+    bones[14].flags |= BoneFlags::FIXED_AXIS;
+    bones[14].fixed_axis = [0.0, 0.6, 0.8];
+    let turn = BoneOffset { bone: 9, translation: [1.0, 0.0, 0.0], rotation: Quat::from_rotation_y(1.0).to_array() };
+    let morph = Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Mouth, offsets: MorphOffsets::Bone(vec![turn]) };
+    Pmx { bones, morphs: vec![morph], ..Pmx::default() }
+}
+
+/// Числа сняты с живой MMD 9.31: та же модель, те же ключи.
+#[test]
+fn bones_stand_where_mmd_puts_them() {
+    let pmx = limbs_of_mmd();
+    let rig = Rig::new(&pmx);
+    let pose = |goal: [f32; 3]| {
+        let mut bones = vec![BoneSample { translation: Vec3::ZERO, rotation: Quat::IDENTITY }; pmx.bones.len()];
+        (bones[4].translation, bones[8].translation) = (goal.into(), goal.into());
+        bones[17].translation = Vec3::from(goal) * 0.5 + Vec3::new(1.5, 0.0, 0.5);
+        bones[9] = BoneSample { translation: Vec3::new(0.0, 2.0, 0.0), rotation: Quat::from_rotation_x(0.8) };
+        bones[10] = BoneSample { translation: Vec3::new(0.0, 0.0, 3.0), rotation: Quat::from_rotation_z(0.6) };
+        bones[11] = BoneSample { translation: Vec3::new(0.5, 0.0, 0.0), rotation: Quat::from_rotation_x(0.4) };
+        rig.begin_with(&pmx, &Inputs { bones: &bones, morphs: &[0.5], ..Inputs::default() }).finish()
+    };
+    let check = |goal, wanted: &[(usize, [f32; 3])]| {
+        let pose = pose(goal);
+        for (bone, place) in wanted {
+            let here = pose.bone_position(*bone);
+            assert!(here.distance((*place).into()) < 2e-3, "цель {goal:?}, кость {bone}: {here}, в MMD {place:?}");
+        }
+    };
+    check(
+        [0.0, 3.0, -2.0],
+        &[
+            (2, [1.0, 7.4399, -4.2949]),
+            (3, [1.0, 2.9981, -1.9992]),
+            (6, [-1.0, 7.4418, -4.3006]),
+            (10, [5.25, 6.0, 3.0]),
+            (11, [5.25, 4.0, -3.0]),
+            (12, [5.5073, 4.8395, -1.8914]),
+            (14, [-0.1597, 7.9953, 3.4533]),
+            (15, [-0.4567, 6.0305, 2.9042]),
+            (16, [1.518, 5.4461, 3.0]),
+        ],
+    );
+    let bent = [(2, [1.9358, 5.6369, -2.2555]), (6, [-0.0647, 5.6366, -2.2641]), (15, [0.6888, 6.1027, 3.5325]), (16, [2.36, 5.28, 4.416])];
+    check([2.0, 2.0, 1.0], &bent);
+    check([0.0, 0.5, 3.0], &[(2, [1.0, 5.0571, 0.7534]), (7, [-1.0, 0.5795, 2.974]), (16, [1.3412, 4.8587, 5.2353])]);
+    check([0.0, -20.0, 0.0], &[(2, [1.0, 5.0, 0.0]), (3, [1.0, 0.0, 0.0]), (6, [-1.0, 5.0036, -0.275])]);
+    check([0.0, 4.0, 0.0], &[(6, [-1.0, 6.9987, -4.004]), (7, [-1.0, 3.9972, -0.0002]), (16, [1.5025, 5.9933, 4.0017])]);
+    // Совсем прямую ногу MMD в этом месте не сгибает вовсе, а здесь она гнётся, как соседняя.
+    assert!(pose([0.0, 4.0, 0.0]).bone_position(3).distance(Vec3::new(1.0, 4.0, 0.0)) < 0.01);
 }
 
 /// Поза, посчитанная, как в окне «Трансформации» PMX Editor.

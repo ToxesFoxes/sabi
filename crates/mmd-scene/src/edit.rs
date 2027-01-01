@@ -257,7 +257,23 @@ impl Studio {
                 gone.into_iter().for_each(|f| remove_smoothly(track, f));
             }
         }
+        let was = (self.classic && self.target == Target::Stage).then(|| self.project.clone());
         self.lanes_mut().into_iter().for_each(|(_, lane)| lane.delete_selected());
+        // Ключ кадра 0 не пропадает, а возвращается к исходному. Угол обзора и перспективу камеры, как и тень
+        // аксессуара, MMD при этом не трогает.
+        if let Some(was) = was {
+            let chosen = |frame: u32, selected: bool| frame == 0 && selected;
+            if let Some((_, old)) = was.camera.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
+                let value = CameraValue { fov: old.value.fov, flat: old.value.flat, ..*self.project.camera.rest() };
+                self.project.camera.set(0, value);
+            }
+            for (old, new) in was.accessories.iter().zip(&mut self.project.accessories) {
+                if let Some((_, old)) = old.track.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
+                    let value = PlaceValue { shadow: old.value.shadow, ..*new.track.rest() };
+                    new.track.set(0, value);
+                }
+            }
+        }
         self.refresh();
     }
 
@@ -477,8 +493,10 @@ impl Studio {
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
-                if let Some(off) = physics_off.filter(|_| m.asset.physical[bone]) {
-                    m.now.bones[bone].physics_off = off;
+                // Кость без тела признак не задаёт: в прежнем ключе он остаётся каким был, а в новом его нет.
+                if let Some(off) = physics_off {
+                    let kept = || m.bones[bone].get(frame).is_some_and(|k| k.value.physics_off);
+                    m.now.bones[bone].physics_off = if m.asset.physical[bone] { off } else { kept() };
                 }
                 let mut value = m.now.bones[bone];
                 value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([LINEAR; 4], |k| k.value.curves));
@@ -791,11 +809,11 @@ impl Studio {
         }
     }
 
-    /// «select all» MMD: видимые кости прибавляются к выбранным, остальное не меняется — и активная кость тоже.
+    /// «select all» MMD: видимые кости и концы IK прибавляются к выбранным, остальное не меняется — и активная кость тоже.
     pub fn mark_visible_bones(&mut self) {
         if let Some(m) = self.model_mut() {
             for bone in 0..m.selected.len() {
-                m.selected[bone] |= m.asset.bone_flag(bone, mmd_format::pmx::BoneFlags::VISIBLE);
+                m.selected[bone] |= m.asset.bone_flag(bone, mmd_format::pmx::BoneFlags::VISIBLE) || m.asset.is_ik_end(bone);
             }
         }
     }

@@ -311,7 +311,10 @@ impl Project {
                 notes.push(format!("{}: в модели больше нет костей: {}", source.name.text(), lost.join(", ")));
             }
             model.name = source.name.text();
-            model.name_en = source.name_en.text();
+            // Пустое английское имя MMD пишет как «Null_00»: такое слово вместо имени модели не показываем.
+            if !asset.pmx.info.name_en.is_empty() {
+                model.name_en = source.name_en.text();
+            }
             let value = |k: &pmm::BoneKey| BoneValue {
                 position: k.position.into(),
                 rotation: quat(k.rotation),
@@ -619,7 +622,11 @@ impl Project {
                         .iter()
                         .chain(&m.now.show.parents)
                         .map(outer)
-                        .map(|[model, bone]| pmm::ParentNow { from: 0, to: 0, model, bone })
+                        .enumerate()
+                        .map(|(slot, [model, bone])| {
+                            let (from, to) = span(&m.show, frame, |show| if slot == 0 { show.root } else { show.parents[slot - 1] });
+                            pmm::ParentNow { from, to, model, bone }
+                        })
                         .collect(),
                     parentable,
                     additive: flag(m.additive),
@@ -703,6 +710,8 @@ impl Project {
                         let place = camera.turn().inverse() * (camera.target - self.pivot);
                         [place.x, place.y, place.z + camera.distance]
                     }
+                    // У следящей первые два числа повторены, как и расстояние.
+                    _ if camera.follow.is_some() => camera.stored(),
                     _ => [0.0, 0.0, camera.distance],
                 },
                 rotation: camera.rotation.to_array(),
@@ -970,7 +979,7 @@ pub fn model_vmd(model: &Model) -> Option<Vmd> {
     let mut vmd = Vmd { model_name: name_bytes(&model.name), ..Vmd::default() };
     for (track, bone) in model.bones.iter().zip(&model.asset.pmx.bones) {
         vmd.bones.extend(track.selected().map(|(frame, v)| vmd::BoneKey {
-            name: FixedText::new(&bone.name),
+            name: FixedText::cut(&bone.name),
             frame,
             position: v.position.to_array(),
             rotation: v.rotation.to_array(),
@@ -978,12 +987,12 @@ pub fn model_vmd(model: &Model) -> Option<Vmd> {
         }));
     }
     for (track, morph) in model.morphs.iter().zip(&model.asset.pmx.morphs) {
-        vmd.morphs.extend(track.selected().map(|(frame, v)| vmd::MorphKey { name: FixedText::new(&morph.name), frame, weight: *v }));
+        vmd.morphs.extend(track.selected().map(|(frame, v)| vmd::MorphKey { name: FixedText::cut(&morph.name), frame, weight: *v }));
     }
     let ik = model.show.selected().map(|(frame, v)| vmd::IkKey {
         frame,
         visible: flag(v.visible),
-        states: model.asset.ik.iter().zip(&v.ik).map(|(b, on)| (FixedText::new(&model.asset.pmx.bones[*b].name), flag(*on))).collect(),
+        states: model.asset.ik.iter().zip(&v.ik).map(|(b, on)| (FixedText::cut(&model.asset.pmx.bones[*b].name), flag(*on))).collect(),
     });
     vmd.ik = Some(ik.collect());
     let frames =
@@ -1022,4 +1031,19 @@ pub fn camera_vmd(project: &Project) -> Option<Vmd> {
     l.iter_mut().for_each(|k| k.frame -= first);
     s.iter_mut().for_each(|k| k.frame -= first);
     Some(vmd)
+}
+
+/// Кадры, на которых нынешняя привязка началась и сменится: ключи, которые её не меняют, не в счёт. Ноль — таких нет.
+fn span(track: &Track<ShowValue>, frame: u32, outer: impl Fn(&ShowValue) -> Outer) -> (i32, i32) {
+    let (mut from, mut held) = (0, outer(track.rest()));
+    for (at, key) in track.keys() {
+        let next = outer(&key.value);
+        if at > frame && next != held {
+            return (from, at as i32);
+        }
+        if next != held {
+            (from, held) = (at as i32, next);
+        }
+    }
+    (from, 0)
 }

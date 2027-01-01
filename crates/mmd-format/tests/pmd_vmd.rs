@@ -427,6 +427,15 @@ fn a_motion_is_matched_against_a_model_by_names() {
     assert_eq!(report.missing_morphs, vec!["ω", "あ"]);
     assert_eq!(report.unreachable_bones, vec!["とても長い名前のボーン"]);
     assert_eq!(report.unreachable_morphs, vec!["😀"]);
+
+    // Длинное имя узнаётся и обрезанным посреди знака, как пишет MMD, и по целым знакам, как пишут другие.
+    type Spelling = fn(&str) -> FixedText<15>;
+    for spelling in [FixedText::cut as Spelling, |name| FixedText::new(name)] {
+        let mut motion = sample_vmd();
+        motion.bones.truncate(1);
+        motion.bones[0].name = spelling("とても長い名前のボーン");
+        assert!(vmd::match_motion(&motion, &model).missing_bones.is_empty(), "{}", motion.bones[0].name.text());
+    }
 }
 
 // ───────────────────────── настоящие файлы ─────────────────────────

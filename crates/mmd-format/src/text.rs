@@ -72,6 +72,14 @@ impl<const N: usize> FixedText<N> {
         Self(bytes)
     }
 
+    /// То же, но длинное имя обрывается ровно на границе поля, хоть посреди знака: так пишет MMD. С именем, обрезанным
+    /// по целым знакам, кость «右前スカート裾先» в движении стала бы своей соседкой «右前スカート裾».
+    pub fn cut(text: &str) -> Self {
+        let mut bytes = encode_sjis(text, text.len() * 2);
+        bytes.resize(N, 0);
+        Self(std::array::from_fn(|i| bytes[i]))
+    }
+
     /// Текст до первого нулевого байта.
     pub fn text(&self) -> String {
         let end = self.0.iter().position(|b| *b == 0).unwrap_or(N);

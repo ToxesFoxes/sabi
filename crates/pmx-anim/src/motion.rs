@@ -1,7 +1,7 @@
 //! Движение, подготовленное к выборке: ключи разложены по костям и морфам
 //! и отсортированы по кадрам.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Quat, Vec3};
 use mmd_format::pmx::Pmx;
@@ -11,16 +11,16 @@ use mmd_format::vmd::Vmd;
 /// Значение кривой сглаживания VMD в точке `t` (0..=1). Кривая — кубическая
 /// Безье от (0,0) до (1,1) с управляющими точками (x1,y1) и (x2,y2).
 pub fn bezier(curve: [f32; 4], t: f32) -> f32 {
-    let [x1, y1, x2, y2] = curve;
-    // Прямая — самый частый случай, и считать её нечего.
-    if x1 == y1 && x2 == y2 {
-        return t;
-    }
     // У кривых, которые в середине встают отвесно, одинарной точности не хватает: ответ уходил на полпроцента.
     let at = |a: f32, b: f32, s: f64| {
         let inv = 1.0 - s;
         3.0 * inv * inv * s * f64::from(a) + 3.0 * inv * s * s * f64::from(b) + s * s * s
     };
+    let [x1, y1, x2, y2] = curve;
+    // Прямая — самый частый случай, и считать её нечего.
+    if x1 == y1 && x2 == y2 {
+        return t;
+    }
     // x(s) монотонна, поэтому параметр ищется делением пополам.
     let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..32 {
@@ -32,6 +32,28 @@ pub fn bezier(curve: [f32; 4], t: f32) -> f32 {
         }
     }
     at(y1, y2, (low + high) * 0.5) as f32
+}
+
+/// То же с одинарной точностью и за столько делений пополам, сколько их сделано. MMD делает двенадцать.
+pub fn bezier_in(curve: [f32; 4], t: f32, steps: u32) -> f32 {
+    let at = |a: f32, b: f32, s: f32| {
+        let inv = 1.0 - s;
+        3.0 * inv * inv * s * a + 3.0 * inv * s * s * b + s * s * s
+    };
+    let [x1, y1, x2, y2] = curve;
+    if x1 == y1 && x2 == y2 {
+        return t;
+    }
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..steps {
+        let mid = (low + high) * 0.5;
+        if at(x1, x2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    at(y1, y2, (low + high) * 0.5)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,9 +84,42 @@ pub struct Motion {
 }
 
 /// Имя в том виде, в каком его хранит VMD: не длиннее 15 байт Shift-JIS.
-/// Имена модели сравниваются с именами движения именно так.
+/// Имена модели сравниваются с именами движения именно так. MMD обрывает длинное имя посреди знака, и обрывок
+/// раскодируется в знак замены: он и отличает такое имя от имени, которое кончается здесь само.
 pub fn motion_name(name: &str) -> String {
-    FixedText::<15>::new(name).text()
+    // Имя из ключа IK обрывается на двадцатом байте, и до пятнадцати его ещё надо укоротить.
+    let rest = name.trim_end_matches(char::REPLACEMENT_CHARACTER);
+    let cut = FixedText::<15>::cut(rest).text();
+    if cut == rest { name.to_owned() } else { cut }
+}
+
+/// Под какими именами движение может знать кость или морф модели.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    /// Имя, обрезанное по байтам, как его пишет MMD.
+    cut: String,
+    /// Имя, обрезанное по целым знакам: так пишут другие программы и Sabi до 0.7.0 включительно. Его нет, если оно то же самое
+    /// или если это настоящее имя другой кости: «右前スカート裾先» обрезается до «右前スカート裾».
+    whole: Option<String>,
+}
+
+impl Track {
+    /// Для всех костей модели или для всех её морфов сразу: чужие имена нужны, чтобы не отдать их длинным соседям.
+    pub fn all<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Self> {
+        let names: Vec<(&str, String)> = names.map(|name| (name, motion_name(name))).collect();
+        let taken: HashSet<&str> = names.iter().map(|(_, cut)| cut.as_str()).collect();
+        let whole = |name: &str| Some(FixedText::<15>::new(name).text()).filter(|whole| !taken.contains(whole.as_str()));
+        names.iter().map(|(name, cut)| Self { cut: cut.clone(), whole: whole(name) }).collect()
+    }
+
+    /// Это имя из файла — имя этой дорожки.
+    pub fn is(&self, name: &str) -> bool {
+        self.cut == motion_name(name) || self.whole.as_deref() == Some(name)
+    }
+
+    fn keys<'a, T>(&self, tracks: &'a HashMap<String, T>) -> Option<&'a T> {
+        tracks.get(&self.cut).or_else(|| tracks.get(self.whole.as_ref()?))
+    }
 }
 
 /// Найти ключи вокруг кадра: последний не позже него и первый после.
@@ -82,6 +137,28 @@ fn last_of_each<T: Copy>(keys: &mut Vec<T>, frame: impl Fn(&T) -> u32) {
         }
         same
     });
+}
+
+/// Положение по ключам кости: до первого и после последнего держится крайнее значение.
+fn bone_at(keys: &[BoneKey], frame: f32) -> Option<BoneSample> {
+    let sample = |k: &BoneKey| BoneSample { translation: k.translation, rotation: k.rotation };
+    Some(match around(keys, frame, |k| k.frame) {
+        (Some(a), Some(b)) => {
+            let t = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
+            let axis = |i: usize| a.translation[i] + (b.translation[i] - a.translation[i]) * bezier(b.curves[i], t);
+            BoneSample { translation: Vec3::new(axis(0), axis(1), axis(2)), rotation: a.rotation.slerp(b.rotation, bezier(b.curves[3], t)) }
+        }
+        (Some(only), None) | (None, Some(only)) => sample(only),
+        (None, None) => return None,
+    })
+}
+
+fn morph_at(keys: &[(u32, f32)], frame: f32) -> Option<f32> {
+    Some(match around(keys, frame, |k| k.0) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (frame - a.0 as f32) / (b.0 - a.0) as f32,
+        (Some(only), None) | (None, Some(only)) => only.1,
+        (None, None) => return None,
+    })
 }
 
 impl Motion {
@@ -186,30 +263,22 @@ impl Motion {
     /// Положение кости на кадре. `None` — движение эту кость не трогает.
     /// До первого ключа и после последнего держится крайнее значение.
     pub fn bone(&self, name: &str, frame: f32) -> Option<BoneSample> {
-        let keys = self.bones.get(name)?;
-        let sample = |k: &BoneKey| BoneSample { translation: k.translation, rotation: k.rotation };
-        Some(match around(keys, frame, |k| k.frame) {
-            (Some(a), Some(b)) => {
-                let t = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
-                let axis = |i: usize| a.translation[i] + (b.translation[i] - a.translation[i]) * bezier(b.curves[i], t);
-                BoneSample {
-                    translation: Vec3::new(axis(0), axis(1), axis(2)),
-                    rotation: a.rotation.slerp(b.rotation, bezier(b.curves[3], t)),
-                }
-            }
-            (Some(only), None) | (None, Some(only)) => sample(only),
-            (None, None) => return None,
-        })
+        bone_at(self.bones.get(name)?, frame)
+    }
+
+    /// То же, как бы ни было обрезано имя кости в файле.
+    pub fn bone_of(&self, track: &Track, frame: f32) -> Option<BoneSample> {
+        bone_at(track.keys(&self.bones)?, frame)
     }
 
     /// Вес морфа на кадре; между ключами меняется равномерно.
     pub fn morph(&self, name: &str, frame: f32) -> Option<f32> {
-        let keys = self.morphs.get(name)?;
-        Some(match around(keys, frame, |k| k.0) {
-            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (frame - a.0 as f32) / (b.0 - a.0) as f32,
-            (Some(only), None) | (None, Some(only)) => only.1,
-            (None, None) => return None,
-        })
+        morph_at(self.morphs.get(name)?, frame)
+    }
+
+    /// То же, как бы ни было обрезано имя морфа в файле.
+    pub fn morph_of(&self, track: &Track, frame: f32) -> Option<f32> {
+        morph_at(track.keys(&self.morphs)?, frame)
     }
 
     /// Что ключи движения говорят об IK кости на кадре; до первого ключа — ничего.
@@ -234,8 +303,8 @@ impl Motion {
     }
 
     /// Включён ли IK кости на кадре. Если движение об этом молчит, IK включён.
-    pub fn ik_enabled(&self, name: &str, frame: f32) -> bool {
-        self.ik_key(name, frame).unwrap_or(true)
+    pub fn ik_enabled(&self, track: &Track, frame: f32) -> bool {
+        track.keys(&self.ik).and_then(|keys| around(keys, frame, |k| k.0).0).is_none_or(|key| key.1)
     }
 }
 
@@ -343,9 +412,10 @@ mod tests {
         assert_eq!(motion.morph("あ", 15.0), Some(0.5));
         assert_eq!(motion.morph("あ", 0.0), Some(0.0));
         assert_eq!(motion.morph("い", 15.0), None);
-        assert!(motion.ik_enabled("左足ＩＫ", 49.0));
-        assert!(!motion.ik_enabled("左足ＩＫ", 50.0));
-        assert!(motion.ik_enabled("右足ＩＫ", 50.0), "о чём движение молчит, то включено");
+        let track = |name| Track::all([name].into_iter()).remove(0);
+        assert!(motion.ik_enabled(&track("左足ＩＫ"), 49.0));
+        assert!(!motion.ik_enabled(&track("左足ＩＫ"), 50.0));
+        assert!(motion.ik_enabled(&track("右足ＩＫ"), 50.0), "о чём движение молчит, то включено");
     }
 
     #[test]
@@ -380,7 +450,10 @@ mod tests {
     #[test]
     fn long_model_names_match_their_truncated_motion_names() {
         assert_eq!(motion_name("左足ＩＫ"), "左足ＩＫ");
-        assert_eq!(motion_name("とても長い名前のボーン"), "とても長い名前");
+        // Пятнадцатый байт — половина знака. Имя, которое раскодировано из движения, больше не меняется.
+        let cut = motion_name("とても長い名前のボーン");
+        assert_eq!(cut, "とても長い名前\u{FFFD}");
+        assert_eq!(motion_name(&cut), cut);
         // PMX Editor имён не режет; в ключах IK помещается двадцать байт.
         let name = "とても長い名前ＩＫ";
         let vmd = Vmd { ik: Some(vec![IkKey { frame: 0, visible: 1, states: vec![(name.into(), 0)] }]), ..Vmd::default() };

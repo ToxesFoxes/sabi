@@ -2,6 +2,25 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## Unreleased
+
+- Poses are counted by the rules of MikuMikuDance itself, checked against the running program: IK takes the same steps, in the same order of layers, so feet, toes and IK hair stand where MMD puts them (before, a knee or a hair chain could differ by several centimetres). A chain of bones that lend their movement to each other passes on all of it, and a bone morph turns a turned bone the way MMD does. A bone also gets the turn of a bone that is calculated after it.
+- Where MMD errs, it is not repeated: a completely straight leg still bends when its IK goal is raised, helper bones of knees are not left behind, and the skirt helpers of old models follow the leg also with IK off.
+- A model attached to one that comes later in the calculation order stands right at once after a jump to another frame; before, it stayed one calculation behind. Models attached to each other in a circle no longer fly apart.
+- Interpolation curves are solved in the same twelve steps as in MMD, so values between keys are the same.
+- `.pmm`: the frames between which an outside parent holds, and the place of a camera that follows a bone, are written as MMD writes them.
+- Legacy look: deleting the first camera key keeps its view angle and perspective, and the first key of an accessory its shadow, as in MikuMikuDance.
+- Legacy look: "all" in the bone panel also takes the ends of IK chains (toes, hair and necktie tips), so they are copied, reset and registered with the rest.
+- `.pmm`: "physics off" and "changed but not registered" of the current pose were written in each other's place. A project saved by MikuMikuDance with a pose not yet registered opened with physics off on those bones, and the same happened the other way round.
+- `.pmx` bones with a fixed axis no longer take an outside parent, as in MikuMikuDance; the extra row made the lists in a saved `.pmm` differ from its own.
+- Legacy look: registering a bone without physics keeps the "physics off" mark of the key already on that frame, and a new key gets none, as in MikuMikuDance.
+- A material made more than opaque by a morph no longer turns see-through parts of its picture solid: stickers, glasses and painted strokes showed as black patches.
+- The shadow of a model on itself is smooth and as strong as in MikuMikuDance; before, its edge was jagged.
+- The ground shadow lies where MikuMikuDance draws it, a tenth above the floor, and the outline of the model is part of it.
+- A project saved by MikuMikuDance with a model without an English name no longer shows "Null_00" in its place.
+- `.vmd`: a bone name that does not fit is cut in the middle of a character, as in MikuMikuDance. Cut by whole characters, the hidden tip of a skirt took the name of the skirt bone itself and its keys replaced those of the skirt on loading. Motions saved by MikuMikuDance now find such bones too.
+- Untouched light is written into `.pmm` exactly as MikuMikuDance writes it.
+
 ## 0.2.0 — 2027-01-02
 
 - New icon: a dancer with joints. The taskbar button is dark, and bright when the taskbar of Windows is light.

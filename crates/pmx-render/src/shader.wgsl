@@ -72,6 +72,19 @@ fn tinted(color: vec3<f32>, multiply: vec4<f32>, add: vec4<f32>, empty: f32) -> 
 @group(2) @binding(3) var s_mask: sampler;
 
 // Какая доля света дошла до точки: 1 — освещена, 0 — в тени.
+// Глубина между четырьмя точками карты: MMD смешивает сами глубины, а не ответы «в тени или нет».
+fn depth_between(at: vec2<f32>) -> f32 {
+    let last = vec2<i32>(textureDimensions(t_shadow)) - 1;
+    let place = at * vec2<f32>(last + 1) - 0.5;
+    let corner = vec2<i32>(floor(place));
+    let part = place - floor(place);
+    let a = textureLoad(t_shadow, clamp(corner, vec2<i32>(0), last), 0);
+    let b = textureLoad(t_shadow, clamp(corner + vec2<i32>(1, 0), vec2<i32>(0), last), 0);
+    let c = textureLoad(t_shadow, clamp(corner + vec2<i32>(0, 1), vec2<i32>(0), last), 0);
+    let d = textureLoad(t_shadow, clamp(corner + 1, vec2<i32>(0), last), 0);
+    return mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
+}
+
 fn lit(world: vec3<f32>) -> f32 {
     // Выключенная тень не должна ничего стоить: на слабых видеокартах девять выборок на точку заметны.
     if g.extra.x < 0.5 || m.ambient.a < 0.5 || m.more.z < 0.5 {
@@ -85,7 +98,7 @@ fn lit(world: vec3<f32>) -> f32 {
     let at = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     if g.soft.z > 0.5 {
         let steep = select(1500.0, 8000.0 * at.y, g.soft.z > 1.5);
-        let map = textureLoad(t_shadow, vec2<i32>(at * vec2<f32>(textureDimensions(t_shadow))), 0);
+        let map = depth_between(at);
         return 1.0 - clamp(max(p.z - map, 0.0) * steep - 0.3, 0.0, 1.0);
     }
     var sum = 0.0;
@@ -222,7 +235,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     // У PMX Editor цвет посчитан по вершинам вместе с бликом.
     let classic = g.extra.w > 0.5;
     let base = select(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, select(in.bright, in.facet, g.old.x > 0.5), classic);
-    var color = vec4<f32>(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
+    // Морф может поднять непрозрачность выше единицы. Как и цвет, она обрезается до умножения на картинку,
+    // иначе полупрозрачные места картинки станут сплошными.
+    var color = vec4<f32>(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(m.diffuse.a, 0.0, 1.0));
     if accessory {
         color = vec4<f32>(mix(color.rgb, in.bright, open), color.a);
     }
@@ -387,24 +402,34 @@ fn vs_normal(in: MeshIn, @builtin(vertex_index) end: u32) -> LineOut {
     return out;
 }
 
-// Тень на полу: модель, сплющенная вдоль света в плоскость Y = 0.
-fn on_ground(in: MeshIn, height: f32) -> LineOut {
+// Тень на полу: модель, сплющенная вдоль света в плоскость Y = 0 и поднятая на `above`.
+fn on_ground(in: MeshIn, height: f32, above: f32) -> LineOut {
     var out: LineOut;
     let flat_point = in.position - g.light_dir.xyz * (height / g.light_dir.y);
-    out.clip = g.view_proj * vec4<f32>(flat_point.x, 0.0, flat_point.z, 1.0);
+    out.clip = g.view_proj * vec4<f32>(flat_point.x, above, flat_point.z, 1.0);
     out.color = g.ground_color;
     return out;
 }
 
 @vertex
 fn vs_ground(in: MeshIn) -> LineOut {
-    return on_ground(in, max(in.position.y, 0.0));
+    return on_ground(in, max(in.position.y, 0.0), 0.0);
 }
 
 // В сцене, как в MMD, точки ниже пола проецируются по той же прямой, что и остальные.
 @vertex
 fn vs_ground_scene(in: MeshIn) -> LineOut {
-    return on_ground(in, in.position.y);
+    return on_ground(in, in.position.y, g.old.x);
+}
+
+// Контур MMD — раздутая модель, и тень на пол бросает тоже она.
+@vertex
+fn vs_ground_edge(in: MeshIn) -> LineOut {
+    let up = vec3<f32>(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y);
+    let pixel = 2.0 * (g.view_proj * vec4<f32>(in.position, 1.0)).w / (length(up) * g.viewport.y);
+    var swollen = in;
+    swollen.position += in.normal * m.params.x * in.edge_scale * g.viewport.z * abs(pixel);
+    return on_ground(swollen, swollen.position.y, g.old.x);
 }
 
 struct Painted {
@@ -421,6 +446,13 @@ fn fs_ground_once(in: LineOut) -> Painted {
     out.color = in.color;
     out.depth = clamp(dot(g.backdrop.xyz, vec3<f32>(at, 1.0)), 0.0, 1.0);
     return out;
+}
+
+// Карта теней MMD: Direct3D 9 считает точку картинки в её углу, а не в середине, и карта сдвинута на полточки.
+@vertex
+fn vs_sun(in: MeshIn) -> @builtin(position) vec4<f32> {
+    let seen = g.shadow_view * vec4<f32>(in.position, 1.0);
+    return seen + vec4<f32>(vec2<f32>(g.soft.x, -g.soft.x) * seen.w, 0.0, 0.0);
 }
 
 @vertex

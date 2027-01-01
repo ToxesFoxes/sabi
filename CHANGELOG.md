@@ -27,6 +27,8 @@ Your version is shown in Help → About.
 - Legacy look, motion player: of several keys in one frame the last one acts, and very steep curves are followed exactly.
 - Legacy look: a pose file with mistakes is read as far as possible, as in PMX Editor, and IK keeps its turn after physics.
 - Sabi Dance: hair, skirts and tails at rest hang closer to where MikuMikuDance has them (measured on eight models; movement was not compared).
+- Motions in the new look: IK, lent rotation and bone morphs are counted exactly by the rules of MikuMikuDance, checked against the running program.
+- Motions saved by MikuMikuDance also move bones and morphs with long Japanese names: MMD cuts such names in the middle of a character, and they were not recognised. Motions cut at whole characters, as Sabi and other programs write them, work as before.
 
 ## 0.7.0 — 2027-01-02
 

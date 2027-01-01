@@ -3,18 +3,23 @@
 //! кости считаются по слоям, затем по номерам; наследование и IK
 //! применяются в свой черёд.
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use mmd_format::pmx::{BoneFlags, MorphOffsets, Pmx};
 
-use crate::motion::{BoneSample, Motion, motion_name};
+use crate::motion::{BoneSample, Motion, Track};
 
 mod editor;
+mod mmd;
 
 #[derive(Clone, Copy)]
 struct IkLinkData {
     bone: usize,
     /// Пределы углов по осям, если звено ограничено.
     limit: Option<(Vec3, Vec3)>,
+    /// Ось, вокруг которой кость только и вертится.
+    axis: Option<Vec3>,
+    /// Колено модели PMD: MMD узнаёт его по имени и гнёт в одну сторону.
+    knee: bool,
 }
 
 struct IkData {
@@ -41,7 +46,7 @@ struct Node {
     after_physics: bool,
     ik: Option<IkData>,
     /// Имя, под которым кость ищется в движении.
-    track: String,
+    track: Track,
 }
 
 /// Меняющаяся часть кости во время расчёта.
@@ -102,8 +107,14 @@ pub struct Rig {
     /// Порядок расчёта: сначала кости «до физики», затем «после физики»;
     /// внутри — по слою и номеру.
     order: Vec<usize>,
+    /// То же для MMD, см. `mmd::turns`.
+    turns: Vec<(bool, i32, usize, usize)>,
+    /// Сколько раз повторить расчёт, см. `mmd::late`.
+    late: usize,
     roots: Vec<usize>,
-    morph_tracks: Vec<String>,
+    morph_tracks: Vec<Track>,
+    /// Модель из файла PMD: IK у неё свой.
+    pmd: bool,
 }
 
 /// Как кость сдвинута из исходной позы.
@@ -223,21 +234,7 @@ impl Staged<'_> {
         if self.editor {
             return rig.run_as_editor(&mut self.state, &self.ik_off, after_physics);
         }
-        for &i in &rig.order {
-            if rig.nodes[i].after_physics != after_physics {
-                continue;
-            }
-            if rig.nodes[i].inherit.is_some() {
-                rig.update_inherited(&mut self.state, i);
-            }
-            rig.update_global(&mut self.state, i);
-            if let Some(ik) = &rig.nodes[i].ik
-                && !self.ik_off.get(i).copied().unwrap_or(false)
-            {
-                rig.solve_ik(&mut self.state, i, ik);
-                rig.update_global(&mut self.state, i);
-            }
-        }
+        self.run_as_mmd(after_physics);
     }
 
     pub fn bone_count(&self) -> usize {
@@ -334,11 +331,13 @@ fn is_ancestor(nodes: &[Node], ancestor: usize, mut bone: usize) -> bool {
 impl Rig {
     pub fn new(pmx: &Pmx) -> Self {
         let count = pmx.bones.len();
+        let tracks = Track::all(pmx.bones.iter().map(|b| b.name.as_str()));
         let mut nodes: Vec<Node> = pmx
             .bones
             .iter()
+            .zip(tracks)
             .enumerate()
-            .map(|(i, bone)| {
+            .map(|(i, (bone, track))| {
                 let finite = |v: [f32; 3]| if v.iter().all(|x| x.is_finite()) { Vec3::from(v) } else { Vec3::ZERO };
                 let flags = bone.flags;
                 // Кость не может быть своим же источником наследования.
@@ -355,7 +354,11 @@ impl Rig {
                             let limit = link
                                 .limit
                                 .map(|l| (Vec3::from(l.lower).min(Vec3::from(l.upper)), Vec3::from(l.lower).max(Vec3::from(l.upper))));
-                            Some(IkLinkData { bone: valid(link.bone, count)?, limit })
+                            let bone = valid(link.bone, count)?;
+                            let flags = pmx.bones[bone].flags;
+                            let axis =
+                                flags.contains(BoneFlags::FIXED_AXIS).then(|| Vec3::from(pmx.bones[bone].fixed_axis).normalize_or_zero());
+                            Some(IkLinkData { bone, limit, axis, knee: false })
                         })
                         .collect(),
                 });
@@ -371,7 +374,7 @@ impl Rig {
                     inherit_ratio: if bone.inherit_ratio.is_finite() { bone.inherit_ratio } else { 0.0 },
                     after_physics: flags.contains(BoneFlags::AFTER_PHYSICS),
                     ik,
-                    track: motion_name(&bone.name),
+                    track,
                 }
             })
             .collect();
@@ -401,7 +404,30 @@ impl Rig {
 
         let mut order: Vec<usize> = (0..count).collect();
         order.sort_by_key(|&i| (nodes[i].after_physics, pmx.bones[i].layer, i));
-        Self { nodes, order, roots, morph_tracks: pmx.morphs.iter().map(|m| motion_name(&m.name)).collect() }
+        let turns = mmd::turns(pmx, &nodes, false);
+        Self {
+            late: mmd::late(&nodes, &turns),
+            nodes,
+            order,
+            turns,
+            roots,
+            morph_tracks: Track::all(pmx.morphs.iter().map(|m| m.name.as_str())),
+            pmd: false,
+        }
+    }
+
+    /// То же для модели, прочитанной из файла PMD: её IK MMD считает по старым правилам.
+    pub fn of_pmd(pmx: &Pmx) -> Self {
+        let mut rig = Self::new(pmx);
+        rig.pmd = true;
+        rig.turns = mmd::turns(pmx, &rig.nodes, true);
+        rig.late = mmd::late(&rig.nodes, &rig.turns);
+        for link in rig.nodes.iter_mut().filter_map(|node| node.ik.as_mut()).flat_map(|ik| &mut ik.links) {
+            link.axis = None;
+            link.limit = None;
+            link.knee = ["左ひざ", "右ひざ"].iter().any(|knee| pmx.bones[link.bone].name.starts_with(knee));
+        }
+        rig
     }
 
     pub fn bone_count(&self) -> usize {
@@ -409,20 +435,12 @@ impl Rig {
     }
 
     fn update_local(&self, state: &mut [State], i: usize) {
-        let node = &self.nodes[i];
         let s = &mut state[i];
-        let mut translation = if s.outside.is_some() { Vec3::ZERO } else { node.offset } + s.translation;
-        if node.inherit_translation {
-            translation += s.inherited_translation;
-        }
-        let mut rotation = s.rotation;
-        if s.in_ik {
-            rotation = s.ik_rotation * rotation;
-        }
-        if node.inherit_rotation {
-            rotation *= s.inherited_rotation;
-        }
-        s.local = Mat4::from_scale_rotation_translation(Vec3::ONE + s.growth, rotation.normalize(), translation);
+        let own = if s.in_ik { s.ik_rotation * s.rotation } else { s.rotation };
+        s.passed_rotation = (own * s.inherited_rotation).normalize();
+        s.passed_translation = s.translation + s.inherited_translation;
+        let offset = if s.outside.is_some() { Vec3::ZERO } else { self.nodes[i].offset };
+        s.local = Mat4::from_scale_rotation_translation(Vec3::ONE + s.growth, s.passed_rotation, offset + s.passed_translation);
     }
 
     /// Пересчитать положение кости и всех её потомков.
@@ -440,24 +458,16 @@ impl Rig {
         }
     }
 
+    /// Связка берёт у источника всё его движение от родителя: и своё, и унаследованное, и от IK.
     fn update_inherited(&self, state: &mut [State], i: usize) {
         let node = &self.nodes[i];
         let Some(source) = node.inherit else { return };
-        let from = &self.nodes[source];
-        let s = state[source];
-        // Источник, который сам наследует, передаёт дальше унаследованное,
-        // а не собственное движение.
-        let chained = from.inherit.is_some() && !node.inherit_local;
+        let from = state[source];
         if node.inherit_rotation {
-            let mut rotation = if chained && from.inherit_rotation { s.inherited_rotation } else { s.rotation };
-            if s.in_ik {
-                rotation = s.ik_rotation * rotation;
-            }
-            state[i].inherited_rotation = Quat::IDENTITY.slerp(rotation, node.inherit_ratio);
+            state[i].inherited_rotation = Quat::IDENTITY.slerp(from.passed_rotation, node.inherit_ratio);
         }
         if node.inherit_translation {
-            let translation = if chained && from.inherit_translation { s.inherited_translation } else { s.translation };
-            state[i].inherited_translation = translation * node.inherit_ratio;
+            state[i].inherited_translation = from.passed_translation * node.inherit_ratio;
         }
         self.update_local(state, i);
     }
@@ -483,12 +493,12 @@ impl Rig {
         let mut ik_off = Vec::new();
         if let Some(motion) = motion {
             for (node, s) in self.nodes.iter().zip(&mut state) {
-                if let Some(sample) = motion.bone(&node.track, frame) {
+                if let Some(sample) = motion.bone_of(&node.track, frame) {
                     (s.translation, s.rotation) = (sample.translation, sample.rotation);
                 }
             }
             for (weight, track) in weights.iter_mut().zip(&self.morph_tracks) {
-                *weight = motion.morph(track, frame).unwrap_or(0.0);
+                *weight = motion.morph_of(track, frame).unwrap_or(0.0);
             }
             ik_off = self.nodes.iter().map(|node| node.ik.is_some() && !motion.ik_enabled(&node.track, frame)).collect();
         }
@@ -568,7 +578,7 @@ impl Rig {
                     let Some(bone) = valid(offset.bone, state.len()) else { continue };
                     let rotation = Quat::from_array(offset.rotation);
                     if rotation.length_squared() > 1e-12 {
-                        state[bone].rotation *= Quat::IDENTITY.slerp(rotation.normalize(), weight);
+                        state[bone].rotation = Quat::IDENTITY.slerp(rotation.normalize(), weight) * state[bone].rotation;
                     }
                     state[bone].translation += Vec3::from(offset.translation) * weight;
                 }
@@ -584,173 +594,5 @@ impl Rig {
         let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, uses: Vec::new(), morphed: Vec::new() };
         staged.run(false);
         staged
-    }
-
-    // ───────────────────────────── IK ─────────────────────────────
-
-    /// Подтянуть цель IK к кости `goal`, поворачивая звенья цепочки по очереди.
-    fn solve_ik(&self, state: &mut [State], goal: usize, ik: &IkData) {
-        if ik.links.is_empty() {
-            return;
-        }
-        for link in &ik.links {
-            state[link.bone].ik_rotation = state[link.bone].ik_from;
-            state[link.bone].in_ik = true;
-            self.update_local(state, link.bone);
-        }
-        // Звенья идут от конца цепочки к её началу: пересчёт в обратном
-        // порядке обновляет каждое звено после его предка.
-        for link in ik.links.iter().rev() {
-            self.update_global(state, link.bone);
-        }
-
-        // Углы звеньев с прошлого шага: нужны, чтобы шаг не превышал предела.
-        let mut previous = vec![Vec3::ZERO; ik.links.len()];
-        let mut plane_angle = vec![0.0f32; ik.links.len()];
-        let mut best = f32::MAX;
-        let mut saved: Vec<Quat> = ik.links.iter().map(|l| state[l.bone].ik_rotation).collect();
-        for iteration in 0..ik.loops {
-            self.ik_step(state, goal, ik, iteration, &mut previous, &mut plane_angle);
-            let distance = state[ik.target].global.w_axis.truncate().distance(state[goal].global.w_axis.truncate());
-            if distance < best {
-                best = distance;
-                for (slot, link) in saved.iter_mut().zip(&ik.links) {
-                    *slot = state[link.bone].ik_rotation;
-                }
-                if distance < 1e-5 {
-                    break;
-                }
-            } else {
-                // Шаг ухудшил результат: возвращается лучший из найденных.
-                for (rotation, link) in saved.iter().zip(&ik.links) {
-                    state[link.bone].ik_rotation = *rotation;
-                    self.update_local(state, link.bone);
-                }
-                for link in ik.links.iter().rev() {
-                    self.update_global(state, link.bone);
-                }
-                break;
-            }
-        }
-    }
-
-    fn ik_step(&self, state: &mut [State], goal: usize, ik: &IkData, iteration: usize, previous: &mut [Vec3], plane_angle: &mut [f32]) {
-        let goal_position = state[goal].global.w_axis.truncate();
-        for (n, link) in ik.links.iter().enumerate() {
-            if link.bone == ik.target {
-                continue;
-            }
-            // Направления на цель и на кость IK в системе координат звена.
-            let to_link = state[link.bone].global.inverse();
-            let effector = to_link.transform_point3(state[ik.target].global.w_axis.truncate()).normalize_or_zero();
-            let wanted = to_link.transform_point3(goal_position).normalize_or_zero();
-            if effector == Vec3::ZERO || wanted == Vec3::ZERO {
-                continue;
-            }
-            let angle = effector.dot(wanted).clamp(-1.0, 1.0).acos().min(ik.limit_angle);
-
-            // Звено, которое гнётся только вокруг одной оси (колено), решается
-            // в плоскости: так оно не выворачивается в запрещённую сторону.
-            let single_axis = link.limit.and_then(|(low, high)| {
-                let free = |a: usize| low[a] != 0.0 || high[a] != 0.0;
-                match (free(0), free(1), free(2)) {
-                    (true, false, false) => Some(0),
-                    (false, true, false) => Some(1),
-                    (false, false, true) => Some(2),
-                    _ => None,
-                }
-            });
-            if let (Some(axis), Some((low, high))) = (single_axis, link.limit) {
-                let unit = [Vec3::X, Vec3::Y, Vec3::Z][axis];
-                let forward = (Quat::from_axis_angle(unit, angle) * effector).dot(wanted);
-                let backward = (Quat::from_axis_angle(unit, -angle) * effector).dot(wanted);
-                let mut next = plane_angle[n] + if forward > backward { angle } else { -angle };
-                if iteration == 0 && (next < low[axis] || next > high[axis]) {
-                    if -next > low[axis] && -next < high[axis] {
-                        next = -next;
-                    } else {
-                        let middle = (low[axis] + high[axis]) * 0.5;
-                        if (middle - next).abs() > (middle + next).abs() {
-                            next = -next;
-                        }
-                    }
-                }
-                next = next.clamp(low[axis], high[axis]);
-                plane_angle[n] = next;
-                state[link.bone].ik_rotation = Quat::from_axis_angle(unit, next) * state[link.bone].rotation.inverse();
-            } else {
-                if angle < 1e-5 {
-                    continue;
-                }
-                let axis = effector.cross(wanted).normalize_or_zero();
-                if axis == Vec3::ZERO {
-                    continue;
-                }
-                let mut rotation = state[link.bone].ik_rotation * state[link.bone].rotation * Quat::from_axis_angle(axis, angle);
-                if let Some((low, high)) = link.limit {
-                    let angles = euler_zyx(Mat3::from_quat(rotation), previous[n]).clamp(low, high);
-                    let step = Vec3::splat(ik.limit_angle);
-                    let angles = (angles - previous[n]).clamp(-step, step) + previous[n];
-                    previous[n] = angles;
-                    rotation = Quat::from_rotation_z(angles.z) * Quat::from_rotation_y(angles.y) * Quat::from_rotation_x(angles.x);
-                }
-                state[link.bone].ik_rotation = rotation * state[link.bone].rotation.inverse();
-            }
-            self.update_local(state, link.bone);
-            self.update_global(state, link.bone);
-        }
-    }
-}
-
-/// Разложить поворот на углы вокруг осей X, Y, Z (матрица = Rz · Ry · Rx).
-/// Из двух равнозначных разложений выбирается ближайшее к прошлым углам,
-/// чтобы звено не перескакивало между ними от шага к шагу.
-fn euler_zyx(m: Mat3, before: Vec3) -> Vec3 {
-    use std::f32::consts::PI;
-    let sin_y = -m.x_axis.z;
-    let base = if 1.0 - sin_y.abs() < 1e-6 {
-        // Ось Y смотрит ровно вверх или вниз: углы вокруг X и Z сливаются.
-        let y = sin_y.clamp(-1.0, 1.0).asin();
-        if before.x.sin().abs() < before.z.sin().abs() {
-            if before.x.cos() > 0.0 {
-                Vec3::new(0.0, y, (-m.y_axis.x).clamp(-1.0, 1.0).asin())
-            } else {
-                Vec3::new(PI, y, m.y_axis.x.clamp(-1.0, 1.0).asin())
-            }
-        } else if before.z.cos() > 0.0 {
-            Vec3::new((-m.z_axis.y).clamp(-1.0, 1.0).asin(), y, 0.0)
-        } else {
-            Vec3::new(m.z_axis.y.clamp(-1.0, 1.0).asin(), y, PI)
-        }
-    } else {
-        Vec3::new(m.y_axis.z.atan2(m.z_axis.z), sin_y.clamp(-1.0, 1.0).asin(), m.x_axis.y.atan2(m.x_axis.x))
-    };
-    let wrap = |a: f32| (a + PI).rem_euclid(2.0 * PI) - PI;
-    let error = |v: Vec3| wrap(v.x - before.x).abs() + wrap(v.y - before.y).abs() + wrap(v.z - before.z).abs();
-    let mut best = base;
-    for (dx, dy, dz) in
-        [(PI, PI, PI), (PI, PI, -PI), (PI, -PI, PI), (PI, -PI, -PI), (-PI, PI, PI), (-PI, PI, -PI), (-PI, -PI, PI), (-PI, -PI, -PI)]
-    {
-        let candidate = Vec3::new(base.x + dx, dy - base.y, base.z + dz);
-        if error(candidate) < error(best) {
-            best = candidate;
-        }
-    }
-    best
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn euler_angles_rebuild_the_rotation_they_came_from() {
-        for (x, y, z) in [(0.3, -0.2, 0.5), (-1.2, 0.4, 2.0), (0.0, 0.0, 0.0), (2.5, 1.0, -2.8)] {
-            let rotation = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(y) * Mat3::from_rotation_x(x);
-            let angles = euler_zyx(rotation, Vec3::new(x, y, z));
-            let rebuilt = Mat3::from_rotation_z(angles.z) * Mat3::from_rotation_y(angles.y) * Mat3::from_rotation_x(angles.x);
-            assert!(rebuilt.abs_diff_eq(rotation, 1e-4), "углы ({x}, {y}, {z}) дали {angles}");
-            assert!((angles - Vec3::new(x, y, z)).abs().max_element() < 1e-3, "из равнозначных разложений берётся ближайшее к прежнему");
-        }
     }
 }
