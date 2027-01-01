@@ -13,6 +13,7 @@ pub fn change(app: &mut App, change: impl FnOnce(&mut Pmx)) {
     let mut pmx = asset.pmx.clone();
     change(&mut pmx);
     debug_assert!(pmx.bones.len() == asset.pmx.bones.len() && pmx.morphs.len() == asset.pmx.morphs.len());
+    let same_bodies = (&pmx.rigid_bodies, &pmx.joints) == (&asset.pmx.rigid_bodies, &asset.pmx.joints);
     let changed = asset.changed(pmx);
     app.studio.edit(|s| {
         if let Some(m) = s.model_mut() {
@@ -21,6 +22,10 @@ pub fn change(app: &mut App, change: impl FnOnce(&mut Pmx)) {
         }
     });
     app.enhanced = true;
+    // Имена и картинки MMD меняет на ходу: волосы и одежда остаются, где были.
+    if same_bodies && app.is_legacy() {
+        return;
+    }
     app.stage.reset();
     app.jump = true;
 }

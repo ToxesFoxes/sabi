@@ -291,6 +291,11 @@ impl Asset {
         matches!(self.kinds.get(bone), Some(&(kind::IK_TARGET | kind::HIDDEN)))
     }
 
+    /// Кость, которую выделяет на модели окно английских имён: конец IK, скрытую и ведомую чужим поворотом MMD не трогает.
+    pub fn is_shown_by_name(&self, bone: usize) -> bool {
+        !matches!(self.kinds.get(bone), Some(&(kind::IK_TARGET | kind::HIDDEN | kind::INHERIT_RATIO)))
+    }
+
     /// Скрытая кость, которой не водит IK: её ключи MMD хранит, но не исполняет.
     pub fn is_hidden(&self, bone: usize) -> bool {
         self.kinds.get(bone) == Some(&kind::HIDDEN)

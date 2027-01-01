@@ -779,6 +779,18 @@ impl Studio {
         }
     }
 
+    /// Окно английских имён MMD выделяет на модели ту кость, которую в нём выбрали, или ни одной. Остальные строки
+    /// шкалы остаются как были.
+    pub fn choose_named(&mut self, bone: Option<usize>) {
+        if let Some(m) = self.model_mut() {
+            m.selected.fill(false);
+            m.active = NO_BONE;
+            if let Some(bone) = bone.filter(|b| *b < m.selected.len()) {
+                (m.selected[bone], m.active) = (true, bone);
+            }
+        }
+    }
+
     /// «select all» MMD: видимые кости прибавляются к выбранным, остальное не меняется — и активная кость тоже.
     pub fn mark_visible_bones(&mut self) {
         if let Some(m) = self.model_mut() {

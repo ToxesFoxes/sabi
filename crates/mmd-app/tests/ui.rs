@@ -572,7 +572,7 @@ fn old_windows_warn_as_mmd_does() {
     assert!(seen(&h, "DxOpenNI.dll"));
     click(&mut h, "ОК");
 
-    // Картинка теней меняется по «ОК», а без файла окно остаётся.
+    // Картинка теней меняется по «ОК», а без файла окно закрывается без напоминания.
     let toon = |h: &Harness<App>| h.state().studio().model().unwrap().asset.pmx.materials[0].toon;
     h.state_mut().studio_mut().model_mut().unwrap().asset = {
         let old = h.state().studio().model().unwrap().asset.clone();
@@ -588,8 +588,14 @@ fn old_windows_warn_as_mmd_does() {
     assert!(seen(&h, "Нет файла «свой.bmp»"));
     click(&mut h, "ОК");
     assert_eq!(toon(&h), Toon::Shared(0));
+    assert!(h.query_by_role_and_label(Role::TextInput, "toon01.bmp").is_none(), "окно закрыто");
+    assert!(!seen(&h, "Сохраните итог правки как новую модель"));
     image::RgbImage::new(2, 32).save(folder.file("свой.bmp")).unwrap();
-    click(&mut h, "ОК");
+    run(&mut h, Command::ToonTextures);
+    enter(&mut h, "toon01.bmp", "свой.bmp");
+    if !seen(&h, "Сохраните итог правки как новую модель") {
+        click(&mut h, "ОК");
+    }
     assert!(matches!(toon(&h), Toon::Texture(_)));
     wait(&mut h);
     assert!(seen(&h, "Сохраните итог правки как новую модель"));

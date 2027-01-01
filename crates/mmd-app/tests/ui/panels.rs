@@ -1474,3 +1474,210 @@ fn freeing_an_accessory_leaves_the_rows_alone() {
         assert_eq!(h.state().studio().stage_rows, [row], "{name}");
     }
 }
+
+/// Открыть в прежнем виде образец, записанный как PMD: доработка модели есть только у таких.
+fn with_pmd(folder: &Folder) -> Harness<'static, App> {
+    let source = folder.file("образец.pmx");
+    sample(&source);
+    let mut pmx = mmd_format::open_model(&source).unwrap().pmx;
+    pmx.display_frames
+        .push(DisplayFrame { name: "руки".into(), name_en: String::new(), special: false, items: vec![FrameItem::Bone(2)] });
+    pmx.bones[1].flags = BoneFlags::ROTATABLE | BoneFlags::ENABLED;
+    let (pmd, _) = mmd_format::pmd::from_pmx(&pmx).unwrap();
+    let path = folder.file("образец.pmd");
+    std::fs::write(&path, pmd.to_bytes()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    window(folder, vec![path], &settings)
+}
+
+/// Окно английских имён: стрелки ходят по кругу, выбранная кость видна на модели, а печатать можно сразу.
+#[test]
+fn the_window_of_english_names_shows_the_bone_it_names() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("английские имена");
+    let mut h = with_pmd(&folder);
+    let model = |h: &Harness<App>| h.state().studio().model().unwrap().clone();
+    assert!(model(&h).asset.is_pmd());
+    let chosen = |h: &Harness<App>| (model(h).selected, model(h).active);
+    h.state_mut().studio_mut().select_bone(2, false);
+    run(&mut h, Command::ToolMove);
+    h.state_mut().studio_mut().model_mut().unwrap().morph_rows[1] = true;
+    run(&mut h, Command::EnglishNames);
+    assert_eq!(chosen(&h), (vec![true, false, false], 0), "открылось с первой костью");
+    assert_eq!(h.state().checked(Command::ToolSelect), Some(true));
+    assert!(model(&h).morph_rows[1], "прочие строки шкалы не тронуты");
+    shot_of(&mut h, "names");
+
+    // Стрелки идут сверху вниз: кости, морфы, группы.
+    let arrow = |h: &mut Harness<App>, text: &str, kind: usize| {
+        let mut all: Vec<Rect> = h.query_all_by_role_and_label(Role::Button, text).map(|n| n.rect()).collect();
+        all.retain(|r| r.width() < 25.0);
+        all.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let own = h.get_by_role_and_label(Role::TextInput, ["имя кости", "имя морфа", "имя группы"][kind]).rect();
+        let at = all.iter().find(|r| r.y_range().contains(own.center().y)).unwrap().center();
+        tap(h, at);
+        rest(h);
+    };
+    arrow(&mut h, "<", 0);
+    assert_eq!(chosen(&h), (vec![false, false, true], 2), "с первой назад — на последнюю");
+    // Прежнее имя выделено целиком: набранное его заменяет.
+    h.event(egui::Event::Text("last".into()));
+    h.step();
+    arrow(&mut h, ">", 0);
+    assert_eq!(chosen(&h), (vec![true, false, false], 0), "с последней вперёд — на первую");
+    h.event(egui::Event::Text("first".into()));
+    h.step();
+    h.key_press(Key::Enter);
+    (0..3).for_each(|_| h.step());
+    wait(&mut h);
+    let names = |h: &Harness<App>| model(h).asset.pmx.bones.iter().map(|b| b.name_en.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["first", "head", "last"]);
+    arrow(&mut h, ">", 0);
+    assert_eq!(chosen(&h), (vec![false; 3], NO_BONE), "скрытая кость не выделяется");
+
+    // В списке групп только группы самой модели.
+    let group = |h: &Harness<App>| h.get_by_role_and_label(Role::ComboBox, "имя группы…").accesskit_node().value();
+    assert_eq!(group(&h).as_deref(), Some("тело"));
+    arrow(&mut h, "<", 2);
+    assert_eq!(group(&h).as_deref(), Some("руки"));
+    h.event(egui::Event::Text("arms".into()));
+    h.step();
+    arrow(&mut h, ">", 2);
+    assert_eq!(group(&h).as_deref(), Some("тело"));
+    h.event(egui::Event::Text("body".into()));
+    h.step();
+    h.key_press(Key::Enter);
+    (0..3).for_each(|_| h.step());
+    let frames: Vec<_> = model(&h).asset.pmx.display_frames.iter().map(|f| (f.special, f.name_en.clone())).collect();
+    let own: Vec<_> = frames.iter().filter(|f| !f.0).map(|f| f.1.as_str()).collect();
+    assert_eq!(own, ["body", "arms"]);
+    assert!(frames.iter().filter(|f| f.0).all(|f| f.1 != "body" && f.1 != "arms"));
+}
+
+/// Имена, картинки теней и «перечитать текстуры» MMD меняет на ходу: волосы остаются там, где их держит физика.
+#[test]
+fn names_and_pictures_leave_the_bodies_where_they_are() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела на месте");
+    let mut h = with_model(&folder, Look::Legacy);
+    super::menus::remodel(&mut h, |pmx| pmx.materials[0].toon = Toon::Shared(0));
+    image::RgbImage::new(2, 32).save(folder.file("свой.bmp")).unwrap();
+    wait(&mut h);
+    run(&mut h, Command::PhysicsAlways);
+    h.state_mut().rest(2.0);
+    let height = |h: &Harness<App>| {
+        let id = h.state().studio().model().unwrap().id;
+        h.state().stage().body(id, 0).expect("тело на месте").w_axis.y
+    };
+    let fallen = height(&h);
+    assert!(fallen < 10.0, "тело упало: {fallen}");
+    run(&mut h, Command::EnglishNames);
+    enter(&mut h, "имя кости", "root");
+    wait(&mut h);
+    assert_eq!(h.state().studio().model().unwrap().asset.pmx.bones[0].name_en, "root");
+    assert!(height(&h) <= fallen + 0.1, "имя: {} после {fallen}", height(&h));
+    h.state_mut().close_dialogs();
+
+    run(&mut h, Command::ToonTextures);
+    enter(&mut h, "toon01.bmp", "свой.bmp");
+    click_if(&mut h, "ОК");
+    wait(&mut h);
+    assert!(matches!(h.state().studio().model().unwrap().asset.pmx.materials[0].toon, Toon::Texture(_)));
+    assert!(height(&h) <= fallen + 0.1, "картинка: {} после {fallen}", height(&h));
+    h.state_mut().close_dialogs();
+
+    run(&mut h, Command::ReloadTextures);
+    wait(&mut h);
+    assert!(height(&h) <= fallen + 0.1, "текстуры: {} после {fallen}", height(&h));
+}
+
+/// Без физики перечитанная модель остаётся в своей позе, а не встаёт в исходную.
+#[test]
+fn a_model_read_again_keeps_its_pose_on_the_screen() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("перечитанная поза");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::PhysicsNever);
+    enter(&mut h, "место X", "6");
+    wait(&mut h);
+    let red = |h: &mut Harness<App>| {
+        let image = h.render().unwrap();
+        let (mut sum, mut count) = (0, 0);
+        for (x, _, p) in image.enumerate_pixels() {
+            if p.0[0] > 100 && p.0[1] < 60 && p.0[2] < 60 {
+                (sum, count) = (sum + u64::from(x), count + 1);
+            }
+        }
+        assert!(count > 500, "модель видна: {count}");
+        sum / count
+    };
+    let before = red(&mut h);
+    run(&mut h, Command::ReloadTextures);
+    wait(&mut h);
+    assert!(red(&mut h).abs_diff(before) <= 1);
+}
+
+/// Числа камеры и обнуление её углов не переводят выделение строки шкалы на камеру.
+#[test]
+fn numbers_of_the_camera_leave_the_chosen_row() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("числа камеры");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    run(&mut h, Command::NumericInput);
+    enter(&mut h, "угол X…", "25");
+    click_if(&mut h, "ОК");
+    let angle = |h: &Harness<App>| camera(h).angles()[0];
+    assert!((angle(&h) - 25.0).abs() < 1e-3, "{}", angle(&h));
+    assert_eq!(h.state().studio().stage_rows, [Channel::Light]);
+    run(&mut h, Command::ZeroAngles);
+    assert_eq!(angle(&h), 0.0);
+    assert_eq!(h.state().studio().stage_rows, [Channel::Light]);
+}
+
+/// Без звукового устройства MMD сразу говорит об этом и файла не спрашивает.
+#[test]
+fn a_wave_without_a_sound_device_is_refused_at_once() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("без звука");
+    let mut h = with_model(&folder, Look::Legacy);
+    let sound = silence(&folder);
+    let complaint = |h: &Harness<App>| h.query_by_label_contains("не удалось запустить DirectSound").is_some();
+    h.state_mut().lose_sound();
+    run(&mut h, Command::LoadSound);
+    assert!(complaint(&h));
+    click(&mut h, "ОК");
+    assert!(!complaint(&h));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_file(&sound, &ctx);
+    (0..2).for_each(|_| h.step());
+    assert!(complaint(&h) && h.state().studio().project.settings.sound.is_none());
+}
+
+/// В японском меню MMD у правки аксессуаров и у сведений о программе другие буквы.
+#[test]
+fn two_letters_of_the_japanese_menu_are_its_own() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("японские буквы");
+    // Меню, его буква и пункт, который виден, пока оно открыто.
+    for (language, menus) in [
+        ("ja", [("背景", Key::S, Command::DrawOrder), ("ヘルプ", Key::I, Command::ReloadTextures)]),
+        ("en", [("background", Key::A, Command::DrawOrder), ("help", Key::A, Command::ReloadTextures)]),
+    ] {
+        let settings = Settings { language: language.into(), look: Look::Legacy, ..Settings::default() };
+        // Правка аксессуаров открыта, только когда они есть.
+        let mut h = window(&folder, vec![shield(&folder)], &settings);
+        for (menu, letter, item) in menus {
+            let open = |h: &Harness<App>| h.query_by_role_and_label(Role::Button, item.label()).is_some();
+            click(&mut h, menu);
+            shot_of(&mut h, &format!("{language}-{menu}"));
+            assert!(open(&h), "{language}: {menu}");
+            h.key_press(letter);
+            (0..3).for_each(|_| h.step());
+            assert!(!open(&h), "{language}: {menu}, {letter:?}");
+            h.state_mut().close_dialogs();
+            h.step();
+        }
+    }
+}
