@@ -335,3 +335,26 @@ fn accessory_normals_follow_mmd() {
     assert_eq!(ridge(&normals(same)), 2, "одинаковые — нет, а сами не действуют");
     assert!(normals(&format!("{same}{map}")).iter().all(|n| *n == [0.0, 1.0, 0.0]), "с развёрткой нормали как в файле");
 }
+
+/// Экран MMD показывает на текстуре, в строке которой есть `screen.bmp` этими же буквами и нет звёздочки.
+#[test]
+fn the_screen_of_an_accessory_is_known_by_its_name() {
+    let screens = |file: &str| {
+        let text = format!(
+            "xof 0302txt 0064\nMesh m {{\n3;\n0;0;0;,\n0;1;0;,\n1;0;0;;\n1;\n3;0,1,2;;\nMeshMaterialList {{ 1; 1; 0;;\n\
+             Material {{ 1.0;1.0;1.0;1.0;; 5.0; 0.0;0.0;0.0;; 0.0;0.0;0.0;; TextureFilename {{ \"{file}\"; }} }} }} }}\n"
+        );
+        xfile::read_with_screens(text.as_bytes(), "щит").unwrap().1
+    };
+    for (file, screen) in [
+        ("screen.bmp", true),
+        ("myscreen.bmp", true),
+        ("screen.bmp.d/a.png", true),
+        ("SCREEN.BMP", false),
+        ("screen.bmp*a.sph", false),
+        ("a.sph*screen.bmp", false),
+        ("a.bmp", false),
+    ] {
+        assert_eq!(screens(file) == [0], screen, "{file}");
+    }
+}

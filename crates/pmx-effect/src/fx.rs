@@ -312,7 +312,8 @@ pub struct Technique {
     pub sphere: Option<bool>,
     pub toon: Option<bool>,
     pub passes: Vec<Pass>,
-    pub script: Vec<Step>,
+    /// Сценарий техники. Без него рисуются все проходы подряд, а пустой не рисует ничего.
+    pub script: Option<Vec<Step>>,
     /// Берётся ли за технику видеокарта и знает ли она хотя бы такие шейдеры.
     pub valid: bool,
     pub known: bool,
@@ -799,7 +800,7 @@ pub fn techniques(raw: &RawEffect, parameters: &[Parameter], listed: Option<&[St
             };
             let names: Vec<String> = passes.iter().map(|p| p.0.clone()).collect();
             let words = Words { parameters, passes: Some(&names), place };
-            let script = words.read(&notes.text("Script").unwrap_or_default(), remarks);
+            let script = notes.text("Script").map(|text| words.read(&text, remarks));
             let passes = passes.into_iter().map(|(pass, notes)| {
                 let words = Words { parameters, passes: None, place: format!("pass: {pass}, technique: {name}") };
                 Pass { name: pass, script: Notes::new(raw, notes).text("Script").map(|text| words.read(&text, remarks)) }

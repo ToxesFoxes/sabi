@@ -202,7 +202,8 @@ impl<'a> Reader<'a> {
         let file = node.children.iter().find(|c| c.kind.eq_ignore_ascii_case("TextureFilename")).and_then(|c| c.texts.first());
         // Как в PMD: «текстура*сфера».
         let (mut texture, mut sphere) = (String::new(), String::new());
-        for part in file.map_or("", String::as_str).split('*').filter(|p| !p.is_empty()) {
+        let file = file.map_or("", String::as_str);
+        for part in file.split('*').filter(|p| !p.is_empty()) {
             let lower = part.to_lowercase();
             if lower.ends_with(".sph") || lower.ends_with(".spa") { sphere = part.to_owned() } else { texture = part.to_owned() }
         }
@@ -216,6 +217,8 @@ impl<'a> Reader<'a> {
             ambient: [n(8, 0.0), n(9, 0.0), n(10, 0.0)],
             texture,
             sphere,
+            // MMD ищет имя по всей строке, вместе с папкой, и только если в ней нет сферы.
+            screen: file.contains("screen.bmp") && !file.contains('*'),
         });
         self.mesh.materials.len() - 1
     }
@@ -347,9 +350,15 @@ pub fn read(data: &[u8], name: &str, scale: f32) -> Result<(Pmx, Vec<String>), S
 /// Разобрать файл X так, как это делает MMD с аксессуарами. Нормали берутся из файла, только если есть
 /// и развёртка; иначе они говорят лишь о том, какие углы граней сглажены вместе, а сами считаются заново.
 pub fn read_accessory(data: &[u8], name: &str) -> Result<Pmx, String> {
+    Ok(read_with_screens(data, name)?.0)
+}
+
+/// То же и номера материалов, на которых MMD показывает экран.
+pub fn read_with_screens(data: &[u8], name: &str) -> Result<(Pmx, Vec<usize>), String> {
     let (mut mesh, _) = read_mesh(data, name, ACCESSORY_SCALE)?;
+    let screens = mesh.materials.iter().enumerate().filter(|(_, m)| m.screen).map(|(i, _)| i).collect();
     if !mesh.uvs.is_empty() && !mesh.normals.is_empty() {
-        return Ok(mesh.into_pmx());
+        return Ok((mesh.into_pmx(), screens));
     }
     let mut numbers: HashMap<(usize, Option<[u32; 3]>), usize> = HashMap::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -374,7 +383,7 @@ pub fn read_accessory(data: &[u8], name: &str) -> Result<Pmx, String> {
         }
     }
     mesh.normals = normals;
-    Ok(mesh.into_pmx())
+    Ok((mesh.into_pmx(), screens))
 }
 
 fn wide(v: [f32; 3]) -> [f64; 3] {
