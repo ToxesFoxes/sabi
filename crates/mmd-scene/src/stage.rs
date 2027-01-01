@@ -80,7 +80,8 @@ impl Pull {
 
 #[derive(Default)]
 pub struct Stage {
-    /// Правила MMD: ключ, который включает или выключает физику кости, прочих тел не останавливает.
+    /// Правила MMD: физика идёт его шагами, а ключ, который включает или выключает
+    /// физику кости, прочих тел не останавливает.
     pub classic: bool,
     poses: HashMap<Id, Pose>,
     world: Option<World>,
@@ -88,8 +89,6 @@ pub struct Stage {
     built_for: Vec<Id>,
     held: Vec<Vec<bool>>,
     pull: Pull,
-    /// Прежний вид: физика идёт шагами MMD.
-    pub classic: bool,
 }
 
 /// Поза модели по её нынешнему состоянию и уже известным позам остальных.
