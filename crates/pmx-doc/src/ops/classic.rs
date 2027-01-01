@@ -433,8 +433,17 @@ impl IkLimits {
 
     /// Поставить эти пределы всем звеньям модели вместо прежних.
     pub fn apply(&self, pmx: &mut Pmx) {
+        self.lay(pmx, false);
+    }
+
+    /// Поставить их только звеньям без предела.
+    pub fn fill(&self, pmx: &mut Pmx) {
+        self.lay(pmx, true);
+    }
+
+    fn lay(&self, pmx: &mut Pmx, keep: bool) {
         let own: Vec<Option<IkLimit>> = pmx.bones.iter().map(|b| self.of(&b.name)).collect();
-        for link in pmx.bones.iter_mut().flat_map(|b| &mut b.ik.links) {
+        for link in pmx.bones.iter_mut().flat_map(|b| &mut b.ik.links).filter(|l| !keep || l.limit.is_none()) {
             link.limit = usize::try_from(link.bone).ok().and_then(|i| own.get(i).copied().flatten());
         }
     }
@@ -1473,6 +1482,9 @@ mod tests {
         assert_eq!(held(&p), [true, false]);
         limits.apply(&mut p);
         assert_eq!((held(&p), p.bones[3].ik.links[1].limit), (vec![false, true], limits.of("足")));
+        // Дополнить — значит не тронуть те, что стоят.
+        IkLimits::default().fill(&mut p);
+        assert_eq!((held(&p), p.bones[3].ik.links[1].limit), (vec![true, true], limits.of("足")));
     }
 
     #[test]

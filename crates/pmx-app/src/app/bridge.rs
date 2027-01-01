@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command as Process, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
+use pmx_doc::ops::classic as old_ops;
 use pmx_doc::primitive::{Figure, FigureOptions};
 use pmx_render::glam::Mat4;
 
@@ -610,7 +611,25 @@ impl App {
                 let mut next = Pmx::from_bytes(&bytes).map_err(|e| e.to_string())?;
                 keep_untouched(pmx, &mut next);
                 let picked = Some(word(4)).filter(|list| *list != "*" && words.len() > 4).map(numbers::<usize>);
-                let next = part::merged(pmx, next, word(3), picked.as_deref());
+                let old = word(5) == "old";
+                // Заголовок, который называет плагин; у прежнего вида модели своего нет.
+                if old {
+                    next.header = pmx.header.clone();
+                } else if let (Ok(version), Ok(sets)) = (word(5).parse::<f32>(), word(6).parse::<u8>()) {
+                    let least = if legacy { 2.0 } else { next.required_version() };
+                    if (2.0..=2.1).contains(&version) {
+                        next.header.version = version.max(least);
+                    }
+                    next.header.additional_uv_count = sets.min(4);
+                }
+                if legacy {
+                    old_ops::normalize_weights(&mut next, false, &mut pmx_doc::places::Kept::default());
+                }
+                let mut next = part::merged(pmx, next, word(3), picked.as_deref());
+                if legacy && old && matches!(word(3), "all" | "chains") {
+                    ik_limits().fill(&mut next);
+                    old_ops::raise_layers(&mut next);
+                }
                 let before = model.doc.revision();
                 // Пока плагин держит отмену, его правки складываются в шаг, открытый до замка. Если та правка
                 // ничего не изменила, шаг открывает первая под замком.

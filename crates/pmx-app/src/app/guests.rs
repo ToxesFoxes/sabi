@@ -312,7 +312,7 @@ fn button_index(button: egui::PointerButton) -> Option<usize> {
 
 const BUTTONS: [u32; 3] = [0x10_0000, 0x20_0000, 0x40_0000];
 
-/// Номер клавиши в Windows вместе с Shift, Ctrl и Alt.
+/// Номер клавиши в Windows вместе с Shift, Ctrl и Alt. Нужен, только когда саму Windows спросить нельзя.
 fn key_code(key: egui::Key, modifiers: egui::Modifiers) -> Option<u32> {
     use egui::Key;
     let code = match key {
@@ -331,6 +331,20 @@ fn key_code(key: egui::Key, modifiers: egui::Modifiers) -> Option<u32> {
         Key::Home => 36,
         Key::Insert => 45,
         Key::Delete => 46,
+        Key::ShiftLeft | Key::ShiftRight => 16,
+        Key::ControlLeft | Key::ControlRight => 17,
+        Key::AltLeft | Key::AltRight => 18,
+        Key::Colon | Key::Semicolon => 186,
+        Key::Plus | Key::Equals => 187,
+        Key::Comma => 188,
+        Key::Minus => 189,
+        Key::Period => 190,
+        Key::Slash | Key::Questionmark => 191,
+        Key::Backtick => 192,
+        Key::OpenBracket | Key::OpenCurlyBracket => 219,
+        Key::Backslash | Key::Pipe => 220,
+        Key::CloseBracket | Key::CloseCurlyBracket => 221,
+        Key::Quote => 222,
         other => match other.name().as_bytes() {
             [c @ (b'0'..=b'9' | b'A'..=b'Z')] => u32::from(*c),
             [b'F', number @ ..] => 111 + std::str::from_utf8(number).ok()?.parse::<u32>().ok().filter(|n| (1..=24).contains(n))?,
@@ -602,16 +616,22 @@ impl App {
 
     /// Клавиши, нажатые над 3D-видом. Собираются раньше команд редактора: те забирают свои сочетания.
     pub(super) fn guest_keys(&mut self, ctx: &egui::Context) {
+        let mut keys = sabi_ui::native::take_keys();
         let over = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| self.view_area.contains(at));
         if self.guests.views == 0 || !over || ctx.egui_wants_keyboard_input() {
             return;
         }
-        for event in ctx.input(|i| i.events.clone()) {
-            if let egui::Event::Key { key, pressed, modifiers, .. } = event
-                && let Some(code) = key_code(key, modifiers)
-            {
-                self.guests.push(GuestEvent::Plain(if pressed { kind::KEY_DOWN } else { kind::KEY_UP }, code));
-            }
+        if keys.is_empty() && !sabi_ui::native::has_main() {
+            keys = ctx.input(|i| {
+                let known = |event: &egui::Event| match event {
+                    egui::Event::Key { key, pressed, modifiers, .. } => Some((*pressed, key_code(*key, *modifiers)?)),
+                    _ => None,
+                };
+                i.events.iter().filter_map(known).collect()
+            });
+        }
+        for (down, code) in keys {
+            self.guests.push(GuestEvent::Plain(if down { kind::KEY_DOWN } else { kind::KEY_UP }, code));
         }
         self.send_guest_event();
     }

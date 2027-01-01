@@ -115,7 +115,7 @@ impl App {
         }
         let mut s = std::mem::take(&mut self.form.launcher);
         let (mut open, mut load, mut ask, mut run, mut again) = (true, None, false, false, false);
-        widen(ctx, t!("Загрузка внешних плагинов"), vec2(474.0, 107.0), &mut open, |f, width| {
+        widen(ctx, t!("Загрузка внешних плагинов"), vec2(474.0, 107.0), None, &mut open, |f, width| {
             // Путь и список тянутся вместе с окном, остальное держится его правого края.
             let more = width - 474.0;
             f.label(15.0, 15.0, 36.0, "DLL :");

@@ -85,6 +85,15 @@ static class Link
         lock (replies) { replies.Enqueue(fields); Monitor.PulseAll(replies); }
     }
 
+    /// Записать файл, который заберёт редактор.
+    public static string Save(string name, Action<string> write)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "Sabi", name.Replace("*", System.Diagnostics.Process.GetCurrentProcess().Id.ToString()));
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        write(path);
+        return path;
+    }
+
     /// Спросить редактор и дождаться ответа.
     public static string[] Ask(params string[] fields)
     {
@@ -244,6 +253,7 @@ class Fake : RealProxy
             return Kind.Name;
         }
         if (name == "Clone" || (name == "ToPmd" && silent)) return CloneProxy();
+        if (silent && Kind == typeof(IPEPmd) && Old.Does(this, name, args)) return null;
         if (name.StartsWith("set_")) { Values[name.Substring(4)] = args[0]; return null; }
         if (!silent) Link.Missing(Kind.Name + "." + name.Replace("get_", ""));
         if (name.StartsWith("get_") && args.Length == 0)
@@ -313,6 +323,68 @@ class Maker : RealProxy
     }
 }
 
+/// Привязка вершины: четыре места «кость, вес» и всё, от чего зависит её вид.
+class Skin
+{
+    readonly IPXBone[] bones;
+    readonly float[] weights;
+    readonly bool sdef, qdef;
+    readonly V3 r0, r1;
+
+    Skin(IPXBone[] bones, float[] weights, bool sdef, bool qdef, V3 r0, V3 r1)
+    {
+        this.bones = bones; this.weights = weights; this.sdef = sdef; this.qdef = qdef; this.r0 = r0; this.r1 = r1;
+    }
+
+    public Skin(IPXVertex v)
+        : this(new[] { v.Bone1, v.Bone2, v.Bone3, v.Bone4 }, new[] { v.Weight1, v.Weight2, v.Weight3, v.Weight4 }, v.SDEF, v.QDEF, v.SDEF_R0, v.SDEF_R1) { }
+
+    public void Put(IPXVertex v)
+    {
+        v.Bone1 = bones[0]; v.Bone2 = bones[1]; v.Bone3 = bones[2]; v.Bone4 = bones[3];
+        v.Weight1 = weights[0]; v.Weight2 = weights[1]; v.Weight3 = weights[2]; v.Weight4 = weights[3];
+        v.SDEF = sdef; v.QDEF = qdef; v.SDEF_R0 = r0; v.SDEF_R1 = r1;
+    }
+
+    /// Дойдёт ли привязка до файла такой, какая есть.
+    public bool Fits(Dictionary<IPXBone, int> known)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (float.IsNaN(weights[i]) || float.IsInfinity(weights[i])) return false;
+            if (weights[i] != 0f && (bones[i] == null || !known.ContainsKey(bones[i]))) return false;
+        }
+        if (weights[2] != 0f || weights[3] != 0f) return !sdef;
+        if (weights[1] == 0f) return weights[0] == 1f;
+        return qdef || Math.Abs(weights[0] + weights[1] - 1f) < 1e-5f;
+    }
+
+    /// Веса неизвестных костей — ноль, места — по убыванию веса (у SDEF — по номеру кости), вид — по числу
+    /// ненулевых весов. К единице приводятся веса только одной и двух костей. Вес, который у бывшей SDEF остался
+    /// на второй кости, не теряется.
+    public Skin Normal(IList<IPXBone> all, Dictionary<IPXBone, int> known)
+    {
+        int at;
+        Func<IPXBone, int> number = b => b != null && known.TryGetValue(b, out at) ? at : -1;
+        var places = Enumerable.Range(0, 4).Select(i =>
+        {
+            bool sound = number(bones[i]) >= 0 && !float.IsNaN(weights[i]) && !float.IsInfinity(weights[i]);
+            return new { Bone = number(bones[i]) < 0 ? null : bones[i], Weight = sound ? weights[i] : 0f };
+        }).ToArray();
+        int count = places.Count(p => p.Weight != 0f);
+        bool soft = sdef && count != 1, turned = soft && number(places[0].Bone) > number(places[1].Bone);
+        if (turned) places = new[] { places[1], places[0], places[2], places[3] };
+        if (!soft) places = places.OrderByDescending(p => Math.Abs(p.Weight)).ToArray();
+        bool four = !soft && (count > 2 || (qdef && count != 1));
+        int used = soft ? 2 : four ? 4 : Math.Max(1, count);
+        float sum = places.Take(used).Sum(p => p.Weight);
+        var now = places.Select((p, i) => i < used ? four || sum == 0f ? p.Weight : p.Weight / sum : 0f).ToArray();
+        // Без веса вершина стоит на первой кости целиком.
+        if (!four && sum == 0f) now[0] = 1f;
+        return new Skin(places.Select((p, i) => i < used ? p.Bone ?? all.FirstOrDefault() : null).ToArray(), now, soft, four && qdef, turned ? r1 : r0, turned ? r0 : r1);
+    }
+}
+
 /// Нынешняя модель редактора.
 static class Model
 {
@@ -335,15 +407,42 @@ static class Model
 
     public static void Lock(bool on) { locked = on; }
 
+    /// Записать модель плагина в файл. Библиотека пишет привязку не всякой вершины, поэтому привязки сначала
+    /// приводятся к тому, что в файл ложится; сама модель плагина остаётся как была.
+    public static void Write(IPXPmx pmx, string path)
+    {
+        float version = pmx.Header.Version;
+        int sets = pmx.Header.UVACount;
+        var bones = new Dictionary<IPXBone, int>();
+        for (int i = 0; i < pmx.Bone.Count; i++) if (pmx.Bone[i] != null && !bones.ContainsKey(pmx.Bone[i])) bones.Add(pmx.Bone[i], i);
+        var changed = new List<KeyValuePair<IPXVertex, Skin>>();
+        foreach (var v in pmx.Vertex)
+        {
+            var was = new Skin(v);
+            if (was.Fits(bones)) continue;
+            changed.Add(new KeyValuePair<IPXVertex, Skin>(v, was));
+            was.Normal(pmx.Bone, bones).Put(v);
+        }
+        try { using (var file = File.Create(path)) pmx.ToStream(file); }
+        finally
+        {
+            foreach (var pair in changed) pair.Value.Put(pair.Key);
+            pmx.Header.Version = version;
+            pmx.Header.UVACount = sets;
+        }
+    }
+
     /// Записать в редактор `kind` из этой модели; без номеров — весь список.
-    public static void Update(IPXPmx pmx, string kind = "all", int[] picked = null, bool quiet = false)
+    public static void Update(IPXPmx pmx, string kind = "all", int[] picked = null, bool quiet = false, bool old = false)
     {
         if (pmx == null) throw new ArgumentNullException("pmx");
         string path = Path.Combine(Path.GetTempPath(), "Sabi", "plugin-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pmx");
         Directory.CreateDirectory(Path.GetDirectoryName(path));
-        using (var file = File.Create(path)) pmx.ToStream(file);
+        // Запись пересчитывает и версию, и число наборов UV, а плагин мог назвать свои.
+        string version = Link.Text(pmx.Header.Version), sets = pmx.Header.UVACount.ToString(CultureInfo.InvariantCulture);
+        Write(pmx, path);
         bool whole = picked == null || (picked.Length == 1 && picked[0] < 0);
-        Link.Ask("update", path, quiet || locked ? "1" : "0", kind, whole ? "*" : Link.Join(picked));
+        Link.Ask("update", path, quiet || locked ? "1" : "0", kind, whole ? "*" : Link.Join(picked), old ? "old" : version, old ? "" : sets);
     }
 
     /// Что и с какими номерами назвал плагин в `Update(модель, вид, номер или номера)`.
@@ -382,7 +481,7 @@ static class Model
         if (what == UpdateObject.All) kind = "all";
         else if (!oldParts.TryGetValue(what, out kind)) kind = "none";
         if (what == UpdateObject.ToonName) picked = null;
-        Update(pmx, kind, picked);
+        Update(pmx, kind, picked, old: true);
         return null;
     }
 
@@ -557,6 +656,51 @@ static class Old
     }
 
     static string ToonOf(IPEPmd pmd, int number) { return number >= 0 && number < pmd.ToonName.Length ? pmd.ToonName[number] ?? "" : ""; }
+
+    /// Действия самой модели прежнего вида; `false` — это не действие.
+    public static bool Does(Fake fake, string name, object[] a)
+    {
+        var pmd = (IPEPmd)fake.GetTransparentProxy();
+        switch (name)
+        {
+            case "Clear": Clear(fake, pmd); return true;
+            // Эти три и в старом редакторе ничего не делали.
+            case "InitializeNormalPmd": case "ToFileEx": case "ToStreamEx": return true;
+            case "FromFile": Load(fake, (string)a[0], "pmd"); return true;
+            case "FromFileEx": Load(fake, (string)a[0], "ex"); return true;
+            case "FromStreamEx":
+                Load(fake, Link.Save("stream-*.pmx", path => { using (var file = File.Create(path)) ((Stream)a[0]).CopyTo(file); }), "ex");
+                return true;
+            case "ToFile":
+                Link.Ask("convert", Link.Save("write-*.pmx", path => Model.Write(Into(pmd), path)), "write", Path.GetFullPath((string)a[0]));
+                pmd.FilePath = (string)a[0];
+                return true;
+        }
+        return false;
+    }
+
+    static void Clear(Fake fake, IPEPmd pmd)
+    {
+        pmd.Header.Version = 1f;
+        pmd.Header.ModelName = pmd.Header.ModelNameE = pmd.Header.Comment = pmd.Header.CommentE = "";
+        foreach (var part in fake.Kind.GetProperties().Where(p => p.PropertyType.IsGenericType)) ((IList)fake.Get(part.Name)).Clear();
+        UsualToons().CopyTo(pmd.ToonName, 0);
+        pmd.FilePath = "";
+    }
+
+    /// Прочитать файл на место этой модели. О повреждённом PMD, как и старый редактор, спросить человека.
+    static void Load(Fake fake, string path, string format)
+    {
+        var reply = Link.Ask("convert", Path.GetFullPath(path), format);
+        IPXPmx pmx;
+        if (reply[0] != "") pmx = Model.Read(reply[0]);
+        else if (MessageBox.Show(reply[2], reply[3], MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) pmx = PXCBridge.Builder.Pmx();
+        else throw new InvalidDataException(reply[1]);
+        pmx.FilePath = "";
+        var read = Fake.Of(From(pmx));
+        fake.Origin = read.Origin;
+        foreach (var pair in read.Values) fake.Values[pair.Key] = pair.Value;
+    }
 
     public static IPEPmd From(IPXPmx pmx)
     {
@@ -1454,7 +1598,7 @@ static class Program
                 {
                     string path = Path.Combine(Path.GetTempPath(), "Sabi", "import-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pmx");
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    using (var file = File.Create(path)) pmx.ToStream(file);
+                    Model.Write(pmx, path);
                     Link.Send("imported", path, words[3]);
                 }
             }
@@ -1534,15 +1678,6 @@ static class Program
         return look;
     }
 
-    /// Записать файл, который заберёт редактор.
-    static string Save(string name, Action<string> write)
-    {
-        string path = Path.Combine(Path.GetTempPath(), "Sabi", name.Replace("*", System.Diagnostics.Process.GetCurrentProcess().Id.ToString()));
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        write(path);
-        return path;
-    }
-
     /// «Проигрыватель движений».
     static void Player(Dictionary<string, Func<object[], object>> form)
     {
@@ -1560,8 +1695,8 @@ static class Program
             var vmd = a[1] as PEPlugin.Vmd.IPEVmd;
             // Запись может сменить путь движения на временный, поэтому настоящий берётся до неё.
             string named = vmd == null ? "" : vmd.FilePath;
-            string model = pmx == null ? "" : Save("player-*.pmx", path => { using (var file = File.Create(path)) pmx.ToStream(file); });
-            string motion = vmd == null ? "" : Save("player-*.vmd", path => vmd.ToFile(path, false));
+            string model = pmx == null ? "" : Link.Save("player-*.pmx", path => Model.Write(pmx, path));
+            string motion = vmd == null ? "" : Link.Save("player-*.vmd", path => vmd.ToFile(path, false));
             ask(new[] { "open", model, pmd != null ? pmd.FilePath : pmx == null ? "" : pmx.FilePath, motion, named });
             return null;
         };
@@ -1581,7 +1716,7 @@ static class Program
             var vme = a[0] as PEPlugin.Vme.IPEVme;
             var result = vme != null ? vme.Run(begin, end) : a[0] as PEPlugin.Vme.IPEVmeResult;
             if (result == null || end < begin) return null;
-            ask(new[] { "event", Save("player-*.vme", path => Shots(result, path)), (end - begin + 1).ToString(CultureInfo.InvariantCulture) });
+            ask(new[] { "event", Link.Save("player-*.vme", path => Shots(result, path)), (end - begin + 1).ToString(CultureInfo.InvariantCulture) });
             return null;
         };
     }
@@ -1657,7 +1792,7 @@ static class Program
         {
             var pmx = ((IPEImportPlugin)plugin.Module).Import(path, new RunArgs { ModulePath = plugin.AssemblyPath, Host = host });
             if (pmx == null) throw new InvalidDataException(path);
-            read = Save("bring-*.pmx", to => { using (var file = File.Create(to)) pmx.ToStream(file); });
+            read = Link.Save("bring-*.pmx", to => Model.Write(pmx, to));
         }
         return Link.Ask("bring", how, path, read)[0] == "1";
     }
