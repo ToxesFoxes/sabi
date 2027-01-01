@@ -154,6 +154,36 @@ fn without_merging_everything_is_added_side_by_side() {
     assert!(errors(&pmx).iter().all(|e| e.code == "morph.ref_out_of_range") && errors(&pmx).len() <= 1, "{:?}", errors(&pmx));
 }
 
+/// Как в PMX Editor: системные рамки срастаются по именам, а кости — по всей общей модели.
+#[test]
+fn the_classic_way_joins_frames_and_bones_by_names_alone() {
+    let classic = |merge_bones| MergeOptions { merge_bones, merge_morphs: false, classic: true, ..MergeOptions::default() };
+    let mut pmx = body();
+    let report = merge::append(&mut pmx, &ribbon(), &classic(false));
+    let names = |p: &Pmx| p.display_frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&pmx), ["Root", "表情", "体", "髪"]);
+    assert_eq!(pmx.display_frames[0].items, [FrameItem::Bone(0), FrameItem::Bone(2)]);
+    assert_eq!(pmx.display_frames[1].items, [0, 1, 2].map(FrameItem::Morph));
+    assert_eq!((pmx.bones.len(), report.frames_added), (5, 1));
+
+    // Повторы и безымянные кости были и в открытой модели: они сливаются тоже.
+    let mut pmx = body();
+    pmx.bones.extend([bone("", 0), bone("頭", 0), bone("", 1)]);
+    pmx.vertices[2].skinning = Skinning::Bdef1 { bone: 3 };
+    let report = merge::append(&mut pmx, &ribbon(), &classic(true));
+    assert_eq!(pmx.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["センター", "頭", "", "リボン"]);
+    assert_eq!((report.bones_merged, pmx.bones[3].parent), (4, 1));
+    assert_eq!([2, 3, 4].map(|v| pmx.vertices[v].skinning), [1, 1, 3].map(|bone| Skinning::Bdef1 { bone }));
+    assert_eq!(pmx.display_frames[0].items, [FrameItem::Bone(0)]);
+
+    // Системной рамки в модели не было: она появляется, но чужая системная остаётся обычной.
+    let (mut pmx, mut other) = (body(), ribbon());
+    pmx.display_frames.clear();
+    other.display_frames[1].name = "своя".into();
+    merge::append(&mut pmx, &other, &classic(false));
+    assert_eq!(pmx.display_frames.iter().map(|f| f.special).collect::<Vec<_>>(), [true, false, false, false]);
+}
+
 #[test]
 fn the_added_model_can_be_scaled_and_moved() {
     let mut source = ribbon();

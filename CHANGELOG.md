@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: an added model joins its display frames by name, "Root" and "表情" too, and "merge similar bones" merges every repeated name of the whole model. CSV rows of links, faces, offsets and frame items need the rows of their owners, and a header row sets version 2.1.
+- Legacy look: normalizing all weights and removing bones order the weights as PMX Editor does and leave repeated bones apart. A morph split by the mask keeps both names. The colour captions of the material morph editor have the menu for copying and pasting a whole row.
 - Legacy look: opening an .x file asks for its size first. The import window opens its checks for any kind of file, and the import, export, morph and question windows have the captions of PMX Editor.
 - Legacy look: "Exclude" in the polygon menu detaches everything around the chosen faces and closes the gap with a strip, as PMX Editor does.
 - Legacy look: joining near vertices, mirroring a morph, loading CSV and making anchors from weights show the small "State" window while they work. The names and UV copying windows start afresh every time, and UV copying holds the rest of the program.

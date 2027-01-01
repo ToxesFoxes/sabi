@@ -178,7 +178,7 @@ impl App {
             }
             let rgb = [83.0, 145.0, 207.0, 269.0];
             for (y, title, from, count) in [
-                (88.0, t!("Рассеян:"), 0, 3),
+                (88.0, t!("Рассеян:"), 0, 4),
                 (109.0, t!("Блик:"), 4, 3),
                 (131.0, t!("Фон:"), 8, 3),
                 (209.0, t!("Цвет:"), 11, 4),
@@ -186,14 +186,23 @@ impl App {
                 (293.0, t!("Сфера:"), 20, 4),
                 (317.0, t!("Тун:"), 24, 4),
             ] {
-                f.label(29.0, y + 3.0, 52.0, title);
-                if let Some(typed) = f.row(title, &rgb[..count], y, 60.0, &v[from..from + count], 1.0) {
+                f.vector(29.0, y + 3.0, 52.0, title);
+                let cell = |n: usize| {
+                    // Прозрачность стоит поодаль, но копируется и вставляется вместе с цветом.
+                    let (name, at) = if from + n == 3 {
+                        (t!("Прозрачн:").to_owned(), (346.0, y, 59.0))
+                    } else {
+                        (format!("{title} {}", ["X", "Y", "Z", "W"][n]), (rgb[n], y, 60.0))
+                    };
+                    Cell { name, at, value: v[from + n], on: true }
+                };
+                let cells: Vec<Cell> = (0..count).map(cell).collect();
+                if let Some(typed) = f.cells(&cells, 1.0, &number) {
                     typed.put(&mut v[from..from + count]);
                 }
             }
-            for (x, y, title, at) in
-                [(277.0, 88.0, t!("Прозрачн:"), 3), (277.0, 109.0, t!("Сила блика:"), 7), (35.0, 185.0, t!("Разм:"), 15)]
-            {
+            f.label(277.0, 91.0, 66.0, t!("Прозрачн:"));
+            for (x, y, title, at) in [(277.0, 109.0, t!("Сила блика:"), 7), (35.0, 185.0, t!("Разм:"), 15)] {
                 f.label(x, y + 3.0, 66.0, title);
                 if let Some(n) = f.num(title, if at == 15 { 83.0 } else { 346.0 }, y, 59.0, v[at]) {
                     v[at] = n;

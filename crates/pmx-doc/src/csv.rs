@@ -1038,13 +1038,39 @@ pub fn paste_vertices(pmx: &mut Pmx, text: &str) -> Pasted {
 /// его дочерние — так вставляют из буфера в список; без него — всё, включая
 /// заголовок, сведения о модели, вершины и грани.
 pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
+    paste_by(pmx, text, only, false)
+}
+
+/// То же по правилам PMX Editor: строка заголовка всегда ставит версию 2.1, а дочерние строки
+/// действуют, только если в тексте есть и строки их владельцев.
+pub fn paste_classic(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
+    paste_by(pmx, text, only, true)
+}
+
+/// Строки владельцев и строки, которые без них ничего не значат.
+const OWNERS: [(List, &str, &[&str]); 5] = [
+    (List::Bones, "Bone", &["IKLink"]),
+    (List::Materials, "Material", &["Face"]),
+    (List::Morphs, "Morph", &["VertexMorph", "UVMorph", "BoneMorph", "ImpulseMorph", "MaterialMorph", "GroupMorph"]),
+    (List::Frames, "Node", &["NodeItem"]),
+    (List::SoftBodies, "SoftBody", &["SoftBodyAnchor", "SoftBodyPin"]),
+];
+
+fn paste_by(pmx: &mut Pmx, text: &str, only: Option<List>, classic: bool) -> Pasted {
     let mut by_tag: HashMap<String, Vec<Row>> = HashMap::new();
     for fields in text.lines().filter_map(split) {
         by_tag.entry(fields[0].clone()).or_default().push(Row(fields));
     }
-    let mut take = |tag: &str| by_tag.remove(tag).unwrap_or_default();
     let wanted = |list: List| only.is_none_or(|o| o == list);
     let mut report = Pasted::default();
+    if classic {
+        for (_, owner, children) in OWNERS.iter().filter(|(list, ..)| wanted(*list)) {
+            if !by_tag.contains_key(*owner) {
+                report.skipped += children.iter().filter_map(|tag| by_tag.remove(*tag)).map(|rows| rows.len()).sum::<usize>();
+            }
+        }
+    }
+    let mut take = |tag: &str| by_tag.remove(tag).unwrap_or_default();
     // Строки без имени объектом не становятся.
     let named = |rows: Vec<Row>, report: &mut Pasted| -> Vec<Row> {
         let (good, bad): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| !r.text(1).is_empty());
@@ -1055,7 +1081,9 @@ pub fn paste(pmx: &mut Pmx, text: &str, only: Option<List>) -> Pasted {
     if only.is_none() {
         if let Some(row) = take("Header").first() {
             let version = row.float(1);
-            if version == 2.0 || version == 2.1 {
+            if classic {
+                pmx.header.version = 2.1;
+            } else if version == 2.0 || version == 2.1 {
                 pmx.header.version = version;
             }
             pmx.header.encoding = if row.int(2) == 1 { Encoding::Utf8 } else { Encoding::Utf16Le };

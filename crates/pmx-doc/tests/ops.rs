@@ -973,6 +973,30 @@ fn same_csv(a: &str, b: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Как в PMX Editor: дочерние строки без строк владельца пропускаются, а заголовок ставит версию 2.1.
+#[test]
+fn the_classic_paste_needs_the_rows_of_the_owners() {
+    use pmx_doc::csv;
+    let original = model();
+    let text = csv::model(&original);
+    let owner = |line: &str| ["Bone,", "Material,", "Morph,", "Node,", "SoftBody,"].iter().any(|tag| line.starts_with(tag));
+    let orphans: String = text.lines().filter(|line| !owner(line) && !line.starts_with("Vertex,")).map(|l| format!("{l}\r\n")).collect();
+    assert!(orphans.contains("\nFace,") && orphans.contains("Morph,") && orphans.contains("\nNodeItem,"));
+    let mut copy = original.clone();
+    copy.header.version = 2.0;
+    let report = csv::paste_classic(&mut copy, &orphans, None);
+    assert_eq!((copy.header.version, report.details, report.faces), (2.1, 0, 0), "{report}");
+    assert!(report.skipped > 0);
+    copy.header.version = original.header.version;
+    same_csv(&csv::model(&copy), &text).unwrap();
+    // В обычной вставке они действуют и сами по себе.
+    assert!(csv::paste(&mut original.clone(), &orphans, None).details > 0);
+
+    let mut whole = Pmx::default();
+    assert_eq!(csv::paste_classic(&mut whole, &text, None).skipped, 0);
+    assert_eq!((whole.header.version, &whole.faces), (2.1, &original.faces));
+}
+
 #[test]
 fn a_model_survives_the_trip_through_csv() {
     use pmx_doc::csv;

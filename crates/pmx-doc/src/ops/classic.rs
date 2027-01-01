@@ -7,6 +7,7 @@ use glam::{Mat3, Vec3};
 
 use super::*;
 use crate::morphs::combine;
+use crate::places::Kept;
 use crate::transform::matrix_euler;
 use crate::weights;
 
@@ -99,7 +100,8 @@ pub fn remove(pmx: &mut Pmx, list: List, indices: &[usize]) -> (Remap, Removal) 
 
 /// Потомки удалённой кости переходят к предыдущей уцелевшей кости списка, её тела остаются без
 /// кости, а наследование — у той, от которой наследовала она сама. Веса получает ближайший
-/// уцелевший родитель. Опустевший список получает начальную кость.
+/// уцелевший родитель, а потом нормируются веса всех вершин. Опустевший список получает начальную
+/// кость, опустевшая рамка «Root» — первую.
 fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
     let removed = |bone: i32| usize::try_from(bone).is_ok_and(|i| gone.is_removed(i));
     for index in 0..pmx.bones.len() {
@@ -119,15 +121,20 @@ fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
         }
     }
     pmx.rigid_bodies.iter_mut().filter(|b| removed(b.bone)).for_each(|b| b.bone = NONE);
+    let before = pmx.bones.len();
     let map = super::remove_bones(pmx, indices);
-    if pmx.bones.is_empty() && !indices.is_empty() {
+    if map.new_len() == before {
+        return map;
+    }
+    if pmx.bones.is_empty() {
         let flags = Bone::default().flags | BoneFlags::MOVABLE;
         pmx.bones.push(Bone { name: "センター".to_owned(), name_en: "center".to_owned(), flags, ..Bone::default() });
         pmx.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 0 });
-        let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
-        if let Some(root) = root.filter(|f| f.items.is_empty()) {
-            root.items.push(FrameItem::Bone(0));
-        }
+    }
+    normalize_weights(pmx, false, &mut Kept::default());
+    let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
+    if let Some(root) = root.filter(|f| f.items.is_empty()) {
+        root.items.push(FrameItem::Bone(0));
     }
     map
 }
@@ -823,6 +830,16 @@ pub fn repair_bones(pmx: &mut Pmx) -> usize {
     fixed
 }
 
+/// «Нормализ.» у каждой вершины, см. [`Places::normalize`](crate::places::Places::normalize).
+/// `kept` — кости и веса, которых в модели не видно.
+pub fn normalize_weights(pmx: &mut Pmx, sum: bool, kept: &mut Kept) {
+    for (n, vertex) in pmx.vertices.iter_mut().enumerate() {
+        let mut places = kept.places(n, &vertex.skinning);
+        places.normalize(sum);
+        vertex.skinning = kept.keep(n, places);
+    }
+}
+
 /// Привязать вершины целиком к кости 0.
 pub fn reset_weights(pmx: &mut Pmx, vertices: &[usize]) {
     for &v in vertices {
@@ -1260,6 +1277,29 @@ mod tests {
         assert_eq!((p.bones.len(), p.bones[0].name_en.as_str(), p.bones[0].parent), (1, "center", NONE));
         assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
         assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }));
+    }
+
+    #[test]
+    fn removing_a_bone_settles_all_weights_and_fills_the_root_frame() {
+        let mut p = Pmx::default();
+        p.bones = [-1, 0, 1, -1].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
+        let on = |skinning| Vertex { skinning, ..Vertex::default() };
+        p.vertices = vec![
+            on(Skinning::Bdef2 { bones: [2, 3], weight: 0.25 }),
+            on(Skinning::Bdef4 { bones: [0, 1, 2, 3], weights: [0.1, 0.2, 0.4, 0.5] }),
+            on(Skinning::Bdef2 { bones: [0, 1], weight: 0.0 }),
+        ];
+        p.display_frames =
+            vec![DisplayFrame { name: "Root".to_owned(), special: true, items: vec![FrameItem::Bone(3)], ..DisplayFrame::default() }];
+        let before = p.clone();
+        remove(&mut p, List::Bones, &[]);
+        assert_eq!(p, before);
+        remove(&mut p, List::Bones, &[3]);
+        assert_eq!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 2], weight: 0.75 }, "сильная кость первая");
+        // Сумма четырёх весов остаётся какой была, повторы не складываются.
+        assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [0, 2, 1, 0], weights: [0.5, 0.4, 0.2, 0.1] });
+        assert_eq!(p.vertices[2].skinning, Skinning::Bdef1 { bone: 1 });
+        assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
     }
 
     #[test]

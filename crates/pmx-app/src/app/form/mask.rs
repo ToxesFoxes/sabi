@@ -562,7 +562,7 @@ impl App {
                     let vertices = a.model.as_ref().map(|m| m.selected_vertices()).unwrap_or_default();
                     let Some(morph) = a.form.mask.morphs.iter().position(|on| *on) else { return };
                     a.edit("Разделить морф", Sections::MORPHS | Sections::FRAMES, |p| {
-                        pmx_doc::morphs::combine::split(p, morph, &vertices);
+                        pmx_doc::morphs::combine::split_classic(p, morph, &vertices);
                     });
                 });
             }

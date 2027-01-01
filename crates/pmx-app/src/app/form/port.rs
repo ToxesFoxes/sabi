@@ -493,6 +493,7 @@ impl App {
                             merge_morphs: false,
                             source_dir: path.parent().map(Path::to_owned),
                             target_dir: Some(target.clone()),
+                            classic: true,
                             ..MergeOptions::default()
                         };
                         merge::append(p, other, &options);

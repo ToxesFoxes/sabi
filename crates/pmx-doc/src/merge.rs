@@ -29,11 +29,14 @@ pub struct MergeOptions {
     /// переписываются так, чтобы от основной модели вели к тем же файлам.
     pub source_dir: Option<PathBuf>,
     pub target_dir: Option<PathBuf>,
+    /// Как в PMX Editor: рамки срастаются только по именам, и системные тоже, а с `merge_bones`
+    /// в первую одноимённую уходит каждая кость общей модели, и безымянная.
+    pub classic: bool,
 }
 
 impl Default for MergeOptions {
     fn default() -> Self {
-        Self { merge_bones: true, merge_morphs: true, scale: 1.0, offset: [0.0; 3], source_dir: None, target_dir: None }
+        Self { merge_bones: true, merge_morphs: true, scale: 1.0, offset: [0.0; 3], source_dir: None, target_dir: None, classic: false }
     }
 }
 
@@ -252,7 +255,7 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
     let bone_map: Vec<i32> = source
         .bones
         .iter()
-        .map(|bone| match by_name.get(bone.name.as_str()).filter(|_| options.merge_bones) {
+        .map(|bone| match by_name.get(bone.name.as_str()).filter(|_| options.merge_bones && !options.classic) {
             Some(&existing) => {
                 is_new.push(false);
                 existing as i32
@@ -389,8 +392,35 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
     }
     (report.bodies, report.joints, report.soft_bodies) = (source.rigid_bodies.len(), source.joints.len(), source.soft_bodies.len());
 
-    append_frames(target, &source, &bone_map, &is_new, &morph_map, &mut report);
+    if options.classic {
+        join_frames(target, &source, &bone_map, &morph_map, &mut report);
+        if options.merge_bones {
+            report.bones_merged = crate::ops::classic::merge_same_name_bones(target);
+        }
+    } else {
+        append_frames(target, &source, &bone_map, &is_new, &morph_map, &mut report);
+    }
     report
+}
+
+/// Содержимое рамки дописывается в первую рамку с тем же именем, системная она или нет. Рамка с
+/// новым именем встаёт в конец.
+fn join_frames(target: &mut Pmx, source: &Pmx, bone_map: &[i32], morph_map: &[i32], report: &mut MergeReport) {
+    for frame in &source.display_frames {
+        let items = frame.items.iter().filter_map(|item| match *item {
+            FrameItem::Bone(bone) => Some(mapped(bone_map, bone)).filter(|b| *b != NONE).map(FrameItem::Bone),
+            FrameItem::Morph(morph) => Some(mapped(morph_map, morph)).filter(|m| *m != NONE).map(FrameItem::Morph),
+        });
+        if let Some(own) = target.display_frames.iter_mut().find(|f| f.name == frame.name) {
+            own.items.extend(items);
+        } else {
+            // Системных рамок две: третья с чужим именем испортила бы файл.
+            let special = frame.special && [frames::ROOT_NAME, frames::EXP_NAME].contains(&frame.name.as_str());
+            let items = items.collect();
+            target.display_frames.push(DisplayFrame { special, items, ..frame.clone() });
+            report.frames_added += 1;
+        }
+    }
 }
 
 /// Перенести рамки. Обычная рамка срастается с одноимённой или добавляется.

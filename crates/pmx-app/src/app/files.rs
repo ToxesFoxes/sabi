@@ -447,8 +447,9 @@ impl App {
             }
             return;
         }
+        let paste = self.csv_rules();
         let (Some(list), Some(model)) = (self.tab.list(), &mut self.model) else { return };
-        let report = model.doc.edit("Вставить из буфера", csv::sections(Some(list)), |p| csv::paste(p, text, Some(list)));
+        let report = model.doc.edit("Вставить из буфера", csv::sections(Some(list)), |p| paste(p, text, Some(list)));
         if !report.touched(list).is_empty() {
             model.selection.of(list).set_many(report.touched(list).iter().copied(), None);
             self.filter.clear();
@@ -456,6 +457,11 @@ impl App {
         }
         self.notice = Some((t!("Вставка: {}", report), Instant::now()));
         self.choose_last_row();
+    }
+
+    /// По каким правилам текст CSV применяется к модели.
+    fn csv_rules(&self) -> fn(&mut Pmx, &str, Option<List>) -> csv::Pasted {
+        if self.legacy() { csv::paste_classic } else { csv::paste }
     }
 
     /// После вставки строк старый редактор выбирал последнюю строку списка, что бы ни вставили.
@@ -504,6 +510,7 @@ impl App {
 
     /// Применить файл CSV к открытой модели: одноимённое заменяется, новое добавляется.
     pub fn import_csv(&mut self, path: PathBuf) {
+        let paste = self.csv_rules();
         let Some(model) = &mut self.model else {
             self.error = Some(t!("Чтобы импортировать CSV, сначала откройте или создайте модель").to_owned());
             return;
@@ -518,7 +525,7 @@ impl App {
             }
         };
         self.error = None;
-        let report = model.doc.edit("Импорт из CSV", Sections::ALL, |p| csv::paste(p, &text, None));
+        let report = model.doc.edit("Импорт из CSV", Sections::ALL, |p| paste(p, &text, None));
         self.notice = Some((t!("Импорт {}: {}", file_name(&path), report), Instant::now()));
     }
 

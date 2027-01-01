@@ -85,12 +85,13 @@ impl App {
             Ask::Normalize => {
                 self.confirm(t!("Нормализовать все данные веса вершин?"), ctx, move |a, _| {
                     let sum = a.settings.habits.sum_weights;
-                    a.edit("Нормализовать веса", Sections::VERTICES, |p| {
-                        // Без «Нормализировать вес» сумма BDEF4 остаётся какой была.
-                        let kept: Vec<_> = if sum { Vec::new() } else { four_bones(p) };
-                        batch::normalize_weights(p);
-                        kept.into_iter().for_each(|(v, weight)| p.vertices[v].skinning = weight);
+                    let Some(model) = &mut a.model else { return };
+                    model.kept.refresh(model.doc.revision(), model.doc.pmx());
+                    let (doc, kept) = (&mut model.doc, &mut model.kept);
+                    doc.edit("Нормализовать веса", Sections::VERTICES, |p| {
+                        // Точки SDEF ставятся по костям, пока те не поменялись местами.
                         shape::normalize_sdef(p);
+                        classic::normalize_weights(p, sum, kept);
                     });
                     a.result(done());
                 })
@@ -249,9 +250,4 @@ impl App {
             model.reconcile();
         }
     }
-}
-
-fn four_bones(p: &Pmx) -> Vec<(usize, pmx::Skinning)> {
-    let four = |w: &pmx::Skinning| matches!(w, pmx::Skinning::Bdef4 { .. });
-    p.vertices.iter().enumerate().filter(|(_, v)| four(&v.skinning)).map(|(i, v)| (i, v.skinning)).collect()
 }
