@@ -34,6 +34,8 @@ pub(crate) const GRAVITY: f32 = 9.8 * 10.0;
 
 /// Половина толщины плиты пола.
 const THICKNESS: f32 = 50.0;
+/// Трение и упругость пола в PMX Editor.
+const EDITOR_FLOOR: (f32, f32) = (0.5, 0.9);
 /// Куда опускается убранный пол.
 const SUNK: f32 = -1e7;
 
@@ -218,9 +220,13 @@ impl World {
     /// Пол — толстые плиты, верх которых лежит в плоскости Y = 0. Плита состоит в
     /// одной группе столкновений, поэтому их кладётся столько, чтобы у каждого тела
     /// нашлась своя. Тело, которое ни с чем не сталкивается, проходит и сквозь пол.
+    ///
+    /// У PMX Editor пол один, в шестнадцатой группе: кто с ней не сталкивается, проходит сквозь него.
     fn lay_floor(&mut self) {
         let Some(world) = &mut self.physics else { return };
-        for mask in &self.masks {
+        // Трение и упругость пары — произведение: единица оставляет их такими, как у тела.
+        let (friction, restitution) = if self.editor { EDITOR_FLOOR } else { (1.0, 1.0) };
+        for mask in if self.editor { &[1 << 15] } else { &self.masks[..] } {
             if self.slabs.iter().any(|(group, _)| mask & 1 << group != 0) {
                 continue;
             }
@@ -232,9 +238,8 @@ impl World {
                 mass: 0.0,
                 linear_damping: 0.0,
                 angular_damping: 0.0,
-                // Трение и упругость пары — произведение: единица оставляет их такими, как у тела.
-                friction: 1.0,
-                restitution: 1.0,
+                friction,
+                restitution,
                 collision_group: group,
                 collision_mask: 0xFFFF,
             });
@@ -383,8 +388,7 @@ impl World {
             cloths.extend(pmx.soft_bodies.iter().filter_map(|soft| Cloth::new(world, pmx, soft, &handles)));
         }
         let moved = pmx.rigid_bodies.iter().filter(|b| b.mode != BodyMode::Static).map(|b| b.collision_mask);
-        let laid = pmx.soft_bodies.iter().filter(|_| !cloths.is_empty()).map(|b| b.collision_mask);
-        for mask in moved.chain(laid).filter(|mask| *mask != 0) {
+        for mask in moved.filter(|mask| *mask != 0) {
             if !self.masks.contains(&mask) {
                 self.masks.push(mask);
             }

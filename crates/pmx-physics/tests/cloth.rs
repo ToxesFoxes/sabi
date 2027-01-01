@@ -88,6 +88,49 @@ fn cloth_lies_down_on_the_floor() {
     );
 }
 
+/// Пол PMX Editor состоит в шестнадцатой группе: кто с ней не сталкивается, проходит сквозь него.
+#[test]
+fn the_floor_of_pmx_editor_is_in_the_sixteenth_group() {
+    let mut pmx = sheet(6, 2.0);
+    pmx.rigid_bodies.push(RigidBody {
+        bone: -1,
+        size: [0.5, 0.0, 0.0],
+        position: [20.0, 2.0, 0.0],
+        mode: BodyMode::Dynamic,
+        ..RigidBody::default()
+    });
+    for (mask, lies) in [(0xFFFF, true), (0x8000, true), (0x7FFF, false), (0x0001, false)] {
+        (pmx.soft_bodies[0].collision_mask, pmx.rigid_bodies[0].collision_mask) = (mask, mask);
+        let mut world = built(&pmx, true);
+        run(&mut world, &home(&pmx), 2.0);
+        let (cloth, ball) = (lowest(&places(&world, &pmx)), world.body(0).unwrap().w_axis.y);
+        assert_eq!((cloth > -0.1, ball > 0.3), (lies, lies), "{mask:04X}: {cloth} {ball}");
+        assert!(lies || (cloth < -20.0 && ball < -20.0), "{mask:04X}: {cloth} {ball}");
+    }
+
+    // Трение пола — половина: брошенный вдоль него ящик едет v² / (2 · µ · g), где µ — половина трения ящика.
+    let mut pmx = pmx_doc::merge::blank();
+    pmx.rigid_bodies.push(RigidBody {
+        bone: -1,
+        size: [1.0, 0.2, 1.0],
+        position: [0.0, 0.2, 0.0],
+        mass: 1.0,
+        friction: 1.0,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        shape: BodyShape::Box,
+        mode: BodyMode::Dynamic,
+        ..RigidBody::default()
+    });
+    let mut world = built(&pmx, true);
+    world.pushes = vec![pmx_physics::Push { body: 0, world: [Vec3::X * 20.0, Vec3::ZERO], ..Default::default() }];
+    world.advance(&home(&pmx), 1.0 / 60.0);
+    world.pushes.clear();
+    run(&mut world, &home(&pmx), 2.0);
+    let way = world.body(0).unwrap().w_axis.x;
+    assert!((3.3..5.0).contains(&way), "{way}");
+}
+
 #[test]
 fn cloth_covers_a_ball_and_pushes_a_light_one() {
     let mut pmx = sheet(12, 6.0);
