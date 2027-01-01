@@ -1183,3 +1183,26 @@ fn keys_are_written_where_physics_holds_the_bone() {
     assert!(stage.found(s.model().unwrap(), PhysicsMode::OnOff).is_empty());
     assert_eq!(stage.found(s.model().unwrap(), PhysicsMode::Anytime).len(), 1);
 }
+
+/// Выбор по правилам MMD: морф, «select all» и «unregisted» меняют каждый только своё.
+#[test]
+fn choices_of_mmd_touch_only_their_own_rows() {
+    let mut s = studio();
+    s.classic = true;
+    let m = s.model_mut().unwrap();
+    (m.selected, m.active, m.show_row) = (vec![false, false, true, false], 2, true);
+    s.light_morph(0);
+    let m = s.model().unwrap();
+    assert_eq!((m.selected.as_slice(), m.active, m.show_row), (&[false, false, true, false][..], 2, true));
+    assert_eq!(m.morph_rows, [true]);
+    let m = s.model_mut().unwrap();
+    (m.active, m.now.changed[3]) = (mmd_scene::NO_BONE, true);
+    s.mark_visible_bones();
+    let m = s.model().unwrap();
+    assert!(m.selected.iter().enumerate().all(|(b, on)| *on == (b == 2 || m.asset.bone_flag(b, mmd_format::pmx::BoneFlags::VISIBLE))));
+    assert_eq!((m.active, m.show_row, m.morph_rows.as_slice()), (mmd_scene::NO_BONE, true, &[true][..]));
+    s.select_unregistered();
+    let m = s.model().unwrap();
+    assert_eq!((m.selected.as_slice(), m.active), (&[false, false, false, true][..], mmd_scene::NO_BONE));
+    assert!(m.show_row && m.morph_rows[0]);
+}

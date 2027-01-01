@@ -870,3 +870,253 @@ fn playing_ends_at_the_last_key_and_repeats_from_the_field() {
     assert!(play_until(&mut h, |h| !h.state().is_playing()));
     assert_eq!(h.state().studio().at(), 9);
 }
+
+/// Камера сцены следит за первой костью модели.
+fn follow(h: &mut Harness<App>, distance: f32) {
+    let studio = h.state_mut().studio_mut();
+    let model = studio.project.models[0].id;
+    let camera = &mut studio.project.camera_now;
+    (camera.follow, camera.target, camera.distance) = (Some(BoneRef { model, bone: 0 }), Vec3::ZERO, distance);
+    (0..2).for_each(|_| h.step());
+}
+
+fn camera(h: &Harness<App>) -> mmd_scene::CameraValue {
+    h.state().studio().project.camera_now
+}
+
+/// Повернуть колесо на щелчок над серединой картинки.
+fn wheel(h: &mut Harness<App>) {
+    let middle = h.state().picture().unwrap().center();
+    h.hover_at(middle);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// «Записать» камеры пишет одну камеру, а подсвеченные строки пишет Enter.
+#[test]
+fn register_of_the_camera_writes_only_the_camera() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("запись камеры");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let keys = |h: &Harness<App>| {
+        let project = &h.state().studio().project;
+        let at = h.state().studio().at();
+        (project.camera.get(at).is_some(), project.light.get(at).is_some(), project.shadow.get(at).is_some())
+    };
+    h.state_mut().studio_mut().seek(5.0);
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light, Channel::Shadow];
+    h.step();
+    // Левее камеры только «записать» модели, а она у сцены серая.
+    let able = h.query_all_by_role_and_label(Role::Button, "записать").filter(|n| !n.accesskit_node().is_disabled());
+    able.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
+    (0..2).for_each(|_| h.step());
+    assert_eq!(keys(&h), (true, false, false));
+    assert_eq!(h.state().studio().stage_rows, [Channel::Camera]);
+    h.state_mut().studio_mut().seek(9.0);
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light, Channel::Shadow];
+    run(&mut h, Command::Register);
+    assert_eq!(keys(&h), (false, true, true));
+}
+
+/// Расстояние следящей камеры меняют значок Z, лупа и колесо главного окна, а кнопки вида, правая кнопка с Ctrl и
+/// колесо отдельного окна — нет.
+#[test]
+fn a_following_camera_keeps_its_distance() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("расстояние следящей");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    follow(&mut h, -20.0);
+    let picture = h.state().picture().unwrap();
+    // Значок Z сдвига: вниз — ближе к кости.
+    let sign = picture.right_bottom() - vec2(31.0, 26.0) * (picture.width() / 1141.0);
+    pull(&mut h, sign, sign + vec2(0.0, 20.0));
+    assert!((camera(&h).distance + 19.0).abs() < 0.01, "{}", camera(&h).distance);
+    assert_eq!(camera(&h).target, Vec3::ZERO);
+
+    follow(&mut h, -20.0);
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    run(&mut h, Command::ViewBack);
+    assert_eq!((camera(&h).distance, camera(&h).angles()[1].round()), (-20.0, 180.0));
+    assert_eq!(h.state().studio().stage_rows, [Channel::Camera]);
+
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    let drag = |h: &mut Harness<App>| {
+        rest(h);
+        let at = picture.left_top() + vec2(80.0, 80.0);
+        h.hover_at(at);
+        h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+        h.step();
+        for (pos, pressed) in [(at, true), (at + vec2(0.0, 30.0), false)] {
+            h.hover_at(pos);
+            h.step();
+            let button = egui::PointerButton::Secondary;
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::COMMAND });
+            h.step();
+        }
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.step();
+    };
+    let before = camera(&h);
+    drag(&mut h);
+    assert_eq!(camera(&h), before);
+    assert_eq!(h.state().studio().stage_rows, [Channel::Camera], "строка всё равно подсвечена");
+
+    wheel(&mut h);
+    assert!((camera(&h).distance + 14.0).abs() < 1e-3);
+    run(&mut h, Command::SeparateWindow);
+    (0..3).for_each(|_| h.step());
+    wheel(&mut h);
+    assert!((camera(&h).distance + 14.0).abs() < 1e-3, "в отдельном окне колесо молчит");
+    run(&mut h, Command::SeparateWindow);
+
+    // Свободную камеру всё это двигает.
+    h.state_mut().studio_mut().project.camera_now.follow = None;
+    let before = camera(&h).distance;
+    drag(&mut h);
+    assert_ne!(camera(&h).distance, before);
+    run(&mut h, Command::ViewBack);
+    assert_eq!(camera(&h).distance, -45.0);
+}
+
+/// Колесо не трогает вид, который ведёт кость правимой модели: на один кадр появляется красная надпись.
+#[test]
+fn the_wheel_does_not_move_a_led_view() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("колесо и ведомый вид");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.tracking = true;
+    follow(&mut h, -45.0);
+    h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+    let red = |h: &mut Harness<App>| {
+        let (view, scale) = (h.state().picture().unwrap(), h.ctx.pixels_per_point());
+        let inside = |y: u32| (view.top() - 24.0..view.top()).contains(&(y as f32 / scale));
+        h.render().unwrap().enumerate_pixels().filter(|(_, y, p)| inside(*y) && p[0] > 240 && p[1] < 90 && p[2] < 90).count()
+    };
+    let before = camera(&h);
+    wheel(&mut h);
+    h.step();
+    #[cfg(windows)]
+    shot_of(&mut h, "колесо, упрёк");
+    assert!(red(&mut h) > 40);
+    h.step();
+    assert_eq!(red(&mut h), 0, "надпись гаснет сама");
+    assert_eq!(camera(&h), before);
+    assert_eq!(h.state().studio().stage_rows, [Channel::Light]);
+    // Без «следить» колесо работает.
+    h.state_mut().studio_mut().project.settings.tracking = false;
+    h.step();
+    wheel(&mut h);
+    assert_ne!(camera(&h).distance, before.distance);
+}
+
+/// Оси сцены остаются и у другой модели, и после камеры; «аксессуар» сменяют оси кости. Список IK у каждой модели
+/// начинается с первой строки.
+#[test]
+fn axes_stay_and_the_ik_list_starts_over_for_another_model() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("оси и IK");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    for bone in [1, 2] {
+        pmx.bones[bone].flags.set(BoneFlags::IK, true);
+        pmx.bones[bone].ik.target = 0;
+    }
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path.clone()], &settings);
+    let ctx = h.ctx.clone();
+    h.state_mut().load(&path, false, &ctx);
+    wait(&mut h);
+    let local = |h: &Harness<App>| h.state().checked(Command::LocalAxes) == Some(true);
+    let ik = |h: &Harness<App>| h.get_by_role_and_label(Role::ComboBox, "IK").value().unwrap_or_default();
+    assert!(local(&h));
+    run(&mut h, Command::LocalAxes);
+    pick(&mut h, "IK", "hair");
+    assert_eq!(ik(&h), "hair");
+    run(&mut h, Command::NextTarget);
+    assert!(!local(&h), "у другой модели");
+    assert_eq!(ik(&h), "head");
+    pick(&mut h, "IK", "hair");
+    run(&mut h, Command::ToStage);
+    assert!(!local(&h));
+    run(&mut h, Command::NextTarget);
+    assert!(!local(&h), "после камеры");
+    assert_eq!(ik(&h), "head");
+    run(&mut h, Command::ToStage);
+    run(&mut h, Command::LocalAxes);
+    run(&mut h, Command::NextTarget);
+    assert!(local(&h), "после аксессуара");
+}
+
+/// Панель лица не снимает выбор костей: список подсвечивает одну строку морфа, «записать» не трогает и её.
+#[test]
+fn the_face_panel_leaves_chosen_bones_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("лицо и кости");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    let wink = Morph { name: "ウィンク".into(), name_en: "wink".into(), ..pmx.morphs[0].clone() };
+    pmx.morphs.push(wink);
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path], &settings);
+    let model = h.state_mut().studio_mut().model_mut().unwrap();
+    (model.selected, model.active, model.show_row) = (vec![false, true, true], 2, true);
+    model.morph_rows = vec![false, true, true, false, false];
+    h.step();
+    let state = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        (m.selected.clone(), m.active, m.show_row, m.morph_rows.clone())
+    };
+    let before = state(&h);
+    let eyes = h.get_by_role_and_label(Role::ComboBox, "глаза…").rect();
+    let own = |r: Rect| (r.center().y - eyes.top()).abs() < 30.0 && r.left() > eyes.left() && r.left() < eyes.right() + 20.0;
+    h.query_all_by_role_and_label(Role::Button, "записать").find(|n| own(n.rect())).unwrap().click();
+    (0..2).for_each(|_| h.step());
+    assert!(h.state().studio().model().unwrap().morphs[0].get(0).is_some_and(|k| k.selected));
+    assert_eq!(state(&h), before);
+    pick(&mut h, "глаза…", "wink");
+    assert_eq!(state(&h), (before.0, 2, true, vec![false, false, false, false, true]));
+}
+
+/// «Все» только прибавляет видимые кости, «незаписанные» меняют одни кости.
+#[test]
+fn choosing_bones_by_buttons_leaves_other_rows_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("кнопки выбора");
+    let path = folder.file("образец.pmx");
+    sample(&path);
+    let mut pmx = Pmx::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    pmx.bones[1].flags.set(BoneFlags::VISIBLE, false);
+    std::fs::write(&path, pmx.to_bytes().unwrap()).unwrap();
+    let settings = Settings { language: "ru".into(), look: Look::Legacy, ..Settings::default() };
+    let mut h = window(&folder, vec![path], &settings);
+    let state = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        (m.selected.clone(), m.active, m.show_row, m.morph_rows.clone())
+    };
+    let rows = vec![true, false, true, false];
+    for hidden in [false, true] {
+        let model = h.state_mut().studio_mut().model_mut().unwrap();
+        (model.selected, model.active) = (vec![false, hidden, false], NO_BONE);
+        (model.show_row, model.morph_rows) = (true, rows.clone());
+        h.step();
+        click(&mut h, "все");
+        assert_eq!(state(&h), (vec![true, hidden, true], NO_BONE, true, rows.clone()));
+    }
+    assert_eq!(shown(&h, "место X"), "-----");
+    h.state_mut().studio_mut().model_mut().unwrap().now.changed = vec![false, false, true];
+    click(&mut h, "незапис.");
+    assert_eq!(state(&h), (vec![false, false, true], NO_BONE, true, rows));
+}

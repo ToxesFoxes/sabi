@@ -720,6 +720,24 @@ impl Studio {
         }
     }
 
+    /// Выбор морфа в списке панели лица по правилам MMD: подсвечивается только его строка, а кости и строка показа
+    /// остаются как были.
+    pub fn light_morph(&mut self, morph: usize) {
+        if let Some(m) = self.model_mut() {
+            m.morph_rows.fill(false);
+            m.morph_rows[morph] = true;
+        }
+    }
+
+    /// «select all» MMD: видимые кости прибавляются к выбранным, остальное не меняется — и активная кость тоже.
+    pub fn mark_visible_bones(&mut self) {
+        if let Some(m) = self.model_mut() {
+            for bone in 0..m.selected.len() {
+                m.selected[bone] |= m.asset.bone_flag(bone, mmd_format::pmx::BoneFlags::VISIBLE);
+            }
+        }
+    }
+
     pub fn select_bones(&mut self, wants: impl Fn(usize) -> bool, add: bool) {
         if let Some(m) = self.model_mut() {
             if !add {
@@ -801,14 +819,16 @@ impl Studio {
         }
     }
 
-    /// Кости, которые изменены и не записаны.
+    /// Кости, которые изменены и не записаны. В MMD активной кости после этого нет, а строки морфов и показа
+    /// остаются подсвеченными.
     pub fn select_unregistered(&mut self) {
-        let changed = self.model().map(|m| m.now.changed.clone()).unwrap_or_default();
-        self.select_bones(|b| changed[b], false);
-        if self.classic
-            && let Some(m) = self.model_mut()
-        {
-            m.active = NO_BONE;
+        let classic = self.classic;
+        let Some(m) = self.model_mut() else { return };
+        let changed = m.now.changed.clone();
+        if classic {
+            (m.selected, m.active) = (changed, NO_BONE);
+        } else {
+            self.select_bones(|b| changed[b], false);
         }
     }
 

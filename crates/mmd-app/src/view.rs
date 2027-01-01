@@ -111,6 +111,8 @@ pub struct View {
     pub edited: Option<mmd_scene::Id>,
     /// Вид ведёт кость камеры, а его пытаются повернуть мышью.
     pub refused_turn: bool,
+    /// То же для колеса: надпись держится один кадр.
+    refused_wheel: bool,
     /// Где держится указатель, пока тянут значок в углу.
     anchor: Option<(i32, i32)>,
     drag: Option<Drag>,
@@ -470,6 +472,12 @@ pub fn refuses(app: &mut App) -> bool {
     led
 }
 
+/// Третье число места у следящей камеры сцены MMD каждый кадр ставит расстоянием до кости. Кнопки вида, правая
+/// кнопка с Ctrl и колесо отдельного окна правят само расстояние, и от них ничего не остаётся.
+pub fn keeps_distance(app: &App) -> bool {
+    app.is_legacy() && app.studio.target == Target::Stage && app.studio.project.camera_now.follow.is_some()
+}
+
 /// Клавиша L и щелчок по слову в углу: оси кости, оси сцены, а у камеры ещё и аксессуар.
 pub fn next_axes(app: &mut App) {
     let view = &mut app.view;
@@ -559,6 +567,10 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     if !ui.input(|i| i.pointer.any_down()) {
         (app.view.refused_turn, app.view.anchor) = (false, None);
     }
+    if std::mem::take(&mut app.view.refused_wheel) {
+        app.view.refused_turn = true;
+        ui.ctx().request_repaint();
+    }
     // Значок в углу подсвечивает строку уже нажатием.
     if ui.input(|i| i.pointer.primary_pressed())
         && response.contains_pointer()
@@ -639,6 +651,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             // Правая кнопка с Shift сдвигает вид вдвое быстрее средней.
             Some(Drag::Pan) if response.dragged_by(PointerButton::Secondary) => slide(app, delta, 0.1, 1.0, camera_units),
             Some(Drag::Pan) => slide(app, delta, 0.05, pace(modifiers), camera_units),
+            Some(Drag::Zoom) if keeps_distance(app) => {}
             Some(Drag::Zoom) => camera(app, &|c| c.distance -= delta.y * 0.1),
             Some(Drag::Ring(axis, along)) => turn(
                 app,
@@ -761,8 +774,15 @@ pub fn tow(app: &mut App, response: &egui::Response, moved: Vec2) -> Vec2 {
 }
 
 /// Колесо мыши приближает и отдаляет камеру, а прежний вид ещё и подсвечивает её строку — и тогда, когда
-/// правится модель.
+/// правится модель. Вид, который ведёт кость правимой модели, колесо не трогает.
 pub fn wheel(app: &mut App, ui: &Ui) {
+    if app.play.is_none() && is_led(app) {
+        if wheel_steps(ui) != 0.0 {
+            app.view.refused_wheel = true;
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
     if zoom(app, ui) {
         app.studio.touch_row(Channel::Camera);
     }
@@ -770,24 +790,25 @@ pub fn wheel(app: &mut App, ui: &Ui) {
 
 /// То же без подсветки: так отвечает отдельное окно.
 pub fn zoom(app: &mut App, ui: &Ui) -> bool {
-    {
-        let steps: f32 = ui.input(|i| {
-            let step = |e: &Event| {
-                if let Event::MouseWheel { delta, unit, .. } = e {
-                    delta.y * if *unit == egui::MouseWheelUnit::Point { 0.02 } else { 1.0 }
-                } else {
-                    0.0
-                }
-            };
-            i.events.iter().map(step).sum()
-        });
-        if steps != 0.0 {
-            let modern = app.settings.look == crate::settings::Look::Modern;
-            let c = &mut app.studio.project.camera_now;
-            c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 };
-        }
-        steps != 0.0
+    let steps = wheel_steps(ui);
+    if steps != 0.0 {
+        let modern = app.settings.look == crate::settings::Look::Modern;
+        let c = &mut app.studio.project.camera_now;
+        c.distance += steps * if modern { (c.distance.abs() * 0.08).max(0.5) } else { 6.0 };
     }
+    steps != 0.0
+}
+
+/// На сколько щелчков повернули колесо за этот кадр.
+fn wheel_steps(ui: &Ui) -> f32 {
+    let step = |e: &Event| {
+        if let Event::MouseWheel { delta, unit, .. } = e {
+            delta.y * if *unit == egui::MouseWheelUnit::Point { 0.02 } else { 1.0 }
+        } else {
+            0.0
+        }
+    };
+    ui.input(|i| i.events.iter().map(step).sum())
 }
 
 /// Тянуть значок в углу вниз (`by` > 0) или вверх: крутит или двигает кость, а без модели — камеру.
@@ -806,7 +827,7 @@ fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, pace: f32) {
         return;
     }
     if app.studio.target == Target::Stage {
-        let local = app.view.local;
+        let (local, legacy) = (app.view.local, app.is_legacy());
         let camera = &mut app.studio.project.camera_now;
         if turns {
             camera.rotation[axis] += by * 0.02;
@@ -814,6 +835,9 @@ fn corner_drag(app: &mut App, turns: bool, axis: usize, by: f32, pace: f32) {
             let mut along = Vec3::ZERO;
             along[axis] = by * 0.05;
             camera.target += camera.turn() * along;
+        } else if legacy && axis == 2 && camera.follow.is_some() {
+            // Поле показывает это число с обратным знаком, а значок правит его как есть.
+            camera.distance += by * 0.05;
         } else {
             let mut place = camera.place();
             place[axis] += by * 0.05;
@@ -1432,10 +1456,13 @@ pub fn side(app: &mut App, degrees: [f32; 2]) {
     // Вид снизу у модели MMD ставит ближе прочих.
     let near = degrees[0] < 0.0 && app.is_legacy() && app.studio.target != Target::Stage;
     let level = degrees[0] == 0.0;
+    let kept = keeps_distance(app);
     let project = &mut app.studio.project;
     let camera = &mut project.camera_now;
     camera.set_angles([degrees[0], degrees[1], 0.0]);
-    camera.distance = if near { -30.0 } else { -45.0 };
+    if !kept {
+        camera.distance = if near { -30.0 } else { -45.0 };
+    }
     if app.studio.target != Target::Stage {
         let up = if level && project.settings.pivot != Pivot::Bone { 10.0 } else { 0.0 };
         camera.follow = None;
@@ -1466,7 +1493,8 @@ pub fn hold(app: &mut App) {
         return;
     };
     if app.view.edited.replace(id) != Some(id) || app.held.is_none() {
-        (app.view.local, app.view.accessory) = (true, false);
+        // У MMD выбранные оси сцены остаются и у другой модели, а «аксессуар» сменяют оси кости.
+        app.view.local |= app.view.accessory || !app.is_legacy();
     }
     app.view.accessory = false;
     let Some(pose) = app.stage.pose(id) else { return };

@@ -206,7 +206,7 @@ pub(crate) fn apart(app: &mut App, ui: &mut Ui) {
     (c.mmd, c.middle, c.locked) = (true, true, app.play.is_some());
     scene(app, &mut c, 0.0, area.width(), area.height(), 1);
     ui.expand_to_include_rect(area);
-    if ui.rect_contains_pointer(area) {
+    if ui.rect_contains_pointer(area) && !crate::view::keeps_distance(app) {
         crate::view::zoom(app, ui);
     }
 }
@@ -869,10 +869,7 @@ fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
         if c.button(c.at(x + 74.0, h - y - 3.0, 49.0, 18.0), t!("записать"), false, true).clicked()
             && let Some(i) = morph
         {
-            app.studio.edit(|s| {
-                s.select_morphs(&[i], false);
-                s.register_morph(i);
-            });
+            app.studio.edit(|s| s.register_morph(i));
         }
         let last = list.len().saturating_sub(1);
         let step = |app: &mut App, to: Option<usize>| {
@@ -886,7 +883,7 @@ fn face_panel(app: &mut App, c: &mut Classic, h: f32) {
         }
         if let Some(i) = c.combo(&format!("{title}…"), c.at(x + 16.0, h - y + 18.0, 91.0, 21.0), &names, chosen, true) {
             step(app, Some(i));
-            app.studio.select_morphs(&[list[i]], false);
+            app.studio.light_morph(list[i]);
         }
         if c.button(c.at(x + 108.0, h - y + 17.0, 15.0, 21.0), ">>", false, true).clicked() {
             step(app, chosen.map(|i| (i + 1) % list.len()));
@@ -969,7 +966,8 @@ fn camera_panel(app: &mut App, c: &mut Classic, h: f32) {
         crate::view::touch_camera(app);
     }
     if c.button(c.at(463.0, h - 40.0, 45.0, 33.0), t!("записать"), false, app.play.is_none()).clicked() {
-        app.register_main();
+        // Пишется одна камера, какие бы строки ни были подсвечены: их пишет Enter.
+        app.studio.edit(|s| s.register_camera(None));
     }
 }
 

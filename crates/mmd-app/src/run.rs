@@ -803,7 +803,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::Register => app.register_main(),
         C::SelectAllBones => {
             let asset = app.studio.model().map(|m| m.asset.clone());
-            if let Some(asset) = asset {
+            if legacy {
+                app.studio.mark_visible_bones();
+            } else if let Some(asset) = asset {
                 app.studio.select_bones(|b| asset.bone_flag(b, mmd_format::pmx::BoneFlags::VISIBLE), false);
             }
             pick_bones(app);
