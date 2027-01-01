@@ -7,6 +7,8 @@ use super::*;
 use crate::selection::Picked;
 use crate::settings::{Display, Habits, SecondShow};
 
+pub(super) const SIZE: egui::Vec2 = egui::vec2(800.0, 600.0);
+
 /// Выбор, которым обмениваются два вида.
 #[derive(Clone, PartialEq)]
 struct Chosen {
@@ -186,7 +188,7 @@ const DEEDS: [(&str, &str, &str); 4] = [
 ];
 
 /// Своё у главного окна и у «Редактора морфа»: их различает метка.
-fn second_window_id(ctx: &egui::Context) -> egui::ViewportId {
+pub(super) fn second_window_id(ctx: &egui::Context) -> egui::ViewportId {
     egui::ViewportId(sabi_ui::classic::own(ctx, "дополнительное окно"))
 }
 
@@ -213,9 +215,10 @@ impl App {
         (self.second, self.transform, self.player_app) = (None, None, None);
     }
 
-    pub(super) fn toggle_second(&mut self) {
-        let Some(model) = &self.model else { return };
+    /// «Дополнительное окно», хотя бы и спрятанное. Без модели показывать в нём нечего.
+    pub(super) fn second_app(&mut self) -> Option<&mut App> {
         if self.second.is_none() {
+            let model = self.model.as_ref()?;
             let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
             child.settings.recent.clear();
             child.enter_look();
@@ -245,7 +248,14 @@ impl App {
             child.model = Some(model.twin(&self.renderer, &self.gpu));
             self.second = Some(Box::new(child));
         }
-        if let Some(second) = self.second.as_mut().and_then(|child| child.second_view.as_mut()) {
+        self.second.as_deref_mut()
+    }
+
+    pub(super) fn toggle_second(&mut self) {
+        if self.model.is_none() {
+            return;
+        }
+        if let Some(second) = self.second_app().and_then(|child| child.second_view.as_mut()) {
             second.shown ^= true;
         }
         self.forget_second_dialogs();
@@ -290,6 +300,7 @@ impl App {
         let Some(mut child) = self.second.take() else { return };
         if !child.second_view.as_ref().is_some_and(|s| s.shown) || self.model.is_none() {
             self.second = Some(child);
+            self.bounds[1].hide();
             return;
         }
         child.settings.one_window = self.settings.one_window;
@@ -302,7 +313,9 @@ impl App {
         if before != 0 {
             sabi_ui::classic::set_mark(ctx, 6);
         }
+        child.bounds[1] = self.bounds[1];
         child.second_ui(ctx, self);
+        self.bounds[1] = child.bounds[1];
         child.dialogs_ui(ctx, second_window_id(ctx));
         child.messages_ui(ctx);
         sabi_ui::classic::set_mark(ctx, before);
@@ -376,8 +389,10 @@ impl App {
     }
 
     fn second_ui(&mut self, ctx: &egui::Context, main: &App) {
-        let mut builder =
-            egui::ViewportBuilder::default().with_title(t!("Дополнительное окно")).with_inner_size([800.0, 600.0]).with_taskbar(false);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(t!("Дополнительное окно"))
+            .with_inner_size(self.bounds[1].sizes[0])
+            .with_taskbar(false);
         if let Some(frame) = ctx.input(|i| i.viewport().outer_rect) {
             let first = || frame.left_top() + egui::vec2(90.0, 90.0);
             builder = builder.with_position(crate::pane::place(ctx, second_window_id(ctx), first));
@@ -386,6 +401,7 @@ impl App {
             let ctx = ui.ctx().clone();
             crate::pane::settle(&ctx);
             crate::pane::lead(&ctx, self.view_rules());
+            self.bounds[1].measure(&ctx);
             let inside = class == egui::ViewportClass::EmbeddedWindow;
             if inside {
                 ui.set_min_size(egui::vec2(700.0, 480.0));
@@ -416,6 +432,7 @@ impl App {
             }
             ctx.input(|i| i.viewport().close_requested()) && !inside
         });
+        self.bounds[1].settle(ctx, second_window_id(ctx));
         if closed && let Some(second) = &mut self.second_view {
             second.shown = false;
         }

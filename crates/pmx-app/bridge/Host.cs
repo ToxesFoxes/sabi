@@ -36,6 +36,13 @@ static class Link
     static StreamWriter output;
     static readonly Queue<string[]> replies = new Queue<string[]>();
     static readonly HashSet<string> noted = new HashSet<string>();
+    static bool closed;
+
+    /// Редактора больше нет: кто ждёт ответа, получает ошибку, и следующие вопросы тоже.
+    public static void Close()
+    {
+        lock (replies) { closed = true; Monitor.PulseAll(replies); }
+    }
 
     public static void Open()
     {
@@ -69,7 +76,8 @@ static class Link
 
     public static void Send(params string[] fields)
     {
-        lock (gate) output.WriteLine(string.Join("\t", fields.Select(Pack)));
+        try { lock (gate) output.WriteLine(string.Join("\t", fields.Select(Pack))); }
+        catch (IOException) { Close(); }
     }
 
     public static void Reply(string[] fields)
@@ -86,7 +94,8 @@ static class Link
             string[] reply;
             lock (replies)
             {
-                while (replies.Count == 0) Monitor.Wait(replies);
+                while (replies.Count == 0 && !closed) Monitor.Wait(replies);
+                if (replies.Count == 0) throw new InvalidOperationException("Sabi: закрыт");
                 reply = replies.Dequeue();
             }
             if (reply.Length < 1 || reply[0] != "ok") throw new InvalidOperationException(reply.Length > 1 ? reply[1] : "Sabi: ?");
@@ -771,8 +780,10 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
                 return null;
             case 1038: return Bytes(Camera("cursor"));
             case 1039: Link.Ask("cursor", string.Join(",", Three(d).Select(Link.Text))); return null;
-            case 1040: return Program.All("bodies");
-            case 1042: return Program.All("joints");
+            case 1040: return Program.Sight("view", "bodies", null);
+            case 1041: Program.Sight("view", "bodies", (bool[])d); return null;
+            case 1042: return Program.Sight("view", "joints", null);
+            case 1043: Program.Sight("view", "joints", (bool[])d); return null;
             case 1044: var corner = Camera("screen"); return new Point((int)corner[0], (int)corner[1]);
             case 1100: return Program.Of("plugin").Count;
             case 1103: return Program.Of("cplugin").Count;
@@ -1029,7 +1040,20 @@ static class Program
 
     public static List<Found> Of(string kind) { return plugins.Where(p => p.Kind == kind).ToList(); }
     static int Count(string what) { return int.Parse(Link.Ask("count", what)[0]); }
-    public static bool[] All(string what) { return Enumerable.Repeat(true, Count(what)).ToArray(); }
+
+    /// Спросить об окне редактора; непустой список его меняет.
+    static int[] Window(string name, string what, IEnumerable<int> list = null)
+    {
+        var words = new List<string> { "window", name, what };
+        if (list != null) words.Add(Link.Join(list));
+        return Link.Floats(Link.Ask(words.ToArray())[0]).Select(x => (int)x).ToArray();
+    }
+
+    /// Какие тела или соединения видны в этом виде.
+    public static bool[] Sight(string name, string kind, bool[] shown)
+    {
+        return Window(name, kind, shown == null ? null : shown.Select(v => v ? 1 : 0)).Select(v => v != 0).ToArray();
+    }
 
     public static void Start(string[] places)
     {
@@ -1052,7 +1076,7 @@ static class Program
         // Часть плагинов создаёт своё окно при запуске редактора и без этого потом не работает.
         ui.Post(_ => Boot(), null);
         Application.Run();
-        foreach (var p in plugins)
+        foreach (var p in outside.Where(p => p.Kind == "cplugin").Concat(plugins))
         {
             var end = p.Module as IDisposable;
             try { if (end != null) end.Dispose(); } catch (Exception) { }
@@ -1069,7 +1093,11 @@ static class Program
             if (words[0] == "ok" || words[0] == "err") Link.Reply(words);
             else ui.Post(_ => Command(words), null);
         }
-        // Редактор закрылся — без него окнам плагинов нечего делать.
+        // Редактор закрылся — без него окнам плагинов нечего делать. Но настройки они записывают, когда их
+        // отпускают, и на это у них есть время.
+        Link.Close();
+        ui.Post(_ => Application.ExitThread(), null);
+        Thread.Sleep(3000);
         Environment.Exit(0);
     }
 
@@ -1208,29 +1236,49 @@ static class Program
 
     static Dictionary<string, Func<object[], object>> Table() { return new Dictionary<string, Func<object[], object>>(); }
 
-    /// Настройки вида: у окна «Трансформации» они свои, у остальных видов редактора — одни на всех.
+    /// Настройки вида: у 3D-окна, у «Дополнительного» и у «Трансформации» они свои.
     static Dictionary<string, Func<object[], object>> Look(string window, Func<IPEVector3, string> words)
     {
-        var look = Table();
+        string form = window == "" ? "display" : "display:" + window;
+        var look = Form(form, false);
+        look["get_SelectedTabPage"] = a => Window(form, "page")[0];
+        look["set_SelectedTabPage"] = a => { Window(form, "page", new[] { (int)a[0] }); return null; };
         Func<string, string, float[]> option = (name, value) => Link.Floats(Link.Ask("view", name, value, window)[0]);
-        foreach (var pair in new Dictionary<string, string> { { "BackColor", "background" }, { "LightColor", "light" } })
+        foreach (var pair in new Dictionary<string, string> { { "BackColor", "background" }, { "LightColor", "light" }, { "AmbientColor", "ambient" }, { "NonWeightingVertexColor", "none_color" }, { "VertexPointColor", "dot_color" },
+            { "SelectedVertexPointColor", "mark_color" }, { "NormalColor", "normal_color" }, { "SelectedNormalColor", "chosen_normal_color" } })
         {
             string name = pair.Value;
             look["get_" + pair.Key] = a => { var v = option(name, "").Select(x => (int)Math.Round(Math.Max(0, Math.Min(1, x)) * 255)).ToArray(); return Color.FromArgb(v[0], v[1], v[2]); };
             look["set_" + pair.Key] = a => { var c = (Color)a[0]; option(name, string.Join(",", new[] { c.R, c.G, c.B }.Select(x => Link.Text(x / 255f)))); return null; };
         }
-        foreach (var pair in new Dictionary<string, string> { { "Visible_Bone", "bones" }, { "Visible_Vertex", "points" }, { "Visible_Normal", "normals" }, { "Visible_Body", "bodies" }, { "Visible_Joint", "joints" }, { "Edge", "edges" } })
+        foreach (var pair in new Dictionary<string, string> { { "Visible_Bone", "bones" }, { "Visible_Vertex", "points" }, { "Visible_Normal", "normals" }, { "Visible_Body", "bodies" }, { "Visible_Joint", "joints" }, { "Edge", "edges" },
+            { "Visible_SelectedVertex", "marks" }, { "Visible_UnvisibleVertex", "hidden_bones" }, { "Visible_SelectedFace", "chosen_faces" }, { "Visible_SelectedNormal", "chosen_normals" },
+            { "Visible_SolidBody", "solids" }, { "Visible_WeightMap", "weights" }, { "OnlyWeighting", "weighted_only" }, { "ColorBlending", "shaded" } })
         {
             string name = pair.Value;
             look["get_" + pair.Key] = a => option(name, "")[0] != 0;
             look["set_" + pair.Key] = a => { option(name, (bool)a[0] ? "1" : "0"); return null; };
         }
-        foreach (var pair in new Dictionary<string, string> { { "NormalLength", "normal_length" }, { "EdgeSize", "edge_scale" } })
+        foreach (var pair in new Dictionary<string, string> { { "NormalLength", "normal_length" }, { "EdgeSize", "edge_scale" }, { "Perspective", "fov" }, { "VertexPointSize", "dot_size" }, { "JointPointSize", "joint_size" } })
         {
             string name = pair.Value;
             look["get_" + pair.Key] = a => option(name, "")[0];
             look["set_" + pair.Key] = a => { option(name, Link.Text((float)a[0])); return null; };
         }
+        foreach (var pair in new Dictionary<string, string> { { "AAType", "smooth" }, { "FillMode", "fill" }, { "ToonType", "toon" } })
+        {
+            string name = pair.Value;
+            var type = typeof(IPEViewSettingConnector).GetProperty(pair.Key).PropertyType;
+            look["get_" + pair.Key] = a => Enum.ToObject(type, (int)option(name, "")[0]);
+            look["set_" + pair.Key] = a => { option(name, Convert.ToInt32(a[0]).ToString(CultureInfo.InvariantCulture)); return null; };
+        }
+        // Размера модели в настройках старого редактора тоже нет: он всегда отвечал единицей.
+        look["get_ModelSize"] = a => 1f;
+        look["set_ModelSize"] = a => null;
+        look["InitializeLight"] = a => { Link.Ask("view", "light_reset", "", window); return null; };
+        look["InitializeViewSetting"] = a => { Link.Ask("view", "reset", "", window); return null; };
+        look["LoadViewSetting"] = a => Link.Ask("view", "load", (string)a[0], window)[0] == "1";
+        look["SaveViewSetting"] = a => { Link.Ask("view", "save", (string)a[0], window); return null; };
         look["get_LightDirection"] = a => { var v = option("direction", ""); return new V3(v[0], v[1], v[2]); };
         look["set_LightDirection"] = a => { option("direction", words((IPEVector3)a[0])); return null; };
         return look;
@@ -1317,28 +1365,26 @@ static class Program
         }
     }
 
-    /// Окно «Трансформации».
-    static Dictionary<string, Func<object[], object>> Transform()
+    /// Окно редактора; `wide` — то, у которого есть ещё размер, состояние и своя видимость тел и соединений.
+    static Dictionary<string, Func<object[], object>> Form(string name, bool wide)
     {
         var form = Table();
-        Func<string[], int[]> ask = w => Link.Floats(Link.Ask(new[] { "window" }.Concat(w).ToArray())[0]).Select(x => (int)x).ToArray();
-        Func<string, int[]> get = what => ask(new[] { what });
-        Func<string, IEnumerable<int>, object> set = (what, list) => { ask(new[] { what, Link.Join(list) }); return null; };
-        form["UpdateView"] = a => { get("update"); return null; };
-        form["get_Visible"] = a => get("visible")[0] != 0;
-        form["set_Visible"] = a => set("visible", new[] { (bool)a[0] ? 1 : 0 });
-        form["get_Location"] = a => { var v = get("place"); return new Point(v[0], v[1]); };
-        form["set_Location"] = a => { var p = (Point)a[0]; return set("place", new[] { p.X, p.Y }); };
-        form["get_Size"] = a => { var v = get("size"); return new Size(v[0], v[1]); };
-        form["set_Size"] = a => { var s = (Size)a[0]; return set("size", new[] { s.Width, s.Height }); };
-        form["get_WindowState"] = a => (FormWindowState)get("state")[0];
-        form["set_WindowState"] = a => set("state", new[] { (int)(FormWindowState)a[0] });
-        form["Focus"] = a => get("focus")[0] != 0;
+        form["get_Visible"] = a => Window(name, "visible")[0] != 0;
+        form["set_Visible"] = a => { Window(name, "visible", new[] { (bool)a[0] ? 1 : 0 }); return null; };
+        form["get_Location"] = a => { var v = Window(name, "place"); return new Point(v[0], v[1]); };
+        form["set_Location"] = a => { var p = (Point)a[0]; Window(name, "place", new[] { p.X, p.Y }); return null; };
+        form["Focus"] = a => Window(name, "focus")[0] != 0;
+        if (!wide) return form;
+        form["UpdateView"] = a => { Window(name, "update"); return null; };
+        form["get_Size"] = a => { var v = Window(name, "size"); return new Size(v[0], v[1]); };
+        form["set_Size"] = a => { var s = (Size)a[0]; Window(name, "size", new[] { s.Width, s.Height }); return null; };
+        form["get_WindowState"] = a => (FormWindowState)Window(name, "state")[0];
+        form["set_WindowState"] = a => { Window(name, "state", new[] { (int)(FormWindowState)a[0] }); return null; };
         foreach (var pair in new Dictionary<string, string> { { "Body", "bodies" }, { "Joint", "joints" } })
         {
             string kind = pair.Value;
-            form["Get" + pair.Key + "Visibles"] = a => get(kind).Select(v => v != 0).ToArray();
-            form["Set" + pair.Key + "Visibles"] = a => set(kind, ((bool[])a[0]).Select(v => v ? 1 : 0));
+            form["Get" + pair.Key + "Visibles"] = a => Sight(name, kind, null);
+            form["Set" + pair.Key + "Visibles"] = a => { Sight(name, kind, (bool[])a[0]); return null; };
         }
         return form;
     }
@@ -1420,7 +1466,12 @@ static class Program
             };
         }
 
-        var pmxView = Table();
+        form["get_Location"] = a => { var v = Window("main", "place"); return new Point(v[0], v[1]); };
+        form["set_Location"] = a => { var p = (Point)a[0]; Window("main", "place", new[] { p.X, p.Y }); return null; };
+        form["get_SelectedTabPage"] = a => Window("main", "page")[0];
+        form["set_SelectedTabPage"] = a => { Window("main", "page", new[] { (int)a[0] }); return null; };
+
+        var pmxView = Form("view", true);
         foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Bone", "bones" }, { "Body", "bodies" }, { "Joint", "joints" } })
         {
             string kind = pair.Value;
@@ -1437,12 +1488,10 @@ static class Program
             string kind = pair.Value;
             pmxView["get_Selected" + pair.Key + "Index"] = form["get_Selected" + pair.Key + "Index"];
             pmxView["set_Selected" + pair.Key + "Index"] = form["set_Selected" + pair.Key + "Index"];
-            pmxView["Get" + pair.Key + "Visibles"] = a => All(kind);
         }
-        pmxView["get_BodyVisible"] = a => All("bodies");
+        pmxView["get_BodyVisible"] = a => Sight("view", "bodies", null);
         foreach (string part in new[] { "", "_Vertex", "_Bone", "_Weight", "_Body", "_Joint", "_Material" }) pmxView["UpdateModel" + part] = nothing;
-        pmxView["UpdateView"] = pmxView["Focus"] = a => { Link.Ask("redraw"); return true; };
-        pmxView["get_Visible"] = a => true;
+        pmxView["UpdateView"] = a => { Link.Ask("redraw"); return null; };
         pmxView["get_IsShaderMode"] = a => true;
         Player(pmxView);
         Func<string, V3> spot = what => { var v = Link.Floats(Link.Ask("camera", what)[0]); return new V3(v[0], v[1], v[2]); };
@@ -1468,16 +1517,31 @@ static class Program
         pmxView["GetProjectionMatrix"] = a => matrix("projection");
         var viewProxy = Fake.Make<IPXPmxViewConnector>(pmxView);
 
-        var poseView = Fake.Make<IPETransformViewConnector>(Transform());
+        var poseView = Fake.Make<IPETransformViewConnector>(Form("transform", true));
         var lookProxy = Fake.Make<IPEViewSettingConnector>(Look("", words));
         var poseLook = Fake.Make<IPEViewSettingConnector>(Look("transform", words));
         var help = Table();
-        help["get_SubViewSetting"] = a => lookProxy;
-        var helpProxy = Fake.Make<IPEPMDViewHelper>(help);
+        var subLook = Fake.Make<IPEViewSettingConnector>(Look("second", words));
+        help["get_SubViewSetting"] = a => subLook;
+        var subView = Fake.Make<IPESubViewConnector>(Form("second", true));
+        help["get_SubView"] = a => subView;
+        var objectSelect = Fake.Make<IPEObjectSelectConnector>(Form("select", false));
+        help["get_ObjectSelect"] = a => objectSelect;
+        var partsSelect = Fake.Make<IPEPartsSelectConnector>(Form("mask", false));
+        help["get_PartsSelect"] = a => partsSelect;
+        var vertexEdit = Fake.Make<IPEVertexEditConnector>(Form("object", false));
+        help["get_VertexEdit"] = a => vertexEdit;
+        var extensionEdit = Fake.Make<IPEExtensionEditConnector>(Form("build", false));
+        help["get_ExtensionEdit"] = a => extensionEdit;
+        var weightEdit = Fake.Make<IPEWeightEditConnector>(Form("paint", false));
+        help["get_WeightEdit"] = a => weightEdit;
+        var vertexGuide = Fake.Make<IPEVertexGuideConnector>(Form("sets", false));
+        help["get_VertexGuide"] = a => vertexGuide;
+        var helpProxy = Fake.Make<IPXPmxViewHelper>(help);
         var views = Table();
         views["get_PmxViewSetting"] = views["get_PMDViewSetting"] = a => lookProxy;
         views["get_TransformViewSetting"] = a => poseLook;
-        views["get_PMDViewHelper"] = a => helpProxy;
+        views["get_PMDViewHelper"] = views["get_PmxViewHelper"] = a => helpProxy;
         views["get_PmxView"] = views["get_PMDView"] = a => viewProxy;
         views["get_TransformView"] = a => poseView;
         var viewsProxy = Fake.Make<IPEViewConnector>(views);

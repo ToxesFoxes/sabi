@@ -49,6 +49,40 @@ public class QuietPmd : PEPluginClass
     }
 }
 
+/// Ползунок: первая правка обычная, остальные под замком, как у «Управления цветом».
+public class QuietSlider : PEPluginClass
+{
+    public QuietSlider() { m_option = new PEPluginOption(false, true, "Quiet slider"); }
+    public override void Run(IPERunArgs args)
+    {
+        var link = args.Host.Connector.Pmd;
+        var pmd = link.GetCurrentState();
+        for (int i = 1; i <= 3; i++)
+        {
+            pmd.Material[0].Diffuse.X = i / 4f;
+            // Эту часть плагин не называет, и она не записывается.
+            pmd.Bone[0].Name = "лишнее";
+            if (i > 1) link.LockUndo();
+            link.Update(pmd, UpdateObject.Material, 0);
+            if (i > 1) link.UnlockUndo();
+        }
+    }
+}
+
+/// Когда его отпускают, спрашивает редактор о его окнах и записывает ответ, как «Сохранять состояние окон».
+public class QuietEnd : PEPluginClass
+{
+    IPEPluginHost host;
+    public QuietEnd() { m_option = new PEPluginOption(true, false, "Quiet end"); }
+    public override void Run(IPERunArgs args) { host = args.Host; }
+    public override void Dispose()
+    {
+        var place = System.Environment.GetEnvironmentVariable("PMX_QUIET_END");
+        if (host != null && !string.IsNullOrEmpty(place)) System.IO.File.WriteAllText(place, "page " + host.Connector.Form.SelectedTabPage);
+        base.Dispose();
+    }
+}
+
 public class QuietError : PEPluginClass
 {
     public QuietError() { m_option = new PEPluginOption(false, true, "Quiet error"); }
@@ -154,6 +188,25 @@ public class QuietWindows : PEPluginClass
         pose.SetBodyVisibles(pose.GetBodyVisibles());
         pose.SetJointVisibles(new bool[0]);
         pose.UpdateView();
+
+        // «Дополнительное окно» и «Маскировка» — тоже настоящие, и настройки у добавочного вида свои.
+        var sub = view.PmxViewHelper.SubView;
+        sub.Visible = true;
+        Check(sub.Visible, "дополнительное окно");
+        var shown = sub.GetBodyVisibles();
+        sub.SetBodyVisibles(shown);
+        view.PMDViewHelper.SubViewSetting.AmbientColor = Color.Red;
+        Check(view.PMDViewHelper.SubViewSetting.AmbientColor.ToArgb() == Color.Red.ToArgb(), "свет добавочного вида");
+        Check(view.PmxViewSetting.AmbientColor.ToArgb() != Color.Red.ToArgb(), "свет 3D-окна");
+        view.PmxViewSetting.AAType = PEPlugin.View.AntiAliasingType.x4;
+        Check(view.PmxViewSetting.AAType == PEPlugin.View.AntiAliasingType.x4 && view.PmxViewSetting.ModelSize == 1f, "сглаживание");
+        sub.Visible = false;
+        var mask = view.PMDViewHelper.PartsSelect;
+        mask.Location = new Point(40, 50);
+        Check(!mask.Visible && mask.Location == new Point(40, 50), "маскировка");
+        var form = args.Host.Connector.Form;
+        form.SelectedTabPage = 4;
+        Check(form.SelectedTabPage == 4 && form.GetBodyGroupColors()[3].G == 255 && form.GetBoneKindColors().Length == 10, "главное окно");
 
         var play = view.PmxView;
         Check(!play.IsVmdViewBootup && !play.EnableCameraVmdView, "проигрывателя нет");

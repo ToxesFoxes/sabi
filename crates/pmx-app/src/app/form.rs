@@ -863,7 +863,7 @@ impl App {
         }
     }
 
-    fn open_tab(&mut self, tab: Tab) {
+    pub(super) fn open_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.filter.clear();
         self.form.row = Picked::default();

@@ -19,6 +19,8 @@ mod part;
 
 /// Сколько в одном кадре отвечать плагину, который спрашивает одно за другим.
 const TALK: Duration = Duration::from_millis(12);
+/// Сколько ждать, пока плагины закончат перед выходом.
+const FAREWELL: Duration = Duration::from_millis(2500);
 const HOST: &str = include_str!("../../bridge/Host.cs");
 /// Не показывать консольное окно хозяина.
 #[cfg(windows)]
@@ -84,6 +86,8 @@ pub(super) struct Bridge {
     /// вливаются в этот шаг.
     step: Option<u64>,
     pub cursor: [f32; 3],
+    /// Чем отвечать плагинам, пока окно уже закрывается.
+    ctx: Option<egui::Context>,
 }
 
 impl Bridge {
@@ -278,7 +282,7 @@ impl App {
         let home = self.settings_path.as_deref().and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_owned);
         let (trust, more) = (self.settings.trust_downloaded, self.settings.plugin_folder.clone());
         let (sender, events) = channel();
-        self.bridge = Bridge { shown: self.bridge.shown, events: Some(events), ..Bridge::default() };
+        self.bridge = Bridge { shown: self.bridge.shown, events: Some(events), ctx: Some(ctx.clone()), ..Bridge::default() };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = serve(&editor, &home.join("bridge"), trust, more, &sender, &|| ctx.request_repaint());
@@ -287,7 +291,6 @@ impl App {
         });
     }
 
-    /// Остановить хозяина: его окна закрываются вместе с ним.
     pub(super) fn bridge_ready(&self) -> bool {
         self.bridge.ready
     }
@@ -315,8 +318,21 @@ impl App {
         }
     }
 
+    /// Закрыть хозяина вместе с его окнами. Плагины напоследок записывают свои настройки и спрашивают для
+    /// этого редактор, поэтому ответы нужны им до самого конца.
     pub(super) fn stop_bridge(&mut self) {
         self.tell(&["quit"]);
+        let until = Instant::now() + FAREWELL;
+        while let (Some(events), Some(ctx), true) = (&self.bridge.events, self.bridge.ctx.clone(), self.bridge.input.is_some()) {
+            match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Event::Line(words)) if words[0] == "ask" => {
+                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                    self.bridge_line(&words, &ctx);
+                }
+                Ok(Event::Stopped(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
         self.bridge = Bridge { shown: self.bridge.shown, ..Bridge::default() };
         self.guests = Guests::default();
     }
@@ -436,14 +452,33 @@ impl App {
             }
             "camera" => return self.camera_words(word(1)),
             "guest" => return self.guest_command(&words[1..], ctx),
-            // У окна «Трансформации» свои параметры.
+            // У «Дополнительного окна» и «Трансформации» свои параметры.
             "view" => {
-                let own = word(3) == "transform" && self.legacy();
-                let place = if own { self.transform_app() } else { self };
-                return place.view_option(word(1), &numbers(word(2)), ctx);
+                let place = match word(3) {
+                    "transform" if self.legacy() => self.transform_app(),
+                    "second" if self.legacy() => self.second_app().ok_or_else(|| t!("Сначала откройте модель").to_owned())?,
+                    _ => self,
+                };
+                ctx.request_repaint();
+                return match word(1) {
+                    "load" => {
+                        let text = std::fs::read_to_string(word(2)).unwrap_or_default();
+                        Ok(vec![u8::from(place.put_look(&text)).to_string()])
+                    }
+                    "save" => {
+                        let text = place.look_text();
+                        std::fs::write(word(2), text).map_err(|e| t!("не удалось записать {}: {}", word(2), e))?;
+                        Ok(Vec::new())
+                    }
+                    "reset" => {
+                        place.reset_look();
+                        Ok(Vec::new())
+                    }
+                    name => place.view_option(name, &numbers(word(2)), ctx),
+                };
             }
             "player" => return self.player_words(&words[1..], ctx),
-            "window" => return self.transform_words(word(1), words.get(2).copied(), ctx),
+            "window" => return self.window_words(word(1), word(2), words.get(3).copied(), ctx),
             "look" => {
                 let v = numbers::<f32>(word(1));
                 if v.iter().any(|x| !x.is_finite()) || !matches!(v.len(), 3 | 9) {
@@ -632,7 +667,7 @@ impl App {
         if new.iter().any(|x| !x.is_finite()) {
             return Err(t!("неверное положение камеры").to_owned());
         }
-        ctx.request_repaint();
+        let known = if name == "smooth" { self.sample_counts() } else { Vec::new() };
         let shown = crate::theme::view_background(&self.settings, ctx.global_style().visuals.dark_mode);
         let show = self.settings.show_mut();
         let values = match name {
@@ -648,6 +683,67 @@ impl App {
             // Нулевое направление света ничего бы не осветило.
             "direction" if new.len() == 3 && new.iter().all(|x| *x == 0.0) => show.light.to_vec(),
             "direction" => three(&mut show.light, new),
+            "light_reset" => {
+                let usual = crate::settings::Display::classic();
+                (show.light, show.light_color) = (usual.light, usual.light_color);
+                Vec::new()
+            }
+            "ambient" => three(&mut show.old.ambient, new),
+            "dot_color" => three(&mut show.dot_color, new),
+            "mark_color" => three(&mut show.mark_color, new),
+            "normal_color" => three(&mut show.old.normal_color, new),
+            "chosen_normal_color" => three(&mut show.old.chosen_normal_color, new),
+            "none_color" => three(&mut show.old.none_color, new),
+            "marks" => flag(&mut show.marks, new),
+            "hidden_bones" => flag(&mut show.hidden_bones, new),
+            "chosen_faces" => flag(&mut show.old.faces, new),
+            "chosen_normals" => flag(&mut show.old.chosen_normals, new),
+            "solids" => flag(&mut show.old.solids, new),
+            "weights" => flag(&mut show.old.weight_colors, new),
+            "weighted_only" => flag(&mut show.old.weighted_only, new),
+            "shaded" => flag(&mut show.old.shaded, new),
+            "joint_size" => size(&mut show.old.joint_size, new),
+            "dot_size" => {
+                if let [v] = new {
+                    show.dot_size = v.clamp(0.1, 100.0);
+                    show.mark_size = show.dot_size;
+                }
+                vec![show.dot_size]
+            }
+            "fov" => {
+                if let [v] = new
+                    && *v > 0.0
+                {
+                    show.fov = v.clamp(1.0, 180.0);
+                }
+                vec![show.fov]
+            }
+            // Степень двойки: 0 — без сглаживания. Чего видеокарта не держит, то его не меняет.
+            "smooth" => {
+                if let [v] = new
+                    && let Some(samples) = Some(1_u32 << (*v as u32).min(4)).filter(|n| known.contains(n))
+                {
+                    (show.old.smooth, show.old.samples) = (samples > 1, samples.max(2));
+                }
+                vec![if show.old.smooth { show.old.samples.max(1).ilog2() as f32 } else { 0.0 }]
+            }
+            "fill" => {
+                use crate::settings::OldMode;
+                let modes = [OldMode::Solid, OldMode::Flat, OldMode::Wire, OldMode::SolidWire, OldMode::EdgeWire];
+                if let [v] = new
+                    && let Some(mode) = modes.get(*v as usize)
+                {
+                    show.old.mode = *mode;
+                }
+                // Показ весов и UV этими словами не назвать: плагину он сплошная заливка.
+                vec![modes.iter().position(|mode| *mode == show.old.mode).unwrap_or(0) as f32]
+            }
+            "toon" => {
+                if let [v] = new {
+                    show.old.toon = (*v as u8).min(2);
+                }
+                vec![f32::from(show.old.toon)]
+            }
             "points" => flag(&mut show.points, new),
             "normals" => flag(&mut show.normals, new),
             "normal_length" => size(&mut show.normal_length, new),

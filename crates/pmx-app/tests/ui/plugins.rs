@@ -104,3 +104,184 @@ fn a_dragged_slider_of_a_plugin_is_one_undo_step() {
     undo(&mut harness);
     assert_eq!(pmx(&harness).materials[0].diffuse[0], 0.4);
 }
+
+/// «Каркасы и Привязки (маскировка)»: тела и соединения прячутся в каждом виде отдельно.
+#[test]
+fn plugins_hide_bodies_in_each_view() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("плагины-видимость", |p| {
+        let body = |x: f32| pmx::RigidBody { size: [1.0; 3], position: [x, 5.0, 0.0], ..pmx::RigidBody::default() };
+        p.rigid_bodies = vec![body(0.0), body(6.0)];
+        p.joints = vec![pmx::Joint::default(); 2];
+    });
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    harness.run_steps(3);
+    told(&mut harness, &["view", "bodies", "1"]);
+    harness.run_steps(3);
+    let whole = harness.render().unwrap();
+    shot(&mut harness, "плагины_тела");
+    assert_eq!(told(&mut harness, &["window", "view", "bodies"]), "1,1");
+    assert_eq!(told(&mut harness, &["window", "view", "bodies", "1,0"]), "1,0");
+    assert_eq!(told(&mut harness, &["window", "view", "joints", "0"]), "0,1");
+    harness.run_steps(3);
+    let part = harness.render().unwrap();
+    shot(&mut harness, "плагины_тела_скрыты");
+    assert_ne!(whole.as_raw(), part.as_raw(), "скрытое тело не рисуется");
+    // Ради одного вопроса добавочный вид не заводится, а видимость у него своя.
+    assert_eq!(told(&mut harness, &["window", "second", "bodies"]), "1,1");
+    assert!(harness.state().second().is_none());
+    assert_eq!(told(&mut harness, &["window", "second", "bodies", "0,1"]), "0,1");
+    assert_eq!(told(&mut harness, &["window", "view", "bodies"]), "1,0");
+    assert_eq!(told(&mut harness, &["window", "view", "bodies", "1,1"]), "1,1");
+    harness.run_steps(3);
+    assert_eq!(whole.as_raw(), harness.render().unwrap().as_raw());
+}
+
+/// «Сохранять состояние окон» спрашивает и ставит вкладку, место, размер, состояние и видимость всех окон.
+#[test]
+fn plugins_remember_and_restore_the_windows() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-окна");
+    let mut harness = open(&fixture.path, "Инфо");
+    // В новом виде таких окон нет: отказ не даёт плагину затереть запомненное.
+    assert!(ask(&mut harness, &["window", "main", "place"]).is_err());
+    assert_eq!(told(&mut harness, &["window", "view", "visible"]), "1");
+    legacy(&mut harness);
+    assert_eq!(told(&mut harness, &["window", "main", "page"]), "0");
+    assert_eq!(told(&mut harness, &["window", "main", "page", "4"]), "4");
+    harness.run_steps(3);
+    assert!(
+        harness.query_by_role_and_label(Role::Tab, "Кости").unwrap().accesskit_node().toggled()
+            == Some(eframe::egui::accesskit::Toggled::True)
+    );
+    for name in ["display", "select", "mask", "object", "build", "paint", "sets"] {
+        assert_eq!(told(&mut harness, &["window", name, "visible"]), "0", "{name}");
+        assert_eq!(told(&mut harness, &["window", name, "visible", "1"]), "1", "{name}");
+        assert_eq!(told(&mut harness, &["window", name, "place", "40,50"]), "40,50", "{name}");
+    }
+    harness.run_steps(5);
+    shot(&mut harness, "плагины_окна");
+    for title in ["Маскировка", "Помощник выделения", "Рисование веса и UV"] {
+        assert!(harness.query_all_by_label(title).next().is_some(), "{title}");
+    }
+    for name in ["view", "second"] {
+        assert_eq!(told(&mut harness, &["window", name, "size", "1000,700"]), "1000,700", "{name}");
+        assert_eq!(told(&mut harness, &["window", name, "state", "2"]), "2", "{name}");
+    }
+    // Размер и место помнятся и без самого окна.
+    assert!(harness.state().second().is_none());
+    assert_eq!(told(&mut harness, &["window", "second", "visible", "0"]), "0");
+    assert!(harness.state().second().is_none());
+    assert_eq!(told(&mut harness, &["window", "second", "visible", "1"]), "1");
+    assert!(harness.state().is_second_shown());
+    assert_eq!(told(&mut harness, &["window", "display:second", "visible", "1"]), "1");
+    assert_eq!(told(&mut harness, &["window", "display:transform", "visible", "1"]), "0");
+    assert_eq!(told(&mut harness, &["window", "display", "page", "2"]), "2");
+    assert!(ask(&mut harness, &["window", "mask", "size"]).is_err());
+}
+
+/// Параметры показа: у добавочного вида они свои, окружающий свет сразу меняет картинку, файл читается и пишется.
+#[test]
+fn plugins_set_up_each_view_on_its_own() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-параметры");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    harness.run_steps(3);
+    let usual = harness.render().unwrap();
+    told(&mut harness, &["view", "ambient", "0,1,0", "second"]);
+    assert_ne!(told(&mut harness, &["view", "ambient", ""]), "0,1,0");
+    harness.run_steps(3);
+    assert_eq!(usual.as_raw(), harness.render().unwrap().as_raw());
+    assert_eq!(told(&mut harness, &["view", "ambient", "0,0,0"]), "0,0,0");
+    harness.run_steps(3);
+    shot(&mut harness, "плагины_окружение");
+    assert_ne!(usual.as_raw(), harness.render().unwrap().as_raw(), "окружающий свет виден");
+
+    for (name, value) in [("marks", "0"), ("hidden_bones", "1"), ("solids", "1"), ("weighted_only", "1"), ("shaded", "0")] {
+        assert_eq!(told(&mut harness, &["view", name, value]), value, "{name}");
+    }
+    for (name, value) in [("dot_size", "3"), ("joint_size", "2"), ("fov", "60"), ("fill", "4"), ("toon", "2"), ("smooth", "2")] {
+        assert_eq!(told(&mut harness, &["view", name, value]), value, "{name}");
+    }
+    assert_eq!(told(&mut harness, &["view", "smooth", "0"]), "0");
+    told(&mut harness, &["view", "light", "1,0,0"]);
+    told(&mut harness, &["view", "light_reset", ""]);
+    assert_ne!(told(&mut harness, &["view", "light", ""]), "1,0,0");
+
+    let file = fixture.dir.join("вид.vdt").display().to_string();
+    told(&mut harness, &["view", "save", &file]);
+    told(&mut harness, &["view", "reset"]);
+    assert_eq!(["fill", "ambient"].map(|name| told(&mut harness, &["view", name, ""])), ["0", "1,1,1"]);
+    assert_eq!(told(&mut harness, &["view", "load", &file]), "1");
+    assert_eq!(["fill", "ambient"].map(|name| told(&mut harness, &["view", name, ""])), ["4", "0,0,0"]);
+    assert_eq!(told(&mut harness, &["view", "load", "нет такого"]), "0");
+}
+
+/// Ползунок настоящего плагина — один шаг, а закрытие программы даёт плагинам договорить: настройки они
+/// записывают, когда их отпускают. Папки называют те же `PMX_OLD_EDITOR` и `PMX_QUIET_PLUGINS`.
+#[test]
+#[cfg(windows)]
+fn a_real_plugin_drags_and_says_goodbye() {
+    let (Some(editor), Some(_), Some(place)) =
+        (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS"), std::env::var_os("PMX_QUIET_END"))
+    else {
+        return;
+    };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_end");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    let name = pmx(&harness).bones[0].name.clone();
+    assert!(harness.state_mut().run_old_plugin("QuietSlider", None));
+    wait_plugin(&mut harness, "ползунок", &|a| a.document().unwrap().pmx().materials[0].diffuse[0] == 0.75);
+    assert_eq!((harness.state().document().unwrap().undo_steps(), &pmx(&harness).bones[0].name), (1, &name));
+    told(&mut harness, &["window", "main", "page", "3"]);
+    let _ = fs::remove_file(&place);
+    let start = std::time::Instant::now();
+    eframe::App::on_exit(harness.state_mut());
+    eprintln!("прощание: {:.2} с", start.elapsed().as_secs_f32());
+    assert_eq!(fs::read_to_string(&place).unwrap(), "page 3");
+    // Ждали самих плагинов, а не срока.
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// Настоящее «Сохранять состояние окон», если его библиотека лежит среди пробных: записывает окна, когда
+/// программа закрывается, и возвращает их при следующем запуске плагинов.
+#[test]
+#[cfg(windows)]
+fn the_real_window_keeper_restores_the_windows() {
+    let (Some(editor), Some(quiet)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let memory = Path::new(&quiet).join("ViewStateSave.dat");
+    if !memory.with_extension("dll").is_file() {
+        return;
+    }
+    let Some(_gpu) = gpu_slot() else { return };
+    // Файл рядом с библиотекой и есть её галочка «включено».
+    fs::write(&memory, "").unwrap();
+    let fixture = Fixture::new("real_keeper");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    let set = [["main", "page", "5"], ["mask", "visible", "1"], ["mask", "place", "70,80"], ["second", "size", "900,650"]];
+    for [name, what, value] in set {
+        told(&mut harness, &["window", name, what, value]);
+    }
+    eframe::App::on_exit(harness.state_mut());
+    let kept = fs::read_to_string(&memory).unwrap();
+    eprintln!("{kept}");
+    assert!(kept.starts_with("1,5,") && kept.contains("\n1,70,80\r\n") && kept.contains(",900,650,0"), "{kept}");
+    for [name, what, value] in [["main", "page", "0"], ["mask", "visible", "0"], ["mask", "place", "1,2"], ["second", "size", "700,600"]] {
+        told(&mut harness, &["window", name, what, value]);
+    }
+    wait_plugin(&mut harness, "плагины", &|a| a.old_plugins().is_some());
+    let ctx = harness.ctx.clone();
+    for _ in 0..200 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for [name, what, value] in set {
+        assert_eq!(harness.state_mut().answer_plugin(&["window", name, what], &ctx).unwrap(), [value], "{name}.{what}");
+    }
+    fs::remove_file(&memory).unwrap();
+}
