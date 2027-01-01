@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::*;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
-use pmx_anim::glam::{Quat, Vec3};
-use pmx_anim::{Motion, Rig, deform, morphed_materials};
+use pmx_anim::glam::{Mat4, Quat, Vec3};
+use pmx_anim::{BoneShift, Inputs, Motion, Rig, deform, morphed_materials};
 
 fn bone(name: &str, parent: i32, position: [f32; 3]) -> Bone {
     Bone { name: name.into(), parent, position, ..Bone::default() }
@@ -392,7 +392,6 @@ fn real_models_hold_their_pose_and_survive_a_motion() {
 
 #[test]
 fn a_bone_placed_from_outside_carries_its_children_and_survives_the_second_pass() {
-    use glam::{Mat4, Quat, Vec3};
     // Цепочка: корень → волос → кончик; «после» — кость, считаемая после физики, потомок кончика.
     let mut pmx = Pmx::default();
     let bone = |name: &str, parent: i32, y: f32| Bone { name: name.into(), parent, position: [0.0, y, 0.0], ..Bone::default() };
@@ -504,4 +503,45 @@ fn a_flip_morph_shows_one_of_its_morphs() {
     assert_eq!(shown([0.6, 0.0, 1.0, 0.0]), [0.0, 0.25], "величина задаётся, а не прибавляется");
     assert_eq!(shown([1.0, 0.7, 0.0, 0.0]), [0.7, 0.0], "последнего морфа в модели нет");
     assert_eq!(shown([0.0, 0.0, 0.0, 1.0]), [0.0, 0.25]);
+}
+
+/// PMX Editor передаёт по цепочке влияния и то, что средняя кость унаследовала, и её собственное движение.
+#[test]
+fn a_chain_of_influence_passes_the_own_movement_on_in_pmx_editor() {
+    let (own, above) = (Quat::from_rotation_x(0.4), Quat::from_rotation_z(0.6));
+    let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
+    let under = |name: &str, source| Bone { flags, inherit_parent: source, inherit_ratio: 1.0, ..bone(name, -1, [0.0; 3]) };
+    let pmx =
+        Pmx { bones: vec![bone("первая", -1, [0.0; 3]), under("средняя", 0), under("третья", 1)], ..Pmx::default() };
+    let shift = |rotation, x| BoneShift { rotation, translation: Vec3::new(x, 0.0, 0.0), ..BoneShift::default() };
+    let shifts = [shift(above, 1.0), shift(own, 2.0), BoneShift::default()];
+    let third = |editor| {
+        let pose = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shifts, editor, ..Inputs::default() }).finish();
+        (pose.bone_position(2).x, Quat::from_mat4(&pose.global[2]))
+    };
+    let (x, turn) = third(false);
+    assert!((x - 1.0).abs() < 1e-5 && turn.angle_between(above) < 1e-3, "MMD: {x} {turn}");
+    let (x, turn) = third(true);
+    assert!((x - 3.0).abs() < 1e-5 && turn.angle_between(own * above) < 1e-3, "PMX Editor: {x} {turn}");
+}
+
+#[test]
+fn children_of_bodies_stay_where_they_were_in_pmx_editor() {
+    let mut pmx = chain();
+    pmx.bones.push(bone("после", 1, [0.0, 7.0, 0.0]));
+    pmx.bones[3].flags |= BoneFlags::AFTER_PHYSICS;
+    let rig = Rig::new(&pmx);
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, Mat4::from_translation(Vec3::new(4.0, 5.0, 0.0)))], &[]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [4.0, 5.0, 0.0]));
+    assert!(close(pose.bone_position(2), [0.0, 10.0, 0.0]), "{}", pose.bone_position(2));
+    assert!(close(pose.bone_position(3), [4.0, 7.0, 0.0]), "кость «после физики» идёт за родителем");
+
+    // Кости тел «физика + кость» держатся друг за друга: место даёт родитель, поворот — тело.
+    let quarter = Mat4::from_rotation_translation(Quat::from_rotation_z(FRAC_PI_2), Vec3::new(9.0, 9.0, 9.0));
+    let mut staged = rig.begin_with(&pmx, &Inputs { editor: true, ..Inputs::default() });
+    staged.set_globals(&[(1, quarter), (2, quarter)], &[1, 2]);
+    let pose = staged.finish();
+    assert!(close(pose.bone_position(1), [0.0, 5.0, 0.0]) && close(pose.bone_position(2), [-5.0, 5.0, 0.0]));
 }

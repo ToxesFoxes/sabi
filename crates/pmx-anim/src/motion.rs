@@ -102,6 +102,17 @@ impl Motion {
         motion
     }
 
+    /// Начать каждую дорожку с покоя, как PMX Editor: у кого нет ключа в нулевом кадре, получает там нулевой.
+    pub fn from_rest(mut self) -> Self {
+        for keys in self.bones.values_mut().filter(|keys| keys.first().is_some_and(|k| k.frame > 0)) {
+            keys.insert(0, BoneKey { frame: 0, translation: Vec3::ZERO, rotation: Quat::IDENTITY, curves: [[0.25, 0.25, 0.75, 0.75]; 4] });
+        }
+        for keys in self.morphs.values_mut().filter(|keys| keys.first().is_some_and(|k| k.0 > 0)) {
+            keys.insert(0, (0, 0.0));
+        }
+        self
+    }
+
     /// Добавить второе движение: его дорожки заменяют одноимённые. Так тело и
     /// лицо, записанные разными файлами, проигрываются вместе.
     pub fn add(&mut self, other: Motion) {
@@ -260,6 +271,26 @@ mod tests {
         assert_eq!(at(99.0).translation.x, 10.0, "после последнего ключа держится его значение");
         let (axis, angle) = at(20.0).rotation.to_axis_angle();
         assert!((angle - 0.5).abs() < 1e-4 && (axis.z - 1.0).abs() < 1e-4, "поворот идёт по кратчайшей дуге");
+    }
+
+    #[test]
+    fn a_motion_of_the_editor_starts_from_rest() {
+        let linear = [20, 20, 107, 107];
+        let morph = |name: &str, frame| MorphKey { name: name.into(), frame, weight: 1.0 };
+        let vmd = Vmd {
+            bones: vec![bone_key("поздняя", 10, 4.0, 1.0, linear), bone_key("ранняя", 0, 4.0, 1.0, linear)],
+            morphs: vec![morph("あ", 10), morph("い", 0)],
+            ..Vmd::default()
+        };
+        let (mmd, editor) = (Motion::from_vmd(&vmd), Motion::from_vmd(&vmd).from_rest());
+        let at = |motion: &Motion, name: &str, frame| motion.bone(name, frame).unwrap();
+        assert_eq!((at(&mmd, "поздняя", 0.0).translation.x, mmd.morph("あ", 0.0)), (4.0, Some(1.0)));
+        assert_eq!((at(&editor, "поздняя", 0.0).translation.x, editor.morph("あ", 0.0)), (0.0, Some(0.0)));
+        let half = at(&editor, "поздняя", 5.0);
+        assert!((half.translation.x - 2.0).abs() < 1e-4 && (half.rotation.to_axis_angle().1 - 0.5).abs() < 1e-4);
+        assert_eq!(editor.morph("あ", 5.0), Some(0.5));
+        assert_eq!((at(&editor, "ранняя", 0.0).translation.x, editor.morph("い", 0.0)), (4.0, Some(1.0)));
+        assert!(editor.bone("чужая", 0.0).is_none());
     }
 
     #[test]

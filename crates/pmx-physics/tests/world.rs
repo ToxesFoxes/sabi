@@ -634,3 +634,24 @@ fn a_body_without_a_bone_follows_the_first_one_in_pmx_editor() {
     run(&mut world, &moved, 0.1);
     assert_eq!(place(&world, 0), Vec3::new(1.0, 12.0, 0.0));
 }
+
+/// Кость без своего тела у MMD едет за родителем, которого ведёт физика, а у PMX Editor стоит на месте.
+#[test]
+fn bones_without_bodies_do_not_follow_the_physics_in_pmx_editor() {
+    let pmx = Pmx {
+        bones: vec![bone("волос", -1, [0.0, 10.0, 0.0]), bone("кончик", 0, [0.0, 8.0, 0.0])],
+        rigid_bodies: vec![ball([0.0, 10.0, 0.0], BodyMode::Dynamic, 0)],
+        ..Pmx::default()
+    };
+    let (rig, bones) = (Rig::new(&pmx), rest(&pmx));
+    let tip = |mut world: World| {
+        run(&mut world, &bones, 0.5);
+        let mut staged = rig.begin(&pmx, None, 0.0, &[]);
+        world.drive(&mut staged);
+        let pose = staged.finish();
+        assert!(pose.bone_position(0).y < 5.0);
+        pose.bone_position(1).y
+    };
+    assert!(tip(World::new(&pmx, &bones)) < 3.0);
+    assert_eq!(tip(editor_world(&pmx, &bones)), 8.0);
+}

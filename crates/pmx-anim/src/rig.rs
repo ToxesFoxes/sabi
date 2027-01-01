@@ -56,10 +56,15 @@ struct State {
     in_ik: bool,
     inherited_rotation: Quat,
     inherited_translation: Vec3,
+    /// Унаследованное вместе с собственным движением: это PMX Editor передаёт дальше по цепочке.
+    passed_rotation: Quat,
+    passed_translation: Vec3,
     local: Mat4,
     global: Mat4,
     /// Положение кости задано извне (её ведёт физика) и по родителю не пересчитывается.
     pinned: bool,
+    /// Потомки остаются там, где их посчитали раньше: за этой костью они не идут.
+    alone: bool,
     /// Кость привязана к чужой: её положение отсчитывается отсюда, а не от родителя.
     outside: Option<Mat4>,
 }
@@ -75,9 +80,12 @@ impl Default for State {
             in_ik: false,
             inherited_rotation: Quat::IDENTITY,
             inherited_translation: Vec3::ZERO,
+            passed_rotation: Quat::IDENTITY,
+            passed_translation: Vec3::ZERO,
             local: Mat4::IDENTITY,
             global: Mat4::IDENTITY,
             pinned: false,
+            alone: false,
             outside: None,
         }
     }
@@ -141,6 +149,8 @@ pub struct Inputs<'a> {
     pub ik_off: &'a [bool],
     /// Кости, привязанные к чужим: номер и положение чужой кости.
     pub outside: &'a [(usize, Mat4)],
+    /// Считать, как «Трансформации» PMX Editor, а не как MMD.
+    pub editor: bool,
 }
 
 /// Поза в работе: кости «до физики» уже посчитаны, кости «после физики» — ещё нет.
@@ -148,6 +158,7 @@ pub struct Staged<'a> {
     rig: &'a Rig,
     /// Кости, чей IK сейчас выключен.
     ik_off: Vec<bool>,
+    editor: bool,
     state: Vec<State>,
     morph_weights: Vec<f32>,
 }
@@ -193,7 +204,7 @@ impl Staged<'_> {
                 continue;
             }
             if rig.nodes[i].inherit.is_some() {
-                rig.update_inherited(&mut self.state, i);
+                rig.update_inherited(&mut self.state, i, self.editor);
             }
             rig.update_global(&mut self.state, i);
             if let Some(ik) = &rig.nodes[i].ik
@@ -236,6 +247,23 @@ impl Staged<'_> {
         let rig = self.rig;
         for &child in &rig.nodes[bone].children {
             rig.update_global(&mut self.state, child);
+        }
+    }
+
+    /// Поставить кости по телам, как это делает PMX Editor: потомки за ними не идут. Костям из `kept`
+    /// тело даёт только поворот, а место — родитель, каким он был до физики или уже стал в этом же списке.
+    pub fn set_globals(&mut self, places: &[(usize, Mat4)], kept: &[usize]) {
+        let mut before = self.globals();
+        for (bone, place) in places.iter().filter(|(_, place)| place.is_finite()) {
+            if let Some(state) = self.state.get_mut(*bone) {
+                (state.global, state.pinned, state.alone) = (*place, true, true);
+            }
+        }
+        for &bone in kept {
+            let (Some(node), Some(state)) = (self.rig.nodes.get(bone), self.state.get_mut(bone)) else { continue };
+            let at = node.parent.map_or(node.offset, |parent| before[parent].transform_point3(node.offset));
+            state.global.w_axis = at.extend(1.0);
+            before[bone] = state.global;
         }
     }
 
@@ -371,28 +399,38 @@ impl Rig {
                     (None, None) => state[i].local,
                 };
             }
-            stack.extend_from_slice(&self.nodes[i].children);
+            if !state[i].alone {
+                stack.extend_from_slice(&self.nodes[i].children);
+            }
         }
     }
 
-    fn update_inherited(&self, state: &mut [State], i: usize) {
+    fn update_inherited(&self, state: &mut [State], i: usize, editor: bool) {
         let node = &self.nodes[i];
         let Some(source) = node.inherit else { return };
         let from = &self.nodes[source];
         let s = state[source];
         // Источник, который сам наследует, передаёт дальше унаследованное,
-        // а не собственное движение.
+        // а не собственное движение; у PMX Editor — то и другое вместе.
         let chained = from.inherit.is_some() && !node.inherit_local;
         if node.inherit_rotation {
-            let mut rotation = if chained && from.inherit_rotation { s.inherited_rotation } else { s.rotation };
+            let mut rotation =
+                if chained && from.inherit_rotation { if editor { s.passed_rotation } else { s.inherited_rotation } } else { s.rotation };
             if s.in_ik {
                 rotation = s.ik_rotation * rotation;
             }
-            state[i].inherited_rotation = Quat::IDENTITY.slerp(rotation, node.inherit_ratio);
+            let rotation = Quat::IDENTITY.slerp(rotation, node.inherit_ratio);
+            state[i].inherited_rotation = rotation;
+            state[i].passed_rotation = state[i].rotation * rotation;
         }
         if node.inherit_translation {
-            let translation = if chained && from.inherit_translation { s.inherited_translation } else { s.translation };
+            let translation = if chained && from.inherit_translation {
+                if editor { s.passed_translation } else { s.inherited_translation }
+            } else {
+                s.translation
+            };
             state[i].inherited_translation = translation * node.inherit_ratio;
+            state[i].passed_translation = state[i].translation + state[i].inherited_translation;
         }
         self.update_local(state, i);
     }
@@ -432,7 +470,7 @@ impl Rig {
                 *weight += extra;
             }
         }
-        self.stage(pmx, state, weights, ik_off)
+        self.stage(pmx, state, weights, ik_off, false)
     }
 
     /// То же по готовым числам кадра.
@@ -454,7 +492,7 @@ impl Rig {
         }
         let mut weights: Vec<f32> = inputs.morphs.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
         weights.resize(pmx.morphs.len(), 0.0);
-        self.stage(pmx, state, weights, inputs.ik_off.to_vec())
+        self.stage(pmx, state, weights, inputs.ik_off.to_vec(), inputs.editor)
     }
 
     /// Поза, заданная прямо: сдвиг каждой кости по её номеру и веса морфов.
@@ -465,10 +503,10 @@ impl Rig {
         }
         let mut weights: Vec<f32> = weights.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
         weights.resize(pmx.morphs.len(), 0.0);
-        self.stage(pmx, state, weights, Vec::new()).finish()
+        self.stage(pmx, state, weights, Vec::new(), false).finish()
     }
 
-    fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>) -> Staged<'_> {
+    fn stage(&self, pmx: &Pmx, mut state: Vec<State>, mut morph_weights: Vec<f32>, ik_off: Vec<bool>, editor: bool) -> Staged<'_> {
         flip(pmx, &mut morph_weights);
         // Групповой морф раздаёт свой вес составляющим морфам.
         let direct = morph_weights.clone();
@@ -503,7 +541,7 @@ impl Rig {
         for &root in &self.roots {
             self.update_global(&mut state, root);
         }
-        let mut staged = Staged { rig: self, ik_off, state, morph_weights };
+        let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights };
         staged.run(false);
         staged
     }

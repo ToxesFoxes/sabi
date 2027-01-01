@@ -144,6 +144,7 @@ impl App {
         if all {
             playback.hand.clear_all();
             playback.driven.clear();
+            playback.touches += 1;
             model.morph_weights.fill(0.0);
         } else {
             for bone in model.selection.bone.all() {

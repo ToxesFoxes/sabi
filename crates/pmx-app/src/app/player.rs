@@ -830,7 +830,7 @@ impl App {
         self.pl().paths[part as usize] = path;
         match part {
             Part::Motion => {
-                let own = here.then(|| Motion::from_vmd(vmd));
+                let own = here.then(|| Motion::from_vmd(vmd).from_rest());
                 let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
                 let p = self.pl();
                 (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
