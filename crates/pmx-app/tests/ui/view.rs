@@ -944,6 +944,8 @@ fn a_double_click_opens_display_settings_only_with_nothing_chosen() {
     run(&mut harness, "Нож");
     run(&mut harness, "Кисть весов");
     press(&mut harness, Role::Button, "Пуск");
+    // Окно кисти закрывает место щелчка; красить можно и без него.
+    run(&mut harness, "Кисть весов");
     harness.state_mut().select(List::Bones, None);
     harness.state_mut().pick_vertices([]);
     harness.run();

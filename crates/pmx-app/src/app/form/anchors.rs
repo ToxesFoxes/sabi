@@ -207,8 +207,8 @@ impl App {
                 button(ui, t!("Выдел"), t!("Выбирать точки анкеров"), Act::Pick);
                 edge(ui);
                 word(ui, t!("Вес:"));
-                button(ui, t!("Видим+"), t!("Применить вес из видимых анкеров"), Act::Weigh(super::super::anchors::From::Shown));
-                button(ui, t!("Все+"), t!("Применить вес из всех анкеров"), Act::Weigh(super::super::anchors::From::All));
+                button(ui, t!("Видим+"), t!("Применить к выделенным анкерам"), Act::Weigh(super::super::anchors::From::Shown));
+                button(ui, t!("Все+"), t!("Применить ко всем анкерам"), Act::Weigh(super::super::anchors::From::All));
             });
             f.when(ready, |f| {
                 f.label(12.0, 62.0, 200.0, t!("Кости и Анкеры:"));

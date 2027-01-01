@@ -327,7 +327,7 @@ impl App {
         ];
         let of_material = [
             Item::Row("Выделить полигоны|F", "Ctrl+F", None, ticked > 0, Wish::Faces),
-            Item::Row("Отменить выделение|I", "Ctrl+Q", None, true, Wish::NoFaces),
+            Item::Row("Отменить выбор|I", "Ctrl+Q", None, true, Wish::NoFaces),
             Item::Line,
             Item::Row("Разделить на новый материал|S", "Ctrl+S", None, ticked == 1 && vertices, Wish::Split),
             Item::Line,
@@ -474,11 +474,11 @@ impl App {
             }
             Wish::NoFaces => return model.choose_faces(Vec::new()),
             Wish::Split => {
-                let question = t!("Выделение станет новым материалом. Продолжить?");
+                let question = t!("Разбивка выделения в новый материал. Продолжить?");
                 return self.confirm(question, ctx, |a, _| a.split_masked());
             }
             Wish::SplitMorph => {
-                let question = t!("Строки выбранных вершин станут новым морфом. Продолжить?");
+                let question = t!("Разделение выделенного диапазона в новой вершине морфом. Продолжить?");
                 return self.confirm(question, ctx, |a, _| {
                     let vertices = a.model.as_ref().map(|m| m.selected_vertices()).unwrap_or_default();
                     let Some(morph) = a.form.mask.morphs.iter().position(|on| *on) else { return };

@@ -77,12 +77,35 @@ pub(in crate::app) struct Weigher {
     /// Набор UV: 0 — основной.
     uv: usize,
     color: [f32; 4],
+    /// Цвет на образце и ползунке: набранное в полях доходит до них по Enter.
+    swatch: [f32; 4],
     blend: UvBlend,
     limit: bool,
     stroke: Option<Stroke>,
     strokes: u64,
     /// Что было включено до начала рисования.
-    before: Option<([bool; 5], bool, bool)>,
+    before: Option<Before>,
+    drafts: Drafts,
+}
+
+/// Что было включено до начала рисования.
+struct Before {
+    kinds: [bool; 5],
+    points: bool,
+    colors: bool,
+    handle: bool,
+    /// Выбирали ли уже кругом.
+    circle: bool,
+}
+
+/// Набранное в полях окна без Enter.
+#[derive(Default)]
+struct Drafts {
+    value: Draft,
+    time: Draft,
+    every: Draft,
+    range: [Draft; 2],
+    four: [Draft; 4],
 }
 
 impl Default for Weigher {
@@ -109,11 +132,13 @@ impl Default for Weigher {
             seen: false,
             uv: 1,
             color: [0.0, 0.0, 0.0, 1.0],
+            swatch: [0.0, 0.0, 0.0, 1.0],
             blend: UvBlend::Replace,
             limit: true,
             stroke: None,
             strokes: 0,
             before: None,
+            drafts: Drafts::default(),
         }
     }
 }
@@ -122,6 +147,7 @@ impl Weigher {
     /// Доли костей по точке площадки: чем ближе угол, тем больше доля его кости.
     fn spread(&mut self, [x, y]: [f32; 2]) {
         self.spot = [x, y];
+        self.drafts.four = Default::default();
         let far = if self.only_two {
             [x, 1.0 - x, f32::INFINITY, f32::INFINITY]
         } else {
@@ -136,6 +162,11 @@ impl Weigher {
             }
         };
         self.four.iter_mut().zip(shares).for_each(|(place, share)| place.1 = share);
+    }
+
+    /// Задать цвет не набором в полях: его сразу видно и на образце.
+    fn set_color(&mut self, color: [f32; 4]) {
+        (self.color, self.swatch) = (color, color);
     }
 
     fn mix(&self, own: [f32; 4]) -> [f32; 4] {
@@ -180,18 +211,34 @@ impl App {
         self.form.weigher.stroke = None;
         if !on {
             self.vertex_tools.brush = false;
-            if let Some((kinds, points, colors)) = self.form.weigher.before.take() {
-                self.view.kinds = kinds;
+            if let Some(before) = self.form.weigher.before.take() {
+                (self.view.kinds, self.view.gizmo) = (before.kinds, before.handle);
                 let show = self.settings.show_mut();
-                (show.points, show.old.weight_colors) = (show.points && points, show.old.weight_colors && colors);
+                show.points &= before.points;
+                show.old.weight_colors &= before.colors;
+                // Старый редактор прежнего способа не помнит: после кисти выбирают рамкой.
+                if !before.circle {
+                    self.set_old_tool(SelectTool::Rect);
+                }
             }
             return;
         }
         self.switch_builder(false);
         (self.knife.on, self.knife.from) = (false, None);
         self.vertex_tools.brush = true;
+        // Кисть — это круг выбора, и в окнах отмечен он.
+        let circle = self.view.tool == SelectTool::Circle;
+        self.set_old_tool(SelectTool::Circle);
         let weigher = &mut self.form.weigher;
-        weigher.before = Some((self.view.kinds, self.settings.show().points, self.settings.show().old.weight_colors));
+        weigher.before = Some(Before {
+            kinds: self.view.kinds,
+            points: self.settings.show().points,
+            colors: self.settings.show().old.weight_colors,
+            handle: self.view.gizmo,
+            circle,
+        });
+        // Ручка кисти только мешала бы.
+        (self.view.gizmo, self.old.handle.at) = (false, None);
         (self.view.kinds[0], self.view.kinds[2]) = (true, true);
         // Вершины видны и окрашены весом; сама поверхность остаётся как была.
         let show = self.settings.show_mut();
@@ -203,11 +250,9 @@ impl App {
         if weigher.way != Way::Blend || bones.len() == 0 {
             bones.set(first);
         }
-        // «Вершина» красит только выбранные: снять выбор значило бы не красить ничего.
-        if !weigher.only_chosen {
-            model.choose_faces(Vec::new());
-            model.select_vertices([], SelectMode::Replace);
-        }
+        // Снимается и то, что выбрали для цели «Вершина»: её выбирают уже после «Пуска».
+        model.choose_faces(Vec::new());
+        model.select_vertices([], SelectMode::Replace);
         [&mut model.selection.body, &mut model.selection.joint].into_iter().for_each(|s| s.set(None));
     }
 
@@ -293,11 +338,6 @@ impl App {
     fn weigh_begin(&mut self, at: Vec2, time: f64) {
         let Some(model) = &self.model else { return };
         let s = &mut self.form.weigher;
-        let sets = usize::from(model.doc.pmx().header.additional_uv_count);
-        if s.way == Way::Uv && s.uv > sets {
-            self.notice = Some((t!("У модели нет набора UV{}", s.uv), Instant::now()));
-            return;
-        }
         if s.way != Way::Uv && model.selection.bone.len() == 0 {
             return;
         }
@@ -330,8 +370,15 @@ impl App {
         let count = p.bones.len() as i32;
         let four: Slots = s.four.map(|(b, w)| if b < count { (b, w) } else { (-1, 0.0) });
         let label = if s.way == Way::Uv { "Кисть UV" } else { "Кисть весов" };
+        // Набора, которым красят, в модели может ещё не быть: он появляется вместе с мазком.
+        let sets = if s.way == Way::Uv { s.uv as u8 } else { 0 };
+        let more = sets > p.header.additional_uv_count;
+        let sections = if more { Sections::VERTICES | Sections::HEADER } else { Sections::VERTICES };
         let kept = &mut model.kept;
-        model.doc.edit_held(label, Sections::VERTICES, key, |p| {
+        model.doc.edit_held(label, sections, key, |p| {
+            if more {
+                p.header.additional_uv_count = sets;
+            }
             for (i, force) in touched {
                 let vertex = &mut p.vertices[i];
                 if s.way == Way::Uv {
@@ -398,8 +445,8 @@ impl App {
         let s = &mut self.form.weigher;
         if way == Way::Uv {
             match s.uv {
-                0 => s.color = [vertex.uv[0], vertex.uv[1], 0.0, 1.0],
-                n => s.color = vertex.additional_uv.get(n - 1).copied().unwrap_or(s.color),
+                0 => s.set_color([vertex.uv[0], vertex.uv[1], 0.0, 1.0]),
+                n => s.set_color(vertex.additional_uv.get(n - 1).copied().unwrap_or(s.color)),
             }
             return;
         }
@@ -492,7 +539,7 @@ impl App {
         let p = model.doc.pmx();
         let chosen = model.selection.bone.primary_first();
         let s = &mut self.form.weigher;
-        tool(ctx, t!("Рисование веса и UV"), vec2(201.0, 419.0), &mut open, |f| {
+        tool(ctx, t!("Рисование Веса и UV"), vec2(201.0, 419.0), &mut open, |f| {
             let frame = f.at(2.0, 40.0, 197.0, 377.0);
             f.c.ui.painter().rect_stroke(frame, 0.0, Pen::new(1.0, Color32::from_gray(100)), StrokeKind::Inside);
             inked(f, if started { Color32::BLUE } else { Color32::from_gray(109) }, |f| {
@@ -621,15 +668,21 @@ fn bone_part(f: &mut Form<'_>, p: &Pmx, now: Option<usize>) -> Option<usize> {
     to
 }
 
+/// Набранный вес в процентах; что не число, то ноль.
+fn percent(text: &str) -> f32 {
+    text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite()).unwrap_or(0.0) / 100.0
+}
+
 /// Поле со списком готовых значений: можно выбрать, можно вписать своё.
-fn typed_combo(f: &mut Form<'_>, name: &str, (x, y, w): (f32, f32, f32), items: &[u32], value: &mut u32) {
-    if let Some(v) = f.int(name, x, y, w - 18.0, *value as i32) {
+fn typed_combo(f: &mut Form<'_>, name: &str, (x, y, w): (f32, f32, f32), items: &[u32], (value, draft): (&mut u32, &mut Draft)) {
+    let typed = f.waiting(name, (x, y, w - 18.0), &value.to_string(), draft);
+    if let Some(v) = typed.and_then(|t| t.trim().parse::<i32>().ok()) {
         *value = v.max(1) as u32;
     }
     let names: Vec<String> = items.iter().map(u32::to_string).collect();
     let now = items.iter().position(|v| v == value);
     if let Some(n) = f.combo(&t!("Готовое: {}", name), x + w - 18.0, y, 18.0, &names, now) {
-        *value = items[n];
+        (*value, *draft) = (items[n], None);
     }
 }
 
@@ -639,8 +692,8 @@ fn fill_part(f: &mut Form<'_>, s: &mut Weigher) {
     if let Some(v) = f.track(name, (17.0, 248.0, 125.0, 18.0), s.value * 100.0, (0.0, 100.0)) {
         s.value = v.round() / 100.0;
     }
-    if let Some(v) = f.num_as(name, 141.0, 247.0, 38.0, format!("{}", (s.value * 100.0).round())) {
-        s.value = v / 100.0;
+    if let Some(text) = f.waiting(name, (141.0, 247.0, 38.0), &(s.value * 100.0).round().to_string(), &mut s.drafts.value) {
+        s.value = percent(&text);
     }
     for (x, w, v) in [(18.0, 18.0, 0), (37.0, 26.0, 25), (64.0, 26.0, 50), (91.0, 25.0, 75), (118.0, 31.0, 100)] {
         if f.press(x, 270.0, w, 22.0, &v.to_string()) {
@@ -660,7 +713,7 @@ fn fill_part(f: &mut Form<'_>, s: &mut Weigher) {
     if let Some(v) = f.track(name, (86.0, 333.0, 93.0, 18.0), s.time as f32, (1.0, 30.0)) {
         s.time = v.round() as u32;
     }
-    typed_combo(f, name, (129.0, 348.0, 50.0), &[1, 2, 5, 10, 30], &mut s.time);
+    typed_combo(f, name, (129.0, 348.0, 50.0), &[1, 2, 5, 10, 30], (&mut s.time, &mut s.drafts.time));
     f.label(21.0, 367.0, 80.0, t!("Добав／Вычит"));
     for (x, title, minus) in [(23.0, "＋", false), (64.0, "－", true)] {
         if f.radio(x, 382.0, 35.0, title, s.minus == minus) {
@@ -668,7 +721,7 @@ fn fill_part(f: &mut Form<'_>, s: &mut Weigher) {
         }
     }
     f.label(101.0, 379.0, 35.0, t!("Част"));
-    typed_combo(f, t!("Частота распыления"), (132.0, 376.0, 50.0), &[50, 100, 200, 500], &mut s.every);
+    typed_combo(f, t!("Частота распыления"), (132.0, 376.0, 50.0), &[50, 100, 200, 500], (&mut s.every, &mut s.drafts.every));
 }
 
 fn line_part(f: &mut Form<'_>, s: &mut Weigher) {
@@ -681,7 +734,9 @@ fn line_part(f: &mut Form<'_>, s: &mut Weigher) {
     f.when(s.way == Way::Range, |f| {
         for (n, (y, name)) in [(283.0, t!("Вес в начале")), (328.0, t!("Вес в конце"))].into_iter().enumerate() {
             let now = s.range[n] * 100.0;
-            let typed = f.num_as(name, 139.0, y, 38.0, format!("{}", now.round())).map(|v| v.clamp(0.0, 100.0));
+            let typed = f.waiting(name, (139.0, y, 38.0), &now.round().to_string(), &mut s.drafts.range[n]);
+            // Здесь годятся только целые: всё остальное — ноль.
+            let typed = typed.map(|t| t.trim().parse::<i32>().unwrap_or(0).clamp(0, 100) as f32);
             if let Some(v) = f.track(name, (15.0, y + 1.0, 125.0, 18.0), now, (0.0, 100.0)).or(typed) {
                 s.range[n] = v.round() / 100.0;
             }
@@ -698,7 +753,7 @@ fn line_part(f: &mut Form<'_>, s: &mut Weigher) {
         for (x, y, w, title, on) in [
             (18.0, 368.0, 60.0, "BDEF2", &mut s.two),
             (80.0, 368.0, 100.0, t!("Кость"), &mut s.take_bones),
-            (18.0, 390.0, 129.0, t!("Вершина с этими костями"), &mut s.masked),
+            (18.0, 390.0, 129.0, t!("Вершина"), &mut s.masked),
         ] {
             if f.check(x, y, w, title, *on) {
                 *on ^= true;
@@ -717,7 +772,7 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
         Down,
     }
     let bones: Vec<String> = p.bones.iter().enumerate().map(|(i, b)| format!("{i}:{}", b.name)).collect();
-    let (first, mut wish) = (s.four[0].0, None);
+    let (first, mut wish, mut entered) = (s.four[0].0, None, None);
     f.group(11.0, 230.0, 174.0, 174.0, "BDEF4");
     let two = s.only_two;
     for (n, (x, y, field, at)) in
@@ -732,25 +787,35 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
             }
             let rect = f.at(x, y, 75.0, 20.0);
             let area = f.c.ui.interact(rect, f.c.ui.scope_id().with(("меню кости", n)), egui::Sense::hover());
-            let paste = [Item::Row("Вставить индекс|V", "", None, !pasted.is_empty(), Wish::Paste(n))];
+            let paste = [Item::Row("Копировать индекс|V", "", None, !pasted.is_empty(), Wish::Paste(n))];
             egui::Popup::context_menu(&area).show(|ui| rows(ui, &paste, &mut wish));
         });
         f.when(n == 0 || !two, |f| {
-            if let Some(v) = f.num_as(&t!("Доля {} из четырёх", n + 1), at, field, 38.0, format!("{:.2}", s.four[n].1 * 100.0))
-            {
-                s.four[n].1 = v / 100.0;
-                if two {
-                    s.four[1].1 = 1.0 - s.four[0].1;
-                }
-                s.seen = false;
-            }
+            // Щелчок по этим полям выделяет в них всё.
+            f.c.jumps = true;
+            let own = format!("{:.2}", s.four[n].1 * 100.0);
+            let typed = f.waiting(&t!("Доля {} из четырёх", n + 1), (at, field, 38.0), &own, &mut s.drafts.four[n]);
+            f.c.jumps = false;
+            entered = entered.take().or(typed.map(|text| (n, text)));
         });
+    }
+    // Enter в любом поле принимает набранное во всех четырёх.
+    if let Some((at, text)) = entered {
+        let drafts = std::mem::take(&mut s.drafts.four);
+        for (place, draft) in s.four.iter_mut().zip(drafts) {
+            place.1 = draft.map_or(place.1, |d| percent(&d.text));
+        }
+        s.four[at].1 = percent(&text);
+        if two {
+            s.four[1].1 = 1.0 - s.four[0].1;
+        }
+        s.seen = false;
     }
     if f.check(70.0, 271.0, 66.0, "BDEF2", two) {
         s.only_two ^= true;
         s.spread(s.spot);
     }
-    if f.press(17.0, 296.0, 33.0, 23.0, t!("Взять")) {
+    if f.press(17.0, 296.0, 33.0, 23.0, "Get") {
         if f.c.ui.input(|i| i.modifiers.shift) {
             s.four.iter_mut().for_each(|place| place.0 = -1);
         }
@@ -791,7 +856,8 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
         painter.rect(mark, 0.0, Color32::YELLOW, Pen::new(1.0, Color32::from_gray(128)), StrokeKind::Inside);
     }
     match wish {
-        Some(Wish::Paste(n)) => {
+        // Старый редактор вставляет один, два или четыре номера, а три не трогает.
+        Some(Wish::Paste(n)) if matches!(pasted.len(), 1 | 2 | 4) => {
             let from = if pasted.len() == 1 { n } else { 0 };
             for (place, bone) in s.four[from..].iter_mut().zip(pasted).filter(|(_, b)| **b < bones.len()) {
                 place.0 = *bone as i32;
@@ -812,7 +878,7 @@ fn four_part(f: &mut Form<'_>, s: &mut Weigher, p: &Pmx, chosen: &[usize], paste
             s.four = [s.four[2], s.four[3], s.four[0], s.four[1]];
             s.spot[1] = 1.0 - s.spot[1];
         }
-        None => {}
+        Some(Wish::Paste(_)) | None => {}
     }
     usize::try_from(s.four[0].0).ok().filter(|b| s.four[0].0 != first && *b < p.bones.len())
 }
@@ -827,14 +893,21 @@ fn uv_part(f: &mut Form<'_>, s: &mut Weigher) {
     let keys = f.c.ui.input(|i| i.modifiers);
     let turned = f.live() && f.tag.as_ref().is_some_and(|tag| tag.secondary_clicked());
     let own = if s.uv == 0 { 2 } else { 4 };
-    if let Some(typed) = f.row(t!("Значение UV"), &[19.0, 60.0, 101.0, 142.0][..own], 277.0, 38.0, &s.color[..own], 1.0) {
+    // Мазок берёт числа прямо из полей, поэтому они действуют с каждой буквы.
+    f.c.live = true;
+    let typed = f.row(t!("Значение UV"), &[19.0, 60.0, 101.0, 142.0][..own], 277.0, 38.0, &s.color[..own], 1.0);
+    f.c.live = false;
+    if let Some(typed) = typed {
         typed.put(&mut s.color[..own]);
+    }
+    if f.entered {
+        s.swatch = s.color;
     }
     // Правая кнопка с Shift сбрасывает значение, с Ctrl — меняет знаки. Меню при этом открывается как обычно.
     if turned && keys.shift {
-        s.color = [0.0, 0.0, 0.0, 1.0];
+        s.set_color([0.0, 0.0, 0.0, 1.0]);
     } else if turned && keys.command {
-        s.color = s.color.map(|v| 0.0 - v);
+        s.set_color(s.color.map(|v| 0.0 - v));
     }
     if own == 2 {
         f.when(false, |f| {
@@ -843,17 +916,18 @@ fn uv_part(f: &mut Form<'_>, s: &mut Weigher) {
             }
         });
     }
-    if let Some(v) = f.track(t!("Прозрачность UV"), (162.0, 299.0, 18.0, 48.0), s.color[3], (0.0, 1.0)) {
+    if let Some(v) = f.track(t!("Прозрачность UV"), (162.0, 299.0, 18.0, 48.0), s.swatch[3], (0.0, 1.0)) {
         s.color[3] = (v * 10.0).round() / 10.0;
+        s.swatch[3] = s.color[3];
     }
     f.label(17.0, 314.0, 56.0, t!("Цвет:"));
-    let mut color = [s.color[0], s.color[1], s.color[2]].map(|v| v.clamp(0.0, 1.0));
+    let mut color = [s.swatch[0], s.swatch[1], s.swatch[2]].map(|v| v.clamp(0.0, 1.0));
     if f.paint(t!("Цвет UV"), 80.0, 307.0, 49.0, 26.0, &mut color) {
-        s.color[..3].copy_from_slice(&color);
+        s.set_color([color[0], color[1], color[2], s.color[3]]);
     }
     f.label(17.0, 354.0, 60.0, t!("Режим:"));
     let modes = [UvBlend::Replace, UvBlend::Add, UvBlend::Multiply, UvBlend::Mix];
-    let titles = [t!("Перезапись"), t!("Добавление"), t!("Умножение"), t!("Смешение")].map(str::to_owned);
+    let titles = [t!("Перезапись"), t!("Добавление"), t!("Вставка"), t!("Прозр. смеш")].map(str::to_owned);
     let now = modes.iter().position(|m| *m == s.blend);
     if let Some(n) = f.combo(t!("Смешение UV"), 80.0, 351.0, 100.0, &titles, now) {
         s.blend = modes[n];

@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: numbers in the weight window act on Enter, and Enter in any W4 field takes all four; the UV value is read at every stroke. The UV brush adds a missing extra UV set by itself. "Start" puts the handle away, always clears the selected vertices and blocks the areas in "Selection settings", as knife and extended editing do.
+- Legacy look: texts of the mask, weight, anchor and selection windows are those of PMX Editor, frame morphs ask to save a new model first, and the texture window is never lower than in the original.
 - Legacy look: vertices that belong to no face are hidden while the mask window works by materials, the "from – to" range acts at every typed digit, another model opens with the same mask settings, and "Include under influence" also sees bones with zero weight.
 - Legacy look: W4 and QDEF weights are painted exactly as typed, without bringing their sum to 100. The QDEF brush no longer switches the file to version 2.1; saving a QDEF model as 2.0 asks first and then writes BDEF4. Shift+click past the bones drops the chosen bone, "↓" returns to the bone "↑" came from, and right-click on "UV value" resets it with Shift and changes its signs with Ctrl.
 - Legacy look: a bone whose weight the brush painted away keeps its place on the vertex, so painting again at 50% gives the other half back to it, as in PMX Editor. A single bone painted by the QDEF brush is stored as BDEF1.

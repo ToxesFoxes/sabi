@@ -566,3 +566,230 @@ fn a_mirrored_anchor_gets_a_free_number() {
     let list = harness.state().document().unwrap().anchors();
     assert_eq!((name.as_str(), list[1].name.as_str()), ("центрA1", "M-центрA1"));
 }
+
+#[test]
+fn an_anchor_point_keeps_what_was_typed_before_enter() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("анкер-без-enter");
+    let mut harness = with_anchor(&fixture);
+    let row = format!("{} [", first(&harness).name);
+    let items = harness.get_all_by_role(Role::TreeItem);
+    let row = items.filter_map(|n| n.accesskit_node().label()).find(|l| l.contains(&row)).unwrap();
+    harness.get_by_role_and_label(Role::TreeItem, &row).click();
+    harness.run();
+    harness.get_by_role_and_label(Role::ComboBox, "Вершина анкера").click();
+    harness.run();
+    harness.get_all_by_label("2").find(|n| !n.accesskit_node().is_disabled()).unwrap().click();
+    harness.run();
+    let before = first(&harness).points[1];
+    fill(&mut harness, "Вершина анкера: X", "3");
+    fill(&mut harness, "Вершина анкера: Y", "4");
+    assert_eq!(first(&harness).points[1], before);
+    enter(&mut harness, "Вершина анкера: Z", "5");
+    assert_eq!(first(&harness).points[1], [3.0, 4.0, 5.0]);
+}
+
+fn field(harness: &Harness<'_, App>, name: &str) -> String {
+    harness.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
+}
+
+fn slid(harness: &Harness<'_, App>, name: &str) -> f64 {
+    let value = harness.get_by_role_and_label(Role::Slider, name).accesskit_node().numeric_value().unwrap();
+    (value * 1000.0).round() / 1000.0
+}
+
+#[test]
+fn fields_of_the_weight_window_wait_for_enter() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("вес-по-enter");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Кисть весов");
+    // Ушли без Enter: текст остался в поле, а вес прежний.
+    fill(h, "Вес кисти", "30");
+    fill(h, "Время распыления", "7");
+    fill(h, "Частота распыления", "300");
+    assert_eq!((field(h, "Вес кисти").as_str(), slid(h, "Вес кисти")), ("30", 100.0));
+    assert_eq!((field(h, "Время распыления").as_str(), slid(h, "Время распыления")), ("7", 5.0));
+    enter(h, "Вес кисти", "40");
+    enter(h, "Время распыления", "9");
+    assert_eq!((slid(h, "Вес кисти"), slid(h, "Время распыления")), (40.0, 9.0));
+    // Кнопка меняет вес, и набранное пропадает.
+    fill(h, "Вес кисти", "30");
+    press(h, Role::Button, "75");
+    assert_eq!((field(h, "Вес кисти").as_str(), slid(h, "Вес кисти")), ("75", 75.0));
+    enter(h, "Вес кисти", "много");
+    assert_eq!(slid(h, "Вес кисти"), 0.0, "не число — ноль");
+
+    press(h, Role::Button, "Переход вдоль линии");
+    fill(h, "Вес в начале", "20");
+    fill(h, "Вес в конце", "60");
+    assert_eq!((slid(h, "Вес в начале"), slid(h, "Вес в конце")), (0.0, 100.0));
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!((slid(h, "Вес в начале"), slid(h, "Вес в конце")), (0.0, 60.0), "здесь каждое поле само по себе");
+}
+
+#[test]
+fn enter_takes_all_four_shares_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("четыре-доли", |p| {
+        let extra = p.bones[1].clone();
+        p.bones.push(extra);
+    });
+    let mut harness = painting(&fixture);
+    let h = &mut harness;
+    press(h, Role::Button, "Четыре кости сразу");
+    assert!(h.query_by_role_and_label(Role::Button, "Get").is_some());
+    for (n, name) in [(2, "1:голова"), (3, "2:голова")] {
+        h.get_by_role_and_label(Role::ComboBox, &format!("Кость {n} из четырёх")).click();
+        h.run();
+        h.get_all_by_label(name).last().unwrap().click();
+        h.run();
+    }
+    for (n, share) in [(1, "50"), (2, "30")] {
+        fill(h, &format!("Доля {n} из четырёх"), share);
+    }
+    let place = at(h, pmx(h).vertices[0].position);
+    enter(h, "Доля 3 из четырёх", "20");
+    shot(h, "вес-четыре-доли");
+    clicks(h, place, 1, Modifiers::NONE, PointerButton::Primary);
+    let Skinning::Bdef4 { weights, .. } = pmx(h).vertices[0].skinning else { panic!("не BDEF4") };
+    assert_eq!(weights, [0.5, 0.3, 0.2, 0.0]);
+    // Без Enter мазок идёт с прежними долями.
+    fill(h, "Доля 1 из четырёх", "90");
+    clicks(h, place, 1, Modifiers::NONE, PointerButton::Primary);
+    let Skinning::Bdef4 { weights, .. } = pmx(h).vertices[0].skinning else { panic!("не BDEF4") };
+    assert_eq!(weights, [0.5, 0.3, 0.2, 0.0]);
+}
+
+#[test]
+fn the_uv_brush_paints_what_is_typed_into_a_set_the_model_lacks() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("кисть-uv-набор");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices([]);
+    run(h, "Кисть весов");
+    press(h, Role::Button, "Дополнительные UV");
+    press(h, Role::Button, "Пуск");
+    h.get_by_role_and_label(Role::ComboBox, "Набор UV кисти").click();
+    h.run();
+    h.get_all_by_label("UV2").last().unwrap().click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Смешение UV").click();
+    h.run();
+    for name in ["Перезапись", "Добавление", "Вставка", "Прозр. смеш"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    shot(h, "кисть-uv-режимы");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(pmx(h).header.additional_uv_count, 0);
+    let place = at(h, pmx(h).vertices[0].position);
+    fill(h, "Значение UV X", "0.5");
+    fill(h, "Значение UV W", "0.25");
+    assert_eq!(slid(h, "Прозрачность UV"), 1.0, "ползунок ждёт Enter");
+    clicks(h, place, 1, Modifiers::NONE, PointerButton::Primary);
+    let p = pmx(h);
+    assert_eq!((p.header.additional_uv_count, p.vertices[0].additional_uv[1]), (2, [0.5, 0.0, 0.0, 0.25]));
+    h.get_by_role_and_label(Role::TextInput, "Значение UV W").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(slid(h, "Прозрачность UV"), 0.25);
+    undo(h);
+    let p = pmx(h);
+    assert_eq!((p.header.additional_uv_count, p.vertices[0].additional_uv[1]), (0, [0.0; 4]), "одна отмена убирает и набор");
+}
+
+#[test]
+fn painting_blocks_the_selection_window_and_puts_the_handle_away() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("кисть-и-выбор");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры выбора…");
+    run(h, "Кисть весов");
+    let areas = ["・ Точка", "△ Полиг", "□ Квадр", "δ Своб", "○ Круг", "Φ Центр", "× Откл"];
+    // Галочка «Вкл» есть только здесь: в окне веса это кнопка.
+    let dim = |h: &Harness<'_, App>| {
+        let off = |role, name: &str| h.get_by_role_and_label(role, name).accesskit_node().is_disabled();
+        let radios = areas.map(|name| off(Role::RadioButton, name));
+        assert!(radios.iter().all(|r| *r == radios[0]), "{radios:?}");
+        assert_eq!((off(Role::CheckBox, "Вкл"), off(Role::CheckBox, "Включить")), (radios[0], radios[0]));
+        assert!(!off(Role::CheckBox, "Перед") && !off(Role::CheckBox, "Скрыть при работе"));
+        radios[0]
+    };
+    assert!(!dim(h));
+    for title in ["Нож", "Нож"] {
+        run(h, title);
+        assert_eq!(dim(h), h.state().is_command_on("Нож"));
+    }
+    press(h, Role::RadioButton, "・ Точка");
+    h.state_mut().select(List::Bones, Some(1));
+    h.state_mut().show_handle(3);
+    // И цель «Вершина» выбранного не бережёт.
+    press(h, Role::CheckBox, "Вершина");
+    h.state_mut().pick_vertices([0, 1]);
+    h.run();
+    assert!(ticked(h, "Включить"));
+    press(h, Role::Button, "Пуск");
+    assert!(dim(h) && !ticked(h, "Включить") && radio(h, "○ Круг"));
+    assert!(h.state().selected_vertices().is_empty());
+    shot(h, "кисть-и-выбор");
+    press(h, Role::Button, "Пуск");
+    assert!(!dim(h) && ticked(h, "Включить") && radio(h, "□ Квадр"));
+}
+
+#[test]
+fn the_selection_window_names_the_handle_actions_briefly() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("названия-ручки");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    run(&mut harness, "Параметры выбора…");
+    harness.get_by_role_and_label(Role::ComboBox, "Действие манипулятора").click();
+    harness.run();
+    shot(&mut harness, "названия-ручки");
+    harness.get_all_by_label("Натяж. движ А").last().unwrap().click();
+    harness.run();
+    assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "Действие манипулятора").value().as_deref(), Some("Натяж. движ А"));
+}
+
+#[test]
+fn frame_morphs_want_a_saved_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("кадры-без-файла");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().new_model();
+    h.run();
+    run(h, "Создать фигуру…");
+    press(h, Role::Tab, "Куб");
+    press(h, Role::Button, "Создать");
+    run(h, "Закрыть дополнительные окна");
+    let all = pmx(h).vertices.len();
+    h.state_mut().pick_vertices(0..all);
+    run(h, "Морфы кадров…");
+    let sheet = fixture.dir.join("кадры.png");
+    image::RgbImage::new(16, 16).save(&sheet).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().frame_sheet(&ctx, sheet);
+    fill(h, "Имена кадров", "кадр");
+    let before = pmx(h).clone();
+    press(h, Role::Button, "Создать");
+    assert!(h.state().last_error().is_some_and(|e| e.contains("сохраните PMX")), "{:?}", h.state().last_error());
+    assert_eq!(pmx(h), &before);
+    press(h, Role::Button, "OK");
+    // Сохранённой модели ничего не мешает.
+    assert!(h.state_mut().save_as(fixture.dir.join("новая.pmx")));
+    h.run();
+    press(h, Role::Button, "Создать");
+    assert!(pmx(h).morphs.iter().any(|m| m.name == "кадр"));
+}

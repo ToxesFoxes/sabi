@@ -9,8 +9,8 @@ use crate::thumbs::modified;
 
 /// Меню, полоса кнопок и строка размера: сколько места они занимают вокруг картинки.
 const ROUND: egui::Vec2 = vec2(0.0, 74.0);
-/// Уже этого полоса кнопок не помещается.
-const LEAST: f32 = 226.0;
+/// Наименьший размер окна внутри рамки.
+const LEAST: egui::Vec2 = vec2(226.0, 247.0);
 
 /// Какую картинку материала показывает окно.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,9 +185,8 @@ impl App {
             Role::Toon => t!("Просмотр текстур - Toon"),
         };
         let editors = self.form.viewers.editors.clone();
-        let least = vec2(LEAST, 120.0);
-        let first = (viewer.size + ROUND).max(least);
-        stretch_as(ctx, title, title, (first, least), viewer.wanted.take(), &mut open, |f, size| {
+        let first = (viewer.size + ROUND).max(LEAST);
+        stretch_as(ctx, title, title, (first, LEAST), viewer.wanted.take(), &mut open, |f, size| {
             use Press::*;
             let head = [
                 Item::Row("Открыть|O", "Ctrl+O", None, own, Open),
@@ -337,7 +336,7 @@ impl App {
 impl Viewer {
     fn resize(&mut self, size: egui::Vec2, auto: bool) {
         self.size = size.max(vec2(1.0, 1.0));
-        self.wanted = auto.then(|| (self.size + ROUND).max(vec2(LEAST, 120.0)));
+        self.wanted = auto.then(|| (self.size + ROUND).max(LEAST));
     }
 
     /// Прочитать картинку, если показать надо другую или файл изменился. `true` — теперь она другая.
@@ -378,5 +377,12 @@ mod tests {
         assert_eq!(all, ["C:\\Paint.NET\\PaintDotNet.exe", "mspaint.exe"]);
         assert_eq!(all.iter().map(|p| program_name(p)).collect::<Vec<_>>(), ["PaintDotNet", "mspaint"]);
         assert_eq!(editors_in(";пусто"), [PAINT]);
+    }
+
+    #[test]
+    fn a_small_picture_does_not_squeeze_the_window() {
+        let mut viewer = Viewer::default();
+        viewer.resize(vec2(16.0, 16.0), true);
+        assert_eq!(viewer.wanted, Some(vec2(226.0, 247.0)));
     }
 }

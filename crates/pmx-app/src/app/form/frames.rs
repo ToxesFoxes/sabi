@@ -239,6 +239,10 @@ impl App {
         if vertices.is_empty() {
             return;
         }
+        if self.legacy() && self.model.as_ref().is_some_and(|m| m.fresh && m.doc.path().is_none()) {
+            self.error = Some(t!("Сначала сохраните PMX: это нужно для записи текстуры.").to_owned());
+            return;
+        }
         let side = if s.sixteen { 4 } else { 2 };
         let cell = 1.0 / side as f32;
         let (w, h) = sheet.image.dimensions();

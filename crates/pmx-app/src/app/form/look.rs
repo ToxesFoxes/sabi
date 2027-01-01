@@ -341,6 +341,8 @@ impl App {
 
     pub(in crate::app) fn old_select(&mut self, ctx: &egui::Context) {
         let mut open = true;
+        // Пока красят, режут или строят, выбирать нечем.
+        let free = !(self.vertex_tools.brush || self.knife.on || self.builder.on);
         tool(ctx, t!("Управление выделением"), vec2(189.0, 403.0), &mut open, |f| {
             f.group(10.0, 12.0, 167.0, 80.0, t!("Цель"));
             for (kind, (x, y, w, title)) in KINDS.into_iter().zip([
@@ -364,16 +366,20 @@ impl App {
                 (96.0, 189.0, 78.0, "Φ", t!("Центр"), SelectTool::Ring),
                 (21.0, 237.0, 74.0, "×", t!("Откл"), SelectTool::Off),
             ] {
-                if f.radio(x, y - 1.0, w, &format!("{sign} {title}"), self.view.tool == by) {
-                    self.set_tool(by);
-                }
+                f.when(free, |f| {
+                    if f.radio(x, y - 1.0, w, &format!("{sign} {title}"), self.view.tool == by) {
+                        self.set_tool(by);
+                    }
+                });
             }
             if f.check(106.0, 137.0, 68.0, t!("Перед"), self.vertex_tools.facing_only) {
                 self.vertex_tools.facing_only ^= true;
             }
-            if f.check(106.0, 156.0, 68.0, t!("Вкл"), self.old.auto_face) {
-                self.old.auto_face ^= true;
-            }
+            f.when(free, |f| {
+                if f.check(106.0, 156.0, 68.0, t!("Вкл"), self.old.auto_face) {
+                    self.old.auto_face ^= true;
+                }
+            });
             f.label(15.0, 214.0, 53.0, t!("Размер:"));
             if let Some(v) = f.num(t!("Радиус круга"), 70.0, 211.0, 66.0, self.view.radius) {
                 self.view.radius = v.round().max(1.0);
@@ -385,10 +391,12 @@ impl App {
                 self.view.radius = SIZES[n];
             }
             f.group(10.0, 267.0, 167.0, 123.0, t!("Операция обработки"));
-            if f.check(23.0, 290.0, 140.0, t!("Включить"), self.view.gizmo) {
-                self.toggle_handle();
-            }
-            let names = HandleMode::ALL.map(|(_, label)| crate::i18n::tr(label.split('|').next().unwrap_or(label)).to_owned());
+            f.when(free, |f| {
+                if f.check(23.0, 290.0, 140.0, t!("Включить"), self.view.gizmo) {
+                    self.toggle_handle();
+                }
+            });
+            let names = HandleMode::SHORT.map(|name| crate::i18n::tr(name).to_owned());
             let now = HandleMode::ALL.iter().position(|(mode, _)| *mode == self.old.handle.mode);
             if let Some(n) = f.combo(t!("Действие манипулятора"), 22.0, 316.0, 144.0, &names, now) {
                 self.old.handle.mode = HandleMode::ALL[n].0;
