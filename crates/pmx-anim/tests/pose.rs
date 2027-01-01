@@ -535,6 +535,25 @@ fn a_chain_of_influence_passes_the_own_movement_on() {
     }
 }
 
+/// Кость берёт поворот у той, что считается позже неё: в MMD он доходит из прошлого расчёта, а чужой одолженный
+/// сдвиг — нет (случаи odd23 и odd25 сверки с живой MMD).
+#[test]
+fn a_bone_takes_the_turn_of_a_later_one() {
+    let flags = BoneFlags::ROTATABLE | BoneFlags::INHERIT_ROTATION | BoneFlags::INHERIT_TRANSLATION;
+    let under =
+        |name: &str, parent, source, ratio| Bone { flags, inherit_parent: source, inherit_ratio: ratio, ..bone(name, parent, [0.0; 3]) };
+    let last = Bone { layer: 3, ..bone("поздняя", 1, [0.0; 3]) };
+    let bones = vec![under("первая", -1, 2, 2.0), bone("корень", -1, [0.0; 3]), under("средняя", 1, 3, 0.5), last];
+    let pmx = Pmx { bones, ..Pmx::default() };
+    let shift =
+        |angle, x| BoneShift { rotation: Quat::from_rotation_y(angle), translation: Vec3::new(x, 0.0, 0.0), ..BoneShift::default() };
+    let shifts = [BoneShift::default(), BoneShift::default(), shift(0.3, 1.0), shift(0.4, 5.0)];
+    let pose = Rig::new(&pmx).begin_with(&pmx, &Inputs { shifts: &shifts, ..Inputs::default() }).finish();
+    let turn = Quat::from_mat4(&pose.global[0]);
+    assert!(turn.angle_between(Quat::from_rotation_y(1.0)) < 1e-3, "{turn}");
+    assert!((pose.bone_position(0).x - 2.0).abs() < 1e-5, "{}", pose.bone_position(0));
+}
+
 /// Корень, две ноги — прямая и с чуть согнутым коленом, цепочка связок и рука из трёх звеньев, среднее — с осью.
 fn limbs_of_mmd() -> Pmx {
     let all = BoneFlags::ROTATABLE | BoneFlags::MOVABLE;

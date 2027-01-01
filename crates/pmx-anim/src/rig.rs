@@ -109,6 +109,8 @@ pub struct Rig {
     order: Vec<usize>,
     /// То же для MMD, см. `mmd::turns`.
     turns: Vec<(bool, i32, usize, usize)>,
+    /// Сколько раз повторить расчёт, см. `mmd::late`.
+    late: usize,
     roots: Vec<usize>,
     morph_tracks: Vec<String>,
     /// Модель из файла PMD: IK у неё свой.
@@ -390,7 +392,15 @@ impl Rig {
         let mut order: Vec<usize> = (0..count).collect();
         order.sort_by_key(|&i| (nodes[i].after_physics, pmx.bones[i].layer, i));
         let turns = mmd::turns(pmx, &nodes, false);
-        Self { nodes, order, turns, roots, morph_tracks: pmx.morphs.iter().map(|m| motion_name(&m.name)).collect(), pmd: false }
+        Self {
+            late: mmd::late(&nodes, &turns),
+            nodes,
+            order,
+            turns,
+            roots,
+            morph_tracks: pmx.morphs.iter().map(|m| motion_name(&m.name)).collect(),
+            pmd: false,
+        }
     }
 
     /// То же для модели, прочитанной из файла PMD: её IK MMD считает по старым правилам.
@@ -398,6 +408,7 @@ impl Rig {
         let mut rig = Self::new(pmx);
         rig.pmd = true;
         rig.turns = mmd::turns(pmx, &rig.nodes, true);
+        rig.late = mmd::late(&rig.nodes, &rig.turns);
         for link in rig.nodes.iter_mut().filter_map(|node| node.ik.as_mut()).flat_map(|ik| &mut ik.links) {
             link.axis = None;
             link.limit = None;

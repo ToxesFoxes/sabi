@@ -18,6 +18,21 @@ const LEAST_BEND: f32 = PI / 360.0;
 impl Staged<'_> {
     /// Посчитать по слоям кости одной из двух очередей: «до физики» или «после».
     pub(super) fn run_as_mmd(&mut self, after_physics: bool) {
+        // Связка от кости, которую MMD считает позже, берёт у неё итог прошлого расчёта. Стоящая поза от этого верна,
+        // а в движении MMD отстаёт на расчёт; здесь считается заново, пока не сойдётся, и отставания нет.
+        for _ in 0..self.rig.late {
+            self.run_once(after_physics);
+            for (i, _) in self.rig.nodes.iter().enumerate().filter(|(_, node)| node.after_physics == after_physics) {
+                (self.state[i].ik_rotation, self.state[i].in_ik) = (Quat::IDENTITY, false);
+                self.rig.update_local(&mut self.state, i);
+                // От прошлого расчёта остаётся только поворот: сдвиг MMD каждый раз начинает с собственного.
+                self.state[i].passed_translation = self.state[i].translation;
+            }
+        }
+        self.run_once(after_physics);
+    }
+
+    fn run_once(&mut self, after_physics: bool) {
         let (rig, state) = (self.rig, &mut self.state);
         let turn: Vec<(i32, usize)> = rig.turns.iter().filter(|t| t.0 == after_physics).map(|t| (t.1, t.3)).collect();
         for layer in turn.chunk_by(|a, b| a.0 == b.0) {
@@ -69,6 +84,23 @@ pub(super) fn turns(pmx: &Pmx, nodes: &[Node], pmd: bool) -> Vec<(bool, i32, usi
     }
     turns.sort_unstable();
     turns
+}
+
+/// Сколько раз повторить расчёт, чтобы дошло всё одолженное у костей, которые считаются позже. Обычно ни разу.
+pub(super) fn late(nodes: &[Node], turns: &[(bool, i32, usize, usize)]) -> usize {
+    let mut place = vec![0; nodes.len()];
+    turns.iter().enumerate().for_each(|(at, turn)| place[turn.3] = at);
+    let waits = |i: usize| {
+        nodes[i]
+            .inherit
+            .is_some_and(|from| place[from] > place[i] && nodes[from].after_physics == nodes[i].after_physics && !above(nodes, i, from))
+    };
+    (0..nodes.len()).filter(|i| waits(*i)).count().min(3)
+}
+
+/// Лежит ли кость `bone` над костью `under`: одолжить у собственного потомка — круг, который не сходится.
+fn above(nodes: &[Node], bone: usize, under: usize) -> bool {
+    std::iter::successors(nodes[under].parent, |at| nodes[*at].parent).any(|at| at == bone)
 }
 
 impl Rig {
