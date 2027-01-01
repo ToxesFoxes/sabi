@@ -131,11 +131,19 @@ pub struct Pose {
     pub morph_weights: Vec<f32>,
     /// Размер костей меняет и вершины SDEF.
     pub sdef_scale: bool,
+    /// Посчитано, как в «Трансформациях» PMX Editor: вершины и материалы следуют его же правилам.
+    pub editor: bool,
+    /// Какие морфы действуют и с каким весом, по порядку; один морф бывает здесь и сам, и через группу.
+    /// Только при расчёте PMX Editor, иначе список пуст.
+    pub uses: Vec<(usize, f32)>,
     /// Поворот и сдвиг каждой кости от костных морфов. Только при расчёте PMX Editor, иначе список пуст.
     pub morphed: Vec<(Quat, Vec3)>,
     /// Движение каждой кости от родителя — своё, влияние, морф и IK вместе, но без физики — и доля IK в повороте.
     /// Только при расчёте PMX Editor, иначе список пуст.
     pub whole: Vec<(Mat4, Quat)>,
+    /// Последний поворот IK каждой кости, и той, чей IK сейчас выключен: с ним начнётся следующий расчёт, если
+    /// повороты IK не сбрасываются (`Inputs::ik_from`).
+    pub ik_turns: Vec<Quat>,
 }
 
 impl Pose {
@@ -172,6 +180,7 @@ pub struct Staged<'a> {
     editor: bool,
     state: Vec<State>,
     morph_weights: Vec<f32>,
+    uses: Vec<(usize, f32)>,
     morphed: Vec<(Quat, Vec3)>,
 }
 
@@ -297,8 +306,10 @@ impl Staged<'_> {
         self.run(true);
         let global: Vec<Mat4> = self.state.iter().map(|s| s.global).collect();
         let skin = self.globals().iter().zip(&self.rig.nodes).map(|(g, node)| *g * Mat4::from_translation(-node.bind)).collect();
+        let ik_turns = self.ik_rotations();
         let whole = if self.editor { self.state.iter().map(editor::whole).collect() } else { Vec::new() };
-        Pose { global, skin, morph_weights: self.morph_weights, sdef_scale: false, morphed: self.morphed, whole }
+        let Staged { morph_weights, editor, uses, morphed, .. } = self;
+        Pose { global, skin, morph_weights, sdef_scale: false, editor, uses, morphed, whole, ik_turns }
     }
 }
 
@@ -539,13 +550,14 @@ impl Rig {
         }
         if editor {
             // У PMX Editor поворот морфа идёт после поворота самой кости.
-            let morphed = editor::morphed(pmx, &direct);
+            let uses = editor::uses(pmx, &direct);
+            let morphed = editor::morphed(pmx, &uses);
             for (s, (turn, shift)) in state.iter_mut().zip(&morphed) {
                 s.rotation = *turn * s.rotation;
                 s.translation += *shift;
             }
             self.ready_as_editor(&mut state, &ik_off);
-            let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, morphed };
+            let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, uses, morphed };
             staged.run(false);
             return staged;
         }
@@ -569,7 +581,7 @@ impl Rig {
         for &root in &self.roots {
             self.update_global(&mut state, root);
         }
-        let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, morphed: Vec::new() };
+        let mut staged = Staged { rig: self, ik_off, editor, state, morph_weights, uses: Vec::new(), morphed: Vec::new() };
         staged.run(false);
         staged
     }

@@ -159,7 +159,12 @@ impl App {
             self.error = Some(t!("Чтобы открыть позу, сначала откройте модель").to_owned());
             return;
         };
-        let vpd = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e)).and_then(|bytes| Vpd::from_bytes(&bytes));
+        // «Трансформации» берут из испорченного файла всё, что в нём удалось понять.
+        let parse = |bytes: Vec<u8>| match Vpd::from_bytes_loosely(&bytes).filter(|_| self.stage.is_some()) {
+            Some(vpd) => Ok(vpd),
+            None => Vpd::from_bytes(&bytes),
+        };
+        let vpd = std::fs::read(&path).map_err(|e| t!("не удалось прочитать файл: {}", e)).and_then(parse);
         let vpd = match vpd {
             Ok(vpd) => vpd,
             // «Трансформации» о негодном файле позы молчат.

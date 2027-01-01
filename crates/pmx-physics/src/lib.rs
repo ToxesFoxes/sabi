@@ -232,7 +232,12 @@ impl World {
             }
             let group = mask.trailing_zeros() as u16;
             let slab = world.add_rigidbody(RigidBodyDesc {
-                shape: RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] },
+                // Ящик встаёт на плоскость не так, как на плиту: касается её сперва одним углом.
+                shape: if self.editor {
+                    RigidBodyShape::Ground { height: THICKNESS }
+                } else {
+                    RigidBodyShape::Box { half_extents: [10_000.0, THICKNESS, 10_000.0] }
+                },
                 position: [0.0, -THICKNESS, 0.0],
                 rotation_euler: [0.0; 3],
                 mass: 0.0,
@@ -614,6 +619,8 @@ impl World {
                 far.w_axis += (way.normalize_or_zero() * extra).extend(0.0);
                 if let Some(world) = &mut self.physics {
                     let _ = world.set_rigidbody_transform(body.handle, to_pose(far));
+                    // Подтянутое тело останавливается. Иначе скорость, с которой оно убегало, тут же уносит его снова.
+                    let _ = world.set_rigidbody_velocity(body.handle, [0.0; 3], [0.0; 3]);
                 }
             }
         }

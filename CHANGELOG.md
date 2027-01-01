@@ -20,6 +20,13 @@ Your version is shown in Help → About.
 - Legacy look: local axes of bones that lie almost along Z are exact, the SDEF centre of two bones in one place is put there, and removing a bone also removes its IK links.
 - Legacy look: an `.x` model opens as in PMX Editor, without flags of materials and without materials that have no faces.
 - CSV: an unclosed quote ends at the next comma, as in PMX Editor, and a pasted header no longer takes away extra UV sets that are in use. A fraction such as `1.5` in a column of whole numbers is read as 0, as there; `2.0` is still 2.
+- Legacy look, transform window and motion player: compared with a running PMX Editor number by number. Bodies and joints now move closer to it: damping, limits of all joint kinds, hinges and slider motors, thin capsules, bounces and the floor. Long chains, skirts and hair still drift apart from it after a while or after a jerk.
+- Legacy look: a body pulled back to its stretched chain stops there, as in PMX Editor, and no longer flies off again at once.
+- Legacy look: vertices with QDEF, with SDEF and with four weights that do not add up to one go where PMX Editor puts them. IK that is the target of another IK, and a material morph used both directly and through a group, work as there. QDEF also follows bones stretched unevenly.
+- Legacy look: with "Keep IK links" on, links keep their turn while their IK is switched off, as in PMX Editor. Every round of "Repeat" settles the bodies as the first one does.
+- Legacy look, motion player: of several keys in one frame the last one acts, and very steep curves are followed exactly.
+- Legacy look: a pose file with mistakes is read as far as possible, as in PMX Editor, and IK keeps its turn after physics.
+- Sabi Dance: hair, skirts and tails at rest hang closer to where MikuMikuDance has them (measured on eight models; movement was not compared).
 
 ## 0.7.0 — 2027-01-02
 

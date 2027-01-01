@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use glam::{Mat4, Vec3};
 use mmd_anim_physics_bullet::{BulletWorld, RigidBodyHandle, SoftBodyDesc, SoftBodyHandle, SoftBodySettings};
 use mmd_format::pmx::{Pmx, Skinning, SoftBody, SoftBodyFlags, SoftBodyShape};
-use pmx_anim::{Deformed, skin_vertex};
+use pmx_anim::{Deformed, centred, skin_vertex};
 
 /// Узел привязан к телу и в исходной позе стоит у него.
 struct Near {
@@ -111,7 +111,7 @@ impl Cloth {
             node_of.entry(vertex).or_insert_with(|| {
                 let v = &pmx.vertices[vertex];
                 positions.push(v.position);
-                nodes.push(Node { vertex, rest: v.position.into(), skinning: v.skinning });
+                nodes.push(Node { vertex, rest: v.position.into(), skinning: centred(pmx, v.skinning, v.position) });
                 nodes.len() as i32 - 1
             });
         }
@@ -143,7 +143,7 @@ impl Cloth {
     }
 
     fn posed(node: &Node, skin: &[Mat4]) -> Vec3 {
-        let at = skin_vertex(&node.skinning, skin, false, node.rest, Vec3::Y).0;
+        let at = skin_vertex(&node.skinning, skin, false, true, node.rest, Vec3::Y).0;
         if at.is_finite() { at } else { node.rest }
     }
 

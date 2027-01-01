@@ -16,21 +16,22 @@ pub fn bezier(curve: [f32; 4], t: f32) -> f32 {
     if x1 == y1 && x2 == y2 {
         return t;
     }
-    let at = |a: f32, b: f32, s: f32| {
+    // У кривых, которые в середине встают отвесно, одинарной точности не хватает: ответ уходил на полпроцента.
+    let at = |a: f32, b: f32, s: f64| {
         let inv = 1.0 - s;
-        3.0 * inv * inv * s * a + 3.0 * inv * s * s * b + s * s * s
+        3.0 * inv * inv * s * f64::from(a) + 3.0 * inv * s * s * f64::from(b) + s * s * s
     };
     // x(s) монотонна, поэтому параметр ищется делением пополам.
-    let (mut low, mut high) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..32 {
         let mid = (low + high) * 0.5;
-        if at(x1, x2, mid) < t {
+        if at(x1, x2, mid) < f64::from(t) {
             low = mid;
         } else {
             high = mid;
         }
     }
-    at(y1, y2, (low + high) * 0.5)
+    at(y1, y2, (low + high) * 0.5) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,13 +73,24 @@ pub(crate) fn around<T>(keys: &[T], frame: f32, frame_of: impl Fn(&T) -> u32) ->
     (next.checked_sub(1).map(|i| &keys[i]), keys.get(next))
 }
 
+/// Оставить от ключей одного кадра последний. Ключи уже стоят по кадрам.
+fn last_of_each<T: Copy>(keys: &mut Vec<T>, frame: impl Fn(&T) -> u32) {
+    keys.dedup_by(|next, kept| {
+        let same = frame(next) == frame(kept);
+        if same {
+            *kept = *next;
+        }
+        same
+    });
+}
+
 impl Motion {
     pub fn from_vmd(vmd: &Vmd) -> Self {
         Self::named(vmd, motion_name)
     }
 
     /// Движение для «Трансформаций» и проигрывателя PMX Editor: дорожки начинаются с покоя,
-    /// а имена сравниваются с именами модели целиком.
+    /// а имена сравниваются с именами модели целиком. Из ключей одного кадра действует последний в файле.
     pub fn for_editor(vmd: &Vmd) -> Self {
         Self::named(vmd, str::to_owned).starting_at_rest()
     }
@@ -115,6 +127,8 @@ impl Motion {
 
     /// Начать каждую дорожку с покоя, как PMX Editor: у кого нет ключа в нулевом кадре, получает там нулевой.
     fn starting_at_rest(mut self) -> Self {
+        self.bones.values_mut().for_each(|keys| last_of_each(keys, |k| k.frame));
+        self.morphs.values_mut().for_each(|keys| last_of_each(keys, |k| k.0));
         for keys in self.bones.values_mut().filter(|keys| keys.first().is_some_and(|k| k.frame > 0)) {
             keys.insert(0, BoneKey { frame: 0, translation: Vec3::ZERO, rotation: Quat::IDENTITY, curves: [[0.25, 0.25, 0.75, 0.75]; 4] });
         }
