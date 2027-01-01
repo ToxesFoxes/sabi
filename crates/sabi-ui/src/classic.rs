@@ -896,7 +896,8 @@ impl<'a, C> Classic<'a, C> {
             area = area.vertical_scroll_offset(offset);
         }
         let blank = (live && bare).then(|| self.ui.interact(inner, id.with("пустое место"), Sense::CLICK));
-        let mut child = self.ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(inner));
+        // Имена строк не зависят от того, что нарисовано раньше: иначе открытое у строки меню терялось бы.
+        let mut child = self.ui.new_child(egui::UiBuilder::new().scope_id(id.with("строки")).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.ui.clip_rect()));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if !live {
@@ -1015,7 +1016,7 @@ impl<'a, C> Classic<'a, C> {
         }
         let due = time >= led.next;
         if due {
-            led.next = time + f64::from(REPEAT.1);
+            led.next = time + REPEAT.1;
         }
         self.ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((led.next - time).max(0.0)));
         let room = (count as f32 * ROW - inner.height()).max(0.0);
