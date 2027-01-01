@@ -516,6 +516,110 @@ fn plugins_bring_files_and_start_over() {
     assert!(harness.query_by_label_contains("несохранённые").is_none());
 }
 
+/// Открытие файла плагином ничего не спрашивает и отвечает, вышло ли: дальше плагин работает с новой моделью.
+#[test]
+fn plugins_open_files_at_once() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-открыть");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let mut other = pmx(h).clone();
+    other.vertices.truncate(3);
+    other.faces.truncate(3);
+    other.materials.truncate(1);
+    let second = fixture.dir.join("вторая.pmx");
+    other.save(&second).unwrap();
+    told(h, &["resize", "2", "0"]);
+    assert!(is_dirty(h));
+    let second = second.display().to_string();
+    assert_eq!(told(h, &["open", &second]), "bring", "сначала файл прочитают плагины импорта");
+    assert_eq!(told(h, &["bring", "open", &second]), "1");
+    assert_eq!((pmx(h).vertices.len(), told(h, &["path"])), (3, second.clone()));
+    h.run();
+    assert!(!is_dirty(h) && h.query_by_label_contains("Продолжить?").is_none());
+    // Не модель — «не вышло», нет файла или он испорчен — ошибка, и прежняя модель остаётся.
+    let text = fixture.dir.join("заметка.txt");
+    fs::write(&text, "не модель").unwrap();
+    assert_eq!(told(h, &["bring", "open", &text.display().to_string()]), "0");
+    assert!(ask(h, &["bring", "open", "нет такого.pmx"]).is_err());
+    let broken = fixture.dir.join("обрезанная.pmx");
+    let whole = fs::read(&fixture.path).unwrap();
+    fs::write(&broken, &whole[..whole.len() - 4]).unwrap();
+    assert!(ask(h, &["bring", "open", &broken.display().to_string()]).is_err());
+    assert_eq!(pmx(h).vertices.len(), 3);
+    h.run();
+    press(h, Role::Button, "Да");
+    assert!(pmx(h).vertices.len() > 3, "человек согласился открыть то, что прочиталось");
+}
+
+/// Новый путь, который плагин дал модели: «Сохранить» пишет уже туда.
+#[test]
+fn plugins_rename_the_file_of_the_model() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-путь-модели");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let before = fs::read(&fixture.path).unwrap();
+    told(h, &["resize", "2", "0"]);
+    let renamed = fixture.dir.join("новое имя.pmx");
+    told(h, &["path", &renamed.display().to_string()]);
+    assert_eq!(told(h, &["path"]), renamed.display().to_string());
+    run(h, "Сохранить");
+    assert_eq!(Pmx::load(&renamed).unwrap().vertices, pmx(h).vertices);
+    assert_eq!(fs::read(&fixture.path).unwrap(), before, "прежний файл не тронут");
+}
+
+/// Центр вращения камеры у плагинов свой: от его смены вид не сдвигается.
+#[test]
+fn plugins_move_the_centre_of_rotation() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-центр");
+    let mut harness = open(&fixture.path, "Инфо");
+    let h = &mut harness;
+    told(h, &["pivot", "1,2,3"]);
+    assert_eq!(["pivot", "target"].map(|what| told(h, &["camera", what])), ["1,2,3", "1,2,3"], "в новом виде это одно и то же");
+    legacy(h);
+    let view = told(h, &["camera", "view"]);
+    assert_eq!(told(h, &["camera", "pivot"]), "0,0,0");
+    told(h, &["pivot", "1,2,3"]);
+    assert_eq!(told(h, &["camera", "pivot"]), "1,2,3");
+    assert_eq!(told(h, &["camera", "view"]), view);
+    assert!(ask(h, &["pivot", "1,2"]).is_err());
+}
+
+/// О каждом виде выбранного плагину приходит своё событие: вершины, грани и анкеры не путаются.
+#[test]
+fn plugins_hear_what_kind_was_selected() {
+    use pmx_doc::ops::List;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-события");
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    told(h, &["guest", "listen", "views", "1"]);
+    h.run_steps(2);
+    // Первое событие уходит сразу, и следующие ждут ответа на него.
+    h.state_mut().select(List::Bones, Some(0));
+    h.run_steps(2);
+    assert_eq!(h.state().plugin_events(), []);
+    h.state_mut().pick_vertices([0]);
+    h.run_steps(2);
+    assert_eq!(h.state().plugin_events(), [(21, 1)]);
+    h.state_mut().pick_vertices([]);
+    super::view::only_kinds(h, [false, true, false, false, false]);
+    menu(h, "3D: Правка", "Выбрать всё");
+    assert_eq!(h.state().chosen_faces().len(), pmx(h).faces.len() / 3);
+    // Кости без своей кнопки при этом остались без выбора.
+    assert_eq!(h.state().plugin_events()[2..], [(21, 2), (21, 4)], "выбраны одни грани");
+    super::view::only_kinds(h, [true, true, false, false, false]);
+    h.state_mut().select(List::Bones, Some(1));
+    h.state_mut().pick_vertices([1]);
+    h.run_steps(2);
+    assert_eq!(h.state().plugin_events()[4..], [(21, 1), (21, 2), (21, 4)]);
+}
+
 /// Вспомогательные окна отвечают плагинам: отметки маски, числа и правки объекта, помощник и рисование веса.
 #[test]
 fn plugins_drive_the_helper_windows() {
@@ -608,6 +712,30 @@ fn an_obj_of_the_old_look_is_not_mirrored() {
     assert!(!harness.state_mut().export(empty.clone()));
     harness.run_steps(3);
     assert!(harness.query_by_label_contains("Нет вершины или материала.").is_some() && !empty.exists());
+}
+
+/// Поле пути меняют руками и перетаскиванием; библиотека, выбранная кнопкой «...», в него не пишется.
+#[test]
+fn the_plugin_path_is_written_only_by_hand_or_by_dropping() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("плагины-путь");
+    let [dropped, chosen] = ["брошенный.dll", "выбранный.dll"].map(|name| fixture.dir.join(name));
+    fs::write(&dropped, "").unwrap();
+    fs::write(&chosen, "").unwrap();
+    let mut harness = open(&fixture.path, "Инфо");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run_command(h, "Загрузка внешних плагинов…");
+    h.run_steps(3);
+    let path = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::TextInput, "Файл плагина").value().unwrap_or_default();
+    super::transform::drop_file(h, &dropped);
+    assert_eq!(path(h), dropped.display().to_string());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_plugin_file(&chosen, &ctx);
+    h.run();
+    assert_eq!(path(h), dropped.display().to_string());
+    super::transform::drop_file(h, &fixture.path);
+    assert_eq!(path(h), dropped.display().to_string(), "это не библиотека");
 }
 
 /// Окно «Загрузка внешних плагинов» тянется только в ширину: путь и список растут, кнопки держатся правого края.

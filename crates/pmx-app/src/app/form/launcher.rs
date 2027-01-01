@@ -6,7 +6,10 @@ use crate::app::bridge::OldPlugin;
 
 pub(in crate::app) struct Launcher {
     shown: bool,
+    /// Что в поле пути: его пишут руками или перетаскиванием, а выбор кнопкой «...» поля не меняет.
     path: String,
+    /// Открытая библиотека.
+    loaded: PathBuf,
     found: Vec<OldPlugin>,
     chosen: usize,
     /// Запускать сразу после загрузки; запускать и после подготовительной части.
@@ -24,7 +27,8 @@ impl Default for Launcher {
     fn default() -> Self {
         let path = String::new();
         let found = Vec::new();
-        Self { shown: false, path, found, chosen: 0, at_once: false, go_on: true, fresh: false, live: false, waiting: None }
+        let loaded = PathBuf::new();
+        Self { shown: false, path, loaded, found, chosen: 0, at_once: false, go_on: true, fresh: false, live: false, waiting: None }
     }
 }
 
@@ -46,7 +50,7 @@ impl App {
         self.release_plugin();
         let s = &mut self.form.launcher;
         (s.found, s.chosen, s.fresh, s.live) = (Vec::new(), 0, false, false);
-        s.path = path.display().to_string();
+        s.loaded = path.to_owned();
         s.waiting = Some(path.to_owned());
         if self.settings.old_editor.is_none() {
             // Плагинам нужны библиотеки редактора: обычно он лежит вокруг них.
@@ -63,7 +67,7 @@ impl App {
     fn release_plugin(&mut self) {
         let s = &mut self.form.launcher;
         if std::mem::take(&mut s.live) && s.fresh {
-            let path = s.path.clone();
+            let path = s.loaded.display().to_string();
             self.tell(&["release", &path]);
         }
     }
@@ -137,6 +141,9 @@ impl App {
                 run = f.press(405.0 + more, 70.0, 57.0, 23.0, t!("Пуск"));
             });
             if let Some(path) = f.c.ui.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_owned())) {
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+                    s.path = path.display().to_string();
+                }
                 load = Some(path);
             }
         });

@@ -132,12 +132,7 @@ impl App {
                     self.error = Some(t!("не удалось записать {}: {}", path.display(), e));
                 }
             }
-            Deed::SaveDefault => {
-                self.confirm(t!("Сохранить эти настройки как стандартные?"), ctx, |app, _| {
-                    app.settings.old_effect = Some(app.fx_info());
-                    app.store_settings();
-                })
-            }
+            Deed::SaveDefault => self.confirm(t!("Сохранить эти настройки как стандартные?"), ctx, |app, _| app.keep_effect()),
             Deed::Done => {
                 self.effects.fx.before = None;
                 self.apply_fx();

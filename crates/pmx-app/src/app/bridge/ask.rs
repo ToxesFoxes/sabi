@@ -67,7 +67,7 @@ impl App {
                         }
                     }
                 };
-                self.bring(PathBuf::from(word(2)), word(1) == "add", read).map(|()| Vec::new())
+                self.bring(PathBuf::from(word(2)), word(1) == "add", read).map(|done| vec![u8::from(done).to_string()])
             }
             "convert" => self.convert_for_plugin(Path::new(word(1))).map(|file| vec![file.display().to_string()]),
             "text" => lettering(words),

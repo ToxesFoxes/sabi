@@ -147,7 +147,7 @@ pub(super) struct FormState {
     apart: bool,
     full: Option<egui::Vec2>,
     /// Окна маскировки и отображения.
-    look: look::Look,
+    pub look: look::Look,
     mask: mask::Mask,
     weigher: weigh::Weigher,
     pub guide: guide::Guide,

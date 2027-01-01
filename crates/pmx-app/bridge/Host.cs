@@ -790,11 +790,11 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
             case 1031: var size = Camera("size"); return new Size((int)size[0], (int)size[1]);
             case 1029: return Bytes(Camera("view"));
             case 1030: return Bytes(Camera("projection"));
-            case 1032:
+            case 1032: return Bytes(Camera("pivot"));
             case 1034: return Bytes(Camera("target"));
             case 1035: return Bytes(Camera("position"));
             case 1036: return Bytes(Camera("up"));
-            case 1033: Link.Ask("look", string.Join(",", Three(d).Select(Link.Text))); return null;
+            case 1033: Link.Ask("pivot", string.Join(",", Three(d).Select(Link.Text))); return null;
             case 1037:
                 Link.Ask("look", string.Join(",", ((object[])d).SelectMany(Three).Select(Link.Text)));
                 return null;
@@ -1129,21 +1129,31 @@ static class Program
 
     public static List<Found> Of(string kind) { return plugins.Where(p => p.Kind == kind).ToList(); }
 
-    /// Номера плагинов с такой подписью в меню; если их нет, ответа нет вовсе.
+    /// Номера плагинов с такой подписью для меню, даже если в меню их нет; `part` — хватит и части подписи.
     public static int[] Find(string kind, string text, bool part)
     {
-        if (string.IsNullOrEmpty(text)) return null;
-        var found = Of(kind).Select((p, i) => new { p, i }).Where(x => part ? x.p.Menu.Contains(text) : x.p.Menu == text).Select(x => x.i).ToArray();
+        var found = Of(kind).Select((p, i) => new { menu = Caption(p), i });
+        return found.Where(x => part ? x.menu.Contains(text ?? "") : x.menu == text).Select(x => x.i).ToArray();
+    }
+
+    /// То же для `IPESystemConnector`. Признак «содержит» редактор понимал наоборот, а вместо пустого ответа давал null.
+    static int[] FindOld(string text, bool contains)
+    {
+        var found = string.IsNullOrEmpty(text) ? new int[0] : Find("plugin", text, !contains);
         return found.Length == 0 ? null : found;
+    }
+
+    static string Caption(Found p)
+    {
+        var old = p.Module as IPEPlugin;
+        return (old != null ? old.Option.RegisterMenuText : ((IPXCPlugin)p.Module).MenuText) ?? "";
     }
 
     /// Сведения о плагине для `IPXSystemControl`.
     public static object[] About(Found p)
     {
         if (p == null) return null;
-        var old = p.Module as IPEPlugin;
-        string menu = old != null ? old.Option.RegisterMenuText : ((IPXCPlugin)p.Module).MenuText;
-        return new object[] { p.Name, menu, p.Version, p.Description, p.AssemblyPath, p.ClassName };
+        return new object[] { p.Name, Caption(p), p.Version, p.Description, p.AssemblyPath, p.ClassName };
     }
 
     static int Count(string what) { return int.Parse(Link.Ask("count", what)[0]); }
@@ -1498,8 +1508,15 @@ static class Program
         return form;
     }
 
+    /// Открыть файл вместо модели; вернуться, когда дальше уже новая. Вышло ли — ответ, а сбой чтения — исключение.
+    static bool Open(string path)
+    {
+        // Новый вид открывает сам и может сначала спросить о несохранённом.
+        return Link.Ask("open", path).Length == 0 || Bring(path, "open");
+    }
+
     /// Открыть файл или добавить его к модели. Как и старый редактор, сначала спросить плагины импорта.
-    static void Bring(string path, string how)
+    static bool Bring(string path, string how)
     {
         string end = Path.GetExtension(path).ToLowerInvariant();
         var plugin = Of("import").FirstOrDefault(p => end != "" && p.Ext.ToLowerInvariant().TrimStart('*') == end);
@@ -1510,7 +1527,7 @@ static class Program
             if (pmx == null) throw new InvalidDataException(path);
             read = Save("bring-*.pmx", to => { using (var file = File.Create(to)) pmx.ToStream(file); });
         }
-        Link.Ask("bring", how, path, read);
+        return Link.Ask("bring", how, path, read)[0] == "1";
     }
 
     /// Вопрос к дочернему окну; в новом виде такого окна нет, и ответа — тоже.
@@ -1623,13 +1640,14 @@ static class Program
     {
         var pmx = Table();
         pmx["get_CurrentPath"] = a => Link.Ask("path")[0];
+        pmx["set_CurrentPath"] = a => { Link.Ask("path", (string)a[0]); return null; };
         pmx["GetCurrentState"] = a => Model.Current();
         pmx["Update"] = Model.Update;
         pmx["LockUndo"] = a => { Model.Lock(true); return null; };
         pmx["UnlockUndo"] = a => { Model.Lock(false); return null; };
 
         var pmd = Table();
-        foreach (string same in new[] { "get_CurrentPath", "LockUndo", "UnlockUndo" }) pmd[same] = pmx[same];
+        foreach (string same in new[] { "get_CurrentPath", "set_CurrentPath", "LockUndo", "UnlockUndo" }) pmd[same] = pmx[same];
         pmd["GetCurrentState"] = a => Old.From(Model.Current());
         pmd["Update"] = Model.UpdateOld;
         pmd["GetCurrentStateEx"] = a => Linked.Make(new object[] { Old.From(Model.Current()) });
@@ -1713,11 +1731,12 @@ static class Program
         form["get_RedoCount"] = a => Count("redo");
         form["Undo"] = a => { Link.Ask("undo"); return null; };
         form["Redo"] = a => { Link.Ask("redo"); return null; };
-        form["OpenPMXFile"] = form["OpenPMDFile"] = a => { Link.Ask("open", (string)a[0]); return true; };
+        form["OpenPMXFile"] = form["OpenPMDFile"] = a => Open((string)a[0]);
         form["SavePMXFile"] = a => { Link.Ask("copy", "pmx", (string)a[0]); return null; };
         form["SavePMDFile"] = a => { Link.Ask("copy", "pmd", (string)a[0]); return null; };
         form["InitializePMX"] = form["InitializePMD"] = a => { Link.Ask("new"); return null; };
-        form["ImportXFile"] = a => { Bring((string)a[0], "open"); return true; };
+        // Здесь плагинов импорта редактор не спрашивал.
+        form["ImportXFile"] = a => Link.Ask("bring", "open", (string)a[0], "")[0] == "1";
         form["AppendPMDFile"] = form["AppendXFile"] = a => { Bring((string)a[0], "add"); return true; };
         form["Close"] = a => { Link.Ask("close"); return null; };
         form["SaveMaterialName"] = nothing;
@@ -1772,11 +1791,13 @@ static class Program
         pmxView["get_IsShaderMode"] = a => true;
         Player(pmxView);
         Func<string, V3> spot = what => { var v = Link.Floats(Link.Ask("camera", what)[0]); return new V3(v[0], v[1], v[2]); };
-        pmxView["get_CameraRotateCenter"] = pmxView["get_CameraTarget"] = a => spot("target");
+        pmxView["get_CameraRotateCenter"] = a => spot("pivot");
+        pmxView["get_CameraTarget"] = a => spot("target");
         pmxView["get_CameraPosition"] = a => spot("position");
         pmxView["get_CameraUpVector"] = a => spot("up");
         Func<IPEVector3, string> words = v => string.Join(",", new[] { v.X, v.Y, v.Z }.Select(Link.Text));
-        pmxView["set_CameraRotateCenter"] = pmxView["set_CameraTarget"] = a => { Link.Ask("look", words((IPEVector3)a[0])); return null; };
+        pmxView["set_CameraRotateCenter"] = a => { Link.Ask("pivot", words((IPEVector3)a[0])); return null; };
+        pmxView["set_CameraTarget"] = a => { Link.Ask("look", words((IPEVector3)a[0])); return null; };
         pmxView["SetCameraView"] = a => { Link.Ask("look", string.Join(",", a.Cast<IPEVector3>().Select(words))); return null; };
         pmxView["set_CameraPosition"] = a => { Link.Ask("eye", words((IPEVector3)a[0])); return null; };
         pmxView["set_CameraUpVector"] = a => { Link.Ask("up", words((IPEVector3)a[0])); return null; };
@@ -1841,7 +1862,7 @@ static class Program
         system["GetCPluginInfo"] = a => Of("cplugin").ElementAtOrDefault((int)a[0]);
         system["RunPlugin"] = a => { Run(Of("plugin")[(int)a[0]]); return null; };
         system["RunCPlugin"] = a => { Run(Of("cplugin")[(int)a[0]]); return null; };
-        system["FindRegisteredPluginsFromMenuText"] = a => Find("plugin", (string)a[0], a.Length < 2 || (bool)a[1]);
+        system["FindRegisteredPluginsFromMenuText"] = a => FindOld((string)a[0], a.Length < 2 || (bool)a[1]);
         system["GetCPluginRunArgsClone"] = a => new RunCArgs { ModulePath = a.Length > 0 ? (string)a[0] : "", Connector = view };
         system["SetShareObject"] = a => { if (a[0] == null || a[1] == null || shared.ContainsKey((string)a[0])) return false; shared.Add((string)a[0], a[1]); return true; };
         system["GetShareObject"] = a => { object v; shared.TryGetValue((string)a[0], out v); if (a.Length > 1 && (bool)a[1]) shared.Remove((string)a[0]); return v; };

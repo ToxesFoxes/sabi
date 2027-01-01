@@ -20,6 +20,9 @@ const MENU: [&str; 8] = ["Открыть|O", "", "Сохранить как…|A
 pub(in crate::app) struct Look {
     page: usize,
     shadow: bool,
+    /// Отладочная кнопка «ShadowMap» видна, и карта теней показана.
+    map_button: bool,
+    pub map: bool,
     /// Набранное в полях окна, но ещё не принятое клавишей Enter.
     drafts: Drafts,
 }
@@ -28,22 +31,49 @@ pub(in crate::app) struct Look {
 struct Drafts(BTreeMap<String, Draft>);
 
 impl Drafts {
-    /// Поле с числом. Как в PMX Editor, действует только Enter.
+    /// Текст поля. Как в PMX Editor, действует только Enter.
+    fn typed(&mut self, f: &mut Form<'_>, name: &str, at: (f32, f32, f32), text: &str) -> Option<String> {
+        f.waiting(name, at, text, self.0.entry(name.to_owned()).or_default())
+    }
+
+    /// Поле с числом: не число ничего не меняет.
     fn num(&mut self, f: &mut Form<'_>, name: &str, at: (f32, f32, f32), text: &str) -> Option<f32> {
-        let typed = f.waiting(name, at, text, self.0.entry(name.to_owned()).or_default())?;
-        parsed(&typed)
+        parsed(&self.typed(f, name, at, text)?)
     }
 
     /// Забыть набранное, даже если поле ещё под клавишами. Возвращает то, что в нём было.
-    fn forget(&mut self, f: &Form<'_>, name: &str) -> Option<f32> {
+    fn take(&mut self, f: &Form<'_>, name: &str) -> Option<String> {
         let id = sabi_ui::classic::own(f.c.ui.ctx(), ("поле", name));
         f.c.ui.data_mut(|d| d.remove::<String>(id));
-        parsed(&self.0.remove(name)??.text)
+        Some(self.0.remove(name)??.text)
+    }
+
+    /// То же, но нужно число.
+    fn forget(&mut self, f: &Form<'_>, name: &str) -> Option<f32> {
+        parsed(&self.take(f, name)?)
     }
 }
 
 fn parsed(text: &str) -> Option<f32> {
     text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
+}
+
+/// Названия всех полей окна «Параметры тени».
+fn shadow_fields() -> [String; 8] {
+    let [x, y, z] = ["x:", "y:", "z:"].map(shadow_center);
+    let others =
+        [t!("Порог видимости"), t!("Сила размытия"), t!("Сила собственной тени"), t!("Сила падающей тени"), t!("Размер области тени")];
+    let [margin, spread, own, floor, range] = others.map(str::to_owned);
+    [margin, spread, own, floor, x, y, z, range]
+}
+
+fn shadow_center(axis: &str) -> String {
+    format!("{} {axis}", t!("Центр тени"))
+}
+
+/// Часть полей PMX Editor вместо того, что не число, ставит ноль.
+fn or_zero(text: &str) -> f32 {
+    parsed(text).unwrap_or(0.0)
 }
 
 impl App {
@@ -100,8 +130,13 @@ impl App {
         }
         let mut open = true;
         let mut next = self.settings.show().old.shadow;
+        let Look { map_button, map, drafts, .. } = &mut self.form.look;
         let s = &mut next;
         tool(ctx, t!("Параметры тени"), vec2(264.0, 309.0), &mut open, |f| {
+            // Внутри главного окна клавиша — этого окна, пока над ним мышь.
+            let ui = &f.c.ui;
+            let keys = crate::pane::is_apart(ui.ctx()) || ui.ui_contains_pointer();
+            *map_button ^= keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F12));
             f.label(17.0, 15.0, 88.0, t!("Размер:"));
             let names = SHADOW_SIZES.map(|n| format!("{n}x{n}"));
             let now = SHADOW_SIZES.iter().position(|n| *n == s.size);
@@ -112,7 +147,7 @@ impl App {
                 s.blur ^= true;
             }
             f.label(110.0, 45.0, 76.0, t!("Порог видим :"));
-            if let Some(v) = f.num(t!("Порог видимости"), 188.0, 42.0, 47.0, s.margin * 1000.0) {
+            if let Some(v) = drafts.num(f, t!("Порог видимости"), (188.0, 42.0, 47.0), &rounded(s.margin * 1000.0, 0, 4)) {
                 s.margin = v * 0.001;
             }
             f.group(10.0, 67.0, 242.0, 129.0, t!("Тёмная сила^^"));
@@ -127,13 +162,18 @@ impl App {
                     let step = most * 0.01;
                     *value = (v / step).round() * step;
                 }
-                if let Some(v) = f.num_as(name, 188.0, y, 47.0, text(*value)) {
+                if let Some(v) = drafts.num(f, name, (188.0, y, 47.0), &text(*value)) {
                     *value = v;
                 }
             }
             if f.press(163.0, 164.0, 79.0, 23.0, t!("Сброс")) {
                 let usual = OldShadow::default();
                 (s.spread, s.own, s.floor) = (usual.spread, usual.own, usual.floor);
+                // Окно при этом заполняется заново: набранное пропадает во всех полях.
+                shadow_fields().iter().for_each(|name| drop(drafts.take(f, name)));
+            }
+            if *map_button && f.press(20.0, 164.0, 73.0, 23.0, "ShadowMap") {
+                *map ^= true;
             }
             f.group(10.0, 202.0, 242.0, 95.0, t!("Область действия"));
             for (x, w, title, manual) in [(25.0, 82.0, t!("Выбрать"), true), (110.0, 130.0, t!("Автоматически"), false)]
@@ -144,15 +184,29 @@ impl App {
             }
             f.when(s.manual, |f| {
                 f.label(25.0, 248.0, 39.0, t!("Центр:"));
-                for (n, (x, axis)) in [(78.0, "x:"), (134.0, "y:"), (188.0, "z:")].into_iter().enumerate() {
+                f.label(25.0, 273.0, 45.0, t!("Диап:"));
+                let [x, y, z] = &mut s.middle;
+                let mut fields = [
+                    (shadow_center("x:"), (78.0, 245.0, 33.0), x),
+                    (shadow_center("y:"), (134.0, 245.0, 33.0), y),
+                    (shadow_center("z:"), (188.0, 245.0, 33.0), z),
+                    (t!("Размер области тени").to_owned(), (71.0, 270.0, 48.0), &mut s.range),
+                ];
+                for ((x, ..), axis) in fields.iter().map(|field| field.1).zip(["x:", "y:", "z:"]) {
                     f.label(x - 14.0, 248.0, 13.0, axis);
-                    if let Some(v) = f.num(&format!("{} {axis}", t!("Центр тени")), x, 245.0, 33.0, s.middle[n]) {
-                        s.middle[n] = v;
+                }
+                let mut entered = false;
+                for (name, at, value) in &mut fields {
+                    if let Some(text) = drafts.typed(f, name, *at, &rounded(**value, 0, 4)) {
+                        **value = or_zero(&text);
+                        entered = true;
                     }
                 }
-                f.label(25.0, 273.0, 45.0, t!("Диап:"));
-                if let Some(v) = f.num(t!("Размер области тени"), 71.0, 270.0, 48.0, s.range) {
-                    s.range = v;
+                // Enter в любом из четырёх полей берёт набранное и в остальных.
+                for (name, _, value) in fields.iter_mut().filter(|_| entered) {
+                    if let Some(text) = drafts.take(f, name) {
+                        **value = or_zero(&text);
+                    }
                 }
             });
         });
@@ -454,14 +508,18 @@ impl App {
                 }
             });
             f.label(15.0, 214.0, 53.0, t!("Размер:"));
-            if let Some(v) = f.num(t!("Радиус круга"), 70.0, 211.0, 66.0, self.view.radius) {
-                self.view.radius = v.round().max(1.0);
+            let (drafts, name) = (&mut self.form.look.drafts, t!("Радиус круга"));
+            // Дробный радиус PMX Editor не принимает.
+            let typed = drafts.typed(f, name, (70.0, 211.0, 66.0), &number(self.view.radius));
+            if let Some(v) = typed.and_then(|text| text.trim().parse::<i32>().ok()) {
+                self.view.radius = v.max(1) as f32;
             }
             const SIZES: [f32; 7] = [5.0, 10.0, 15.0, 20.0, 50.0, 100.0, 200.0];
             let sizes = SIZES.map(|s| s.to_string());
             let now = SIZES.iter().position(|s| *s == self.view.radius);
             if let Some(n) = f.combo(t!("Готовые радиусы"), 136.0, 211.0, 18.0, &sizes, now) {
                 self.view.radius = SIZES[n];
+                drafts.forget(f, name);
             }
             f.group(10.0, 267.0, 167.0, 123.0, t!("Операция обработки"));
             f.when(free, |f| {
@@ -490,32 +548,41 @@ impl App {
 
 fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     f.group(12.0, 53.0, 211.0, 106.0, t!("Вершины и Нормали"));
+    let zero = |text: &str| Some(or_zero(text));
+    let veil = |v: f32| (v.clamp(0.0, 1.0) * 255.0).trunc() / 255.0;
     // Подпись, по правой кнопке на которой возвращается `usual`, и само поле.
-    let mut field = |f: &mut Form<'_>, (x, y, w): (f32, f32, f32), title: &str, name: &str, at: (f32, f32), text: &str, usual: f32| {
+    let mut field = |f: &mut Form<'_>,
+                     (x, y, w): (f32, f32, f32),
+                     title: &str,
+                     name: &str,
+                     at: (f32, f32),
+                     text: &str,
+                     usual: f32,
+                     read: fn(&str) -> Option<f32>| {
         let back = f.reset_label(x, y, w, title);
         if back {
             drafts.forget(f, name);
         }
-        drafts.num(f, name, (at.0, at.1, 37.0), text).or(back.then_some(usual))
+        drafts.typed(f, name, (at.0, at.1, 37.0), text).and_then(|typed| read(&typed)).or(back.then_some(usual))
     };
     let text = rounded(d.dot_size, 1, 6);
-    if let Some(v) = field(f, (17.0, 75.0, 58.0), t!("Размер:"), t!("Размер точек"), (78.0, 72.0), &text, 5.0) {
+    if let Some(v) = field(f, (17.0, 75.0, 58.0), t!("Размер:"), t!("Размер точек"), (78.0, 72.0), &text, 5.0, zero) {
         (d.dot_size, d.mark_size) = (v, v);
     }
     let text = rounded(d.normal_length, 1, 6);
-    if let Some(v) = field(f, (122.0, 75.0, 52.0), t!("Длина:"), t!("Длина нормалей"), (176.0, 72.0), &text, 0.2) {
+    if let Some(v) = field(f, (122.0, 75.0, 52.0), t!("Длина:"), t!("Длина нормалей"), (176.0, 72.0), &text, 0.2, zero) {
         d.normal_length = v;
     }
     f.group(12.0, 165.0, 211.0, 110.0, t!("Каркас и Привязки"));
     let text = rounded(d.old.joint_size, 1, 6);
-    if let Some(v) = field(f, (116.0, 217.0, 62.0), t!("Привязки:"), t!("Размер привязок"), (178.0, 214.0), &text, 0.3)
+    if let Some(v) = field(f, (116.0, 217.0, 62.0), t!("Привязки:"), t!("Размер привязок"), (178.0, 214.0), &text, 0.3, parsed)
     {
         d.old.joint_size = v;
     }
     f.group(12.0, 281.0, 211.0, 80.0, t!("Другое"));
     let (text, name) = (format!("{:.2}", d.old.face_alpha), t!("Непрозрачность выбранных полигонов"));
-    if let Some(v) = field(f, (25.0, 333.0, 45.0), t!("Прозр:"), name, (72.0, 330.0), &text, 0.92) {
-        d.old.face_alpha = (v.clamp(0.0, 1.0) * 255.0).trunc() / 255.0;
+    if let Some(v) = field(f, (25.0, 333.0, 45.0), t!("Прозр:"), name, (72.0, 330.0), &text, 0.92, zero) {
+        d.old.face_alpha = veil(v);
     }
     // «Ось» по ошибке PMX Editor возвращает размер привязок, а не длину осей.
     if f.reset_label(117.0, 188.0, 55.0, t!("Ось:")) {
@@ -525,6 +592,7 @@ fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     if let Some(v) = drafts.num(f, t!("Длина осей каркаса"), (178.0, 185.0, 37.0), &number(d.old.body_axes)) {
         d.old.body_axes = v;
     }
+    let (alpha_text, face) = (format!("{:.2}", d.old.face_alpha), d.old.face_color);
     let old = &mut d.old;
     let [body, moving, _, chosen_body] = &mut old.body_colors;
     for (x, y, title, name, color) in [
@@ -542,6 +610,10 @@ fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     ] {
         f.label(x, y + 6.0, 55.0, title);
         f.paint(name, if x < 100.0 { 72.0 } else { 172.0 }, y, 41.0, 25.0, color);
+    }
+    // Новый цвет полигонов забирает и непрозрачность — такой, какой она сейчас набрана в поле.
+    if d.old.face_color != face {
+        d.old.face_alpha = veil(or_zero(&drafts.take(f, t!("Непрозрачность выбранных полигонов")).unwrap_or(alpha_text)));
     }
     // Подпись у этого цвета в PMX Editor перепутана: он — для вершин без веса.
     let title = t!("Вершины с весом");

@@ -202,11 +202,24 @@ impl GuestEvent {
 }
 
 /// Что было с моделью в прошлый раз, чтобы сообщить плагинам об изменениях.
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Seen {
     revision: u64,
-    vertices: u64,
+    /// По этому видно, что выбор вершин и граней пора сравнить.
+    choice: (u64, bool),
+    vertices: Vec<usize>,
+    faces: Vec<usize>,
     objects: [Vec<usize>; 3],
+    anchors: BTreeSet<(usize, usize)>,
+}
+
+impl Seen {
+    /// Чей выбор сменился: плагины знают вершины, грани, кости, тела, соединения и точки анкеров по этим числам.
+    fn chosen_since(&self, old: &Seen) -> impl Iterator<Item = u32> + use<> {
+        let [bones, bodies, joints] = [0, 1, 2].map(|n| self.objects[n] != old.objects[n]);
+        let changed = [self.vertices != old.vertices, self.faces != old.faces, bones, bodies, joints, self.anchors != old.anchors];
+        [1, 2, 4, 8, 16, 32].into_iter().zip(changed).filter(|(_, changed)| *changed).map(|(flag, _)| flag)
+    }
 }
 
 #[derive(Default)]
@@ -710,7 +723,11 @@ impl App {
         }
         let Some(model) = &self.model else { return };
         let objects = [List::Bones, List::Bodies, List::Joints].map(|list| model.selection.get(list).all());
-        let now = Seen { revision: model.doc.revision(), vertices: model.selection_version, objects };
+        let (revision, choice) = (model.doc.revision(), (model.selection_version, model.faces_follow));
+        let same = self.guests.seen.as_ref().filter(|seen| (seen.revision, seen.choice) == (revision, choice));
+        let (vertices, faces) =
+            same.map_or_else(|| (model.selected_vertices(), model.chosen_faces()), |seen| (seen.vertices.clone(), seen.faces.clone()));
+        let now = Seen { revision, choice, vertices, faces, objects, anchors: self.anchors.chosen.clone() };
         let Some(before) = &self.guests.seen else {
             self.guests.seen = Some(now);
             return;
@@ -718,19 +735,23 @@ impl App {
         if *before == now {
             return;
         }
-        // Плагины знают виды выбранного по этим числам.
-        let kinds = [(1, before.vertices != now.vertices)].into_iter();
-        let kinds = kinds.chain([4, 8, 16].into_iter().zip(before.objects.iter().zip(&now.objects).map(|(a, b)| a != b)));
-        let selected: u32 = kinds.filter(|(_, changed)| *changed).map(|(flag, _)| flag).sum();
+        // О каждом виде — своё событие.
+        let selected = now.chosen_since(before);
         let changed = before.revision != now.revision;
         self.guests.seen = Some(now);
-        if selected != 0 {
-            self.guests.push(GuestEvent::Plain(kind::SELECTED, selected));
+        for flag in selected {
+            self.guests.push(GuestEvent::Plain(kind::SELECTED, flag));
         }
         if changed {
             self.guests.push(GuestEvent::Plain(kind::CHANGED, 0));
         }
         self.send_guest_event();
+    }
+
+    /// События, которые ещё не ушли плагинам, кроме мыши: номер и значение.
+    pub fn plugin_events(&self) -> Vec<(u32, u32)> {
+        let plain = |event: &GuestEvent| if let GuestEvent::Plain(kind, value) = event { Some((*kind, *value)) } else { None };
+        self.guests.queue.iter().filter_map(plain).collect()
     }
 
     pub(super) fn guest_undone(&mut self, redone: bool) {

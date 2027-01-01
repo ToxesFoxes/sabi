@@ -1044,6 +1044,22 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), None, Some(&shadow_layout)],
             immediate_size: 0,
         });
+        let shadow_map_shown = |label, vertex, topology| {
+            pipeline(Spec {
+                label,
+                layout: &floor_shadow_layout,
+                vertex,
+                fragment: "fs_shadow_map",
+                buffers: &[],
+                topology,
+                cull: None,
+                depth_test: false,
+                additive: false,
+                once: false,
+                wipe: false,
+                hollow: false,
+            })
+        };
         let soft = soft::Soft::new(
             device,
             soft::Parts {
@@ -1066,6 +1082,10 @@ impl Renderer {
                     wipe: false,
                     hollow: false,
                 }),
+                map: [
+                    shadow_map_shown("карта теней на экране", "vs_shadow_map", triangles),
+                    shadow_map_shown("карта теней на экране, рёбра", "vs_shadow_map_wire", wgpu::PrimitiveTopology::LineList),
+                ],
             },
         );
         let grid = Lines::new(device, &grid_lines());
@@ -1647,8 +1667,9 @@ impl Renderer {
 
         // Тень прежнего редактора ложится иначе: через картинку «где тень».
         let own_look = settings.classic.and_then(|c| c.shadow);
+        let map_shown = settings.classic.filter(|c| c.shadow_map && own_look.is_some() && model.is_some() && target.mask.is_some());
         let group = match (own_look, model) {
-            (Some(look), Some(model)) if shadowed || settings.ground_shadow => {
+            (Some(look), Some(model)) if shadowed || settings.ground_shadow || map_shown.is_some() => {
                 self.mark_shadow(encoder, target, model, &parts, &look, shadowed)
             }
             _ => None,
@@ -1729,6 +1750,13 @@ impl Renderer {
             let behind = settings.classic.is_some_and(|c| c.grid_behind);
             pass.set_pipeline(if behind { &self.lines_overlay } else { &self.lines });
             settings.classic.map_or(&self.grid, |c| &self.old_grids[c.plane as usize]).draw(&mut pass);
+        }
+
+        if let Some(classic) = map_shown.filter(|_| own_surface) {
+            let wire = classic.colored_wire || (settings.hide_surface && !settings.show_heat);
+            pass.set_pipeline(&self.soft.map[usize::from(wire)]);
+            pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+            pass.draw(0..if wire { 10 } else { 6 }, 0..1);
         }
 
         let Some(model) = model else { return };

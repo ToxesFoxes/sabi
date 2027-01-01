@@ -487,6 +487,14 @@ fn typed_display_numbers_have_the_old_limits() {
         enter(h, "Размер точек", text);
         assert_eq!(row(h, "PointSize"), left, "{text}");
     }
+    // Вместо того, что не число, эти три поля берут ноль, а остальные ничего не меняют.
+    enter(h, "Размер привязок", "2");
+    for name in ["Размер точек", "Длина нормалей", "Размер привязок", "Непрозрачность выбранных полигонов"]
+    {
+        enter(h, name, "нет");
+    }
+    let alpha = |h: &Harness<'_, App>| row(h, "FaceSColor").parse::<i32>().unwrap().to_be_bytes()[0];
+    assert_eq!((row(h, "PointSize"), row(h, "NormalLength"), row(h, "JointSize"), alpha(h)), ("0".into(), "0".into(), "2".into(), 0));
 }
 
 /// «Вес кости» оставляет и вершины, которые держатся за кость с нулевым весом.
@@ -556,4 +564,177 @@ fn the_circle_has_a_small_cross() {
     let left: Vec<i32> = (-8..0).filter(|x| red(*x, 0)).collect();
     let above: Vec<i32> = (-8..0).filter(|y| red(0, *y)).collect();
     assert_eq!((left, above), (vec![-2, -1], vec![-2, -1]));
+}
+
+/// Цвета весов берутся из файла, а цвет выбранной привязки PMX Editor туда пишет, но обратно не читает.
+#[test]
+fn the_colours_of_weights_come_from_the_file() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let mut place = [0.0; 3];
+    let fixture = Fixture::with("показ-цвета-весов", |p| {
+        p.vertices[1].skinning = pmx::Skinning::Bdef1 { bone: 1 };
+        place = p.vertices[1].position;
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let joint = row(h, "JointSColor");
+    h.state_mut().select(pmx_doc::ops::List::Bones, Some(1));
+    let green = i32::from_be_bytes([255, 0, 200, 0]).to_string();
+    put(
+        h,
+        &[
+            ("WeightMapColorHigh", &green),
+            ("WeightMapColorLow", "-65281"),
+            ("JointSColor", "-1"),
+            ("WeightMapEnable", "true"),
+            ("ShowVertex", "true"),
+            ("PointSize", "15"),
+            ("ShowBone", "false"),
+            ("ShowAxis", "false"),
+        ],
+    );
+    assert_eq!((row(h, "WeightMapColorHigh"), row(h, "WeightMapColorLow")), (green, "-65281".into()));
+    assert_eq!(row(h, "JointSColor"), joint);
+    let spot = at(h, place).round();
+    shot(h, "показ-цвета-весов");
+    let [r, g, b, _] = h.render().unwrap().get_pixel(spot.x as u32, spot.y as u32).0;
+    assert!(r < 30 && g > 170 && b < 30, "{:?}", [r, g, b]);
+}
+
+/// «Параметры тени» слушаются только Enter; поля области он забирает все разом.
+#[test]
+fn shadow_numbers_wait_for_enter() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("тень-числа");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры отображения…");
+    page(h, 3);
+    click(h, "Настр");
+    let names = ["Порог видимости", "Сила размытия", "Сила собственной тени", "Сила падающей тени"];
+    let before = names.map(|name| typed(h, name));
+    for name in names {
+        enter(h, name, "нет");
+        assert_eq!(typed(h, name), before[names.iter().position(|n| *n == name).unwrap()], "{name}");
+        fill(h, name, "0.7");
+    }
+    h.get_all_by_role_and_label(Role::RadioButton, "Выбрать").last().unwrap().click();
+    h.run();
+    assert_eq!(typed(h, "Сила размытия"), "0.7", "набранное остаётся в поле");
+    press(h, Role::Button, "Сброс");
+    assert_eq!(names.map(|name| typed(h, name)), before, "без Enter число не действовало");
+    fill(h, "Центр тени x:", "3");
+    fill(h, "Центр тени z:", "нет");
+    press(h, Role::Button, "Сброс");
+    assert_eq!((typed(h, "Центр тени x:"), typed(h, "Центр тени z:")), ("0".into(), "5".into()));
+    fill(h, "Центр тени x:", "3");
+    fill(h, "Центр тени z:", "нет");
+    enter(h, "Размер области тени", "40");
+    press(h, Role::Button, "Сброс");
+    let area = ["Центр тени x:", "Центр тени y:", "Центр тени z:", "Размер области тени"].map(|name| typed(h, name));
+    assert_eq!(area, ["3", "5", "0", "40"]);
+}
+
+/// Радиус круга берётся по Enter и только целый; готовый действует сразу.
+#[test]
+fn the_circle_takes_whole_radii_by_enter() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("радиус-числа");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Параметры выбора…");
+    for (text, left) in [("35", "35"), ("12.5", "35"), ("нет", "35")] {
+        enter(h, "Радиус круга", text);
+        assert_eq!(typed(h, "Радиус круга"), left, "{text}");
+    }
+    fill(h, "Радиус круга", "70");
+    click(h, "○ Круг");
+    assert_eq!(typed(h, "Радиус круга"), "70");
+    h.get_by_role_and_label(Role::ComboBox, "Готовые радиусы").click();
+    h.run();
+    press(h, Role::Button, "50");
+    assert_eq!(typed(h, "Радиус круга"), "50");
+}
+
+/// Ctrl+F12 в «Параметрах тени» открывает отладочную кнопку: она показывает карту теней за моделью.
+#[test]
+fn the_shadow_map_has_a_hidden_button() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("тень-карта");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    put(h, &[("ShowBone", "false"), ("ShowAxis", "false")]);
+    run(h, "Параметры отображения…");
+    page(h, 3);
+    click(h, "Настр");
+    let seen = |h: &Harness<'_, App>| h.query_by_role_and_label(Role::Button, "ShadowMap").is_some();
+    assert!(!seen(h));
+    let over = h.get_by_role_and_label(Role::Button, "Сброс").rect().center();
+    let toggle = |h: &mut Harness<'_, App>| {
+        h.hover_at(over);
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F12);
+        h.run();
+    };
+    toggle(h);
+    assert!(seen(h));
+    // Карта с белым фоном не видна, а с чёрным занимает правую верхнюю четверть вида.
+    put(h, &[("BackColor", "-16777216")]);
+    let white = |h: &mut Harness<'_, App>| {
+        let image = h.render().unwrap();
+        // Камера прежнего вида смотрит сюда: это середина вида.
+        let middle = at(h, [0.0, 10.0, 0.0]);
+        let quarter = |x: f32, y: f32| {
+            let p = image.get_pixel((middle.x + x) as u32, (middle.y + y) as u32).0;
+            p[0] > 200 && p[1] > 200 && p[2] > 200
+        };
+        [quarter(200.0, -200.0), quarter(8.0, -200.0), quarter(-8.0, -200.0), quarter(200.0, 8.0)]
+    };
+    assert_eq!(white(h), [false; 4]);
+    press(h, Role::Button, "ShadowMap");
+    shot(h, "тень-карта");
+    assert_eq!(white(h), [true, true, false, false]);
+    put(h, &[("ShowState", "2")]);
+    shot(h, "тень-карта-сетка");
+    assert_eq!(white(h), [false; 4], "в сетке от карты остаются рёбра");
+    // После раскрасок карта сама выключается.
+    put(h, &[("ShowState", "5")]);
+    put(h, &[("ShowState", "0")]);
+    assert_eq!(white(h), [false; 4]);
+    toggle(h);
+    assert!(!seen(h));
+}
+
+/// Стандартные «Параметры эффекта» лежат в `ViewSetting/fx.xml`, и при запуске берутся оттуда.
+#[test]
+fn the_usual_effect_is_kept_in_its_file() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("эффект-стандартный");
+    let (first, second) = (fixture.dir.join("первый.fx"), fixture.dir.join("второй.fx"));
+    fs::write(&first, "это не эффект").unwrap();
+    fs::write(&second, "это не эффект").unwrap();
+    let info = |path: &Path| pmx_app::FxInfo { enable: false, watch: false, edge: true, path: Some(path.to_owned()) };
+    let taken = fixture.dir.join("взятый.xml");
+    fs::write(&taken, info(&first).to_xml()).unwrap();
+    let settings = fixture.dir.join("settings.json");
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Эффекты (.fx)…");
+    h.state_mut().load_fx(&taken);
+    h.run();
+    press(h, Role::Button, "Эффект: Файл");
+    press(h, Role::Button, "Сохранить по умолчанию");
+    press(h, Role::Button, "Да");
+    let file = fixture.dir.join("ViewSetting").join("fx.xml");
+    assert_eq!(fs::read_to_string(&file).unwrap(), info(&first).to_xml());
+    drop(harness);
+    fs::write(&file, info(&second).to_xml()).unwrap();
+    let mut harness = open_with_settings(&fixture.path, &settings);
+    run(&mut harness, "Эффекты (.fx)…");
+    assert!(typed(&harness, "Файл эффекта").ends_with("второй.fx"), "{}", typed(&harness, "Файл эффекта"));
 }

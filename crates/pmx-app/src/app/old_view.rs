@@ -979,8 +979,11 @@ impl App {
         let paint = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
         let bone = key.bones.first().map_or(-1, |b| *b as i32);
         let weight = |i: usize| match pmx_doc::weights::bound(&vertices[i].skinning, bone) {
-            // От синего к красному; вершина может быть привязана к кости и с нулевым весом.
-            Some(weight) => [weight.clamp(0.0, 1.0), 0.0, 1.0 - weight.clamp(0.0, 1.0)],
+            // Обычно от синего к красному; вершина может быть привязана к кости и с нулевым весом.
+            Some(weight) => {
+                let [light, full] = show.old.weight_ends.map(Vec3::from);
+                light.lerp(full, weight.clamp(0.0, 1.0)).into()
+            }
             None => show.old.none_color,
         };
         let seen: Vec<usize> = (0..positions.len()).filter(|i| shown(*i)).collect();
@@ -1345,7 +1348,15 @@ impl App {
             grid_behind: show.old.grid_behind,
             ambient: show.old.ambient,
             shadow: Some(self.old_shadow()),
+            shadow_map: self.form.look.map && (show.ground_shadow || show.self_shadow) && show.old.mode.has_shadow_map(),
             volumes: self.anchors.show,
+        }
+    }
+
+    /// После кадра в этих режимах PMX Editor забывает, что карту теней просили показать.
+    pub(super) fn forget_shadow_map(&mut self) {
+        if matches!(self.settings.show().old.mode, OldMode::SolidWire | OldMode::Weight | OldMode::WeightType | OldMode::Uv) {
+            self.form.look.map = false;
         }
     }
 

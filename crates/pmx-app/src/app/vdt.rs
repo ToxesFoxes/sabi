@@ -8,6 +8,8 @@ const FOLDER: &str = "ViewSetting";
 const TRANSFORM_FILE: &str = "_TransView.vdt";
 /// Стандартные параметры главного 3D-окна в папке самого PMX Editor.
 const MAIN_FILE: &str = "_PmxView.vdt";
+/// Стандартные «Параметры эффекта».
+const EFFECT_FILE: &str = "fx.xml";
 
 /// Сглаживание: в одну точку на пиксель, в две, в четыре и так далее.
 const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
@@ -114,6 +116,29 @@ impl App {
         std::fs::read_to_string(form::kinds::beside(FOLDER)?.join(MAIN_FILE)).ok()
     }
 
+    /// «Сохранить» окна «Параметры эффекта»: PMX Editor держит их в файле рядом с параметрами отображения.
+    pub(super) fn keep_effect(&mut self) {
+        let info = self.fx_info();
+        let Some(folder) = &self.data_folder else {
+            self.settings.old_effect = Some(info);
+            return;
+        };
+        self.write_look(&folder.join(FOLDER).join(EFFECT_FILE), &info.to_xml());
+        // В настройках программы они лежали раньше.
+        if self.settings.old_effect.take().is_some() {
+            self.store_settings();
+        }
+    }
+
+    /// Эти стандартные параметры: сохранённые здесь, а иначе лежащие в `_data/ViewSetting` рядом с программой.
+    pub(super) fn usual_effect(&self) -> Option<FxInfo> {
+        let read = |folder: PathBuf| std::fs::read_to_string(folder.join(EFFECT_FILE)).ok();
+        if let Some(text) = self.data_folder.as_ref().and_then(|folder| read(folder.join(FOLDER))) {
+            return FxInfo::from_xml(&text);
+        }
+        self.settings.old_effect.clone().or_else(|| FxInfo::from_xml(&read(form::kinds::beside(FOLDER)?)?))
+    }
+
     /// Папка файлов с параметрами отображения, если она уже есть.
     pub(super) fn look_folder(&self) -> Option<PathBuf> {
         self.data_folder.as_ref().map(|folder| folder.join(FOLDER)).filter(|folder| folder.is_dir())
@@ -132,6 +157,7 @@ impl App {
         let old = &show.old;
         let mode = MODES.iter().position(|mode| *mode == old.mode).unwrap_or(0);
         let [still, moving, both, chosen] = old.body_colors.map(argb);
+        let [light, full] = old.weight_ends;
         written(&[
             ("BackColor", argb(show.background.unwrap_or([1.0; 3])).to_string()),
             ("AmbientColor", argb(old.ambient).to_string()),
@@ -152,8 +178,8 @@ impl App {
             ("WeightMapEnable", old.weight_colors.to_string()),
             ("WeightMapVertex", old.weighted_only.to_string()),
             ("WeightMapOutColor", argb(old.none_color).to_string()),
-            ("WeightMapColorHigh", argb([1.0, 0.0, 0.0]).to_string()),
-            ("WeightMapColorLow", argb([0.0, 0.0, 1.0]).to_string()),
+            ("WeightMapColorHigh", argb(full).to_string()),
+            ("WeightMapColorLow", argb(light).to_string()),
             ("FrontVertex", self.vertex_tools.facing_only.to_string()),
             ("FrontVertexOnFace", old.front_by_face.to_string()),
             ("ViewSize", "1".to_owned()),
@@ -227,6 +253,7 @@ impl App {
         old.weight_colors = tags.flag("WeightMapEnable", false);
         old.weighted_only = tags.flag("WeightMapVertex", false);
         old.none_color = color("WeightMapOutColor", usual.none_color);
+        old.weight_ends = [("WeightMapColorLow", 0), ("WeightMapColorHigh", 1)].map(|(name, at)| color(name, usual.weight_ends[at]));
         old.front_by_face = tags.flag("FrontVertexOnFace", true);
         let far = tags.num("ZFar", 100_000.0) * if flat && auto { 100.0 } else { 1.0 };
         (old.depth, old.auto_depth) = ([tags.num("ZNear", 1.0), far], auto);
@@ -245,7 +272,7 @@ impl App {
             old.body_colors[at] = color(name, usual.body_colors[at]);
         }
         old.body_axes = tags.num("BodyAxisSize", usual.body_axes);
-        old.joint_color = color("JointSColor", usual.joint_color);
+        // `JointSColor` PMX Editor в файл пишет, а обратно не читает: цвет остаётся, каким был.
         old.joint_size = tags.num("JointSize", usual.joint_size);
         old.toon = tags.whole("ToonMode", 1).clamp(0, 2) as u8;
         old.sphere = tags.flag("Sphere", true);

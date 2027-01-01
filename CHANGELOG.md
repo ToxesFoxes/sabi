@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Plugins of PMX Editor in the legacy look: opening a file is immediate and answers whether it worked, the path of the model and the centre of camera rotation can be set, each kind of selection is reported by its own event, and plugins are found by menu text as in PMX Editor.
+- Legacy look: the numbers of "Shadow settings" and the circle radius act only on Enter, and the point size, the normal length and the opacity of chosen faces take 0 for what is not a number, as in PMX Editor. Ctrl+F12 in "Shadow settings" shows its hidden "ShadowMap" button.
+- Legacy look: weight colours are read from `.vdt` files, and the standard effect settings are kept in `ViewSetting/fx.xml`. In "Load external plugins" the "..." button no longer writes the chosen file into the path field.
 - Legacy look: weights of a removed bone go to the bone before it in the list, as in PMX Editor.
 - Legacy look: a new model has the centre bone in its "Root" frame. Saving as PMX 2.0 names everything that is replaced or left out and then really writes a 2.0 file, or switches to 2.1 if you refuse. A damaged PMX file can be opened as far as it can be read, after a question.
 - Legacy look: "Show selection" copies the choice of the 3D window to every list and shows the first number. Ctrl+C and Ctrl+V act on rows only when the list was clicked last. Messages have the titles and signs of PMX Editor.

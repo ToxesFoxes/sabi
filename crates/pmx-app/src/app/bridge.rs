@@ -500,7 +500,18 @@ impl App {
             }
             "player" => return self.player_words(&words[1..], ctx),
             "window" => return self.window_words(word(1), word(2), words.get(3).copied(), ctx),
-            "look" => {
+            // Точка, вокруг которой вращают камеру: вид от неё не сдвигается. В новом виде это то, куда он смотрит.
+            "pivot" if self.legacy() => {
+                let [x, y, z] = numbers::<f32>(word(1))[..] else {
+                    return Err(t!("неверное положение камеры").to_owned());
+                };
+                if [x, y, z].iter().any(|v| !v.is_finite()) {
+                    return Err(t!("неверное положение камеры").to_owned());
+                }
+                self.old.turn_about = Vec3::new(x, y, z);
+                return Ok(Vec::new());
+            }
+            "look" | "pivot" => {
                 let v = numbers::<f32>(word(1));
                 if v.iter().any(|x| !x.is_finite()) || !matches!(v.len(), 3 | 9) {
                     return Err(t!("неверное положение камеры").to_owned());
@@ -537,6 +548,8 @@ impl App {
                 return Ok(vec![joined(list.iter().flatten())]);
             }
             "figure" => return figure_file(word(1), &numbers(word(2))),
+            // Старый редактор открывал файл сразу и без вопросов. Сначала его прочитают плагины импорта, поэтому дальше — `bring`.
+            "open" if self.legacy() => return Ok(vec!["bring".to_owned()]),
             "open" => {
                 self.request(Pending::Open(PathBuf::from(word(1))), ctx);
                 return Ok(Vec::new());
@@ -552,10 +565,22 @@ impl App {
                 }
             }
         }
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return Err(t!("Сначала откройте модель").to_owned()) };
         let pmx = model.doc.pmx();
         let list = |name: &str| pmx_script::LISTS.iter().find(|(_, n)| *n == name).map(|(l, _)| *l);
         match word(0) {
+            // «Сохранить» дальше пишет по новому пути, а до первого сохранения с него начинается окно выбора.
+            "path" if legacy => {
+                if let Some(path) = words.get(1).map(PathBuf::from) {
+                    if !path.as_os_str().is_empty() {
+                        model.source.clone_from(&path);
+                        model.fresh = false;
+                    }
+                    model.doc.set_path(Some(path).filter(|p| !p.as_os_str().is_empty()));
+                }
+                Ok(vec![model.file().map(|p| p.display().to_string()).unwrap_or_default()])
+            }
             "path" => Ok(vec![model.doc.path().map(|p| p.display().to_string()).unwrap_or_default()]),
             "state" => {
                 let revision = model.doc.revision();
@@ -672,7 +697,8 @@ impl App {
         let view = self.camera.view();
         let axis = |i: usize| view.row(i).truncate();
         let values = match what {
-            "target" => self.camera.target.to_array().to_vec(),
+            "pivot" if self.legacy() => self.old.turn_about.to_array().to_vec(),
+            "target" | "pivot" => self.camera.target.to_array().to_vec(),
             "position" => self.camera.eye().to_array().to_vec(),
             "up" => axis(1).to_array().to_vec(),
             "axes" => [axis(0), axis(1), axis(2)].iter().flat_map(|a| a.to_array()).collect(),

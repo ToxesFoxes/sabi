@@ -122,6 +122,11 @@ impl OldMode {
     pub fn has_wire(self) -> bool {
         !matches!(self, OldMode::Solid | OldMode::Flat | OldMode::Uva)
     }
+
+    /// Видна ли отладочная карта теней.
+    pub fn has_shadow_map(self) -> bool {
+        matches!(self, OldMode::Solid | OldMode::Flat | OldMode::Wire | OldMode::EdgeWire | OldMode::SolidWire)
+    }
 }
 
 /// То, что показывало только 3D-окно PMX Editor.
@@ -164,6 +169,8 @@ pub struct OldShow {
     pub joint_size: f32,
     /// Вершины без веса.
     pub none_color: [f32; 3],
+    /// Вершины с весом: цвет нулевого веса и полного.
+    pub weight_ends: [[f32; 3]; 2],
     /// Границы глубины; без `auto_depth` действуют как есть.
     pub depth: [f32; 2],
     pub auto_depth: bool,
@@ -236,6 +243,7 @@ impl Default for OldShow {
             joint_color: bytes(178, 0, 255),
             joint_size: 0.3,
             none_color: [0.0; 3],
+            weight_ends: [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
             depth: [1.0, 100_000.0],
             auto_depth: true,
             shadow: OldShadow::default(),
