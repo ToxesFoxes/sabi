@@ -5,6 +5,8 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - Legacy look, errors of PMX Editor that are no longer repeated: the weight and the children of a removed bone go to its parent, morph rows and soft bodies of merged materials follow the merged one, the knife cuts right under the line, with the mean weights and morph offsets of both ends, and "Outline" in the size window does what it says.
+- Legacy look: a vertex made by the knife has a plain skinning, heaviest bone first, without the SDEF points of its neighbour. "Show only selected" also shows chosen vertices that were hidden, and Ctrl+J of the morph editor shows all vertices.
+- Legacy look: vertex numbers copied in a vertex or UV morph can be pasted into another one (PMX Editor greyed that row out), and the menu of the camera signs offers the rotation centre only in the windows that had it.
 - Legacy look, more of the same: springs of joints pull along Z, text without three numbers moves nothing to the centre, mirrored editing leaves what is chosen on both sides to the mouse, the middle of the handle keeps a bone under the mouse, and a fading spray weakens only towards the edge.
 - Legacy look, errors of PMX Editor that are no longer repeated: a bone laid by "Range" gets exactly the given weight, making a motion fix leaves the playback limits alone, "Hide" of the …先 bones spares the toes, a click on a ready body adds no second joint to a chain, and Ctrl with a right double click also finds the very first face.
 - Legacy look: opening a `.vdt` file again keeps its far limit, the colour of the chosen joint is read from the file and from the saved look, and a right click on "Axis:" gives back the usual length of the axes.

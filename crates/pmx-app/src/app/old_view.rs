@@ -77,6 +77,8 @@ enum Press {
 pub(super) struct OldView {
     /// Вокруг чего вращается камера.
     pub turn_about: Vec3,
+    /// Сколько строк «Центра вращения камеры» в меню значка камеры: этот пункт есть не во всяком окне.
+    pub turn_rows: usize,
     /// Своё исходное положение камеры и сохранённое состояние.
     pub home: Option<Camera>,
     pub kept: Option<Camera>,
@@ -126,6 +128,7 @@ impl Default for OldView {
     fn default() -> Self {
         Self {
             turn_about: Vec3::ZERO,
+            turn_rows: 4,
             home: None,
             kept: None,
             locked: false,
@@ -1739,15 +1742,26 @@ impl App {
             }
         });
         ui.separator();
-        let row = menu_row(ui, "Центр вращения камеры", SUBMENU, None, true);
+        if self.old.turn_rows == 0 {
+            return;
+        }
+        let row = menu_row(ui, "Центр вращения камеры|C", SUBMENU, None, true);
         egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // «Дополнительное окно» называет строки по-своему.
+            let [vertex, bone, face] = match self.second_view {
+                Some(_) => ["Прикрепить к вершине|V", "К кости|B", "К полигону|F"],
+                None => ["Вершина|V", "Кость|B", "Полигон|F"],
+            };
             for (label, title, kind) in [
-                ("Сброс|R", "Вращать вокруг модели", None),
-                ("Вершина|V", "Вращать вокруг вершин", Some(Tab::Vertices)),
-                ("Кость|B", "Вращать вокруг кости", Some(Tab::Bones)),
-                ("Полигон|F", "Вращать вокруг граней", Some(Tab::Faces)),
-            ] {
+                ("Сброс|I", "Вращать вокруг модели", None),
+                (vertex, "Вращать вокруг вершин", Some(Tab::Vertices)),
+                (bone, "Вращать вокруг кости", Some(Tab::Bones)),
+                (face, "Вращать вокруг граней", Some(Tab::Faces)),
+            ]
+            .into_iter()
+            .take(self.old.turn_rows)
+            {
                 if menu_row(ui, label, self.keys.of(title), None, true).clicked() {
                     ui.close();
                     self.old_turn_about(kind);

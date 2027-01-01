@@ -125,8 +125,8 @@ pub(super) struct FormState {
     pub focus: Focus,
     /// Чего клавиши просят от второго списка.
     pub asked: Option<RowAct>,
-    /// Скопированные номера: чьи они и какие.
-    pub copied: Option<(List, Vec<usize>)>,
+    /// Скопированные номера: чьи они (без списка — вершин) и какие.
+    pub copied: Option<(Option<List>, Vec<usize>)>,
     /// Номер дополнительного UV.
     channel: usize,
     /// Показаны точки SDEF, а не имена костей.

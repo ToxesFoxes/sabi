@@ -231,6 +231,12 @@ impl App {
         self.apply_mask();
     }
 
+    /// «Показать все вершины» редактора морфа: вид маски — «Все», а её номера снова нули.
+    pub(in crate::app) fn show_every_vertex(&mut self) {
+        (self.form.mask.by, self.form.mask.range) = (MaskBy::Nothing, [0; 2]);
+        self.apply_mask();
+    }
+
     /// Решает ли сейчас список материалов, что видно.
     pub(in crate::app) fn masks_materials(&self) -> bool {
         self.form.mask.by == MaskBy::Materials

@@ -608,6 +608,7 @@ impl App {
             child.view.tool = SelectTool::Ring;
             child.tab = Tab::Bones;
             child.old.handle.size = 0.7;
+            child.old.turn_rows = 0;
             // Параметры главного окна сюда не переходят: у этого свои, и хранит оно их в своём файле.
             let usual = crate::settings::Display { marks: false, ..crate::settings::Display::classic() };
             *child.settings.show_mut() = usual;

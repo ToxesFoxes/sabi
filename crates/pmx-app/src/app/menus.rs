@@ -506,7 +506,7 @@ impl App {
                     if !all.is_empty() {
                         ctx.copy_text(bridge::joined(&all));
                     }
-                    self.form.copied = Some((list, all));
+                    self.form.copied = Some((Some(list), all));
                 }
                 Wish::NewBone(how) => self.new_bone(how),
                 Wish::NewMorph(kind) => self.new_morph(kind),

@@ -367,18 +367,30 @@ pub fn flip_diagonal(pmx: &mut Pmx, first: usize, second: usize) -> bool {
     false
 }
 
+/// Средние веса двух вершин: `t` — доля второй.
+fn mixed_weights(a: &Vertex, b: &Vertex, t: f32) -> Vec<(i32, f32)> {
+    let mut list = weights::influences(&a.skinning).into_iter().map(|(bone, w)| (bone, w * (1.0 - t))).collect::<Vec<_>>();
+    for (bone, w) in weights::influences(&b.skinning) {
+        match list.iter_mut().find(|(have, _)| *have == bone) {
+            Some(entry) => entry.1 += w * t,
+            None => list.push((bone, w * t)),
+        }
+    }
+    list
+}
+
+/// Обычная привязка по этим весам: самая весомая кость первой, несуществующие отброшены.
+fn plain_skinning(mut list: Vec<(i32, f32)>) -> Skinning {
+    list.retain(|(bone, _)| *bone >= 0);
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    weights::rebuild(&Skinning::Bdef1 { bone: 0 }, &list)
+}
+
 /// Вершина на отрезке между двумя: `t` — доля пути от `a` к `b`.
 fn between(pmx: &mut Pmx, a: u32, b: u32, t: f32) -> u32 {
     let (va, vb) = (&pmx.vertices[a as usize], &pmx.vertices[b as usize]);
     fn mix<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
         std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
-    }
-    let mut list = weights::influences(&va.skinning).into_iter().map(|(bone, w)| (bone, w * (1.0 - t))).collect::<Vec<_>>();
-    for (bone, w) in weights::influences(&vb.skinning) {
-        match list.iter_mut().find(|(have, _)| *have == bone) {
-            Some(entry) => entry.1 += w * t,
-            None => list.push((bone, w * t)),
-        }
     }
     let nearest = if t < 0.5 { va } else { vb };
     let made = Vertex {
@@ -386,7 +398,7 @@ fn between(pmx: &mut Pmx, a: u32, b: u32, t: f32) -> u32 {
         normal: Vec3::from(mix(va.normal, vb.normal, t)).normalize_or(Vec3::Y).into(),
         uv: mix(va.uv, vb.uv, t),
         additional_uv: std::array::from_fn(|set| mix(va.additional_uv[set], vb.additional_uv[set], t)),
-        skinning: weights::rebuild(&nearest.skinning, &list),
+        skinning: weights::rebuild(&nearest.skinning, &mixed_weights(va, vb, t)),
         edge_scale: va.edge_scale + (vb.edge_scale - va.edge_scale) * t,
     };
     let new = pmx.vertices.len() as u32;
@@ -475,6 +487,7 @@ pub fn cut(pmx: &mut Pmx, numbers: &[usize], origin: Vec3, normal: Vec3) -> Vec<
 /// Нож прежнего вида: разрезать рёбра граней там, где `crossed` даёт точку — долю пути от первой
 /// вершины ребра ко второй. Ребро идёт так, как его обходит первая из граней. Грань с одним таким
 /// ребром делится надвое, с двумя — натрое; нетронутые остаются. Возвращает новые вершины.
+/// Привязка у них обычная, самая весомая кость первой: особые привязки концов не переходят.
 /// (PMX Editor прибавлял к весу общей кости саму долю и не давал вершине строк в морфах: это его ошибки.)
 pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f32; 3]) -> Option<f32>) -> Vec<usize> {
     let first = pmx.vertices.len();
@@ -485,7 +498,10 @@ pub fn cut_edges(pmx: &mut Pmx, numbers: &[usize], crossed: impl Fn([f32; 3], [f
             let key = (a.min(b), a.max(b));
             *on_edge.entry(key).or_insert_with(|| {
                 let t = crossed(pmx.vertices[a as usize].position, pmx.vertices[b as usize].position)?;
-                Some(between(pmx, a, b, t))
+                let new = between(pmx, a, b, t);
+                let mixed = mixed_weights(&pmx.vertices[a as usize], &pmx.vertices[b as usize], t);
+                pmx.vertices[new as usize].skinning = plain_skinning(mixed);
+                Some(new)
             })
         };
         let points: [Option<u32>; 3] = std::array::from_fn(|k| point(face[k], face[(k + 1) % 3]));
@@ -685,14 +701,35 @@ mod tests {
         p.vertices[1].skinning = Skinning::Bdef1 { bone: 2 };
         p.vertices[1].normal = [0.0, 0.0, -3.0];
         let made = cut_edges(&mut p, &[0], |a, b| (a[0] == 0.0 && b[0] == 0.0).then_some(0.25));
-        // Кость 1: 0,5 × 0,75; кость 2: 0,5 × 0,75 + 1 × 0,25.
+        // Кость 1: 0,5 × 0,75; кость 2: 0,5 × 0,75 + 1 × 0,25. Самая весомая стоит первой.
         let Skinning::Bdef2 { bones, weight } = p.vertices[made[0]].skinning else { panic!("{:?}", p.vertices[made[0]].skinning) };
-        assert_eq!(bones, [1, 2]);
-        assert!((weight - 0.375).abs() < 1e-6, "{weight}");
+        assert_eq!(bones, [2, 1]);
+        assert!((weight - 0.625).abs() < 1e-6, "{weight}");
         assert_eq!(p.vertices[made[0]].normal, [0.0, 0.0, -1.0]);
         let MorphOffsets::Vertex(rows) = &p.morphs[0].offsets else { panic!() };
         let moved = rows.iter().find(|r| r.vertex as usize == made[0]).map(|r| r.offset);
         assert_eq!(moved, Some([0.0, 0.25, 0.0]), "четверть пути к вершине, которую двигает морф");
+    }
+
+    #[test]
+    fn a_cut_vertex_gets_a_plain_skinning() {
+        let cut = |a: Skinning, b: Skinning, t: f32| {
+            let mut p = strip();
+            (p.vertices[0].skinning, p.vertices[1].skinning) = (a, b);
+            let made = cut_edges(&mut p, &[0], |a, b| (a[0] == 0.0 && b[0] == 0.0).then_some(t));
+            p.vertices[made[0]].skinning
+        };
+        // Точки C, R0 и R1 соседней вершины новой не подходят.
+        let sdef = Skinning::Sdef { bones: [1, 2], weight: 0.5, c: [1.0; 3], r0: [2.0; 3], r1: [3.0; 3] };
+        assert_eq!(cut(Skinning::Bdef1 { bone: 2 }, sdef, 0.75), Skinning::Bdef2 { bones: [2, 1], weight: 0.625 });
+        let qdef = Skinning::Qdef { bones: [1, 2, 3, 1], weights: [0.25, 0.25, 0.5, 0.0] };
+        let Skinning::Bdef4 { bones, .. } = cut(qdef, qdef, 0.5) else { panic!("осталась QDEF") };
+        assert_eq!(bones[0], 3);
+        // Кости −1 у новой вершины нет.
+        let lost = Skinning::Bdef2 { bones: [1, -1], weight: 0.5 };
+        assert_eq!(cut(lost, lost, 0.5), Skinning::Bdef1 { bone: 1 });
+        let nobody = Skinning::Bdef1 { bone: -1 };
+        assert_eq!(cut(nobody, nobody, 0.5), Skinning::Bdef1 { bone: 0 });
     }
 
     /// Полоса 2×1 из четырёх треугольников, лицом к −Z.
