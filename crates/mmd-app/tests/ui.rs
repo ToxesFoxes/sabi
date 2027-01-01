@@ -137,18 +137,24 @@ fn window(folder: &Folder, files: Vec<PathBuf>, settings: &Settings) -> Harness<
 }
 
 fn wait(harness: &mut Harness<App>) {
+    // Описание модели встаёт и в последнем кадре загрузки, поэтому тихих кадров подряд нужно несколько.
+    let mut quiet = 0;
     for _ in 0..2000 {
         harness.step();
         // О модели без описания прежний вид говорит «нет сведений» и ждёт согласия.
         if ["нет сведений", "NoInfo", "情報なし", "无信息"].iter().any(|t| harness.query_by_label(t).is_some()) {
             harness.state_mut().accept_terms();
+            quiet = 0;
         }
-        if !harness.state().is_loading() {
+        if harness.state().is_loading() {
+            quiet = 0;
+            std::thread::sleep(Duration::from_millis(5));
+        } else if quiet == 3 {
             break;
+        } else {
+            quiet += 1;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    (0..3).for_each(|_| harness.step());
 }
 
 /// Окно с моделью; само описание модели закрыто.

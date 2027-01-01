@@ -298,8 +298,12 @@ impl App {
             return;
         }
         let dropped = if self.legacy() {
-            let all: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-            self.import_files(all, false);
+            // Когда всё в одном окне, файл, брошенный на рабочее окно, достаётся только ему.
+            let over = ctx.input(|i| i.pointer.latest_pos()).and_then(|at| ctx.layer_id_at(at));
+            if over.is_none_or(|layer| layer.order == egui::Order::Background) {
+                let all: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+                self.import_files(all, false);
+            }
             None
         } else {
             ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))

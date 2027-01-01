@@ -162,7 +162,7 @@ fn plugins_remember_and_restore_the_windows() {
     }
     harness.run_steps(5);
     shot(&mut harness, "плагины_окна");
-    for title in ["Маскировка", "Помощник выделения", "Рисование веса и UV"] {
+    for title in ["Маскировка", "Помощник выделения", "Рисование Веса и UV"] {
         assert!(harness.query_all_by_label(title).next().is_some(), "{title}");
     }
     for name in ["view", "second"] {

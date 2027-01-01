@@ -105,7 +105,7 @@ const TOOLS: [(&str, &str, Flag); 7] = [
     ("mask", "Маскировка", |d| &mut d.mask),
     ("object", "Параметры объекта", |d| &mut d.object),
     ("build", "Расширенное редактирование", |d| &mut d.build),
-    ("paint", "Рисование веса и UV", |d| &mut d.paint),
+    ("paint", "Рисование Веса и UV", |d| &mut d.paint),
     ("sets", "Помощник выделения", |d| &mut d.sets),
 ];
 

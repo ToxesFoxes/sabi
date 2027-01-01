@@ -114,7 +114,11 @@ fn the_decal_range_changes_only_on_ok() {
     // Картинку бросают в окно; после «OK» она остаётся и на следующий раз.
     let file = fixture.dir.join("декаль.png");
     image::RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 40])).save(&file).unwrap();
+    let over = harness.get_by_role_and_label(Role::Image, "Область на картинке").rect().center();
+    harness.hover_at(over - vec2(60.0, 40.0));
+    harness.run();
     drop_file(&mut harness, &file);
+    assert!(harness.query_by_label("Параметры импорта").is_none(), "главному окну файл не достаётся");
     let red = |h: &mut Harness<'_, App>| {
         let at = h.get_by_role_and_label(Role::Image, "Область на картинке").rect().center();
         h.render().unwrap().get_pixel(at.x as u32, at.y as u32).0[..3] == [200, 40, 40]
