@@ -219,6 +219,15 @@ impl Studio {
         }
     }
 
+    /// Подсветить записанную строку. В MMD уже подсвеченная остаётся среди прочих.
+    fn light_row(&mut self, row: Channel) {
+        if self.classic {
+            self.touch_row(row);
+        } else {
+            self.stage_rows = vec![row];
+        }
+    }
+
     /// Выбрать или снять один ключ.
     pub fn select_key(&mut self, channels: &[Channel], frame: u32, add: bool) {
         let was = channels.iter().all(|c| self.lane(*c).and_then(|l| l.has(frame)) != Some(false));
@@ -509,25 +518,25 @@ impl Studio {
         let old = self.project.camera.get(frame).filter(|_| !self.smooth);
         value.curves = curves.unwrap_or_else(|| old.map_or([LINEAR; 6], |k| k.value.curves));
         self.project.camera.set(frame, value);
-        self.stage_rows = vec![Channel::Camera];
+        self.light_row(Channel::Camera);
         self.choose_new(|c| c == Channel::Camera);
     }
 
     pub fn register_light(&mut self) {
         self.project.light.set(self.at(), self.project.light_now);
-        self.stage_rows = vec![Channel::Light];
+        self.light_row(Channel::Light);
         self.choose_new(|c| c == Channel::Light);
     }
 
     pub fn register_shadow(&mut self) {
         self.project.shadow.set(self.at(), self.project.shadow_now);
-        self.stage_rows = vec![Channel::Shadow];
+        self.light_row(Channel::Shadow);
         self.choose_new(|c| c == Channel::Shadow);
     }
 
     pub fn register_gravity(&mut self) {
         self.project.gravity.set(self.at(), self.project.gravity_now);
-        self.stage_rows = vec![Channel::Gravity];
+        self.light_row(Channel::Gravity);
         self.choose_new(|c| c == Channel::Gravity);
     }
 
@@ -559,7 +568,11 @@ impl Studio {
             a.track.set(frame, a.now);
         }
         let own = self.accessory;
-        self.stage_rows = own.map(Channel::Accessory).into_iter().collect();
+        match own {
+            Some(id) => self.light_row(Channel::Accessory(id)),
+            None if self.classic => {}
+            None => self.stage_rows.clear(),
+        }
         self.choose_new(|c| own.is_some_and(|id| c == Channel::Accessory(id)));
     }
 
