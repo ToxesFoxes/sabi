@@ -112,6 +112,12 @@ pub struct Classic<'a, C = ()> {
     pub dim: bool,
     /// Что делает правая кнопка в следующем списке.
     pub right: Right,
+    /// Что выбирает мышь, которую ведут по следующему списку.
+    pub drag: Drag,
+    /// Меню следующего списка открывается и там, где строк нет.
+    pub bare: bool,
+    /// Строка, от которой выбор довели мышью до той, что вернул список.
+    pub dragged: Option<usize>,
     /// Цветные квадратики у строк следующего выпадающего списка.
     pub tints: Vec<Color32>,
     /// Всё, на чём может остановиться Tab, в порядке рисования.
@@ -174,6 +180,38 @@ pub enum Right {
     Alone,
     /// Ничего: меню относится к тому, что уже выбрано.
     Keep,
+}
+
+/// Что выбирает мышь, которую ведут по строкам с нажатой левой кнопкой.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drag {
+    #[default]
+    Off,
+    /// Строку под указателем, а с Shift — всё до неё. Выбор меняется сразу.
+    Line,
+    /// Всё от нажатой строки до указателя. Выбор меняется, когда кнопку отпустили. Внутри — строка,
+    /// от которой выбор тянется с Shift.
+    Range(Option<usize>),
+}
+
+/// По строкам ведут мышь.
+#[derive(Clone, Copy)]
+struct Led {
+    from: usize,
+    now: usize,
+    keys: egui::Modifiers,
+    /// Когда прокрутить список ещё на строку: указатель выше или ниже него.
+    next: f64,
+    /// О выборе уже сказано.
+    told: bool,
+}
+
+impl Led {
+    /// Строки, через которые провели.
+    fn span(&self, anchor: Option<usize>) -> std::ops::RangeInclusive<usize> {
+        let from = if self.keys.shift { anchor.unwrap_or(self.from) } else { self.from };
+        from.min(self.now)..=from.max(self.now)
+    }
 }
 
 pub type Tints = [Option<Color32>; 2];
@@ -286,6 +324,9 @@ impl<'a, C> Classic<'a, C> {
             pressed: false,
             dim: false,
             right: Right::Join,
+            drag: Drag::Off,
+            bare: false,
+            dragged: None,
             tints: Vec::new(),
             stops: Vec::new(),
         }
@@ -816,6 +857,7 @@ impl<'a, C> Classic<'a, C> {
         let id = own(self.ui.ctx(), ("перечень", name));
         let active = under_keys();
         let (live, right) = (!std::mem::take(&mut self.dim), std::mem::take(&mut self.right));
+        let (drag, bare) = (std::mem::take(&mut self.drag), std::mem::take(&mut self.bare));
         self.stop(live, rect, id, Take::Keys);
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
@@ -845,19 +887,39 @@ impl<'a, C> Classic<'a, C> {
             let top = main as f32 * ROW;
             area = area.vertical_scroll_offset(before.clamp((top + ROW - inner.height()).max(0.0), top));
         }
-        let mut child = self.ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(inner));
+        let leading = id.with("ведение");
+        let mut led = self.ui.data(|d| d.get_temp::<Led>(leading)).filter(|l| drag != Drag::Off && l.from.max(l.now) < rows.count);
+        let was = led.map(|l| l.now);
+        if let Some(led) = &mut led
+            && let Some(offset) = self.lead(led, inner, before, rows.count)
+        {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let blank = (live && bare).then(|| self.ui.interact(inner, id.with("пустое место"), Sense::CLICK));
+        // Имена строк не зависят от того, что нарисовано раньше: иначе открытое у строки меню терялось бы.
+        let mut child = self.ui.new_child(egui::UiBuilder::new().scope_id(id.with("строки")).max_rect(inner));
         child.set_clip_rect(inner.intersect(self.ui.clip_rect()));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if !live {
             child.disable();
         }
         windows_bar(&mut child);
-        let mut asked = None;
+        let opens = |r: &Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("popup"));
+        let mut asked = blank.filter(opens);
+        let chosen = |i: usize| match (led, drag) {
+            (Some(led), Drag::Range(anchor)) => {
+                let inside = led.span(anchor).contains(&i);
+                // С Ctrl пройденное становится таким, какой стала нажатая строка, а прочее не меняется.
+                if !led.keys.command || led.keys.shift { inside } else { (rows.chosen)(if inside { led.from } else { i }) != inside }
+            }
+            _ => (rows.chosen)(i),
+        };
+        let mut taken = None;
         let (mut doubled, mut pressed) = (None, false);
         let shown = area.show_rows(&mut child, ROW, rows.count, |ui, range| {
             for i in range {
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::CLICK);
-                let (text, on) = ((rows.text)(i), (rows.chosen)(i));
+                let (text, on) = ((rows.text)(i), chosen(i));
                 let ticked = rows.checks.map(|c| c(i));
                 let (role, state) = ticked.map_or((Role::ListBoxOption, on), |ticked| (Role::CheckBox, ticked));
                 // Пустую строку чтец с экрана называет её номером.
@@ -893,6 +955,9 @@ impl<'a, C> Classic<'a, C> {
                     Right::Alone => !held.command && !held.shift,
                     Right::Keep => false,
                 };
+                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                    taken = Some(Led { from: i, now: i, keys: held, next: 0.0, told: false });
+                }
                 if response.clicked() || response.secondary_clicked() && !on && takes {
                     let modifiers = match (response.clicked(), rows.many && right == Right::Join) {
                         (true, _) => held,
@@ -906,10 +971,29 @@ impl<'a, C> Classic<'a, C> {
                 if response.double_clicked() {
                     doubled = Some(i);
                 }
-                if response.secondary_clicked() || egui::Popup::is_id_open(ui.ctx(), response.id.with("popup")) {
+                if opens(&response) {
                     asked = Some(response);
                 }
             }
+        });
+        self.dragged = None;
+        if let Some(led) = &mut led
+            && !pressed
+        {
+            let released = self.ui.input(|i| i.pointer.primary_released());
+            let moved = drag == Drag::Line && was != Some(led.now) && (led.keys.shift || !led.keys.command);
+            if moved || released && !led.told {
+                let to = if moved || drag != Drag::Line { led.now } else { led.from };
+                picked = Some((to, led.keys));
+                self.dragged = (drag != Drag::Line && !led.keys.shift && led.from != to).then_some(led.from);
+                led.told = true;
+                self.ui.data_mut(|d| d.insert_temp(active, id));
+            }
+        }
+        let down = self.ui.input(|i| i.pointer.primary_down());
+        self.ui.data_mut(|d| match taken.filter(|_| drag != Drag::Off).or(led).filter(|_| down && live) {
+            Some(led) => drop(d.insert_temp(leading, led)),
+            None => d.remove::<Led>(leading),
         });
         (self.doubled, self.pressed) = (doubled, pressed);
         self.ui.data_mut(|d| d.insert_temp(place, shown.state.clamped_offset().y));
@@ -917,6 +1001,28 @@ impl<'a, C> Classic<'a, C> {
             egui::Popup::context_menu(&response).show(menu);
         }
         picked
+    }
+
+    /// Куда довели мышь по строкам списка на месте `inner`, прокрученного на `offset`. За краем список
+    /// прокручивается сам: возвращает, докуда.
+    fn lead(&self, led: &mut Led, inner: Rect, offset: f32, count: usize) -> Option<f32> {
+        let (down, at, time) = self.ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.time));
+        let at = at.filter(|_| down)?.y;
+        let row = |y: f32| ((y / ROW).max(0.0) as usize).min(count - 1);
+        let side = f32::from(i8::from(at > inner.bottom()) - i8::from(at < inner.top()));
+        if side == 0.0 {
+            led.now = row(at - inner.top() + offset);
+            return None;
+        }
+        let due = time >= led.next;
+        if due {
+            led.next = time + REPEAT.1;
+        }
+        self.ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((led.next - time).max(0.0)));
+        let room = (count as f32 * ROW - inner.height()).max(0.0);
+        let offset = if due { (offset + side * ROW).clamp(0.0, room) } else { offset };
+        led.now = row(if side < 0.0 { offset } else { offset + inner.height() - 1.0 });
+        due.then_some(offset)
     }
 
     /// Нарисовать галочку или кружок, который сам на щелчок не отвечает.

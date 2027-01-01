@@ -40,7 +40,7 @@ mod weigh;
 pub(super) use anchors::Place;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_format::pmx::IkLimit;
-use sabi_ui::classic::{Classic, Right, Rows, fit};
+use sabi_ui::classic::{Classic, Drag, Right, Rows, fit};
 
 use super::classic::CLIPBOARD_WAIT;
 use super::menus::{Facts, RowAct};
@@ -284,6 +284,23 @@ fn pick(picked: &mut Picked, index: usize, count: usize, modifiers: egui::Modifi
     }
 }
 
+/// То же, когда мышь вели от строки `from`: выбирается всё, через что прошли. С Ctrl остальные остаются, а
+/// пройденные становятся такими, какой стала первая.
+fn pick_from(picked: &mut Picked, from: Option<usize>, index: usize, count: usize, modifiers: egui::Modifiers) {
+    let Some(from) = from else { return pick(picked, index, count, modifiers) };
+    if !modifiers.command {
+        picked.set(Some(from));
+        return pick(picked, index, count, egui::Modifiers::SHIFT);
+    }
+    let on = !picked.contains(from);
+    let passed = from.min(index)..=from.max(index);
+    for row in passed.filter(|row| *row != from).chain([from]) {
+        if picked.contains(row) != on {
+            picked.toggle(row);
+        }
+    }
+}
+
 /// Что набрали в ряду чисел. Нетронутые остаются как были, без потери точности.
 #[derive(Clone, Copy, Default)]
 struct Typed([Option<f32>; 4]);
@@ -333,6 +350,16 @@ struct Cell {
     at: (f32, f32, f32),
     value: f32,
     on: bool,
+}
+
+fn row_cells(name: &str, xs: &[f32], y: f32, w: f32, values: &[f32]) -> Vec<Cell> {
+    let cell = |(n, (x, value)): (usize, (&f32, &f32))| Cell {
+        name: format!("{name} {}", ["X", "Y", "Z", "W"][n]),
+        at: (*x, y, w),
+        value: *value,
+        on: true,
+    };
+    xs.iter().zip(values).enumerate().map(cell).collect()
 }
 
 fn copied_vector() -> egui::Id {
@@ -400,9 +427,11 @@ impl Form<'_> {
         self.label(x, y, w, text);
         let rect = self.at(x, y, w, 13.0);
         let id = self.c.ui.scope_id().with(("подпись", x as i32, y as i32));
-        let response = self.c.ui.interact(rect, id, egui::Sense::CLICK);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-        self.tag = Some(response);
+        let live = self.live();
+        let response = self.c.ui.interact(rect, id, if live { egui::Sense::CLICK } else { egui::Sense::hover() });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, live, text));
+        // У закрытой подписи меню нет.
+        self.tag = live.then_some(response);
     }
 
     /// Подпись, двойной щелчок по которой ведёт к объекту.
@@ -518,6 +547,14 @@ impl Form<'_> {
         self.row_as(name, xs, y, w, values, scale, &number)
     }
 
+    /// Ряд, поля которого бывают закрыты, хотя меню у подписи действует всегда: скопировать числа можно, а
+    /// вставленное в закрытые поля в модель не идёт.
+    fn row_if(&mut self, open: bool, name: &str, xs: &[f32], y: f32, w: f32, values: &[f32]) -> Option<Typed> {
+        let mut cells = row_cells(name, xs, y, w, values);
+        cells.iter_mut().for_each(|cell| cell.on = open);
+        self.cells(&cells, 1.0, &number).filter(|_| open)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn row_as(
         &mut self,
@@ -529,14 +566,7 @@ impl Form<'_> {
         scale: f32,
         written: &dyn Fn(f32) -> String,
     ) -> Option<Typed> {
-        let cell = |(n, (x, value)): (usize, (&f32, &f32))| Cell {
-            name: format!("{name} {}", ["X", "Y", "Z", "W"][n]),
-            at: (*x, y, w),
-            value: *value,
-            on: true,
-        };
-        let cells: Vec<Cell> = xs.iter().zip(values).enumerate().map(cell).collect();
-        self.cells(&cells, scale, written)
+        self.cells(&row_cells(name, xs, y, w, values), scale, written)
     }
 
     /// Ряд чисел, поля которого стоят где угодно.
@@ -820,6 +850,7 @@ impl Form<'_> {
         self.write(count, &rows.count.to_string(), Align2::RIGHT_CENTER, 11.5);
         // Набранный номер прокручивает список к строке.
         let shown = Rows { reveal: rows.reveal || typed.is_some(), main: typed.or(rows.main), ..*rows };
+        self.c.bare = true;
         let picked = self.c.list(name, rect, &shown, menu);
         let mut action = None;
         if buttons {
@@ -1208,6 +1239,10 @@ impl App {
         if !late {
             let chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
             if state.chosen != chosen {
+                if tab == Tab::Morphs {
+                    // Список смещений читается заново: снова видна первая строка первого морфа.
+                    state.row = Picked::default();
+                }
                 (state.chosen, state.kind) = (chosen, None);
             }
         }
@@ -1326,7 +1361,9 @@ impl App {
             many: chosen_count > 1 && !brought,
         };
         if matches!(tab, Tab::Vertices | Tab::Faces) {
-            form.c.right = Right::Alone;
+            (form.c.right, form.c.drag) = (Right::Alone, Drag::Line);
+        } else {
+            form.c.drag = Drag::Range(list.and_then(|l| model.selection.get(l).anchor()));
         }
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
         let (picked, action) = form.list(
@@ -1343,10 +1380,11 @@ impl App {
             self.form.focus = Focus::Main;
         }
         wishes.append(&mut asked);
+        let from = form.c.dragged.take();
         match (picked, list) {
             (Some((i, modifiers)), Some(list)) => {
                 self.view_focus = false;
-                pick(model.selection.of(list), i, count, modifiers);
+                pick_from(model.selection.of(list), from, i, count, modifiers);
             }
             (Some((i, modifiers)), None) => {
                 self.view_focus = false;

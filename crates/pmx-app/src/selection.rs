@@ -33,6 +33,11 @@ impl Picked {
         self.order.first().copied()
     }
 
+    /// Строка, от которой тянется выбор с Shift.
+    pub fn anchor(&self) -> Option<usize> {
+        self.anchor.or(self.primary)
+    }
+
     pub fn len(&self) -> usize {
         self.all.len()
     }

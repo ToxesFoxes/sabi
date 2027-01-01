@@ -329,14 +329,14 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     {
         let scale = if n == 0 { 1.0 } else { DEGREES };
         form.part(look.captions[n], |f| f.label(188.0, y + 3.0, 40.0, title));
+        // Черта сереет только вместе со всей рамкой, а буква — вместе с подписью ряда.
+        let any = look.captions.contains(&true);
         for axis in 0..3 {
             let letter = ["X", "Y", "Z"][axis];
             let x = [243.0, 373.0, 504.0][axis];
             let [low, high] = look.limits[n].map(|side| side[axis]);
-            form.part(low || high, |form| {
-                form.vector(x - 13.0, y + 3.0, 12.0, ["x", "y", "z"][axis]);
-                form.label(x + 54.0, y + 3.0, 8.0, "-");
-            });
+            form.part(look.captions[n], |f| f.vector(x - 13.0, y + 3.0, 12.0, ["x", "y", "z"][axis]));
+            form.part(any, |f| f.label(x + 54.0, y + 3.0, 8.0, "-"));
             let cells = [
                 Cell { name: format!("{} {letter}", t!("{} от", name)), at: (x, y, 50.0), value: lower[axis], on: low },
                 Cell { name: format!("{} {letter}", t!("{} до", name)), at: (x + 63.0, y, 50.0), value: upper[axis], on: high },
@@ -446,11 +446,12 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         doc.edit("Материал мягкого тела", s, |p| p.soft_bodies[i].material = v as i32 - 1);
     }
     let on_screen = state.soft.only;
+    let material = if on { b.material } else { -1 };
     if form.c.check(461.0 + form.dx, 46.0, 115.0, t!("Материал"), on_screen, true) {
         state.soft.only ^= true;
-        wishes.push(Wish::Soft(soft::Ask::Only(b.material)));
-    } else if on_screen && state.soft.shown != b.material {
-        wishes.push(Wish::Soft(soft::Ask::Only(b.material)));
+        wishes.push(Wish::Soft(soft::Ask::Only(material)));
+    } else if on_screen && state.soft.shown != material {
+        wishes.push(Wish::Soft(soft::Ask::Follow(material)));
     }
     form.label(175.0, 90.0, 84.0, t!("Общ. масса:"));
     if let Some(v) = form.num(t!("Общая масса"), 262.0, 87.0, 61.0, b.total_mass) {
@@ -496,9 +497,9 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         can.extend([ListAction::Remove, ListAction::Up, ListAction::Down].map(RowAct::Do));
     }
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::ANCHOR_MENU, &can, &mut asked);
-    form.c.right = Right::Keep;
+    (form.c.right, form.c.drag, form.c.bare) = (Right::Keep, Drag::Range(state.row.anchor()), true);
     if let Some((n, modifiers)) = form.c.list(t!("Анкеры"), rect, &rows, Some(&mut menu)) {
-        pick(&mut state.row, n, count, modifiers);
+        pick_from(&mut state.row, form.c.dragged.take(), n, count, modifiers);
         state.focus = Focus::Rows;
         let a = &b.anchors[n];
         state.anchor_body = usize::try_from(a.rigid_body).map_or(Some(0), |b| Some(b + 1));
