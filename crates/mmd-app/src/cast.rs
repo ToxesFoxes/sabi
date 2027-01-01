@@ -136,7 +136,8 @@ impl Shown {
 #[derive(Default)]
 pub struct Cast {
     figures: HashMap<Id, Figure>,
-    grid: Option<LineSet>,
+    /// Сетка и чей у неё вид: прежний ли.
+    grid: Option<(bool, LineSet)>,
     /// Прошлый кадр для текстур `screen.bmp`.
     screen: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
@@ -315,8 +316,10 @@ impl Cast {
             figure.reflect(device, renderer, seen.as_ref());
         }
         let backcloths = &backs.cloths(settings, [target.width as f32, target.height as f32])[..];
-        self.grid.get_or_insert_with(|| renderer.line_set(device, &grid()));
-        let grid: Vec<&LineSet> = self.grid.iter().filter(|_| shown.axes).collect();
+        if self.grid.as_ref().is_none_or(|(classic, _)| *classic != shown.classic) {
+            self.grid = Some((shown.classic, renderer.line_set(device, &grid(shown.classic))));
+        }
+        let grid: Vec<&LineSet> = self.grid.iter().filter(|_| shown.axes).map(|(_, lines)| lines).collect();
         let visible = |m: &&Model| m.now.show.visible && !shown.hidden;
         let actor = |id: Id, additive, ground_shadow, cast_shadow| {
             self.figures.get(&id).map(|f| Actor { model: &f.gpu, additive, ground_shadow, cast_shadow })
@@ -505,24 +508,37 @@ pub fn lens(stage: &Stage, project: &Project, aspect: f32) -> Lens {
     Lens::new(stage.camera_target(project), stage.camera_turn(project), -camera.distance, camera.fov, camera.flat, aspect)
 }
 
-/// Сетка MMD: серые линии через 5 единиц, ось X красная, Y зелёная, Z синяя.
-pub(crate) fn grid() -> Vec<LineVertex> {
+/// Сетка MMD: серые линии через 5 единиц, ось X красная, Y зелёная, Z синяя. В прежнем виде, как там,
+/// всё чуть приподнято над полом, а оси длиннее сетки.
+pub(crate) fn grid(classic: bool) -> Vec<LineVertex> {
+    let (y, long, grey) = if classic { (0.1, 65.0, [180.0 / 255.0; 3]) } else { (0.0, 50.0, [0.72; 3]) };
     let mut lines = Vec::new();
     let mut line = |a: [f32; 3], b: [f32; 3], [r, g, b_]: [f32; 3]| {
         for position in [a, b] {
             lines.push(LineVertex { position, color: [r, g, b_, 1.0] });
         }
     };
-    let grey = [0.72; 3];
     for i in -10..=10 {
         let p = i as f32 * 5.0;
         // Там, где идут оси, серой линии нет.
         let (from, to) = if i == 0 { (-50.0, 0.0) } else { (-50.0, 50.0) };
-        line([from, 0.0, p], [to, 0.0, p], grey);
-        line([p, 0.0, if i == 0 { 0.0 } else { from }], [p, 0.0, 50.0], grey);
+        line([from, y, p], [to, y, p], grey);
+        line([p, y, if i == 0 { 0.0 } else { from }], [p, y, 50.0], grey);
     }
-    line([0.0; 3], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
-    line([0.0; 3], [0.0, 50.0, 0.0], [0.0, 1.0, 0.0]);
-    line([0.0; 3], [0.0, 0.0, -50.0], [0.0, 0.0, 1.0]);
+    let centre = [0.0, y, 0.0];
+    line(centre, [long, y, 0.0], [1.0, 0.0, 0.0]);
+    line(centre, [0.0, long, 0.0], [0.0, 1.0, 0.0]);
+    line(centre, [0.0, y, -long], [0.0, 0.0, 1.0]);
     lines
+}
+
+#[cfg(test)]
+mod grid_tests {
+    #[test]
+    fn the_legacy_axes_are_longer_than_the_grid() {
+        let far = |classic| super::grid(classic).iter().flat_map(|v| v.position).fold(0.0_f32, |far, v| far.max(v.abs()));
+        assert_eq!((far(true), far(false)), (65.0, 50.0));
+        let low = |classic| super::grid(classic).iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        assert_eq!((low(true), low(false)), (0.1, 0.0));
+    }
 }

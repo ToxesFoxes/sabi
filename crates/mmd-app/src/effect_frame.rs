@@ -553,7 +553,7 @@ impl Effects {
             ctx.request_repaint_after(STREAM * 2);
         }
         let light = Cast::light(project, scene.shown, &scene.lens);
-        let lines = crate::cast::grid();
+        let lines = crate::cast::grid(scene.shown.classic);
         let split = project.settings.accessories_after.min(project.accessories.len());
         let frame = Frame {
             width: scene.size[0],
