@@ -257,7 +257,23 @@ impl Studio {
                 gone.into_iter().for_each(|f| remove_smoothly(track, f));
             }
         }
+        let was = (self.classic && self.target == Target::Stage).then(|| self.project.clone());
         self.lanes_mut().into_iter().for_each(|(_, lane)| lane.delete_selected());
+        // Ключ кадра 0 не пропадает, а возвращается к исходному. Угол обзора и перспективу камеры, как и тень
+        // аксессуара, MMD при этом не трогает.
+        if let Some(was) = was {
+            let chosen = |frame: u32, selected: bool| frame == 0 && selected;
+            if let Some((_, old)) = was.camera.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
+                let value = CameraValue { fov: old.value.fov, flat: old.value.flat, ..self.project.camera.rest().clone() };
+                self.project.camera.set(0, value);
+            }
+            for (old, new) in was.accessories.iter().zip(&mut self.project.accessories) {
+                if let Some((_, old)) = old.track.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
+                    let value = PlaceValue { shadow: old.value.shadow, ..new.track.rest().clone() };
+                    new.track.set(0, value);
+                }
+            }
+        }
         self.refresh();
     }
 

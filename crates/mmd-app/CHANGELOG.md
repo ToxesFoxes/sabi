@@ -9,6 +9,7 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A model attached to one that comes later in the calculation order stands right at once after a jump to another frame; before, it stayed one calculation behind. Models attached to each other in a circle no longer fly apart.
 - Interpolation curves are solved in the same twelve steps as in MMD, so values between keys are the same.
 - `.pmm`: the frames between which an outside parent holds, and the place of a camera that follows a bone, are written as MMD writes them.
+- Legacy look: deleting the first camera key keeps its view angle and perspective, as in MikuMikuDance.
 
 ## 0.2.0 — 2027-01-02
 

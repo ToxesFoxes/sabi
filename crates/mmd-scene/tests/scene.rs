@@ -1548,6 +1548,22 @@ fn the_last_physical_bone_becomes_active() {
     assert_eq!(s.model().unwrap().active, 3);
 }
 
+/// Удалённый первый ключ камеры MMD возвращает к исходному месту, а угол обзора и «perspective» оставляет.
+#[test]
+fn a_removed_first_camera_key_keeps_its_lens_in_mmd() {
+    for classic in [true, false] {
+        let mut s = Studio::new();
+        s.classic = classic;
+        let value = CameraValue { target: Vec3::X, fov: 91.0, flat: true, ..CameraValue::default() };
+        s.project.camera.set(0, value);
+        s.select_range(RangeKind::One(Channel::Camera), 0, 0, false);
+        s.delete_selected_keys();
+        let left = &s.project.camera.get(0).unwrap().value;
+        let lens = if classic { (91.0, true) } else { (30.0, false) };
+        assert_eq!((left.target, (left.fov, left.flat)), (CameraValue::default().target, lens));
+    }
+}
+
 #[test]
 fn the_view_angle_of_scaled_camera_keys_is_whole_and_free() {
     let mut s = Studio::new();
