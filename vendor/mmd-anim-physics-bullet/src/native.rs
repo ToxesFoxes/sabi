@@ -47,6 +47,8 @@ pub enum RigidBodyShape {
     Sphere { radius: f32 },
     Box { half_extents: [f32; 3] },
     Capsule { radius: f32, height: f32 },
+    /// Sabi: everything below the height is solid. Only for bodies that do not move.
+    Ground { height: f32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +88,7 @@ impl RigidBodyDesc {
             RigidBodyShape::Capsule { radius, height } => {
                 (ffi::SHAPE_CAPSULE, [radius, height, 0.0])
             }
+            RigidBodyShape::Ground { height } => (ffi::SHAPE_GROUND, [height, 0.0, 0.0]),
         };
 
         ffi::RigidBodyDesc {
@@ -686,6 +689,7 @@ mod ffi {
     pub const SHAPE_SPHERE: i32 = 0;
     pub const SHAPE_BOX: i32 = 1;
     pub const SHAPE_CAPSULE: i32 = 2;
+    pub const SHAPE_GROUND: i32 = 3;
 
     #[repr(C)]
     pub struct RigidBodyDesc {

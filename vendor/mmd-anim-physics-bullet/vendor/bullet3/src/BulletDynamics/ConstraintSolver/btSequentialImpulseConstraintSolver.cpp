@@ -905,13 +905,15 @@ void btSequentialImpulseConstraintSolver::setupContactConstraint(btSolverConstra
 		vel2 = rb1 ? rb1->getVelocityInLocalPoint(rel_pos2) : btVector3(0, 0, 0);
 
 		//			btVector3 vel2 = rb1 ? rb1->getVelocityInLocalPoint(rel_pos2) : btVector3(0,0,0);
-		btVector3 vel = vel1 - vel2;
+		// Sabi: in Bullet 2.75 a body bounces with the speed it already has after the gravity of this step.
+		btVector3 vel = vel1 + bodyA->m_externalForceImpulse - vel2 - bodyB->m_externalForceImpulse;
 		btScalar rel_vel = cp.m_normalWorldOnB.dot(vel);
 
 		solverConstraint.m_friction = cp.m_combinedFriction;
 
 		restitution = restitutionCurve(rel_vel, cp.m_combinedRestitution, infoGlobal.m_restitutionVelocityThreshold);
-		if (restitution <= btScalar(0.))
+		// Sabi: in Bullet 2.75 a touch that lasts more than two steps does not bounce any more.
+		if (restitution <= btScalar(0.) || cp.getLifeTime() > 2)
 		{
 			restitution = 0.f;
 		};
@@ -946,16 +948,8 @@ void btSequentialImpulseConstraintSolver::setupContactConstraint(btSolverConstra
 		btScalar positionalError = 0.f;
 		btScalar velocityError = restitution - rel_vel;  // * damping;
 
-		if (penetration > 0)
-		{
-			positionalError = 0;
-
-			velocityError -= penetration * invTimeStep;
-		}
-		else
-		{
-			positionalError = -penetration * erp * invTimeStep;
-		}
+		// Sabi: as in Bullet 2.75, where bodies that are still apart also close only a part of the gap in a step.
+		positionalError = -penetration * erp * invTimeStep;
 
 		btScalar penetrationImpulse = positionalError * solverConstraint.m_jacDiagABInv;
 		btScalar velocityImpulse = velocityError * solverConstraint.m_jacDiagABInv;

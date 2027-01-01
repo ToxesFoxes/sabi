@@ -21,6 +21,7 @@ typedef enum mmd_anim_bullet_shape_type {
     MMD_ANIM_BULLET_SHAPE_SPHERE = 0,
     MMD_ANIM_BULLET_SHAPE_BOX = 1,
     MMD_ANIM_BULLET_SHAPE_CAPSULE = 2,
+    MMD_ANIM_BULLET_SHAPE_GROUND = 3, /* Sabi: solid below shape_size[0] */
 } mmd_anim_bullet_shape_type;
 
 typedef struct mmd_anim_bullet_rigidbody_desc {
