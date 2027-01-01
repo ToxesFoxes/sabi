@@ -3153,8 +3153,13 @@ fn a_row_of_numbers_and_the_gizmo_have_menus() {
     // Правый щелчок по рукоятке у выбранной кости.
     harness.get_by_label("1 : голова").click();
     harness.run();
+    in_view(&mut harness);
     harness.key_press(Key::B);
     harness.run();
+    for row in ["0 : центр", "1 : голова"] {
+        harness.get_by_label(row).click();
+        harness.run();
+    }
     let ctx = harness.ctx.clone();
     // Выбор в списке ручку не показывает: она появляется по выбору в виде и по своей кнопке.
     for _ in 0..2 {

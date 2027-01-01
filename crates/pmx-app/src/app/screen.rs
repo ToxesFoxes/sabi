@@ -786,23 +786,25 @@ impl App {
     fn show_step(&mut self, step: Shown, forward: bool) {
         let Some(p) = self.document().map(Document::pmx) else { return };
         let Some((tab, one)) = step.place(p, forward) else { return };
-        let resized = tab.list().filter(|_| one.is_none()).and_then(|list| {
-            let at = STEP_LISTS.iter().position(|(_, t)| *t == tab)?;
-            (step.counts[at] != list.len(p)).then(|| (list, list.len(p)))
-        });
-        if let Some((list, count)) = resized {
-            let kept = self.list_row(list).filter(|row| *row < count);
-            self.select(list, kept);
-        }
-        // Если изменённый объект уже среди выбранных, остаются выбранными все.
-        match (tab, tab.list(), one) {
-            (Tab::Faces, _, Some(face)) if !self.form.faces.contains(face) => self.form.faces.set(Some(face)),
-            (Tab::Vertices, _, Some(v)) if !self.form.vertices.contains(v) => self.form.vertices.set(Some(v)),
-            (_, Some(list), Some(row)) if !self.selected_all(list).contains(&row) => self.select(list, Some(row)),
-            _ => {}
-        }
+        let resized =
+            STEP_LISTS.iter().zip(step.counts).any(|((_, t), before)| *t == tab && tab.list().is_some_and(|l| l.len(p) != before));
         self.open_tab(tab);
         self.reveal = true;
+        // Если изменённый объект уже среди выбранных, остаются выбранными все.
+        match (tab, one) {
+            (Tab::Faces, Some(face)) if !self.form.faces.contains(face) => self.form.faces.set(Some(face)),
+            (Tab::Vertices, Some(v)) if !self.form.vertices.contains(v) => self.form.vertices.set(Some(v)),
+            _ => {}
+        }
+        let Some(list) = tab.list() else { return };
+        self.in_list(|a| match one {
+            Some(row) if !a.selected_all(list).contains(&row) => a.select(list, Some(row)),
+            None if resized => {
+                let first = a.selected_all(list).first().copied();
+                a.select(list, first);
+            }
+            _ => {}
+        });
     }
 
     /// Выполнить действие кнопки над списком.
