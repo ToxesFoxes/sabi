@@ -6,7 +6,7 @@ use glam::{Mat4, Vec3};
 use pmx_anim::{BoneSample, Inputs, Pose, Staged};
 use pmx_physics::World;
 
-use crate::project::{BoneRef, Id, Model, PlaceValue, Project};
+use crate::project::{BoneRef, GravityValue, Id, Model, PlaceValue, Project};
 
 /// Когда считать физику, как в меню «physical operation».
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +28,46 @@ pub enum Staging {
     Jump,
     /// Прошло столько секунд.
     Advance(f32),
+    /// Время стоит: тела остаются где были, а кости берутся из нынешнего положения.
+    Hold,
+}
+
+/// Через сколько секунд дрожащее притяжение меняется.
+const GUST: f32 = 0.5;
+
+/// Притяжение сцены в единицах физики.
+#[derive(Default)]
+struct Pull {
+    /// Нынешнее; `None` — ещё не считалось.
+    now: Option<Vec3>,
+    /// Сколько секунд оно держится.
+    held: f32,
+    seed: u32,
+}
+
+impl Pull {
+    /// Случайное число от нуля до единицы.
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.seed >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Каким притяжение станет через столько секунд. Дрожит оно, как в MMD, рывками: сила только прибавляется,
+    /// а направление чуть отклоняется от заданного.
+    fn step(&mut self, gravity: &GravityValue, seconds: f32) -> Vec3 {
+        let steady = gravity.direction.normalize_or_zero() * gravity.acceleration * 10.0;
+        if !gravity.noisy {
+            return *self.now.insert(steady);
+        }
+        self.held += seconds;
+        if self.held > GUST {
+            self.held = 0.0;
+            let strength = gravity.acceleration + self.random() * 10.0 * gravity.noise as f32;
+            let aside = Vec3::from_array(std::array::from_fn(|_| self.random() * 0.2 - 0.1));
+            self.now = Some((gravity.direction + aside) * strength);
+        }
+        *self.now.get_or_insert(steady)
+    }
 }
 
 #[derive(Default)]
@@ -37,7 +77,7 @@ pub struct Stage {
     /// Для каких моделей и с какими выключенными костями построен мир.
     built_for: (Vec<Id>, bool),
     held: Vec<Vec<bool>>,
-    noise: u32,
+    pull: Pull,
 }
 
 /// Поза модели по её нынешнему состоянию и уже известным позам остальных.
@@ -131,8 +171,8 @@ impl Stage {
             self.world = None;
         } else {
             let bones: Vec<&[Mat4]> = models.iter().map(|m| places[&m.id].as_slice()).collect();
-            self.simulate(project, &models, &bones, mode, staging);
-            if let Some(world) = &self.world {
+            let moved = self.simulate(project, &models, &bones, mode, staging);
+            if let Some(world) = self.world.as_ref().filter(|_| moved) {
                 for (index, model) in staged.iter_mut().enumerate() {
                     world.drive_model(index, model);
                 }
@@ -141,7 +181,8 @@ impl Stage {
         self.poses = models.iter().zip(staged).map(|(model, staged)| (model.id, staged.finish())).collect();
     }
 
-    fn simulate(&mut self, project: &Project, models: &[&Model], bones: &[&[Mat4]], mode: PhysicsMode, staging: Staging) {
+    /// Сдвинуть тела. Ложь — они стоят, и кости за ними не идут.
+    fn simulate(&mut self, project: &Project, models: &[&Model], bones: &[&[Mat4]], mode: PhysicsMode, staging: Staging) -> bool {
         let key = (models.iter().map(|m| m.id).collect::<Vec<_>>(), project.settings.floor);
         let held: Vec<Vec<bool>> = models
             .iter()
@@ -158,18 +199,11 @@ impl Stage {
             }
             (self.world, self.built_for, self.held) = (Some(world), key, held);
         }
-        let Some(world) = &mut self.world else { return };
-        let gravity = &project.gravity_now;
-        let mut force = gravity.direction.normalize_or_zero() * gravity.acceleration * 10.0;
-        if gravity.noisy {
-            // Дрожание ветра: случайная добавка по каждой оси.
-            force += Vec3::from_array(std::array::from_fn(|_| {
-                self.noise = self.noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                ((self.noise >> 8) as f32 / (1u32 << 23) as f32 - 1.0) * gravity.noise as f32
-            }));
-        }
-        world.set_gravity(force.to_array());
+        let Some(world) = &mut self.world else { return false };
+        let seconds = if let Staging::Advance(seconds) = staging { seconds } else { 0.0 };
+        world.set_gravity(self.pull.step(&project.gravity_now, seconds).to_array());
         match staging {
+            Staging::Hold if !fresh => return false,
             Staging::Advance(seconds) if !fresh => {
                 world.advance_all(bones, seconds);
             }
@@ -180,6 +214,7 @@ impl Stage {
                 }
             }
         }
+        true
     }
 
     /// Перенести найденное физикой в нынешнее положение костей, чтобы его можно было записать ключом.
@@ -206,5 +241,33 @@ impl Stage {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_noisy_pull_changes_twice_a_second_and_never_weakens() {
+        let calm = GravityValue { direction: Vec3::new(0.0, -2.0, 0.0), ..GravityValue::default() };
+        let mut pull = Pull::default();
+        assert_eq!(pull.step(&calm, 0.3), Vec3::new(0.0, -98.0, 0.0), "длина направления без дрожания не важна");
+        let noisy = GravityValue { noisy: true, ..calm };
+        let mut seen = vec![pull.step(&noisy, 0.1)];
+        assert_eq!(seen[0], Vec3::new(0.0, -98.0, 0.0), "первые полсекунды всё по-прежнему");
+        for _ in 0..400 {
+            let now = pull.step(&noisy, 0.1);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        assert!((60..=81).contains(&seen.len()), "за сорок секунд сменилось {} раз", seen.len());
+        for now in &seen[1..] {
+            let strength = -now.y / 2.0;
+            assert!((9.8 * 0.95..109.8 * 1.05).contains(&strength), "{now}");
+            assert!(now.x.abs() <= 0.1 * 109.8 && now.z.abs() <= 0.1 * 109.8, "{now}");
+        }
+        assert!(seen.iter().any(|p| p.y < -140.0) && seen[1..].iter().any(|p| p.y > -80.0), "сила меняется сильно");
     }
 }
