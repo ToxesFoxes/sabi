@@ -24,6 +24,8 @@ type Describe = std::sync::Arc<dyn Fn(&wgpu::Adapter) -> wgpu::DeviceDescriptor<
 
 /// Без этого wgpu разрешает сглаживание только в четыре точки, даже если видеокарта умеет больше.
 const MORE_SAMPLES: wgpu::Features = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+/// Грани без заливки: ими рисуется каркас сцены.
+pub(crate) const HOLLOW: wgpu::Features = wgpu::Features::POLYGON_MODE_LINE;
 
 /// То же устройство, но память берётся мелкими кусками: иначе Vulkan сразу просит по четверти гигабайта про запас,
 /// а на старой видеокарте рядом ещё живут эффекты. Заодно открыто всё сглаживание, какое есть у видеокарты.
@@ -32,7 +34,7 @@ pub fn frugal(usual: Describe) -> Describe {
         let usual = usual(adapter);
         wgpu::DeviceDescriptor {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
-            required_features: usual.required_features | (adapter.features() & MORE_SAMPLES),
+            required_features: usual.required_features | (adapter.features() & (MORE_SAMPLES | HOLLOW)),
             ..usual
         }
     })

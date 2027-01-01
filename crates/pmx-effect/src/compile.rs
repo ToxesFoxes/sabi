@@ -8,12 +8,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 use crate::d3dx::{Builder, Raw, decode};
-use crate::fx;
+use crate::fx::{self, Order};
 
 /// Меняется, когда меняется вид сохранённых файлов или то, как собираются эффекты.
-const FORMAT: &[u8; 8] = b"SABIFX01";
+const FORMAT: &[u8; 8] = b"SABIFX02";
+/// Компилятор разбирает большие выражения рекурсией: обычного стека ему может не хватить.
+const STACK: usize = 16 << 20;
 /// Собранные эффекты, к которым давно не обращались, стираются.
 const KEEP: std::time::Duration = std::time::Duration::from_secs(90 * 24 * 3600);
+
+/// Порядок эффекта в сохранённом файле — его место здесь.
+const ORDERS: [Order; 3] = [Order::Object, Order::Before, Order::After];
 
 /// Чем был файл при сборке: длина и время записи.
 type Stamp = Option<(u64, u128)>;
@@ -32,9 +37,15 @@ pub struct Compiled {
     files: Vec<(PathBuf, Stamp)>,
     /// Эффекты, которыми он рисует сторонние кадры.
     pub nested: Vec<PathBuf>,
+    /// Рисует ли он материалы или обрабатывает весь кадр.
+    pub order: Order,
 }
 
 impl Compiled {
+    fn broken(error: String, path: &Path) -> Self {
+        Self { code: Err(error), files: vec![(path.to_owned(), stamp(path))], nested: Vec::new(), order: Order::Object }
+    }
+
     /// Изменился ли хоть один файл, из которых собран эффект.
     pub fn is_old(&self) -> bool {
         self.files.iter().any(|(path, was)| stamp(path) != *was)
@@ -43,6 +54,7 @@ impl Compiled {
     fn save(&self, path: &Path) -> Option<()> {
         let code = self.code.as_ref().ok()?;
         let mut out = FORMAT.to_vec();
+        out.push(ORDERS.iter().position(|o| *o == self.order)? as u8);
         let number = |out: &mut Vec<u8>, n: usize| out.extend((n as u32).to_le_bytes());
         let text = |out: &mut Vec<u8>, p: &Path| {
             let bytes = p.to_str()?.as_bytes();
@@ -84,6 +96,7 @@ impl Compiled {
                 PathBuf::from(std::str::from_utf8(take(length)?).ok()?)
             }};
         }
+        let order = *ORDERS.get(usize::from(number!(u8)))?;
         let mut files = Vec::new();
         for _ in 0..number!(u32) {
             files.push((text!(), Some((number!(u64), number!(u128)))));
@@ -92,7 +105,7 @@ impl Compiled {
         for _ in 0..number!(u32) {
             nested.push(text!());
         }
-        Some(Self { code: Ok(rest.to_vec()), files, nested })
+        Some(Self { code: Ok(rest.to_vec()), files, nested, order })
     }
 }
 
@@ -223,7 +236,7 @@ impl Compiler {
         let was = stamp(path);
         let text = match std::fs::read(path) {
             Ok(text) => text,
-            Err(e) => return Compiled { code: Err(e.to_string()), files: vec![(path.to_owned(), was)], nested: Vec::new() },
+            Err(e) => return Compiled::broken(e.to_string(), path),
         };
         let mut include = Include {
             table: &INCLUDES,
@@ -232,9 +245,11 @@ impl Compiler {
             files: vec![(path.to_owned(), was)],
         };
         let at: Raw = std::ptr::from_mut(&mut include).cast();
-        let mut nested = Vec::new();
+        let (mut nested, mut order) = (Vec::new(), Order::Object);
         let code = self.builder.build(&text, at, |effect| {
-            for parameter in effect.parameters() {
+            let parameters = effect.parameters();
+            order = fx::standards(effect, &parameters).0;
+            for parameter in parameters {
                 let notes = fx::Notes::new(effect, effect.annotations_of(&parameter));
                 let _ = fx::target(&parameter, &notes, &mut |name| {
                     nested.push(fx::beside(path, name));
@@ -246,7 +261,7 @@ impl Compiler {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tell = |line: &str| line.split_once("memory(").map_or_else(|| line.to_owned(), |(_, rest)| format!("{name}({rest}"));
         let code = code.map_err(|e| e.lines().map(tell).collect::<Vec<_>>().join("\n"));
-        let ready = Compiled { code, files: include.files, nested };
+        let ready = Compiled { code, files: include.files, nested, order };
         if let Some(saved) = saved {
             let _ = ready.save(&saved);
         }
@@ -279,15 +294,25 @@ impl Compiler {
     fn build(&self, path: &Path) -> Arc<Compiled> {
         // Чужой код в компиляторе может и упасть: очередь от этого стоять не должна.
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.make(path)));
-        let failed =
-            || Compiled {
-                code: Err("сборка прервалась".to_owned()), files: vec![(path.to_owned(), stamp(path))], nested: Vec::new()
-            };
-        let ready = Arc::new(made.unwrap_or_else(|_| failed()));
+        let ready = Arc::new(made.unwrap_or_else(|_| Compiled::broken("сборка прервалась".to_owned(), path)));
         let mut state = self.state();
         state.busy.remove(path);
         state.done.insert(path.to_owned(), ready.clone());
         ready
+    }
+
+    /// Что делает эффект, каким он сейчас лежит на диске. Если он не собран, собирает и ждёт.
+    pub fn order(self: &Arc<Self>, path: &Path) -> Result<Order, String> {
+        // Устаревшую сборку здесь не забыть: по ней рисующий узнаёт, что эффект пора загрузить заново.
+        let old = self.state().done.get(path).is_some_and(|c| c.is_old());
+        let (this, path) = (self.clone(), path.to_owned());
+        // Стека окна компилятору может не хватить.
+        let made = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(move || if old { Arc::new(this.make(&path)) } else { this.get(&path) })
+            .map_err(|e| e.to_string())?;
+        let ready = made.join().map_err(|_| "сборка прервалась".to_owned())?;
+        ready.code.as_ref().map(|_| ready.order).map_err(Clone::clone)
     }
 
     /// Готов ли эффект вместе с теми, что нужны ему для сторонних кадров. Чего нет, собирается в стороне,
@@ -315,8 +340,7 @@ impl Compiler {
         if state.workers < most {
             state.workers += 1;
             let (this, wake) = (self.clone(), wake.clone());
-            // Компилятор разбирает большие выражения рекурсией: обычного стека ему может не хватить.
-            let started = std::thread::Builder::new().stack_size(16 << 20).spawn(move || this.work(&wake));
+            let started = std::thread::Builder::new().stack_size(STACK).spawn(move || this.work(&wake));
             if started.is_err() {
                 state.workers -= 1;
             }

@@ -1,6 +1,6 @@
 //! Состояние программы и то, что происходит между кадрами окна: загрузка, проигрывание, физика.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,9 @@ use crate::timeline::Timeline;
 use crate::view::View;
 
 pub const APP_NAME: &str = "Sabi Dance";
+
+/// Заголовок сообщений об эффектах: в MMD их показывает MME.
+pub(crate) const MME: &str = "MikuMikuEffect";
 
 /// Параметры запуска.
 #[derive(Default)]
@@ -66,6 +69,12 @@ struct Now {
     settings: SceneSettings,
     ghost: bool,
     wireframe: bool,
+    classic: bool,
+}
+
+/// Всё в моделях, от чего зависит кадр.
+fn states(project: &Project) -> Vec<(Id, ModelNow, f32, bool)> {
+    project.models.iter().map(|m| (m.id, m.now.clone(), m.edge_width, m.self_shadow)).collect()
 }
 
 /// Номер версии и, у пробных сборок, из чего они собраны.
@@ -126,6 +135,10 @@ pub struct App {
     /// Сколько секунд держат стрелку.
     pub(crate) holding: f32,
     pub(crate) fps: f32,
+    /// Счётчик кадров прежнего вида.
+    pub(crate) beat: crate::view::Beat,
+    /// Где окно назначений открывало файлы в последний раз: MME помнит это, пока работает.
+    pub(crate) mapped: std::collections::HashMap<String, PathBuf>,
     /// Окно закрывается после вопроса о несохранённом.
     pub(crate) leaving: bool,
     /// Модель доработали, но в файл не записали.
@@ -203,6 +216,8 @@ impl App {
             jump: true,
             holding: 0.0,
             fps: 0.0,
+            beat: Default::default(),
+            mapped: Default::default(),
             leaving: false,
             enhanced: false,
             toons: Default::default(),
@@ -323,7 +338,7 @@ impl App {
             "wav" => self.load_sound(path),
             "vsq" if self.is_legacy() => self.load_lips(path),
             "fx" | "fxsub" => self.give_effect(path),
-            "emm" => self.read_effects(path),
+            "emm" => drop(self.read_effects(path)),
             "avi" | "mp4" | "mkv" | "webm" | "mov" | "wmv" => self.load_back_video(path),
             "png" | "jpg" | "jpeg" | "bmp" | "tga" => self.load_back_picture(path),
             // Как MMD: запись датчика ложится только на модель.
@@ -455,6 +470,7 @@ impl App {
                 }
                 let emm = path.with_extension("emm");
                 if emm.is_file() {
+                    self.effects.log += &format!("AutoLoading: {}\n\n", emm.display());
                     self.read_effects(&emm);
                 }
                 // После эффектов: с ними крупные картинки обычному виду не нужны.
@@ -703,11 +719,63 @@ impl App {
 
     // ─────────────── эффекты ───────────────
 
-    pub(crate) fn read_effects(&mut self, path: &Path) {
+    /// Взять назначения сцены из файла. `false` — он не прочитался.
+    pub(crate) fn read_effects(&mut self, path: &Path) -> bool {
         self.touch(path);
-        if let Err(e) = self.effects.read(path, &self.studio.project) {
-            self.fail(e);
+        let Some(bytes) = self.mapping_file(path) else { return false };
+        let lost = self.effects.read(path, &bytes, &self.studio.project);
+        if self.is_legacy() {
+            if !lost.objects.is_empty() {
+                let head = t!("Не удалось загрузить назначение эффектов для объектов:");
+                self.inform(MME, format!("{}\n{head}\n\n  {}", path.display(), lost.objects.join("\n  ")));
+            }
+            self.tell_missing(&lost.files);
         }
+        true
+    }
+
+    /// Содержимое `.emm` или `.emd`, если его удалось прочитать.
+    pub(crate) fn mapping_file(&mut self, path: &Path) -> Option<Vec<u8>> {
+        match std::fs::read(path) {
+            Ok(bytes) if self.is_legacy() && !pmx_effect::is_known_version(&bytes) => {
+                self.inform(MME, format!("{}\n{}", t!("MikuMikuEffect 0.37 не знает файлов EMM такого вида:"), path.display()));
+                None
+            }
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                self.fail(t!("не удалось прочитать файл: {}", e));
+                None
+            }
+        }
+    }
+
+    /// Назвать назначенные эффекты, которых нет на диске.
+    pub(crate) fn tell_missing(&mut self, files: &BTreeSet<PathBuf>) {
+        if !files.is_empty() {
+            let list: String = files.iter().map(|p| format!("\n{}", p.display())).collect();
+            self.inform(MME, format!("{}\n{list}", t!("Этих файлов эффектов нет:")));
+        }
+    }
+
+    /// Можно ли назначить эффект объекту. Прежний вид, как MME, отказывает эффектам всего кадра и тем, что не собираются.
+    pub(crate) fn suits_object(&mut self, path: &Path) -> bool {
+        #[cfg(windows)]
+        if self.is_legacy()
+            && let Ok(compiler) = pmx_effect::Compiler::shared()
+        {
+            use pmx_effect::Order;
+            let file = path.display();
+            let refusal = match compiler.order(path) {
+                Ok(Order::Object) => return true,
+                Ok(Order::After) => t!("Эффект после кадра назначить нельзя: {}", file),
+                Ok(Order::Before) => t!("Эффект до кадра назначить нельзя: {}", file),
+                Err(e) => unloaded(path, &crate::i18n::dynamic(&e)),
+            };
+            self.inform(MME, refusal);
+            return false;
+        }
+        let _ = path;
+        true
     }
 
     /// Записать назначения рядом с проектом, если так велено и есть что писать.
@@ -727,6 +795,9 @@ impl App {
     fn give_effect(&mut self, path: &Path) {
         let target = if let Target::Model(id) = self.studio.target { Some(id) } else { self.studio.accessory };
         let Some(id) = target else { return self.fail(t!("сначала выберите модель или аксессуар")) };
+        if !self.suits_object(path) {
+            return;
+        }
         self.effects.main.row_mut(&id, None).effect = Some(Some(path.to_owned()));
         self.effects.changed = true;
     }
@@ -775,14 +846,25 @@ impl App {
                 wait: self.writing,
                 smooth: self.settings.antialias,
                 reload: self.settings.effects_reload,
+                check: match (self.is_legacy(), self.settings.effects_unchecked) {
+                    (false, _) => pmx_effect::Check::Any,
+                    (true, false) => pmx_effect::Check::Device,
+                    (true, true) => pmx_effect::Check::Shaders,
+                },
                 options: self.options(),
             };
 
             let pixels = self.effects.render(&scene, ctx);
             let news = std::mem::take(&mut self.effects.live.news);
-            news.into_iter().for_each(|text| self.fail(text));
+            for (path, text) in news {
+                match path {
+                    Some(path) if self.is_legacy() => self.inform(MME, unloaded(&path, &text)),
+                    Some(path) => self.fail(format!("{}\n{text}", path.display())),
+                    None => self.fail(text),
+                }
+            }
             if self.effects.live.moves {
-                ctx.request_repaint();
+                self.again(ctx);
             }
             pixels
         }
@@ -821,6 +903,11 @@ impl App {
     /// Наибольшая сторона картинок моделей у обычного вида.
     pub fn largest_picture(&self) -> u32 {
         self.cast.largest_picture()
+    }
+
+    /// Журнал MME прежнего вида.
+    pub fn effect_log(&self) -> &str {
+        &self.effects.log
     }
 
     pub fn effect_problems(&self) -> Vec<String> {
@@ -909,6 +996,7 @@ impl App {
         let now = Instant::now();
         let real = now.duration_since(self.last).as_secs_f32();
         self.last = now;
+        self.beat.step(real);
         self.fps += (1.0 / real.max(1e-3) - self.fps) * 0.1;
         let Some(play) = &self.play else { return real.min(0.1) };
         let frame = play.from + play.since.elapsed().as_secs_f32() * FPS;
@@ -984,6 +1072,41 @@ impl App {
             finish: self.studio.target == Target::Stage || self.play.is_some(),
             transparent: false,
             map: self.view.shadow_map && self.is_legacy(),
+            classic: self.is_legacy(),
+        }
+    }
+
+    /// Нарисовать следующий кадр, когда велит ограничение частоты. MMD держит его всегда и считает от начала
+    /// прошлого кадра, новый вид — только пока играет.
+    fn next_frame(&self, ctx: &egui::Context) {
+        let legacy = self.is_legacy();
+        let limit = self.studio.project.settings.fps_limit.filter(|_| legacy || self.play.is_some());
+        let pace = limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32));
+        ctx.request_repaint_after(if legacy { pace.saturating_sub(self.last.elapsed()) } else { pace });
+    }
+
+    /// То же для картинки, которая меняется сама: новый вид рисует её так часто, как может.
+    pub(crate) fn again(&self, ctx: &egui::Context) {
+        if self.is_legacy() {
+            self.next_frame(ctx);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Что стало с телами. В режиме «trace» MMD двигает их, только пока играет или меняется кадр,
+    /// — по две шестидесятых секунды на кадр, — а на шаге назад ставит на места.
+    fn staging(&self, mode: PhysicsMode, seconds: f32) -> Staging {
+        if self.jump {
+            return Staging::Jump;
+        }
+        if !self.is_legacy() || mode != PhysicsMode::Trace || self.play.is_some() {
+            return Staging::Advance(seconds);
+        }
+        match self.now.as_ref().map_or(0.0, |was| self.studio.frame() - was.frame) {
+            0.0 => Staging::Hold,
+            frames if frames > 0.0 => Staging::Advance(frames / FPS),
+            _ => Staging::Jump,
         }
     }
 
@@ -992,28 +1115,37 @@ impl App {
         let project = &self.studio.project;
         let now = Now {
             frame: self.studio.frame(),
-            models: project.models.iter().map(|m| (m.id, m.now.clone(), m.edge_width, m.self_shadow)).collect(),
+            models: states(project),
             places: project.accessories.iter().map(|a| (a.id, a.now)).collect(),
             gravity: project.gravity_now,
             settings: project.settings.clone(),
             ghost: self.view.ghost,
             wireframe: self.view.wireframe,
+            classic: self.is_legacy(),
         };
         let changed = self.jump || self.now.as_ref() != Some(&now);
         let time = Instant::now();
         let mode = self.physics();
-        if changed {
-            self.now = Some(now);
-            let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
-            self.awake = time + Duration::from_secs(if lively { 4 } else { 0 });
+        let staging = self.staging(mode, seconds);
+        let lively = mode != PhysicsMode::Never && project.models.iter().any(|m| !m.asset.pmx.rigid_bodies.is_empty());
+        // MMD считает физику и на месте, сколько бы ни ждали, а в режиме «trace» не считает вовсе.
+        let (endless, still) = (self.is_legacy() && lively && mode != PhysicsMode::Trace, self.is_legacy() && mode == PhysicsMode::Trace);
+        if changed || endless && !self.settings.save_cpu {
+            self.awake = time + Duration::from_secs(if lively && !still { 4 } else { 0 });
         } else if time >= self.awake || self.settings.save_cpu {
             return;
         }
-        let staging = if self.jump { Staging::Jump } else { Staging::Advance(seconds) };
+        if changed {
+            self.now = Some(now);
+        }
         self.jump = false;
         self.stage.update(project, mode, staging);
-        if mode == PhysicsMode::Trace {
+        if mode == PhysicsMode::Trace && staging != Staging::Hold {
             self.stage.trace(&mut self.studio.project);
+            // Найденное физикой — не правка: от неё поза не должна идти дальше сама.
+            if still && let Some(now) = &mut self.now {
+                now.models = states(&self.studio.project);
+            }
         }
         self.redraw();
     }
@@ -1127,7 +1259,7 @@ impl App {
         for _ in before..steps(self.holding) {
             self.run(command, ctx);
         }
-        ctx.request_repaint();
+        self.next_frame(ctx);
     }
 
     /// Tab внутри чисел MMD ходит своим кругом, а в остальных полях не делает ничего.
@@ -1204,6 +1336,10 @@ impl App {
         }
         let mut pressed: Vec<Command> = Vec::new();
         let legacy = self.is_legacy();
+        // Буквы открытого меню окна эффектов выбирают его пункты.
+        if legacy && self.dialogs.iter().any(|d| crate::dialogs::in_menu(ctx, d)) {
+            return;
+        }
         if legacy {
             self.hold_arrows(ctx);
         }
@@ -1259,7 +1395,9 @@ impl App {
     pub(crate) fn drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         if self.is_legacy() {
-            self.dropped.extend(dropped);
+            if !crate::mapping::catches(self, ctx) {
+                self.dropped.extend(dropped);
+            }
             return self.next_dropped(ctx);
         }
         for path in dropped {
@@ -1324,7 +1462,7 @@ impl App {
     }
 
     /// Есть ли несохранённое: в проекте или в назначениях эффектов, которые пишутся вместе с ним.
-    pub(crate) fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.studio.is_dirty() || self.effects.changed && self.settings.effects_save
     }
 
@@ -1425,12 +1563,19 @@ impl eframe::App for App {
             self.save_settings();
         }
 
-        // Окно перерисовывается само, только пока что-то движется.
-        if self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
-            let limit = self.studio.project.settings.fps_limit.filter(|_| self.play.is_some());
-            ctx.request_repaint_after(limit.map_or(Duration::ZERO, |fps| Duration::from_secs_f32(1.0 / fps.max(1) as f32)));
+        // Счётчик кадров MMD идёт, и когда ничего не движется: кадры он рисует всегда.
+        let counted = self.is_legacy() && self.studio.project.settings.information && !self.settings.save_cpu && !self.headless;
+        // Остальное время окно перерисовывается само, только пока что-то движется.
+        if counted || self.play.is_some() || self.awake > Instant::now() && !self.settings.save_cpu {
+            self.next_frame(&ctx);
         }
     }
+}
+
+/// Как MME говорит об эффекте, который не загрузился.
+#[cfg(windows)]
+fn unloaded(path: &Path, error: &str) -> String {
+    format!("{}\n{}\n\n{error}", t!("Не удалось загрузить файл эффекта:"), path.display())
 }
 
 /// Сколько точек на пиксель: сглаживание у MMD либо есть, либо нет.

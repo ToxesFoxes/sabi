@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use mmd_format::pmx::Pmx;
-use pmx_effect::{Cloth, Control, Effect, Engine, Frame, Look, Object, Order, Paint, Pointer};
+use pmx_effect::{Check, Cloth, Control, Effect, Engine, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Camera, FrameSettings, Headless, Lens, LineVertex, PrepareOptions, PreparedModel, Sun, prepare};
 
@@ -85,6 +85,7 @@ fn object(mesh: u32, name: &str) -> Object<'_> {
         paint: Paint::Plain,
         scene: None,
         control: &|name| (name == "центр").then_some(Control::Bone(Mat4::from_translation(Vec3::Y))),
+        attached: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         smooth: true,
         late: false,
         edges: false,
+        ghost: false,
         edge_source: Default::default(),
         edge_scale: 1.0,
         time: 0.0,
@@ -338,6 +340,69 @@ float4 PS() : COLOR { return float4(Size / 20, Here ? Other.x / 10 + Si / 100 : 
 technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }
 "#;
 
+const ATTACHED: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+float3 Center : CONTROLOBJECT < string name = "(AttachedModel)"; string item = "центр"; >;
+bool Model : CONTROLOBJECT < string name = "(AttachedModel)"; >;
+float4x4 Bone : CONTROLOBJECT < string name = "(AttachedModel)"; string item = "(AttachedBone)"; >;
+float4x4 Same : CONTROLOBJECT < string name = "a.pmx"; string item = "(AttachedBone)"; >;
+float Alien : CONTROLOBJECT < string name = "(self)"; string item = "(AttachedBone)"; >;
+float Unknown : CONTROLOBJECT < string name = "(Nobody)"; >;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR {
+    return float4(Model ? Center.y / 4 : 0, Bone._41 / 20 + Same._42 / 20 + Alien, Unknown / 2, 1);
+}
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }
+"#;
+
+/// Аксессуар узнаёт модель и кость, к которым привязан, а без привязки их нет.
+#[test]
+fn an_accessory_knows_what_it_is_attached_to() {
+    let Some(mut stand) = Stand::new("attached") else { return };
+    let effect = stand.engine.load(&stand.write("attached.fx", ATTACHED)).unwrap();
+    assert!(effect.problems.is_empty(), "{:?}", effect.problems);
+    let mut objects = [
+        Object { shown: true, away: true, ..object(0, "a.pmx") },
+        Object {
+            paint: Paint::One(effect),
+            attached: Some((0, Mat4::from_translation(Vec3::new(5.0, 10.0, 0.0)))),
+            control: &|_| None,
+            ..object(0, "b.x")
+        },
+    ];
+    let seen = at(&stand.stage(&objects, |_| ()), 100, 100);
+    assert!(close(seen, [64, 191, 128], 3), "{seen:?}");
+    objects[1].attached = None;
+    let seen = at(&stand.stage(&objects, |_| ()), 100, 100);
+    assert!(close(seen, [0, 0, 128], 3), "{seen:?}");
+}
+
+/// Эффект рассказывает, что загрузил, показывает свой код, а проверка видеокартой его не портит.
+#[test]
+fn an_effect_tells_its_story() {
+    let Some(mut stand) = Stand::new("story") else { return };
+    let side = stand.write("side.fx", SIDE);
+    let scene = stand.write("scene.fx", &format!("{SCENE}\ntexture Gone < string ResourceName = \"нет.png\"; >;\n"));
+    let loaded = stand.engine.load(&scene).unwrap();
+    let story = &loaded.story;
+    assert!(story.starts_with(&format!("Loading effect file: {}\n", scene.display())), "{story}");
+    assert!(story.contains("\nInfo: new OffScreen RenderTarget: Side\n"), "{story}");
+    assert!(story.contains(&format!("\nLoading texture file: {}\n", scene.with_file_name("нет.png").display())), "{story}");
+    assert!(story.ends_with(&format!("done.\n\nLoading effect file: {}\ndone.\n\n", side.display())), "{story}");
+    assert!(stand.engine.disassemble(&loaded).unwrap().contains("technique"));
+    assert!(pmx_effect::about_device().unwrap().contains("\nShaderVersion: vs_3_0, ps_3_0\n"));
+
+    let named = stand.write("named.fx", NAMED);
+    let mut pictures = [Check::Any, Check::Device, Check::Shaders].map(|check| {
+        stand.engine.check = check;
+        let effect = stand.engine.load(&named).unwrap();
+        assert!(!effect.story.contains("Error"), "{}", effect.story);
+        stand.draw(Paint::One(effect), None, |_| ())
+    });
+    pictures[1..].iter_mut().for_each(|p| p.truncate(4 * 200 * 110));
+    assert!(pictures[1..].iter().all(|p| pictures[0].starts_with(p)));
+}
+
 /// Сцена из нескольких объектов: у каждого своё место, а один эффект на всех получает значения того, кого рисует.
 #[test]
 fn a_stage_of_objects_shares_effects() {
@@ -492,6 +557,17 @@ fn effects_are_compiled_aside_and_kept() {
     write("части/b.fxsub", "float4 PS() : COLOR { return wrong; }");
     assert!(again.refresh(&main));
     wait(&again);
+    // Порядок эффекта узнаётся и без рисования, и у сохранённого, и у изменившегося файла.
+    let post = "float S : STANDARDSGLOBAL < string ScriptClass = \"scene\"; string ScriptOrder = \"postprocess\"; > = 0.8;";
+    let plain = "float4 PS() : COLOR { return 0.5; }";
+    write("post.fx", &format!("{post}\n{plain}\n{technique}"));
+    let after = folder.join("post.fx");
+    assert_eq!(again.order(&after), Ok(Order::After));
+    assert_eq!(Compiler::new(Some(kept.clone())).unwrap().order(&after), Ok(Order::After));
+    write("post.fx", &format!("{plain}\n{technique}"));
+    assert_eq!(again.order(&after), Ok(Order::Object));
+    assert!(again.refresh(&after), "рисующий ещё узнает, что файл изменился");
+    assert!(again.order(&side).is_err());
     let error = again.get(&side).code.clone().unwrap_err();
     assert!(error.contains("error X3") && error.contains("b.fxsub("), "{error}");
     std::fs::remove_dir_all(folder).unwrap();
@@ -539,4 +615,49 @@ fn a_late_frame_is_the_previous_one() {
     assert_eq!(corner(0.0, true), 255);
     assert_eq!(corner(1.0, true), 0);
     assert_eq!(corner(0.0, false), 0, "точный кадр не отстаёт");
+}
+
+const GHOST: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+bool transp;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR { return transp ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1); }
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
+"#;
+
+/// Контуры ложатся после всех моделей и не рисуются у тех, чей цвет складывается; тень на полу есть и при низком свете.
+#[test]
+fn outlines_and_shadows_follow_mmd() {
+    let Some(mut stand) = Stand::new("outlines") else { return };
+    stand.model.materials[0].edge = true;
+    (stand.model.materials[0].edge_size, stand.model.materials[0].edge_color) = (4.0, [0.0, 1.0, 0.0, 1.0]);
+    let wall = pmx_render::MaterialDesc { edge: false, diffuse: [0.0, 0.0, 0.0, 0.5], ..stand.model.materials[0].clone() };
+    stand.engine.set_materials(0, &stand.model.materials);
+    stand.engine.set_geometry(1, &stand.model.vertices, &[], &stand.model.indices).unwrap();
+    stand.engine.set_materials(1, &[wall]);
+    // Полупрозрачный шар побольше накрывает первый целиком.
+    let cover = |name| Object { world: Mat4::from_scale(Vec3::splat(1.6)), ..object(1, name) };
+    let green = |picture: &[u8]| (0..SIZE * SIZE).filter(|i| at(picture, i % SIZE, i / SIZE)[1] > 100).count();
+    let mut edged = |objects: &[Object]| green(&stand.stage(objects, |f| f.edges = true));
+    assert!(edged(&[object(0, "a.pmx")]) > 100);
+    assert_eq!(edged(&[Object { additive: true, ..object(0, "a.pmx") }]), 0, "сложение цвета");
+    assert_eq!(edged(&[object(0, "a.pmx"), cover("b.pmx")]), 0, "контур рисуется после второй модели и за ней не виден");
+    assert!(edged(&[object(0, "a.pmx"), cover("b.x")]) > 100, "аксессуар рисуется после контура");
+
+    stand.camera.look_from(0.0, 60.0);
+    let objects = [Object { ground_shadow: true, world: Mat4::from_translation(Vec3::Y * 2.0), ..object(0, "a.pmx") }];
+    let mut shadow = |y: f32| {
+        let picture = stand.stage(&objects, |f| {
+            (f.light_direction, f.ground_shadow) = (Vec3::new(1.0, y, 0.0), Some([1.0, 1.0, 0.0, 1.0]));
+        });
+        (0..SIZE * SIZE).filter(|i| at(&picture, i % SIZE, i / SIZE) == [255, 255, 0]).count()
+    };
+    assert!(shadow(-0.03) > 300, "свет почти вдоль пола");
+    assert_eq!(shadow(0.03), 0);
+
+    let effect = stand.engine.load(&stand.write("ghost.fx", GHOST)).unwrap();
+    for (name, ghost, color) in [("a.pmx", false, [0, 255, 0]), ("a.pmx", true, [255, 0, 0]), ("a.x", true, [0, 255, 0])] {
+        let objects = [Object { paint: Paint::One(effect.clone()), ..object(0, name) }];
+        assert_eq!(at(&stand.stage(&objects, |f| f.ghost = ghost), 100, 100), color, "{name}, {ghost}");
+    }
 }

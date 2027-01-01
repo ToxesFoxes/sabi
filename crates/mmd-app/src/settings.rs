@@ -54,6 +54,8 @@ pub struct Settings {
     /// «Auto Reload» и «Auto Save Mapping File» из меню MMEffect.
     pub effects_reload: bool,
     pub effects_save: bool,
+    /// «Skip Device Validation»: не спрашивать видеокарту, возьмётся ли она за технику эффекта.
+    pub effects_unchecked: bool,
     /// Расположение панелей нового вида.
     #[serde(deserialize_with = "crate::layouts::Layouts::read")]
     pub layouts: crate::layouts::Layouts,
@@ -92,6 +94,7 @@ impl Default for Settings {
             scale: 1.0,
             effects_reload: true,
             effects_save: true,
+            effects_unchecked: false,
             layouts: Default::default(),
             window: None,
             screen: [640, 360],

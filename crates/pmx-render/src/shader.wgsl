@@ -344,9 +344,8 @@ fn vs_normal(in: MeshIn, @builtin(vertex_index) end: u32) -> LineOut {
 }
 
 // Тень на полу: модель, сплющенная вдоль света в плоскость Y = 0.
-fn on_ground(in: MeshIn) -> LineOut {
+fn on_ground(in: MeshIn, height: f32) -> LineOut {
     var out: LineOut;
-    let height = max(in.position.y, 0.0);
     let flat_point = in.position - g.light_dir.xyz * (height / g.light_dir.y);
     out.clip = g.view_proj * vec4<f32>(flat_point.x, 0.0, flat_point.z, 1.0);
     out.color = g.ground_color;
@@ -355,7 +354,13 @@ fn on_ground(in: MeshIn) -> LineOut {
 
 @vertex
 fn vs_ground(in: MeshIn) -> LineOut {
-    return on_ground(in);
+    return on_ground(in, max(in.position.y, 0.0));
+}
+
+// В сцене, как в MMD, точки ниже пола проецируются по той же прямой, что и остальные.
+@vertex
+fn vs_ground_scene(in: MeshIn) -> LineOut {
+    return on_ground(in, in.position.y);
 }
 
 struct Painted {

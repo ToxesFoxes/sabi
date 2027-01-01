@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use mmd_scene::{Asset, Id, PlaceValue, Project, Stage};
-use pmx_effect::{Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
+use pmx_effect::{Check, Cloth, Compiler, Control, Effect, Engine, Failure, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Lens, MeshVertex, PrepareOptions, TextureImage, TextureKey};
 
@@ -80,8 +80,10 @@ pub struct Live {
     last: f32,
     motion: f32,
     pub pointer: Pointer,
-    /// Сообщения, которые ещё не показаны.
-    pub news: Vec<String>,
+    /// Сообщения, которые ещё не показаны; у незагрузившегося эффекта — с его файлом.
+    pub news: Vec<(Option<PathBuf>, String)>,
+    /// Строки журнала, которых в нём ещё нет.
+    pub story: String,
     /// Картинка меняется сама, даже когда сцена стоит.
     pub moves: bool,
 }
@@ -108,6 +110,7 @@ impl Default for Live {
             motion: 0.0,
             pointer: Pointer::default(),
             news: Vec::new(),
+            story: String::new(),
             moves: false,
         }
     }
@@ -135,6 +138,8 @@ pub struct Scene<'a> {
     pub smooth: bool,
     /// Собирать изменившиеся эффекты заново.
     pub reload: bool,
+    /// Какие техники эффектов брать.
+    pub check: Check,
     pub options: PrepareOptions,
 }
 
@@ -144,8 +149,13 @@ impl Live {
         own.or_else(|| self.loaded.get(&(path.to_owned(), None)))?.effect.as_ref().ok()
     }
 
+    /// Когда выполняется эффект, если он уже собран.
+    pub fn order(&self, path: &Path) -> Option<Order> {
+        self.effect(path, None).map(|e| e.order)
+    }
+
     pub fn is_scene(&self, path: &Path) -> bool {
-        self.effect(path, None).is_some_and(|e| e.order != Order::Object)
+        self.order(path).is_some_and(|order| order != Order::Object)
     }
 
     pub fn asides(&self, path: &Path) -> Vec<(String, String)> {
@@ -193,6 +203,25 @@ impl Live {
         out.iter().map(|p| crate::i18n::dynamic(p)).collect()
     }
 
+    /// Собран ли эффект объекта.
+    pub fn is_loaded(&self, path: &Path, id: Id) -> bool {
+        self.effect(path, Some(id)).is_some()
+    }
+
+    /// Код эффекта объекта словами.
+    pub fn code(&self, path: &Path, id: Id) -> Option<String> {
+        self.engine.as_ref()?.disassemble(self.effect(path, Some(id))?)
+    }
+
+    /// Выбросить эффекты, которые больше никому не назначены.
+    pub fn unload(&mut self, used: impl Fn(&(PathBuf, Option<Id>)) -> bool) {
+        let mut gone: Vec<_> = self.loaded.extract_if(|key, _| !used(key)).filter(|(_, l)| l.effect.is_ok()).map(|(key, _)| key).collect();
+        gone.sort();
+        for (path, _) in gone {
+            self.story += &format!("Unload effect file: {}\n\n", path.display());
+        }
+    }
+
     /// Загрузить эффект, если его ещё нет или файл изменился.
     fn load(&mut self, path: &Path, id: Option<Id>, build: &Build) {
         let Some(engine) = &self.engine else { return };
@@ -203,8 +232,16 @@ impl Live {
         }
         sabi_ui::crash::note(format!("эффект {}", path.display()));
         let effect = engine.load(path);
-        if let Err(e) = &effect {
-            self.news.push(format!("{}\n{}", path.display(), crate::i18n::dynamic(e)));
+        if self.loaded.get(&key).is_some_and(|l| l.effect.is_ok()) {
+            self.story += &format!("Unload effect file: {}\n\n", path.display());
+        }
+        match &effect {
+            Ok(effect) => self.story += &effect.story,
+            Err(e) => {
+                let e = crate::i18n::dynamic(e);
+                self.story += &pmx_effect::failed(path, &e);
+                self.news.push((Some(path.to_owned()), e));
+            }
         }
         self.loaded.insert(key, Loaded { effect });
     }
@@ -278,10 +315,15 @@ impl Effects {
     /// Нарисовать сцену с эффектами: точки BGRA. `None` — рисовать обычным видом.
     pub fn render(&mut self, scene: &Scene, ctx: &egui::Context) -> Option<Vec<u8>> {
         self.live.moves = false;
+        if self.on && !self.any() {
+            self.live.unload(|_| false);
+            self.keep_story();
+        }
         if !self.any() || scene.shown.wireframe || self.live.failed.is_some() {
             return None;
         }
         if self.live.engine.is_none() {
+            self.introduce();
             match Compiler::shared().map_err(Failure::Problem).and_then(Engine::with) {
                 Ok(engine) => self.live.engine = Some(engine),
                 // Игра на весь экран забрала видеокарту: когда вернёт, эффекты появятся сами.
@@ -290,13 +332,18 @@ impl Effects {
                     return None;
                 }
                 Err(Failure::Problem(e)) => {
-                    self.live.news.push(crate::i18n::dynamic(&e));
+                    self.live.news.push((None, crate::i18n::dynamic(&e)));
                     self.live.failed = Some(e);
                     return None;
                 }
             }
         }
-        match self.draw(scene, ctx) {
+        if let Some(engine) = &mut self.live.engine {
+            engine.check = scene.check;
+        }
+        let drawn = self.draw(scene, ctx);
+        self.keep_story();
+        match drawn {
             Ok(pixels) => {
                 self.live.problem = None;
                 Some(pixels)
@@ -347,9 +394,16 @@ impl Effects {
             self.live.owners.insert(id, paths);
         }
         let aside = self.asides.values().flat_map(|t| t.rows.values().filter_map(|e| e.effect.clone()?).chain(t.default.clone()));
-        for path in aside.collect::<HashSet<_>>() {
-            self.live.load(&path, None, &build);
+        let aside: HashSet<PathBuf> = aside.collect();
+        for path in &aside {
+            self.live.load(path, None, &build);
         }
+        let owners = std::mem::take(&mut self.live.owners);
+        self.live.unload(|(path, id)| match id {
+            None => aside.contains(path) || owners.values().any(|paths| paths.contains(path)),
+            Some(id) => owners.get(id).is_some_and(|paths| paths.contains(path)),
+        });
+        self.live.owners = owners;
         self.live.building = build.compiler.left();
         Ok(())
     }
@@ -359,14 +413,29 @@ impl Effects {
         let table = self.table(tab)?;
         let load = |a: &Answer| a.effect.as_deref().and_then(|p| self.live.effect(p, Some(id))).cloned();
         let whole = self.chosen(tab, id, None);
+        // Чем рисует объект сам эффект, пока человек об этом молчит; `Some(None)` — никак.
+        let rule = match tab {
+            Tab::Main => None,
+            Tab::Aside(owner, target) => self.live.plan(*owner, target).map(|plan| plan.pick(&file_name(asset), *owner == id)),
+        };
         let own = table.rows.range((id, Some(0))..).take_while(|((i, _), _)| *i == id).count() > 0;
         if !own {
+            // Спрятанное эффектом человек может показать.
+            if whole.is_none() && matches!(rule, Some(None)) && self.said_shown(tab, id, None) == Some(true) {
+                return Some((Paint::Plain, Vec::new()));
+            }
             let whole = whole?;
             let hidden = if whole.hidden { vec![true; asset.pmx.materials.len()] } else { Vec::new() };
             return Some((load(&whole).map_or(Paint::Plain, Paint::One), hidden));
         }
-        let parts: Vec<Answer> = (0..asset.pmx.materials.len()).map(|i| self.chosen(tab, id, Some(i)).unwrap_or_default()).collect();
-        Some((Paint::Each(parts.iter().map(load).collect()), parts.iter().map(|a| a.hidden).collect()))
+        let part = |i: usize| match (self.chosen(tab, id, Some(i)), &rule) {
+            (Some(answer), _) => (load(&answer), answer.hidden),
+            (None, Some(Some(Paint::One(effect)))) => (Some(effect.clone()), false),
+            (None, Some(None)) => (None, self.said_shown(tab, id, Some(i)) != Some(true)),
+            (None, _) => (None, false),
+        };
+        let (paint, hidden) = (0..asset.pmx.materials.len()).map(part).unzip();
+        Some((Paint::Each(paint), hidden))
     }
 
     fn draw(&mut self, scene: &Scene, ctx: &egui::Context) -> Result<Vec<u8>, Failure> {
@@ -442,6 +511,7 @@ impl Effects {
                     paint,
                     scene: own,
                     control: &*controls[i],
+                    attached: None,
                 };
                 if let Some(a) = project.accessories.iter().find(|a| a.id == *id) {
                     return Object {
@@ -451,12 +521,16 @@ impl Effects {
                         additive: a.additive,
                         ground_shadow: a.now.shadow,
                         cast_shadow: a.now.shadow,
+                        attached: a.now.parent.and_then(|p| {
+                            Some((all.iter().position(|(id, _)| *id == p.model)?, scene.stage.bone(p).unwrap_or(Mat4::IDENTITY)))
+                        }),
                         ..base
                     };
                 }
                 let model = project.models.iter().find(|m| m.id == *id);
                 let shown = model.is_some_and(|m| m.now.show.visible) && !scene.shown.hidden && scene.stage.pose(*id).is_some();
-                Object { shown, additive: model.is_some_and(|m| m.additive), ..base }
+                let ground_shadow = base.ground_shadow && !scene.shown.bare();
+                Object { shown, additive: model.is_some_and(|m| m.additive), ground_shadow, ..base }
             })
             .collect();
 
@@ -495,6 +569,7 @@ impl Effects {
             smooth: scene.smooth,
             late,
             edges: scene.shown.finish,
+            ghost: scene.shown.bare(),
             edge_source: Default::default(),
             edge_scale: 1.0,
             time,

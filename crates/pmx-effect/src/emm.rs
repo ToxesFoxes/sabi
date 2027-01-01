@@ -78,6 +78,26 @@ fn split(key: &str) -> Option<(String, Option<usize>, bool)> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| (name.to_owned(), part, show))
 }
 
+/// Последняя версия файлов `.emm` и `.emd`, которую знает MME 0.37.
+const VERSION: i32 = 3;
+
+/// Знает ли MME такую версию `.emm` или `.emd`. Файл без версии он читает.
+pub fn is_known_version(bytes: &[u8]) -> bool {
+    let text = std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned);
+    let mut section = "";
+    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+        } else if section == "Info"
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "Version"
+        {
+            return value.trim().parse().is_ok_and(|v: i32| (1..=VERSION).contains(&v));
+        }
+    }
+    true
+}
+
 /// Прочитать назначения. Незнакомые строки пропускаются.
 pub fn read_emm(bytes: &[u8]) -> Emm {
     let text = std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned);
@@ -141,7 +161,7 @@ pub fn write_emm(emm: &Emm) -> Vec<u8> {
             }
         }
     };
-    let mut text = "[Info]\r\nVersion = 3\r\n\r\n[Object]\r\n".to_owned();
+    let mut text = format!("[Info]\r\nVersion = {VERSION}\r\n\r\n[Object]\r\n");
     for (name, path) in &emm.objects {
         text += &format!("{name} = {}\r\n", show(&Some(path.clone())));
     }
@@ -161,6 +181,14 @@ pub fn write_emm(emm: &Emm) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_a_later_program_are_known_by_their_version() {
+        for (text, known) in [("1", true), ("3", true), ("4", false), ("0", false), ("новая", false)] {
+            assert_eq!(is_known_version(format!("[Info]\r\nVersion = {text}\r\n").as_bytes()), known, "{text}");
+        }
+        assert!(is_known_version(b"[Object]\r\nVersion = 9\r\n"));
+    }
 
     #[test]
     fn assignments_of_a_scene_survive_writing() {

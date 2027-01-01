@@ -11,7 +11,7 @@ use pmx_anim::{Pose, deform_into, morphed_materials};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{
     Actor, Backcloth, Lens, LineSet, LineVertex, MaterialDesc, MeshVertex, ModelGpu, Picture, PrepareOptions, PreparedModel, RenderTarget,
-    Renderer, StageFrame, Sun, TextureKey, describe_materials, geometry, prepare, wgpu,
+    Renderer, StageFrame, Sun, TextureKey, Wire, describe_materials, geometry, prepare, wgpu,
 };
 
 /// До такой стороны уменьшаются картинки моделей, пока сцену рисуют эффекты: крупные нужны только им.
@@ -74,6 +74,8 @@ struct Look {
     edge: f32,
     edge_color: [f32; 3],
     opacity: f32,
+    /// Полупрозрачна, как в MMD: непрозрачность не умножается, а задана, и контура нет.
+    bare: bool,
     self_shadow: bool,
 }
 
@@ -115,6 +117,20 @@ pub struct Shown {
     pub transparent: bool,
     /// Показать в углу карту теней.
     pub map: bool,
+    /// Прежний вид: каркас и полупрозрачные модели такие же, как в MMD.
+    pub classic: bool,
+}
+
+impl Shown {
+    /// Полупрозрачные модели MMD рисует без контуров и теней на полу.
+    pub(crate) fn bare(&self) -> bool {
+        self.ghost && self.classic
+    }
+
+    /// Чем рисовать рёбра граней; `None` — рисуется поверхность.
+    fn wire(&self, renderer: &Renderer) -> Option<Wire> {
+        self.wireframe.then(|| if self.classic && renderer.paints_wires() { Wire::Painted } else { Wire::Black })
+    }
 }
 
 #[derive(Default)]
@@ -209,18 +225,25 @@ impl Cast {
                 edge: model.edge_width,
                 edge_color,
                 opacity: if shown.ghost { 0.5 } else { 1.0 },
+                bare: shown.bare(),
                 self_shadow: model.self_shadow,
             };
             figure.paint(device, queue, renderer, look, Some(pose));
-            figure.wire(device, renderer, shown.wireframe);
+            figure.wire(device, renderer, shown.wire(renderer) == Some(Wire::Black));
         }
         for accessory in &project.accessories {
             let Some(figure) = self.figures.get_mut(&accessory.id) else { continue };
             figure.stand(stage.accessory(&accessory.now));
-            let look =
-                Look { morphs: Vec::new(), edge: 0.0, edge_color, opacity: accessory.now.opacity, self_shadow: accessory.now.shadow };
+            let look = Look {
+                morphs: Vec::new(),
+                edge: 0.0,
+                edge_color,
+                opacity: accessory.now.opacity,
+                bare: false,
+                self_shadow: accessory.now.shadow,
+            };
             figure.paint(device, queue, renderer, look, None);
-            figure.wire(device, renderer, shown.wireframe);
+            figure.wire(device, renderer, shown.wire(renderer) == Some(Wire::Black));
         }
     }
 
@@ -304,9 +327,9 @@ impl Cast {
         // Столько первых аксессуаров рисуется до моделей.
         let split = settings.accessories_after.min(project.accessories.len());
         let before: Vec<Actor> = project.accessories[..split].iter().filter(on).filter_map(place).collect();
-        let mut actors: Vec<Actor> =
-            project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, settings.ground_shadow, true)).collect();
-        actors.extend(project.accessories[split..].iter().filter(on).filter_map(place));
+        let on_ground = settings.ground_shadow && !shown.bare();
+        let models: Vec<Actor> = project.models.iter().filter(visible).filter_map(|m| actor(m.id, m.additive, on_ground, true)).collect();
+        let after: Vec<Actor> = project.accessories[split..].iter().filter(on).filter_map(place).collect();
 
         let light = Self::light(project, shown, &lens);
         let full = whole.map(|picture| [Backcloth { picture, at: [0.0; 2], size: [target.width as f32, target.height as f32] }]);
@@ -318,13 +341,14 @@ impl Cast {
             backcloths: full.as_ref().map_or(backcloths, |f| f),
             lines: if ready { &[] } else { &grid },
             before: if ready { &[] } else { &before },
-            actors: if ready { &[] } else { &actors },
+            models: if ready { &[] } else { &models },
+            after: if ready { &[] } else { &after },
             light_direction: project.light_now.direction,
             light_color: light.color,
             ground_shadow: light.ground.filter(|_| !ready),
             sun: light.sun.filter(|_| !ready),
             edges: shown.finish,
-            wireframe: shown.wireframe,
+            wireframe: shown.wire(renderer),
         };
         renderer.render_stage(queue, encoder, target, &frame);
         if shown.map && frame.sun.is_some() {
@@ -424,9 +448,9 @@ impl Figure {
             }
         }
         for desc in &mut materials {
-            desc.diffuse[3] *= look.opacity;
+            desc.diffuse[3] = if look.bare { look.opacity } else { desc.diffuse[3] * look.opacity };
             // Моделям с нулевой толщиной контура MMD его не рисует вовсе.
-            desc.edge &= look.edge > 0.0;
+            desc.edge &= look.edge > 0.0 && !look.bare;
             desc.edge_size *= look.edge;
             desc.edge_color[3] *= look.opacity;
             // Цвет контура из меню прибавляется к цвету материала: у чёрного он его и задаёт.

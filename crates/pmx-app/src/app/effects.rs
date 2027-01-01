@@ -312,7 +312,7 @@ impl App {
         };
         let emd = pmx_effect::read_emd(&bytes);
         let place = |p: PathBuf| path.parent().map_or_else(|| p.clone(), |dir| dir.join(&p));
-        let mut list: Vec<Item> = emd.whole.map(|p| Item::new(place(p), Scope::Whole)).into_iter().collect();
+        let mut list: Vec<Item> = emd.whole.flatten().map(|p| Item::new(place(p), Scope::Whole)).into_iter().collect();
         for (n, file) in emd.parts {
             let Some(file) = file.map(place) else { continue };
             match list.iter_mut().find(|i| i.path == file && i.scope != Scope::Whole) {
@@ -330,7 +330,7 @@ impl App {
         let mut emd = pmx_effect::Emd::default();
         for item in self.effects.list.iter().filter(|i| i.on && !after_model(i)) {
             match &item.scope {
-                Scope::Whole => emd.whole = Some(short(&item.path)),
+                Scope::Whole => emd.whole = Some(Some(short(&item.path))),
                 Scope::Materials(own) => emd.parts.extend(own.iter().map(|n| (*n, Some(short(&item.path))))),
             }
         }
@@ -675,6 +675,7 @@ impl App {
             paint: Paint::Each(paint),
             scene: None,
             control: &part,
+            attached: None,
         }];
         objects.extend(scene.into_iter().map(|effect| Object {
             mesh: NOTHING,
@@ -691,6 +692,7 @@ impl App {
             paint: Paint::Plain,
             scene: Some(effect),
             control: &accessory,
+            attached: None,
         }));
         let (min, max) = model.gpu.bounds;
         let [r, g, b] = background.map(|c| c * 0.6);
@@ -709,6 +711,7 @@ impl App {
             smooth: true,
             late: false,
             edges: self.show_edges,
+            ghost: false,
             edge_source: match (legacy, self.effects.fx.edge) {
                 (false, _) => EdgeSource::Mme,
                 (true, true) => EdgeSource::Usual,

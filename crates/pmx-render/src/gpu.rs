@@ -5,7 +5,7 @@ mod peek;
 mod soft;
 mod stage;
 
-pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame, Sun};
+pub use stage::{Actor, Backcloth, Lens, LineSet, StageFrame, Sun, Wire};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -445,6 +445,8 @@ pub struct Renderer {
     surface: Surface,
     flat: Surface,
     additive: Surface,
+    /// Каркас сцены: обычный и у моделей, чей цвет складывается. `None` — видеокарта так не умеет.
+    painted_wires: Option<[Surface; 2]>,
     edge: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
@@ -611,6 +613,8 @@ impl Renderer {
             once: bool,
             /// Глубина пишется поверх любой прежней.
             wipe: bool,
+            /// Только рёбра граней.
+            hollow: bool,
         }
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -637,6 +641,7 @@ impl Renderer {
                     // В MMD, как в Direct3D, лицевая сторона обходится по часовой стрелке.
                     front_face: wgpu::FrontFace::Cw,
                     cull_mode: spec.cull,
+                    polygon_mode: if spec.hollow { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -670,7 +675,7 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &mesh_attributes,
         })];
-        let surface = |depth_test, additive| {
+        let surface = |depth_test, additive, hollow| {
             let mesh = |label, vertex, buffers, topology, cull| {
                 pipeline(Spec {
                     label,
@@ -684,6 +689,7 @@ impl Renderer {
                     additive,
                     once: false,
                     wipe: false,
+                    hollow,
                 })
             };
             Surface {
@@ -694,7 +700,9 @@ impl Renderer {
                 points: mesh("материал точками", "vs_dot", &normal_buffers, triangles, None),
             }
         };
-        let (surface, flat, additive) = (surface(true, false), surface(false, false), surface(true, true));
+        let hollow = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+        let painted_wires = hollow.then(|| [surface(true, false, true), surface(true, true, true)]);
+        let (surface, flat, additive) = (surface(true, false, false), surface(false, false, false), surface(true, true, false));
         let edge = pipeline(Spec {
             label: "контур",
             layout: &mesh_layout,
@@ -707,6 +715,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let line = |label, depth_test| {
             pipeline(Spec {
@@ -721,6 +730,7 @@ impl Renderer {
                 additive: false,
                 once: false,
                 wipe: false,
+                hollow: false,
             })
         };
         let point_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
@@ -743,6 +753,7 @@ impl Renderer {
                 additive: false,
                 once: false,
                 wipe: false,
+                hollow: false,
             })
         };
         let bone_attributes =
@@ -765,6 +776,7 @@ impl Renderer {
                 additive: false,
                 once: false,
                 wipe: false,
+                hollow: false,
             })
         };
         let bone_beams = bone("лучи костей", "vs_bone_beam", "fs_bone_beam");
@@ -786,6 +798,7 @@ impl Renderer {
                 additive: false,
                 once: false,
                 wipe: false,
+                hollow: false,
             })
         };
         let old_heat = heat("закраска прежнего вида", "fs_line", Some(wgpu::Face::Back));
@@ -805,6 +818,7 @@ impl Renderer {
                 additive: false,
                 once: false,
                 wipe: false,
+                hollow: false,
             })
         };
         let (solid, solid_overlay) = (solid("сплошные фигуры", true), solid("сплошные фигуры поверх", false));
@@ -820,6 +834,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: true,
+            hollow: false,
         });
         let wire = pipeline(Spec {
             label: "рёбра граней",
@@ -833,6 +848,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let normals = pipeline(Spec {
             label: "нормали",
@@ -846,6 +862,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("картинка"),
@@ -868,6 +885,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         // Цвет с нулевой непрозрачностью ничего не меняет, а глубина пишется.
         let depth_only = pipeline(Spec {
@@ -882,6 +900,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let floor = pipeline(Spec {
             label: "невидимый пол",
@@ -895,6 +914,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let floor_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("невидимый пол"),
@@ -913,11 +933,12 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let ground_once = pipeline(Spec {
             label: "тень на полу сцены",
             layout: &line_layout,
-            vertex: "vs_ground",
+            vertex: "vs_ground_scene",
             fragment: "fs_ground_once",
             buffers: &mesh_buffers,
             topology: triangles,
@@ -926,6 +947,7 @@ impl Renderer {
             additive: false,
             once: true,
             wipe: false,
+            hollow: false,
         });
         let backdrop = pipeline(Spec {
             label: "картинка позади сцены",
@@ -939,6 +961,7 @@ impl Renderer {
             additive: false,
             once: false,
             wipe: false,
+            hollow: false,
         });
         let backdrops = (0..2).map(|_| new_globals()).collect();
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1009,6 +1032,7 @@ impl Renderer {
                     additive: false,
                     once: false,
                     wipe: false,
+                    hollow: false,
                 }),
             },
         );
@@ -1023,6 +1047,7 @@ impl Renderer {
             surface,
             flat,
             additive,
+            painted_wires,
             edge,
             lines,
             lines_overlay,
