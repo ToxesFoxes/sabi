@@ -163,6 +163,8 @@ impl App {
                     source: path.clone(),
                     path: Some(path),
                     at: SystemTime::now(),
+                    anchors: Vec::new(),
+                    skeleton: 0,
                 });
                 self.show_archive();
             }
@@ -199,7 +201,7 @@ impl App {
                 state.archive.retain(|_| !n.next().is_some_and(|n| picked.contains(n)));
                 app.show_archive();
             }),
-            Deed::Clear => self.confirm(t!("Очистить список?"), ctx, |app, _| {
+            Deed::Clear => self.confirm(t!("Инициализировать список?"), ctx, |app, _| {
                 app.classic.archive.clear();
                 app.show_archive();
             }),

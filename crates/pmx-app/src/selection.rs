@@ -114,6 +114,11 @@ impl Picked {
         self.anchor = self.primary;
     }
 
+    /// Тянуть следующий выбор с Shift от этой строки, выбрана она или нет.
+    pub fn hold(&mut self, index: usize) {
+        self.anchor = Some(index);
+    }
+
     /// Выбрать все строки списка. Главный и порядок уже выбранных остаются.
     pub fn take_all(&mut self, count: usize) {
         let primary = self.primary;
@@ -228,6 +233,18 @@ mod tests {
         assert_eq!(picked.all(), vec![4]);
         picked.click(4);
         assert_eq!((picked.primary(), picked.len()), (None, 0));
+    }
+
+    #[test]
+    fn shift_starts_from_a_row_that_is_no_longer_chosen() {
+        let shown = [0, 1, 2, 3, 4, 5];
+        let mut picked = Picked::default();
+        picked.set_many([0, 4], Some(4));
+        picked.toggle(4);
+        picked.hold(4);
+        assert_eq!((picked.primary(), picked.anchor()), (Some(0), Some(4)));
+        picked.extend_to(2, &shown);
+        assert_eq!(picked.all(), [2, 3, 4]);
     }
 
     #[test]

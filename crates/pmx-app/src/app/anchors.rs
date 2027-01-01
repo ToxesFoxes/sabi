@@ -109,6 +109,13 @@ impl Default for Anchors {
 
 impl Anchors {
     /// Номера анкеров, у которых выбрана хотя бы одна точка.
+    /// Вместо прежнего списка анкеров встал другой; `ready` — его хотя бы начинали.
+    pub(super) fn change(&mut self, ready: bool) {
+        self.ready = ready;
+        self.chosen.clear();
+        (self.corner, self.node) = (None, None);
+    }
+
     fn chosen_anchors(&self) -> Vec<usize> {
         let mut all: Vec<usize> = self.chosen.iter().map(|c| c.0).collect();
         all.dedup();
@@ -429,7 +436,7 @@ impl App {
             return self.result(t!("Не удалось прочитать данные скелета."));
         };
         let (mut list, mut pmx) = (Vec::new(), model.doc.pmx().clone());
-        skeleton.put(&mut pmx, &mut list, Choice::ANCHORS);
+        skeleton.put(&mut pmx, &mut list, Choice::ANCHORS, true);
         model.doc.set_anchors(list);
         self.anchors_ready();
     }
@@ -481,9 +488,20 @@ impl App {
     }
 
     fn put_skeleton(&mut self, skeleton: &Skeleton, choice: Choice, path: PathBuf) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let sections = if choice.load[..4].contains(&true) || choice.clear[..4].contains(&true) { Sections::ALL } else { Sections::NONE };
-        model.doc.edit_anchors("Загрузить скелет", sections, None, |list, pmx| skeleton.put(pmx, list, choice));
+        // Кости заменены: старый редактор заодно приводил в порядок привязки вершин.
+        let settles = legacy && choice.load[0] && choice.clear[0] && skeleton.has()[0];
+        model.kept.refresh(model.doc.revision(), model.doc.pmx());
+        let (doc, kept) = (&mut model.doc, &mut model.kept);
+        doc.edit_anchors("Загрузить скелет", sections, None, |list, pmx| {
+            skeleton.put(pmx, list, choice, legacy);
+            if settles {
+                ops::shape::normalize_sdef(pmx);
+                ops::classic::normalize_weights(pmx, false, kept);
+            }
+        });
         model.reconcile();
         self.anchors.path = Some(path);
         self.anchors_ready();
@@ -786,6 +804,7 @@ impl App {
             Act::SaveAll => self.save_skeleton(true, ctx),
             Act::Release => {
                 self.confirm(t!("Все данные анкеров будут удалены. Продолжить?"), ctx, |app, _| {
+                    app.part_anchors();
                     app.edit_list("Сброс данных анкера", |list, _| list.clear());
                     let own = &mut app.anchors;
                     (own.ready, own.show, own.pick, own.node) = (false, false, false, None);
@@ -947,6 +966,7 @@ impl App {
     }
 
     fn start_anchors(&mut self) {
+        self.part_anchors();
         self.edit_list("Инициализация анкеров", |list, _| list.clear());
         self.anchors_ready();
         self.show_old_handle();

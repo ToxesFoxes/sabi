@@ -1,5 +1,7 @@
 //! Файлы: открытие, сохранение, импорт и экспорт, буфер обмена.
 
+use std::sync::LazyLock;
+
 use super::*;
 use mmd_format::pmx::{VersionPolicy, WriteOptions};
 use sabi_ui::native::Sign;
@@ -7,6 +9,13 @@ use sabi_ui::native::Sign;
 /// Запасная копия рядом с самой моделью.
 fn beside(model: &Path) -> PathBuf {
     model.with_extension("autosave.pmx")
+}
+
+/// Папка toon из `_data/_toon.txt`: первая строка без «;». Короткий путь считается от папки программы.
+fn named_toons(program: &Path) -> Option<PathBuf> {
+    let text = csv::from_file_bytes(&std::fs::read(program.join("_data").join("_toon.txt")).ok()?);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with(';'))?;
+    Some(program.join(line)).filter(|folder| folder.is_dir())
 }
 
 impl App {
@@ -291,7 +300,12 @@ impl App {
 
     /// Папка со стандартными toon-текстурами: из настроек, иначе рядом с программой.
     /// В настройках можно указать и папку самой MMD: там они лежат в `Data`.
+    /// Прежний вид сначала смотрит туда, куда указывает `_data/_toon.txt`, как PMX Editor.
     fn toon_folder(&self) -> Option<PathBuf> {
+        static NAMED: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok().and_then(|exe| named_toons(exe.parent()?)));
+        if let (true, Some(folder)) = (self.legacy(), &*NAMED) {
+            return Some(folder.clone());
+        }
         let chosen = self.settings.toon_folder.as_ref().map(|folder| {
             let inner = folder.join("Data");
             if inner.join("toon01.bmp").is_file() { inner } else { folder.clone() }
@@ -690,6 +704,7 @@ impl App {
             self.store_settings();
         }
         let Loaded { path, pmx, prepared, read_warnings, source_format, fresh, issues, elapsed } = loaded;
+        self.part_anchors();
         self.bridge.forget_model();
         self.desk.forget();
         self.forget_object();
@@ -919,4 +934,30 @@ impl App {
 /// Расширение `.pmx` в любом регистре.
 fn is_pmx(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_toon_folder_is_read_from_the_file_of_the_old_editor() {
+        let root = std::env::temp_dir().join(format!("sabi-toon-{}", std::process::id()));
+        let own = root.join("другая");
+        std::fs::create_dir_all(root.join("_data").join("toon")).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let named = |text: &str| {
+            std::fs::write(root.join("_data").join("_toon.txt"), text).unwrap();
+            named_toons(&root)
+        };
+        let found = [
+            named("; пояснение\r\n\r\n  _data\\toon \r\nдругая\r\n"),
+            named(&own.display().to_string()),
+            named("нет такой"),
+            named("; пусто\r\n"),
+        ];
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [Some(root.join("_data\\toon")), Some(own), None, None]);
+        assert_eq!(named_toons(&root), None);
+    }
 }

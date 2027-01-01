@@ -253,6 +253,33 @@ impl Dictionary {
     }
 }
 
+/// Словарь окна «Коррекция имён» старого редактора: имя ищется точно, без приставок и замены широких знаков.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExactTable(HashMap<String, String>);
+
+impl ExactTable {
+    /// Те же пары, что в словаре, который шёл с PMX Editor.
+    pub fn standard() -> Self {
+        Self::parse(include_str!("names/standard.txt"))
+    }
+
+    /// Разобрать текст вида `_data/EnTable.txt`. Годятся строки ровно с одной запятой и без «;» в начале;
+    /// у повторов действует первая.
+    pub fn parse(text: &str) -> Self {
+        let mut table = HashMap::new();
+        for line in text.trim_start_matches('\u{feff}').lines().filter(|line| !line.starts_with(';')) {
+            if let [from, to] = line.split(',').collect::<Vec<_>>()[..] {
+                table.entry(from.trim().to_owned()).or_insert_with(|| to.trim().to_owned());
+            }
+        }
+        Self(table)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+}
+
 /// Задать английские имена по японским из словаря. Без `overwrite` заполняются
 /// только пустые английские имена. Возвращает число заданных имён.
 pub fn translate(pmx: &mut Pmx, list: List, dictionary: &Dictionary, overwrite: bool) -> usize {
@@ -310,6 +337,22 @@ mod tests {
     use mmd_format::pmx::{Bone, Joint, RigidBody};
 
     use super::*;
+
+    #[test]
+    fn the_table_of_the_old_editor_is_exact() {
+        let table = ExactTable::standard();
+        assert_eq!(table.0.len(), 192);
+        let known = [("腕", "Arms"), ("左腕", "arm_L"), ("まばたき", "blink"), ("左親指１", "thumb1_L"), ("はぅ", "close><")];
+        for (from, to) in known {
+            assert_eq!(table.get(from), Some(to));
+        }
+        // Ни приставка, ни обычные цифры вместо широких не подбираются.
+        for unknown in ["全ての親", "左肩P", "左親指1", " 腕"] {
+            assert_eq!(table.get(unknown), None, "{unknown}");
+        }
+        let own = ExactTable::parse("\u{feff}а , b\r\n;в, c\r\nа, d\r\nг, e, f\r\nд,\r\nпусто\r\n");
+        assert_eq!((own.0.len(), own.get("а"), own.get("д")), (2, Some("b"), Some("")));
+    }
 
     fn model(bones: &[&str]) -> Pmx {
         let mut pmx = Pmx::default();

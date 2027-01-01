@@ -5,6 +5,9 @@ Your version is shown in Help → About.
 ## Unreleased
 
 - Plugins of PMX Editor in the legacy look: opening a file is immediate and answers whether it worked, the path of the model and the centre of camera rotation can be set, each kind of selection is reported by its own event, and plugins are found by menu text as in PMX Editor.
+- Legacy look: the name dictionary is the one of PMX Editor, read from `_data/EnTable.txt` beside the program when it is there, and names are matched exactly. `_data/_toon.txt` names the folder of the shared toons.
+- Legacy look: models in the archive keep their anchors, and taking a model brings them back. Bones loaded from a `.psk` file are read by the rules of PMX Editor, and replacing all bones also normalizes the weights.
+- Legacy look: morph rows of materials that were merged away lose their target instead of moving to the merged material, as in PMX Editor. A Shift click in a list counts from the row clicked last, even when Ctrl has just freed it.
 - Legacy look: the numbers of "Shadow settings" and the circle radius act only on Enter, and the point size, the normal length and the opacity of chosen faces take 0 for what is not a number, as in PMX Editor. Ctrl+F12 in "Shadow settings" shows its hidden "ShadowMap" button.
 - Legacy look: weight colours are read from `.vdt` files, and the standard effect settings are kept in `ViewSetting/fx.xml`. In "Load external plugins" the "..." button no longer writes the chosen file into the path field.
 - Legacy look: CSV rows with missing fields are skipped instead of emptying the object, axes of pasted bones are aligned, and bones pasted into the list get at least the layer of their parents. CSV of the vertex list takes the rows chosen in the list. CSV text has one header for every list, and very small and large numbers look like in PMX Editor.

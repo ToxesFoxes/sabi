@@ -251,8 +251,9 @@ impl Skeleton {
         [rows[0], rows[1], rows[2], rows[3], !self.anchors.is_empty()]
     }
 
-    /// Перенести выбранное в модель и список анкеров.
-    pub fn put(&self, pmx: &mut Pmx, list: &mut Vec<Anchor>, choice: Choice) {
+    /// Перенести выбранное в модель и список анкеров. С `classic` строки читаются, как в PMX Editor: неполные
+    /// пропускаются, а оси костей выравниваются.
+    pub fn put(&self, pmx: &mut Pmx, list: &mut Vec<Anchor>, choice: Choice, classic: bool) {
         let has = self.has();
         let wanted = |n: usize| choice.load[n] && has[n];
         for (n, (rows, kind)) in
@@ -271,7 +272,12 @@ impl Skeleton {
                     _ => {}
                 }
             }
-            csv::paste(pmx, &rows.join("\n"), Some(kind));
+            let text = rows.join("\n");
+            if classic {
+                csv::paste_skeleton(pmx, &text, kind);
+            } else {
+                csv::paste(pmx, &text, Some(kind));
+            }
         }
         if wanted(4) {
             if choice.clear[4] {

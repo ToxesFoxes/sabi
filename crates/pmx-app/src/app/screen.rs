@@ -765,16 +765,12 @@ impl App {
 
     /// Отменить правку модели, не трогая позу.
     pub(super) fn undo_model(&mut self) {
-        if let Some(model) = &mut self.model {
-            model.doc.undo();
-        }
+        self.walk_history(Document::undo);
         self.guest_undone(false);
     }
 
     pub(super) fn redo_model(&mut self) {
-        if let Some(model) = &mut self.model {
-            model.doc.redo();
-        }
+        self.walk_history(Document::redo);
         self.guest_undone(true);
     }
 

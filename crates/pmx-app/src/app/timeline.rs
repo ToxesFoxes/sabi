@@ -300,9 +300,9 @@ impl App {
         if self.is_posing() {
             self.clear_motion();
         }
-        let Some(model) = &mut self.model else { return };
+        let Some(model) = &self.model else { return };
         let forward = steps > model.doc.undo_steps();
-        if model.doc.go_to(steps) {
+        if self.walk_history(|doc| doc.go_to(steps)) {
             self.guest_undone(forward);
         }
     }

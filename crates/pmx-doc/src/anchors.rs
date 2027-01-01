@@ -579,6 +579,21 @@ fn fitted_cube(from: Vec3, way: Vec3, points: &[Vec3]) -> Anchor {
     }
 }
 
+/// Убрать из анкеров номера, которых в модели нет: анкеры взяты не вместе с ней.
+pub fn fit(list: &mut [Anchor], pmx: &Pmx) {
+    for anchor in list {
+        if usize::try_from(anchor.bone).map_or(true, |b| b >= pmx.bones.len()) {
+            anchor.bone = -1;
+        }
+        for set in [&mut anchor.vertices, &mut anchor.except_vertices] {
+            set.retain(|v| *v < pmx.vertices.len());
+        }
+        for set in [&mut anchor.materials, &mut anchor.except_materials] {
+            set.retain(|m| *m < pmx.materials.len());
+        }
+    }
+}
+
 /// Имена костей и материалов и место каждой вершины до правки модели.
 pub(crate) struct Before {
     bones: Vec<String>,

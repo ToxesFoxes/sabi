@@ -439,7 +439,7 @@ fn offset_text(p: &Pmx, offsets: &MorphOffsets, n: usize) -> String {
         }
         MorphOffsets::Material(v) => {
             let sign = if v[n].op == pmx::MaterialOp::Add { t!("Добав") } else { t!("Квад") };
-            let name = if v[n].material < 0 { t!("#Все") } else { item(&p.materials, v[n].material).map_or("", |m| m.name.as_str()) };
+            let name = if v[n].material == -1 { t!("#Все") } else { item(&p.materials, v[n].material).map_or("", |m| m.name.as_str()) };
             format!("{n} : {} | [{sign}] {name}", v[n].material)
         }
         MorphOffsets::Impulse(v) => {
@@ -631,7 +631,7 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
             }
             MorphOffsets::Material(v) => {
                 target = v[n].material;
-                name = if target < 0 {
+                name = if target == -1 {
                     t!("Все материалы").to_owned()
                 } else {
                     named(item(&p.materials, target).map(|m| m.name.as_str()))
