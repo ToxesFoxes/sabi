@@ -255,6 +255,9 @@ pub struct Technique {
     pub toon: Option<bool>,
     pub passes: Vec<Pass>,
     pub script: Vec<Step>,
+    /// Берётся ли за технику видеокарта и знает ли она хотя бы такие шейдеры.
+    pub valid: bool,
+    pub known: bool,
 }
 
 impl Technique {
@@ -276,6 +279,8 @@ pub struct Effect {
     pub(crate) animated: Vec<Animated>,
     /// Что в эффекте загрузить не удалось.
     pub problems: Vec<String>,
+    /// Ход загрузки теми же строками, что в журнале MME.
+    pub story: String,
 }
 
 impl Effect {
@@ -612,6 +617,8 @@ pub fn techniques(raw: &RawEffect) -> Vec<Technique> {
                     })
                     .collect(),
                 script: script(&notes.text("Script").unwrap_or_default()),
+                valid: true,
+                known: true,
             }
         })
         .collect()

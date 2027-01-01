@@ -40,6 +40,7 @@ type TextureFromFile = unsafe extern "system" fn(
     *mut Raw,
 ) -> HRESULT;
 type OtherFromFile = unsafe extern "system" fn(Raw, PCWSTR, *mut Raw) -> HRESULT;
+type Disassemble = unsafe extern "system" fn(Raw, i32, *mut Raw) -> HRESULT;
 type SurfaceFromSurface = unsafe extern "system" fn(Raw, *const c_void, *const RECT, Raw, *const c_void, *const RECT, u32, u32) -> HRESULT;
 
 pub struct D3dx {
@@ -48,6 +49,7 @@ pub struct D3dx {
     cube_file: OtherFromFile,
     volume_file: OtherFromFile,
     surface: SurfaceFromSurface,
+    disassemble: Disassemble,
     /// Общие значения эффектов.
     pool: Raw,
 }
@@ -184,6 +186,7 @@ impl D3dx {
                 cube_file: function!("D3DXCreateCubeTextureFromFileW", OtherFromFile),
                 volume_file: function!("D3DXCreateVolumeTextureFromFileW", OtherFromFile),
                 surface: function!("D3DXLoadSurfaceFromSurface", SurfaceFromSurface),
+                disassemble: function!("D3DXDisassembleEffect", Disassemble),
             })
         }
     }
@@ -263,6 +266,18 @@ impl D3dx {
             load(device.as_raw(), PCWSTR(name.as_ptr()), &mut texture).ok().map_err(|e| explain(e.code()))?;
             Ok(IDirect3DBaseTexture9::from_raw(texture))
         }
+    }
+
+    /// Код эффекта словами: состояния проходов и команды шейдеров.
+    pub fn disassemble(&self, effect: &RawEffect) -> Option<String> {
+        let mut buffer = null_mut();
+        // SAFETY: эффект жив, а удачный вызов отдаёт владение буфером.
+        let code = unsafe { (self.disassemble)(effect.raw(), 0, &mut buffer) };
+        if buffer.is_null() || code.is_err() {
+            release(buffer);
+            return None;
+        }
+        Some(decode(&bytes(buffer)).trim_end_matches('\0').to_owned())
     }
 
     /// Переписать картинку в поверхность другого вида.
@@ -441,6 +456,27 @@ impl RawEffect {
                 Some((handle, text(d.name), self.annotations(handle, d.annotations), passes))
             })
             .collect()
+    }
+
+    /// Берётся ли за технику видеокарта.
+    pub fn is_valid(&self, technique: Handle) -> bool {
+        call!(self.raw(), 60, (Handle) -> HRESULT, technique).is_ok()
+    }
+
+    /// Самая новая модель шейдеров в технике: вершинных и точечных.
+    pub fn shaders(&self, technique: Handle) -> [u32; 2] {
+        // SAFETY: простые структуры из чисел и указателей.
+        let mut d: TechniqueDesc = unsafe { std::mem::zeroed() };
+        let _ = call!(self.raw(), 5, (Handle, *mut TechniqueDesc) -> HRESULT, technique, &mut d);
+        (0..d.passes).fold([0; 2], |most, i| {
+            let pass = call!(self.raw(), 14, (Handle, u32) -> Handle, technique, i);
+            // SAFETY: как выше.
+            let mut p: PassDesc = unsafe { std::mem::zeroed() };
+            let _ = call!(self.raw(), 6, (Handle, *mut PassDesc) -> HRESULT, pass, &mut p);
+            // SAFETY: код шейдера живёт вместе с эффектом и начинается со своей версии.
+            let version = |code: *const u32| if code.is_null() { 0 } else { 0xFFFF & unsafe { *code } };
+            [most[0].max(version(p.vertex)), most[1].max(version(p.pixel))]
+        })
     }
 
     pub fn string(&self, handle: Handle) -> String {

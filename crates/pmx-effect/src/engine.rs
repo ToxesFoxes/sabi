@@ -28,8 +28,10 @@ const SHADOW: u32 = 2048;
 const LOOPS: usize = 256;
 /// В какой ячейке вершины лежит её номер: эффекты просят его под именем `_INDEX`.
 const INDEX_SLOT: u8 = 8;
-/// Масштаб, который MME называет у объекта, которого в сцене нет.
+/// Масштаб, который MME называет у аксессуара, которого в сцене нет.
 const NOWHERE: f32 = 10.0;
+/// Так эффект аксессуара зовёт кость, к которой тот привязан.
+const ATTACHED_BONE: &str = "(AttachedBone)";
 
 /// Почему кадра нет.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,50 @@ impl From<windows::core::Error> for Failure {
     fn from(e: windows::core::Error) -> Self {
         if LOST.contains(&e.code()) { Self::Lost } else { Self::Problem(crate::d3dx::explain(e.code())) }
     }
+}
+
+/// Какие техники эффекта годятся.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Check {
+    /// Любые.
+    #[default]
+    Any,
+    /// Как в MME: те, за которые берётся видеокарта.
+    Device,
+    /// «Skip Device Validation» в MME: видеокарта должна знать только сами шейдеры.
+    Shaders,
+}
+
+impl Check {
+    fn passes(self, technique: &Technique) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Device => technique.valid,
+            Self::Shaders => technique.known,
+        }
+    }
+}
+
+/// Видеокарта и её шейдеры теми же строками, что в журнале MME.
+pub fn about_device() -> Option<String> {
+    let mut about = D3DADAPTER_IDENTIFIER9::default();
+    let mut caps = D3DCAPS9::default();
+    // SAFETY: обе структуры живут до конца вызовов.
+    unsafe {
+        let d3d = Direct3DCreate9(D3D_SDK_VERSION)?;
+        d3d.GetAdapterIdentifier(0, 0, &mut about).ok()?;
+        d3d.GetDeviceCaps(0, D3DDEVTYPE_HAL, &mut caps).ok()?;
+    }
+    let name: Vec<u8> = about.Description.iter().map(|c| *c as u8).take_while(|c| *c != 0).collect();
+    let version = about.DriverVersion;
+    let [a, b, c, d] = [version >> 48, version >> 32, version >> 16, version].map(|n| n & 0xFFFF);
+    let shader = |version: u32| format!("{}_{}", version >> 8 & 0xFF, version & 0xFF);
+    Some(format!(
+        "Device: HAL: {} (driver: {a}.{b}.{c}.{d})\nShaderVersion: vs_{}, ps_{}\n",
+        crate::d3dx::decode(&name),
+        shader(caps.VertexShaderVersion),
+        shader(caps.PixelShaderVersion)
+    ))
 }
 
 /// Указатель мыши: место от −1 до 1 и для каждой кнопки — где и когда нажата.
@@ -131,6 +177,8 @@ pub struct Object<'a> {
     /// Эффект всего кадра. Сам объект тогда не рисуется.
     pub scene: Option<Rc<Effect>>,
     pub control: &'a dyn Fn(&str) -> Option<Control>,
+    /// К чему привязан аксессуар: место модели в списке объектов и матрица кости.
+    pub attached: Option<(usize, Mat4)>,
 }
 
 /// Картинка позади сцены: номер отданной движку, место и величина в точках кадра.
@@ -259,6 +307,8 @@ struct Scene {
 pub struct Engine {
     compiler: Arc<Compiler>,
     device: IDirect3DDevice9,
+    /// Какие техники эффектов брать.
+    pub check: Check,
     basic: Effect,
     mesh_layout: IDirect3DVertexDeclaration9,
     quad_layout: IDirect3DVertexDeclaration9,
@@ -399,9 +449,10 @@ impl Engine {
             let shadow_depth = Target { texture: None, surface, smooth: None, deep: None, mips: false, size: (SHADOW, SHADOW) };
             let engine = Self {
                 compiler,
+                check: Check::Any,
                 mesh_layout: device.CreateVertexDeclaration(mesh.as_ptr())?,
                 quad_layout: device.CreateVertexDeclaration(quad.as_ptr())?,
-                basic: understand(&d3dx, &device, raw, Path::new("basic.fx"), None),
+                basic: understand(&d3dx, &device, raw, Path::new("basic.fx"), None, Check::Any),
                 line_layout: device.CreateVertexDeclaration(line.as_ptr())?,
                 meshes: HashMap::new(),
                 cloths: HashMap::new(),
@@ -427,7 +478,12 @@ impl Engine {
     /// Прочитать и собрать эффект. Текст ошибки — от компилятора, со строкой и столбцом.
     pub fn load(&self, path: &Path) -> Result<Rc<Effect>, String> {
         let raw = open(&self.d3dx, &self.device, &self.compiler, path)?;
-        Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, Some(&self.compiler))))
+        Ok(Rc::new(understand(&self.d3dx, &self.device, raw, path, Some(&self.compiler), self.check)))
+    }
+
+    /// Код собранного эффекта словами.
+    pub fn disassemble(&self, effect: &Effect) -> Option<String> {
+        self.d3dx.disassemble(&effect.raw)
     }
 
     /// Забыть общие картинки эффектов: их создадут заново.
@@ -749,7 +805,7 @@ impl Engine {
         scene: &Scene,
         external: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        let Some(technique) = effect.techniques.first() else { return external() };
+        let Some(technique) = effect.techniques.iter().find(|t| self.check.passes(t)) else { return external() };
         let object = &frame.objects[owner];
         // Проходы на весь экран видят цвет первого материала: через него эффекты узнают «Tr» аксессуара.
         let ready = || {
@@ -978,7 +1034,7 @@ impl Engine {
                 && fits(t.sphere, mesh.texture(m.sphere).is_some())
                 && fits(t.toon, !object.accessory)
         };
-        let found = own.and_then(|e| Some((e, e.techniques.iter().find(suitable)?)));
+        let found = own.and_then(|e| Some((e, e.techniques.iter().find(|t| suitable(t) && self.check.passes(t))?)));
         let Some((effect, technique)) = found.or_else(|| Some((&self.basic, self.basic.techniques.iter().find(suitable)?))) else {
             return Ok(());
         };
@@ -1262,8 +1318,8 @@ impl Engine {
                 ),
                 Role::Pointer => raw.set(parameter, &frame.pointer.at),
                 Role::Button(i) => raw.set(parameter, &frame.pointer.buttons[*i]),
-                Role::Control { object, item } if !object.starts_with('(') => {
-                    control(effect, parameter, frame.objects.iter().find(|o| o.name.eq_ignore_ascii_case(object)), item);
+                Role::Control { object, item } if !object.starts_with('(') && !item.eq_ignore_ascii_case(ATTACHED_BONE) => {
+                    control(effect, parameter, object, frame.objects.iter().find(|o| o.name.eq_ignore_ascii_case(object)), item);
                 }
                 Role::Texture(Slot::Shadow) => raw.set_texture(parameter, self.shadow.texture.as_ref().map(base).transpose()?.as_ref()),
                 // Собственная тень MMD и её вид 2.
@@ -1305,9 +1361,20 @@ impl Engine {
                 Role::Color { what: Color::Diffuse, light: true } => raw.set(parameter, &solid(diffuse)),
                 Role::Color { what: Color::Ambient, light: true } => raw.set(parameter, &solid(ambient)),
                 Role::Color { what: Color::Specular, light: true } => raw.set(parameter, &solid(light)),
-                Role::Control { object: who, item } if who.starts_with('(') => {
-                    let who = if who.eq_ignore_ascii_case("(OffscreenOwner)") { owner } else { Some(object) };
-                    control(effect, parameter, who.map(|i| &frame.objects[i]), item);
+                Role::Control { object: name, item } => {
+                    let attached = now.attached.filter(|_| now.accessory);
+                    let who = match name.to_ascii_lowercase().as_str() {
+                        "(offscreenowner)" => owner,
+                        "(self)" => Some(object),
+                        "(attachedmodel)" => attached.map(|a| a.0),
+                        other if !other.starts_with('(') => frame.objects.iter().position(|o| o.name.eq_ignore_ascii_case(name)),
+                        _ => None,
+                    };
+                    if item.eq_ignore_ascii_case(ATTACHED_BONE) {
+                        bone(effect, parameter, attached.filter(|a| who == Some(a.0)).map(|a| a.1));
+                    } else if name.starts_with('(') {
+                        control(effect, parameter, name, who.map(|i| &frame.objects[i]), item);
+                    }
                 }
                 Role::Fixed(name) => {
                     let mesh = self.meshes.get(&now.mesh);
@@ -1483,15 +1550,30 @@ fn upload(device: &IDirect3DDevice9, width: u32, height: u32, mips: &[impl AsRef
     Ok(texture)
 }
 
+fn place(effect: &Effect, parameter: &Parameter, at: Mat4) {
+    match parameter.kind {
+        Kind::Matrix => effect.raw.set_matrix(parameter, &at.to_cols_array()),
+        _ => effect.raw.set(parameter, &[at.w_axis.x, at.w_axis.y, at.w_axis.z, 1.0]),
+    }
+}
+
+/// Кость, к которой привязан аксессуар; `None` — он не привязан.
+fn bone(effect: &Effect, parameter: &Parameter, at: Option<Mat4>) {
+    match parameter.kind {
+        Kind::Bool => effect.raw.set_flag(parameter, at.is_some()),
+        Kind::Matrix => place(effect, parameter, at.unwrap_or(Mat4::IDENTITY)),
+        _ if parameter.columns >= 3 => place(effect, parameter, at.unwrap_or(Mat4::IDENTITY)),
+        _ => effect.raw.set(parameter, &[at.map_or(0.0, |m| m.x_axis.truncate().length())]),
+    }
+}
+
 /// Значение объекта сцены. Для того, чего нет, — те же числа, что даёт MME.
-fn control(effect: &Effect, parameter: &Parameter, object: Option<&Object>, item: &str) {
+fn control(effect: &Effect, parameter: &Parameter, name: &str, object: Option<&Object>, item: &str) {
     let raw = &effect.raw;
-    let place = |m: Mat4| match parameter.kind {
-        Kind::Matrix => raw.set_matrix(parameter, &m.to_cols_array()),
-        _ => raw.set(parameter, &[m.w_axis.x, m.w_axis.y, m.w_axis.z, 1.0]),
-    };
+    let place = |m: Mat4| place(effect, parameter, m);
     if item.is_empty() {
-        let world = object.map_or_else(|| Mat4::from_scale(Vec3::splat(NOWHERE)), |o| o.world);
+        let size = if name.to_ascii_lowercase().ends_with(".x") { NOWHERE } else { 1.0 };
+        let world = object.map_or_else(|| Mat4::from_scale(Vec3::splat(size)), |o| o.world);
         return match parameter.kind {
             Kind::Bool => raw.set_flag(parameter, object.is_some_and(|o| o.shown)),
             Kind::Matrix => place(world),
@@ -1515,7 +1597,14 @@ fn open(d3dx: &D3dx, device: &IDirect3DDevice9, compiler: &Compiler, path: &Path
 
 /// Разобрать собранный эффект и загрузить его картинки. Без `compiler` это
 /// эффект для стороннего кадра: свои сторонние кадры ему уже не положены.
-fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffect, path: &Path, compiler: Option<&Compiler>) -> Effect {
+fn understand(
+    d3dx: &D3dx,
+    device: &IDirect3DDevice9,
+    raw: crate::d3dx::RawEffect,
+    path: &Path,
+    compiler: Option<&Compiler>,
+    check: Check,
+) -> Effect {
     let parameters = raw.parameters();
     let (order, chosen) = fx::standards(&raw, &parameters);
     let mut techniques = fx::techniques(&raw);
@@ -1523,20 +1612,30 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
         techniques.swap(0, at);
     }
     let (mut roles, mut plans, mut animated, mut problems) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // Эффекты сторонних кадров MME загружает вслед за тем, который их просит.
+    let (mut story, mut others) = (String::new(), String::new());
     for parameter in parameters {
         let notes = Notes::new(&raw, raw.annotations_of(&parameter));
         let mut open = |name: &str| {
             let compiler = compiler?;
             let path = fx::beside(path, name);
             match open(d3dx, device, compiler, &path) {
-                Ok(raw) => Some(Rc::new(understand(d3dx, device, raw, &path, None))),
+                Ok(raw) => {
+                    let effect = understand(d3dx, device, raw, &path, None, check);
+                    others += &effect.story;
+                    Some(Rc::new(effect))
+                }
                 Err(message) => {
+                    others += &failed(&path, &message);
                     problems.push(format!("{name}: {message}"));
                     None
                 }
             }
         };
         if let Some(plan) = fx::target(&parameter, &notes, &mut open) {
+            if plan.offscreen.is_some() {
+                story += &format!("Info: new OffScreen RenderTarget: {}\n", parameter.name);
+            }
             plans.push(plan);
             continue;
         }
@@ -1546,6 +1645,7 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
         }
         let Some(name) = notes.text("ResourceName").filter(|n| !n.is_empty()) else { continue };
         let file = fx::beside(path, &name);
+        story += &format!("Loading texture file: {}\n", file.display());
         if parameter.semantic == "ANIMATEDTEXTURE" {
             match frames(device, &file) {
                 Ok(frames) => animated.push(Animated {
@@ -1572,11 +1672,38 @@ fn understand(d3dx: &D3dx, device: &IDirect3DDevice9, raw: crate::d3dx::RawEffec
             Err(message) => problems.push(format!("{name}: {message}")),
         }
     }
+    let caps = capabilities(device);
+    for technique in &mut techniques {
+        let [vertex, pixel] = raw.shaders(technique.handle);
+        technique.known = vertex <= caps[0] && pixel <= caps[1];
+        technique.valid = raw.is_valid(technique.handle);
+    }
+    let unfit: String = techniques.iter().filter(|t| !check.passes(t)).map(|t| format!(" {}", t.name)).collect();
+    if !unfit.is_empty() {
+        story += &format!("Error: some techniques cannot run on this hardware:{unfit}\n");
+    }
+    story.extend(problems.iter().map(|p| format!("{p}\n")));
+    let story = format!("Loading effect file: {}\n{story}done.\n\n{others}", path.display());
     let scene = fx::exposed(&techniques.iter().map(|t| t.script.as_slice()).collect::<Vec<_>>());
     for plan in &mut plans {
         plan.smooth.get_or_insert(scene.contains(&plan.parameter.name));
     }
-    Effect { raw, path: path.to_owned(), order, roles, techniques, plans, targets: RefCell::default(), animated, problems }
+    Effect { raw, path: path.to_owned(), order, roles, techniques, plans, targets: RefCell::default(), animated, problems, story }
+}
+
+/// Что журнал MME пишет об эффекте, который не загрузился.
+pub fn failed(path: &Path, message: &str) -> String {
+    format!("Loading effect file: {}\n{message}\n\n", path.display())
+}
+
+/// Самые новые шейдеры, которые знает видеокарта: вершинные и точечные.
+fn capabilities(device: &IDirect3DDevice9) -> [u32; 2] {
+    let mut caps = D3DCAPS9::default();
+    // SAFETY: устройство живо, а структура живёт до конца вызова.
+    match unsafe { device.GetDeviceCaps(&mut caps) } {
+        Ok(()) => [caps.VertexShaderVersion & 0xFFFF, caps.PixelShaderVersion & 0xFFFF],
+        Err(_) => [u32::MAX; 2],
+    }
 }
 
 /// Кадры GIF или APNG.

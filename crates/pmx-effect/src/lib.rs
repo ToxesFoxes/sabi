@@ -26,7 +26,9 @@ mod sensor;
 #[cfg(windows)]
 pub use compile::{Compiled, Compiler, Wake, keep_compiled};
 #[cfg(windows)]
-pub use engine::{Aside, Cloth, Control, EdgeSource, Engine, Failure, Frame, Look, MoreUv, Object, Paint, Pointer};
+pub use engine::{
+    Aside, Check, Cloth, Control, EdgeSource, Engine, Failure, Frame, Look, MoreUv, Object, Paint, Pointer, about_device, failed,
+};
 #[cfg(windows)]
 pub use fx::{Effect, OffscreenPlan, Order};
 #[cfg(windows)]

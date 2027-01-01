@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use mmd_format::pmx::Pmx;
-use pmx_effect::{Cloth, Control, Effect, Engine, Frame, Look, Object, Order, Paint, Pointer};
+use pmx_effect::{Check, Cloth, Control, Effect, Engine, Frame, Look, Object, Order, Paint, Pointer};
 use pmx_render::glam::{Mat4, Vec3};
 use pmx_render::{Camera, FrameSettings, Headless, Lens, LineVertex, PrepareOptions, PreparedModel, Sun, prepare};
 
@@ -85,6 +85,7 @@ fn object(mesh: u32, name: &str) -> Object<'_> {
         paint: Paint::Plain,
         scene: None,
         control: &|name| (name == "центр").then_some(Control::Bone(Mat4::from_translation(Vec3::Y))),
+        attached: None,
     }
 }
 
@@ -337,6 +338,69 @@ float4 VS(float4 p : POSITION, int i : _INDEX) : POSITION { return mul(p, M) + (
 float4 PS() : COLOR { return float4(Size / 20, Here ? Other.x / 10 + Si / 100 : 0, Nowhere / 20, 1); }
 technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }
 "#;
+
+const ATTACHED: &str = r#"
+float4x4 M : WORLDVIEWPROJECTION;
+float3 Center : CONTROLOBJECT < string name = "(AttachedModel)"; string item = "центр"; >;
+bool Model : CONTROLOBJECT < string name = "(AttachedModel)"; >;
+float4x4 Bone : CONTROLOBJECT < string name = "(AttachedModel)"; string item = "(AttachedBone)"; >;
+float4x4 Same : CONTROLOBJECT < string name = "a.pmx"; string item = "(AttachedBone)"; >;
+float Alien : CONTROLOBJECT < string name = "(self)"; string item = "(AttachedBone)"; >;
+float Unknown : CONTROLOBJECT < string name = "(Nobody)"; >;
+float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
+float4 PS() : COLOR {
+    return float4(Model ? Center.y / 4 : 0, Bone._41 / 20 + Same._42 / 20 + Alien, Unknown / 2, 1);
+}
+technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }
+"#;
+
+/// Аксессуар узнаёт модель и кость, к которым привязан, а без привязки их нет.
+#[test]
+fn an_accessory_knows_what_it_is_attached_to() {
+    let Some(mut stand) = Stand::new("attached") else { return };
+    let effect = stand.engine.load(&stand.write("attached.fx", ATTACHED)).unwrap();
+    assert!(effect.problems.is_empty(), "{:?}", effect.problems);
+    let mut objects = [
+        Object { shown: true, away: true, ..object(0, "a.pmx") },
+        Object {
+            paint: Paint::One(effect),
+            attached: Some((0, Mat4::from_translation(Vec3::new(5.0, 10.0, 0.0)))),
+            control: &|_| None,
+            ..object(0, "b.x")
+        },
+    ];
+    let seen = at(&stand.stage(&objects, |_| ()), 100, 100);
+    assert!(close(seen, [64, 191, 128], 3), "{seen:?}");
+    objects[1].attached = None;
+    let seen = at(&stand.stage(&objects, |_| ()), 100, 100);
+    assert!(close(seen, [0, 0, 128], 3), "{seen:?}");
+}
+
+/// Эффект рассказывает, что загрузил, показывает свой код, а проверка видеокартой его не портит.
+#[test]
+fn an_effect_tells_its_story() {
+    let Some(mut stand) = Stand::new("story") else { return };
+    let side = stand.write("side.fx", SIDE);
+    let scene = stand.write("scene.fx", &format!("{SCENE}\ntexture Gone < string ResourceName = \"нет.png\"; >;\n"));
+    let loaded = stand.engine.load(&scene).unwrap();
+    let story = &loaded.story;
+    assert!(story.starts_with(&format!("Loading effect file: {}\n", scene.display())), "{story}");
+    assert!(story.contains("\nInfo: new OffScreen RenderTarget: Side\n"), "{story}");
+    assert!(story.contains(&format!("\nLoading texture file: {}\n", scene.with_file_name("нет.png").display())), "{story}");
+    assert!(story.ends_with(&format!("done.\n\nLoading effect file: {}\ndone.\n\n", side.display())), "{story}");
+    assert!(stand.engine.disassemble(&loaded).unwrap().contains("technique"));
+    assert!(pmx_effect::about_device().unwrap().contains("\nShaderVersion: vs_3_0, ps_3_0\n"));
+
+    let named = stand.write("named.fx", NAMED);
+    let mut pictures = [Check::Any, Check::Device, Check::Shaders].map(|check| {
+        stand.engine.check = check;
+        let effect = stand.engine.load(&named).unwrap();
+        assert!(!effect.story.contains("Error"), "{}", effect.story);
+        stand.draw(Paint::One(effect), None, |_| ())
+    });
+    pictures[1..].iter_mut().for_each(|p| p.truncate(4 * 200 * 110));
+    assert!(pictures[1..].iter().all(|p| pictures[0].starts_with(p)));
+}
 
 /// Сцена из нескольких объектов: у каждого своё место, а один эффект на всех получает значения того, кого рисует.
 #[test]

@@ -675,6 +675,7 @@ impl App {
             paint: Paint::Each(paint),
             scene: None,
             control: &part,
+            attached: None,
         }];
         objects.extend(scene.into_iter().map(|effect| Object {
             mesh: NOTHING,
@@ -691,6 +692,7 @@ impl App {
             paint: Paint::Plain,
             scene: Some(effect),
             control: &accessory,
+            attached: None,
         }));
         let (min, max) = model.gpu.bounds;
         let [r, g, b] = background.map(|c| c * 0.6);
