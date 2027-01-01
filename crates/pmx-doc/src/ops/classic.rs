@@ -536,12 +536,13 @@ fn axis(pmx: &Pmx, index: usize) -> Option<(Vec3, Vec3)> {
     Some((from, to))
 }
 
-/// Закрепить ось вращения вдоль кости. Кость без направления тоже закрепляется — с нулевой осью.
+/// Закрепить ось вращения вдоль кости. Кость без направления пропускается: PMX Editor закреплял
+/// и её, с нулевой осью.
 pub fn fix_axis(pmx: &mut Pmx, bones: &[usize]) -> usize {
     let mut done = 0;
     for &index in bones {
-        let axis = direction(pmx, index).unwrap_or_default();
-        let Some(bone) = pmx.bones.get_mut(index) else { continue };
+        let Some(axis) = direction(pmx, index) else { continue };
+        let bone = &mut pmx.bones[index];
         bone.fixed_axis = axis;
         bone.flags.set(BoneFlags::FIXED_AXIS, true);
         done += 1;
@@ -549,23 +550,25 @@ pub fn fix_axis(pmx: &mut Pmx, bones: &[usize]) -> usize {
     done
 }
 
-/// Объекты, которые названы так же, как стоящий раньше: пары «повтор, первый». Пустое имя — тоже имя.
+/// Объекты, которые названы так же, как стоящий раньше: пары «повтор, первый». Безымянные друг другу
+/// не повторы, хотя PMX Editor сливал и их.
 fn repeats<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(usize, usize)> {
     let mut first = HashMap::new();
-    names.enumerate().map(|(n, name)| (n, *first.entry(name).or_insert(n))).filter(|(n, first)| n != first).collect()
+    let named = names.enumerate().filter(|(_, name)| !name.is_empty());
+    named.map(|(n, name)| (n, *first.entry(name).or_insert(n))).filter(|(n, first)| n != first).collect()
 }
 
-/// Объединить одноимённые кости, и безымянные тоже. Из рамок удалённые пропадают:
+/// Объединить одноимённые кости. Из рамок удалённые пропадают:
 /// первая кость остаётся только там, где стояла сама.
 pub fn merge_same_name_bones(pmx: &mut Pmx) -> usize {
     let extra: HashSet<i32> = repeats(pmx.bones.iter().map(|b| b.name.as_str())).iter().map(|(n, _)| *n as i32).collect();
     for frame in &mut pmx.display_frames {
         frame.items.retain(|item| !matches!(item, FrameItem::Bone(b) if extra.contains(b)));
     }
-    batch::merge_bones(pmx, true)
+    batch::merge_same_name_bones(pmx)
 }
 
-/// Присоединить каждый морф к первому с тем же именем, пусть и пустым, если они одного вида.
+/// Присоединить каждый морф к первому с тем же именем, если они одного вида.
 /// Смещения складываются, только строки морфов переключения идут подряд. Из рамок и групп
 /// присоединённые пропадают. Возвращает их число.
 pub fn merge_same_name_morphs(pmx: &mut Pmx) -> usize {
@@ -579,7 +582,7 @@ pub fn merge_same_name_morphs(pmx: &mut Pmx) -> usize {
             super::remove(pmx, List::Morphs, &[extra]);
             joined += 1;
         } else {
-            joined += combine::join(pmx, &[first, extra], true, true);
+            joined += combine::join(pmx, &[first, extra], true);
         }
     }
     joined
@@ -665,8 +668,8 @@ pub fn base_chain(pmx: &mut Pmx, bones: &[usize]) -> (Vec<usize>, Vec<usize>) {
 // ───────────────────────────── материалы и грани ─────────────────────────────
 
 /// Объединить схожие материалы: цвета расходятся меньше чем на `step`, остальное, заметка
-/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Строки морфов исчезнувших материалов
-/// теряют цель. Возвращает число удалённых.
+/// тоже, совпадает точно. Вид наложения сферы PMX Editor сравнить забывал, и материал менял вид.
+/// Строки морфов исчезнувших материалов теряют цель. Возвращает число удалённых.
 pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
     fn path(pmx: &Pmx, n: i32) -> &str {
         usize::try_from(n).ok().and_then(|n| pmx.textures.get(n)).map_or("", String::as_str)
@@ -688,6 +691,7 @@ pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
             && (a.specular_power, a.edge_size, a.flags) == (b.specular_power, b.edge_size, b.flags)
             && path(pmx, a.texture) == path(pmx, b.texture)
             && path(pmx, a.sphere) == path(pmx, b.sphere)
+            && (a.sphere_mode == b.sphere_mode || path(pmx, a.sphere).is_empty())
             && toon(pmx, &a.toon) == toon(pmx, &b.toon)
             && a.memo == b.memo
     })
@@ -753,8 +757,8 @@ pub fn join_near(pmx: &mut Pmx, vertices: &[usize], distance: f32, share_normals
 }
 
 /// «Объединить вершины»: от всех остаётся первая и встаёт в их середину.
-/// Пропадают только грани, у которых удалены все три угла: грань с первой из
-/// вершин старый редактор оставляет, даже если она стянулась в точку.
+/// Пропадают только грани, которые от этого стянулись в точку. PMX Editor оставлял
+/// из них те, где была первая вершина.
 /// Возвращает, сколько вершин удалено.
 pub fn join_all(pmx: &mut Pmx, vertices: &[usize], share_normals: bool) -> usize {
     let [first, rest @ ..] = vertices else { return 0 };
@@ -768,7 +772,7 @@ pub fn join_all(pmx: &mut Pmx, vertices: &[usize], share_normals: bool) -> usize
     pmx.vertices[*first].position = (sum / vertices.len() as f32).into();
     let merged: HashMap<usize, usize> = rest.iter().map(|v| (*v, *first)).collect();
     let gone = |v: u32| merged.contains_key(&(v as usize));
-    mesh::absorb(pmx, &merged, |corners, _| corners.into_iter().all(gone)).1.vertices
+    mesh::absorb(pmx, &merged, |corners, [a, b, c]| a == b && b == c && corners.into_iter().any(gone)).1.vertices
 }
 
 /// «Усреднить ближние»: общая нормаль у каждой из этих вершин и всех вершин модели
@@ -1222,11 +1226,12 @@ mod tests {
         assert_eq!(p.bones[0].tail_bone, 3);
         assert_eq!(direction(&p, 0), Some([0.0, 1.0, 0.0]));
         assert_eq!(direction(&p, 3), None);
-        // Кости-хвоста нет: действует записанное смещение, а ось без направления — ноль.
+        // Кости-хвоста нет: действует записанное смещение, а кость без направления пропускается.
         (p.bones[0].tail_bone, p.bones[0].tail_offset) = (99, [0.0, 0.0, 4.0]);
-        assert_eq!(fix_axis(&mut p, &[0, 3]), 2);
-        assert_eq!((p.bones[0].fixed_axis, p.bones[3].fixed_axis), ([0.0, 0.0, 1.0], [0.0; 3]));
-        assert!(p.bones[3].flags.contains(BoneFlags::FIXED_AXIS));
+        let still = p.bones[3].clone();
+        assert_eq!(fix_axis(&mut p, &[0, 3, 99]), 1);
+        assert_eq!((p.bones[0].fixed_axis, &p.bones[3]), ([0.0, 0.0, 1.0], &still));
+        assert!(p.bones[0].flags.contains(BoneFlags::FIXED_AXIS));
     }
 
     #[test]
@@ -1291,7 +1296,16 @@ mod tests {
         assert_eq!(merged(0.5, |p| p.materials[1].specular_power += 0.1), 0);
         assert_eq!(merged(0.5, |p| p.materials[1].edge_size += 0.1), 0);
         assert_eq!(merged(0.5, |p| p.materials[1].memo = "заметка".into()), 0);
-        assert_eq!(merged(0.5, |p| p.materials[1].sphere_mode = SphereMode::Add), 1);
+        assert_eq!(merged(0.5, |p| p.materials[1].sphere_mode = SphereMode::Add), 1, "сферы нет, и наложения не видно");
+        let spheres = |p: &mut Pmx, mode| {
+            p.materials.iter_mut().for_each(|m| (m.sphere, m.sphere_mode) = (0, SphereMode::Multiply));
+            p.materials[1].sphere_mode = mode;
+        };
+        for (mode, count) in [(SphereMode::Multiply, 1), (SphereMode::Add, 0)] {
+            let mut p = pair(|_| ());
+            spheres(&mut p, mode);
+            assert_eq!(merge_similar_materials(&mut p, 0.5), count, "{mode:?}");
+        }
         assert_eq!(merged(0.5, |p| (p.materials[0].texture, p.materials[1].texture) = (0, 1)), 1, "путь один и тот же");
         assert_eq!(merged(0.5, |p| (p.materials[0].texture, p.materials[1].texture) = (0, 2)), 0);
         assert_eq!(merged(0.5, |p| (p.materials[0].toon, p.materials[1].toon) = (Toon::Shared(2), Toon::Texture(2))), 1);
@@ -1299,30 +1313,32 @@ mod tests {
     }
 
     #[test]
-    fn objects_of_one_name_are_merged_even_without_a_name() {
+    fn objects_of_one_name_are_merged_but_not_those_without_a_name() {
         let mut p = Pmx::default();
-        p.bones = ["", "а", ""].map(|name| bone(name, -1, [0.0; 3], [0.0; 3])).into();
+        p.bones = ["к", "", "к", ""].map(|name| bone(name, -1, [0.0; 3], [0.0; 3])).into();
         p.bones[1].parent = 2;
         p.display_frames = vec![DisplayFrame { items: [1, 2].map(FrameItem::Bone).into(), ..DisplayFrame::default() }];
-        assert_eq!(batch::merge_same_name_bones(&mut p.clone()), 0);
         assert_eq!(merge_same_name_bones(&mut p), 1);
-        assert_eq!((p.bones.len(), p.bones[1].parent), (2, 0));
+        assert_eq!((p.bones.len(), p.bones[1].parent), (3, 0), "безымянные остаются врозь");
         assert_eq!(p.display_frames[0].items, [FrameItem::Bone(1)], "первой из них в рамках не было");
 
         let row = |bone: i32, x: f32| BoneOffset { bone, translation: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
         let bones = |rows: &[BoneOffset]| MorphOffsets::Bone(rows.to_vec());
         let group = |morphs: &[i32]| morphs.iter().map(|m| GroupOffset { morph: *m, ratio: 1.0 }).collect::<Vec<_>>();
         let all = [
-            ("", bones(&[row(0, 1.0)])),
-            ("", MorphOffsets::Group(group(&[2, 4]))),
-            ("", bones(&[row(0, 2.0), row(1, 5.0)])),
+            ("м", bones(&[row(0, 1.0)])),
+            ("м", MorphOffsets::Group(group(&[2, 4]))),
+            ("м", bones(&[row(0, 2.0), row(1, 5.0)])),
             ("ф", MorphOffsets::Flip(group(&[0]))),
             ("ф", MorphOffsets::Flip(group(&[0]))),
+            ("", bones(&[row(0, 7.0)])),
+            ("", bones(&[row(0, 8.0)])),
         ];
         p.morphs = all.map(|(name, offsets)| Morph { name: name.into(), offsets, ..p_morph() }).into();
         p.display_frames = vec![DisplayFrame { items: [2, 1, 4].map(FrameItem::Morph).into(), ..DisplayFrame::default() }];
         assert_eq!(merge_same_name_morphs(&mut p), 2);
-        assert_eq!(p.morphs.len(), 3);
+        assert_eq!(p.morphs.len(), 5);
+        assert_eq!([3, 4].map(|m| p.morphs[m].offsets.clone()), [7.0, 8.0].map(|x| bones(&[row(0, x)])), "безымянные — врозь");
         assert_eq!(p.morphs[0].offsets, bones(&[row(0, 3.0), row(1, 5.0)]), "смещения одной кости складываются");
         assert_eq!(p.morphs[1].offsets, MorphOffsets::Group(Vec::new()), "другой вид остаётся, а ссылки пропадают");
         assert_eq!(p.morphs[2].offsets, MorphOffsets::Flip(group(&[0, 0])));
@@ -1379,8 +1395,8 @@ mod tests {
         let mut plain = pmx.clone();
         assert_eq!(join_all(&mut plain, &[0, 1, 2, 3], false), 3);
         assert_eq!((plain.vertices.len(), plain.vertices[0].position, plain.vertices[0].normal), (2, [1.5, 0.0, 0.0], ahead));
-        // Без следа пропала одна грань: в остальных была первая вершина или невыбранная.
-        assert_eq!((plain.faces.as_slice(), plain.materials[0].index_count), ([0, 0, 0, 0, 0, 1].as_slice(), 6));
+        // Осталась только грань с невыбранной вершиной.
+        assert_eq!((plain.faces.as_slice(), plain.materials[0].index_count), ([0, 0, 1].as_slice(), 3));
         let mut shared = pmx;
         join_all(&mut shared, &[0, 1, 2, 3], true);
         assert!(shared.vertices[0].normal[1] > 0.7 && shared.vertices[0].normal[2] < -0.7);

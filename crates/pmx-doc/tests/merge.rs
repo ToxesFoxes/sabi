@@ -166,14 +166,14 @@ fn the_classic_way_joins_frames_and_bones_by_names_alone() {
     assert_eq!(pmx.display_frames[1].items, [0, 1, 2].map(FrameItem::Morph));
     assert_eq!((pmx.bones.len(), report.frames_added), (5, 1));
 
-    // Повторы и безымянные кости были и в открытой модели: они сливаются тоже.
+    // Повторы были и в открытой модели: они сливаются тоже, а безымянные кости остаются врозь.
     let mut pmx = body();
     pmx.bones.extend([bone("", 0), bone("頭", 0), bone("", 1)]);
     pmx.vertices[2].skinning = Skinning::Bdef1 { bone: 3 };
     let report = merge::append(&mut pmx, &ribbon(), &classic(true));
-    assert_eq!(pmx.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["センター", "頭", "", "リボン"]);
-    assert_eq!((report.bones_merged, pmx.bones[3].parent), (4, 1));
-    assert_eq!([2, 3, 4].map(|v| pmx.vertices[v].skinning), [1, 1, 3].map(|bone| Skinning::Bdef1 { bone }));
+    assert_eq!(pmx.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["センター", "頭", "", "", "リボン"]);
+    assert_eq!((report.bones_merged, pmx.bones[4].parent), (3, 1));
+    assert_eq!([2, 3, 4].map(|v| pmx.vertices[v].skinning), [1, 1, 4].map(|bone| Skinning::Bdef1 { bone }));
     assert_eq!(pmx.display_frames[0].items, [FrameItem::Bone(0)]);
 
     // Системной рамки в модели не было: она появляется, но чужая системная остаётся обычной.

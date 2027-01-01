@@ -39,10 +39,10 @@ fn by_language(russian: &'static str, japanese: &'static str) -> &'static str {
     if crate::i18n::is_russian() { russian } else { japanese }
 }
 
-/// Сколько лишних среди одноимённых.
+/// Сколько лишних среди одноимённых; безымянные не в счёт.
 fn repeats<'n>(names: impl Iterator<Item = &'n str>) -> usize {
     let mut seen = HashSet::new();
-    names.filter(|name| !seen.insert(*name)).count()
+    names.filter(|name| !name.is_empty() && !seen.insert(*name)).count()
 }
 
 impl App {

@@ -255,13 +255,17 @@ fn repairs_of_the_edit_menu_count_like_pmx_editor() {
 }
 
 #[test]
-fn similar_and_unnamed_objects_are_merged_like_in_pmx_editor() {
+fn similar_objects_are_merged_like_in_pmx_editor_but_not_unnamed_ones() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::with("слияния", |p| {
         p.materials[1].ambient = [0.75, 0.0, 0.0];
-        p.bones.iter_mut().for_each(|b| b.name.clear());
-        p.morphs[0].name.clear();
+        p.bones.iter_mut().for_each(|b| b.name = "кость".into());
         p.morphs.push(p.morphs[0].clone());
+        // Безымянные объекты одноимёнными не считаются.
+        let (mut bone, mut morph) = (p.bones[0].clone(), p.morphs[0].clone());
+        (bone.name, morph.name) = Default::default();
+        p.bones.extend([bone.clone(), bone]);
+        p.morphs.extend([morph.clone(), morph]);
     });
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
@@ -282,10 +286,13 @@ fn similar_and_unnamed_objects_are_merged_like_in_pmx_editor() {
 
     edit_row(h, "Кости", "Объединить с похожим именем");
     answer(h, "Кости с похожим именем 2 найдено. Объединить?", "Да");
-    assert_eq!(pmx(h).bones.len(), 1);
+    assert_eq!(pmx(h).bones.len(), 3);
     edit_row(h, "Морфы", "Объединить со схожим именем");
     answer(h, "Морфы с одинаковым именем: 2. Объединить? (Сливаются только морфы одного вида)", "Да");
-    assert_eq!((pmx(h).morphs.len(), h.state().asked()), (1, None));
+    assert_eq!((pmx(h).morphs.len(), h.state().asked()), (3, None));
+    edit_row(h, "Кости", "Объединить с похожим именем");
+    edit_row(h, "Морфы", "Объединить со схожим именем");
+    assert_eq!((pmx(h).bones.len(), pmx(h).morphs.len(), h.state().asked()), (3, 3, None), "объединять больше нечего");
 }
 
 #[test]
