@@ -560,7 +560,8 @@ impl App {
             }
             kept
         };
-        if kinds.iter().any(|k| matches!(k, Tab::Vertices | Tab::Faces)) {
+        // Одной кнопки граней старому редактору мало.
+        if kinds.contains(&Tab::Vertices) || !legacy && kinds.contains(&Tab::Faces) {
             let p = model.doc.pmx();
             let mut chosen = model.selected_vertices();
             if legacy {

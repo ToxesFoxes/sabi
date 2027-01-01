@@ -1295,3 +1295,186 @@ fn the_material_tick_of_soft_bodies_goes_off_with_a_new_model() {
     h.run();
     assert!(!hides(h));
 }
+
+/// Эффект, у которого модель пурпурная, а контур зелёный: таких цветов в образце нет.
+#[cfg(windows)]
+const PINK_WITH_GREEN_EDGE: &str = "float4x4 m : WORLDVIEWPROJECTION;
+    float4 vs(float4 p : POSITION) : POSITION { return mul(p, m); }
+    float4 wide(float4 p : POSITION, float3 n : NORMAL) : POSITION { return mul(float4(p.xyz * 1.5 - n * 0.5, 1), m); }
+    float4 pink() : COLOR { return float4(1, 0, 1, 1); }
+    float4 green() : COLOR { return float4(0, 1, 0, 1); }
+    technique Main < string MMDPass = \"object\"; > { pass P { CullMode = NONE; VertexShader = compile vs_2_0 vs(); PixelShader = compile ps_2_0 pink(); } }
+    technique Edge < string MMDPass = \"edge\"; > { pass P { CullMode = NONE; VertexShader = compile vs_2_0 wide(); PixelShader = compile ps_2_0 green(); } }";
+
+/// Сколько в окне чисто пурпурного и чисто зелёного.
+#[cfg(windows)]
+fn pink_and_green(h: &mut Harness<'_, App>) -> [usize; 2] {
+    h.step();
+    let image = h.render().unwrap();
+    [[1, 0, 1], [0, 1, 0]].map(|own| image.pixels().filter(|p| (0..3).all(|k| if own[k] == 1 { p[k] > 240 } else { p[k] < 15 })).count())
+}
+
+/// Шагать, пока не станет как надо; сборка эффекта и слежение за файлом идут не сразу.
+#[cfg(windows)]
+fn until(h: &mut Harness<'_, App>, what: &str, ready: impl Fn(&mut Harness<'_, App>) -> bool) {
+    for _ in 0..300 {
+        h.step();
+        if ready(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("не дождались: {what}; {:?}", h.state().last_error());
+}
+
+/// Подключить эффект через «Параметры эффекта» и дождаться, когда он нарисует модель.
+#[cfg(windows)]
+fn connect(h: &mut Harness<'_, App>, fixture: &Fixture, effect: &Path, edge: bool) {
+    let file = fixture.dir.join("взятый.xml");
+    fs::write(&file, pmx_app::FxInfo { enable: true, watch: true, edge, path: Some(effect.to_owned()) }.to_xml()).unwrap();
+    run(h, "Эффекты (.fx)…");
+    h.state_mut().load_fx(&file);
+    h.run();
+    press_now(h, "OK");
+    until(h, "эффект рисует", |h| pink_and_green(h)[0] > 2000);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_watched_effect_goes_off_with_its_file_and_survives_a_new_name() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("эффект-пропал");
+    let (effect, other) = (fixture.dir.join("красный.fx"), fixture.dir.join("другое имя.fx"));
+    fs::write(&effect, PINK_WITH_GREEN_EDGE).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    connect(h, &fixture, &effect, true);
+    fs::rename(&effect, &other).unwrap();
+    // Слежение смотрит на файл раз в секунду.
+    let wait = std::time::Instant::now();
+    while wait.elapsed() < Duration::from_millis(2500) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(h.state().last_error().is_none(), "{:?}", h.state().last_error());
+    assert!(h.state().is_command_on("Рисовать эффекты"));
+    assert!(pink_and_green(h)[0] > 2000);
+    assert_eq!(h.state().effect_files(), std::slice::from_ref(&other));
+    // Слежение идёт и дальше: перемены видны, а эффекты включаются снова.
+    fs::write(&other, PINK_WITH_GREEN_EDGE.replace("float4(1, 0, 1, 1)", "float4(0, 1, 0, 1)")).unwrap();
+    until(h, "эффект собран заново", |h| pink_and_green(h)[1] > 2000);
+    run(h, "Рисовать эффекты");
+    run(h, "Рисовать эффекты");
+    until(h, "эффект рисует снова", |h| pink_and_green(h)[1] > 2000);
+    assert!(h.state().last_error().is_none(), "{:?}", h.state().last_error());
+    fs::remove_file(&other).unwrap();
+    until(h, "эффекты выключены", |h| !h.state().is_command_on("Рисовать эффекты"));
+    h.run_steps(3);
+    assert!(h.state().last_error().is_none(), "{:?}", h.state().last_error());
+    assert!(pink_and_green(h)[1] < 2000);
+    // Подключён по-прежнему тот же файл, а его нет.
+    run(h, "Рисовать эффекты");
+    assert_eq!(h.state().last_error(), Some("Не удалось включить рисование с эффектом."));
+    assert!(!h.state().is_command_on("Рисовать эффекты"));
+}
+
+#[test]
+#[cfg(windows)]
+fn the_edge_tick_of_the_effect_waits_for_ok_and_outlives_turning_effects_off() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("контур-эффекта", |p| p.materials.iter_mut().for_each(|m| m.flags.0 |= 0x10));
+    let effect = fixture.dir.join("контур.fx");
+    fs::write(&effect, PINK_WITH_GREEN_EDGE).unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    connect(h, &fixture, &effect, false);
+    shot(h, "контур-эффекта");
+    let green = pink_and_green(h)[1];
+    assert!(green > 500, "{green}");
+    run(h, "Рисовать эффекты");
+    run(h, "Рисовать эффекты");
+    until(h, "эффект рисует снова", |h| pink_and_green(h)[0] > 2000);
+    assert!(pink_and_green(h)[1] > green / 2);
+    // Поставленная галочка до OK ничего не меняет.
+    let file = fixture.dir.join("с контуром.xml");
+    fs::write(&file, pmx_app::FxInfo { enable: true, watch: true, edge: true, path: Some(effect) }.to_xml()).unwrap();
+    run(h, "Эффекты (.fx)…");
+    let before = pink_and_green(h)[1];
+    h.state_mut().load_fx(&file);
+    h.run_steps(3);
+    assert_eq!(pink_and_green(h)[1], before);
+    press_now(h, "OK");
+    until(h, "контур обычный", |h| matches!(pink_and_green(h), [pink, edge] if pink > 2000 && edge < green / 4));
+}
+
+#[test]
+fn a_typed_effect_that_does_not_exist_is_told_about() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("эффекта-нет");
+    let effect = fixture.dir.join("есть.fx");
+    fs::write(&effect, "technique T {}").unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().add_effect(effect.clone(), None);
+    run(h, "Эффекты (.fx)…");
+    fill(h, "Файл эффекта", "нет такого.fx");
+    assert!(value(h, "Файл эффекта").contains("нет такого.fx"), "{}", value(h, "Файл эффекта"));
+    press(h, Role::Button, "OK");
+    assert_eq!(h.state().last_error(), Some("Файл эффекта не найден."));
+    assert!(!h.state().is_command_on("Рисовать эффекты"));
+    press(h, Role::Button, "OK");
+    // Набранное остаётся в окне, а подключённый файл — прежним.
+    assert_eq!(h.state().effect_files(), [effect]);
+    run(h, "Эффекты (.fx)…");
+    assert!(value(h, "Файл эффекта").contains("нет такого.fx"));
+}
+
+/// Эффект из стандартных настроек подключается при запуске, а выключенный — при первом включении.
+#[test]
+fn the_saved_effect_is_used_from_the_start() {
+    let Some(_gpu) = gpu_slot() else { return };
+    for enable in [true, false] {
+        let fixture = Fixture::new("эффект-запуск");
+        let effect = fixture.dir.join("свой.fx");
+        fs::write(&effect, "technique T {}").unwrap();
+        let settings = fixture.dir.join("settings.json");
+        let mut harness = open_with_settings(&fixture.path, &settings);
+        legacy(&mut harness);
+        harness.run();
+        drop(harness);
+        let folder = fixture.dir.join("ViewSetting");
+        fs::create_dir_all(&folder).unwrap();
+        let info = pmx_app::FxInfo { enable, watch: true, edge: true, path: Some(effect.clone()) };
+        fs::write(folder.join("fx.xml"), info.to_xml()).unwrap();
+        let mut harness = open_with_settings(&fixture.path, &settings);
+        let h = &mut harness;
+        assert_eq!(h.state().is_command_on("Рисовать эффекты"), enable);
+        if !enable {
+            run(h, "Рисовать эффекты");
+        }
+        assert!(h.state().is_command_on("Рисовать эффекты"));
+        assert_eq!(h.state().effect_files(), [effect]);
+    }
+}
+
+#[test]
+fn nearest_vertices_need_the_button_of_vertices() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("ближние-грани", |p| {
+        for (v, z) in p.vertices.iter_mut().zip([-40.0, 0.0, 50.0, 50.0]) {
+            v.position[2] = z;
+        }
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    for (kinds, left) in [([false, true, false, false, false], 4), ([true, true, false, false, false], 1)] {
+        super::view::only_kinds(h, kinds);
+        h.state_mut().pick_vertices(0..4);
+        run(h, "Оставить самое близкое");
+        assert_eq!(h.state().selected_vertices().len(), left, "{kinds:?}");
+    }
+}

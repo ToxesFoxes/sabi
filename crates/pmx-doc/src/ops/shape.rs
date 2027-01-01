@@ -589,7 +589,8 @@ pub fn to_sdef(pmx: &mut Pmx, vertices: &[usize]) -> usize {
 }
 
 /// То же по правилам PMX Editor: края группы меняются местами, если ближний дальше от проекции на ось самого
-/// места первой кости, чем дальний.
+/// места первой кости, чем дальний, а кости в одной точке не помеха. Вершина с одним весом становится BDEF1.
+/// Кости двух первых мест вместо самых весомых и вес без приведения к сумме 1 — ошибка, её здесь нет.
 pub fn to_sdef_classic(pmx: &mut Pmx, vertices: &[usize]) -> usize {
     sdef_by(pmx, vertices, true)
 }
@@ -601,6 +602,9 @@ fn sdef_by(pmx: &mut Pmx, vertices: &[usize], classic: bool) -> usize {
         let mut list = weights::influences(&vertex.skinning);
         list.sort_by(|a, b| b.1.total_cmp(&a.1));
         list.truncate(2);
+        if let ([(bone, _)], true) = (list.as_slice(), classic) {
+            pmx.vertices[index].skinning = Skinning::Bdef1 { bone: *bone };
+        }
         let [(a, wa), (b, wb)] = list.as_slice() else { continue };
         let share = wa / (wa + wb);
         let (key, weight) = if a <= b { ((*a, *b), share) } else { ((*b, *a), 1.0 - share) };
@@ -611,7 +615,7 @@ fn sdef_by(pmx: &mut Pmx, vertices: &[usize], classic: bool) -> usize {
         let place = |bone: i32| usize::try_from(bone).ok().and_then(|i| pmx.bones.get(i)).map(|b| Vec3::from(b.position));
         let (Some(from), Some(to)) = (place(a), place(b)) else { continue };
         let axis = (to - from).normalize_or_zero();
-        if axis == Vec3::ZERO {
+        if axis == Vec3::ZERO && !classic {
             continue;
         }
         let along: Vec<f32> = members.iter().map(|(v, _)| axis.dot(Vec3::from(pmx.vertices[*v].position) - from)).collect();
@@ -850,6 +854,40 @@ mod tests {
         assert_eq!(made(10.0, to_sdef_classic), [1.5, 0.5]);
         assert_eq!(made(10.0, to_sdef), [0.5, 1.5]);
         assert_eq!(made(0.0, to_sdef_classic), [0.5, 1.5], "у начала координат порядок прежний");
+    }
+
+    #[test]
+    fn sdef_takes_the_heaviest_bones_and_the_old_editor_minds_no_bones_in_one_place() {
+        let bones = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0].map(|x| Bone { position: [x, 0.0, 0.0], ..Bone::default() }).to_vec();
+        let of = |skinning: Skinning, convert: fn(&mut Pmx, &[usize]) -> usize| {
+            let vertex = Vertex { position: [4.0, 1.0, 0.0], skinning, ..Vertex::default() };
+            let mut pmx = Pmx { bones: bones.clone(), vertices: vec![vertex], ..Pmx::default() };
+            convert(&mut pmx, &[0]);
+            pmx.vertices[0].skinning
+        };
+        let four = |bones, weights| Skinning::Bdef4 { bones, weights };
+        let pair = |skinning| match skinning {
+            Skinning::Sdef { bones, weight, .. } => (bones, weight),
+            other => panic!("{other:?}"),
+        };
+        let many = four([5, 3, 2, 1], [0.5, 0.3, 0.1, 0.1]);
+        let late = four([1, 2, 3, 4], [0.1, 0.2, 0.4, 0.3]);
+        for convert in [to_sdef, to_sdef_classic] {
+            for (from, share) in [(many, 0.375), (late, 4.0 / 7.0)] {
+                let (bones, weight) = pair(of(from, convert));
+                assert_eq!(bones, if from == many { [3, 5] } else { [3, 4] });
+                assert!((weight - share).abs() < 1e-6, "{weight}");
+            }
+        }
+        // Две кости в одной точке: C и оба края там же.
+        let same = Skinning::Bdef2 { bones: [5, 6], weight: 0.5 };
+        let at = [5.0, 0.0, 0.0];
+        assert_eq!(of(same, to_sdef_classic), Skinning::Sdef { bones: [5, 6], weight: 0.5, c: at, r0: at, r1: at });
+        assert_eq!(of(same, to_sdef), same);
+        // Один вес и нет кости: первая становится BDEF1, вторая не портится.
+        assert_eq!(of(Skinning::Bdef2 { bones: [1, 2], weight: 0.0 }, to_sdef_classic), Skinning::Bdef1 { bone: 2 });
+        let lost = Skinning::Bdef2 { bones: [1, -1], weight: 0.5 };
+        assert_eq!(of(lost, to_sdef_classic), lost);
     }
 
     #[test]
