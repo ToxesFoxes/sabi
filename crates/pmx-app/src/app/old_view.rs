@@ -85,6 +85,8 @@ pub(super) struct OldView {
     pub no_home: bool,
     /// Инструмент граней сам включает выбор и показ граней.
     pub auto_face: bool,
+    /// Грани берутся только лицом к камере: «Перед» в «Управлении выделением».
+    pub front_faces: bool,
     /// Боковые виды смотрят с обратной стороны: спереди, сбоку, сверху.
     pub reversed: [bool; 3],
     pub handle: OldHandle,
@@ -101,11 +103,14 @@ pub(super) struct OldView {
     pub mip_wait: Option<u8>,
     /// Границы глубины боковых видов, пока «Диапазон Z» меняет их только у главного.
     pub side_depth: Option<[f32; 2]>,
-    camera_drag: Option<CameraDeed>,
+    /// Камеру тянут правой кнопкой и средней: обе действуют сразу, каждая своё.
+    camera_drag: [bool; 2],
     press: Option<Press>,
     /// Мышь: где была в прошлом кадре и куда её переставили.
     last: Option<egui::Pos2>,
     warp: Option<egui::Pos2>,
+    /// Сколько точек экрана в точке окна: в точках экрана заданы размеры точек вершин и анкеров.
+    pub pixels: f32,
     /// Что было выбрано, когда ставили ручку.
     placed: Option<HandleKey>,
     /// Боковой вид, за которым должны подтянуться остальные.
@@ -125,6 +130,7 @@ impl Default for OldView {
             no_turn: false,
             no_home: false,
             auto_face: true,
+            front_faces: true,
             reversed: [false; 3],
             handle: OldHandle::default(),
             before: [true, false, true, false, false],
@@ -134,7 +140,8 @@ impl Default for OldView {
             mipmaps: false,
             mip_wait: None,
             side_depth: None,
-            camera_drag: None,
+            camera_drag: [false; 2],
+            pixels: 1.0,
             press: None,
             last: None,
             warp: None,
@@ -614,6 +621,7 @@ impl App {
         free: bool,
     ) {
         let scale = ui.pixels_per_point();
+        self.old.pixels = scale;
         let height = (rect.height() * scale).max(1.0);
         let (now, keys) = ui.input(|i| (i.pointer.latest_pos(), i.modifiers));
         let Some(now) = now else { return };
@@ -644,30 +652,25 @@ impl App {
 
         // Ручка подсвечивает часть под мышью, пока ничего не тянут.
         let fov = self.settings.show().fov;
-        if self.old.press.is_none() && self.old.camera_drag.is_none() {
+        if self.old.press.is_none() && self.old.camera_drag == [false; 2] {
             let point = (over && free).then_some(local);
             self.old.handle.hover(view, &self.camera, height, fov, point);
         }
 
         // Камера: правая кнопка вращает, средняя двигает, колесо приближает.
-        if over && self.old.camera_drag.is_none() {
+        if over {
             let on_handle = self.old.handle.hovered.is_some() && free;
-            self.old.camera_drag = match pressed {
-                [_, true, _] if !on_handle => Some(CameraDeed::Turn),
-                [_, _, true] => Some(CameraDeed::Slide),
-                _ => None,
-            };
+            self.old.camera_drag[0] |= pressed[1] && !on_handle;
+            self.old.camera_drag[1] |= pressed[2];
         }
-        match self.old.camera_drag {
-            Some(CameraDeed::Slide) if !down[2] => self.old.camera_drag = None,
-            Some(CameraDeed::Turn) if !down[1] => self.old.camera_drag = None,
-            Some(deed) => {
+        for (at, deed, held) in [(0, CameraDeed::Turn, down[1]), (1, CameraDeed::Slide, down[2])] {
+            self.old.camera_drag[at] &= held;
+            if self.old.camera_drag[at] {
                 self.old_camera(with_alt(deed, keys), travel * scale * rate, pane);
                 if travel != Vec2::ZERO {
                     ui.ctx().request_repaint();
                 }
             }
-            None => {}
         }
         if over && wheel != 0.0 {
             if keys.alt && round {
@@ -681,7 +684,7 @@ impl App {
         }
         if response.double_clicked_by(RIGHT) && over {
             if keys.command {
-                self.old.turn_about = self.surface_at(now - rect.min, view).unwrap_or(Vec3::ZERO);
+                self.old.turn_about = self.old_surface(local, view).unwrap_or(Vec3::ZERO);
             } else if !keys.shift {
                 self.old_home(pane);
             }
@@ -738,6 +741,8 @@ impl App {
             _ => SelectMode::Replace,
         });
         let tool = self.view.tool;
+        // В «Трансформациях» кость одна: с Shift и Ctrl там не выбирают.
+        let idle = self.stage.is_some() && mode != SelectMode::Replace;
         let screen = |p: Vec2| egui::pos2(rect.min.x + p.x, rect.min.y + p.y);
         if pressed && self.old.press.is_none() {
             let shown = self.old.handle.at.is_some();
@@ -745,7 +750,9 @@ impl App {
                 self.grab_handle(view);
                 return;
             }
-            self.old.handle.at = None;
+            if !idle || tool == SelectTool::Ring {
+                self.old.handle.at = None;
+            }
             if self.stage.is_none() {
                 self.note_choice();
                 self.drop_unused_choice();
@@ -762,6 +769,8 @@ impl App {
             self.note_choice();
             let at = local(now);
             match tool {
+                // Мимо ручки «Φ» выбирает и с клавишами.
+                _ if idle && tool != SelectTool::Ring => {}
                 SelectTool::Face => self.point_face(view, at, mode),
                 SelectTool::Circle => self.arc_select(view, at, mode, false),
                 SelectTool::Ring if shown => self.arc_select(view, at, mode, true),
@@ -805,8 +814,8 @@ impl App {
         }
         // Инструмент «Φ» выбирает ближайшее прямо под движущейся мышью.
         if self.old.press.is_none() {
-            let moving = travel != Vec2::ZERO && rect.contains(now) && self.old.camera_drag.is_none();
-            if tool == SelectTool::Ring && moving && self.old.handle.at.is_none() {
+            let moving = travel != Vec2::ZERO && rect.contains(now) && self.old.camera_drag == [false; 2];
+            if tool == SelectTool::Ring && moving && !idle && self.old.handle.at.is_none() {
                 self.arc_select(view, local(now), mode, true);
             }
             return;
@@ -886,13 +895,15 @@ impl App {
                 let (low, high) = (a.min(b), a.max(b));
                 let size = Vec2::new(rect.width(), rect.height());
                 let inside = |p: Vec2| framed(p, [low, high], 0.0);
-                // Кости берутся и рядом с рамкой, но не за краем вида.
+                // Кости рамкой берутся и рядом с рамкой, но не за краем вида.
                 let bone = |p: Vec2| framed(p, [low, high], 5.0) && framed(p, [Vec2::ZERO, size], 0.0);
                 // При кнопке «П» щелчок рамкой — тоже рамка, только без площади.
                 let click = !down && self.view.kinds[1] && self.stage.is_none();
                 match tool {
+                    _ if idle => {}
                     SelectTool::Rect if moved || click => {
-                        self.select_where(view, mode, !down, [&inside, &bone]);
+                        let bones = held(self.old_centres(2, view), &bone);
+                        self.select_where(view, mode, !down, &inside, bones);
                     }
                     SelectTool::Circle if moved && down => self.arc_select(view, b, mode, false),
                     SelectTool::Ring if moved && down => self.arc_select(view, b, mode, true),
@@ -900,7 +911,8 @@ impl App {
                     SelectTool::Lasso if !down => {
                         let points: Vec<Vec2> = path.iter().map(|p| local(*p)).collect();
                         let inside = |p: Vec2| wound(&points, p);
-                        self.select_where(view, mode, true, [&inside, &inside]);
+                        let bones = held(self.bone_places(view), &inside);
+                        self.select_where(view, mode, true, &inside, bones);
                     }
                     _ => {}
                 }
@@ -1064,13 +1076,37 @@ impl App {
         }
     }
 
+    /// Середины всех костей на экране, и скрытых: круг, «Φ» и обводка берут и то, чего не видно.
+    pub(super) fn bone_places(&self, view: &PickView) -> Vec<(usize, Vec2)> {
+        let Some(model) = &self.model else { return Vec::new() };
+        let pose = match (&self.playback, &self.preview) {
+            (Some(playback), _) => playback.pose.as_ref(),
+            (None, preview) => preview.as_ref().map(|p| &p.pose),
+        };
+        let posed = |i: usize| pose.and_then(|p| p.global.get(i)).map(|m| m.w_axis.truncate().into());
+        let bones = model.doc.pmx().bones.iter().enumerate();
+        bones.filter_map(|(i, b)| Some((i, view.project(posed(i).unwrap_or(b.position))?))).collect()
+    }
+
+    /// В «Трансформациях» среди костей под мышью сначала идут те, что можно двигать.
+    fn prefer_movable(&self, found: &mut Vec<(usize, Vec2)>) {
+        let Some(model) = self.model.as_ref().filter(|_| self.stage.is_some()) else { return };
+        let bones = &model.doc.pmx().bones;
+        let moves = |f: &(usize, Vec2)| bones.get(f.0).is_some_and(|b| b.flags.contains(pmx::BoneFlags::MOVABLE));
+        if found.iter().any(moves) {
+            found.retain(moves);
+        }
+    }
+
     /// Щелчок: каждый включённый вид объектов выбирается сам по себе.
     /// Ближайшее к мыши среди объектов этого вида, если она на нём стоит.
     pub(super) fn old_under(&self, kind: usize, view: &PickView, at: Vec2) -> Option<usize> {
         let near = |list: &[(usize, Vec2)]| list.iter().min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at))).copied();
         if kind == 0 {
-            let reach = (self.settings.show().dot_size * 0.5 + 1.0).max(3.0);
-            return near(&self.old_vertices(view)).filter(|(_, p)| p.distance(at) <= reach).map(|f| f.0);
+            // Вершина — квадрат размером с точку; из наложившихся видна та, что нарисована последней.
+            let half = self.settings.show().dot_size.clamp(1.0, 8192.0) * 0.5 / self.old.pixels;
+            let covers = |p: Vec2| (p - half).cmple(at).all() && at.cmplt(p + half).all();
+            return self.old_vertices(view).into_iter().rfind(|(_, p)| covers(*p)).map(|f| f.0);
         }
         let centres = self.old_centres(kind, view);
         if kind == 2 {
@@ -1101,11 +1137,18 @@ impl App {
         if self.view.kinds[2] {
             let mut under: Vec<(usize, Vec2)> = self.old_centres(2, view);
             under.retain(|(_, p)| (*p - at).abs().max_element() <= 5.0);
-            under.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
-            // Повторный щелчок перебирает кости, стоящие в одном месте.
-            let now = self.selected(List::Bones).and_then(|now| under.iter().position(|(i, _)| *i == now));
-            let next = now.map_or(0, |at| (at + 1) % under.len().max(1));
-            self.old_pick(List::Bones, under.get(next).map(|f| f.0).into_iter().collect(), mode);
+            let found = if self.stage.is_some() {
+                self.prefer_movable(&mut under);
+                under.first()
+            } else {
+                // Повторный щелчок перебирает по номерам кости, стоящие в одном месте.
+                let now = self.model.as_ref().and_then(|m| m.selection.bone.first());
+                match under.iter().position(|(i, _)| Some(*i) == now) {
+                    Some(own) => under.get((own + 1) % under.len()),
+                    None => under.iter().min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at))),
+                }
+            };
+            self.old_pick(List::Bones, found.map(|f| f.0).into_iter().collect(), mode);
         }
         self.click_anchor(view, at, mode);
         for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
@@ -1116,12 +1159,10 @@ impl App {
         }
     }
 
-    /// Выбор областью; у костей она своя. Вершины выбираются, только когда кнопку отпустили.
-    fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, [inside, bone]: [&dyn Fn(Vec2) -> bool; 2]) {
-        let held = |list: Vec<(usize, Vec2)>, inside: &dyn Fn(Vec2) -> bool| -> Vec<usize> {
-            list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect()
-        };
-        if self.anchors.show && self.anchors.pick {
+    /// Выбор областью; кости под ней найдены заранее. Вершины и точки анкеров выбираются, только
+    /// когда кнопку отпустили.
+    fn select_where(&mut self, view: &PickView, mode: SelectMode, done: bool, inside: &dyn Fn(Vec2) -> bool, bones: Vec<usize>) {
+        if self.anchors.show && self.anchors.pick && done {
             let found = self.anchor_points(view).into_iter().filter(|(_, p)| inside(*p)).map(|f| f.0).collect();
             self.pick_points(found, mode);
         }
@@ -1134,10 +1175,12 @@ impl App {
         if done {
             self.faces_by_vertices();
         }
-        for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
+        if self.view.kinds[2] {
+            self.old_pick(List::Bones, bones, mode);
+        }
+        for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
             if self.view.kinds[kind] {
-                let found = held(self.old_centres(kind, view), if kind == 2 { bone } else { inside });
-                self.old_pick(list, found, mode);
+                self.old_pick(list, held(self.old_centres(kind, view), inside), mode);
             }
         }
     }
@@ -1165,8 +1208,11 @@ impl App {
             }
             self.pick_points(found.into_iter().map(|f| f.0).collect(), mode);
         }
-        let held = |mut list: Vec<(usize, Vec2)>| -> Vec<usize> {
+        let under = |mut list: Vec<(usize, Vec2)>| {
             list.retain(|(_, p)| p.distance(at) <= radius);
+            list
+        };
+        let held = |mut list: Vec<(usize, Vec2)>| -> Vec<usize> {
             if nearest {
                 list.sort_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
                 list.truncate(1);
@@ -1174,24 +1220,58 @@ impl App {
             list.into_iter().map(|(i, _)| i).collect()
         };
         if self.view.kinds[0] {
-            let found = held(self.old_vertices(view));
+            let found = held(under(self.old_vertices(view)));
             if let Some(model) = &mut self.model {
                 model.select_vertices(found, mode);
             }
         }
-        for (kind, list) in [(2, List::Bones), (3, List::Bodies), (4, List::Joints)] {
+        if self.view.kinds[2] {
+            let mut bones = under(self.bone_places(view));
+            self.prefer_movable(&mut bones);
+            self.old_pick(List::Bones, held(bones), mode);
+        }
+        for (kind, list) in [(3, List::Bodies), (4, List::Joints)] {
             if self.view.kinds[kind] {
-                let found = held(self.old_centres(kind, view));
-                self.old_pick(list, found, mode);
+                self.old_pick(list, held(under(self.old_centres(kind, view))), mode);
             }
         }
+    }
+
+    /// Повёрнута ли эта грань лицом к лучу через точку вида.
+    fn fronts(view: &PickView, at: Vec2, positions: &[[f32; 3]], corners: [u32; 3]) -> bool {
+        let [Some(a), Some(b), Some(c)] = corners.map(|v| positions.get(v as usize).map(|p| Vec3::from(*p))) else { return false };
+        (b - a).cross(c - a).dot(view.ray(at).1) < 0.0
+    }
+
+    /// Грань, которую берёт инструмент △. Ближайшая закрывает дальние, и если её вершины
+    /// скрыты маской, не берётся никакая. При «Перед» изнанка видна только у двусторонних материалов.
+    fn old_face(&self, view: &PickView, at: Vec2, positions: &[[f32; 3]]) -> Option<usize> {
+        let pmx = self.document()?.pmx();
+        let both =
+            |m: Option<usize>| m.and_then(|m| pmx.materials.get(m)).is_some_and(|m| m.flags.contains(pmx::MaterialFlags::DOUBLE_SIDED));
+        let front = self.old.front_faces;
+        let found =
+            self.face_among(view, at, positions, |_, m, corners| !front || both(m) || Self::fronts(view, at, positions, corners))?;
+        let seen = self.old_visible_vertices();
+        pmx.faces.get(found * 3..found * 3 + 3)?.iter().all(|v| seen.get(*v as usize) == Some(&true)).then_some(found)
+    }
+
+    /// Точка модели под указателем, вокруг которой будет вращаться камера. Скрытое маской
+    /// пропускается, а при «Перед» — и изнанка любого материала.
+    fn old_surface(&self, at: Vec2, view: &PickView) -> Option<Vec3> {
+        let (positions, _) = self.shown_vertices();
+        let (front, seen) = (self.old.front_faces, self.old_visible_vertices());
+        let found = self.face_among(view, at, &positions, |_, _, corners| {
+            corners.iter().all(|v| seen.get(*v as usize) == Some(&true)) && (!front || Self::fronts(view, at, &positions, corners))
+        })?;
+        self.place_on_face(found, at, view, &positions)
     }
 
     /// Грань под мышью, если нажата «П»; её вершины выбираются вместе с ней, а кости и физика — нет.
     fn point_face(&mut self, view: &PickView, at: Vec2, mode: SelectMode) {
         let (positions, _) = self.shown_vertices();
         let picks = self.view.kinds[1];
-        let found = if picks { self.face_under(view, at, &positions) } else { None };
+        let found = if picks { self.old_face(view, at, &positions) } else { None };
         let (with_vertices, keep_bones) = (self.view.kinds[0], self.old.keep_bones);
         let Some(model) = &mut self.model else { return };
         let mut faces = model.chosen_faces();
@@ -1688,45 +1768,71 @@ fn framed(p: Vec2, [low, high]: [Vec2; 2], reach: f32) -> bool {
     p.cmpge(low - margin).all() && p.cmplt(high + margin).all()
 }
 
-/// Рисунок на значке камеры.
+/// Рисунок на значке камеры: линии и головы стрелок в клетке 24 на 24. Тень — то же самое,
+/// сдвинутое вниз и вправо.
 fn camera_sign(painter: &egui::Painter, at: egui::Pos2, deed: CameraDeed) {
     use egui::{Stroke, vec2};
-    let ink = Stroke::new(1.5, Color32::from_rgb(40, 60, 110));
-    let arrow = |from: egui::Vec2, to: egui::Vec2| {
-        painter.line_segment([at + from, at + to], ink);
-        let back = (from - to).normalized() * 3.5;
-        for side in [back.rot90(), -back.rot90()] {
-            painter.line_segment([at + to, at + to + back + side * 0.8], ink);
-        }
-    };
-    let arc = |radius: f32, from: f32, to: f32| {
-        let point = |k: usize| {
-            let a = from + (to - from) * k as f32 / 16.0;
-            at + vec2(a.cos(), a.sin()) * radius
-        };
-        painter.line((0..=16).map(point).collect(), ink);
-        point(16)
-    };
-    match deed {
-        CameraDeed::Turn => {
-            painter.circle_filled(at, 2.0, ink.color);
-            painter.add(egui::Shape::ellipse_stroke(at, vec2(8.0, 3.5), ink));
-            painter.add(egui::Shape::ellipse_stroke(at, vec2(3.5, 8.0), ink));
-        }
-        CameraDeed::Slide => {
-            for to in [vec2(8.0, 0.0), vec2(-8.0, 0.0), vec2(0.0, 8.0), vec2(0.0, -8.0)] {
-                arrow(egui::Vec2::ZERO, to);
+    let blue = Color32::from_rgb(0, 148, 255);
+    type Spots<'a> = &'a [(f32, f32)];
+    let draw = |lines: &[Spots], heads: &[[(f32, f32); 3]], width: f32, shade: f32| {
+        for (shift, ink) in [(shade, Color32::from_black_alpha(220)), (0.0, blue)] {
+            let place = |(x, y): &(f32, f32)| at + vec2(x - 12.0 + shift, y - 12.0 + shift);
+            for line in lines {
+                painter.line(line.iter().map(place).collect(), Stroke::new(width, ink));
+            }
+            for head in heads {
+                painter.add(egui::Shape::convex_polygon(head.iter().map(place).collect(), ink, Stroke::NONE));
             }
         }
-        CameraDeed::Zoom => {
-            painter.circle_stroke(at - vec2(1.5, 1.5), 5.5, ink);
-            painter.line_segment([at + vec2(2.5, 2.5), at + vec2(8.0, 8.0)], Stroke::new(2.5, ink.color));
-        }
+    };
+    match deed {
+        // Две тонкие орбиты; концы каждой — стрелки навстречу друг другу.
+        CameraDeed::Turn => draw(
+            &[
+                &[(13.5, 4.0), (12.0, 1.7), (10.8, 3.0), (10.3, 7.0), (10.3, 17.0), (10.8, 21.0), (12.0, 22.3), (13.5, 20.0)],
+                &[(5.0, 10.0), (2.0, 10.8), (1.7, 12.3), (4.0, 13.5), (9.0, 14.0), (15.0, 14.0), (20.0, 13.5), (22.3, 12.3), (21.0, 10.5)],
+            ],
+            &[
+                [(11.3, 4.5), (15.5, 3.3), (14.2, 8.0)],
+                [(11.3, 19.3), (13.5, 15.0), (15.5, 19.5)],
+                [(4.5, 7.8), (8.8, 9.6), (5.8, 12.0)],
+                [(20.3, 7.8), (20.3, 12.0), (15.8, 9.4)],
+            ],
+            1.2,
+            0.7,
+        ),
+        CameraDeed::Slide => draw(
+            &[&[(2.0, 11.5), (22.0, 11.5)], &[(11.5, 2.0), (11.5, 22.0)]],
+            &[
+                [(11.5, 1.0), (14.5, 7.0), (8.5, 7.0)],
+                [(11.5, 22.0), (8.5, 17.0), (14.5, 17.0)],
+                [(1.0, 11.5), (7.0, 8.7), (7.0, 14.3)],
+                [(22.3, 11.5), (16.7, 14.3), (16.7, 8.7)],
+            ],
+            1.3,
+            1.0,
+        ),
+        // Дальний конец стрелки маленький, ближний — большой.
+        CameraDeed::Zoom => draw(
+            &[&[(14.5, 6.0), (10.5, 14.0)]],
+            &[[(16.2, 1.0), (16.2, 8.0), (11.0, 5.0)], [(6.0, 11.5), (15.3, 15.3), (6.5, 21.5)]],
+            2.2,
+            1.2,
+        ),
         CameraDeed::Roll => {
-            let end = arc(7.0, -2.6, 2.2);
-            painter.circle_filled(end, 2.5, ink.color);
+            let round = |k: usize| {
+                let turn = std::f32::consts::FRAC_PI_2 * (1.0 + 3.05 * k as f32 / 24.0);
+                (10.8 + 7.8 * turn.cos(), 11.0 + 7.8 * turn.sin())
+            };
+            let arc: Vec<(f32, f32)> = (0..=24).map(round).collect();
+            draw(&[&arc], &[[(13.8, 10.5), (22.0, 13.2), (15.5, 20.0)]], 2.6, 1.2);
         }
     }
+}
+
+/// Номера тех, чьи середины попали в область.
+fn held(list: Vec<(usize, Vec2)>, inside: &dyn Fn(Vec2) -> bool) -> Vec<usize> {
+    list.into_iter().filter(|(_, p)| inside(*p)).map(|(i, _)| i).collect()
 }
 
 /// Внутри ли точка обводки: считаются обороты, поэтому самопересечения дыр не оставляют.
