@@ -82,6 +82,7 @@ pub fn set_kind(pmx: &mut Pmx, bones: &[usize], kind: BoneKind, number: i32) {
             BoneKind::Ik => {
                 bone.flags.set(F::MOVABLE | F::IK, true);
                 bone.layer = 1;
+                super::classic::fresh_ik(bone);
             }
             BoneKind::RotateEffect => {
                 bone.flags.set(F::INHERIT_ROTATION, true);

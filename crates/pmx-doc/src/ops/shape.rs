@@ -615,7 +615,7 @@ fn sdef_by(pmx: &mut Pmx, vertices: &[usize], classic: bool) -> usize {
     changed
 }
 
-/// Пересчитать точку C у вершин SDEF: она должна лежать на оси между костями.
+/// Пересчитать точку C у вершин SDEF: она должна лежать на оси между костями, а если они стоят в одном месте — там же.
 pub fn normalize_sdef(pmx: &mut Pmx) -> usize {
     let mut changed = 0;
     for vertex in &mut pmx.vertices {
@@ -624,7 +624,7 @@ pub fn normalize_sdef(pmx: &mut Pmx) -> usize {
         let (Some(from), Some(to)) = (place(bones[0]), place(bones[1])) else { continue };
         let axis = (to - from).normalize_or_zero();
         let wanted = from + axis * axis.dot(Vec3::from(vertex.position) - from);
-        if axis != Vec3::ZERO && (wanted - Vec3::from(*c)).length() > 1e-4 {
+        if (wanted - Vec3::from(*c)).length() > 1e-4 {
             *c = wanted.into();
             changed += 1;
         }
