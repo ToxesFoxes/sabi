@@ -312,3 +312,154 @@ public class QuietTools : PEPluginClass
         form.SelectedTabPage = 4;
     }
 }
+
+/// Движения VMD, события VME и вид модели со ссылками: что посчитано, сверяет сам, а записанное и показанное — проверка снаружи.
+public class QuietMotion : PEPluginClass
+{
+    public QuietMotion() { m_option = new PEPluginOption(false, true, "Quiet motion"); }
+
+    static void Check(bool same, string what) { if (!same) throw new System.Exception("не сошлось: " + what); }
+    static bool Near(SlimDX.Vector3 a, float x, float y, float z, float how = 0.01f) { return (a - new SlimDX.Vector3(x, y, z)).Length() < how; }
+
+    public override void Run(IPERunArgs args)
+    {
+        var host = args.Host;
+        Motion(host);
+        Chain(host);
+        Path(host);
+        Linked(host);
+        Events(host);
+    }
+
+    static void Motion(IPEPluginHost host)
+    {
+        var sc = host.Builder.SC;
+        var pmx = host.Connector.Pmx.GetCurrentState();
+        var vmd = sc.Vmd(pmx);
+        Check(vmd.ModelName == "образец" && vmd.GetBoneIndex("голова") == 1 && vmd.GetBoneName(7) == null, "имена");
+        var turn = new Q(0f, 90f, 0f);
+        foreach (int frame in new[] { 10, 0, 20, 30, 40, 50 }) vmd.Bone.Add(sc.VmdBoneKey(frame, 1, new V3(System.Math.Min(frame, 20), 0f, 0f), frame == 0 ? new Q() : turn));
+        vmd.Bone[2].IplX.X1 = 64; vmd.Bone[2].IplX.Y1 = 0;
+        vmd.Bone[2].PhysicsOff = true;
+        vmd.Morph.Add(sc.VmdMorphKey(5, 0, 0.5f));
+        var camera = sc.VmdCameraKey();
+        camera.FrameIndex = 3; camera.Distance = -20f; camera.FOV = 30; camera.IsPers = true; camera.IplD.Y2 = 99;
+        vmd.Camera.Add(camera);
+        vmd.Light.Add(sc.VmdLightKey());
+        var shadow = sc.VmdSelfShadowKey();
+        shadow.Mode = 2; shadow.Distance = 0.25f;
+        vmd.SelfShadow.Add(shadow);
+        string path = host.Connector.Pmx.CurrentPath + ".vmd";
+        vmd.ToFile(path);
+        // Кадр 40 такой же, как соседи, и лишний.
+        var read = sc.Vmd(new[] { "голова" }, new string[0]);
+        read.FromFile(path);
+        Check(read.Bone.Count == 5 && read.FilePath == path && read.Bone[0].FrameIndex == 0 && read.GetMorphIndex("улыбка") == 0, "чтение");
+        Check(read.Bone[2].PhysicsOff && !read.Bone[1].PhysicsOff && read.Bone[2].IplX.X1 == 64 && read.Bone[2].IplX.Y2 == 107, "кривая и физика");
+        Check(read.Camera[0].FOV == 30 && read.Camera[0].IsPers && read.Camera[0].IplD.Y2 == 99 && read.SelfShadow[0].Distance == 0.25f, "камера и тень");
+        read.Bone.Add(sc.VmdBoneKey(10, 0, new V3(7f, 0f, 0f), new Q()));
+        read.NormalizeKeys();
+        Check(read.Bone.Count == 5 && read.Bone[1].Translation.X == 7f, "повтор кадра");
+        var copy = (PEPlugin.Vmd.IPEVmd)vmd.Clone();
+        copy.Bone[0].Translation.X = 99f;
+        Check(vmd.Bone[0].Translation.X != 99f && copy.GetBoneNames().Length == 2, "копия");
+        var pose = sc.VmdBonePoseState(vmd, 1);
+        Check(Near(pose.GetPose(5).T, 5f, 0f, 0f) && System.Math.Abs(pose.GetPose(5).R.Y - 0.3827f) < 0.001f && pose.ToPoseArray().Length == 51, "поза между ключами");
+        Check(pose.ToBoneKeyArray(0, 100)[1].FrameIndex == 101 && sc.VmdBonePoseState(vmd, 0, 1).Length == 2, "позы ключами");
+
+        // То же движение событиями: прямая кривая и гнутая.
+        var pmd = host.Connector.Pmd.GetCurrentState();
+        // Сдвиг движение даёт только тем костям, которые умеют двигаться.
+        pmd.Bone[1].Kind = BoneKind.RotateMove;
+        var vme = sc.Vme(pmd);
+        vme.SetVmd(vmd);
+        var result = vme.Run();
+        Check(result.FrameCount == 51 && Near(result.Bone(5, 1).T, 5f, 0f, 0f) && result.Bone(15, 1).T.X < 14f && result.Bone(10, 1).R.Y > 0.7f, "движение событиями");
+        Check(result.Morph(5, 0).V == 0.5f && System.Math.Abs(result.Morph(4, 0).V - 0.4f) < 0.001f, "морф событиями");
+        Check(result.EnableCamera && result.Camera(3).FOV == 30f && Near(result.Camera(3).Pos, 0f, 0f, -20f), "камера событиями");
+        var back = result.ToCameraVmd();
+        Check(back.Camera.Count == 51 && Near(new V3(back.Camera[3].Angle), 0f, 0f, 0f) && back.Camera[3].Distance == -20f, "камера обратно");
+        Check(result.ToCameraVmd(false, true).Camera.Count == 26, "ключи через кадр");
+    }
+
+    static void Chain(IPEPluginHost host)
+    {
+        var build = host.Builder.Pmx;
+        var pmx = build.Pmx();
+        pmx.Clear();
+        for (int i = 0; i < 5; i++) { var b = build.Bone(); b.Name = "к" + i; pmx.Bone.Add(b); }
+        pmx.Bone[0].Position = new V3(0f, 10f, 0f);
+        pmx.Bone[1].Position = new V3(0f, 5f, -0.5f); pmx.Bone[1].Parent = pmx.Bone[0];
+        pmx.Bone[2].Position = new V3(0f, 0f, 0f); pmx.Bone[2].Parent = pmx.Bone[1];
+        pmx.Bone[3].IsIK = true;
+        pmx.Bone[3].IK.Target = pmx.Bone[2]; pmx.Bone[3].IK.LoopCount = 40; pmx.Bone[3].IK.Angle = 2f;
+        pmx.Bone[3].IK.Links.Add(build.IKLink(pmx.Bone[1]));
+        pmx.Bone[3].IK.Links.Add(build.IKLink(pmx.Bone[0]));
+        pmx.Bone[3].IK.Links[0].IsLimit = true;
+        pmx.Bone[3].IK.Links[0].Low = new V3(-3.1f, 0f, 0f);
+        pmx.Bone[3].IK.Links[0].High = new V3(-0.01f, 0f, 0f);
+        pmx.Bone[4].Position = new V3(9f, 0f, 0f);
+        pmx.Bone[4].IsAppendTranslation = true; pmx.Bone[4].AppendParent = pmx.Bone[3]; pmx.Bone[4].AppendRatio = 0.5f;
+        var vme = host.Builder.SC.Vme();
+        vme.InitFromPmx(pmx);
+        vme.Bone[3].P.Set(0, new SlimDX.Vector3(0f, 4f, 0f));
+        vme.Run();
+        Check(Near(vme.Bone[2].BS.P.Get(), 0f, 4f, 0f, 0.05f), "IK: " + vme.Bone[2].BS.P.Get());
+        Check(Near(vme.Bone[4].BS.P.Get(), 9f, 2f, 0f), "придаток");
+        Check(vme.Bone[1].IsTransformed, "связанная кость");
+    }
+
+    static void Path(IPEPluginHost host)
+    {
+        var path = host.Builder.SC.VmePath();
+        path.SetPoint(new[] { new SlimDX.Vector3(0f, 0f, 0f), new SlimDX.Vector3(4f, 0f, 0f), new SlimDX.Vector3(4f, 4f, 0f) });
+        Check(path.RangeMax == 8.0 && path.GetDistanceAtPoint(1) == 4.0 && path.GetDistanceAtPoint(3) == -1.0, "длина пути");
+        Check(Near(path.GetPathPoint(4.0), 4f, 0f, 0f) && Near(path.GetPathPoint(2.0), 2.375f, -0.375f, 0f), "гладкий путь: " + path.GetPathPoint(2.0));
+        path.PathType = PEVmePathType.Linear;
+        Check(Near(path.GetPathPoint(6.0), 4f, 2f, 0f) && path.GetPathPoints(2.0).Length == 5, "ломаная");
+        Check(path.CreateFrontDirections(path.GetPathPoints(2.0), 1).Length == 5, "направления");
+        path.Clear();
+        path.AddPoint(new SlimDX.Vector3(1f, 1f, 1f));
+        Check(Near(path.GetPathPoint(3.0), 1f, 1f, 1f), "одна точка");
+    }
+
+    static void Linked(IPEPluginHost host)
+    {
+        var link = host.Connector.Pmd;
+        var pex = link.GetCurrentStateEx();
+        Check(pex.Bone[1].Parent == pex.Bone[0] && pex.Body[1].Bone == pex.Bone[1] && pex.Joint[0].BodyB == pex.Body[1], "ссылки");
+        Check(pex.Material[1].Faces.Count == 1 && pex.Material[1].Faces[0].Vertex3 == pex.Vertex[3], "грани по ссылкам");
+        Check(((IPEXBone)pex.Bone[1].Clone()).Parent == pex.Bone[0], "копия кости");
+        var bone = host.Builder.SC.XBone();
+        bone.Name = "первая"; bone.Kind = BoneKind.RotateMove; bone.Position = new V3(1f, 2f, 3f);
+        // Номера сдвигаются, а ссылки остаются верными.
+        pex.Bone.Insert(0, bone);
+        pex.Primitive.AddBox(0, new V3(0f, 20f, 0f), 2f, 2f, 2f, bone);
+        pex.Material[0].Name = "с коробкой";
+        link.UpdateEx(pex);
+    }
+
+    static void Events(IPEPluginHost host)
+    {
+        var vme = host.Builder.SC.Vme(host.Connector.Pmd.GetCurrentState());
+        IPEVmeBone root = vme.Bone[1], head = vme.Bone[2];
+        Check(vme.EnablePmd && head.Name == "голова" && Near(head.InitialPosition, 0f, 8f, 0f), "кости");
+        root.P.MoveTo(0, 4, new SlimDX.Vector3(8f, 0f, 0f));
+        root.S.Set(0, 9, new SlimDX.Vector3(2f, 2f, 2f));
+        // Голова стоит на месте, пока центр едет, но очередь у неё поздняя.
+        head.P.Set(0, 9, new SlimDX.Vector3(0f, 8f, 0f), OpType.Set, 1);
+        int seen = 0;
+        vme.GroupBone.SetEvent(2, state => seen++);
+        vme.Morph[0].V.SetV(0, 0.1f);
+        var result = vme.Run();
+        Check(result.FrameCount == 10 && seen == 3 && result.Bone(10, 1) == null, "счёт кадров");
+        Check(Near(result.Bone(2, 1).T, 4f, 0f, 0f) && Near(result.Bone(9, 1).T, 8f, 0f, 0f), "езда: " + result.Bone(2, 1).T);
+        Check(Near(result.Bone(4, 2).T, -4f, -4f, 0f), "место головы: " + result.Bone(4, 2).T);
+        Check(System.Math.Abs(result.Morph(5, 0).V - 0.5f) < 0.001f && !result.EnableCamera && !result.EnableLight, "морф");
+        Check(result.ToMotionVmd().Bone.Count == 30, "в движение");
+        bool refused = false;
+        try { vme.AddBone("лишняя", new SlimDX.Vector3()); } catch (System.Exception) { refused = true; }
+        Check(refused, "кость к готовой модели");
+        Check(vme.Preview(new PEVmePreviewOption(0, 9, true)), "просмотр");
+    }
+}

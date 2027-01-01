@@ -4,6 +4,7 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Plugins of PMX Editor can read and write VMD motions, build motions from events set frame by frame (VME) and preview them in the motion player, and edit the model in the form whose parts refer to each other directly.
 - Legacy look: a plugin window that waits for an answer blocks the editor until it is closed, a plugin library that cannot be loaded is reported in a box with the whole error text, and "Load external plugins" stretches in width as in PMX Editor.
 - Legacy look: plugins can write a copy of the model without renaming it, start a new model, add and convert files, build 3D text, move the camera and its up vector, read the inner lists of the tabs, and drive the masking, object, selection helper and weight painting windows. Models a plugin asks to remove with itself leave the view when it is released.
 - Legacy look: OBJ files are written and read the way the OBJ plugins of PMX Editor do it, without mirroring or scaling, and import and export plugins are asked first for every file type.

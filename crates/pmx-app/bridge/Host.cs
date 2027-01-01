@@ -146,6 +146,9 @@ class Fake : RealProxy
         return new Fake(kind, new Dictionary<string, Func<object[], object>>(), true).GetTransparentProxy();
     }
 
+    /// То же, но некоторые действия у него свои.
+    public static Fake Item(Type kind, Dictionary<string, Func<object[], object>> answers) { return new Fake(kind, answers, true); }
+
     public static Fake Of(object proxy) { return proxy == null ? null : RemotingFake(proxy); }
 
     static Fake RemotingFake(object proxy)
@@ -180,9 +183,14 @@ class Fake : RealProxy
         return v;
     }
 
-    static object Copy(object v)
+    /// На эти части другие только ссылаются: копия ссылается на те же.
+    static readonly Type[] shared = { typeof(IPEXVertex), typeof(IPEXBone), typeof(IPEXBody) };
+
+    public static object Copy(object v)
     {
         if (v is string || v == null) return v;
+        var fake = Of(v);
+        if (fake != null && shared.Contains(fake.Kind)) return v;
         var array = v as Array;
         if (array != null) return array.Clone();
         var list = v as IList;
@@ -1624,9 +1632,8 @@ static class Program
         foreach (string same in new[] { "get_CurrentPath", "LockUndo", "UnlockUndo" }) pmd[same] = pmx[same];
         pmd["GetCurrentState"] = a => Old.From(Model.Current());
         pmd["Update"] = Model.UpdateOld;
-        Func<object[], object> none = a => { throw new NotSupportedException("Sabi: IPEXPmd"); };
-        pmd["GetCurrentStateEx"] = none;
-        pmd["UpdateEx"] = none;
+        pmd["GetCurrentStateEx"] = a => Linked.Make(new object[] { Old.From(Model.Current()) });
+        pmd["UpdateEx"] = a => Model.UpdateOld(new object[] { Linked.ToPmd((IPEXPmd)a[0]) });
 
         var sc = Table();
         var builder = Table();
@@ -1652,6 +1659,25 @@ static class Program
             read.FilePath = (string)a[0];
             return Old.From(read);
         });
+        make("XPmd", Linked.Make);
+        foreach (var kind in new[] { typeof(IPEXFace), typeof(IPEXMaterial), typeof(IPEXBone), typeof(IPEXIK), typeof(IPEXExpression), typeof(IPEXExpressionOffset),
+            typeof(IPEXFrameBone), typeof(IPEXBody), typeof(IPEXJoint) })
+        {
+            var own = kind;
+            make(own.Name.Substring(3), a => Fake.Data(own));
+        }
+        make("XVertex", a => { var v = (IPEXVertex)Fake.Data(typeof(IPEXVertex)); v.Weight = 100; return v; });
+        make("Vmd", Motion.Make);
+        make("VmdIPL", a => new Curve());
+        make("VmdBoneKey", a => a.Length == 0 ? new BoneKey() : new BoneKey((int)a[0], (int)a[1], (V3)a[2], (Q)a[3]));
+        make("VmdMorphKey", a => a.Length == 0 ? new MorphKey() : new MorphKey { FrameIndex = (int)a[0], MorphIndex = (int)a[1], Value = (float)a[2] });
+        sc["VmdCameraKey"] = builder["CreateVmdBasCameraKey"] = a => new CameraKey();
+        make("VmdLightKey", a => new LightKey());
+        make("VmdSelfShadowKey", a => new ShadowKey());
+        make("VmdBonePoseState", PoseState.Make);
+        make("Vme", Show.Make);
+        make("VmeGroup", a => new AnyGroup());
+        make("VmePath", a => new Path3());
         var shortBuilder = Fake.Make<IPEShortBuilder>(sc);
         builder["get_SC"] = a => shortBuilder;
         builder["get_Pmx"] = a => Maker.Whole;
@@ -1772,6 +1798,7 @@ static class Program
         pmxView["GetViewMatrix"] = a => matrix("view");
         pmxView["GetProjectionMatrix"] = a => matrix("projection");
         var viewProxy = Fake.Make<IPXPmxViewConnector>(pmxView);
+        Show.Screen = viewProxy;
 
         var poseView = Fake.Make<IPETransformViewConnector>(Form("transform", true));
         var lookProxy = Fake.Make<IPEViewSettingConnector>(Look("", words));

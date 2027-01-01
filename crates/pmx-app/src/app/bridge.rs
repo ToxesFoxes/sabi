@@ -22,7 +22,12 @@ mod part;
 const TALK: Duration = Duration::from_millis(12);
 /// Сколько ждать, пока плагины закончат перед выходом.
 const FAREWELL: Duration = Duration::from_millis(2500);
-const HOST: &str = include_str!("../../bridge/Host.cs");
+const HOST: [(&str, &str); 4] = [
+    ("Host.cs", include_str!("../../bridge/Host.cs")),
+    ("Linked.cs", include_str!("../../bridge/Linked.cs")),
+    ("Motion.cs", include_str!("../../bridge/Motion.cs")),
+    ("Vme.cs", include_str!("../../bridge/Vme.cs")),
+];
 /// Не показывать консольное окно хозяина.
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -157,8 +162,10 @@ fn build_host(editor: &Path, cache: &Path, trust: bool) -> Result<PathBuf, Strin
     let failed = |e: std::io::Error| t!("не удалось записать {}: {}", program.display(), e);
     std::fs::create_dir_all(cache).map_err(failed)?;
     if !program.is_file() {
-        let source = cache.join("Host.cs");
-        std::fs::write(&source, HOST).map_err(failed)?;
+        let sources = HOST.map(|(name, _)| cache.join(name));
+        for (path, (_, text)) in sources.iter().zip(HOST) {
+            std::fs::write(path, text).map_err(failed)?;
+        }
         let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let framework = windows.join("Microsoft.NET");
         let compiler =
@@ -175,7 +182,7 @@ fn build_host(editor: &Path, cache: &Path, trust: bool) -> Result<PathBuf, Strin
             .arg(option("/out:", &program))
             .arg(option("/r:", &library))
             .arg(option("/r:", &editor.join("Lib").join("SlimDX").join(platform).join("SlimDX.dll")))
-            .arg(source)
+            .args(sources)
             .output()
             .map_err(|e| t!("не удалось собрать хозяина плагинов: {}", e))?;
         if !output.status.success() {

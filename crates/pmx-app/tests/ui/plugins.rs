@@ -319,6 +319,40 @@ fn a_real_plugin_reaches_the_rest_of_the_editor() {
     assert!(harness.query_by_label_contains("Нет рабочих плагинов.").is_some());
 }
 
+/// Движения, события по кадрам и модель со ссылками — настоящим плагином; папки называют те же переменные.
+#[test]
+#[cfg(windows)]
+fn a_real_plugin_animates_the_model() {
+    let (Some(editor), Some(_)) = (std::env::var_os("PMX_OLD_EDITOR"), std::env::var_os("PMX_QUIET_PLUGINS")) else { return };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("real_motion");
+    let mut harness = with_old_plugins(&fixture, editor.into(), fixture.path.clone());
+    legacy(&mut harness);
+    assert!(harness.state_mut().run_old_plugin("QuietMotion", None));
+    let place = |a: &App, bone: usize| a.player().and_then(|p| p.posed_bone(bone)).map(|at| at.map(|v| v.round()));
+    wait_plugin(&mut harness, "просмотр", &|a| a.last_error().is_some() || place(a, 1) == Some([8.0, 0.0, 0.0]));
+    assert_eq!(harness.state().last_error(), None);
+    assert_eq!(place(harness.state(), 2), Some([0.0, 8.0, 0.0]));
+
+    let model = pmx(&harness);
+    assert_eq!(model.bones.iter().map(|b| (b.name.as_str(), b.parent)).collect::<Vec<_>>(), [("первая", -1), ("центр", -1), ("голова", 1)]);
+    assert_eq!(model.rigid_bodies.iter().map(|b| b.bone).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!((model.materials[0].name.as_str(), model.materials[0].index_count, model.materials[1].index_count), ("с коробкой", 39, 3));
+    assert_eq!(model.vertices.len(), 28);
+    assert!(
+        model.vertices[4..]
+            .iter()
+            .all(|v| (v.position[1] - 20.0).abs() == 1.0 && v.skinning == mmd_format::pmx::Skinning::Bdef1 { bone: 0 })
+    );
+
+    let written = mmd_format::vmd::Vmd::from_bytes(&fs::read(fixture.dir.join("образец.pmx.vmd")).unwrap()).unwrap();
+    assert_eq!(written.model_name(), "образец");
+    assert_eq!(written.bones.iter().map(|k| (k.frame, k.physics_off())).collect::<Vec<_>>(), [0, 10, 20, 30, 50].map(|f| (f, f == 20)));
+    assert_eq!(written.bones[2].curves()[0], [64, 0, 107, 107]);
+    assert_eq!(written.cameras.unwrap()[0].fov, 30);
+    assert_eq!((written.lights.unwrap().len(), written.shadows.unwrap()[0].mode, written.trailing.len()), (1, 2, 0));
+}
+
 /// Плагин записывает копию модели: её имя и отметка «не сохранено» остаются, а незнакомое число и файл мимо
 /// расширения ему не мешают. Счёт отменённых шагов — настоящий.
 #[test]
