@@ -54,7 +54,8 @@ fn parse(text: &'static str, base: Option<Dictionary>) -> Dictionary {
             }
             Box::leak(text.replace("\\n", "\n").replace("\\s", " ").replace("\\=", "=").into_boxed_str())
         };
-        let (from, to) = (own(from.trim()), own(to.trim()));
+        // Широкий пробел по краям японской подписи — часть подписи.
+        let (from, to) = (own(from.trim_ascii()), own(to.trim_ascii()));
         if to.is_empty() {
             continue;
         }
