@@ -725,7 +725,9 @@ impl<'a, C> Classic<'a, C> {
                 let (text, on) = ((rows.text)(i), (rows.chosen)(i));
                 let ticked = rows.checks.map(|c| c(i));
                 let (role, state) = ticked.map_or((Role::ListBoxOption, on), |ticked| (Role::CheckBox, ticked));
-                response.widget_info(|| WidgetInfo::selected(role, live, state, &text));
+                // Пустую строку чтец с экрана называет её номером.
+                let title = if text.is_empty() { i.to_string() } else { text.clone() };
+                response.widget_info(|| WidgetInfo::selected(role, live, state, &title));
                 if on {
                     ui.painter().rect_filled(row, 0.0, Color32::from_rgb(0, 120, 215));
                 }

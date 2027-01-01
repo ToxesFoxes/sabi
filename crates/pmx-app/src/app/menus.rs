@@ -48,10 +48,10 @@ pub(super) enum Item {
 pub(super) struct Facts {
     pub chosen: usize,
     pub with_faces: bool,
-    /// Выбранные морфы: один вершинный или UV, все одного вида, все не группы.
+    /// Выбранные морфы: один вершинный или UV, все одного вида, есть что собрать в группу.
     pub editable: bool,
     pub alike: bool,
-    pub plain: bool,
+    pub groupable: bool,
     /// Среди выбранных рамок есть системная; перед выбранной стоит системная.
     pub system: bool,
     pub after_system: bool,
@@ -74,8 +74,10 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
     };
     let all = || run("Выбрать всё|A", "Ctrl+A", "Выбрать всё");
     let numbers = || when(some, Do("Копировать номер|X", "Ctrl+X", Wish::Numbers(list)));
-    let add =
-        || [Do("Добавить|I", "Ctrl+I", Wish::AddAt(list, false)), when(!many, Do("Добавить в конец|P", "Ctrl+P", Wish::AddAt(list, true)))];
+    let add = |tail| {
+        let new = |title, keys, tail| when(!many, Do(title, keys, Wish::AddAt(list, tail)));
+        [new("Добавить|I", "Ctrl+I", false), new(tail, "Ctrl+P", true)]
+    };
     match list {
         List::Materials => {
             menu.extend([when(many, Do("Объединить|J", "Ctrl+J", Wish::MergeMaterials)), Line, remove(some), Line]);
@@ -121,7 +123,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
             ));
             menu.push(Do("Вставить|P", "Ctrl+P", Wish::PutMaterial));
             menu.push(Line);
-            menu.extend(rows_csv(["Копировать CSV|C", "Вставить CSV|V"]));
+            menu.extend(rows_csv(FILES, ["Копировать CSV|C", "Вставить CSV|V"]));
             menu.extend([Line, Item::Check("Сохранять полигоны в CSV|F", facts.with_faces, Wish::FacesInCsv)]);
             return menu;
         }
@@ -164,8 +166,9 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
                 when(facts.editable, Do("Открыть редактор|E", "Ctrl+E", Wish::EditMorph)),
                 when(some, act("Дублировать|C", "Ctrl+D", ListAction::Duplicate)),
                 Line,
-                when(facts.plain, run("Присоединить к группе|G", "Ctrl+G", "Собрать в группу")),
-                when(facts.plain, run("Присоединить к переключению|F", "Ctrl+F", "Собрать в переключатель")),
+                when(facts.groupable, run("Присоединить к группе|G", "Ctrl+G", "Собрать в группу")),
+                // Этот пункт доступен всегда, но без выбранных ничего не делает.
+                run("Присоединить к переключению|F", "Ctrl+F", "Собрать в переключатель"),
                 when(facts.alike, run("Объединить с похожей трансф. (перекрытие)|J", "Ctrl+J", "Объединить, складывая")),
                 when(facts.alike, run("Объединить с похожей трансф.|K", "", "Объединить, дополняя")),
                 Line,
@@ -182,7 +185,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
             menu.extend([Line, all()]);
         }
         List::Bodies | List::Joints | List::SoftBodies => {
-            menu.extend(add());
+            menu.extend(add(if list == List::Joints { "Добавить снизу|P" } else { "Добавить в конец|P" }));
             menu.extend([Line, remove(some), Line]);
             menu.extend(order(some, some));
             menu.extend([Line, all()]);
@@ -195,7 +198,7 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
             }
         }
         List::Textures => {
-            menu.extend(add());
+            menu.extend(add("Добавить в конец|P"));
             menu.push(remove(some));
             menu.extend(order(some, some));
             menu.extend([all(), numbers()]);
@@ -203,16 +206,24 @@ pub(super) fn classic(list: List, facts: Facts) -> Vec<Item> {
         }
     }
     menu.push(Line);
-    menu.extend(rows_csv(["Копировать|C", "Вставить|V"]));
+    // Многоточие у этих пунктов стояло только у вершин, материалов и костей.
+    let files = match list {
+        List::Bones => FILES,
+        List::Morphs => ["Сохранить CSV|S", "Вставить CSV|O"],
+        _ => ["Сохранить CSV|S", "Загрузить CSV|O"],
+    };
+    menu.extend(rows_csv(files, ["Копировать|C", "Вставить|V"]));
     menu
 }
 
+const FILES: [&str; 2] = ["Сохранить CSV…|S", "Загрузить CSV…|O"];
+
 /// Строки списка файлом и через буфер обмена.
-fn rows_csv([copy, paste]: [&'static str; 2]) -> [Item; 5] {
+fn rows_csv([save, load]: [&'static str; 2], [copy, paste]: [&'static str; 2]) -> [Item; 5] {
     use Item::{Do, Line};
     [
-        Do("Сохранить CSV…|S", "", Wish::SaveRows),
-        Do("Загрузить CSV…|O", "", Wish::Command("Импорт из CSV…")),
+        Do(save, "", Wish::SaveRows),
+        Do(load, "", Wish::Command("Импорт из CSV…")),
         Line,
         Do(copy, "Ctrl+C", Wish::Command("Копировать строки")),
         Do(paste, "Ctrl+V", Wish::Command("Вставить строки")),
@@ -221,7 +232,7 @@ fn rows_csv([copy, paste]: [&'static str; 2]) -> [Item; 5] {
 
 /// Меню списка вершин.
 pub(super) fn of_vertices() -> Vec<Item> {
-    rows_csv(["Копировать|C", "Вставить|V"]).into()
+    rows_csv(FILES, ["Копировать|C", "Вставить|V"]).into()
 }
 
 pub(super) fn draw(ui: &mut Ui, items: &[Item], wishes: &mut Vec<Wish>) {

@@ -1,5 +1,8 @@
 //! Цвета, которыми PMX Editor помечает строки списков, и окно «Типы костей».
 
+use std::path::Path;
+use std::sync::LazyLock;
+
 use mmd_format::pmx::{BodyMode, FrameItem, RigidBody};
 use pmx_doc::ops::bone_kind::{self, BoneKind};
 use sabi_ui::classic::Tints;
@@ -11,64 +14,119 @@ const fn rgb([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-const BONES: [[u8; 3]; 10] = [
-    [145, 200, 255],
-    [180, 255, 140],
-    [255, 97, 0],
-    [255, 255, 255],
-    [255, 212, 127],
-    [50, 105, 255],
-    [255, 147, 156],
-    [211, 211, 211],
-    [186, 84, 255],
-    [174, 165, 255],
-];
-const MODES: [[u8; 3]; 3] = [[200, 255, 150], [255, 200, 150], [255, 255, 150]];
-pub(in crate::app) const GROUPS: [[u8; 3]; 16] = [
-    [255, 212, 127],
-    [212, 255, 127],
-    [127, 255, 127],
-    [127, 255, 122],
-    [127, 212, 255],
-    [127, 127, 255],
-    [212, 127, 255],
-    [255, 84, 0],
-    [255, 255, 0],
-    [0, 255, 85],
-    [0, 255, 255],
-    [0, 85, 255],
-    [84, 0, 255],
-    [255, 0, 255],
-    [255, 0, 84],
-    [127, 127, 0],
-];
-pub(in crate::app) const JOINTS: [[u8; 3]; 6] =
-    [[255, 255, 70], [255, 114, 131], [233, 211, 255], [174, 255, 112], [109, 162, 255], [255, 155, 230]];
-const MORPHS: [[u8; 3]; 11] = [
-    [64, 64, 64],
-    [0, 0, 255],
-    [255, 128, 0],
-    [100, 255, 255],
-    [64, 200, 255],
-    [64, 200, 255],
-    [64, 200, 255],
-    [64, 200, 255],
-    [64, 255, 0],
-    [255, 255, 128],
-    [170, 130, 255],
-];
-const PANELS: [[u8; 3]; 5] = [[255, 255, 255], [173, 255, 47], [135, 206, 235], [255, 192, 203], [211, 211, 211]];
+/// Цвета, которые можно переписать своими файлами, как в PMX Editor.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct Colors {
+    bones: [[u8; 3]; 10],
+    modes: [[u8; 3]; 3],
+    pub groups: [[u8; 3]; 16],
+    pub joints: [[u8; 3]; 6],
+    morphs: [[u8; 3]; 11],
+    panels: [[u8; 3]; 5],
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            bones: [
+                [145, 200, 255],
+                [180, 255, 140],
+                [255, 97, 0],
+                [255, 255, 255],
+                [255, 212, 127],
+                [50, 105, 255],
+                [255, 147, 156],
+                [211, 211, 211],
+                [186, 84, 255],
+                [174, 165, 255],
+            ],
+            modes: [[200, 255, 150], [255, 200, 150], [255, 255, 150]],
+            groups: [
+                [255, 212, 127],
+                [212, 255, 127],
+                [127, 255, 127],
+                [127, 255, 212],
+                [127, 212, 255],
+                [127, 127, 255],
+                [212, 127, 255],
+                [255, 84, 0],
+                [255, 255, 0],
+                [0, 255, 85],
+                [0, 255, 255],
+                [0, 85, 255],
+                [84, 0, 255],
+                [255, 0, 255],
+                [255, 0, 84],
+                [127, 127, 0],
+            ],
+            joints: [[255, 255, 70], [255, 114, 131], [233, 211, 255], [174, 255, 112], [109, 162, 255], [255, 155, 230]],
+            morphs: [
+                [64, 64, 64],
+                [0, 0, 255],
+                [255, 128, 0],
+                [100, 255, 255],
+                [64, 200, 255],
+                [64, 200, 255],
+                [64, 200, 255],
+                [64, 200, 255],
+                [64, 255, 0],
+                [255, 255, 128],
+                [170, 130, 255],
+            ],
+            panels: [[255, 255, 255], [173, 255, 47], [135, 206, 235], [255, 192, 203], [211, 211, 211]],
+        }
+    }
+}
+
+/// Цвет из строки «R,G,B». Не три части — белый, не число — ноль; `None` — число больше 255 или меньше нуля.
+fn color(line: &str) -> Option<[u8; 3]> {
+    let parts: Vec<&str> = line.split(',').collect();
+    let Ok(parts) = <[&str; 3]>::try_from(parts) else { return Some([255; 3]) };
+    let [r, g, b] = parts.map(|part| u8::try_from(part.trim().parse::<i32>().unwrap_or(0)).ok());
+    Some([r?, g?, b?])
+}
+
+impl Colors {
+    /// Прочитать файлы из папки. Чего в них нет, остаётся обычным; файл с негодным числом не действует весь.
+    fn read(folder: &Path) -> Self {
+        let mut colors = Self::default();
+        let lists: [(&str, &mut [[u8; 3]]); 6] = [
+            ("Bone", &mut colors.bones),
+            ("BodyMode", &mut colors.modes),
+            ("BodyGroup", &mut colors.groups),
+            ("JointKind", &mut colors.joints),
+            ("MorphKind", &mut colors.morphs),
+            ("MorphPanel", &mut colors.panels),
+        ];
+        for (name, list) in lists {
+            let Ok(text) = std::fs::read(folder.join(name).with_extension("txt")) else { continue };
+            let text = String::from_utf8_lossy(&text);
+            let own: Option<Vec<[u8; 3]>> = text.trim_start_matches('\u{feff}').lines().map(color).collect();
+            list.iter_mut().zip(own.unwrap_or_default()).for_each(|(old, new)| *old = new);
+        }
+        colors
+    }
+}
+
+/// Цвета этого запуска. Файлы лежат там же, где у PMX Editor: в `_data/ListItemColor` рядом с программой.
+pub(in crate::app) fn colors() -> &'static Colors {
+    static COLORS: LazyLock<Colors> = LazyLock::new(|| {
+        let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("_data/ListItemColor")));
+        beside.map(|folder| Colors::read(&folder)).unwrap_or_default()
+    });
+    &COLORS
+}
 
 fn of(list: &[[u8; 3]], index: usize) -> Option<Color32> {
     list.get(index).copied().map(rgb)
 }
 
 pub(super) fn group(index: usize) -> Color32 {
-    of(&GROUPS, index).unwrap_or(Color32::WHITE)
+    of(&colors().groups, index).unwrap_or(Color32::WHITE)
 }
 
 pub(super) fn mode(mode: BodyMode) -> Color32 {
-    rgb(MODES[match mode {
+    rgb(colors().modes[match mode {
         BodyMode::Static => 0,
         BodyMode::Dynamic => 1,
         _ => 2,
@@ -77,15 +135,15 @@ pub(super) fn mode(mode: BodyMode) -> Color32 {
 
 /// Цвета для раскрывающихся списков «Группа» морфа и «Тип» привязки.
 pub(super) fn panels() -> Vec<Color32> {
-    PANELS[1..].iter().copied().map(rgb).collect()
+    colors().panels[1..].iter().copied().map(rgb).collect()
 }
 
 pub(super) fn bones() -> Vec<Color32> {
-    BONES.map(rgb).into()
+    colors().bones.map(rgb).into()
 }
 
 pub(super) fn modes() -> Vec<Color32> {
-    MODES.map(rgb).into()
+    colors().modes.map(rgb).into()
 }
 
 pub(super) fn shapes() -> Vec<Color32> {
@@ -93,19 +151,19 @@ pub(super) fn shapes() -> Vec<Color32> {
 }
 
 pub(super) fn groups() -> Vec<Color32> {
-    GROUPS.map(rgb).into()
+    colors().groups.map(rgb).into()
 }
 
 pub(super) fn joints() -> Vec<Color32> {
-    JOINTS.map(rgb).into()
+    colors().joints.map(rgb).into()
 }
 
 fn morph(m: &pmx::Morph) -> Tints {
-    [of(&MORPHS, m.offsets.kind_byte().into()), of(&PANELS, m.panel.to_byte().into())]
+    [of(&colors().morphs, m.offsets.kind_byte().into()), of(&colors().panels, m.panel.to_byte().into())]
 }
 
 fn body(b: &RigidBody) -> Tints {
-    [Some(mode(b.mode)), of(&GROUPS, b.group.into())]
+    [Some(mode(b.mode)), of(&colors().groups, b.group.into())]
 }
 
 /// Квадратики строки главного списка. `bones` — виды всех костей.
@@ -116,10 +174,10 @@ pub(super) fn of_row(p: &Pmx, tab: Tab, bones: &[BoneKind], i: usize) -> Tints {
             let part = |k: usize| (((m.diffuse[k] + m.ambient[k]) * 0.5).clamp(0.0, 1.0) * 255.0) as u8;
             [Some(rgb([part(0), part(1), part(2)])), None]
         }
-        Tab::Bones => [bones.get(i).and_then(|k| of(&BONES, *k as usize)), None],
+        Tab::Bones => [bones.get(i).and_then(|k| of(&colors().bones, *k as usize)), None],
         Tab::Morphs => morph(&p.morphs[i]),
         Tab::Bodies => body(&p.rigid_bodies[i]),
-        Tab::Joints => [of(&JOINTS, p.joints[i].kind.to_byte().into()), None],
+        Tab::Joints => [of(&colors().joints, p.joints[i].kind.to_byte().into()), None],
         _ => [None; 2],
     }
 }
@@ -127,7 +185,7 @@ pub(super) fn of_row(p: &Pmx, tab: Tab, bones: &[BoneKind], i: usize) -> Tints {
 /// Квадратики записи рамки: как у кости или у морфа, на которые она указывает.
 pub(super) fn of_item(p: &Pmx, bones: &[BoneKind], frame_item: FrameItem) -> Tints {
     match frame_item {
-        FrameItem::Bone(b) => [usize::try_from(b).ok().and_then(|b| bones.get(b)).and_then(|k| of(&BONES, *k as usize)), None],
+        FrameItem::Bone(b) => [usize::try_from(b).ok().and_then(|b| bones.get(b)).and_then(|k| of(&colors().bones, *k as usize)), None],
         FrameItem::Morph(m) => item(&p.morphs, m).map_or([None; 2], morph),
     }
 }
@@ -228,5 +286,25 @@ impl App {
     pub(in crate::app) fn fill_frame(&mut self, items: &[FrameItem]) {
         let Some(frame) = self.selected_all(List::Frames).first().copied() else { return };
         self.edit("Добавить в рамку", Sections::FRAMES, |p| p.display_frames[frame].items.extend_from_slice(items));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_files_replace_the_usual_colours() {
+        let folder = std::env::temp_dir().join(format!("sabi-цвета-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        write("Bone.txt", "\u{feff}1,2,3\r\n 4 , 5 ,x\r\n\r\n");
+        write("BodyMode.txt", "1,2,3\n300,0,0\n");
+        write("JointKind.txt", &"7,7,7\n".repeat(20));
+        let (read, usual) = (Colors::read(&folder), Colors::default());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(read.bones[..4], [[1, 2, 3], [4, 5, 0], [255; 3], usual.bones[3]]);
+        assert_eq!((read.modes, read.joints), (usual.modes, [[7; 3]; 6]));
+        assert_eq!((read.groups, usual.groups[3]), (usual.groups, [127, 255, 212]));
     }
 }

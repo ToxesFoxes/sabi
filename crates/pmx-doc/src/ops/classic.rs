@@ -244,6 +244,70 @@ pub fn link_bone(pmx: &mut Pmx, index: usize) -> Option<usize> {
     Some(at)
 }
 
+/// Копии морфов. Имя у копии прежнее. Копия одного морфа встаёт сразу после него, а в рамках — после
+/// каждой его записи; копии нескольких — в конец списка и рамок. Возвращает номера копий.
+pub fn duplicate_morphs(pmx: &mut Pmx, morphs: &[usize]) -> Vec<usize> {
+    let count = pmx.morphs.len();
+    let chosen: Vec<usize> = morphs.iter().copied().collect::<BTreeSet<_>>().into_iter().filter(|m| *m < count).collect();
+    let (copies, last) = match chosen[..] {
+        [] => return Vec::new(),
+        [one] => (HashMap::from([(one as i32, make_room(pmx, List::Morphs, one + 1))]), false),
+        _ => (chosen.iter().zip(count..).map(|(m, at)| (*m as i32, at)).collect(), true),
+    };
+    let mut made: Vec<usize> = copies.values().copied().collect();
+    made.sort_unstable();
+    for (m, at) in chosen.iter().zip(&made) {
+        let copy = pmx.morphs[*m].clone();
+        pmx.morphs.insert(*at, copy);
+    }
+    for frame in &mut pmx.display_frames {
+        let mut items = Vec::with_capacity(frame.items.len());
+        let mut tail = Vec::new();
+        for item in &frame.items {
+            items.push(*item);
+            let copy = if let FrameItem::Morph(m) = item { copies.get(m) } else { None };
+            let to = if last { &mut tail } else { &mut items };
+            to.extend(copy.map(|at| FrameItem::Morph(*at as i32)));
+        }
+        items.append(&mut tail);
+        frame.items = items;
+    }
+    made
+}
+
+/// Собрать морфы в новый групповой морф или переключатель в конце списка, вне рамок. Группы в группу
+/// не берутся, в переключатель берётся всё. `base` — имя без номера.
+pub fn group_morphs(pmx: &mut Pmx, morphs: &[usize], flip: bool, base: &str) -> Option<usize> {
+    let takes = |m: &usize| pmx.morphs.get(*m).is_some_and(|m| flip || !matches!(m.offsets, MorphOffsets::Group(_)));
+    let rows: Vec<GroupOffset> = morphs.iter().filter(|m| takes(m)).map(|m| GroupOffset { morph: *m as i32, ratio: 1.0 }).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let at = add(pmx, List::Morphs, pmx.morphs.len(), base)?;
+    pmx.morphs[at].offsets = if flip { MorphOffsets::Flip(rows) } else { MorphOffsets::Group(rows) };
+    Some(at)
+}
+
+/// Добавить в морф строку, какой её создаёт PMX Editor: указывает на первый объект, а у
+/// материального морфа — на все материалы.
+pub fn add_offset(pmx: &mut Pmx, morph: usize) -> Option<usize> {
+    let row = crate::morphs::add_row(pmx, morph)?;
+    match &mut pmx.morphs[morph].offsets {
+        MorphOffsets::Group(rows) | MorphOffsets::Flip(rows) => rows[row].morph = 0,
+        MorphOffsets::Bone(rows) => rows[row].bone = 0,
+        MorphOffsets::Impulse(rows) => rows[row].rigid_body = 0,
+        MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } | MorphOffsets::Material(_) => {}
+    }
+    Some(row)
+}
+
+/// У кости, которая ещё не была IK, предельный угол равен одному радиану, а повторов нет.
+pub fn fresh_ik(bone: &mut Bone) {
+    if bone.ik == Ik::default() {
+        bone.ik.limit_angle = 1.0;
+    }
+}
+
 /// Колено гнётся только назад; предел задан по точному имени кости.
 fn knee(name: &str) -> Option<IkLimit> {
     let limit = IkLimit { lower: [-180f32.to_radians(), 0.0, 0.0], upper: [-0.5f32.to_radians(), 0.0, 0.0] };
@@ -707,6 +771,68 @@ mod tests {
             Material { name: "б".into(), index_count: 6, ..Material::default() },
         ];
         p
+    }
+
+    /// Морфы «а», «б» и группа из «б»; в первой рамке «а» записан дважды.
+    fn faces() -> Pmx {
+        let morph = |name: &str, offsets| Morph { name: name.into(), name_en: String::new(), panel: MorphPanel::Eye, offsets };
+        let group = MorphOffsets::Group(vec![GroupOffset { morph: 1, ratio: 0.5 }]);
+        let (a, b) = (MorphOffsets::Vertex(Vec::new()), MorphOffsets::Bone(Vec::new()));
+        let frame = |items: &[i32]| DisplayFrame { items: items.iter().map(|m| FrameItem::Morph(*m)).collect(), ..DisplayFrame::default() };
+        Pmx {
+            morphs: vec![morph("а", a), morph("б", b), morph("в", group)],
+            display_frames: vec![frame(&[0, 1, 0]), frame(&[2])],
+            ..Pmx::default()
+        }
+    }
+
+    fn in_frames(p: &Pmx) -> Vec<Vec<i32>> {
+        let number = |i: &FrameItem| if let FrameItem::Morph(m) = i { *m } else { -1 };
+        p.display_frames.iter().map(|f| f.items.iter().map(number).collect()).collect()
+    }
+
+    fn morph_names(p: &Pmx) -> Vec<&str> {
+        p.morphs.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    #[test]
+    fn copies_of_morphs_keep_their_names_and_stand_in_the_frames() {
+        let mut p = faces();
+        assert_eq!(duplicate_morphs(&mut p, &[0]), [1]);
+        assert_eq!(morph_names(&p), ["а", "а", "б", "в"]);
+        assert_eq!(in_frames(&p), [vec![0, 1, 2, 0, 1], vec![3]]);
+        assert_eq!(p.morphs[3].offsets, MorphOffsets::Group(vec![GroupOffset { morph: 2, ratio: 0.5 }]));
+
+        let mut p = faces();
+        assert_eq!(duplicate_morphs(&mut p, &[2, 0, 9]), [3, 4]);
+        assert_eq!(morph_names(&p), ["а", "б", "в", "а", "в"]);
+        assert_eq!(in_frames(&p), [vec![0, 1, 0, 3, 3], vec![2, 4]]);
+        assert!(duplicate_morphs(&mut p, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_group_skips_groups_and_a_flip_takes_everything() {
+        let targets = |p: &Pmx, at: usize| match &p.morphs[at].offsets {
+            MorphOffsets::Group(rows) | MorphOffsets::Flip(rows) => rows.iter().map(|r| r.morph).collect::<Vec<_>>(),
+            _ => panic!("не группа"),
+        };
+        let mut p = faces();
+        assert_eq!(group_morphs(&mut p, &[2], false, "морф"), None);
+        assert_eq!(group_morphs(&mut p, &[1, 2], false, "морф"), Some(3));
+        assert_eq!((targets(&p, 3), p.morphs[3].name.as_str(), p.morphs[3].panel), (vec![1], "морф1", MorphPanel::Other));
+        assert_eq!(group_morphs(&mut p, &[1, 2], true, "морф"), Some(4));
+        assert_eq!((targets(&p, 4), p.morphs[4].offsets.kind_byte()), (vec![1, 2], 9));
+        assert_eq!(in_frames(&p), [vec![0, 1, 0], vec![2]], "в рамки новый морф не попадает");
+    }
+
+    #[test]
+    fn a_new_offset_points_at_the_first_object() {
+        let mut p = faces();
+        p.morphs[0].offsets = MorphOffsets::Material(Vec::new());
+        assert_eq!([0, 1, 2].map(|m| add_offset(&mut p, m)), [Some(0), Some(0), Some(1)]);
+        assert!(matches!(&p.morphs[0].offsets, MorphOffsets::Material(rows) if rows[0].material == -1 && rows[0].diffuse == [1.0; 4]));
+        assert!(matches!(&p.morphs[1].offsets, MorphOffsets::Bone(rows) if rows[0].bone == 0));
+        assert!(matches!(&p.morphs[2].offsets, MorphOffsets::Group(rows) if rows[1] == GroupOffset { morph: 0, ratio: 1.0 }));
     }
 
     #[test]

@@ -615,7 +615,8 @@ impl App {
         }
     }
 
-    /// Новый морф вида `kind`. Выбранные вершины, кости, материалы, тела или морфы сразу попадают в его строки.
+    /// Новый морф вида `kind`. В прежнем виде он пустой, а в новом выбранные вершины, кости, материалы,
+    /// тела или морфы сразу попадают в его строки.
     pub(super) fn new_morph(&mut self, kind: u8) {
         use pmx::MorphOffsets as M;
         let legacy = self.legacy();
@@ -626,6 +627,9 @@ impl App {
         let made = model.doc.edit("Добавить морф", List::Morphs.sections(), |p| {
             let new = Self::new_object(legacy, p, List::Morphs, p.morphs.len())?;
             pmx_doc::morphs::set_kind(p, new, kind);
+            if legacy {
+                return Some(new);
+            }
             let targets = match &p.morphs[new].offsets {
                 M::Vertex(_) | M::Uv { .. } => {
                     pmx_doc::morphs::add_vertices(p, new, &vertices);

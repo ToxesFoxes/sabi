@@ -186,7 +186,11 @@ pub fn spread_classic(pmx: &mut Pmx, before: &Before, index: usize, others: &[us
             if old.flags.contains(BoneFlags::IK) == new.flags.contains(BoneFlags::IK) {
                 carry!(old.ik, new.ik, to.ik, target, loop_count, limit_angle);
             }
+            let turned_on = !to.flags.contains(BoneFlags::IK) && flag & BoneFlags::IK.0 != 0;
             to.flags.0 = flag;
+            if turned_on {
+                crate::ops::classic::fresh_ik(to);
+            }
         }),
         Before::Body(old) => each(&mut pmx.rigid_bodies, index, others, |new, to, _| {
             carry!(old, new, to, name, name_en);
@@ -339,7 +343,7 @@ mod tests {
         pmx.bones[0].flags.set(BoneFlags::IK, true);
         pmx.bones[0].ik.loop_count = 40;
         spread_classic(&mut pmx, &was, 0, &[1]);
-        assert_eq!((pmx.bones[1].parent, pmx.bones[1].ik.loop_count), (1, 0));
+        assert_eq!((pmx.bones[1].parent, pmx.bones[1].ik.loop_count, pmx.bones[1].ik.limit_angle), (1, 0, 1.0));
         assert!(pmx.bones[1].flags.contains(BoneFlags::IK));
         let was = before(&pmx, List::Bones, 0).unwrap();
         (pmx.bones[0].ik.target, pmx.bones[0].ik.limit_angle) = (1, 0.5);

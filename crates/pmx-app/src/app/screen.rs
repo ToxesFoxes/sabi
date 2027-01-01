@@ -713,6 +713,14 @@ impl App {
                 }
             }
             _ if chosen.is_empty() => {}
+            ListAction::Duplicate if legacy && list == List::Morphs => {
+                let copies = model.doc.edit(&t!("Копировать {}", what), sections, |p| ops::classic::duplicate_morphs(p, &chosen));
+                for &at in &copies {
+                    model.morph_weights.insert(at.min(model.morph_weights.len()), 0.0);
+                }
+                model.selection.morph.set_many(copies, None);
+                self.reveal = true;
+            }
             ListAction::Duplicate => {
                 let copies = model.doc.edit(&t!("Копировать {}", what), sections, |p| ops::duplicate_many(p, list, &chosen));
                 if !copies.is_empty() {

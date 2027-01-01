@@ -1250,8 +1250,8 @@ impl App {
         let pmx = model.doc.pmx();
         let (bodies, joints) = shown_physics(pmx, self.playback.as_ref());
         let style = Style {
-            groups: &form::kinds::GROUPS,
-            kinds: &form::kinds::JOINTS,
+            groups: &form::kinds::colors().groups,
+            kinds: &form::kinds::colors().joints,
             bodies: show.old.body_colors,
             body_axes: show.old.body_axes,
             joint: show.old.joint_color,

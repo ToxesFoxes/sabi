@@ -78,12 +78,9 @@ pub(super) fn bone(
             doc.edit("Свойства кости", S, |p| {
                 let bone = &mut p.bones[i];
                 bone.flags.set(flag, !on);
-                // Включённые впервые ось и IK получают осмысленные значения.
-                if flag == BoneFlags::FIXED_AXIS && !on && bone.fixed_axis == [0.0; 3] {
-                    bone.fixed_axis = [1.0, 0.0, 0.0];
-                }
-                if flag == BoneFlags::IK && !on && bone.ik.loop_count == 0 && bone.ik.links.is_empty() {
-                    (bone.ik.loop_count, bone.ik.limit_angle) = (40, 2.0);
+                // Ось остаётся какой была, даже нулевой, а числа IK — как у новой кости старого редактора.
+                if flag == BoneFlags::IK && !on {
+                    pmx_doc::ops::classic::fresh_ik(bone);
                 }
             });
         }
@@ -133,10 +130,8 @@ pub(super) fn bone(
     {
         doc.edit("Хвост кости", S, |p| p.bones[i].tail_bone = v);
     }
-    if to_bone {
-        let bad = marks && b.flags.contains(BoneFlags::VISIBLE) && wrong(doc.pmx(), i as i32, b.tail_bone);
-        form.link_in((298.0, 116.0, 74.0), &name(doc, b.tail_bone), Tab::Bones, b.tail_bone, bad);
-    }
+    let bad = marks && b.flags.contains(BoneFlags::VISIBLE) && wrong(doc.pmx(), i as i32, b.tail_bone);
+    form.part(!on || to_bone, |f| f.link_in((298.0, 116.0, 74.0), &name(doc, b.tail_bone), Tab::Bones, b.tail_bone, bad));
     form.tag = tag;
     let row = form.part(!on || !to_bone, |f| f.row(t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &b.tail_offset, 1.0));
     if let Some(row) = row {
@@ -160,10 +155,8 @@ pub(super) fn bone(
     if let Some(v) = form.int(t!("Источник"), 256.0, 205.0, 43.0, if on { b.inherit_parent } else { 0 }) {
         doc.edit("Источник наследования", S, |p| p.bones[i].inherit_parent = v);
     }
-    if form.on {
-        let bad = marks && wrong(doc.pmx(), b.inherit_parent, i as i32);
-        form.link_in((304.0, 208.0, 100.0), &name(doc, b.inherit_parent), Tab::Bones, b.inherit_parent, bad);
-    }
+    let bad = marks && wrong(doc.pmx(), b.inherit_parent, i as i32);
+    form.link_in((304.0, 208.0, 100.0), &name(doc, b.inherit_parent), Tab::Bones, b.inherit_parent, bad);
     form.on = on;
 
     flag(form, doc, (183.0, 233.0, 53.0), t!("Лимит:"), BoneFlags::FIXED_AXIS);
@@ -216,9 +209,9 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         doc.edit("Цель IK", S, |p| p.bones[i].ik.target = v);
     }
     let name = |doc: &Document, bone: i32| or_dash(item(&doc.pmx().bones, bone).map(|b| b.name.as_str())).to_owned();
-    if on {
-        form.link((525.0, 85.0, 98.0), &name(doc, b.ik.target), Tab::Bones, b.ik.target);
-    }
+    // У обычной кости цели нет, что бы ни помнила модель.
+    let target = if on { b.ik.target } else { -1 };
+    form.link((525.0, 85.0, 98.0), &name(doc, target), Tab::Bones, target);
     form.label(415.0, 109.0, 58.0, t!("Вращение:"));
     if let Some(v) = form.int(t!("Повторы IK"), 475.0, 106.0, 45.0, b.ik.loop_count) {
         doc.edit("Число повторов IK", S, |p| p.bones[i].ik.loop_count = v);
@@ -231,16 +224,12 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     let links = &b.ik.links;
     state.row.truncate(links.len());
     let (chosen, main) = (state.row.all(), state.row.primary());
-    let link = main.and_then(|n| links.get(n)).copied();
+    let link = main.filter(|_| on).and_then(|n| links.get(n)).copied();
     form.on = on && single && link.is_some();
     form.blank |= link.is_none();
     form.label(417.0, 134.0, 32.0, t!("Соед:"));
-    if on && link.is_none() {
-        form.name(451.0, 134.0, 172.0, "-");
-    }
-    if let Some(link) = link {
-        form.link((451.0, 134.0, 172.0), &name(doc, link.bone), Tab::Bones, link.bone);
-    }
+    let bone = link.map_or(-1, |l| l.bone);
+    form.link((451.0, 134.0, 172.0), &name(doc, bone), Tab::Bones, bone);
     let limited = link.is_some_and(|l| l.limit.is_some());
     let limit = link.map_or(NO_LIMIT, |l| l.limit.or_else(|| state.limits.get(&limit_key(doc.pmx(), i, &l)).copied()).unwrap_or(NO_LIMIT));
     // Пределы меняются у всех выбранных звеньев, и поля открыты, даже пока пределы выключены.
@@ -332,9 +321,10 @@ fn copied(state: &FormState, lists: &[List]) -> Option<(List, Vec<usize>)> {
 }
 
 impl FormState {
-    /// Открыли другую модель: пределы были у звеньев прежней.
+    /// Открыли другую модель: пределы были у звеньев прежней, и вид выбирали её морфу.
     pub(in crate::app) fn forget_limits(&mut self) {
         self.limits.clear();
+        self.kind = None;
     }
 
     /// Скопированные номера костей.
@@ -429,14 +419,11 @@ fn titles(list: &[&'static str]) -> Vec<String> {
 
 /// Строка состава морфа.
 fn offset_text(p: &Pmx, offsets: &MorphOffsets, n: usize) -> String {
-    let morph = |i: i32| item(&p.morphs, i).map_or("", |m| m.name.as_str());
     match offsets {
         MorphOffsets::Group(v) | MorphOffsets::Flip(v) => {
-            let sign = item(&p.morphs, v[n].morph).map_or("", morph_sign);
-            if item(&p.morphs, v[n].morph).is_none() {
-                return format!("{n} : {} | ", v[n].morph);
-            }
-            format!("{n} : {} | {sign} | {} [ {} ]", v[n].morph, morph(v[n].morph), number(v[n].ratio))
+            // Морфа с таким номером нет — строка пустая.
+            let Some(m) = item(&p.morphs, v[n].morph) else { return String::new() };
+            format!("{n} : {} | {} | {} [ {} ]", v[n].morph, morph_sign(m), m.name, number(v[n].ratio))
         }
         MorphOffsets::Vertex(v) => {
             let [x, y, z] = v[n].offset.map(number);
@@ -449,7 +436,7 @@ fn offset_text(p: &Pmx, offsets: &MorphOffsets, n: usize) -> String {
             format!("{n} : {} ({})", v[n].vertex, values.join(", "))
         }
         MorphOffsets::Material(v) => {
-            let sign = if v[n].op == pmx::MaterialOp::Add { t!("Добав") } else { t!("Умнож") };
+            let sign = if v[n].op == pmx::MaterialOp::Add { t!("Добав") } else { t!("Квад") };
             let name = if v[n].material < 0 { t!("#Все") } else { item(&p.materials, v[n].material).map_or("", |m| m.name.as_str()) };
             format!("{n} : {} | [{sign}] {name}", v[n].material)
         }
@@ -477,7 +464,6 @@ fn keep_rows(offsets: &mut MorphOffsets, order: &[usize]) {
 
 pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormState, index: Option<usize>, wishes: &mut Vec<Wish>) {
     let s = Sections::MORPHS;
-    let vertices = model.selected_vertices();
     let single = model.selection.morph.len() == 1;
     let blank = Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Other, offsets: MorphOffsets::Vertex(Vec::new()) };
     let doc = &mut model.doc;
@@ -506,13 +492,15 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         .filter(|(k, _)| usize::from(*k) != kind)
         .collect();
     let names: Vec<String> = others.iter().map(|(_, title)| crate::i18n::tr(title).to_owned()).collect();
-    let now = others.iter().position(|(k, _)| usize::from(*k) == state.kind).unwrap_or(0);
-    form.part(!on || single && matches!(kind, 1 | 3..=7), |form| {
-        if let Some(v) = form.combo(t!("Новый вид морфа"), 457.0, 47.0, 123.0, &names, Some(now)) {
-            state.kind = others[v].0.into();
+    // Пока вид не выбран, кнопка ничего не делает. Из нескольких выбранных меняется только первый.
+    let now = others.iter().position(|(k, _)| Some(*k) == state.kind);
+    form.part(!on || matches!(kind, 1 | 3..=7), |form| {
+        if let Some(v) = form.combo(t!("Новый вид морфа"), 457.0, 47.0, 123.0, &names, now) {
+            state.kind = Some(others[v].0);
         }
-        if form.press(389.0, 45.0, 63.0, 23.0, t!("<< Изм.")) {
+        if let (true, Some(now)) = (form.press(389.0, 45.0, 63.0, 23.0, t!("<< Изм.")), now) {
             doc.edit("Вид морфа", s, |p| offsets::convert_kind(p, i, others[now].0));
+            state.kind = None;
         }
     });
 
@@ -576,12 +564,8 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         None => {}
     }
     match action {
-        Some(ListAction::Add) if matches!(m.offsets, MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. }) && !vertices.is_empty() => {
-            let added = doc.edit("Добавить вершины в морф", s, |p| offsets::add_vertices(p, i, &vertices));
-            wishes.push(Wish::Say(t!("Добавлено строк: {}", added)));
-        }
         Some(ListAction::Add) => {
-            let row = doc.edit("Добавить строку морфа", s, |p| offsets::add_row(p, i));
+            let row = doc.edit("Добавить строку морфа", s, |p| pmx_doc::ops::classic::add_offset(p, i));
             state.row.set(row);
         }
         Some(action) => {
@@ -655,14 +639,18 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
     form.label(404.0, 98.0, 48.0, t!("Цель:"));
     if let Some(v) = form.int(t!("Цель смещения"), 455.0, 95.0, 64.0, target) {
         let vertex = u32::try_from(v).ok().filter(|v| (*v as usize) < doc.pmx().vertices.len());
-        doc.edit("Строки морфа", s, |p| match (&mut p.morphs[i].offsets, vertex) {
-            (MorphOffsets::Group(rows) | MorphOffsets::Flip(rows), _) => rows[n].morph = v,
-            (MorphOffsets::Bone(rows), _) => rows[n].bone = v,
-            (MorphOffsets::Material(rows), _) => rows[n].material = v,
-            (MorphOffsets::Impulse(rows), _) => rows[n].rigid_body = v,
-            (MorphOffsets::Vertex(rows), Some(vertex)) => rows[n].vertex = vertex,
-            (MorphOffsets::Uv { offsets: rows, .. }, Some(vertex)) => rows[n].vertex = vertex,
-            _ => {}
+        doc.edit("Строки морфа", s, |p| {
+            for &n in &chosen {
+                match (&mut p.morphs[i].offsets, vertex) {
+                    (MorphOffsets::Group(rows) | MorphOffsets::Flip(rows), _) => rows[n].morph = v,
+                    (MorphOffsets::Bone(rows), _) => rows[n].bone = v,
+                    (MorphOffsets::Material(rows), _) => rows[n].material = v,
+                    (MorphOffsets::Impulse(rows), _) => rows[n].rigid_body = v,
+                    (MorphOffsets::Vertex(rows), Some(vertex)) => rows[n].vertex = vertex,
+                    (MorphOffsets::Uv { offsets: rows, .. }, Some(vertex)) => rows[n].vertex = vertex,
+                    _ => {}
+                }
+            }
         });
     }
     match list_of(rows) {
@@ -673,7 +661,7 @@ fn offset_fields(form: &mut Form<'_>, doc: &mut Document, state: &FormState, i: 
     form.group(389.0, 133.0, 238.0, 165.0, t!("Смещение"));
     let xs = [404.0, 456.0, 508.0, 560.0];
     for (row, y) in [(0, 171.0), (1, 213.0)] {
-        form.vector(402.0, y - 15.0, 60.0, if matches!(rows, MorphOffsets::Uv { .. }) && row == 0 { "U V:" } else { "X Y Z:" });
+        form.vector(402.0, y - 15.0, 60.0, "X Y Z:");
         let old: Vec<f32> = if row == 0 { first.to_vec() } else { second.to_vec() };
         let title = if row == 0 { t!("Смещение") } else { t!("Поворот") };
         let cell = |axis: usize| Cell {

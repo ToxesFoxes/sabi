@@ -911,9 +911,16 @@ impl App {
     }
 
     fn group_morphs(&mut self, flip: bool) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.morph.all();
-        let made = model.doc.edit("Собрать морфы", List::Morphs.sections(), |p| combine::group(p, &chosen, flip));
+        let made = model.doc.edit("Собрать морфы", List::Morphs.sections(), |p| match legacy {
+            true => ops::classic::group_morphs(p, &chosen, flip, t!("Новый морф")),
+            false => combine::group(p, &chosen, flip),
+        });
+        if legacy && made.is_none() {
+            return;
+        }
         model.reconcile();
         model.selection.morph.set(made);
         self.go_to(Tab::Morphs);

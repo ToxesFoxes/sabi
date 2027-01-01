@@ -54,6 +54,8 @@ const SMALL: egui::Vec2 = egui::Vec2::new(LEGACY_WINDOW[0], LEGACY_WINDOW[1]);
 pub(super) const WIDTH: f32 = 652.0;
 pub(super) const MIN_WIDTH: f32 = PAGE.x + 8.0;
 const TABS: f32 = 22.0;
+/// Подписи у закрытых полей.
+const GRAYED: Color32 = Color32::from_gray(130);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Focus {
@@ -123,8 +125,8 @@ pub(super) struct FormState {
     by_panel: Option<usize>,
     with_hidden: bool,
     with_disabled: bool,
-    /// Вид, в который переводят морф.
-    kind: usize,
+    /// Вид, в который переводят морф. Каждому выбранному морфу его выбирают заново.
+    kind: Option<u8>,
     joint_bone: usize,
     anchor_body: usize,
     anchor_vertex: usize,
@@ -347,7 +349,7 @@ impl Form<'_> {
 
     fn write(&self, rect: Rect, text: &str, align: Align2, size: f32) {
         let font = fit(self.c.ui, text, font(size), rect.width());
-        let color = if self.live() { self.c.ink } else { Color32::from_gray(130) };
+        let color = if self.live() { self.c.ink } else { GRAYED };
         self.c.ui.painter().text(align.pos_in_rect(&rect), align, text, font, color);
     }
 
@@ -359,7 +361,7 @@ impl Form<'_> {
 
     /// Имя из модели рядом с её номером: длинное обрезается.
     fn name(&self, x: f32, y: f32, w: f32, text: &str) {
-        self.name_in(x, y, w, text, Color32::BLACK);
+        self.name_in(x, y, w, text, if self.live() { Color32::BLACK } else { GRAYED });
     }
 
     fn name_in(&self, x: f32, y: f32, w: f32, text: &str, ink: Color32) {
@@ -422,12 +424,17 @@ impl Form<'_> {
         self.link_in(at, text, tab, index, false);
     }
 
-    /// То же; `wrong` — ссылка нарушает порядок, и имя красное.
+    /// То же; `wrong` — ссылка нарушает порядок, и имя красное. У закрытого поля имя серое и никуда не ведёт.
     fn link_in(&mut self, (x, y, w): (f32, f32, f32), text: &str, tab: Tab, index: i32, wrong: bool) {
-        self.name_in(x, y, w, text, if wrong { Color32::RED } else { Color32::BLACK });
-        let Ok(index) = usize::try_from(index) else { return };
         let rect = self.at(x, y, w, 13.0);
         let id = self.c.ui.scope_id().with(("переход", x as i32, y as i32));
+        if !self.live() {
+            self.name(x, y, w, text);
+            let response = self.c.ui.interact(rect, id, egui::Sense::hover());
+            return response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, text));
+        }
+        self.name_in(x, y, w, text, if wrong { Color32::RED } else { Color32::BLACK });
+        let Ok(index) = usize::try_from(index) else { return };
         let response = self.c.ui.interact(rect, id, egui::Sense::CLICK);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t!("Перейти: {}", text)));
         if response.double_clicked() {
@@ -831,7 +838,8 @@ impl Facts {
                 let kind = |i: &usize| p.morphs.get(*i).map(|m| m.offsets.kind_byte());
                 facts.editable = all.len() == 1 && all.iter().all(|i| matches!(kind(i), Some(1 | 3..=7)));
                 facts.alike = all.len() > 1 && all.iter().all(|i| kind(i) == kind(&all[0]));
-                facts.plain = !all.is_empty() && all.iter().all(|i| !matches!(kind(i), Some(0 | 9) | None));
+                let plain = all.iter().filter(|i| kind(i).is_some_and(|k| k != 0)).count();
+                facts.groupable = plain > 0 && (all.len() == 1 || plain > 1);
             }
             List::Frames => {
                 let special = |i: usize| p.display_frames.get(i).is_some_and(|f| f.special);
@@ -1017,6 +1025,7 @@ impl App {
         }
         if self.form.shown.is_some_and(|s| s != target) {
             self.form.row = Picked::default();
+            self.form.kind = None;
             if self.form.shown.is_some_and(|s| s.0 != target.0) {
                 self.form.focus = Focus::None;
             }
@@ -1053,7 +1062,10 @@ impl App {
         model.doc.set_typing(focused.map(|id| id.value() ^ index.unwrap_or(0) as u64));
         // Щелчок по другой строке уже сменил выбор, а набранное относится к прежнему.
         if !late {
-            state.chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+            let chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
+            if state.chosen != chosen {
+                (state.chosen, state.kind) = (chosen, None);
+            }
         }
         state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));
         let mut others = state.chosen.clone();
