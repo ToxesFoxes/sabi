@@ -306,7 +306,7 @@ mod tests {
         let p = read_ex(&file()).unwrap();
         assert_eq!((p.info.name.as_str(), p.info.comment_en.as_str()), ("модель", "about"));
         assert!(matches!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 1], weight } if (weight - 0.3).abs() < 1e-6));
-        assert_eq!([1, 2].map(|i| p.vertices[i].skinning.clone()), [Skinning::Bdef1 { bone: 1 }, Skinning::Bdef1 { bone: 0 }]);
+        assert_eq!([1, 2].map(|i| p.vertices[i].skinning), [Skinning::Bdef1 { bone: 1 }, Skinning::Bdef1 { bone: 0 }]);
         assert_eq!(p.faces, [0, 1, 2]);
         let m = &p.materials[0];
         assert_eq!((m.name.as_str(), m.sphere_mode, m.toon, m.specular_power), ("ткань", SphereMode::Add, Toon::Texture(2), 9.0));

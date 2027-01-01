@@ -911,12 +911,12 @@ fn weights_of_a_plugin_are_normalized() {
     let mut next = pmx(h).clone();
     next.vertices[0].skinning = Bdef2 { bones: [0, 1], weight: 0.25 };
     next.vertices[1].skinning = Bdef4 { bones: [0, 1, 1, 0], weights: [0.1, 0.5, 0.2, 0.1] };
-    let skins = |h: &Harness<'_, App>| [0, 1].map(|v| pmx(h).vertices[v].skinning.clone());
+    let skins = |h: &Harness<'_, App>| [0, 1].map(|v| pmx(h).vertices[v].skinning);
     update(h, &fixture, &next, "all", &["2", "0"]);
-    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning.clone()));
+    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning));
     legacy(h);
     update(h, &fixture, &next, "bones", &["2", "0"]);
-    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning.clone()), "вершин плагин не называл");
+    assert_eq!(skins(h), [0, 1].map(|v| next.vertices[v].skinning), "вершин плагин не называл");
     update(h, &fixture, &next, "vertices", &["2", "0"]);
     // Сумма четырёх весов остаётся какой была.
     let sorted = Bdef4 { bones: [1, 1, 0, 0], weights: [0.5, 0.2, 0.1, 0.1] };
