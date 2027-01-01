@@ -2,6 +2,19 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Sabi: classic soft bodies. The deformable and reduced ones of the module are not built.
+const SOFT_BODIES: [&str; 9] = [
+    "btDefaultSoftBodySolver.cpp",
+    "btSoftBody.cpp",
+    "btSoftBodyConcaveCollisionAlgorithm.cpp",
+    "btSoftBodyHelpers.cpp",
+    "btSoftBodyRigidBodyCollisionConfiguration.cpp",
+    "btSoftRigidCollisionAlgorithm.cpp",
+    "btSoftRigidDynamicsWorld.cpp",
+    "btSoftSoftCollisionAlgorithm.cpp",
+    "poly34.cpp",
+];
+
 fn main() {
     println!("cargo:rerun-if-env-changed=MMD_ANIM_BULLET3_DIR");
     println!("cargo:rerun-if-changed=native/mmd_bullet_api.cpp");
@@ -36,6 +49,9 @@ fn main() {
 
     for dir in ["LinearMath", "BulletCollision", "BulletDynamics"] {
         add_cpp_files(&mut build, &bullet_src.join(dir));
+    }
+    for name in SOFT_BODIES {
+        build.file(bullet_src.join("BulletSoftBody").join(name));
     }
 
     build.compile("mmd_anim_bullet");

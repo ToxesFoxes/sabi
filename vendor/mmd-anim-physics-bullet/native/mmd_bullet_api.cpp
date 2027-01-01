@@ -1,10 +1,15 @@
 #include "mmd_bullet_api.h"
 
 #include <btBulletDynamicsCommon.h>
+#include <BulletSoftBody/btSoftBody.h>
+#include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
+#include <BulletSoftBody/btSoftRigidDynamicsWorld.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 thread_local std::string g_last_error;
@@ -16,6 +21,18 @@ struct RigidBodyEntry {
     btTransform initial_transform;
 };
 
+// Sabi: a soft body and what is needed to take it out of the world and back.
+struct SoftBodyEntry {
+    std::unique_ptr<btSoftBody> body;
+    int group = 0;
+    int mask = 0;
+    int collisions = 0;
+    btScalar pressure = 0;
+    bool in_world = false;
+};
+
+class SoftWorld;
+
 struct mmd_anim_bullet_world {
     std::unique_ptr<btDefaultCollisionConfiguration> collision_configuration;
     std::unique_ptr<btCollisionDispatcher> dispatcher;
@@ -24,6 +41,9 @@ struct mmd_anim_bullet_world {
     std::unique_ptr<btDiscreteDynamicsWorld> dynamics_world;
     std::vector<RigidBodyEntry> rigidbodies;
     std::vector<std::unique_ptr<btTypedConstraint>> constraints;
+    // Sabi: the same object as dynamics_world when it was made for soft bodies.
+    SoftWorld *soft_world = nullptr;
+    std::vector<SoftBodyEntry> soft_bodies;
 };
 
 static mmd_anim_bullet_status fail(mmd_anim_bullet_status status, const char *message) {
@@ -72,6 +92,374 @@ static btCollisionShape *make_shape(const mmd_anim_bullet_rigidbody_desc &desc) 
     default:
         return nullptr;
     }
+}
+
+// ------------------------------------------------------------ Sabi: soft bodies
+
+// Farther than this a node is lost: the lookup of distances to rigid bodies counts its cells in integers.
+static const btScalar FARTHEST = btScalar(1.0e7);
+static const int MOST_ITERATIONS = 100;
+static const int MOST_CLUSTERS = 1024;
+static const size_t MOST_BENDING_LINKS = 1000000;
+static const size_t MOST_VISITS = 100000000;
+
+static bool sane(const btVector3 &v, btScalar most) {
+    // Written so that NaN fails.
+    return btFabs(v.x()) <= most && btFabs(v.y()) <= most && btFabs(v.z()) <= most;
+}
+
+static bool sane(const btSoftBody &body) {
+    for (int i = 0; i < body.m_nodes.size(); ++i) {
+        const btSoftBody::Node &node = body.m_nodes[i];
+        if (!sane(node.m_x, FARTHEST) || !sane(node.m_v, BT_LARGE_FLOAT)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+class SoftWorld : public btSoftRigidDynamicsWorld {
+public:
+    using btSoftRigidDynamicsWorld::btSoftRigidDynamicsWorld;
+
+protected:
+    // Collisions come right after this, and there a node without a number would be looked up outside of an array.
+    void predictUnconstraintMotion(btScalar time_step) override {
+        btSoftRigidDynamicsWorld::predictUnconstraintMotion(time_step);
+        for (int i = 0; i < getSoftBodyArray().size(); ++i) {
+            btSoftBody &body = *getSoftBodyArray()[i];
+            if (sane(body)) {
+                continue;
+            }
+            body.m_cfg.collisions = 0;
+            for (int n = 0; n < body.m_nodes.size(); ++n) {
+                btSoftBody::Node &node = body.m_nodes[n];
+                node.m_x = node.m_q;
+                node.m_v.setZero();
+                node.m_f.setZero();
+            }
+            body.updateBounds();
+        }
+    }
+};
+
+static void put_in(mmd_anim_bullet_world &world, SoftBodyEntry &entry) {
+    if (!entry.in_world) {
+        entry.body->m_cfg.collisions = entry.collisions;
+        world.soft_world->addSoftBody(entry.body.get(), entry.group, entry.mask);
+        entry.in_world = true;
+    }
+}
+
+static void take_out(mmd_anim_bullet_world &world, SoftBodyEntry &entry) {
+    if (entry.in_world) {
+        world.soft_world->removeSoftBody(entry.body.get());
+        entry.in_world = false;
+    }
+}
+
+static btDbvtVolume face_volume(const btSoftBody::Face &face, btScalar margin) {
+    const btVector3 *points[] = {&face.m_n[0]->m_x, &face.m_n[1]->m_x, &face.m_n[2]->m_x};
+    btDbvtVolume volume = btDbvtVolume::FromPoints(points, 3);
+    volume.Expand(btVector3(margin, margin, margin));
+    return volume;
+}
+
+// The nodes have new places and velocities: everything that follows from them is brought in line.
+static void nodes_were_set(mmd_anim_bullet_world &world, SoftBodyEntry &entry) {
+    btSoftBody &body = *entry.body;
+    const btScalar margin = body.getCollisionShape()->getMargin();
+    for (int i = 0; i < body.m_nodes.size(); ++i) {
+        btSoftBody::Node &node = body.m_nodes[i];
+        node.m_q = node.m_x;
+        node.m_f.setZero();
+        ATTRIBUTE_ALIGNED16(btDbvtVolume) volume = btDbvtVolume::FromCR(node.m_x, margin);
+        body.m_ndbvt.update(node.m_leaf, volume);
+    }
+    for (int i = 0; i < body.m_faces.size(); ++i) {
+        btSoftBody::Face &face = body.m_faces[i];
+        if (face.m_leaf) {
+            ATTRIBUTE_ALIGNED16(btDbvtVolume) volume = face_volume(face, margin);
+            body.m_fdbvt.update(face.m_leaf, volume);
+        }
+    }
+    body.m_rcontacts.resize(0);
+    body.m_scontacts.resize(0);
+    body.updateNormals();
+    body.updateBounds();
+    put_in(world, entry);
+}
+
+// A step of a world with soft bodies. Whatever their numbers run into, the rigid ones go on.
+static void step_soft(mmd_anim_bullet_world &world, float length, int32_t most, float substep) {
+    struct Before {
+        btTransform place;
+        btVector3 move, turn;
+    };
+    std::vector<Before> before;
+    before.reserve(world.rigidbodies.size());
+    for (const auto &entry : world.rigidbodies) {
+        before.push_back({entry.body->getWorldTransform(), entry.body->getLinearVelocity(), entry.body->getAngularVelocity()});
+    }
+    for (auto &entry : world.soft_bodies) {
+        // The pressure is divided by the volume, and a flat cloth has none.
+        if (entry.pressure != 0) {
+            entry.body->m_cfg.kPR = btFabs(entry.body->getVolume()) > btScalar(1.0e-4) ? entry.pressure : 0;
+        }
+    }
+
+    world.dynamics_world->stepSimulation(length, most, substep);
+    world.soft_world->getWorldInfo().m_sparsesdf.GarbageCollect();
+
+    bool broke = false;
+    for (auto &entry : world.soft_bodies) {
+        if (entry.in_world && (entry.body->m_cfg.collisions != entry.collisions || !sane(*entry.body))) {
+            take_out(world, entry);
+            broke = true;
+        }
+    }
+    for (size_t i = 0; i < world.rigidbodies.size(); ++i) {
+        btRigidBody &body = *world.rigidbodies[i].body;
+        const btMatrix3x3 &basis = body.getWorldTransform().getBasis();
+        const bool lost = !sane(body.getWorldTransform().getOrigin(), BT_LARGE_FLOAT) || !sane(basis[0], 2) ||
+                          !sane(basis[1], 2) || !sane(basis[2], 2) || !sane(body.getLinearVelocity(), BT_LARGE_FLOAT) ||
+                          !sane(body.getAngularVelocity(), BT_LARGE_FLOAT);
+        if (!broke && !lost) {
+            continue;
+        }
+        const btVector3 zero(0, 0, 0);
+        body.setWorldTransform(before[i].place);
+        body.setInterpolationWorldTransform(before[i].place);
+        body.setLinearVelocity(broke ? before[i].move : zero);
+        body.setAngularVelocity(broke ? before[i].turn : zero);
+        body.setInterpolationLinearVelocity(body.getLinearVelocity());
+        body.setInterpolationAngularVelocity(body.getAngularVelocity());
+        body.clearForces();
+        if (world.rigidbodies[i].motion_state) {
+            world.rigidbodies[i].motion_state->setWorldTransform(before[i].place);
+        }
+    }
+}
+
+// What PMX Editor passes as is, held within the bounds named in the description of Bullet.
+static btScalar within(float value, float least, float most, float otherwise) {
+    return std::isfinite(value) ? std::min(std::max(value, least), most) : otherwise;
+}
+
+static void apply_settings(btSoftBody &body, const mmd_anim_bullet_soft_body_settings &from) {
+    btSoftBody::Config &cfg = body.m_cfg;
+    const float *k = from.config;
+    const float huge = 1.0e6f;
+    static const btSoftBody::eAeroModel::_ MODELS[] = {
+        btSoftBody::eAeroModel::V_Point, btSoftBody::eAeroModel::V_TwoSided, btSoftBody::eAeroModel::V_OneSided,
+        btSoftBody::eAeroModel::F_TwoSided, btSoftBody::eAeroModel::F_OneSided};
+    if (from.aero_model >= 0 && from.aero_model < 5) {
+        cfg.aeromodel = MODELS[from.aero_model];
+    }
+    cfg.kVCF = within(k[0], 0, 1, cfg.kVCF);
+    cfg.kDP = within(k[1], 0, 1, cfg.kDP);
+    cfg.kDG = within(k[2], 0, huge, cfg.kDG);
+    cfg.kLF = within(k[3], 0, huge, cfg.kLF);
+    cfg.kPR = within(k[4], -huge, huge, cfg.kPR);
+    cfg.kVC = within(k[5], 0, huge, cfg.kVC);
+    cfg.kDF = within(k[6], 0, 1, cfg.kDF);
+    cfg.kMT = within(k[7], 0, 1, cfg.kMT);
+    cfg.kCHR = within(k[8], 0, 1, cfg.kCHR);
+    cfg.kKHR = within(k[9], 0, 1, cfg.kKHR);
+    cfg.kSHR = within(k[10], 0, 1, cfg.kSHR);
+    cfg.kAHR = within(k[11], 0, 1, cfg.kAHR);
+    cfg.kSRHR_CL = within(k[12], 0, 1, cfg.kSRHR_CL);
+    cfg.kSKHR_CL = within(k[13], 0, 1, cfg.kSKHR_CL);
+    cfg.kSSHR_CL = within(k[14], 0, 1, cfg.kSSHR_CL);
+    cfg.kSR_SPLT_CL = within(k[15], 0, 1, cfg.kSR_SPLT_CL);
+    cfg.kSK_SPLT_CL = within(k[16], 0, 1, cfg.kSK_SPLT_CL);
+    cfg.kSS_SPLT_CL = within(k[17], 0, 1, cfg.kSS_SPLT_CL);
+    const auto count = [](int32_t value) { return std::min(std::max<int32_t>(value, 0), MOST_ITERATIONS); };
+    cfg.viterations = count(from.iterations[0]);
+    cfg.piterations = count(from.iterations[1]);
+    cfg.diterations = count(from.iterations[2]);
+    cfg.citerations = count(from.iterations[3]);
+}
+
+// btSoftBody::generateBendingConstraints, whose table of distances grows as the square of the nodes:
+// the same links in the same order, found by walking from each node.
+static void add_bending_links(btSoftBody &body, int distance, btSoftBody::Material *material) {
+    if (distance < 2) {
+        return;
+    }
+    const int count = body.m_nodes.size();
+    std::vector<std::vector<int>> near(static_cast<size_t>(count));
+    for (int i = 0; i < body.m_links.size(); ++i) {
+        const int a = static_cast<int>(body.m_links[i].m_n[0] - &body.m_nodes[0]);
+        const int b = static_cast<int>(body.m_links[i].m_n[1] - &body.m_nodes[0]);
+        near[a].push_back(b);
+        near[b].push_back(a);
+    }
+    std::vector<int> seen(static_cast<size_t>(count), -1), edge, next;
+    size_t visits = 0, made = 0;
+    for (int from = 0; from < count; ++from) {
+        seen[from] = from;
+        edge.assign(1, from);
+        for (int way = 0; way < distance && !edge.empty(); ++way) {
+            next.clear();
+            for (int node : edge) {
+                for (int other : near[node]) {
+                    ++visits;
+                    if (seen[other] != from) {
+                        seen[other] = from;
+                        next.push_back(other);
+                    }
+                }
+            }
+            edge.swap(next);
+        }
+        std::sort(edge.begin(), edge.end());
+        for (int to : edge) {
+            if (to > from) {
+                body.appendLink(to, from, material);
+                body.m_links[body.m_links.size() - 1].m_bbending = 1;
+                ++made;
+            }
+        }
+        if (made > MOST_BENDING_LINKS || visits > MOST_VISITS) {
+            return;
+        }
+    }
+}
+
+static void add_clusters(btSoftBody &body, int count) {
+    // Without a number Bullet makes a cluster of every face, and compares each with each.
+    const int of_themselves = count > 0 ? count : body.m_faces.size();
+    const int clusters = std::min(of_themselves, MOST_CLUSTERS);
+    const bool by_face = count <= 0 && clusters == of_themselves;
+    const double work = double(std::max(clusters, 1)) * body.m_nodes.size();
+    body.generateClusters(by_face ? 0 : clusters, static_cast<int>(std::max(1.0, std::min(8192.0, 1.0e8 / work))));
+    // Nodes in one point or on one line have no inverse inertia: such a cluster does not turn.
+    for (int i = 0; i < body.m_clusters.size(); ++i) {
+        btMatrix3x3 &inertia = body.m_clusters[i]->m_locii;
+        if (!sane(inertia[0], btScalar(1.0e12)) || !sane(inertia[1], btScalar(1.0e12)) || !sane(inertia[2], btScalar(1.0e12))) {
+            inertia.setValue(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    body.updateClusters();
+}
+
+static std::unique_ptr<btSoftBody> make_soft_body(mmd_anim_bullet_world &world, const mmd_anim_bullet_soft_body_desc &desc) {
+    const mmd_anim_bullet_soft_body_settings &settings = desc.settings;
+    const int count = desc.node_count;
+    std::vector<btVector3> places;
+    places.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        places.emplace_back(desc.positions[i * 3], desc.positions[i * 3 + 1], desc.positions[i * 3 + 2]);
+    }
+    auto body = std::make_unique<btSoftBody>(&world.soft_world->getWorldInfo(), count, places.data(), nullptr);
+
+    if (desc.rope) {
+        for (int i = 1; i < count; ++i) {
+            body->appendLink(i - 1, i);
+        }
+    } else {
+        // btSoftBodyHelpers::CreateFromTriMesh, whose table of edges grows as the square of the nodes.
+        std::unordered_set<uint64_t> edges;
+        for (int i = 0; i + 2 < desc.index_count; i += 3) {
+            const int32_t *face = desc.indices + i;
+            for (int j = 2, k = 0; k < 3; j = k++) {
+                const uint64_t low = static_cast<uint64_t>(std::min(face[j], face[k]));
+                const uint64_t high = static_cast<uint64_t>(std::max(face[j], face[k]));
+                if (low != high && edges.insert(high << 32 | low).second) {
+                    body->appendLink(face[j], face[k]);
+                }
+            }
+            body->appendFace(face[0], face[1], face[2]);
+        }
+        body->randomizeConstraints();
+    }
+
+    const float mass = settings.total_mass;
+    body->setTotalMass(std::isfinite(mass) && mass > 0 ? within(mass, 1.0e-3f, 1.0e6f, 1) : 1);
+    body->getCollisionShape()->setMargin(within(settings.margin, 0, 100, 0.25f));
+    body->m_cfg.collisions |= btSoftBody::fCollision::VF_SS;
+    apply_settings(*body, settings);
+
+    btSoftBody::Material *material = body->appendMaterial();
+    if (settings.flags & MMD_ANIM_BULLET_SOFT_BENDING_LINKS) {
+        add_bending_links(*body, settings.bending_distance, material);
+    }
+    // In PMX Editor these three are only for the bending links: the edges of the mesh stay rigid.
+    material->m_kLST = within(settings.stiffness[0], 0, 1, 1);
+    material->m_kAST = within(settings.stiffness[1], 0, 1, 1);
+    material->m_kVST = within(settings.stiffness[2], 0, 1, 1);
+    if (settings.flags & MMD_ANIM_BULLET_SOFT_CLUSTERS) {
+        add_clusters(*body, settings.cluster_count);
+        body->m_cfg.collisions = btSoftBody::fCollision::CL_RS | btSoftBody::fCollision::CL_SS;
+    }
+    if (settings.flags & MMD_ANIM_BULLET_SOFT_MIXED_LINKS) {
+        body->randomizeConstraints();
+    }
+
+    for (int i = 0; i < desc.pin_count; ++i) {
+        if (desc.pins[i] >= 0 && desc.pins[i] < count) {
+            body->setMass(desc.pins[i], 0);
+        }
+    }
+    for (int i = 0; i < desc.anchor_count; ++i) {
+        const int32_t node = desc.anchors[i * 2], rigid = desc.anchors[i * 2 + 1];
+        if (node < 0 || node >= count || rigid < 0 || static_cast<size_t>(rigid) >= world.rigidbodies.size()) {
+            continue;
+        }
+        btRigidBody *to = world.rigidbodies[static_cast<size_t>(rigid)].body.get();
+        // Neither end would move, and the solver would divide by zero.
+        if (body->m_nodes[node].m_im > 0 || to->getInvMass() > 0) {
+            body->appendAnchor(node, to);
+        }
+    }
+    // A link between two pinned nodes has nothing to do but divide by zero.
+    int kept = 0;
+    for (int i = 0; i < body->m_links.size(); ++i) {
+        if (body->m_links[i].m_n[0]->m_im + body->m_links[i].m_n[1]->m_im > 0) {
+            body->m_links[kept++] = body->m_links[i];
+        }
+    }
+    body->m_links.resize(kept);
+    if (body->m_cfg.viterations > 0) {
+        kept = 0;
+        for (int i = 0; i < body->m_links.size(); ++i) {
+            if (body->m_links[i].m_rl > 0) {
+                body->m_links[kept++] = body->m_links[i];
+            }
+        }
+        body->m_links.resize(kept);
+    }
+
+    // PMX Editor never tells Bullet what shape and volume to keep: kMT does nothing there, and kVC presses
+    // the body into a point.
+    if (body->m_cfg.kVC > 0 || body->m_cfg.kMT > 0) {
+        body->setPose(body->m_cfg.kVC > 0, body->m_cfg.kMT > 0);
+    }
+    // Bullet would measure the links at the first step, when the nodes may have been moved already.
+    body->updateConstants();
+    body->m_bUpdateRtCst = false;
+    body->m_fdbvt.clear();
+    if (body->m_cfg.collisions & btSoftBody::fCollision::VF_SS) {
+        // btSoftBody::initializeFaceTree joins neighbours in pairs until one is left: it never ends for
+        // a mesh of several pieces or without links. The faces are put in one by one, as in the Bullet of PMX Editor.
+        for (int i = 0; i < body->m_faces.size(); ++i) {
+            btSoftBody::Face &face = body->m_faces[i];
+            face.m_leaf = body->m_fdbvt.insert(face_volume(face, 0), &face);
+        }
+    }
+    body->updateNormals();
+    body->setActivationState(DISABLE_DEACTIVATION);
+    return body;
+}
+
+static const SoftBodyEntry *soft_body(const mmd_anim_bullet_world *world, int32_t index) {
+    const bool found = world && index >= 0 && static_cast<size_t>(index) < world->soft_bodies.size();
+    return found ? &world->soft_bodies[static_cast<size_t>(index)] : nullptr;
+}
+
+static SoftBodyEntry *soft_body(mmd_anim_bullet_world *world, int32_t index) {
+    return const_cast<SoftBodyEntry *>(soft_body(const_cast<const mmd_anim_bullet_world *>(world), index));
 }
 
 static int32_t rigidbody_index_for_collision_object(
@@ -136,6 +524,9 @@ void mmd_anim_bullet_world_destroy(mmd_anim_bullet_world *world) {
         return;
     }
     if (world->dynamics_world) {
+        for (auto &entry : world->soft_bodies) {
+            take_out(*world, entry);
+        }
         for (auto it = world->constraints.rbegin(); it != world->constraints.rend(); ++it) {
             world->dynamics_world->removeConstraint(it->get());
         }
@@ -166,6 +557,14 @@ mmd_anim_bullet_status mmd_anim_bullet_world_reset(mmd_anim_bullet_world *world)
     }
     for (auto &constraint : world->constraints) {
         constraint->setEnabled(true);
+    }
+    for (auto &entry : world->soft_bodies) {
+        for (int i = 0; i < entry.body->m_nodes.size(); ++i) {
+            btSoftBody::Node &node = entry.body->m_nodes[i];
+            node.m_x = entry.body->m_X[i];
+            node.m_v.setZero();
+        }
+        nodes_were_set(*world, entry);
     }
     world->dynamics_world->getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(nullptr, world->dynamics_world->getDispatcher());
     g_last_error.clear();
@@ -215,7 +614,11 @@ mmd_anim_bullet_status mmd_anim_bullet_world_step(
             "delta_time and max_sub_steps must be non-negative and fixed_substep_seconds must be positive");
     }
 
-    world->dynamics_world->stepSimulation(delta_time, max_sub_steps, fixed_substep_seconds);
+    if (world->soft_world) {
+        step_soft(*world, delta_time, max_sub_steps, fixed_substep_seconds);
+    } else {
+        world->dynamics_world->stepSimulation(delta_time, max_sub_steps, fixed_substep_seconds);
+    }
     g_last_error.clear();
     return MMD_ANIM_BULLET_OK;
 }
@@ -586,6 +989,9 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_gravity(
         return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "gravity_xyz must be finite");
     }
     world->dynamics_world->setGravity(btVector3(gravity_xyz[0], gravity_xyz[1], gravity_xyz[2]));
+    if (world->soft_world) {
+        world->soft_world->getWorldInfo().m_gravity = world->dynamics_world->getGravity();
+    }
     g_last_error.clear();
     return MMD_ANIM_BULLET_OK;
 }
@@ -680,6 +1086,243 @@ mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_velocity(
     body.setAngularVelocity(turn);
     body.setInterpolationLinearVelocity(move);
     body.setInterpolationAngularVelocity(turn);
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_create_soft(mmd_anim_bullet_world **out_world) {
+    if (!out_world) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "out_world is null");
+    }
+
+    try {
+        auto world = std::make_unique<mmd_anim_bullet_world>();
+        world->collision_configuration = std::make_unique<btSoftBodyRigidBodyCollisionConfiguration>();
+        world->dispatcher = std::make_unique<btCollisionDispatcher>(world->collision_configuration.get());
+        world->broadphase = std::make_unique<btDbvtBroadphase>();
+        world->solver = std::make_unique<btSequentialImpulseConstraintSolver>();
+        auto soft_world = std::make_unique<SoftWorld>(
+            world->dispatcher.get(),
+            world->broadphase.get(),
+            world->solver.get(),
+            world->collision_configuration.get());
+        world->soft_world = soft_world.get();
+        world->dynamics_world = std::move(soft_world);
+        world->dynamics_world->setGravity(btVector3(0.0f, -98.0f, 0.0f));
+        world->soft_world->getWorldInfo().m_gravity = world->dynamics_world->getGravity();
+        world->dynamics_world->getSolverInfo().m_splitImpulse = false;
+        *out_world = world.release();
+        g_last_error.clear();
+        return MMD_ANIM_BULLET_OK;
+    } catch (const std::exception &err) {
+        return fail(MMD_ANIM_BULLET_INTERNAL_ERROR, err.what());
+    }
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_add_soft_body(
+    mmd_anim_bullet_world *world,
+    const mmd_anim_bullet_soft_body_desc *desc,
+    int32_t *out_index) {
+    if (!world || !desc || !out_index) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world, desc, or out_index is null");
+    }
+    if (!world->soft_world) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "the world was not made for soft bodies");
+    }
+    if (desc->node_count < 1 || desc->index_count < 0 || desc->pin_count < 0 || desc->anchor_count < 0 ||
+        (!desc->rope && desc->index_count < 3)) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "a soft body needs nodes and faces");
+    }
+    if (!desc->positions || (desc->index_count > 0 && !desc->indices) || (desc->pin_count > 0 && !desc->pins) ||
+        (desc->anchor_count > 0 && !desc->anchors)) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "an array of the soft body is null");
+    }
+    for (int32_t i = 0; i < desc->node_count; ++i) {
+        const float *place = desc->positions + size_t(i) * 3;
+        if (!sane(btVector3(place[0], place[1], place[2]), btScalar(1.0e6))) {
+            return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "a node of the soft body is out of bounds");
+        }
+    }
+    for (int32_t i = 0; i < desc->index_count; ++i) {
+        if (desc->indices[i] < 0 || desc->indices[i] >= desc->node_count) {
+            return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body index out of range");
+        }
+    }
+
+    try {
+        SoftBodyEntry entry;
+        entry.body = make_soft_body(*world, *desc);
+        entry.group = 1 << btMin<uint16_t>(desc->settings.collision_group, 15);
+        entry.mask = static_cast<int>(desc->settings.collision_mask);
+        entry.collisions = entry.body->m_cfg.collisions;
+        entry.pressure = entry.body->m_cfg.kPR;
+        world->soft_bodies.push_back(std::move(entry));
+        put_in(*world, world->soft_bodies.back());
+        *out_index = static_cast<int32_t>(world->soft_bodies.size() - 1);
+        g_last_error.clear();
+        return MMD_ANIM_BULLET_OK;
+    } catch (const std::exception &err) {
+        return fail(MMD_ANIM_BULLET_INTERNAL_ERROR, err.what());
+    }
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_get_soft_body_counts(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    mmd_anim_bullet_soft_body_counts *out_counts) {
+    const SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || !out_counts) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body index out of range or out_counts is null");
+    }
+    const btSoftBody &body = *entry->body;
+    *out_counts = {};
+    out_counts->nodes = body.m_nodes.size();
+    out_counts->links = body.m_links.size();
+    out_counts->faces = body.m_faces.size();
+    out_counts->clusters = body.m_clusters.size();
+    out_counts->anchors = body.m_anchors.size();
+    out_counts->broken = entry->in_world ? 0 : 1;
+    for (int i = 0; i < body.m_links.size(); ++i) {
+        out_counts->bending_links += body.m_links[i].m_bbending ? 1 : 0;
+    }
+    for (int i = 0; i < body.m_nodes.size(); ++i) {
+        out_counts->pins += body.m_nodes[i].m_im > 0 ? 0 : 1;
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_get_soft_body_settings(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    mmd_anim_bullet_soft_body_settings *out_settings) {
+    const SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || !out_settings) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body index out of range or out_settings is null");
+    }
+    const btSoftBody &body = *entry->body;
+    const btSoftBody::Config &cfg = body.m_cfg;
+    *out_settings = {};
+    for (int group = 0; group < 16; ++group) {
+        out_settings->collision_group = entry->group == 1 << group ? static_cast<uint16_t>(group) : out_settings->collision_group;
+    }
+    out_settings->collision_mask = static_cast<uint16_t>(entry->mask);
+    out_settings->cluster_count = body.m_clusters.size();
+    out_settings->flags = body.m_clusters.size() > 0 ? MMD_ANIM_BULLET_SOFT_CLUSTERS : 0;
+    for (int i = 0; i < body.m_links.size(); ++i) {
+        out_settings->flags |= body.m_links[i].m_bbending ? MMD_ANIM_BULLET_SOFT_BENDING_LINKS : 0;
+    }
+    out_settings->total_mass = body.getTotalMass();
+    out_settings->margin = body.getCollisionShape()->getMargin();
+    switch (cfg.aeromodel) {
+    case btSoftBody::eAeroModel::V_TwoSided: out_settings->aero_model = 1; break;
+    case btSoftBody::eAeroModel::V_OneSided: out_settings->aero_model = 2; break;
+    case btSoftBody::eAeroModel::F_TwoSided: out_settings->aero_model = 3; break;
+    case btSoftBody::eAeroModel::F_OneSided: out_settings->aero_model = 4; break;
+    default: out_settings->aero_model = 0;
+    }
+    const float config[] = {cfg.kVCF, cfg.kDP, cfg.kDG, cfg.kLF, entry->pressure, cfg.kVC, cfg.kDF, cfg.kMT, cfg.kCHR,
+                            cfg.kKHR, cfg.kSHR, cfg.kAHR, cfg.kSRHR_CL, cfg.kSKHR_CL, cfg.kSSHR_CL, cfg.kSR_SPLT_CL,
+                            cfg.kSK_SPLT_CL, cfg.kSS_SPLT_CL};
+    std::copy(std::begin(config), std::end(config), out_settings->config);
+    const int iterations[] = {cfg.viterations, cfg.piterations, cfg.diterations, cfg.citerations};
+    std::copy(std::begin(iterations), std::end(iterations), out_settings->iterations);
+    const btSoftBody::Material &material = *body.m_materials[body.m_materials.size() - 1];
+    out_settings->stiffness[0] = material.m_kLST;
+    out_settings->stiffness[1] = material.m_kAST;
+    out_settings->stiffness[2] = material.m_kVST;
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_get_soft_body_nodes(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t node_count,
+    float *out_positions,
+    float *out_normals,
+    float *out_velocities) {
+    const SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || node_count != entry->body->m_nodes.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body index or node_count is wrong");
+    }
+    for (int i = 0; i < node_count; ++i) {
+        const btSoftBody::Node &node = entry->body->m_nodes[i];
+        if (out_positions) {
+            copy_vec3(node.m_x, out_positions + size_t(i) * 3);
+        }
+        if (out_normals) {
+            copy_vec3(node.m_n, out_normals + size_t(i) * 3);
+        }
+        if (out_velocities) {
+            copy_vec3(node.m_v, out_velocities + size_t(i) * 3);
+        }
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_set_soft_body_nodes(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t node_count,
+    const float *positions,
+    const float *velocities) {
+    SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || !positions || node_count != entry->body->m_nodes.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body index, node_count or positions are wrong");
+    }
+    const auto read = [](const float *from, int i) { return btVector3(from[i * 3], from[i * 3 + 1], from[i * 3 + 2]); };
+    for (int i = 0; i < node_count; ++i) {
+        if (!sane(read(positions, i), FARTHEST) || (velocities && !sane(read(velocities, i), btScalar(1.0e9)))) {
+            return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "a node of the soft body is out of bounds");
+        }
+    }
+    for (int i = 0; i < node_count; ++i) {
+        btSoftBody::Node &node = entry->body->m_nodes[i];
+        node.m_x = read(positions, i);
+        node.m_v = velocities && node.m_im > 0 ? read(velocities, i) : btVector3(0, 0, 0);
+    }
+    nodes_were_set(*world, *entry);
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_move_soft_body_node(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t node,
+    const float position[3]) {
+    SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || !position || node < 0 || node >= entry->body->m_nodes.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body or node index out of range");
+    }
+    const btVector3 place(position[0], position[1], position[2]);
+    if (!sane(place, FARTHEST)) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "a node of the soft body is out of bounds");
+    }
+    entry->body->m_nodes[node].m_x = place;
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_push_soft_body_node(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    int32_t node,
+    const float velocity[3]) {
+    SoftBodyEntry *entry = soft_body(world, index);
+    if (!entry || !velocity || node < 0 || node >= entry->body->m_nodes.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "soft body or node index out of range");
+    }
+    const btVector3 push(velocity[0], velocity[1], velocity[2]);
+    if (!sane(push, btScalar(1.0e9))) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "velocity is out of bounds");
+    }
+    // A pinned node stays where it is put.
+    if (entry->body->m_nodes[node].m_im > 0) {
+        entry->body->m_nodes[node].m_v += push;
+    }
     g_last_error.clear();
     return MMD_ANIM_BULLET_OK;
 }

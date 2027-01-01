@@ -154,6 +154,77 @@ impl SixDofSpringJointDesc {
     }
 }
 
+/// Sabi: a soft body of a world made by [`BulletWorld::new_soft`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoftBodyHandle(i32);
+
+/// Sabi: the fields of a soft body of PMX 2.1. Numbers Bullet cannot work with are held within its bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftBodySettings {
+    pub collision_group: u16,
+    pub collision_mask: u16,
+    /// Links between nodes this many edges away from each other.
+    pub bending_distance: Option<i32>,
+    /// Collide by clusters; zero makes one of every face.
+    pub clusters: Option<i32>,
+    /// Shuffle the links once more when all of them are made.
+    pub mixed_links: bool,
+    pub total_mass: f32,
+    pub margin: f32,
+    /// `V_Point`, `V_TwoSided`, `V_OneSided`, `F_TwoSided`, `F_OneSided`.
+    pub aero_model: i32,
+    /// `kVCF`, `kDP`, `kDG`, `kLF`, `kPR`, `kVC`, `kDF`, `kMT`, `kCHR`, `kKHR`, `kSHR`, `kAHR`, and for the
+    /// clusters `kSRHR`, `kSKHR`, `kSSHR`, `kSR_SPLT`, `kSK_SPLT`, `kSS_SPLT`.
+    pub config: [f32; 18],
+    /// Velocities, positions, drift, clusters.
+    pub iterations: [i32; 4],
+    /// `kLST`, `kAST`, `kVST` of the bending links.
+    pub stiffness: [f32; 3],
+}
+
+/// Sabi: a soft body to build. Its links are measured in the places given here.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftBodyDesc<'a> {
+    pub settings: SoftBodySettings,
+    /// A rope joins its nodes one after another and has no faces.
+    pub rope: bool,
+    pub positions: &'a [[f32; 3]],
+    pub faces: &'a [[i32; 3]],
+    /// Nodes that stay where they are put.
+    pub pins: &'a [i32],
+    pub anchors: &'a [(i32, RigidBodyHandle)],
+}
+
+/// Sabi: what a soft body was made of.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoftBodyCounts {
+    pub nodes: i32,
+    pub links: i32,
+    pub bending_links: i32,
+    pub faces: i32,
+    pub clusters: i32,
+    pub pins: i32,
+    pub anchors: i32,
+    broken: i32,
+}
+
+impl SoftBodyCounts {
+    /// The numbers ran away, and the body is out of the world until its nodes are set.
+    pub fn is_broken(&self) -> bool {
+        self.broken != 0
+    }
+}
+
+/// Sabi: the nodes of a soft body.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SoftBodyNodes {
+    pub positions: Vec<[f32; 3]>,
+    /// Zero where a node has no faces.
+    pub normals: Vec<[f32; 3]>,
+    pub velocities: Vec<[f32; 3]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     pub position: [f32; 3],
@@ -213,6 +284,14 @@ impl BulletWorld {
     pub fn new() -> Result<Self, BulletError> {
         let mut raw = ptr::null_mut();
         check(unsafe { ffi::mmd_anim_bullet_world_create(&mut raw) })?;
+        let raw = NonNull::new(raw).ok_or_else(BulletError::last)?;
+        Ok(Self { raw })
+    }
+
+    /// Sabi: a world that takes soft bodies besides the rigid ones.
+    pub fn new_soft() -> Result<Self, BulletError> {
+        let mut raw = ptr::null_mut();
+        check(unsafe { ffi::mmd_anim_bullet_world_create_soft(&mut raw) })?;
         let raw = NonNull::new(raw).ok_or_else(BulletError::last)?;
         Ok(Self { raw })
     }
@@ -446,6 +525,140 @@ impl BulletWorld {
             )
         })
     }
+
+    /// Sabi: add a soft body. Anchors tie its nodes to where the rigid bodies are now.
+    pub fn add_soft_body(&mut self, desc: &SoftBodyDesc<'_>) -> Result<SoftBodyHandle, BulletError> {
+        let length = |length: usize| {
+            i32::try_from(length).map_err(|_| BulletError {
+                message: "the soft body is too big".to_owned(),
+            })
+        };
+        let from = &desc.settings;
+        let anchors: Vec<[i32; 2]> = desc.anchors.iter().map(|(node, body)| [*node, body.0]).collect();
+        let ffi_desc = ffi::SoftBodyDesc {
+            settings: ffi::SoftBodySettings {
+                collision_group: from.collision_group,
+                collision_mask: from.collision_mask,
+                flags: i32::from(from.bending_distance.is_some()) * ffi::SOFT_BENDING_LINKS
+                    + i32::from(from.clusters.is_some()) * ffi::SOFT_CLUSTERS
+                    + i32::from(from.mixed_links) * ffi::SOFT_MIXED_LINKS,
+                bending_distance: from.bending_distance.unwrap_or(0),
+                cluster_count: from.clusters.unwrap_or(0),
+                total_mass: from.total_mass,
+                margin: from.margin,
+                aero_model: from.aero_model,
+                config: from.config,
+                iterations: from.iterations,
+                stiffness: from.stiffness,
+            },
+            rope: i32::from(desc.rope),
+            positions: desc.positions.as_ptr().cast(),
+            node_count: length(desc.positions.len())?,
+            indices: desc.faces.as_ptr().cast(),
+            index_count: length(desc.faces.len().saturating_mul(3))?,
+            pins: desc.pins.as_ptr(),
+            pin_count: length(desc.pins.len())?,
+            anchors: anchors.as_ptr().cast(),
+            anchor_count: length(anchors.len())?,
+        };
+        let mut index = -1;
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_add_soft_body(self.raw.as_ptr(), &ffi_desc, &mut index)
+        })?;
+        Ok(SoftBodyHandle(index))
+    }
+
+    pub fn soft_body_counts(&self, handle: SoftBodyHandle) -> Result<SoftBodyCounts, BulletError> {
+        let mut counts = SoftBodyCounts::default();
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_get_soft_body_counts(self.raw.as_ptr(), handle.0, &mut counts)
+        })?;
+        Ok(counts)
+    }
+
+    /// Sabi: the settings as Bullet holds them. The mass is without the pinned nodes, `mixed_links` is not
+    /// kept, and the distance of the bending links is given as 0.
+    pub fn soft_body_settings(&self, handle: SoftBodyHandle) -> Result<SoftBodySettings, BulletError> {
+        let mut read = ffi::SoftBodySettings::default();
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_get_soft_body_settings(self.raw.as_ptr(), handle.0, &mut read)
+        })?;
+        Ok(SoftBodySettings {
+            collision_group: read.collision_group,
+            collision_mask: read.collision_mask,
+            bending_distance: (read.flags & ffi::SOFT_BENDING_LINKS != 0).then_some(read.bending_distance),
+            clusters: (read.flags & ffi::SOFT_CLUSTERS != 0).then_some(read.cluster_count),
+            mixed_links: false,
+            total_mass: read.total_mass,
+            margin: read.margin,
+            aero_model: read.aero_model,
+            config: read.config,
+            iterations: read.iterations,
+            stiffness: read.stiffness,
+        })
+    }
+
+    pub fn soft_body_nodes(&self, handle: SoftBodyHandle) -> Result<SoftBodyNodes, BulletError> {
+        let count = self.soft_body_counts(handle)?.nodes;
+        let empty = || vec![[0.0f32; 3]; count.max(0) as usize];
+        let mut nodes = SoftBodyNodes { positions: empty(), normals: empty(), velocities: empty() };
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_get_soft_body_nodes(
+                self.raw.as_ptr(),
+                handle.0,
+                count,
+                nodes.positions.as_mut_ptr().cast(),
+                nodes.normals.as_mut_ptr().cast(),
+                nodes.velocities.as_mut_ptr().cast(),
+            )
+        })?;
+        Ok(nodes)
+    }
+
+    /// Sabi: put every node to its place. Without velocities they stand still. A broken body comes back.
+    pub fn set_soft_body_nodes(
+        &mut self,
+        handle: SoftBodyHandle,
+        positions: &[[f32; 3]],
+        velocities: Option<&[[f32; 3]]>,
+    ) -> Result<(), BulletError> {
+        if velocities.is_some_and(|v| v.len() != positions.len()) {
+            return Err(BulletError { message: "a velocity is needed for each node".to_owned() });
+        }
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_set_soft_body_nodes(
+                self.raw.as_ptr(),
+                handle.0,
+                i32::try_from(positions.len()).unwrap_or(-1),
+                positions.as_ptr().cast(),
+                velocities.map_or(ptr::null(), |v| v.as_ptr().cast()),
+            )
+        })
+    }
+
+    /// Sabi: move one node, as PMX Editor moves the pinned ones.
+    pub fn move_soft_body_node(
+        &mut self,
+        handle: SoftBodyHandle,
+        node: i32,
+        position: [f32; 3],
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_move_soft_body_node(self.raw.as_ptr(), handle.0, node, position.as_ptr())
+        })
+    }
+
+    /// Sabi: add to the velocity of one node.
+    pub fn push_soft_body_node(
+        &mut self,
+        handle: SoftBodyHandle,
+        node: i32,
+        velocity: [f32; 3],
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_push_soft_body_node(self.raw.as_ptr(), handle.0, node, velocity.as_ptr())
+        })
+    }
 }
 
 impl Drop for BulletWorld {
@@ -514,7 +727,84 @@ mod ffi {
         pub normal_world_on_b: [f32; 3],
     }
 
+    pub const SOFT_BENDING_LINKS: i32 = 1;
+    pub const SOFT_CLUSTERS: i32 = 2;
+    pub const SOFT_MIXED_LINKS: i32 = 4;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct SoftBodySettings {
+        pub collision_group: u16,
+        pub collision_mask: u16,
+        pub flags: i32,
+        pub bending_distance: i32,
+        pub cluster_count: i32,
+        pub total_mass: f32,
+        pub margin: f32,
+        pub aero_model: i32,
+        pub config: [f32; 18],
+        pub iterations: [i32; 4],
+        pub stiffness: [f32; 3],
+    }
+
+    #[repr(C)]
+    pub struct SoftBodyDesc {
+        pub settings: SoftBodySettings,
+        pub rope: i32,
+        pub positions: *const f32,
+        pub node_count: i32,
+        pub indices: *const i32,
+        pub index_count: i32,
+        pub pins: *const i32,
+        pub pin_count: i32,
+        pub anchors: *const i32,
+        pub anchor_count: i32,
+    }
+
     unsafe extern "C" {
+        pub fn mmd_anim_bullet_world_create_soft(out_world: *mut *mut World) -> i32;
+        pub fn mmd_anim_bullet_world_add_soft_body(
+            world: *mut World,
+            desc: *const SoftBodyDesc,
+            out_index: *mut i32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_get_soft_body_counts(
+            world: *const World,
+            index: i32,
+            out_counts: *mut super::SoftBodyCounts,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_get_soft_body_settings(
+            world: *const World,
+            index: i32,
+            out_settings: *mut SoftBodySettings,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_get_soft_body_nodes(
+            world: *const World,
+            index: i32,
+            node_count: i32,
+            out_positions: *mut f32,
+            out_normals: *mut f32,
+            out_velocities: *mut f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_set_soft_body_nodes(
+            world: *mut World,
+            index: i32,
+            node_count: i32,
+            positions: *const f32,
+            velocities: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_move_soft_body_node(
+            world: *mut World,
+            index: i32,
+            node: i32,
+            position: *const f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_push_soft_body_node(
+            world: *mut World,
+            index: i32,
+            node: i32,
+            velocity: *const f32,
+        ) -> i32;
         pub fn mmd_anim_bullet_get_last_error() -> *const c_char;
         pub fn mmd_anim_bullet_world_create(out_world: *mut *mut World) -> i32;
         pub fn mmd_anim_bullet_world_destroy(world: *mut World);
