@@ -158,7 +158,7 @@ impl SixDofSpringJointDesc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoftBodyHandle(i32);
 
-/// Sabi: the fields of a soft body of PMX 2.1. Numbers Bullet cannot work with are held within its bounds.
+/// Sabi: the fields of a soft body of PMX 2.1. What is not a finite number becomes the default of Bullet, and there are at most a hundred iterations.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoftBodySettings {
     pub collision_group: u16,

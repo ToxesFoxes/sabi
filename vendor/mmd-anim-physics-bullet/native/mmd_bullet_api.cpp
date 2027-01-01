@@ -241,39 +241,43 @@ static void step_soft(mmd_anim_bullet_world &world, float length, int32_t most, 
     }
 }
 
-// What PMX Editor passes as is, held within the bounds named in the description of Bullet.
 static btScalar within(float value, float least, float most, float otherwise) {
     return std::isfinite(value) ? std::min(std::max(value, least), most) : otherwise;
+}
+
+// PMX Editor passes the numbers as they are, past the bounds named in Bullet too: only what is not a
+// number is replaced, and what is huge is cut. A body torn apart by such numbers is taken out of the world.
+static btScalar number(float value, float otherwise) {
+    return within(value, -1.0e6f, 1.0e6f, otherwise);
 }
 
 static void apply_settings(btSoftBody &body, const mmd_anim_bullet_soft_body_settings &from) {
     btSoftBody::Config &cfg = body.m_cfg;
     const float *k = from.config;
-    const float huge = 1.0e6f;
     static const btSoftBody::eAeroModel::_ MODELS[] = {
         btSoftBody::eAeroModel::V_Point, btSoftBody::eAeroModel::V_TwoSided, btSoftBody::eAeroModel::V_OneSided,
         btSoftBody::eAeroModel::F_TwoSided, btSoftBody::eAeroModel::F_OneSided};
     if (from.aero_model >= 0 && from.aero_model < 5) {
         cfg.aeromodel = MODELS[from.aero_model];
     }
-    cfg.kVCF = within(k[0], 0, 1, cfg.kVCF);
-    cfg.kDP = within(k[1], 0, 1, cfg.kDP);
-    cfg.kDG = within(k[2], 0, huge, cfg.kDG);
-    cfg.kLF = within(k[3], 0, huge, cfg.kLF);
-    cfg.kPR = within(k[4], -huge, huge, cfg.kPR);
-    cfg.kVC = within(k[5], 0, huge, cfg.kVC);
-    cfg.kDF = within(k[6], 0, 1, cfg.kDF);
-    cfg.kMT = within(k[7], 0, 1, cfg.kMT);
-    cfg.kCHR = within(k[8], 0, 1, cfg.kCHR);
-    cfg.kKHR = within(k[9], 0, 1, cfg.kKHR);
-    cfg.kSHR = within(k[10], 0, 1, cfg.kSHR);
-    cfg.kAHR = within(k[11], 0, 1, cfg.kAHR);
-    cfg.kSRHR_CL = within(k[12], 0, 1, cfg.kSRHR_CL);
-    cfg.kSKHR_CL = within(k[13], 0, 1, cfg.kSKHR_CL);
-    cfg.kSSHR_CL = within(k[14], 0, 1, cfg.kSSHR_CL);
-    cfg.kSR_SPLT_CL = within(k[15], 0, 1, cfg.kSR_SPLT_CL);
-    cfg.kSK_SPLT_CL = within(k[16], 0, 1, cfg.kSK_SPLT_CL);
-    cfg.kSS_SPLT_CL = within(k[17], 0, 1, cfg.kSS_SPLT_CL);
+    cfg.kVCF = number(k[0], cfg.kVCF);
+    cfg.kDP = number(k[1], cfg.kDP);
+    cfg.kDG = number(k[2], cfg.kDG);
+    cfg.kLF = number(k[3], cfg.kLF);
+    cfg.kPR = number(k[4], cfg.kPR);
+    cfg.kVC = number(k[5], cfg.kVC);
+    cfg.kDF = number(k[6], cfg.kDF);
+    cfg.kMT = number(k[7], cfg.kMT);
+    cfg.kCHR = number(k[8], cfg.kCHR);
+    cfg.kKHR = number(k[9], cfg.kKHR);
+    cfg.kSHR = number(k[10], cfg.kSHR);
+    cfg.kAHR = number(k[11], cfg.kAHR);
+    cfg.kSRHR_CL = number(k[12], cfg.kSRHR_CL);
+    cfg.kSKHR_CL = number(k[13], cfg.kSKHR_CL);
+    cfg.kSSHR_CL = number(k[14], cfg.kSSHR_CL);
+    cfg.kSR_SPLT_CL = number(k[15], cfg.kSR_SPLT_CL);
+    cfg.kSK_SPLT_CL = number(k[16], cfg.kSK_SPLT_CL);
+    cfg.kSS_SPLT_CL = number(k[17], cfg.kSS_SPLT_CL);
     const auto count = [](int32_t value) { return std::min(std::max<int32_t>(value, 0), MOST_ITERATIONS); };
     cfg.viterations = count(from.iterations[0]);
     cfg.piterations = count(from.iterations[1]);
@@ -386,9 +390,9 @@ static std::unique_ptr<btSoftBody> make_soft_body(mmd_anim_bullet_world &world, 
         add_bending_links(*body, settings.bending_distance, material);
     }
     // In PMX Editor these three are only for the bending links: the edges of the mesh stay rigid.
-    material->m_kLST = within(settings.stiffness[0], 0, 1, 1);
-    material->m_kAST = within(settings.stiffness[1], 0, 1, 1);
-    material->m_kVST = within(settings.stiffness[2], 0, 1, 1);
+    material->m_kLST = number(settings.stiffness[0], 1);
+    material->m_kAST = number(settings.stiffness[1], 1);
+    material->m_kVST = number(settings.stiffness[2], 1);
     if (settings.flags & MMD_ANIM_BULLET_SOFT_CLUSTERS) {
         add_clusters(*body, settings.cluster_count);
         body->m_cfg.collisions = btSoftBody::fCollision::CL_RS | btSoftBody::fCollision::CL_SS;
