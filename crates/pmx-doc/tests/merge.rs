@@ -155,6 +155,20 @@ fn without_merging_everything_is_added_side_by_side() {
 }
 
 #[test]
+fn frames_can_be_joined_by_name_alone() {
+    let mut pmx = body();
+    let source = ribbon();
+    let before = pmx.display_frames.clone();
+    let options = MergeOptions { merge_bones: false, merge_morphs: false, frames_by_name: true, ..MergeOptions::default() };
+    let report = merge::append(&mut pmx, &source, &options);
+    // Корневая кость добавленной модели встаёт в общий «Root», рамки с именем модели нет.
+    assert_eq!(pmx.display_frames[0].items, [FrameItem::Bone(0), FrameItem::Bone(2)]);
+    assert!(pmx.display_frames.iter().all(|f| f.name != "Лента"));
+    let new = source.display_frames.iter().filter(|f| before.iter().all(|have| have.name != f.name)).count();
+    assert_eq!((pmx.display_frames.len(), report.frames_added), (before.len() + new, new));
+}
+
+#[test]
 fn the_added_model_can_be_scaled_and_moved() {
     let mut source = ribbon();
     source.vertices[1].position = [1.0, 2.0, 3.0];

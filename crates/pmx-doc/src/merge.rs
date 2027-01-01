@@ -21,6 +21,8 @@ pub struct MergeOptions {
     pub merge_bones: bool,
     /// Строки морфа с тем же именем и того же вида дописываются в имеющийся морф.
     pub merge_morphs: bool,
+    /// Записи рамки дописываются в первую рамку с тем же именем, и у системных тоже: так складывал модели PMX Editor.
+    pub frames_by_name: bool,
     /// Во сколько раз увеличить добавляемую модель.
     pub scale: f32,
     /// Куда сдвинуть добавляемую модель (после увеличения).
@@ -33,7 +35,15 @@ pub struct MergeOptions {
 
 impl Default for MergeOptions {
     fn default() -> Self {
-        Self { merge_bones: true, merge_morphs: true, scale: 1.0, offset: [0.0; 3], source_dir: None, target_dir: None }
+        Self {
+            merge_bones: true,
+            merge_morphs: true,
+            frames_by_name: false,
+            scale: 1.0,
+            offset: [0.0; 3],
+            source_dir: None,
+            target_dir: None,
+        }
     }
 }
 
@@ -389,8 +399,36 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
     }
     (report.bodies, report.joints, report.soft_bodies) = (source.rigid_bodies.len(), source.joints.len(), source.soft_bodies.len());
 
-    append_frames(target, &source, &bone_map, &is_new, &morph_map, &mut report);
+    if options.frames_by_name {
+        append_frames_by_name(target, &source, &bone_map, &morph_map, &mut report);
+    } else {
+        append_frames(target, &source, &bone_map, &is_new, &morph_map, &mut report);
+    }
     report
+}
+
+/// Та же запись рамки по номерам общей модели. `None` — она никуда не ведёт.
+fn moved(item: &FrameItem, bone_map: &[i32], morph_map: &[i32]) -> Option<FrameItem> {
+    let item = match *item {
+        FrameItem::Bone(bone) => FrameItem::Bone(mapped(bone_map, bone)),
+        FrameItem::Morph(morph) => FrameItem::Morph(mapped(morph_map, morph)),
+    };
+    (!matches!(item, FrameItem::Bone(NONE) | FrameItem::Morph(NONE))).then_some(item)
+}
+
+/// Перенести рамки, как PMX Editor: каждую — в первую с тем же именем, а если такой нет — в конец.
+fn append_frames_by_name(target: &mut Pmx, source: &Pmx, bone_map: &[i32], morph_map: &[i32], report: &mut MergeReport) {
+    // Рамки самой добавляемой модели между собой не срастаются.
+    let own = target.display_frames.len();
+    for frame in &source.display_frames {
+        let items: Vec<FrameItem> = frame.items.iter().filter_map(|item| moved(item, bone_map, morph_map)).collect();
+        if let Some(same) = target.display_frames[..own].iter_mut().find(|f| f.name == frame.name) {
+            same.items.extend(items);
+        } else {
+            target.display_frames.push(DisplayFrame { items, ..frame.clone() });
+            report.frames_added += 1;
+        }
+    }
 }
 
 /// Перенести рамки. Обычная рамка срастается с одноимённой или добавляется.
@@ -398,11 +436,7 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
 /// а новые кости — в обычную рамку с именем добавленной модели (в «Root» MMD
 /// ждёт одну кость).
 fn append_frames(target: &mut Pmx, source: &Pmx, bone_map: &[i32], is_new: &[bool], morph_map: &[i32], report: &mut MergeReport) {
-    let convert = |item: &FrameItem| match *item {
-        FrameItem::Bone(bone) => FrameItem::Bone(mapped(bone_map, bone)),
-        FrameItem::Morph(morph) => FrameItem::Morph(mapped(morph_map, morph)),
-    };
-    let valid = |item: &FrameItem| !matches!(item, FrameItem::Bone(NONE) | FrameItem::Morph(NONE));
+    let convert = |item: &FrameItem| moved(item, bone_map, morph_map);
     let extend = |target: &mut Pmx, at: usize, items: Vec<FrameItem>| {
         let mut seen: HashSet<FrameItem> = target.display_frames[at].items.iter().copied().collect();
         target.display_frames[at].items.extend(items.into_iter().filter(|item| seen.insert(*item)));
@@ -415,15 +449,15 @@ fn append_frames(target: &mut Pmx, source: &Pmx, bone_map: &[i32], is_new: &[boo
                 match *item {
                     // Кость, сросшаяся с имеющейся, уже стоит в рамках основной модели.
                     FrameItem::Bone(bone) if usize::try_from(bone).ok().and_then(|b| is_new.get(b)).copied().unwrap_or(false) => {
-                        loose_bones.push(convert(item))
+                        loose_bones.extend(convert(item))
                     }
                     FrameItem::Bone(_) => {}
-                    FrameItem::Morph(_) => loose_morphs.push(convert(item)),
+                    FrameItem::Morph(_) => loose_morphs.extend(convert(item)),
                 }
             }
             continue;
         }
-        let items: Vec<FrameItem> = frame.items.iter().map(convert).filter(valid).collect();
+        let items: Vec<FrameItem> = frame.items.iter().filter_map(convert).collect();
         match target.display_frames.iter().position(|f| !f.special && f.name == frame.name) {
             Some(at) => extend(target, at, items),
             None => {
@@ -435,7 +469,6 @@ fn append_frames(target: &mut Pmx, source: &Pmx, bone_map: &[i32], is_new: &[boo
         }
     }
 
-    let loose_morphs: Vec<FrameItem> = loose_morphs.into_iter().filter(valid).collect();
     if !loose_morphs.is_empty() {
         let at = match target.display_frames.iter().position(|f| f.special && f.name == frames::EXP_NAME) {
             Some(at) => at,

@@ -13,7 +13,8 @@ pub enum VersionPolicy {
     Auto,
     /// Версия из заголовка, а если модель в неё не помещается — 2.1.
     Enough,
-    /// 2.0 с BDEF4 на месте QDEF. Остальное из 2.1 — ошибка.
+    /// 2.0, а чего в ней нет, заменяется: QDEF — на BDEF4, флип-морф — на группу, любое соединение — на обычное
+    /// с пружиной. Импульсные морфы и мягкие тела в файл не попадают.
     Flat,
 }
 
@@ -482,6 +483,47 @@ fn check_lengths(p: &Pmx) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Та же модель без всего, чего нет в 2.0.
+fn flat(p: &Pmx) -> Pmx {
+    let mut p = p.clone();
+    p.header.version = 2.0;
+    for vertex in &mut p.vertices {
+        if let Skinning::Qdef { bones, weights } = vertex.skinning {
+            vertex.skinning = Skinning::Bdef4 { bones, weights };
+        }
+    }
+    p.joints.iter_mut().for_each(|joint| joint.kind = JointKind::Spring6Dof);
+    p.soft_bodies.clear();
+    // Оригинал оставлял ссылкам на морфы прежние номера, и после выброшенных морфов они вели к чужим.
+    let mut next = 0;
+    let places: Vec<Option<i32>> = (p.morphs.iter())
+        .map(|morph| {
+            let kept = !matches!(morph.offsets, MorphOffsets::Impulse(_));
+            next += i32::from(kept);
+            kept.then_some(next - 1)
+        })
+        .collect();
+    // Ссылка никуда так и остаётся ссылкой никуда.
+    let place = |morph: &mut i32| match usize::try_from(*morph).ok().and_then(|i| places.get(i)) {
+        Some(found) => found.map(|new| *morph = new).is_some(),
+        None => true,
+    };
+    p.morphs.retain(|morph| !matches!(morph.offsets, MorphOffsets::Impulse(_)));
+    for morph in &mut p.morphs {
+        if let MorphOffsets::Group(rows) | MorphOffsets::Flip(rows) = &mut morph.offsets {
+            rows.retain_mut(|row| place(&mut row.morph));
+            morph.offsets = MorphOffsets::Group(std::mem::take(rows));
+        }
+    }
+    for frame in &mut p.display_frames {
+        frame.items.retain_mut(|item| match item {
+            FrameItem::Morph(morph) => place(morph),
+            FrameItem::Bone(_) => true,
+        });
+    }
+    p
+}
+
 pub(super) fn write(p: &Pmx, options: &WriteOptions) -> Result<Vec<u8>, WriteError> {
     if p.header.additional_uv_count > 4 {
         return Err(WriteError::BadAdditionalUvCount(p.header.additional_uv_count));
@@ -502,11 +544,7 @@ pub(super) fn write(p: &Pmx, options: &WriteOptions) -> Result<Vec<u8>, WriteErr
         VersionPolicy::Auto => p.required_version(),
         VersionPolicy::Enough => p.header.version.clamp(p.required_version(), 2.1),
         VersionPolicy::Flat => {
-            let rest = V21Features { qdef_vertices: 0, ..p.v21_features() };
-            if rest.required_version() > 2.0 {
-                return Err(WriteError::RequiresV21(rest));
-            }
-            2.0
+            return write(&flat(p), &WriteOptions { version: VersionPolicy::Keep, ..*options });
         }
     };
 
