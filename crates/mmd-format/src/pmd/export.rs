@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::pmx::*;
-use crate::text::fits_sjis;
+use crate::text::{encode_sjis, fits_sjis};
 
 const NO_BONE: u16 = 0xFFFF;
 
@@ -20,11 +20,25 @@ impl Losses {
     }
 
     fn name<const N: usize>(&mut self, text: &str, what: &str) -> FixedText<N> {
-        if !fits_sjis(text, N) {
-            self.add(&format!("{what} не помещаются в {N} байт Shift-JIS и обрезаны"));
+        let room = N - 1;
+        if !fits_sjis(text, room) {
+            self.add(&format!("{what} не помещаются в {room} байт Shift-JIS и обрезаны"));
         }
-        FixedText::new(text)
+        terminated(text)
     }
+}
+
+/// Строка с нулём в конце: без него читающая программа захватит следующее поле.
+fn terminated<const N: usize>(text: &str) -> FixedText<N> {
+    let mut field = FixedText::default();
+    let encoded = encode_sjis(text, N - 1);
+    field.0[..encoded.len()].copy_from_slice(&encoded);
+    field
+}
+
+/// Строки комментария в PMD разделены одним `\n`.
+fn comment(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 fn bone16(index: i32, count: usize) -> u16 {
@@ -33,6 +47,19 @@ fn bone16(index: i32, count: usize) -> u16 {
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Ближайшая кость, лежащая от кости `bone` точно по её закреплённой оси.
+fn along(pmx: &Pmx, bone: usize) -> Option<usize> {
+    let (from, axis) = (pmx.bones[bone].position, pmx.bones[bone].fixed_axis);
+    let length = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
+    let placed = pmx.bones.iter().enumerate().filter_map(|(i, b)| {
+        let way: [f32; 3] = std::array::from_fn(|k| b.position[k] - from[k]);
+        let far = length(way);
+        let cosine = way.iter().zip(axis).map(|(a, b)| a * b).sum::<f32>() / (far * length(axis));
+        (i != bone && cosine > 0.99999).then_some((i, far))
+    });
+    placed.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
 /// Две самые весомые кости вершины и вес первой в процентах.
@@ -49,9 +76,8 @@ fn two_bones(skinning: &Skinning, count: usize) -> ([u16; 2], u8, bool) {
         }
     }
     let dropped = list.len() > 2;
-    if dropped {
-        list.sort_by(|a, b| b.1.total_cmp(&a.1));
-    }
+    // Первой идёт кость с большим весом, как у оригинала.
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
     match list.as_slice() {
         [] => ([0, 0], 100, false),
         [(only, _)] => ([*only, *only], 100, false),
@@ -72,10 +98,11 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
         return Err("в PMD не помещается столько материалов".to_owned());
     }
     let mut losses = Losses::default();
-    let mut pmd =
-        Pmd {
-            name: losses.name(&pmx.info.name, "имя модели"), comment: losses.name(&pmx.info.comment, "комментарий"), ..Pmd::default()
-        };
+    let mut pmd = Pmd {
+        name: losses.name(&pmx.info.name, "имя модели"),
+        comment: losses.name(&comment(&pmx.info.comment), "комментарий"),
+        ..Pmd::default()
+    };
 
     pmd.vertices = pmx
         .vertices
@@ -105,7 +132,8 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                 Toon::Shared(n) => n,
                 Toon::Texture(index) if texture(index).is_empty() => 0xFF,
                 Toon::Texture(index) => {
-                    let name = file_name(texture(index)).to_owned();
+                    let whole = texture(index);
+                    let name = if fits_sjis(whole, 99) { whole } else { file_name(whole) }.to_owned();
                     let have = toons.iter().position(|t| *t == name);
                     match have.or_else(|| taken.iter().position(|t| !t)) {
                         Some(slot) => {
@@ -120,29 +148,36 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                     }
                 }
             };
-            let mut parts = Vec::new();
-            if !texture(m.texture).is_empty() {
-                parts.push(file_name(texture(m.texture)).to_owned());
-            }
-            let sphere = file_name(texture(m.sphere)).to_owned();
-            if !sphere.is_empty() {
-                match m.sphere_mode {
-                    SphereMode::Multiply | SphereMode::Add => {
-                        let wanted = if m.sphere_mode == SphereMode::Add { ".spa" } else { ".sph" };
-                        if !sphere.to_lowercase().ends_with(wanted) {
-                            losses.add("сферы, у которых расширение не .sph и не .spa, в PMD работать не будут: файл нужно переименовать");
-                        }
-                        parts.push(sphere);
+            let sphere = match m.sphere_mode {
+                SphereMode::Multiply | SphereMode::Add => texture(m.sphere),
+                _ => {
+                    if !texture(m.sphere).is_empty() {
+                        losses.add("сферы в режиме «доп. текстура» отброшены");
                     }
-                    _ => losses.add("сферы в режиме «доп. текстура» отброшены"),
+                    ""
+                }
+            };
+            if !sphere.is_empty() {
+                let wanted = if m.sphere_mode == SphereMode::Add { ".spa" } else { ".sph" };
+                if !sphere.to_lowercase().ends_with(wanted) {
+                    losses.add("сферы, у которых расширение не .sph и не .spa, в PMD работать не будут: файл нужно переименовать");
                 }
             }
-            if texture(m.texture).contains(['\\', '/']) {
+            let join = |parts: [&str; 2]| parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("*");
+            let mut images = join([texture(m.texture), sphere]);
+            // Путь с папкой MMD понимает; имя без папки остаётся, только если путь не помещается.
+            if images.contains(['\\', '/']) && !fits_sjis(&images, 19) {
                 losses.add("пути текстур сокращены до имён файлов: текстуры должны лежать рядом с моделью");
+                images = join([file_name(texture(m.texture)), file_name(sphere)]);
             }
-            let self_shadow = m.flags.contains(MaterialFlags::RECEIVE_SHADOW);
+            let self_shadow = m.flags.contains(MaterialFlags::RECEIVE_SHADOW | MaterialFlags::CAST_SHADOW);
             // Прозрачность ровно 0.98 в MMD означает «без собственной тени».
-            let alpha = if !self_shadow && m.diffuse[3] >= 0.98 { 0.98 } else { m.diffuse[3] };
+            // Двусторонним PMD считает всё, что хоть немного прозрачно, поэтому такому материалу достаётся 0.99.
+            let alpha = match m.diffuse[3] {
+                alpha if alpha >= 0.98 && !self_shadow => 0.98,
+                alpha if alpha >= 1.0 && m.flags.contains(MaterialFlags::DOUBLE_SIDED) => 0.99,
+                alpha => alpha,
+            };
             PmdMaterial {
                 diffuse: [m.diffuse[0], m.diffuse[1], m.diffuse[2]],
                 alpha,
@@ -150,20 +185,26 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
                 specular: m.specular,
                 ambient: m.ambient,
                 toon,
-                edge: u8::from(m.flags.contains(MaterialFlags::EDGE)),
+                // Контур и тень на земле в PMD — один признак.
+                edge: u8::from(m.flags.contains(MaterialFlags::EDGE) || m.flags.contains(MaterialFlags::GROUND_SHADOW)),
                 index_count: m.index_count.max(0) as u32,
-                texture: losses.name(&parts.join("*"), "имена текстур"),
+                texture: losses.name(&images, "имена текстур"),
             }
         })
         .collect();
 
     // Кости: вид в PMD один, поэтому из свойств выбирается главное.
-    let is_target = |i: usize| pmx.bones.iter().any(|b| b.flags.contains(BoneFlags::IK) && b.ik.target == i as i32);
-    let in_chain = |i: usize| pmx.bones.iter().any(|b| b.flags.contains(BoneFlags::IK) && b.ik.links.iter().any(|l| l.bone == i as i32));
-    let ik_owner = |i: usize| {
-        let of = |b: &&Bone| b.flags.contains(BoneFlags::IK) && b.ik.links.iter().any(|l| l.bone == i as i32);
-        pmx.bones.iter().position(|b| of(&b)).map_or(0, |i| i as u16)
-    };
+    // Концы и звенья IK. Кость может быть звеном одного IK и концом другого — решает последний IK.
+    let mut chained: Vec<Option<(u8, u16)>> = vec![None; bone_count];
+    for (owner, b) in pmx.bones.iter().enumerate() {
+        if !b.flags.contains(BoneFlags::IK) || bone16(b.ik.target, bone_count) == NO_BONE {
+            continue;
+        }
+        chained[b.ik.target as usize] = Some((6, 0));
+        for link in b.ik.links.iter().filter(|l| bone16(l.bone, bone_count) != NO_BONE) {
+            chained[link.bone as usize] = Some((4, owner as u16));
+        }
+    }
     pmd.bones = pmx
         .bones
         .iter()
@@ -179,28 +220,30 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
             let mut ik_parent = 0;
             let kind = if b.flags.contains(BoneFlags::IK) {
                 2
-            } else if b.flags.contains(BoneFlags::FIXED_AXIS) {
-                8
             } else if b.flags.contains(BoneFlags::INHERIT_ROTATION) && bone16(b.inherit_parent, bone_count) != NO_BONE {
                 let source = bone16(b.inherit_parent, bone_count);
-                if b.inherit_ratio == 1.0 {
+                if b.inherit_ratio == 1.0 && (b.layer != 0 || b.flags.contains(BoneFlags::VISIBLE)) {
                     ik_parent = source;
                     5
-                } else if (0.0..=655.0).contains(&b.inherit_ratio) {
+                } else if b.inherit_ratio.abs() <= 327.0 {
                     tail = source;
-                    ik_parent = (b.inherit_ratio * 100.0).round() as u16;
+                    ik_parent = (b.inherit_ratio * 100.0).round() as i16 as u16;
                     9
                 } else {
-                    losses.add("наследование с отрицательным коэффициентом отброшено");
+                    losses.add("наследование с коэффициентом больше 327 отброшено");
                     0
                 }
-            } else if is_target(i) {
-                6
+            } else if b.flags.contains(BoneFlags::FIXED_AXIS) {
+                // Ось в PMD — направление на кость хвоста. Если хвост не кость, им становится та, на которую смотрит ось.
+                if !b.flags.contains(BoneFlags::TAIL_IS_BONE) {
+                    tail = along(pmx, i).map_or(0, |t| t as u16);
+                }
+                8
+            } else if let Some((kind, owner)) = chained[i] {
+                ik_parent = owner;
+                kind
             } else if !b.flags.contains(BoneFlags::VISIBLE) {
                 7
-            } else if in_chain(i) {
-                ik_parent = ik_owner(i);
-                4
             } else if b.flags.contains(BoneFlags::MOVABLE) {
                 1
             } else {
@@ -266,12 +309,7 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
         for (_, morph, offsets) in &kept {
             pmd.morphs.push(PmdMorph {
                 name: losses.name(&morph.name, "имена морфов"),
-                category: match morph.panel {
-                    MorphPanel::Eyebrow => 1,
-                    MorphPanel::Eye => 2,
-                    MorphPanel::Mouth => 3,
-                    _ => 4,
-                },
+                category: morph.panel.to_byte().min(4),
                 offsets: offsets.iter().filter_map(|o| Some((*row_of.get(&o.vertex)?, o.offset))).collect(),
             });
         }
@@ -297,9 +335,9 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
             losses.add("рамки сверх 255 отброшены");
             continue;
         }
-        // Имя рамки в PMD заканчивается переводом строки.
+        // Имя рамки в PMD заканчивается переводом строки, английское — нет.
         pmd.frame_names.push(losses.name(&format!("{}\n", frame.name), "имена рамок"));
-        frames_en.push(FixedText::new(&format!("{}\n", frame.name_en)));
+        frames_en.push(terminated(&frame.name_en));
         let number = pmd.frame_names.len() as u8;
         for item in &frame.items {
             if let FrameItem::Bone(index) = item
@@ -311,10 +349,10 @@ pub fn from_pmx(pmx: &Pmx) -> Result<(Pmd, Vec<String>), String> {
     }
 
     let english = PmdEnglish {
-        name: FixedText::new(&pmx.info.name_en),
-        comment: FixedText::new(&pmx.info.comment_en),
-        bone_names: pmx.bones.iter().map(|b| FixedText::new(&b.name_en)).collect(),
-        morph_names: kept.iter().map(|(_, m, _)| FixedText::new(&m.name_en)).collect(),
+        name: terminated(&pmx.info.name_en),
+        comment: terminated(&comment(&pmx.info.comment_en)),
+        bone_names: pmx.bones.iter().map(|b| terminated(&b.name_en)).collect(),
+        morph_names: kept.iter().map(|(_, m, _)| terminated(&m.name_en)).collect(),
         frame_names: frames_en,
     };
     let bodies = pmx

@@ -49,6 +49,11 @@ impl Textures {
     }
 }
 
+/// Строки комментария в PMD разделены одним `\n`, в PMX — `\r\n`.
+fn comment(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 fn bone_ref(index: u16, count: usize) -> i32 {
     if (index as usize) < count { index as i32 } else { NONE }
 }
@@ -156,7 +161,8 @@ fn bone(pmd: &Pmd, index: usize, has_ik_entry: bool) -> Bone {
             flags.set(BoneFlags::VISIBLE, false);
             out.tail_bone = NONE;
             out.inherit_parent = bone_ref(b.tail, count);
-            out.inherit_ratio = b.ik_parent as f32 / 100.0;
+            // Доля со знаком: у PMX Editor это 16-битное число со знаком.
+            out.inherit_ratio = b.ik_parent as i16 as f32 / 100.0;
         }
         _ => {}
     }
@@ -180,8 +186,8 @@ pub fn to_pmx(pmd: &Pmd) -> (Pmx, Vec<String>) {
     let info = ModelInfo {
         name: pmd.name.text(),
         name_en: english.map(|e| e.name.text()).unwrap_or_default(),
-        comment: pmd.comment.text(),
-        comment_en: english.map(|e| e.comment.text()).unwrap_or_default(),
+        comment: comment(&pmd.comment.text()),
+        comment_en: english.map(|e| comment(&e.comment.text())).unwrap_or_default(),
     };
     let mut pmx = Pmx { info, ..Pmx::default() };
 
@@ -194,6 +200,9 @@ pub fn to_pmx(pmd: &Pmd) -> (Pmx, Vec<String>) {
                 Skinning::Bdef1 { bone: bones[0] }
             } else if v.weight == 0 {
                 Skinning::Bdef1 { bone: bones[1] }
+            } else if v.weight < 50 {
+                // Первой оригинал ставит кость с большим весом.
+                Skinning::Bdef2 { bones: [bones[1], bones[0]], weight: (100 - v.weight) as f32 / 100.0 }
             } else {
                 Skinning::Bdef2 { bones, weight: v.weight as f32 / 100.0 }
             };

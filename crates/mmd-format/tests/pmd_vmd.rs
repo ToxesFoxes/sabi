@@ -196,12 +196,12 @@ fn pmd_converts_to_pmx_the_way_pmx_editor_does() {
     let pmd = sample_pmd();
     let (pmx, notes) = to_pmx(&pmd);
     assert_eq!((pmx.info.name.as_str(), pmx.info.name_en.as_str()), ("テストモデル", "Test model"));
-    assert_eq!(pmx.info.comment, "строка 1\nстрока 2");
+    assert_eq!(pmx.info.comment, "строка 1\r\nстрока 2", "строки PMX разделены двумя знаками");
 
-    // Вершины: вес 100 и 0 — одна кость; иначе две кости и вес в долях.
+    // Вершины: вес 100 и 0 — одна кость; иначе две кости, первой — с большим весом.
     assert_eq!(pmx.vertices[0].skinning, Skinning::Bdef1 { bone: 1 });
     assert_eq!(pmx.vertices[1].skinning, Skinning::Bdef1 { bone: 2 });
-    assert_eq!(pmx.vertices[2].skinning, Skinning::Bdef2 { bones: [1, 2], weight: 0.3 });
+    assert_eq!(pmx.vertices[2].skinning, Skinning::Bdef2 { bones: [2, 1], weight: 0.7 });
     assert_eq!(pmx.vertices[3].skinning, Skinning::Bdef1 { bone: 2 }, "две одинаковые кости — это одна кость");
     assert_eq!((pmx.vertices[0].edge_scale, pmx.vertices[1].edge_scale), (1.0, 0.0));
     assert_eq!(pmx.faces, vec![0, 1, 2, 1, 2, 3]);
