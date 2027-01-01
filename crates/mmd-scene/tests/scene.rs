@@ -315,6 +315,24 @@ fn a_bone_follows_another_bone_of_its_model() {
     }
 }
 
+/// Кость, привязанная к волосам той же модели, падает вместе с ними.
+#[test]
+fn a_bone_follows_hair_led_by_physics() {
+    let mut pmx = asset().pmx.clone();
+    pmx.bones.push(bone("飾り", 0, [0.0, 16.0, 0.0], MOVABLE));
+    let mut s = Studio::new();
+    let id = s.add_model(Asset::new("C:/нет/а.pmx".into(), pmx));
+    s.model_mut().unwrap().now.show.parents[1] = Outer::Bone(BoneRef { model: id, bone: 3 });
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::OnOff, Staging::Jump);
+    for _ in 0..30 {
+        stage.update(&s.project, PhysicsMode::OnOff, Staging::Advance(1.0 / 60.0));
+    }
+    let [hair, held] = [3, 4].map(|b| stage.pose(id).unwrap().global[b].w_axis.y);
+    // Тела двигаются после костей, поэтому за ними идут с отставанием на шаг, как и в MMD.
+    assert!(hair < 2.0 && (held - hair).abs() < 1.0, "{hair} {held}");
+}
+
 /// Место кости относительно выбранного родителя записывается, а сам родитель остаётся прежним.
 #[test]
 fn a_seat_is_registered_without_its_parent() {
