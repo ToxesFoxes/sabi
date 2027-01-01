@@ -193,6 +193,7 @@ impl App {
 
     fn display_ui(&mut self, ctx: &egui::Context) {
         self.old_shadow_ui(ctx);
+        self.old_mip_ui(ctx);
         if !self.dialogs.display {
             return;
         }

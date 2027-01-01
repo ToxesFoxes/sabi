@@ -188,9 +188,11 @@ fn round_wire(pen: &mut Pen, (radius, half): (f32, f32), across: usize, along: u
     const AROUND: usize = 32;
     let place = |(ring, lift): (f32, f32), turn: f32| ball(radius, 0.0, ring, turn) + Vec3::Y * lift;
     // Кольца поперёк оси и дуги вдоль неё.
-    for ring in rings(half, across) {
+    // Кольца стоят через равные высоты, а не углы: у полюсов они реже.
+    for (ring, lift) in rings(half, across) {
+        let ring = (1.0 - 2.0 * ring).acos() / std::f32::consts::PI;
         for i in 0..AROUND {
-            pen.put(&[i, i + 1].map(|i| place(ring, i as f32 / AROUND as f32)));
+            pen.put(&[i, i + 1].map(|i| place((ring, lift), i as f32 / AROUND as f32)));
         }
     }
     for turn in 0..along {
@@ -392,6 +394,30 @@ mod tests {
                 assert!(normal.dot(a + b + c) >= -1e-4, "{shape:?}: {a} {b} {c}");
             }
         }
+    }
+
+    #[test]
+    fn rings_of_round_wires_stand_at_equal_heights() {
+        // Концы отрезка на одной высоте бывают только у колец.
+        let heights = |lines: &[LineVertex]| -> Vec<f32> {
+            let mut found: Vec<f32> = lines
+                .chunks(2)
+                .filter(|l| (l[0].position[1] - l[1].position[1]).abs() < 1e-6)
+                .map(|l| (l[0].position[1] * 1000.0).round() / 1000.0 + 0.0)
+                .collect();
+            found.sort_by(f32::total_cmp);
+            found.dedup();
+            found
+        };
+        let wire = |shape, size| {
+            let body = RigidBody { shape, size, ..RigidBody::default() };
+            heights(&Shapes::new(&[body], &[], (&[], &[]), &STYLE).wires)
+        };
+        assert_eq!(wire(BodyShape::Sphere, [4.0, 0.0, 0.0]), [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(wire(BodyShape::Capsule, [4.0, 20.0, 0.0]), [-14.0, -13.0, -12.0, -11.0, -10.0, 10.0, 11.0, 12.0, 13.0, 14.0]);
+        let mut anchor = Volumes::default();
+        anchor.add(Volume::Ball(Vec3::ZERO, 4.0), RED, [0.0; 3]);
+        assert_eq!(heights(&anchor.lines), [-4.0, -2.0, 0.0, 2.0, 4.0]);
     }
 
     #[test]

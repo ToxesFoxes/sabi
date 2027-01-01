@@ -135,6 +135,8 @@ Your version is shown in Help → About.
 - Legacy look: outlines get thicker as the camera comes closer and are also drawn in the weight, UV and coloured wire modes.
 - Legacy look: changes of the display settings last until the program closes; "Save" keeps them for the next start together with bones, bodies, joints, grid, outline, perspective and "Front". "Open" and "Save as" use the `.vdt` files of PMX Editor, and its `_data/ViewSetting/_PmxView.vdt` next to the program is read at the start.
 - Legacy look: turning effects on makes the light brighter and turning them off brings the usual colour back, as in PMX Editor.
+- Legacy look: in the display settings numbers act on Enter with the limits of PMX Editor, a right click on a caption brings the usual number back, smoothing offers every sample count of the video card, and "Reset all" asks first. Without perspective the field of view is closed and the far limit follows "Z range".
+- Legacy look: rings of round bodies and anchors stand at equal heights, "Bone weight" keeps vertices bound with zero weight, and colours of anchors are read from `_data/ListItemColor/Anchor.txt` next to the program.
 
 ## 0.6.0 — 2026-12-28
 

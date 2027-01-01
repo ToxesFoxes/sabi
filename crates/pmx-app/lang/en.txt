@@ -3325,8 +3325,6 @@ V:Вершина = V:Vertex
 Ткань : Падение = Cloth : Falling
 Верёвка : Мягкий = Rope : Soft
 Верёвка : Твёрдый = Rope : Hard
-Mip-текстуры включены = Mip textures are on
-Mip-текстуры выключены = Mip textures are off
 W=1.0 фикс = Fix W=1.0
 Без веса = No weight
 Ближняя граница = Near limit
@@ -4323,3 +4321,6 @@ Shift+: Выб кость = Shift+: Pick bone
 {} не удалось загрузить.\n\n{} = Could not load {}.\n\n{}
 Нет вершины или материала. = There are no vertices or materials.
 Файлы настроек = Settings files
+Mip-текстуры и анизотропная фильтрация включаются. = Turning mipmapping and anisotropic filtering ON.
+Mip-текстуры и анизотропная фильтрация выключаются. = Turning mipmapping and anisotropic filtering OFF.
+Сбросить настройки отображения? = Reset the display settings?

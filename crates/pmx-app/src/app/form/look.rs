@@ -1,6 +1,8 @@
 //! «Параметры отображения» и «Управление выделением» прежнего вида.
 
 use super::tool::{drop_menu, tool};
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::app::handle::HandleMode;
 use crate::app::legacy::menu_row;
@@ -10,11 +12,38 @@ use crate::settings::{Display, OldMode, OldShadow};
 /// Стороны карты теней, из которых выбирают.
 const SHADOW_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
+/// Меню «Файл» окна «Параметры отображения»; пустая строка — черта.
+const MENU: [&str; 8] = ["Открыть|O", "", "Сохранить как…|A", "Сохранить|S", "", "Сбросить всё|I", "", "Изменить Mip-текстуру|M"];
+
 /// Что окна помнят между кадрами.
 #[derive(Default)]
 pub(in crate::app) struct Look {
     page: usize,
     shadow: bool,
+    /// Набранное в полях окна, но ещё не принятое клавишей Enter.
+    drafts: Drafts,
+}
+
+#[derive(Default)]
+struct Drafts(BTreeMap<String, Draft>);
+
+impl Drafts {
+    /// Поле с числом. Как в PMX Editor, действует только Enter.
+    fn num(&mut self, f: &mut Form<'_>, name: &str, at: (f32, f32, f32), text: &str) -> Option<f32> {
+        let typed = f.waiting(name, at, text, self.0.entry(name.to_owned()).or_default())?;
+        parsed(&typed)
+    }
+
+    /// Забыть набранное, даже если поле ещё под клавишами. Возвращает то, что в нём было.
+    fn forget(&mut self, f: &Form<'_>, name: &str) -> Option<f32> {
+        let id = sabi_ui::classic::own(f.c.ui.ctx(), ("поле", name));
+        f.c.ui.data_mut(|d| d.remove::<String>(id));
+        parsed(&self.0.remove(name)??.text)
+    }
+}
+
+fn parsed(text: &str) -> Option<f32> {
+    text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
 }
 
 impl App {
@@ -27,10 +56,7 @@ impl App {
             f.menus(239.0, |ui| {
                 drop_menu(ui, "Файл|F", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (n, label) in ["Открыть|O", "Сохранить как…|A", "Сохранить|S", "", "Сбросить всё|I", "", "Изменить Mip-текстуру|M"]
-                        .into_iter()
-                        .enumerate()
-                    {
+                    for (n, label) in MENU.into_iter().enumerate() {
                         if label.is_empty() {
                             ui.separator();
                         } else if menu_row(ui, label, "", None, true).clicked() {
@@ -46,7 +72,7 @@ impl App {
                 0 => self.display_first(f, &mut next),
                 1 => self.display_second(f, &mut next),
                 2 => self.display_third(f, &mut next),
-                _ => display_fourth(f, &mut next),
+                _ => display_fourth(f, &mut next, &mut self.form.look.drafts),
             }
         });
         self.form.look.page = page;
@@ -136,13 +162,24 @@ impl App {
         }
     }
 
-    /// «Сбросить всё».
+    /// «Сбросить всё»: как будто открыли файл, в котором ничего нет. «Параметры тени» остаются.
     pub(in crate::app) fn reset_look(&mut self) {
-        *self.settings.show_mut() = Display::classic();
-        (self.show_bones, self.show_bodies, self.show_joints) = (true, false, false);
-        (self.show_grid, self.show_edges) = (true, true);
-        self.vertex_tools.facing_only = false;
-        self.camera.set_flat_classic(false, self.settings.show().fov);
+        self.put_look("<ViewSettingData>");
+    }
+
+    /// Окошко о смене Mip-текстур: оно видно, пока текстуры готовятся заново, и закрывается само.
+    pub(in crate::app) fn old_mip_ui(&mut self, ctx: &egui::Context) {
+        let Some(frames) = self.old.mip_wait else { return };
+        let text = if self.old.mipmaps {
+            t!("Mip-текстуры и анизотропная фильтрация выключаются.")
+        } else {
+            t!("Mip-текстуры и анизотропная фильтрация включаются.")
+        };
+        super::tool::status(ctx, text, 344.0);
+        ctx.set_cursor_icon(egui::CursorIcon::Wait);
+        self.old.mip_wait = (frames == 0).then_some(1);
+        self.old.mipmaps ^= frames > 0;
+        ctx.request_repaint();
     }
 
     /// Открытая страница окна «Параметры отображения».
@@ -161,19 +198,19 @@ impl App {
                     self.open_look_file(&path);
                 }
             }
-            1 => {
+            2 => {
                 if let Some(path) = dialog().save_file() {
                     self.write_look(&path, &self.look_text());
                 }
             }
-            2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| {
+            3 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| {
                 match &mut a.second_view {
                     // У добавочного окна стандартный показ свой, а файл настроек — у главного.
                     Some(second) => second.store = true,
                     None => a.keep_look(),
                 }
             }),
-            4 => self.reset_look(),
+            5 => self.confirm(t!("Сбросить настройки отображения?"), ctx, |a, _| a.reset_look()),
             _ => self.toggle_mipmaps(),
         }
     }
@@ -206,7 +243,9 @@ impl App {
             if let Some(v) = f.track(&name, (50.0, y + 3.0, 101.0, 18.0), d.light[n], (-1.0, 1.0)) {
                 d.light[n] = (v * 100.0).round() / 100.0;
             }
-            if let Some(v) = f.num(&name, 157.0, y, 47.0, d.light[n]) {
+            // За пределами ползунка число не принимается, а лишние знаки отбрасываются.
+            let typed = self.form.look.drafts.num(f, &name, (157.0, y, 47.0), &format!("{:.2}", d.light[n]));
+            if let Some(v) = typed.map(|v| (v * 100.0).trunc() / 100.0).filter(|v| v.abs() <= 1.0) {
                 d.light[n] = v;
             }
         }
@@ -232,31 +271,50 @@ impl App {
     fn display_second(&mut self, f: &mut Form<'_>, d: &mut Display) {
         f.group(11.0, 56.0, 210.0, 104.0, t!("Перспектива"));
         let flat = self.camera.is_flat();
-        if f.toggle(24.0, 74.0, 44.0, 22.0, t!("Выкл"), flat) {
-            self.toggle_flat();
-        }
+        let turn = f.toggle(24.0, 74.0, 44.0, 22.0, t!("Выкл"), flat);
         if f.check(70.0, 77.0, 95.0, t!("Диапазон Z"), d.old.auto_depth) {
             d.old.auto_depth ^= true;
         }
-        if f.press(166.0, 71.0, 52.0, 23.0, t!("Сброс")) {
-            let usual = Display::classic();
-            (d.fov, d.old.depth) = (usual.fov, usual.old.depth);
+        let (fov_name, near, far) = (t!("Угол обзора"), t!("Ближняя граница"), t!("Дальняя граница"));
+        let usual = Display::classic();
+        let (mut fov, mut depth) = (None, [None; 2]);
+        let drafts = &mut self.form.look.drafts;
+        // Без перспективы угол обзора ни при чём.
+        f.when(!flat, |f| {
+            if f.press(166.0, 71.0, 52.0, 23.0, t!("Сброс")) {
+                (fov, depth) = (Some(usual.fov), usual.old.depth.map(Some));
+            }
+            if f.reset_label(23.0, 108.0, 53.0, t!("Угол обз:")) {
+                fov = Some(usual.fov);
+            }
+            fov = f.track(fov_name, (76.0, 106.0, 99.0, 19.0), d.fov, (1.0, 180.0)).map(f32::round).or(fov);
+            fov = drafts.num(f, fov_name, (175.0, 105.0, 40.0), &number(d.fov)).or(fov);
+        });
+        if f.reset_label(28.0, 136.0, 50.0, t!("Диап. Z:")) {
+            depth = usual.old.depth.map(Some);
+            if flat && d.old.auto_depth {
+                depth[1] = Some(usual.old.depth[1] * 0.01);
+            }
         }
-        f.label(23.0, 108.0, 53.0, t!("Угол обз:"));
-        let name = t!("Угол обзора");
-        if let Some(v) = f.track(name, (76.0, 106.0, 99.0, 19.0), d.fov, (1.0, 180.0)) {
-            d.fov = v.round();
-        }
-        if let Some(v) = f.num(name, 175.0, 105.0, 40.0, d.fov) {
-            d.fov = v.clamp(1.0, 180.0);
-        }
-        f.label(28.0, 136.0, 50.0, t!("Диап. Z:"));
-        if let Some(v) = f.num(t!("Ближняя граница"), 78.0, 133.0, 55.0, d.old.depth[0]) {
-            d.old.depth[0] = v.clamp(0.001, d.old.depth[1] * 0.99);
-        }
+        depth[0] = drafts.num(f, near, (78.0, 133.0, 55.0), &number(d.old.depth[0])).or(depth[0]);
         f.label(139.0, 136.0, 11.0, "-");
-        if let Some(v) = f.num(t!("Дальняя граница"), 152.0, 133.0, 63.0, d.old.depth[1]) {
-            d.old.depth[1] = v.max(d.old.depth[0] * 1.01);
+        depth[1] = drafts.num(f, far, (152.0, 133.0, 63.0), &number(d.old.depth[1])).or(depth[1]);
+        let set = fov.is_some() || depth != [None; 2];
+        if set || turn {
+            // Все три поля читаются разом: вступает в силу и то, что набрано в соседних.
+            let left = [fov_name, near, far].map(|name| drafts.forget(f, name));
+            (fov, depth) = (fov.or(left[0]), [depth[0].or(left[1]), depth[1].or(left[2])]);
+            d.fov = fov.filter(|v| *v > 0.0).unwrap_or(d.fov);
+            d.old.depth = [0, 1].map(|n| depth[n].unwrap_or(d.old.depth[n]));
+        }
+        if set {
+            self.old.side_depth = None;
+        }
+        if turn {
+            // Дальняя граница меняется вместе с перспективой: остальное в `d` тоже нужно уже сейчас.
+            *self.settings.show_mut() = *d;
+            self.toggle_flat();
+            *d = *self.settings.show();
         }
         f.group(11.0, 168.0, 210.0, 128.0, t!("Режим отображения"));
         for (x, y, w, title, mode) in [
@@ -289,8 +347,8 @@ impl App {
         if let Some(v) = f.track(name, (71.0, 325.0, 99.0, 19.0), d.edge_scale, (0.0, 10.0)) {
             d.edge_scale = (v * 10.0).round() / 10.0;
         }
-        if let Some(v) = f.num(name, 176.0, 325.0, 37.0, d.edge_scale) {
-            d.edge_scale = v.max(0.0);
+        if let Some(v) = self.form.look.drafts.num(f, name, (176.0, 325.0, 37.0), &rounded(d.edge_scale, 2, 6)) {
+            d.edge_scale = v;
         }
     }
 
@@ -300,9 +358,12 @@ impl App {
             d.old.shaded ^= true;
         }
         f.group(131.0, 59.0, 91.0, 40.0, t!("Сглаживание"));
-        let levels = ["None", "4x"].map(str::to_owned);
-        if let Some(n) = f.combo(t!("Сглаживание"), 146.0, 74.0, 63.0, &levels, Some(usize::from(d.old.smooth))) {
-            d.old.smooth = n == 1;
+        let counts = self.sample_counts();
+        let levels: Vec<String> = counts.iter().map(|n| if *n > 1 { format!("x{n}") } else { t!("Откл").to_owned() }).collect();
+        let place = |n: u32| counts.iter().position(|c| *c == n);
+        let now = if d.old.smooth { place(d.old.samples).or(place(pmx_render::SAMPLES)) } else { Some(0) };
+        if let Some(n) = f.combo(t!("Сглаживание"), 146.0, 74.0, 63.0, &levels, now) {
+            (d.old.smooth, d.old.samples) = (counts[n] > 1, counts[n].max(2));
         }
         f.group(12.0, 107.0, 210.0, 45.0, t!("Оси и сетка"));
         if f.check(27.0, 126.0, 52.0, t!("Вкл"), self.show_grid) {
@@ -311,9 +372,13 @@ impl App {
         if f.check(81.0, 126.0, 42.0, t!("За"), d.old.grid_behind) {
             d.old.grid_behind ^= true;
         }
-        f.label(123.0, 128.0, 65.0, t!("Лин(0.5～)"));
-        if let Some(v) = f.num(t!("Шаг сетки"), 188.0, 125.0, 28.0, d.old.grid_step) {
-            d.old.grid_step = v.clamp(0.5, 50.0);
+        let (drafts, name) = (&mut self.form.look.drafts, t!("Шаг сетки"));
+        if f.reset_label(123.0, 128.0, 65.0, t!("Лин(0.5～)")) {
+            drafts.forget(f, name);
+            d.old.grid_step = 5.0;
+        }
+        if let Some(v) = drafts.num(f, name, (188.0, 125.0, 28.0), &rounded(d.old.grid_step, 1, 6)).filter(|v| *v >= 0.5) {
+            d.old.grid_step = v;
         }
         f.group(12.0, 158.0, 210.0, 70.0, t!("Тун-шейдер"));
         for (n, (x, title)) in [(25.0, t!("Выкл")), (103.0, t!("Тип 1")), (163.0, t!("Тип 2"))].into_iter().enumerate() {
@@ -423,31 +488,42 @@ impl App {
     }
 }
 
-fn display_fourth(f: &mut Form<'_>, d: &mut Display) {
+fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     f.group(12.0, 53.0, 211.0, 106.0, t!("Вершины и Нормали"));
-    f.label(17.0, 75.0, 58.0, t!("Размер:"));
-    if let Some(v) = f.num(t!("Размер точек"), 78.0, 72.0, 37.0, d.dot_size) {
-        d.dot_size = v.clamp(0.1, 100.0);
-        d.mark_size = d.dot_size;
+    // Подпись, по правой кнопке на которой возвращается `usual`, и само поле.
+    let mut field = |f: &mut Form<'_>, (x, y, w): (f32, f32, f32), title: &str, name: &str, at: (f32, f32), text: &str, usual: f32| {
+        let back = f.reset_label(x, y, w, title);
+        if back {
+            drafts.forget(f, name);
+        }
+        drafts.num(f, name, (at.0, at.1, 37.0), text).or(back.then_some(usual))
+    };
+    let text = rounded(d.dot_size, 1, 6);
+    if let Some(v) = field(f, (17.0, 75.0, 58.0), t!("Размер:"), t!("Размер точек"), (78.0, 72.0), &text, 5.0) {
+        (d.dot_size, d.mark_size) = (v, v);
     }
-    f.label(122.0, 75.0, 52.0, t!("Длина:"));
-    if let Some(v) = f.num(t!("Длина нормалей"), 176.0, 72.0, 37.0, d.normal_length) {
+    let text = rounded(d.normal_length, 1, 6);
+    if let Some(v) = field(f, (122.0, 75.0, 52.0), t!("Длина:"), t!("Длина нормалей"), (176.0, 72.0), &text, 0.2) {
         d.normal_length = v;
     }
     f.group(12.0, 165.0, 211.0, 110.0, t!("Каркас и Привязки"));
-    f.label(117.0, 188.0, 55.0, t!("Ось:"));
-    if let Some(v) = f.num(t!("Длина осей каркаса"), 178.0, 185.0, 37.0, d.old.body_axes) {
-        d.old.body_axes = v.max(0.0);
-    }
-    f.label(116.0, 217.0, 62.0, t!("Привязки:"));
-    if let Some(v) = f.num(t!("Размер привязок"), 178.0, 214.0, 37.0, d.old.joint_size) {
-        d.old.joint_size = v.max(0.0);
+    let text = rounded(d.old.joint_size, 1, 6);
+    if let Some(v) = field(f, (116.0, 217.0, 62.0), t!("Привязки:"), t!("Размер привязок"), (178.0, 214.0), &text, 0.3)
+    {
+        d.old.joint_size = v;
     }
     f.group(12.0, 281.0, 211.0, 80.0, t!("Другое"));
-    f.label(25.0, 333.0, 45.0, t!("Прозр:"));
-    if let Some(v) = f.num(t!("Непрозрачность выбранных полигонов"), 72.0, 330.0, 37.0, (d.old.face_alpha * 100.0).round() / 100.0)
-    {
-        d.old.face_alpha = v.clamp(0.0, 1.0);
+    let (text, name) = (format!("{:.2}", d.old.face_alpha), t!("Непрозрачность выбранных полигонов"));
+    if let Some(v) = field(f, (25.0, 333.0, 45.0), t!("Прозр:"), name, (72.0, 330.0), &text, 0.92) {
+        d.old.face_alpha = (v.clamp(0.0, 1.0) * 255.0).trunc() / 255.0;
+    }
+    // «Ось» по ошибке PMX Editor возвращает размер привязок, а не длину осей.
+    if f.reset_label(117.0, 188.0, 55.0, t!("Ось:")) {
+        d.old.joint_size = 0.3;
+        drafts.forget(f, t!("Размер привязок"));
+    }
+    if let Some(v) = drafts.num(f, t!("Длина осей каркаса"), (178.0, 185.0, 37.0), &number(d.old.body_axes)) {
+        d.old.body_axes = v;
     }
     let old = &mut d.old;
     let [body, moving, _, chosen_body] = &mut old.body_colors;

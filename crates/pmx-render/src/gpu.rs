@@ -2065,7 +2065,7 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         let on = |flag| f32::from(u8::from(flag));
         let mut thick = settings.edge_scale;
         if camera.is_flat() {
-            eye = camera.target + (eye - camera.target) / Camera::flat_scale(c.fov.max(1.0));
+            eye = camera.target + (eye - camera.target) / Camera::flat_scale(c.fov.max(0.01));
         } else {
             thick *= camera.fov_y.to_degrees() / 25.0;
         }

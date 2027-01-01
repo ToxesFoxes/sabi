@@ -1256,7 +1256,9 @@ fn display_files_of_pmx_editor_are_read_and_written() {
     }
     assert!(app.put_look(&text));
     assert_eq!(app.look_text(), text);
-    // Чего в файле нет, то обычное.
+    // Чего в файле нет, то обычное. Вернувшуюся перспективу PMX Editor считает переключённой кнопкой: граница ещё в сто раз дальше.
+    assert!(app.put_look("<ViewSettingData></ViewSettingData>"));
+    assert!(app.look_text().contains("<ZFar>10000000</ZFar>") && app.look_text().contains("<PerseOff>false</PerseOff>"));
     assert!(app.put_look("<ViewSettingData></ViewSettingData>"));
     assert!(app.look_text().contains("<ZFar>100000</ZFar>") && app.look_text().contains("<PerseOff>false</PerseOff>"));
     assert!(!app.put_look("<Другое/>"));

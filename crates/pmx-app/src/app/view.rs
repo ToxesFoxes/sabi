@@ -427,8 +427,10 @@ impl App {
         let pmx = model.doc.pmx();
         let pickable = self.old_visible_vertices();
         let show = *self.settings.show();
-        let front =
-            key.front.as_ref().map(|(view, by_face)| view.front_vertices(&positions, &model.solid_triangles(), *by_face, show.old.depth));
+        let front = key
+            .front
+            .as_ref()
+            .map(|(view, by_face)| view.front_vertices(&positions, &model.solid_triangles(), *by_face, self.camera.reach()));
         if legacy && morph.is_none() {
             let shown = |i: usize| pickable[i] && front.as_ref().is_none_or(|f| f[i]);
             let (dots, normals) = self.old_points(&key, &positions, &normals, shown);
@@ -899,11 +901,12 @@ impl App {
             if !self.legacy() {
                 self.camera.set_fov(self.settings.show().fov.to_radians());
             } else if !self.camera.is_flat() {
-                self.camera.fov_y = self.settings.show().fov.to_radians();
+                // Набрать можно любой угол, а показать — только такой.
+                self.camera.fov_y = self.settings.show().fov.clamp(0.01, 179.9).to_radians();
             }
         }
         let legacy = self.legacy();
-        self.camera.depth = legacy.then(|| self.settings.show().old.depth);
+        (self.camera.depth, self.camera.shown_fov) = (legacy.then(|| self.old_depth(pane)), self.settings.show().fov);
         let view = PickView::new(&self.camera, rect.width(), rect.height());
         let primary = egui::PointerButton::Primary;
         // Модель плагина, за которую взялись мышью, забирает мышь себе.

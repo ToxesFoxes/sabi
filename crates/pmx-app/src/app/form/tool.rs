@@ -110,7 +110,11 @@ pub(super) fn widen(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &m
 /// Окошко «Состояние» с одной строкой, пока идёт долгая работа.
 pub(super) fn status(ctx: &egui::Context, text: &str, width: f32) {
     let mut open = true;
-    tool(ctx, t!("Состояние"), vec2(width, 56.0), &mut open, |f| f.label(59.0, 28.0, width - 60.0, text));
+    tool(ctx, t!("Состояние"), vec2(width, 56.0), &mut open, |f| {
+        f.label(59.0, 28.0, width - 60.0, text);
+        let line = f.c.ui.interact(f.at(59.0, 28.0, width - 60.0, 13.0), f.c.ui.scope_id().with("строка"), egui::Sense::hover());
+        line.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    });
 }
 
 /// Рамка окна без отступов: поля стоят от самого края.
@@ -376,6 +380,15 @@ impl Form<'_> {
     pub(super) fn track(&mut self, name: &str, (x, y, w, h): (f32, f32, f32, f32), value: f32, range: (f32, f32)) -> Option<f32> {
         let rect = self.at(x, y, w, h);
         self.c.slider(name, rect, value, range, 0, self.on).1
+    }
+
+    /// Подпись поля: правая кнопка на ней возвращает обычное значение.
+    pub(super) fn reset_label(&mut self, x: f32, y: f32, w: f32, text: &str) -> bool {
+        self.label(x, y, w, text);
+        let id = self.c.ui.scope_id().with(("подпись", x as i32, y as i32));
+        let response = self.c.ui.interact(self.at(x, y, w, 13.0), id, egui::Sense::CLICK);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, self.on, text));
+        self.on && response.contains_pointer() && self.c.ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
     }
 
     /// Полоса хода работы, доля от нуля до единицы.

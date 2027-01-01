@@ -3,7 +3,7 @@
 use pmx_doc::anchors::{Guide, Mode, Shape};
 use pmx_doc::ops::bone_kind;
 
-use super::super::anchors::{ANCHOR_MENU, Act, BONE_MENU, Item, MENU, Node, mask, mask_mut, mode_color};
+use super::super::anchors::{ANCHOR_MENU, Act, BONE_MENU, Item, MENU, Node, mask, mask_mut, mode_color, shade};
 use super::super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, word};
 use super::tool::{stretch, tool};
 use super::*;
@@ -137,7 +137,7 @@ impl App {
                     text: format!("{kind}{} [{}] {guide} {off}", a.name, mode_sign(a.mode)),
                     full: !under[n].is_empty(),
                     ticked: a.visible,
-                    icon: if own.colored { paint_of(a.color) } else { Color32::from_rgb(100, 100, 255) },
+                    icon: if own.colored { paint_of(a.color) } else { paint_of(shade(11)) },
                 });
                 if !own.closed.contains(&Node::Anchor(n)) {
                     stack.extend(under[n].iter().rev().map(|n| (*n, depth + 1)));
