@@ -9,10 +9,16 @@ use crate::settings::GuideSet;
 /// Вершины, грани, кости, тела и соединения по порядку номеров.
 pub(super) type Taken = [Vec<usize>; 5];
 
+/// Точки анкеров: анкер и номер его точки.
+pub(super) type Points = std::collections::BTreeSet<(usize, usize)>;
+
 pub(in crate::app) struct Guide {
     taken: Taken,
     /// Собранное до последней перемены: к нему возвращает «Отменить выделение».
     before: Taken,
+    /// Собранные точки анкеров и какими они были до последней перемены. В списках окна их нет.
+    points: Points,
+    points_before: Points,
     page: usize,
     /// Выбранные строки каждого списка.
     rows: [Picked; 5],
@@ -24,19 +30,20 @@ pub(in crate::app) struct Guide {
 
 impl Default for Guide {
     fn default() -> Self {
-        let (taken, before, rows) = Default::default();
-        Self { taken, before, page: 0, rows, at: [0.0; 3], set: None, at_once: true }
+        let (taken, before, points, points_before, rows) = Default::default();
+        Self { taken, before, points, points_before, page: 0, rows, at: [0.0; 3], set: None, at_once: true }
     }
 }
 
 impl Guide {
     /// Открыта другая модель: собранные номера были от прежней.
     pub(in crate::app) fn forget(&mut self) {
-        (self.taken, self.rows) = Default::default();
+        (self.taken, self.points, self.rows) = Default::default();
     }
 
-    fn put(&mut self, taken: Taken) {
+    fn put(&mut self, taken: Taken, points: Points) {
         self.before = std::mem::replace(&mut self.taken, taken);
+        self.points_before = std::mem::replace(&mut self.points, points);
         self.rows = Default::default();
     }
 
@@ -64,6 +71,8 @@ enum Wish {
 impl App {
     pub(in crate::app) fn old_guide(&mut self, ctx: &egui::Context) {
         let shown = self.view_kinds();
+        let points = self.picked_points();
+        let mut chosen = None;
         let Some(model) = &mut self.model else { return };
         let s = &mut self.form.guide;
         let sets = &self.settings.guide_sets;
@@ -82,9 +91,11 @@ impl App {
             let names: Vec<String> = sets.iter().enumerate().map(|(n, s)| format!("{n} : {}", s.name)).collect();
             if let Some(n) = f.combo(t!("Готовый набор"), 9.0, 2.0, 121.0, &names, s.set) {
                 s.set = Some(n);
-                s.put(joined(&s.taken, by_names(p, &sets[n]), mode));
+                // Точек анкеров готовый набор не помнит.
+                s.put(joined(&s.taken, by_names(p, &sets[n]), mode), joined_points(&s.points, &Points::new(), mode));
                 if s.at_once {
                     choose(model, s.taken.clone().map(Some));
+                    chosen = Some(s.points.clone());
                 }
             }
             if f.press(132.0, 2.0, 25.0, 21.0, " + ") {
@@ -114,7 +125,7 @@ impl App {
             f.label(84.0, 35.0, 140.0, t!("Добав:Shift+ Удал:Ctrl+"));
             f.c.ink = ink;
             if f.press(8.0, 38.0, 71.0, 28.0, t!("Загрузить")) {
-                s.put(joined(&s.taken, collect(model, &shown), mode));
+                s.put(joined(&s.taken, collect(model, &shown), mode), joined_points(&s.points, &points, mode));
             }
             if f.press(90.0, 49.0, 55.0, 23.0, t!("Очист")) {
                 wish = Some(Wish::Clear);
@@ -122,7 +133,7 @@ impl App {
             if f.press(151.0, 49.0, 72.0, 23.0, t!("Оч. лист")) {
                 let mut taken = s.taken.clone();
                 taken[s.page].clear();
-                s.put(taken);
+                s.put(taken, s.points.clone());
             }
             f.group(4.0, 72.0, 159.0, 46.0, t!("Позиция"));
             let rect = f.at(4.0, 72.0, 159.0, 46.0);
@@ -137,11 +148,13 @@ impl App {
                 kinds[s.page] = s.taken[s.page].clone();
                 let kinds = if mode == SelectMode::Replace { kinds } else { joined(&collect(model, &shown), kinds, mode) };
                 choose(model, kinds.map(Some));
+                chosen = Some(joined_points(&points, &Points::new(), mode));
             }
             if f.press(169.0, 104.0, 53.0, 23.0, t!("Всё")) {
                 let kinds =
                     if mode == SelectMode::Replace { s.taken.clone() } else { joined(&collect(model, &shown), s.taken.clone(), mode) };
                 choose(model, kinds.map(Some));
+                chosen = Some(joined_points(&points, &s.points, mode));
             }
             f.label(6.0, 121.0, 151.0, &s.taken[s.page].len().to_string());
             let rect = f.at(4.0, 133.0, size.x - 7.0, size.y - 136.0);
@@ -179,6 +192,9 @@ impl App {
             choose(model, kinds);
         });
         self.dialogs.sets = open;
+        if let Some(points) = chosen {
+            self.choose_known_points(points);
+        }
         if let Some(wish) = wish {
             self.guide_wish(wish, ctx);
         }
@@ -187,22 +203,32 @@ impl App {
     /// Просьба плагина к «Помощнику выделения»: «Загрузить», «Всё» и список вершин.
     pub(in crate::app) fn guide_words(&mut self, what: &str, new: Option<&str>) -> Option<String> {
         let shown = self.view_kinds();
+        let points = self.picked_points();
         let model = self.model.as_mut()?;
         let s = &mut self.form.guide;
         s.trim(model.doc.pmx());
         match (what, new) {
-            ("take", _) => s.put(collect(model, &shown)),
-            ("choose", _) => choose(model, s.taken.clone().map(Some)),
+            ("take", _) => s.put(collect(model, &shown), points),
+            ("choose", _) => {
+                choose(model, s.taken.clone().map(Some));
+                let points = s.points.clone();
+                self.choose_known_points(points);
+            }
             ("vertices", None) => return Some(crate::app::bridge::joined(&s.taken[0])),
             ("vertices", Some(list)) => {
                 let mut taken = s.taken.clone();
                 taken[0] = crate::app::bridge::numbers(list);
                 trim(&mut taken, model.doc.pmx());
-                s.put(taken);
+                s.put(taken, s.points.clone());
             }
             _ => return None,
         }
         Some(String::new())
+    }
+
+    /// Выбранные точки анкеров, если их выбор включён.
+    pub(super) fn picked_points(&self) -> Points {
+        if self.anchors.pick { self.anchors.chosen.clone() } else { Points::new() }
     }
 
     fn guide_wish(&mut self, wish: Wish, ctx: &egui::Context) {
@@ -211,7 +237,7 @@ impl App {
         match (wish, s.set.filter(|n| *n < sets.len())) {
             (Wish::Add, _) => {
                 let Some(model) = &self.model else { return };
-                if s.taken.iter().all(Vec::is_empty) {
+                if s.taken.iter().all(Vec::is_empty) && s.points.is_empty() {
                     self.error = Some(t!("Нет выбранных элементов.").to_owned());
                     return;
                 }
@@ -254,10 +280,10 @@ impl App {
             (Wish::Keep, _) => self.settings.guide_forget ^= true,
             (Wish::AtOnce, _) => s.at_once ^= true,
             (Wish::Back, _) => {
-                let before = std::mem::take(&mut s.before);
-                s.put(before);
+                let (before, points) = (std::mem::take(&mut s.before), std::mem::take(&mut s.points_before));
+                s.put(before, points);
             }
-            (Wish::Clear, _) => self.confirm(t!("Сбросить всё?"), ctx, |a, _| a.form.guide.put(Taken::default())),
+            (Wish::Clear, _) => self.confirm(t!("Сбросить всё?"), ctx, |a, _| a.form.guide.put(Taken::default(), Points::new())),
             _ => {}
         }
     }
@@ -315,6 +341,15 @@ pub(super) fn joined(old: &Taken, new: Taken, mode: SelectMode) -> Taken {
         own.dedup();
     }
     all
+}
+
+/// То же для точек анкеров.
+pub(super) fn joined_points(old: &Points, new: &Points, mode: SelectMode) -> Points {
+    match mode {
+        SelectMode::Replace => new.clone(),
+        SelectMode::Add => old | new,
+        SelectMode::Remove => old - new,
+    }
 }
 
 /// Где стоит объект; у грани одного места нет.

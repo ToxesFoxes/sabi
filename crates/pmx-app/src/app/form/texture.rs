@@ -12,6 +12,9 @@ const ROUND: egui::Vec2 = vec2(0.0, 74.0);
 /// Наименьший размер окна внутри рамки.
 const LEAST: egui::Vec2 = vec2(226.0, 247.0);
 
+/// Размер показа, пока ни одной картинки не было, в точках экрана.
+const EMPTY: egui::Vec2 = vec2(256.0, 256.0);
+
 /// Какую картинку материала показывает окно.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Role {
@@ -59,8 +62,10 @@ struct Viewer {
     /// Материал и его картинка, для которых окно настроено.
     of: Option<(usize, Source)>,
     picture: Option<(Source, Option<std::time::SystemTime>, Picture)>,
-    /// Размер картинки в точках экрана.
+    /// Размер, в который картинка растянута на экране: он остаётся, пока его не сменят.
     size: egui::Vec2,
+    /// Собственный размер картинки, показанной последней: от него считается масштаб.
+    full: Option<egui::Vec2>,
     /// Размер, который окно должно принять в этом кадре.
     wanted: Option<egui::Vec2>,
 }
@@ -97,8 +102,8 @@ impl App {
 
     pub(in crate::app) fn toggle_viewer(&mut self, role: Role) {
         let viewer = &mut self.form.viewers.all[role as usize];
-        // Открытое заново окно показывает материал, а не файл, который смотрели раньше.
-        *viewer = Viewer { open: !viewer.open, ..Viewer::default() };
+        // Открытое заново окно показывает материал, а не файл, который смотрели раньше; размер показа прежний.
+        *viewer = Viewer { open: !viewer.open, size: viewer.size, full: viewer.full, ..Viewer::default() };
         if viewer.open {
             self.form.viewers.editors = self.picture_editors();
         }
@@ -162,12 +167,20 @@ impl App {
         let changed = viewer.load(ctx, &source, &options);
         let full = viewer.picture.as_ref().and_then(|p| p.2.as_ref()).map(|p| p.1);
         let auto = self.form.viewers.auto[role as usize];
-        if fresh || changed {
+        viewer.full = full.or(viewer.full);
+        if viewer.size == egui::Vec2::ZERO {
+            viewer.resize(EMPTY / ctx.pixels_per_point(), auto);
+        }
+        // Без картинки или без подгонки размер остаётся прежним, и новая картинка растягивается в него.
+        if (fresh || changed)
+            && auto
+            && let Some(full) = full
+        {
             let screen = ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1280.0, 800.0));
-            let full = full.unwrap_or(vec2(256.0, 256.0)) / ctx.pixels_per_point();
+            let full = full / ctx.pixels_per_point();
             let mut scale = 1.0;
             // Большая картинка уменьшается вдвое, пока окно с ней не поместится на экране.
-            while auto && scale > 0.001 && {
+            while scale > 0.001 && {
                 let whole = full * scale + ROUND;
                 whole.x >= screen.x || whole.y >= screen.y
             } {
@@ -267,11 +280,11 @@ impl App {
             let told = full.map_or_else(|| "-".to_owned(), |s| format!("{} x {}", s.x, s.y));
             f.label(4.0, size.y - 18.0, size.x - 8.0, &told);
             if own && let Some(path) = f.c.ui.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_owned())) {
-                viewer.other = Some(path);
+                viewer.show(ctx, path);
             }
         });
         viewer.open = open;
-        let full = full.unwrap_or(vec2(256.0, 256.0)) / ctx.pixels_per_point();
+        let full = viewer.full.unwrap_or(EMPTY) / ctx.pixels_per_point();
         match wish {
             Some(Press::Scale(k)) => viewer.resize(full * k, auto),
             Some(Press::Auto) => self.form.viewers.auto[role as usize] ^= true,
@@ -289,7 +302,7 @@ impl App {
             }
             Some(Press::Open) => {
                 if let Some(path) = sabi_ui::files::FileDialog::new().add_filter(t!("Все файлы"), &["*"]).pick_file() {
-                    viewer.other = Some(path);
+                    viewer.show(ctx, path);
                 }
             }
             Some(Press::Apply) => {
@@ -334,6 +347,14 @@ impl App {
 }
 
 impl Viewer {
+    /// Показать этот файл вместо картинки материала. Не картинка ничего не меняет.
+    fn show(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let most = ctx.input(|i| i.max_texture_side);
+        if read_picture(&path).is_ok_and(|image| image.width.max(image.height) as usize <= most) {
+            self.other = Some(path);
+        }
+    }
+
     fn resize(&mut self, size: egui::Vec2, auto: bool) {
         self.size = size.max(vec2(1.0, 1.0));
         self.wanted = auto.then(|| (self.size + ROUND).max(LEAST));

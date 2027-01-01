@@ -6,6 +6,7 @@ use pmx_doc::taken::{Pull, Taken};
 use pmx_doc::transform::euler_matrix;
 use pmx_render::glam::{Quat, Vec2, Vec3};
 
+use super::guide::Points;
 use super::tool::{self, drop_menu, sub, tool};
 use super::*;
 use crate::app::bridge::{joined, numbers};
@@ -37,8 +38,6 @@ struct Kept {
     taken: guide::Taken,
     points: Points,
 }
-
-type Points = std::collections::BTreeSet<(usize, usize)>;
 
 impl Kept {
     fn is_empty(&self) -> bool {
@@ -214,8 +213,8 @@ impl App {
         let pmx = self.model.as_ref()?.doc.pmx();
         let mirror = &mut self.form.object.mirror;
         if let Some(fixed) = &mirror.fixed {
-            // Выбранное едет само: второй раз его двигать нельзя.
-            return Some([0, 1, 2, 3].map(|k| fixed[k].iter().copied().filter(|i| !own[k].contains(i)).collect()));
+            // Закреплённое едет целиком, даже если часть его потом выбрали.
+            return Some(fixed.clone());
         }
         if mirror.region {
             return Some(region(pmx, own, mirror.range));
@@ -470,7 +469,7 @@ impl App {
         let (mut open, mut wish, mut pulled) = (true, None, None);
         let undo = [self.undo_name().is_some(), self.redo_name().is_some()];
         let shown = self.view_kinds();
-        let points = if self.anchors.pick { self.anchors.chosen.clone() } else { Points::new() };
+        let points = self.picked_points();
         let mut chosen = None;
         let Some(model) = &mut self.model else { return };
         let (shape, d) = (&mut self.form.object, &mut self.dialogs);
@@ -931,11 +930,7 @@ fn memory(f: &mut Form<'_>, shape: &mut Object, model: &mut OpenModel, shown: &[
             let mut taken = guide::joined(&guide::collect(model, shown), set.taken.clone(), mode);
             guide::trim(&mut taken, model.doc.pmx());
             guide::choose(model, taken.map(Some));
-            chosen = Some(match mode {
-                SelectMode::Replace => set.points.clone(),
-                SelectMode::Add => points | &set.points,
-                SelectMode::Remove => points - &set.points,
-            });
+            chosen = Some(guide::joined_points(points, &set.points, mode));
         }
     }
     chosen
