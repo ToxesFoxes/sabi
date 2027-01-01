@@ -196,14 +196,20 @@ impl Stage {
             .iter()
             .map(|m| if mode == PhysicsMode::Anytime { Vec::new() } else { m.now.bones.iter().map(|b| b.physics_off).collect() })
             .collect();
-        let fresh = self.world.is_none() || self.built_for != key;
-        if fresh || held != self.held {
+        // Кто остался, продолжает движение: прежние тела ищутся по модели, а не по её месту в порядке.
+        let from: Option<Vec<usize>> = key.iter().map(|id| self.built_for.iter().position(|old| old == id)).collect();
+        let fresh = self.world.is_none() || from.is_none();
+        if fresh || self.built_for != key || held != self.held {
             let mut world = World::empty(project.settings.floor);
             for ((model, bones), held) in models.iter().zip(bones).zip(&held) {
                 world.add_held(&model.asset.pmx, bones, held);
             }
-            if let Some(old) = self.world.as_ref().filter(|_| !fresh) {
-                world.carry(old);
+            if let (Some(old), Some(from)) = (&self.world, from) {
+                if self.built_for == key {
+                    world.carry(old);
+                } else {
+                    world.inherit(old, &from);
+                }
             }
             (self.world, self.built_for, self.held) = (Some(world), key, held);
         }

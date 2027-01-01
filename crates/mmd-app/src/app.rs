@@ -135,6 +135,8 @@ pub struct App {
     last: Instant,
     /// Тела надо поставить на места заново.
     pub(crate) jump: bool,
+    /// Команду дала клавиша.
+    by_key: bool,
     /// Сколько секунд держат стрелку.
     pub(crate) holding: f32,
     pub(crate) fps: f32,
@@ -227,6 +229,7 @@ impl App {
             awake: now,
             last: now,
             jump: true,
+            by_key: false,
             holding: 0.0,
             fps: 0.0,
             beat: Default::default(),
@@ -1312,6 +1315,13 @@ impl App {
         if self.is_legacy() { crate::sound::loudness(self.settings.volume) } else { self.settings.volume }
     }
 
+    /// Кнопка или пункт меню ничего не поправили, но MMD всё равно считает проект изменённым. Клавиша — нет.
+    pub(crate) fn mark_changed(&mut self) {
+        if !self.by_key {
+            self.studio.touch();
+        }
+    }
+
     pub fn run(&mut self, command: Command, ctx: &egui::Context) {
         if self.enabled(command) {
             crate::run::run(self, command, ctx);
@@ -1470,9 +1480,11 @@ impl App {
                 false
             });
         });
+        self.by_key = true;
         for command in pressed {
             self.run(command, ctx);
         }
+        self.by_key = false;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop();
             if self.kinect.is_capturing() {

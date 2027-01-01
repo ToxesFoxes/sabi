@@ -287,7 +287,10 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
                 s.start(OPENED, "0.0");
             }
             let by = (*by).into();
-            done(s.finish([6.0, 55.0], [40.0, 55.0], 30.0), || app.studio.edit(|s| s.bias_center(by)))
+            done(s.finish([6.0, 55.0], [40.0, 55.0], 30.0), || {
+                app.studio.edit(|s| s.bias_center(by));
+                app.jump = true;
+            })
         }
         Dialog::Stretch(o) => {
             let mut s =
@@ -427,7 +430,6 @@ pub fn show(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> Option<bool> {
             }
             done(s.finish([50.0, 50.0], [100.0, 50.0], 30.0), || {
                 app.studio.edit(|s| s.set_physics_of_selected_keys(now == 0));
-                app.jump = true;
             })
         }
         Dialog::Outside(o) => outside(app, ui, o),
@@ -575,7 +577,7 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
     }
     let place = s.at(128.0, 4.0, 26.0, 12.0);
     if let Some(v) = s.c.number(t!("дрожание"), place, g.noise as f32, 0, g.noisy) {
-        g.noise = v.clamp(0.0, 100.0) as _;
+        g.noise = v as i32;
     }
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let (y, name) = (25.0 + 14.0 * i as f32, t!("направление {}", axis));
@@ -585,7 +587,7 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
             g.direction[i] = v;
         }
         if let Some(v) = s.number(&name, 128.0, y, 21.0, g.direction[i], 2) {
-            g.direction[i] = v.clamp(-1.0, 1.0);
+            g.direction[i] = v;
         }
     }
     for (x, text) in [(34.0, "-1"), (78.0, "0"), (120.5, "1")] {
@@ -671,7 +673,6 @@ fn order(app: &mut App, ui: &mut Ui, calc: bool) -> bool {
             app.studio.set_target(Target::Stage);
             app.timeline.home();
         }
-        app.jump = true;
     })
 }
 

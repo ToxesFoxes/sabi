@@ -141,6 +141,19 @@ MMD_ANIM_BULLET_API mmd_anim_bullet_status
 mmd_anim_bullet_world_stop_rigidbody(
     mmd_anim_bullet_world *world,
     int32_t index);
+// Sabi: velocities, so that a body goes on moving in a rebuilt world.
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_get_rigidbody_velocity(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    float out_linear[3],
+    float out_angular[3]);
+MMD_ANIM_BULLET_API mmd_anim_bullet_status
+mmd_anim_bullet_world_set_rigidbody_velocity(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float linear[3],
+    const float angular[3]);
 
 #ifdef __cplusplus
 }

@@ -126,12 +126,13 @@ impl App {
         match ask {
             Ask::Go(after) => self.after(after, ctx),
             Ask::Delete(model) => {
+                // MMD ставит тела на места, только если открыто окно тел; прочие волосы и одежда движутся дальше.
+                self.jump |= !self.is_legacy() || model && crate::rig::Rig::opened(self).is_some();
                 match (model, self.studio.target, self.studio.accessory) {
                     (true, Target::Model(id), _) => self.studio.remove_model(id),
                     (false, _, Some(id)) => self.studio.remove_accessory(id),
                     _ => {}
                 }
-                self.jump = true;
             }
             Ask::Face(panel) => self.studio.change(|s| s.delete_panel_keys(panel)),
             Ask::Elsewhere => self.paste_elsewhere(),
@@ -150,6 +151,7 @@ impl App {
         };
         if chosen {
             self.studio.edit(|s| s.paste_keys_onto_chosen());
+            self.jump |= self.is_legacy() && self.studio.target != Target::Stage;
         } else {
             self.inform(t!("вставка другой кости"), text);
         }

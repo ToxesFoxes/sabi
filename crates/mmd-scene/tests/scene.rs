@@ -1250,3 +1250,64 @@ fn a_pose_of_mmd_has_no_morphs() {
         assert_eq!(s.model().unwrap().now.morphs[0], if classic { 0.5 } else { 1.0 });
     }
 }
+
+#[test]
+fn an_edit_by_the_rules_of_mmd_rereads_only_what_is_edited() {
+    for classic in [true, false] {
+        let mut s = studio();
+        let first = s.model().unwrap().id;
+        let second = s.add_model(asset());
+        s.classic = classic;
+        s.project.settings.tracking = true;
+        for m in &mut s.project.models {
+            m.now.bones[0].position.y = 3.0;
+        }
+        s.project.camera_now.distance = -7.0;
+        s.project.light_now.color = Vec3::X;
+        let height = |s: &Studio, id| s.project.model(id).unwrap().now.bones[0].position.y;
+        s.refresh();
+        assert_eq!((height(&s, first), height(&s, second)), (if classic { 3.0 } else { 0.0 }, 0.0));
+        assert_eq!(s.project.camera_now.distance == -7.0, classic);
+        // Кадр у камеры не трогает свет, и наоборот.
+        s.set_target(Target::Stage);
+        for (row, kept) in [(Channel::Camera, [false, true]), (Channel::Light, [true, false])] {
+            s.project.camera_now.distance = -7.0;
+            s.project.light_now.color = Vec3::X;
+            s.project.shadow_now.distance = 1.0;
+            s.shift_frames(RangeKind::One(row), 1);
+            let p = &s.project;
+            let now = [p.camera_now.distance == -7.0, p.light_now.color == Vec3::X];
+            assert_eq!(now, if classic { kept } else { [false; 2] }, "{row:?}");
+            assert_eq!(p.shadow_now.distance == 1.0, classic);
+        }
+    }
+}
+
+#[test]
+fn bodies_of_the_remaining_models_keep_moving() {
+    let mut s = studio();
+    let first = s.model().unwrap().id;
+    let second = s.add_model(asset());
+    s.project.models[1].now.bones[0].position.x = 30.0;
+    let mut stage = Stage::new();
+    let mode = s.project.settings.physics;
+    let step = |stage: &mut Stage, s: &Studio| stage.update(&s.project, mode, Staging::Advance(1.0 / 60.0));
+    stage.update(&s.project, mode, Staging::Jump);
+    (0..20).for_each(|_| step(&mut stage, &s));
+    let place = |stage: &Stage| stage.body(second, 0).unwrap().w_axis.truncate();
+    let before = place(&stage);
+    step(&mut stage, &s);
+    let speed = place(&stage).y - before.y;
+    assert!(speed < -0.1, "падает: {speed}");
+    for change in [true, false] {
+        if change {
+            s.project.order.reverse();
+        } else {
+            s.remove_model(first);
+        }
+        let before = place(&stage);
+        step(&mut stage, &s);
+        let moved = place(&stage) - before;
+        assert!(moved.y < speed * 0.9 && moved.y > speed * 3.0 && moved.x.abs() < 0.5, "{moved} после {speed}");
+    }
+}

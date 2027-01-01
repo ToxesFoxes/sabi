@@ -387,7 +387,7 @@ fn one(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog, index: usize) ->
     keep && stay
 }
 
-/// Окно с вопросом, закрытое крестиком или Esc, — это «отмена».
+/// Окно закрылось. С вопросом, закрытое крестиком или Esc, — это «отмена».
 fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
     if let Dialog::Box { ask, .. } = dialog
         && let Some(ask) = ask.take()
@@ -396,6 +396,13 @@ fn refuse(app: &mut App, ctx: &egui::Context, dialog: &mut Dialog) {
     }
     if let Dialog::Effects(mapping) = dialog {
         mapping.cancel(app);
+    }
+    // Незаписанное притяжение пропадает вместе с окном.
+    if let Dialog::Gravity = dialog
+        && app.is_legacy()
+    {
+        let (frame, project) = (app.studio.frame(), &mut app.studio.project);
+        project.gravity_now = project.gravity.at(frame);
     }
 }
 

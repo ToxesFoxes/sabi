@@ -637,4 +637,51 @@ mmd_anim_bullet_status mmd_anim_bullet_world_stop_rigidbody(
     return MMD_ANIM_BULLET_OK;
 }
 
+mmd_anim_bullet_status mmd_anim_bullet_world_get_rigidbody_velocity(
+    const mmd_anim_bullet_world *world,
+    int32_t index,
+    float out_linear[3],
+    float out_angular[3]) {
+    if (!world || !out_linear || !out_angular) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or output buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    const btRigidBody &body = *world->rigidbodies[static_cast<size_t>(index)].body;
+    for (int i = 0; i < 3; ++i) {
+        out_linear[i] = body.getLinearVelocity()[i];
+        out_angular[i] = body.getAngularVelocity()[i];
+    }
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
+mmd_anim_bullet_status mmd_anim_bullet_world_set_rigidbody_velocity(
+    mmd_anim_bullet_world *world,
+    int32_t index,
+    const float linear[3],
+    const float angular[3]) {
+    if (!world || !linear || !angular) {
+        return fail(MMD_ANIM_BULLET_NULL_POINTER, "world or input buffer is null");
+    }
+    if (index < 0 || static_cast<size_t>(index) >= world->rigidbodies.size()) {
+        return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "rigidbody index out of range");
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(linear[i]) || !std::isfinite(angular[i])) {
+            return fail(MMD_ANIM_BULLET_INVALID_ARGUMENT, "velocity must be finite");
+        }
+    }
+    btRigidBody &body = *world->rigidbodies[static_cast<size_t>(index)].body;
+    const btVector3 move(linear[0], linear[1], linear[2]);
+    const btVector3 turn(angular[0], angular[1], angular[2]);
+    body.setLinearVelocity(move);
+    body.setAngularVelocity(turn);
+    body.setInterpolationLinearVelocity(move);
+    body.setInterpolationAngularVelocity(turn);
+    g_last_error.clear();
+    return MMD_ANIM_BULLET_OK;
+}
+
 }

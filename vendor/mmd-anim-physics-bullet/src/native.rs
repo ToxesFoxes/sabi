@@ -415,6 +415,37 @@ impl BulletWorld {
             ffi::mmd_anim_bullet_world_stop_rigidbody(self.raw.as_ptr(), handle.0)
         })
     }
+
+    /// Sabi: the linear and the angular velocity of a body.
+    pub fn rigidbody_velocity(&self, handle: RigidBodyHandle) -> Result<[[f32; 3]; 2], BulletError> {
+        let (mut linear, mut angular) = ([0.0; 3], [0.0; 3]);
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_get_rigidbody_velocity(
+                self.raw.as_ptr(),
+                handle.0,
+                linear.as_mut_ptr(),
+                angular.as_mut_ptr(),
+            )
+        })?;
+        Ok([linear, angular])
+    }
+
+    /// Sabi: let a body go on with the velocities it had in another world.
+    pub fn set_rigidbody_velocity(
+        &mut self,
+        handle: RigidBodyHandle,
+        linear: [f32; 3],
+        angular: [f32; 3],
+    ) -> Result<(), BulletError> {
+        check(unsafe {
+            ffi::mmd_anim_bullet_world_set_rigidbody_velocity(
+                self.raw.as_ptr(),
+                handle.0,
+                linear.as_ptr(),
+                angular.as_ptr(),
+            )
+        })
+    }
 }
 
 impl Drop for BulletWorld {
@@ -545,6 +576,18 @@ mod ffi {
             torque: *const f32,
         ) -> i32;
         pub fn mmd_anim_bullet_world_stop_rigidbody(world: *mut World, index: i32) -> i32;
+        pub fn mmd_anim_bullet_world_get_rigidbody_velocity(
+            world: *const World,
+            index: i32,
+            out_linear: *mut f32,
+            out_angular: *mut f32,
+        ) -> i32;
+        pub fn mmd_anim_bullet_world_set_rigidbody_velocity(
+            world: *mut World,
+            index: i32,
+            linear: *const f32,
+            angular: *const f32,
+        ) -> i32;
     }
 }
 

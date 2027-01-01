@@ -247,9 +247,38 @@ impl Studio {
         self.refresh();
     }
 
-    /// Взять нынешнее состояние из ключей заново: ключи под текущим кадром изменились.
+    /// Взять нынешнее состояние из ключей заново: ключи под текущим кадром изменились. По правилам MMD
+    /// перечитывается только то, что правится: незаписанные позы других моделей и сцена остаются.
     pub fn refresh(&mut self) {
-        self.seek(self.frame);
+        match self.target {
+            _ if !self.classic => self.seek(self.frame),
+            Target::Stage => self.project.seek_stage(self.frame),
+            Target::Model(id) => self.reread(id),
+        }
+    }
+
+    /// То же для одной модели.
+    pub fn reread(&mut self, id: Id) {
+        let frame = self.frame;
+        if let Some(m) = self.project.model_mut(id) {
+            m.now = m.sample(frame);
+        }
+    }
+
+    /// То же после правки одной строки: камеру и свет MMD перечитывает по отдельности.
+    fn refresh_row(&mut self, row: Option<Channel>) {
+        let (p, frame) = (&mut self.project, self.frame);
+        match row.filter(|_| self.classic) {
+            Some(Channel::Camera) => p.camera_now = p.camera.at(frame),
+            Some(Channel::Light) => p.light_now = p.light.at(frame),
+            _ => self.refresh(),
+        }
+    }
+
+    /// Есть ли у костей модели ключи, которые сдвинет или уберёт вставка и удаление кадра.
+    pub fn has_bones_to_shift(&self) -> bool {
+        let from = self.at().max(1);
+        self.model().is_some_and(|m| m.bones.iter().any(|t| t.last_frame() >= from))
     }
 
     /// Сдвинуть выбранные ключи на столько кадров.
@@ -951,7 +980,7 @@ impl Studio {
                 smooth_key(track, track.after(0).unwrap_or(0));
             }
         }
-        self.refresh();
+        self.refresh_row(if let RangeKind::One(row) = kind { Some(row) } else { None });
     }
 
     /// Растянуть отрезок кадров в `factor` раз; ключи после него сдвигаются.
@@ -1075,7 +1104,7 @@ impl Studio {
                 }
             },
         );
-        self.refresh();
+        self.refresh_row(Some(Channel::Camera));
     }
 
     pub fn scale_morph_keys(&mut self, by: f32, plus: f32) {

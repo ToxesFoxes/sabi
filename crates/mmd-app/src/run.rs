@@ -574,6 +574,8 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ScaleMorphs => app.dialogs.push(Dialog::ScaleMorphs((1.0, 0.0))),
         C::PasteElsewhere if legacy => app.ask_about_elsewhere(),
         C::PasteElsewhere => app.dialogs.push(Dialog::PasteAt(app.studio.at())),
+        // Когда сдвигать у костей нечего, MMD не трогает ни позу, ни отмену.
+        C::InsertMain | C::DeleteMain if legacy && !stage && !app.studio.has_bones_to_shift() => app.mark_changed(),
         C::InsertMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), 1)),
         C::DeleteMain => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllBones, Channel::Camera), -1)),
         C::InsertSecond => app.studio.edit(|s| s.shift_frames(kind(RangeKind::AllMorphs, Channel::Light), 1)),
@@ -799,10 +801,18 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         }
         C::PasteKeys | C::PasteReversed => {
             app.studio.edit(|s| s.paste_keys(command == C::PasteReversed));
-            // После вставки MMD ставит тела на места.
-            app.jump |= legacy;
+            // После вставки у модели MMD ставит тела на места, а у сцены заново берёт из ключей и последнюю модель.
+            app.jump |= legacy && !stage;
+            if let Some(model) = app.view.edited.filter(|_| legacy && stage) {
+                app.studio.reread(model);
+            }
         }
         C::DeleteKeys if app.studio.has_selected_keys() => app.studio.edit(|s| s.delete_selected_keys()),
+        // Без выбранных ключей MMD всё равно берёт модель или сцену из ключей заново.
+        C::DeleteKeys if legacy => {
+            app.studio.refresh();
+            app.mark_changed();
+        }
         C::DeleteKeys => {}
         C::CopyPose => {
             app.studio.copy_pose();

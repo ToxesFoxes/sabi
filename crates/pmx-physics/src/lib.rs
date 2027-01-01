@@ -375,9 +375,30 @@ impl World {
     /// Взять положения тел из прежнего мира с теми же моделями: он строится
     /// заново, когда у костей включают или выключают физику.
     pub fn carry(&mut self, old: &World) {
-        for (model, group) in self.models.iter().enumerate() {
+        self.take_places(old, &(0..self.models.len()).collect::<Vec<_>>());
+    }
+
+    /// То же, когда часть моделей убрали или поменяли местами: `from` — каким по счёту каждая нынешняя модель
+    /// стояла в прежнем мире. Тела не останавливаются.
+    pub fn inherit(&mut self, old: &World, from: &[usize]) {
+        self.take_places(old, from);
+        let (Some(world), Some(before)) = (&mut self.physics, &old.physics) else { return };
+        for (group, was) in self.models.iter().zip(from.iter().filter_map(|m| old.models.get(*m))) {
+            for (body, was) in group.bodies.iter().zip(&was.bodies) {
+                let (Some(body), Some(was)) = (body, was) else { continue };
+                if let Ok([linear, turn]) = before.rigidbody_velocity(was.handle)
+                    && body.kind != Kind::Follow
+                {
+                    let _ = world.set_rigidbody_velocity(body.handle, linear, turn);
+                }
+            }
+        }
+    }
+
+    fn take_places(&mut self, old: &World, from: &[usize]) {
+        for (group, model) in self.models.iter().zip(from) {
             for (index, body) in group.bodies.iter().enumerate() {
-                if let (Some(body), Some(pose), Some(world)) = (body, old.body_of(model, index), &mut self.physics) {
+                if let (Some(body), Some(pose), Some(world)) = (body, old.body_of(*model, index), &mut self.physics) {
                     let _ = world.set_rigidbody_transform(body.handle, to_pose(pose));
                 }
             }

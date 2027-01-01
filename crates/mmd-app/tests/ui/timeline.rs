@@ -805,3 +805,167 @@ fn a_group_name_keeps_the_active_bone() {
     tap(&mut h, at, false);
     assert_eq!(state(&h), (2, vec![false, false, true], vec![false; 4]));
 }
+
+/// Вторая такая же модель; правится первая.
+fn with_two(folder: &Folder, look: Look) -> Harness<'static, App> {
+    let mut h = with_model(folder, look);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_file(&folder.file("образец.pmx"), &ctx);
+    wait(&mut h);
+    let studio = h.state_mut().studio_mut();
+    assert_eq!(studio.project.models.len(), 2);
+    let first = studio.project.models[0].id;
+    studio.set_target(Target::Model(first));
+    (0..2).for_each(|_| h.step());
+    h
+}
+
+/// Сдвинуть центр модели, не записывая.
+fn lift(h: &mut Harness<App>, model: usize, by: f32) {
+    h.state_mut().studio_mut().project.models[model].now.bones[0].position.y = by;
+    (0..2).for_each(|_| h.step());
+}
+
+fn height(h: &Harness<App>, model: usize) -> f32 {
+    h.state().studio().project.models[model].now.bones[0].position.y
+}
+
+#[test]
+fn deleting_nothing_returns_to_the_keys() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("удалить ничего");
+    for (look, kept) in [(Look::Legacy, 0.0), (Look::Modern, 3.0)] {
+        let mut h = with_two(&folder, look);
+        h.state_mut().studio_mut().clear_key_selection();
+        h.state_mut().studio_mut().mark_saved();
+        let undo = h.state().studio().can_undo();
+        (0..2).for_each(|model| lift(&mut h, model, 3.0));
+        h.key_press(Key::Delete);
+        (0..2).for_each(|_| h.step());
+        assert_eq!((height(&h, 0), height(&h, 1)), (kept, 3.0), "{look:?}");
+        assert!(!h.state().is_dirty(), "{look:?}: клавиша проект не помечает");
+        if look == Look::Legacy {
+            lift(&mut h, 0, 3.0);
+            click(&mut h, "удалить");
+            assert_eq!(height(&h, 0), 0.0);
+            assert!(h.state().is_dirty(), "а кнопка помечает");
+        }
+        assert_eq!(h.state().studio().can_undo(), undo, "{look:?}: отменять нечего");
+    }
+}
+
+#[test]
+fn shifting_no_bone_keys_leaves_the_pose_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("сдвинуть ничего");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().mark_saved();
+    let undo = h.state().studio().can_undo();
+    lift(&mut h, 0, 3.0);
+    for command in [Command::InsertMain, Command::DeleteMain] {
+        run(&mut h, command);
+        assert_eq!((height(&h, 0), h.state().studio().can_undo()), (3.0, undo), "{command:?}");
+    }
+    assert!(h.state().is_dirty());
+    // Лицо перечитывается всегда, а вместе с ним и поза.
+    run(&mut h, Command::InsertSecond);
+    assert_eq!(height(&h, 0), 0.0);
+    write(&mut h, 5.0);
+    h.state_mut().studio_mut().seek(0.0);
+    lift(&mut h, 0, 3.0);
+    run(&mut h, Command::InsertMain);
+    assert_eq!(height(&h, 0), 0.0);
+    assert!(h.state().studio().model().unwrap().bones[0].get(6).is_some());
+}
+
+#[test]
+fn stage_keys_pasted_reread_the_last_model() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("вставка у сцены");
+    let mut h = with_two(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let studio = h.state_mut().studio_mut();
+    studio.select_range(RangeKind::One(Channel::Camera), 0, 0, false);
+    assert!(studio.copy_keys());
+    (0..2).for_each(|model| lift(&mut h, model, 3.0));
+    fall(&mut h);
+    run(&mut h, Command::DeleteKeys);
+    assert_eq!((height(&h, 0), height(&h, 1)), (3.0, 3.0), "удаление у сцены моделей не трогает");
+    run(&mut h, Command::PasteKeys);
+    assert_eq!((height(&h, 0), height(&h, 1)), (0.0, 3.0));
+    assert!(body(&h) < 9.0, "волосы на позу не встали: {}", body(&h));
+}
+
+#[test]
+fn bodies_are_seated_only_where_mmd_does_it() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("тела и правка");
+    let mut h = with_two(&folder, Look::Legacy);
+    let second = Target::Model(h.state().studio().project.models[1].id);
+    // Физика у выбранных ключей и порядок расчёта: тела движутся дальше.
+    run(&mut h, Command::Register);
+    fall(&mut h);
+    run(&mut h, Command::ChangePhysicsKeys);
+    click(&mut h, "ОК");
+    assert!(body(&h) < 9.0, "физика ключей: {}", body(&h));
+    fall(&mut h);
+    run(&mut h, Command::CalcOrder);
+    h.query_all_by_role_and_label(Role::Button, "sample").next().expect("строка").click();
+    (0..2).for_each(|_| h.step());
+    click(&mut h, "ниже");
+    click(&mut h, "ОК");
+    let project = &h.state().studio().project;
+    assert_eq!(project.order[0], project.models[1].id);
+    assert!(body(&h) < 9.0, "порядок расчёта: {}", body(&h));
+    // Вставка другой кости и смещение центра ставят их на позу.
+    h.state_mut().studio_mut().select_bone(0, false);
+    run(&mut h, Command::CopyKeys);
+    run(&mut h, Command::PasteElsewhere);
+    fall(&mut h);
+    click(&mut h, "ОК");
+    assert!(body(&h) > 12.0, "другая кость: {}", body(&h));
+    run(&mut h, Command::BiasCenter);
+    fall(&mut h);
+    click(&mut h, "ОК");
+    assert!(body(&h) > 12.0, "смещение: {}", body(&h));
+    // Без второй модели первая движется как двигалась.
+    h.state_mut().studio_mut().set_target(second);
+    h.step();
+    run(&mut h, Command::DeleteModel);
+    fall(&mut h);
+    click(&mut h, "ОК");
+    assert_eq!(h.state().studio().project.models.len(), 1);
+    assert!(body(&h) < 9.0, "удаление модели: {}", body(&h));
+}
+
+#[test]
+fn the_gravity_window_takes_any_number_and_forgets_it() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("окно притяжения");
+    let mut h = with_model(&folder, Look::Legacy);
+    let now = |h: &Harness<App>| h.state().studio().project.gravity_now;
+    let keyed = now(&h);
+    for register in [false, true] {
+        run(&mut h, Command::Gravity);
+        enter(&mut h, "направление X", "2");
+        if !now(&h).noisy {
+            h.get_by_role_and_label(Role::CheckBox, "дрожание").click();
+            (0..2).for_each(|_| h.step());
+        }
+        enter(&mut h, "дрожание", "250");
+        assert_eq!((now(&h).direction.x, now(&h).noise), (2.0, 250));
+        enter(&mut h, "дрожание", "-5");
+        assert_eq!(now(&h).noise, -5);
+        let wanted = if register { now(&h) } else { keyed };
+        if register {
+            // Такая же кнопка есть и у панелей; у окна она под полями.
+            let near = h.get_by_role_and_label(Role::TextInput, "направление Z").rect().center();
+            let all = h.query_all_by_role_and_label(Role::Button, "записать");
+            all.min_by_key(|n| n.rect().center().distance(near) as i32).unwrap().click();
+            (0..2).for_each(|_| h.step());
+        }
+        h.key_press(Key::Escape);
+        (0..2).for_each(|_| h.step());
+        assert_eq!(now(&h), wanted, "записано: {register}");
+    }
+}
