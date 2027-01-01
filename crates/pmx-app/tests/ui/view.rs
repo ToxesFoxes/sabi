@@ -2128,3 +2128,136 @@ fn the_texture_window_keeps_its_size_and_ignores_what_is_not_a_picture() {
     press(&mut harness, Role::Button, "100%");
     assert_eq!(size(&harness), Some([40, 20]));
 }
+
+#[test]
+fn only_leaving_the_face_tool_puts_the_button_of_faces_back() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("кнопка-граней");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    // Нажата ли «П» и видны ли выбранные грани.
+    let faces = |h: &Harness<'_, App>| (h.state().is_command_on("Работать с гранями"), h.state().settings().old_display.old.faces);
+    run(h, "Выбор рамкой");
+    only_kinds(h, [true, true, false, false, false]);
+    for tool in ["Выбор кистью", "Выбор обводкой", "Выбор по граням", "Выбор рамкой"] {
+        run(h, tool);
+        assert_eq!(faces(h), (true, true), "{tool}");
+    }
+    // Отжатая у самого инструмента граней, «П» всё равно вернётся такой, какой была до него.
+    run(h, "Выбор по граням");
+    run(h, "Работать с гранями");
+    run(h, "Выбор рамкой");
+    assert_eq!(faces(h), (true, true));
+    run(h, "Работать с гранями");
+    assert_eq!(faces(h), (false, false));
+    run(h, "Выбор по граням");
+    assert_eq!(faces(h), (true, true));
+    // «Расширенное редактирование» возвращает и инструмент граней, и то, что было до него.
+    run(h, "Построение щелчками…");
+    press(h, Role::Button, "Пуск");
+    assert!(!faces(h).0);
+    press(h, Role::Button, "Пуск");
+    assert!(h.state().is_command_on("Выбор по граням") && faces(h).0);
+    run(h, "Выбор кистью");
+    assert_eq!(faces(h), (false, false));
+}
+
+#[test]
+fn the_anchor_tree_is_built_anew_after_the_list_changes() {
+    use super::{select::with_anchor, transform::enter};
+    use eframe::egui::vec2;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("дерево-анкеров");
+    let mut harness = with_anchor(&fixture);
+    let h = &mut harness;
+    let count = |h: &Harness<'_, App>| h.get_all_by_role(Role::TreeItem).count();
+    // Отметить все кости и свернуть первую.
+    let fold = |h: &mut Harness<'_, App>| {
+        let all = count(h);
+        right_click_row(h, "0 : центр");
+        press(h, Role::Button, "Выбрать всё");
+        let row = h.get_by_role_and_label(Role::TreeItem, "0 : центр").rect();
+        clicks(h, row.left_center() + vec2(13.0, 0.0), 1, Modifiers::NONE, PRIMARY[0]);
+        assert!(count(h) < all, "ветвь свёрнута");
+    };
+    let ticked = |h: &mut Harness<'_, App>| {
+        h.state_mut().select_many(List::Bones, &[]);
+        press(h, Role::Button, "Анкеры: Правка");
+        press(h, Role::Button, "Выделить выбранные кости");
+        h.state().selected_all(List::Bones).len()
+    };
+    assert_eq!(count(h), 4);
+    fold(h);
+    assert_eq!(ticked(h), 2);
+    right_click_row(h, "1 : голова");
+    press(h, Role::Button, "Добавить");
+    press(h, Role::Button, "Сфера");
+    assert_eq!((count(h), ticked(h)), (5, 0));
+    shot(h, "дерево-анкеров");
+
+    // Поля одного анкера дерево не трогают, и отмена такой правки тоже.
+    fold(h);
+    h.get_all_by_role(Role::TreeItem).last().unwrap().click();
+    h.run();
+    enter(h, "Имя анкера", "шар");
+    assert!(h.state().document().unwrap().anchors()[1].name.contains("шар"));
+    assert_eq!((count(h), ticked(h)), (4, 2));
+    press(h, Role::Button, "Анкеры: Правка");
+    press(h, Role::Button, "Отменить");
+    assert_eq!((count(h), ticked(h)), (4, 2));
+    press(h, Role::Button, "Анкеры: Правка");
+    press(h, Role::Button, "Отменить");
+    assert_eq!((count(h), ticked(h)), (4, 0), "анкера больше нет, а ветвь раскрыта");
+
+    fold(h);
+    press(h, Role::Button, "Анкеры: Правка");
+    press(h, Role::Button, "Обновить");
+    assert_eq!((count(h), ticked(h)), (4, 0));
+
+    // Кость переименовали в главном окне: дерево построится, когда вернутся в окно анкеров.
+    fold(h);
+    h.state_mut().select(List::Bones, Some(1));
+    h.run();
+    let name = h.get_by_role_and_label(Role::TextInput, "Имя").rect().center();
+    clicks(h, name, 1, Modifiers::NONE, PRIMARY[0]);
+    h.get_by_role_and_label(Role::TextInput, "Имя").type_text("я");
+    h.run();
+    assert_ne!(pmx(h).bones[1].name, "голова");
+    assert_eq!(count(h), 3);
+    press(h, Role::Button, "Анкеры: Правка");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!((count(h), ticked(h)), (4, 0));
+}
+
+#[test]
+fn swapped_shares_of_four_bones_move_the_sliders_only_with_their_mark() {
+    use super::{
+        select::{painting, slid},
+        transform::enter,
+    };
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("обмен-долей");
+    let mut harness = painting(&fixture);
+    let h = &mut harness;
+    press(h, Role::Button, "Четыре кости сразу");
+    let pad = h.get_by_role_and_label(Role::Slider, "Доли четырёх костей").rect();
+    let swap = |h: &mut Harness<'_, App>| {
+        h.get_by_role_and_label(Role::Slider, "Доли четырёх костей").click_secondary();
+        h.run();
+        press(h, Role::Button, "Поменять левые и правые");
+    };
+    clicks(h, pad.min + pad.size() * 0.25, 1, Modifiers::NONE, PRIMARY[0]);
+    let before = slid(h, "Доли по ширине");
+    assert!((before - 0.25).abs() < 0.03, "{before}");
+    swap(h);
+    assert!((slid(h, "Доли по ширине") - (1.0 - before)).abs() < 0.01, "метка видна: ползунок с долями заодно");
+    swap(h);
+    // Набранные доли с точкой не связаны: метки нет, и ползунок стоит.
+    enter(h, "Доля 1 из четырёх", "70");
+    swap(h);
+    assert!((slid(h, "Доли по ширине") - before).abs() < 0.01);
+    let share = h.get_by_role_and_label(Role::TextInput, "Доля 2 из четырёх").value();
+    assert_eq!(share.as_deref(), Some("70.00"));
+}
