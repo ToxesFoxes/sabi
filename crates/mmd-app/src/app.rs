@@ -164,6 +164,10 @@ pub struct App {
     /// За чем следует вид при правке модели: точка вращения отсчитана для этого выбора.
     pub(crate) held: Option<crate::view::Held>,
     pub(crate) headless: bool,
+    /// Звукового устройства нет: так велела проверка.
+    deaf: bool,
+    /// Меню прежнего вида было открыто в прошлом кадре.
+    pub(crate) menu_open: bool,
     /// Свёрнутые панели прежнего вида, по биту на панель.
     pub(crate) folded: u8,
     /// Что происходит с панелями нового вида: какую тащат, какая развёрнута.
@@ -246,6 +250,8 @@ impl App {
             ik: 0,
             held: None,
             headless: launch.headless,
+            deaf: false,
+            menu_open: false,
             folded: 0,
             dock: Default::default(),
             pressed_outside: false,
@@ -482,7 +488,11 @@ impl App {
                 self.put(id, &ready);
                 self.effects.adopt(id, &ready.asset);
             }
-            Ok(Done::Figures(all)) => all.iter().for_each(|(id, ready)| self.put(*id, ready)),
+            Ok(Done::Figures(all)) => {
+                all.iter().for_each(|(id, ready)| self.put(*id, ready));
+                // У новой фигуры вершины ещё не в позе.
+                self.now = None;
+            }
             Ok(Done::Project(done)) => {
                 let (path, opened, ready) = *done;
                 self.set_project(opened, ctx);
@@ -739,8 +749,26 @@ impl App {
         self.say(t!("поставлено ключей рта: {}", count));
     }
 
+    /// Есть ли чем играть звук. Без окна устройства не ищут: его может не быть и у того, кто проверяет.
+    pub(crate) fn has_sound(&self) -> bool {
+        !self.deaf && (self.headless || crate::sound::is_available())
+    }
+
+    /// Дальше считать, что звукового устройства нет: для проверок.
+    pub fn lose_sound(&mut self) {
+        self.deaf = true;
+    }
+
+    pub(crate) fn complain_of_sound(&mut self) {
+        self.inform(t!("ошибка DirectSound"), t!("WAV не проиграть: не удалось запустить DirectSound!"));
+    }
+
     pub(crate) fn load_sound(&mut self, path: &Path) {
         self.touch(path);
+        // Без устройства MMD звук не берёт. Имя файла в открытом проекте остаётся: его не потеряет сохранение.
+        if self.is_legacy() && !self.has_sound() {
+            return self.complain_of_sound();
+        }
         match Wave::load(path) {
             Ok(wave) => {
                 self.player = Some(Player::new(wave, self.loudness()));
@@ -1484,6 +1512,10 @@ impl App {
     }
 
     pub(crate) fn keys(&mut self, ctx: &egui::Context) {
+        // Пока открыто меню прежнего вида, клавиши — это буквы его пунктов.
+        if std::mem::take(&mut self.menu_open) {
+            return;
+        }
         // Пока набирают текст или открыт вопрос, буквы — это буквы.
         if ctx.text_edit_focused() || self.export.is_some() || self.desk.is_open() || self.dialogs.iter().any(|d| d.waits(self.is_legacy()))
         {

@@ -17,6 +17,11 @@ pub struct Wave {
     pub samples: Vec<[f32; 2]>,
 }
 
+/// Есть ли устройство, на котором можно играть.
+pub fn is_available() -> bool {
+    cpal::default_host().default_output_device().is_some_and(|d| d.default_output_config().is_ok())
+}
+
 /// Кадров шкалы в секунде.
 pub const FPS: f32 = 30.0;
 
@@ -122,8 +127,12 @@ pub struct Original {
     body: Vec<u8>,
 }
 
+/// Частота, выше которой заголовок WAV считается испорченным, и столько же байт в секунду на восемь байт отсчёта.
+const MAX_RATE: u32 = 768_000;
+const MAX_FLOW: u64 = MAX_RATE as u64 * 8;
+
 impl Original {
-    /// `None` — это не WAV или сжатый: такой звук приходится переводить.
+    /// `None` — это не WAV, сжатый или с испорченным заголовком: такой звук приходится переводить.
     pub fn load(path: &Path) -> Option<Self> {
         Self::parse(&std::fs::read(path).ok()?)
     }
@@ -131,6 +140,10 @@ impl Original {
     fn parse(data: &[u8]) -> Option<Self> {
         let sheet = Sheet::of(data).ok()?;
         let pcm = sabi_avi::Pcm::new(sheet.format)?;
+        // По частоте из заголовка на каждый кадр берётся память: испорченная заняла бы её всю.
+        if pcm.rate() > MAX_RATE || u64::from(pcm.rate()) * u64::from(pcm.block()) > MAX_FLOW {
+            return None;
+        }
         let whole = pcm.block() as usize == sheet.channels * usize::from(sheet.bits / 8);
         (whole && matches!((sheet.kind, sheet.bits), (1, 8 | 16 | 24 | 32) | (3, 32))).then(|| Self { pcm, body: sheet.body.to_vec() })
     }
@@ -292,5 +305,25 @@ mod tests {
         assert!(Wave::parse(b"RIFF").is_err());
         let wave = file(1, 1, 16, &[0, 0x40].repeat(8000)).unwrap();
         assert_eq!((wave.seconds(), wave.peak(0.0, 1.0), wave.peak(40.0, 50.0)), (1.0, [0.5; 2], [0.0; 2]));
+    }
+
+    #[test]
+    fn a_spoilt_header_does_not_go_into_the_film_untouched() {
+        let parse = |channels: u16, rate: u32| {
+            let block = channels * 2;
+            let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+            out.extend(16u32.to_le_bytes());
+            out.extend([1, channels].iter().flat_map(|v| v.to_le_bytes()));
+            out.extend([rate, rate.wrapping_mul(block.into())].iter().flat_map(|v| v.to_le_bytes()));
+            out.extend([block, 16].iter().flat_map(|v| v.to_le_bytes()));
+            out.extend(b"data\x04\0\0\0\0\0\0\0");
+            Original::parse(&out)
+        };
+        for (channels, rate) in [(1, 8000), (2, 44_100), (8, 192_000), (2, 768_000)] {
+            assert!(parse(channels, rate).is_some(), "{channels} × {rate}");
+        }
+        for (channels, rate) in [(2, u32::MAX), (1, 768_001), (30_000, 48_000)] {
+            assert!(parse(channels, rate).is_none(), "{channels} × {rate}");
+        }
     }
 }

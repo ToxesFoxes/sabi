@@ -377,6 +377,8 @@
 {}: не удалось прочитать картинку = {}: could not read the picture
 проигрывать нечего = there is nothing to play
 звуковое устройство не найдено = no sound device found
+ошибка DirectSound = DirectSound error
+WAV не проиграть: не удалось запустить DirectSound! = You cannot play WAVE because failed initialization of DirectSound!
 не удалось сохранить настройки: {} = could not save the settings: {}
 в файле цветов {} строк вместо {} = the color file has {} lines instead of {}
 выражение лица = facial expression

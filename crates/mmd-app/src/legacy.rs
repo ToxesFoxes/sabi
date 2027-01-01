@@ -47,9 +47,19 @@ fn drop_down(app: &mut App, ui: &mut Ui, menu: &crate::command::Menu) {
         let height = ui.ctx().content_rect().height() - 40.0;
         egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| rows(app, ui, menu.items));
     });
+    app.menu_open |= shown.inner.is_some();
     shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if key.is_some_and(|k| ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, k))) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&shown.response));
+    }
+}
+
+/// Буква пункта. В японском меню MMD у двух пунктов она другая.
+fn letter_of(command: C) -> &'static str {
+    match command {
+        C::Accessories if crate::i18n::japanese() => "S",
+        C::About if crate::i18n::japanese() => "I",
+        _ => command.letter(),
     }
 }
 
@@ -81,7 +91,7 @@ fn rows(app: &mut App, ui: &mut Ui, list: &[Item]) {
             Item::New(_) | Item::Languages | Item::Recent => {}
             Item::Do(command) => {
                 let (own, letter) = crate::i18n::next_language(&app.settings);
-                let (label, letter) = if command == C::Language { (own.as_str(), letter) } else { (command.label(), command.letter()) };
+                let (label, letter) = if command == C::Language { (own.as_str(), letter) } else { (command.label(), letter_of(command)) };
                 let name = match command.written_key() {
                     Some(key) => format!("{label}({})", t!("клавиша {}", key)),
                     None if command == C::FullScreen => format!("{label}(Alt+Enter)"),

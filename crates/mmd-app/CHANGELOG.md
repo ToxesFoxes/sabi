@@ -79,10 +79,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - The scene is painted in MikuMikuDance's order: outlines go on after the surfaces of all models, models with added colour have none, and the ground shadow is there for any light from above. In the old look, transparent models have no outline or ground shadow, and the wireframe keeps the colours of materials.
 - Scripts of effects are read by the rules of MikuMikuEffect: commands in any case, faces of cube maps, only the techniques an effect lists, and `main_default`, which draws an object in an extra picture with the effect it brought itself. An effect whose script names something it does not have is refused with MikuMikuEffect's message.
 - An `.emm` file with a mistake is refused as a whole, and the message names the line or what is missing. The mapping is saved with every project, even an empty one, and "Auto Reload" is on at every start, as in MikuMikuEffect.
-- Gravity without a direction points up, as in MikuMikuDance.
 - Editing keys in the old look re-reads only what was edited, as in MikuMikuDance: unregistered poses of other models and unregistered light, shadow and gravity stay. Inserting or deleting a frame after the last bone key leaves the pose and undo alone.
 - Gravity whose direction is all zeros does not pull; MikuMikuDance turns it up at full strength.
-- Editing keys in the old look re-reads only what was edited, as in MikuMikuDance: unregistered poses of other models and unregistered light, shadow and gravity stay. "Delete" with no keys selected returns to the keys, and inserting or deleting a frame after the last bone key leaves the pose and undo alone.
 - The gravity window of the old look takes any direction and noise, and numbers that were not registered are dropped when it closes.
 - Hair and clothes of the old look keep moving when another model or an accessory is deleted, the order of models is changed, physics of keys is switched or camera keys are pasted; pasting to another bone and centre bias put them back on the pose.
 - An effect named in brackets in a file name, such as `floor[mirror.fx].x`, is assigned by itself, and effects learn the model and bone their accessory is attached to (`(AttachedModel)`, `(AttachedBone)`).
@@ -104,6 +102,9 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - A new accessory of the old look casts no shadow until it is switched on. A `.vac` names the accessory after its `.x` file, and the number in its seventh line decides about the shadow.
 - Loading a motion into the old look starts new display keys with every IK on and no outside parents, and each movement curve is read from its own row of the file.
 - Mistakes of MikuMikuDance are not repeated in the old look: sound is recorded into a video from any frame, not only from frame 0; the opacity of accessories no longer loses a percent when a project is saved; "delete unused frames" keeps keys that switch physics; and bones turned together go round the active one as a whole even when the body is tilted.
+- "edit English name" of the old look highlights the bone it names, its arrows go round in a circle, the cursor waits in the name field, and the list of groups has only the groups of the model itself. Typing numbers for the camera or zeroing its angles leaves the chosen timeline row alone.
+- Editing English names, changing toon textures and "restore texture" leave hair and clothes of the old look where they are, and "toon texture" closes even when a file is missing. Without a sound device "load WAV file" says so at once, as in MikuMikuDance. A WAV with a spoilt header no longer blows up a recorded AVI.
+- While a menu of the old look is open, the keyboard belongs to it: letters choose its items instead of running the program's own keys.
 - Undo and redo that return to another frame bring the whole scene there, not the edited model alone, and unregistered poses of other models can still be undone. "Delete" with no keys selected does nothing, and pasting camera or light keys leaves the unregistered pose of a model alone.
 
 ## 0.1.1 — 2026-12-30

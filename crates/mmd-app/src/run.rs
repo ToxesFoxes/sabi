@@ -408,7 +408,8 @@ impl App {
     fn reload_textures(&mut self) {
         self.cast.clear();
         self.effects.forget();
-        self.jump = true;
+        // MMD только читает картинки заново: волосы и одежда движутся дальше.
+        self.jump |= !self.is_legacy();
     }
 }
 
@@ -530,6 +531,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                 app.unwritten(false, &e);
             }
         }
+        C::LoadSound if legacy && !app.has_sound() => app.complain_of_sound(),
         C::LoadSound => {
             if let Some(path) = app.pick("wav", t!("загрузить звук WAV"), &["wav"]) {
                 app.load_sound(&path);
@@ -543,7 +545,6 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::NumericInput => app.dialogs.push(Dialog::Numeric),
         C::ZeroAngles if stage => {
             app.studio.project.camera_now.set_angles([0.0; 3]);
-            view::touch_camera(app);
         }
         C::ZeroAngles if legacy => {
             if app.studio.has_active_bone() {

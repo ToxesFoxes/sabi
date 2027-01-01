@@ -540,7 +540,6 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
     let y = if stage { 148.0 } else { 120.0 };
     done(s.finish([10.0, y], [45.0, y], 30.0), || {
         let w = wanted;
-        crate::view::touch_camera(app);
         app.studio.edit(|s| {
             if stage {
                 let c = &mut s.project.camera_now;
@@ -861,11 +860,19 @@ fn names(app: &mut App, ui: &mut Ui) -> bool {
     } else if edit.has_focus() {
         s.c.ui.data_mut(|d| d.insert_temp(id, text));
     }
+    // Окно открылось: MMD выделяет первую кость, какой бы она ни была.
+    let opened = s.c.ui.data(|d| d.get_temp::<[usize; 3]>(memory("имена"))).is_none();
+    if opened && !pmx.bones.is_empty() {
+        app.studio.choose_named(Some(0));
+        app.view.tool = crate::view::Tool::Select;
+    }
     let mut chosen: [usize; 3] = s.keep("имена", Default::default);
+    // Служебных групп «Root» и «表情» в списке нет: в файле PMD их имена не хранятся.
+    let own: Vec<usize> = (0..pmx.display_frames.len()).filter(|f| !pmx.display_frames[*f].special).collect();
     let lists: [(&str, Vec<(&str, &str)>); 3] = [
         (t!("имя кости"), pmx.bones.iter().map(|b| (b.name.as_str(), b.name_en.as_str())).collect()),
         (t!("имя морфа"), pmx.morphs.iter().map(|m| (m.name.as_str(), m.name_en.as_str())).collect()),
-        (t!("имя группы"), pmx.display_frames.iter().map(|f| (f.name.as_str(), f.name_en.as_str())).collect()),
+        (t!("имя группы"), own.iter().map(|f| &pmx.display_frames[*f]).map(|f| (f.name.as_str(), f.name_en.as_str())).collect()),
     ];
     for (kind, (title, list)) in lists.into_iter().enumerate() {
         let y = 92.0 + 38.0 * kind as f32;
@@ -873,14 +880,13 @@ fn names(app: &mut App, ui: &mut Ui) -> bool {
         let last = list.len().saturating_sub(1);
         let i = chosen[kind].min(last);
         let names: Vec<String> = list.iter().map(|n| n.0.to_owned()).collect();
-        if let Some(i) = s.combo(&format!("{title}…"), 15.0, y + 13.0, 62.0, &names, Some(i), !list.is_empty()) {
-            chosen[kind] = i;
+        // Стрелки ходят по кругу.
+        let mut picked = s.combo(&format!("{title}…"), 15.0, y + 13.0, 62.0, &names, Some(i), !list.is_empty());
+        if s.button([82.0, y + 13.0, 11.0, 12.0], "<", !list.is_empty()) {
+            picked = Some(i.checked_sub(1).unwrap_or(last));
         }
-        if s.button([82.0, y + 13.0, 11.0, 12.0], "<", i > 0) {
-            chosen[kind] = i - 1;
-        }
-        if s.button([93.0, y + 13.0, 11.0, 12.0], ">", i < last) {
-            chosen[kind] = i + 1;
+        if s.button([93.0, y + 13.0, 11.0, 12.0], ">", !list.is_empty()) {
+            picked = Some(if i < last { i + 1 } else { 0 });
         }
         if let Some((_, english)) = list.get(i)
             && let Some(text) = s.field(title, 124.0, y + 13.0, 84.0, english)
@@ -889,9 +895,19 @@ fn names(app: &mut App, ui: &mut Ui) -> bool {
                 *(match kind {
                     0 => &mut p.bones[i].name_en,
                     1 => &mut p.morphs[i].name_en,
-                    _ => &mut p.display_frames[i].name_en,
+                    _ => &mut p.display_frames[own[i]].name_en,
                 }) = text;
             });
+        }
+        if let Some(i) = picked {
+            chosen[kind] = i;
+            if kind == 0 {
+                app.studio.choose_named(Some(i).filter(|b| asset.is_shown_by_name(*b)));
+            }
+            // Курсор встаёт в поле имени, и всё в нём выделено: можно сразу печатать.
+            if let Some(field) = s.c.last.clone() {
+                s.c.enter_field(&field, list[i].1);
+            }
         }
     }
     s.put("имена", chosen);
@@ -977,7 +993,7 @@ fn toons(app: &mut App, ui: &mut Ui) -> bool {
     if answer != Some(true) {
         return answer.is_none();
     }
-    // Имена проверяются по «ОК»; пока хоть одного файла нет, окно остаётся.
+    // Имена проверяются по «ОК». MMD закрывает окно и тогда, когда какого-то файла нет, только без напоминания.
     let (mut found, mut all) = (Vec::new(), true);
     for number in 0..10u8 {
         let name = &names[usize::from(number)];
@@ -998,5 +1014,5 @@ fn toons(app: &mut App, ui: &mut Ui) -> bool {
     if all {
         crate::enhance::remind(app);
     }
-    !all
+    !all && !legacy
 }
