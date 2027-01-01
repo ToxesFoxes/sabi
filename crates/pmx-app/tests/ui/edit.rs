@@ -1,7 +1,7 @@
 //! Прежний вид Sabi ведёт себя как PMX Editor: edit.
 
 use super::*;
-use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBodyFlags};
+use mmd_format::pmx::{BodyMode, BodyShape, MaterialFlags, NONE, Skinning, SoftBody, SoftBodyFlags};
 use pmx_doc::ops::List;
 
 /// Открыть «Создание примитивов» на нужной вкладке.
@@ -1589,6 +1589,10 @@ fn an_edit_during_playback_waits_for_the_next_frame() {
 
 /// Проигрыватель с движением, в котором первая кость сразу стоит на `start`, и более длинной камерой.
 fn playing(fixture: &Fixture, start: f32) -> Harness<'static, App> {
+    playing_as("подчинённый", fixture, start)
+}
+
+fn playing_as(mode: &str, fixture: &Fixture, start: f32) -> Harness<'static, App> {
     use mmd_format::vmd::{CameraKey, LightKey, Vmd};
     let motion = long_motion(fixture, |vmd| vmd.bones[0].position = [start, 0.0, 0.0]);
     let camera = CameraKey {
@@ -1606,7 +1610,7 @@ fn playing(fixture: &Fixture, start: f32) -> Harness<'static, App> {
     fs::write(&lit, Vmd { lights: Some(vec![light]), ..Vmd::default() }.to_bytes()).unwrap();
     let mut harness = open_with_settings(&fixture.path, &fixture.dir.join("settings.json"));
     legacy(&mut harness);
-    run(&mut harness, "Проигрыватель движений: подчинённый");
+    run(&mut harness, &format!("Проигрыватель движений: {mode}"));
     let ctx = harness.ctx.clone();
     for path in [motion, filming, lit] {
         harness.state_mut().player_mut().unwrap().player_drop(path, &ctx);
@@ -1958,6 +1962,158 @@ fn switching_a_ready_fix_waits_for_the_next_frame() {
     assert_eq!(head(h), still);
     seek(h, "20");
     assert!((head(h) - fallen).abs() < 1e-4);
+}
+
+/// Фикс помнит и вершины мягких тел: один и тот же кадр всегда показывает ткань одинаково.
+#[test]
+fn a_fix_keeps_the_cloth_of_every_frame() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-фикс-ткани", falling_cloth);
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    make_fix(h);
+    let vertex = cloth_height;
+    let rest = pmx(h).vertices[1].position[1];
+    seek(h, "20");
+    let low = vertex(h);
+    seek(h, "10");
+    let middle = vertex(h);
+    assert!(low < middle - 1.0 && middle < rest - 1.0, "ткань падает: {rest} {middle} {low}");
+    seek(h, "20");
+    assert_eq!(vertex(h), low);
+
+    // Без физики фикс двигает кости, а ткань идёт за ними.
+    let head = |h: &Harness<'_, App>| h.state().player().unwrap().posed_bone(1).unwrap()[1];
+    let fallen = head(h);
+    let physics = |h: &mut Harness<'_, App>| {
+        press(h, Role::Button, "Проигрыватель: Вид");
+        press(h, Role::CheckBox, "Включить физику");
+    };
+    physics(h);
+    seek(h, "19");
+    seek(h, "20");
+    assert!((vertex(h) - rest).abs() < 1e-3, "{rest} {}", vertex(h));
+    assert_eq!(head(h), fallen);
+    physics(h);
+    seek(h, "19");
+    seek(h, "20");
+    assert_eq!(vertex(h), low);
+}
+
+/// Тело, которое ничего не держит, и такая же ткань: обе падают, пока считается физика.
+fn falling_cloth(p: &mut Pmx) {
+    p.header.version = 2.1;
+    p.rigid_bodies[1].collision_mask = 0;
+    p.soft_bodies.push(SoftBody { material: 0, collision_mask: 0, ..SoftBody::default() });
+}
+
+/// Высота одной из вершин ткани в показанной позе проигрывателя.
+fn cloth_height(h: &Harness<'_, App>) -> f32 {
+    h.state().player().unwrap().posed_model().unwrap().vertices[1].position[1]
+}
+
+/// Фикс, посчитанный для другой модели, не ставит её ткань на вершины новой.
+#[test]
+fn a_fix_of_another_model_leaves_its_cloth_out() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-фикс-чужой", falling_cloth);
+    let mut harness = playing_as("независимый", &fixture, 0.0);
+    let h = &mut harness;
+    make_fix(h);
+    seek(h, "20");
+    let (low, rest) = (cloth_height(h), pmx(h).vertices[1].position[1]);
+    assert!(low < rest - 1.0, "{rest} {low}");
+
+    let take = |h: &mut Harness<'_, App>, name: &str, change: fn(&mut Pmx)| {
+        let (path, ctx) = (fixture.dir.join(name), h.ctx.clone());
+        let mut other = pmx(h).clone();
+        change(&mut other);
+        other.save(&path).unwrap();
+        h.state_mut().player_mut().unwrap().player_drop(path, &ctx);
+        for _ in 0..1000 {
+            h.step();
+            if !h.state().player().unwrap().is_loading() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run();
+        press(h, Role::Button, "Проигрыватель: Правка");
+        press(h, Role::CheckBox, "Фикс движений");
+    };
+    // Без мягкого тела от фикса остаются кости, и считать его заново незачем.
+    take(h, "без-ткани.pmx", |p| p.soft_bodies.clear());
+    seek(h, "20");
+    assert!((cloth_height(h) - rest).abs() < 1e-3, "{}", cloth_height(h));
+    assert!(h.state().player().unwrap().posed_bone(1).unwrap()[1] < 4.0);
+
+    // С другой тканью фикс считают заново, уже для неё.
+    take(h, "другая-ткань.pmx", |p| p.vertices.iter_mut().for_each(|v| v.position[1] += 50.0));
+    (0..200).for_each(|_| h.step());
+    h.run();
+    seek(h, "20");
+    assert!((cloth_height(h) - low - 50.0).abs() < 0.1, "{low} {}", cloth_height(h));
+}
+
+/// После паузы ткань продолжает оттуда, где висит, а после перемотки на паузе — с позы, которую видно.
+#[test]
+fn resumed_playback_keeps_the_cloth_where_it_hangs() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = falling("проигрыватель-пауза-ткани", falling_cloth);
+    let mut harness = playing(&fixture, 0.0);
+    let h = &mut harness;
+    fn player(h: &mut Harness<'_, App>, act: fn(&mut App)) {
+        act(h.state_mut().player_mut().unwrap());
+    }
+    let rest = pmx(h).vertices[1].position[1];
+    player(h, App::player_start);
+    (0..5).for_each(|_| h.step());
+    player(h, App::player_stop);
+    h.run();
+    let paused = cloth_height(h);
+    assert!(paused < rest - 4.0, "{rest} {paused}");
+    player(h, App::player_start);
+    let started = cloth_height(h);
+    (0..3).for_each(|_| h.step());
+    let resumed = cloth_height(h);
+    assert!(started <= paused && resumed < paused, "{paused} → {started} → {resumed}");
+
+    // Перемотка на ходу ткань тоже не трогает. Время почти стоит, чтобы движение не кончилось.
+    let soon = |h: &mut Harness<'_, App>| {
+        let now = h.ctx.input(|i| i.time);
+        h.input_mut().time = Some(now + 0.02);
+        h.step();
+    };
+    h.get_by_role_and_label(Role::TextInput, "Показанный кадр").focus();
+    soon(h);
+    h.get_by_role_and_label(Role::TextInput, "Показанный кадр").type_text("1");
+    soon(h);
+    h.key_press(Key::Enter);
+    (0..3).for_each(|_| soon(h));
+    assert!(value(h, "Показанный кадр").parse::<u32>().unwrap() < 10, "перемотано");
+    assert!(cloth_height(h) < resumed, "{resumed} → {}", cloth_height(h));
+    player(h, App::player_stop);
+    h.input_mut().time = None;
+    h.run();
+
+    // Кадр, поставленный на паузе, считается без физики: ткань на нём в позе и падает уже с неё.
+    seek(h, "5");
+    assert!((cloth_height(h) - rest).abs() < 1e-3);
+    player(h, App::player_start);
+    (0..2).for_each(|_| soon(h));
+    let again = cloth_height(h);
+    assert!(again < rest && again > rest - 4.0, "{rest} {again}");
+
+    // Доигранное движение идёт с начала, и ткань встаёт по первому кадру.
+    h.input_mut().time = None;
+    (0..40).for_each(|_| h.step());
+    assert!(cloth_height(h) < rest - 20.0, "{rest} {}", cloth_height(h));
+    player(h, App::player_start);
+    (0..2).for_each(|_| soon(h));
+    let anew = cloth_height(h);
+    assert!(anew < rest && anew > rest - 4.0, "{rest} {anew}");
+    h.input_mut().time = None;
+    player(h, App::player_stop);
 }
 
 #[test]

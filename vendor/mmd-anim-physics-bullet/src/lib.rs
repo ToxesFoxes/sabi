@@ -18,7 +18,8 @@ mod test_support;
 #[cfg(feature = "native")]
 pub use native::{
     BulletError, BulletWorld, ConstraintHandle, ContactPoint, RigidBodyDesc, RigidBodyHandle,
-    RigidBodyShape, SixDofSpringJointDesc, Transform,
+    RigidBodyShape, SixDofSpringJointDesc, SoftBodyCounts, SoftBodyDesc, SoftBodyHandle, SoftBodyNodes,
+    SoftBodySettings, Transform,
 };
 #[cfg(feature = "native")]
 pub use pmx::{

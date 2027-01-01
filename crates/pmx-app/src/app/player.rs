@@ -72,6 +72,8 @@ pub(super) struct Player {
     range: [u32; 2],
     /// Последний кадр движения для этой модели: камера и освещение отдельно.
     length: u32,
+    /// Отпечаток мягких тел этой модели.
+    weave: Option<u64>,
     /// Последний кадр, показанный кадр и поля «от» и «до»: тридцатые доли секунды.
     pub last: u32,
     pub frame: u32,
@@ -118,6 +120,7 @@ impl Player {
             next: 0,
             range: [0; 2],
             length: 0,
+            weave: None,
             last: 0,
             frame: 0,
             ends: [0; 2],
@@ -171,8 +174,11 @@ impl Player {
         self.length * 2
     }
 
+    /// Годится ли фикс для этих движения и модели. Ткань другой модели встала бы не на те вершины, а модели
+    /// без мягких тел хватает и костей.
     fn fits(&self, fix: &Fix, bones: usize) -> bool {
-        fix.0.len() == self.motion_end() as usize + 1 && fix.0[0].len() == bones
+        let woven = self.weave.is_none() || self.weave == fix.2;
+        woven && fix.0.len() == self.motion_end() as usize + 1 && fix.0[0].len() == bones
     }
 }
 
@@ -835,8 +841,9 @@ impl App {
             Part::Motion => {
                 let own = here.then(|| Motion::for_editor(vmd));
                 let length = own.as_ref().zip(self.model.as_ref()).map_or(0, |(own, m)| own.last_frame_of(m.doc.pmx()));
+                let weave = self.model.as_ref().and_then(|m| pmx_physics::cloth::stamp(m.doc.pmx()));
                 let p = self.pl();
-                (p.fixed, p.vmd, p.length) = (false, here.then(|| vmd.clone()), length);
+                (p.fixed, p.vmd, p.length, p.weave) = (false, here.then(|| vmd.clone()), length, weave);
                 if !named {
                     p.fix = None;
                     p.fixes.clear();
@@ -925,9 +932,10 @@ impl App {
         let shot = p.event.as_mut().map(|e| e.show(at / 2));
         let (moved, fix) = (p.has_motion() || shot.is_some(), p.fix.clone().filter(|_| p.fixed && shot.is_none()));
         let (physics, fast) = (p.physics && moves && shot.is_none(), p.fast);
+        let drape = p.physics && fix.as_ref().is_some_and(|fix| fix.2 == p.weave);
         let stage = self.st();
         stage.posing = shot.as_ref().map(|shot| shot.posing.clone());
-        (stage.fix, stage.physics, stage.fps60) = (fix, physics, fast);
+        (stage.fix, stage.drape, stage.physics, stage.fps60) = (fix, drape, physics, fast);
         if moved {
             stage.queue.push(at);
         }
@@ -956,6 +964,7 @@ impl App {
         let here = p.frame * 2;
         let stood = p.next;
         p.next = if p.resume && here < p.range[1] { here } else { p.range[0] };
+        let goes_on = p.next == here;
         (p.clock, p.count) = (1.0, (0, None, 0));
         p.fixed &= p.fix.as_ref().is_some_and(|fix| p.fits(fix, bones));
         p.playing = true;
@@ -967,12 +976,13 @@ impl App {
         if !self.st().queue.is_empty() {
             self.pass_stage(0.0);
         }
-        self.settle_bodies();
+        // Ткани в показанных костях нет, и с паузы она продолжает оттуда, где висит.
+        self.settle_bodies(self.cloth_hangs());
         // После паузы первый кадр считается вместе с физикой лишний раз, и тела встают уже по нему.
         if let Some(at) = first {
             self.player_show(at);
             self.pass_stage(0.0);
-            self.settle_bodies();
+            self.settle_bodies(goes_on);
         }
     }
 
@@ -1005,7 +1015,7 @@ impl App {
         p.frame = frame.min(p.last);
         p.next = p.frame * 2;
         if p.playing && !p.fixed {
-            self.settle_bodies();
+            self.settle_bodies(self.cloth_hangs());
         } else {
             let at = p.next;
             self.player_show(at);
@@ -1082,7 +1092,7 @@ impl App {
         self.player_stop();
         let p = self.pl();
         p.fixed = false;
-        p.making = Some(Making { fix: Fix::default(), after });
+        p.making = Some(Making { fix: Fix(Vec::new(), Vec::new(), p.weave), after });
         let stage = self.st();
         (stage.fix, stage.again) = (None, true);
         stage.queue.clear();
@@ -1102,6 +1112,7 @@ impl App {
             stage.queue = vec![making.fix.0.len() as u32];
             let Some(ready) = self.stage_pose(&mut stage, 0.0) else { break };
             making.fix.0.push(ready.0.global.iter().map(|m| (m.w_axis.truncate(), turn(m))).collect());
+            making.fix.1.push(stage.cloth.clone());
             seen = Some(ready);
         }
         let done = making.fix.0.len() > end as usize || seen.is_none();

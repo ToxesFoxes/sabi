@@ -240,7 +240,10 @@ impl App {
         let (Some(playback), Some(model)) = (&mut self.playback, &mut self.model) else { return };
         let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
         playback.posed = pmx_anim::deform(pmx, &pose);
-        if self.physics_enabled && !pmx.soft_bodies.is_empty() {
+        if let Some(stage) = &self.stage {
+            // По правилам PMX Editor мягкие тела уже посчитаны вместе с твёрдыми.
+            pmx_physics::cloth::put(&stage.cloth, &mut playback.posed);
+        } else if self.physics_enabled && !pmx.soft_bodies.is_empty() {
             if playback.soft.as_ref().is_none_or(|(_, built_for)| *built_for != revision) {
                 playback.soft = Some((SoftWorld::new(pmx, &playback.posed), revision));
             }

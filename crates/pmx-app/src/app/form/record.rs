@@ -337,9 +337,10 @@ impl App {
         p.fixed &= p.fix.is_some();
         // Первый кадр считается и до записи, а тела встают по нему.
         let at = (r.plan.ends[0].max(0) as u32 * 2).min(p.last * 2);
+        let goes_on = at == self.pl().frame * 2 && self.cloth_hangs();
         self.player_show(at);
         self.pass_stage(0.0);
-        self.settle_bodies();
+        self.settle_bodies(goes_on);
     }
 
     /// Записать столько кадров, сколько успеется, не останавливая окно.
