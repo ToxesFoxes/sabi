@@ -31,6 +31,7 @@ fn the_look_is_kept_only_when_it_is_saved() {
     let usual = h.state().look_text();
     let rows = [
         ("BackColor", "-14803426"),
+        ("JointSColor", "-65281"),
         ("ShowBone", "false"),
         ("ShowBody", "true"),
         ("ShowJoint", "true"),
@@ -270,6 +271,49 @@ fn the_perspective_switch_closes_the_angle_and_moves_the_far_limit() {
     assert_eq!(row(h, "ZFar"), "700");
 }
 
+/// Сколько бы раз ни открыли файл, дальняя граница та, что в нём записана, и при другой перспективе тоже.
+#[test]
+fn an_opened_look_keeps_its_far_limit() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("показ-граница");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let depth = |h: &Harness<'_, App>| (row(h, "PerseOff"), row(h, "ZFar"));
+    for (flat, far) in [("true", "1000"), ("true", "1000"), ("false", "100000"), ("false", "100000"), ("true", "1000")] {
+        put(h, &[("PerseOff", flat), ("ZFar", far)]);
+        assert_eq!(depth(h), (flat.into(), far.into()));
+    }
+    // Кнопка после этого меняет границу, как всегда.
+    run(h, "Параметры отображения…");
+    page(h, 2);
+    press(h, Role::Button, "Выкл");
+    assert_eq!(depth(h), ("false".into(), "100000".into()));
+}
+
+/// Боковые виды после чтения показа видят так же далеко, как после кнопки: сто раз ближе только главный.
+#[test]
+fn side_views_see_as_far_after_a_look_is_opened() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("показ-боковые");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Четыре вида");
+    let picture = |h: &mut Harness<'_, App>| {
+        h.run();
+        h.render().unwrap().into_raw()
+    };
+    put(h, &[("ZFar", "6000")]);
+    run(h, "Без перспективы");
+    assert_eq!(row(h, "ZFar"), "60");
+    let turned = picture(h);
+    put(h, &[]);
+    assert!(picture(h) == turned, "открытый показ виден так же");
+    put(h, &[("PerseChangeZFar", "false")]);
+    assert!(picture(h) != turned, "граница 60 у всех видов обрезает и боковые");
+}
+
 /// Близкая дальняя граница обрезает модель и без перспективы.
 #[test]
 fn the_typed_depth_cuts_the_flat_view() {
@@ -432,10 +476,11 @@ fn a_right_click_on_a_caption_resets_its_field() {
         right_click(h, caption);
         assert_eq!(row(h, name), usual, "{caption}");
     }
-    // «Ось» в PMX Editor возвращает размер привязок.
     put(h, &[("JointSize", "2")]);
+    fill(h, "Длина осей каркаса", "5");
     right_click(h, "Ось:");
-    assert_eq!((row(h, "JointSize"), row(h, "BodyAxisSize")), ("0.3".into(), "7".into()));
+    assert_eq!((row(h, "JointSize"), row(h, "BodyAxisSize")), ("2".into(), "2".into()));
+    assert_eq!(typed(h, "Длина осей каркаса"), "2", "набранное без Enter забыто");
     right_click(h, "Прозр:");
     assert_eq!(row(h, "FaceSColor").parse::<i32>().unwrap().to_be_bytes()[0], 234);
     shot(h, "показ-страница-4");
@@ -566,9 +611,9 @@ fn the_circle_has_a_small_cross() {
     assert_eq!((left, above), (vec![-2, -1], vec![-2, -1]));
 }
 
-/// Цвета весов берутся из файла, а цвет выбранной привязки PMX Editor туда пишет, но обратно не читает.
+/// Цвета весов и цвет выбранной привязки берутся из файла.
 #[test]
-fn the_colours_of_weights_come_from_the_file() {
+fn the_colours_of_weights_and_of_the_joint_come_from_the_file() {
     let Some(_gpu) = gpu_slot() else { return };
     let mut place = [0.0; 3];
     let fixture = Fixture::with("показ-цвета-весов", |p| {
@@ -578,7 +623,6 @@ fn the_colours_of_weights_come_from_the_file() {
     let mut harness = open(&fixture.path, "bones");
     legacy(&mut harness);
     let h = &mut harness;
-    let joint = row(h, "JointSColor");
     h.state_mut().select(pmx_doc::ops::List::Bones, Some(1));
     let green = i32::from_be_bytes([255, 0, 200, 0]).to_string();
     put(
@@ -595,7 +639,7 @@ fn the_colours_of_weights_come_from_the_file() {
         ],
     );
     assert_eq!((row(h, "WeightMapColorHigh"), row(h, "WeightMapColorLow")), (green, "-65281".into()));
-    assert_eq!(row(h, "JointSColor"), joint);
+    assert_eq!(row(h, "JointSColor"), "-1");
     let spot = at(h, place).round();
     shot(h, "показ-цвета-весов");
     let [r, g, b, _] = h.render().unwrap().get_pixel(spot.x as u32, spot.y as u32).0;

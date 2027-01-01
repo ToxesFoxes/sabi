@@ -23,17 +23,17 @@ const FLAGGED: [Flagged; 2] =
     [(BoneFlags::TAIL_IS_BONE, "Хвост кости", |b| &mut b.tail_offset), (BoneFlags::FIXED_AXIS, "Фиксированная ось", |b| &mut b.fixed_axis)];
 
 /// Записать введённое в `n`-й из таких рядов костям `each`. Нескольким костям вставка из меню подписи раздаёт
-/// только признак первой, а сами числа остаются в полях — так было и в старом редакторе.
-fn put_flagged(doc: &mut Document, pasted: &mut [Option<[f32; 3]>; 2], n: usize, (row, from_menu): (Typed, bool), each: &[usize]) {
+/// и признак первой: он и есть подпись. PMX Editor числа при этом терял.
+fn put_flagged(doc: &mut Document, n: usize, (row, from_menu): (Typed, bool), each: &[usize]) {
     let (flag, label, numbers) = FLAGGED[n];
     if let (true, [first, _, ..]) = (from_menu, each) {
-        let mut first = doc.pmx().bones[*first].clone();
-        let on = first.flags.contains(flag);
-        row.put(pasted[n].get_or_insert(*numbers(&mut first)));
-        return doc.edit("Свойства кости", S, |p| each.iter().for_each(|i| p.bones[*i].flags.set(flag, on)));
-    }
-    if let Some(shown) = &mut pasted[n] {
-        row.put(shown);
+        let on = doc.pmx().bones[*first].flags.contains(flag);
+        return doc.edit("Свойства кости", S, |p| {
+            for i in each {
+                p.bones[*i].flags.set(flag, on);
+                row.put(numbers(&mut p.bones[*i]));
+            }
+        });
     }
     doc.edit(label, S, |p| each.iter().for_each(|i| row.put(numbers(&mut p.bones[*i]))));
 }
@@ -162,10 +162,9 @@ pub(super) fn bone(
     form.part(!on || to_bone, |f| f.link_in((298.0, 116.0, 74.0), &name(doc, b.tail_bone), Tab::Bones, b.tail_bone, bad));
     form.tag = tag;
     let open = !on || !to_bone;
-    let shown = state.pasted[0].unwrap_or(b.tail_offset);
-    let row = form.row_if(open, t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &shown);
+    let row = form.row_if(open, t!("Смещение хвоста"), &[252.0, 300.0, 348.0], 137.0, 46.0, &b.tail_offset);
     if let Some(row) = row.filter(|_| open || each.len() > 1) {
-        put_flagged(doc, &mut state.pasted, 0, (row, form.from_menu), &each);
+        put_flagged(doc, 0, (row, form.from_menu), &each);
     }
     if form.press(374.0, 113.0, 26.0, 19.0, "<<") {
         wishes.push(Wish::BonesEach(Each::Tail));
@@ -196,10 +195,9 @@ pub(super) fn bone(
     }
     form.tag = tag;
     let limited = !on || b.flags.contains(BoneFlags::FIXED_AXIS);
-    let shown = state.pasted[1].unwrap_or(b.fixed_axis);
-    let row = form.row_if(limited, t!("Ось"), &[245.0, 290.0, 335.0], 235.0, 40.0, &shown);
+    let row = form.row_if(limited, t!("Ось"), &[245.0, 290.0, 335.0], 235.0, 40.0, &b.fixed_axis);
     if let Some(row) = row.filter(|_| limited || each.len() > 1) {
-        put_flagged(doc, &mut state.pasted, 1, (row, form.from_menu), &each);
+        put_flagged(doc, 1, (row, form.from_menu), &each);
     }
     flag(form, doc, (174.0, 261.0, 68.0), t!("Локал. ось"), BoneFlags::LOCAL_AXES);
     if form.press(217.0, 285.0, 24.0, 19.0, ">") {

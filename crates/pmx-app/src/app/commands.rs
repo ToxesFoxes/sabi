@@ -414,7 +414,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
     c(M::Classic, P::Core, "Объединить все материалы", "Вся модель становится одним материалом со свойствами первого", "", when::model, |a, _| a.merge_all_materials()),
     c(M::Classic, P::Core, "Выбрать видимые материалы", "Выбрать в списке материалы, не скрытые маской", "", when::model, |a, _| a.choose_shown_materials()),
-    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", |p| classic::hide_tips(p, false))),
+    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", classic::hide_tips)),
     c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", |p| classic::offsets_to_tips(p, "先"))),
     c(M::Classic, P::Core, "Скопировать место", "Середина выбранного — в память и в буфер обмена", "", when::model, |a, x| a.copy_place(x)),
     c(M::Classic, P::Core, "Поставить в скопированное место", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, x| a.put_at_copied(x, [true; 3])),

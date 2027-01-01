@@ -152,8 +152,6 @@ pub(super) struct FormState {
     with_disabled: bool,
     /// Вид, в который переводят морф. Каждому выбранному морфу его выбирают заново.
     kind: Option<u8>,
-    /// Числа, вставленные у подписей «Смещ.:» и «Лимит:» нескольким костям: они видны только в полях.
-    pasted: [Option<[f32; 3]>; 2],
     /// Вид последней показанной привязки: подписи её полей остаются и тогда, когда выбора уже нет.
     joint_kind: Option<pmx::JointKind>,
     /// Кость и направление оси на странице привязок.
@@ -1285,7 +1283,6 @@ impl App {
         // Отмена и правка мимо формы показывают в поле новое значение.
         let moved = self.model.as_ref().is_some_and(|m| m.doc.revision() != self.form.revision);
         if moved {
-            self.form.pasted = Default::default();
             self.form.offsets_seen = false;
         }
         if moved
@@ -1338,7 +1335,7 @@ impl App {
                     // Список смещений читается заново: снова видна первая строка первого морфа.
                     state.forget_row();
                 }
-                (state.chosen, state.kind, state.pasted) = (chosen, None, Default::default());
+                (state.chosen, state.kind) = (chosen, None);
             }
         }
         state.chosen.retain(|i| list.is_some_and(|l| *i < l.len(model.doc.pmx())));

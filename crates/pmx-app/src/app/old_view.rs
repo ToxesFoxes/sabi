@@ -468,6 +468,15 @@ impl App {
         self.camera.set_flat_classic(flat, show.fov);
     }
 
+    /// То же при чтении сохранённого показа: дальняя граница в нём уже та, что была у главного вида, а у боковых
+    /// без перспективы она прежняя, в сто раз дальше. PMX Editor от повторного чтения отодвигал и главную.
+    pub(super) fn take_flat(&mut self, flat: bool) {
+        let show = self.settings.show();
+        let [near, far] = show.old.depth;
+        self.old.side_depth = (flat && show.old.auto_depth).then_some([near, far * 100.0]);
+        self.camera.set_flat_classic(flat, show.fov);
+    }
+
     /// Границы глубины вида с этим номером.
     pub(super) fn old_depth(&self, pane: usize) -> [f32; 2] {
         self.old.side_depth.filter(|_| pane > 0).unwrap_or(self.settings.show().old.depth)
@@ -1287,10 +1296,6 @@ impl App {
         let found = self.face_among(view, at, &positions, |_, _, corners| {
             corners.iter().all(|v| seen.get(*v as usize) == Some(&true)) && (!front || Self::fronts(view, at, &positions, corners))
         })?;
-        // Самую первую грань старый редактор принимал за промах.
-        if found == 0 {
-            return None;
-        }
         self.place_on_face(found, at, view, &positions)
     }
 

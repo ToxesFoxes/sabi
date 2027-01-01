@@ -584,10 +584,10 @@ fn display_fourth(f: &mut Form<'_>, d: &mut Display, drafts: &mut Drafts) {
     if let Some(v) = field(f, (25.0, 333.0, 45.0), t!("Прозр:"), name, (72.0, 330.0), &text, 0.92, zero) {
         d.old.face_alpha = veil(v);
     }
-    // «Ось» по ошибке PMX Editor возвращает размер привязок, а не длину осей.
+    // В PMX Editor к «Ось» по ошибке подключён сброс размера привязок.
     if f.reset_label(117.0, 188.0, 55.0, t!("Ось:")) {
-        d.old.joint_size = 0.3;
-        drafts.forget(f, t!("Размер привязок"));
+        d.old.body_axes = Display::classic().old.body_axes;
+        drafts.forget(f, t!("Длина осей каркаса"));
     }
     if let Some(v) = drafts.num(f, t!("Длина осей каркаса"), (178.0, 185.0, 37.0), &number(d.old.body_axes)) {
         d.old.body_axes = v;

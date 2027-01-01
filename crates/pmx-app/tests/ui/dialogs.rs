@@ -292,20 +292,23 @@ fn similar_and_unnamed_objects_are_merged_like_in_pmx_editor() {
 fn bone_rows_of_the_edit_menu_follow_pmx_editor() {
     let Some(_gpu) = gpu_slot() else { return };
     let fixture = Fixture::with("концы", |p| {
-        let tip =
-            Bone { name: "左つま先".into(), parent: 0, position: [0.0, 12.0, 0.0], tail_offset: [0.0, 0.0, -1.0], ..Bone::default() };
+        let tip = Bone { name: "腕先".into(), parent: 0, position: [0.0, 12.0, 0.0], tail_offset: [0.0, 0.0, -1.0], ..Bone::default() };
         p.bones.push(tip);
         p.vertices[0].skinning = mmd_format::pmx::Skinning::Bdef1 { bone: 2 };
         for bone in &mut p.bones[..2] {
             bone.flags.set(BoneFlags::TAIL_IS_BONE, true);
             bone.tail_bone = 2;
         }
+        p.bones[1].name = "左つま先".into();
     });
     let mut harness = open(&fixture.path, "info");
     legacy(&mut harness);
     let h = &mut harness;
+    let toe = pmx(h).bones[1].clone();
     edit_row(h, "Кости", "Скрыть");
-    answer(h, "Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости.", "Да");
+    let question = "Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости. Носки «(左右)つま先» остаются как есть.";
+    answer(h, question, "Да");
+    assert_eq!(pmx(h).bones[1], toe, "носок не тронут");
     let tip = &pmx(h).bones[2];
     assert_eq!((tip.flags.contains(BoneFlags::VISIBLE), tip.tail_offset), (false, [0.0, 0.0, -1.0]));
     assert!(!tip.flags.contains(BoneFlags::TAIL_IS_BONE));

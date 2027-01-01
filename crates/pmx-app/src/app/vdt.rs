@@ -259,8 +259,7 @@ impl App {
         old.none_color = color("WeightMapOutColor", usual.none_color);
         old.weight_ends = [("WeightMapColorLow", 0), ("WeightMapColorHigh", 1)].map(|(name, at)| color(name, usual.weight_ends[at]));
         old.front_by_face = tags.flag("FrontVertexOnFace", true);
-        let far = tags.num("ZFar", 100_000.0) * if flat && auto { 100.0 } else { 1.0 };
-        (old.depth, old.auto_depth) = ([tags.num("ZNear", 1.0), far], auto);
+        (old.depth, old.auto_depth) = ([tags.num("ZNear", 1.0), tags.num("ZFar", 100_000.0)], auto);
         old.grid_behind = tags.flag("BackShowGridAxis", false);
         old.grid_step = Some(tags.num("GridSize", usual.grid_step)).filter(|v| *v >= 0.5).unwrap_or(old.grid_step);
         old.shaded = tags.whole("MaterialType", 0) == 0;
@@ -276,17 +275,16 @@ impl App {
             old.body_colors[at] = color(name, usual.body_colors[at]);
         }
         old.body_axes = tags.num("BodyAxisSize", usual.body_axes);
-        // `JointSColor` PMX Editor в файл пишет, а обратно не читает: цвет остаётся, каким был.
+        // PMX Editor этот цвет в файл пишет, а прочитать забыл.
+        old.joint_color = color("JointSColor", usual.joint_color);
         old.joint_size = tags.num("JointSize", usual.joint_size);
         old.toon = tags.whole("ToonMode", 1).clamp(0, 2) as u8;
         old.sphere = tags.flag("Sphere", true);
-        self.old.side_depth = None;
         self.show_bones = tags.flag("ShowBone", true);
         (self.show_bodies, self.show_joints) = (tags.flag("ShowBody", false), tags.flag("ShowJoint", false));
         (self.show_grid, self.show_edges) = (tags.flag("ShowAxis", true), tags.flag("EdgeEnable", true));
         self.vertex_tools.facing_only = tags.flag("FrontVertex", false);
-        // Перспектива сменилась — с ней и дальняя граница, ещё раз: так это делал PMX Editor.
-        self.set_old_flat(flat);
+        self.take_flat(flat);
         true
     }
 }

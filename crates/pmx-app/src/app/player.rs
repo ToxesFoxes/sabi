@@ -1112,8 +1112,7 @@ impl App {
         {
             let p = self.pl();
             p.frame = (making.fix.0.len() as u32 - 1) / 2;
-            // Номер кадра идёт и в поле «от» и остаётся там: следующий запуск пойдёт с конца, как в PMX Editor.
-            p.ends[0] = p.frame as i32;
+            // PMX Editor писал номер кадра и в поле «от», и следующий запуск шёл с конца. Границы остаются за пользователем.
             self.show_posed(pose, passed, weights);
         }
         if !done {
