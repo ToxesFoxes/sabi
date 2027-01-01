@@ -80,6 +80,8 @@ impl Pull {
 
 #[derive(Default)]
 pub struct Stage {
+    /// Правила MMD: ключ, который включает или выключает физику кости, прочих тел не останавливает.
+    pub classic: bool,
     poses: HashMap<Id, Pose>,
     world: Option<World>,
     /// Для каких моделей и с какими выключенными костями построен мир.
@@ -205,7 +207,7 @@ impl Stage {
                 world.add_held(&model.asset.pmx, bones, held);
             }
             if let (Some(old), Some(from)) = (&self.world, from) {
-                if self.built_for == key {
+                if self.built_for == key && !self.classic {
                     world.carry(old);
                 } else {
                     world.inherit(old, &from);

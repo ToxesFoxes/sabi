@@ -391,6 +391,46 @@ fn camera_motion_goes_out_and_comes_back() {
     assert_eq!(a.value, b.value);
 }
 
+/// Угол обзора в ключе MMD — целое число.
+#[test]
+fn a_camera_key_of_mmd_has_a_whole_view_angle() {
+    for (classic, wanted) in [(true, 37.0), (false, 37.5)] {
+        let mut s = Studio::new();
+        s.classic = classic;
+        for (frame, fov) in [(0, 30.0), (10, 45.0)] {
+            s.project.camera.set(frame, CameraValue { fov, ..CameraValue::default() });
+        }
+        s.seek(5.0);
+        assert_eq!(s.project.camera_now.fov, 37.5);
+        s.register_camera(None);
+        assert_eq!(s.project.camera.get(5).unwrap().value.fov, wanted);
+    }
+}
+
+/// В движении камеры аксессуаров нет, и MMD оставляет их там, куда их передвинули.
+#[test]
+fn a_camera_motion_leaves_accessories_where_they_are() {
+    let vmd = {
+        let mut s = Studio::new();
+        s.project.camera_now.distance = -70.0;
+        s.register_camera(None);
+        s.select_range(RangeKind::One(Channel::Camera), 0, 0, false);
+        camera_vmd(&s.project).unwrap()
+    };
+    for (classic, wanted) in [(true, 5.0), (false, 0.0)] {
+        let mut s = Studio::new();
+        s.classic = classic;
+        let id = s.project.add_accessory(asset());
+        s.project.accessory_mut(id).unwrap().now.position.x = 5.0;
+        s.project.light_now.color = Vec3::ONE;
+        s.project.gravity_now.noise = 77;
+        s.load_vmd(&vmd);
+        assert_eq!(s.project.accessories[0].now.position.x, wanted);
+        assert_eq!(s.project.camera_now.distance, -70.0);
+        assert_eq!((s.project.light_now, s.project.gravity_now), (LightValue::default(), GravityValue::default()));
+    }
+}
+
 /// Камера MMD: числа сняты с картинки оригинала (расстояние 50, точка 1;12;2, углы 20;30;10, обзор 35).
 #[test]
 fn the_camera_turns_like_in_mmd() {
@@ -1180,8 +1220,8 @@ fn the_view_angle_of_scaled_camera_keys_is_whole_and_free() {
     let mut s = Studio::new();
     s.classic = true;
     s.seek(5.0);
-    s.project.camera_now.fov = 30.5;
-    s.register_camera(None);
+    // Дробный ключ прежний вид сам не запишет, но он мог остаться от нового.
+    s.project.camera.set(5, CameraValue { fov: 30.5, ..CameraValue::default() });
     let same = [(1.0, 0.0); 3];
     let fov = |s: &Studio| s.project.camera.get(5).unwrap().value.fov;
     s.select_range(RangeKind::One(Channel::Camera), 5, 5, false);
@@ -1332,6 +1372,34 @@ fn bodies_of_the_remaining_models_keep_moving() {
         step(&mut stage, &s);
         let moved = place(&stage) - before;
         assert!(moved.y < speed * 0.9 && moved.y > speed * 3.0 && moved.x.abs() < 0.5, "{moved} после {speed}");
+    }
+}
+
+/// Ключ, выключивший физику волос одной модели, не останавливает волосы другой.
+#[test]
+fn switching_physics_of_a_bone_keeps_other_bodies_moving_in_mmd() {
+    for classic in [true, false] {
+        let mut s = studio();
+        let first = s.model().unwrap().id;
+        let second = s.add_model(asset());
+        let mut stage = Stage::new();
+        stage.classic = classic;
+        let step = |stage: &mut Stage, s: &Studio| stage.update(&s.project, PhysicsMode::OnOff, Staging::Advance(1.0 / 60.0));
+        let height = |stage: &Stage, model| stage.body(model, 0).unwrap().w_axis.y;
+        stage.update(&s.project, PhysicsMode::OnOff, Staging::Jump);
+        (0..20).for_each(|_| step(&mut stage, &s));
+        let before = height(&stage, second);
+        step(&mut stage, &s);
+        let speed = height(&stage, second) - before;
+        assert!(speed < -0.1, "падает: {speed}");
+        for off in [true, false] {
+            s.project.model_mut(first).unwrap().now.bones[3].physics_off = off;
+            let before = height(&stage, second);
+            step(&mut stage, &s);
+            let moved = height(&stage, second) - before;
+            assert_eq!(moved < speed * 0.9, classic, "физика выключена: {off}, прежний вид: {classic}, {moved} после {speed}");
+        }
+        assert!(height(&stage, first) > 16.0, "тело вернулось к кости и только начало падать");
     }
 }
 

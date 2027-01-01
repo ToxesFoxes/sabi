@@ -517,6 +517,10 @@ impl Studio {
         // «auto» MMD у камеры не сглаживает, а выпрямляет.
         let old = self.project.camera.get(frame).filter(|_| !self.smooth);
         value.curves = curves.unwrap_or_else(|| old.map_or([LINEAR; 6], |k| k.value.curves));
+        // Угол обзора в ключе MMD — целое число, а между ключами он бывает и дробным.
+        if self.classic {
+            value.fov = value.fov.trunc();
+        }
         self.project.camera.set(frame, value);
         self.light_row(Channel::Camera);
         self.choose_new(|c| c == Channel::Camera);

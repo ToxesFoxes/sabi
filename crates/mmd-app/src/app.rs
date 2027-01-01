@@ -1304,6 +1304,7 @@ impl App {
     /// Каким правилам следует правка: прежний вид правит как MMD.
     pub(crate) fn keep_rules(&mut self) {
         self.studio.classic = self.is_legacy();
+        self.stage.classic = self.studio.classic;
         self.studio.smooth = self.studio.classic && self.settings.auto_curve;
         if let Some(player) = &self.player {
             player.set_volume(self.loudness());
