@@ -3343,6 +3343,9 @@ fn the_buttons_below_the_old_lists_keep_references() {
     harness.run();
     assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(0), FrameItem::Bone(1)]);
     shot(&mut harness, "legacy_frames");
+    // Добавленное само не выбирается.
+    harness.get_by_role_and_label(Role::ListBoxOption, "1 : B1 | голова").click();
+    harness.run();
     press(&mut harness, "Состав рамки: В начало");
     assert_eq!(pmx(&harness).display_frames[0].items, [FrameItem::Bone(1), FrameItem::Bone(0)]);
     press(&mut harness, "Состав рамки: Удалить");
