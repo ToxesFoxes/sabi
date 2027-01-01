@@ -4,6 +4,7 @@
 //! точке, у PMX Editor остаются разными узлами, и ткань по шву расходится: соединять их должен автор модели.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use glam::{Mat4, Vec3};
 use mmd_anim_physics_bullet::{BulletWorld, RigidBodyHandle, SoftBodyDesc, SoftBodyHandle, SoftBodySettings};
@@ -85,6 +86,18 @@ fn faces_of(pmx: &Pmx, soft: &SoftBody) -> Vec<[usize; 3]> {
 /// Есть ли в модели хоть одно мягкое тело, которое можно посчитать.
 pub(crate) fn has_cloth(pmx: &Pmx) -> bool {
     pmx.soft_bodies.iter().any(|soft| !faces_of(pmx, soft).is_empty())
+}
+
+/// Отпечаток того, из чего сделаны мягкие тела модели: граней и мест их вершин. По нему узнают, что посчитанная
+/// раньше ткань — от этой же модели. `None` — считать в модели нечего.
+pub fn stamp(pmx: &Pmx) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    for soft in &pmx.soft_bodies {
+        let faces = faces_of(pmx, soft);
+        faces.hash(&mut hasher);
+        faces.iter().flatten().for_each(|v| pmx.vertices[*v].position.map(f32::to_bits).hash(&mut hasher));
+    }
+    has_cloth(pmx).then(|| hasher.finish())
 }
 
 impl Cloth {

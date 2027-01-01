@@ -66,9 +66,10 @@ pub(super) struct Recount {
 /// Вершины, которые ведут мягкие тела: номер, место и нормаль.
 pub(super) type Cloth = Vec<(usize, [f32; 3], [f32; 3])>;
 
-/// Посчитанное заранее движение: места костей и вершины мягких тел на каждой шестидесятой доле секунды.
+/// Посчитанное заранее движение: места костей и вершины мягких тел на каждой шестидесятой доле секунды
+/// и отпечаток мягких тел, для которых оно посчитано.
 #[derive(Default)]
-pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>, pub Vec<Cloth>);
+pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>, pub Vec<Cloth>, pub Option<u64>);
 
 /// Что на паузе меняет показанную позу сразу. Движение, IK, исключения и тяжесть PMX Editor только запоминает:
 /// они действуют со следующего расчёта.
@@ -151,6 +152,8 @@ pub(super) struct Stage {
     /// Поза события, которое отдал плагин: она стоит вместо движения.
     pub posing: Option<std::rc::Rc<vme::Posing>>,
     pub fix: Option<std::rc::Rc<Fix>>,
+    /// Показывать и ткань фикса. Без неё вершины мягких тел ведут кости.
+    pub drape: bool,
     /// Куда мягкие тела привели свои вершины в последней посчитанной позе. Без физики их ведут кости.
     pub cloth: Cloth,
     /// Что движение в последний раз сказало об IK каждой кости.
@@ -212,6 +215,7 @@ impl Default for Stage {
             own: None,
             posing: None,
             fix: None,
+            drape: false,
             cloth: Cloth::new(),
             led_ik: Vec::new(),
             led: Vec::new(),
@@ -1277,8 +1281,8 @@ impl App {
     }
 
     /// Поставить тела по показанной позе, вместе с тем, куда кости привела физика, и дать им осесть.
-    /// Показанное не меняется.
-    pub(super) fn settle_bodies(&mut self) {
+    /// Показанное не меняется. `hung` — ткань остаётся там, где висит, иначе и она встаёт в позу.
+    pub(super) fn settle_bodies(&mut self, hung: bool) {
         let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()) else { return };
         let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
         let shown = playback.pose.as_ref().map(|pose| pose.global.clone()).filter(|all| all.len() == pmx.bones.len());
@@ -1289,10 +1293,19 @@ impl App {
         let Some((world, _)) = &mut playback.physics else { return };
         world.set_gravity(self.settings.gravity);
         (world.pull, world.pushes) = (None, Vec::new());
-        world.reset(&bones);
+        if hung {
+            world.reset_bodies(&bones)
+        } else {
+            world.reset(&bones)
+        }
         (0..5).for_each(|_| {
             world.advance(&bones, 1.0 / 60.0);
         });
+    }
+
+    /// Показана ли ткань такой, какой её оставил расчёт: не по костям и не из фикса.
+    pub(super) fn cloth_hangs(&self) -> bool {
+        self.stage.as_ref().is_some_and(|s| !s.cloth.is_empty() && s.fix.is_none())
     }
 
     /// Посчитать позу; `passed` — сколько секунд прошло с прошлого раза.
@@ -1420,7 +1433,7 @@ impl App {
                 for (bone, (at, turn)) in frame.iter().enumerate().take(count) {
                     staged.set_global(bone, Mat4::from_rotation_translation(*turn, *at));
                 }
-                let cloth = s.fix.as_ref().and_then(|fix| fix.1.get(s.time as usize).or(fix.1.last()));
+                let cloth = s.fix.as_ref().filter(|_| s.drape).and_then(|fix| fix.1.get(s.time as usize).or(fix.1.last()));
                 s.cloth.extend(cloth.into_iter().flatten());
             } else if s.physics {
                 let bones = staged.globals();

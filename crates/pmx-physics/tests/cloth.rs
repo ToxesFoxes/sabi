@@ -131,6 +131,54 @@ fn the_floor_of_pmx_editor_is_in_the_sixteenth_group() {
     assert!((3.3..5.0).contains(&way), "{way}");
 }
 
+/// Продолжая с показанной позы, твёрдые тела встают по костям, а ткань висит, где висела.
+#[test]
+fn bodies_are_put_back_without_the_cloth() {
+    let mut pmx = curtain(8);
+    pmx.rigid_bodies.push(RigidBody {
+        bone: 0,
+        size: [0.5, 0.0, 0.0],
+        position: [20.0, 2.0, 0.0],
+        mode: BodyMode::Dynamic,
+        ..RigidBody::default()
+    });
+    pmx.vertices.iter_mut().for_each(|v| v.position = [v.position[0], 10.0, v.position[1]]);
+    let bones = home(&pmx);
+    let (mut world, mut other) = (built(&pmx, false), built(&pmx, false));
+    run(&mut world, &bones, 4.0);
+    run(&mut other, &bones, 4.0);
+    let hung = places(&world, &pmx);
+    assert!(lowest(&hung) < 8.0, "{}", lowest(&hung));
+    world.reset_bodies(&bones);
+    assert_eq!(places(&world, &pmx), hung);
+    assert!((world.body(0).unwrap().w_axis.y - 2.0).abs() < 1e-4);
+    run(&mut world, &bones, 5.0 / 60.0);
+    // Качается она дальше так же, как та, которую не трогали.
+    run(&mut other, &bones, 5.0 / 60.0);
+    let apart = places(&world, &pmx).iter().zip(places(&other, &pmx)).map(|(a, b)| a.distance(b)).fold(0.0, f32::max);
+    assert!(apart < 1e-2, "{apart}");
+    world.reset(&bones);
+    assert!((lowest(&places(&world, &pmx)) - 10.0).abs() < 1e-3);
+}
+
+/// Отпечаток узнаёт другие грани и места вершин, а настройки тела его не меняют.
+#[test]
+fn a_stamp_tells_one_cloth_from_another() {
+    use pmx_physics::cloth::stamp;
+    let pmx = curtain(4);
+    let own = stamp(&pmx);
+    assert!(own.is_some());
+    let changed = |change: fn(&mut Pmx)| {
+        let mut other = pmx.clone();
+        change(&mut other);
+        stamp(&other)
+    };
+    assert_eq!(changed(|p| p.soft_bodies[0].total_mass *= 2.0), own);
+    assert_eq!(changed(|p| p.soft_bodies.clear()), None);
+    assert_ne!(changed(|p| p.vertices.reverse()), own);
+    assert_ne!(changed(|p| p.faces.rotate_left(3)), own);
+}
+
 #[test]
 fn cloth_covers_a_ball_and_pushes_a_light_one() {
     let mut pmx = sheet(12, 6.0);

@@ -402,7 +402,7 @@ impl World {
         drivers.sort_by_key(|&i| bodies[i].as_ref().and_then(|b| b.bone));
         let home = pmx.bones.iter().map(|b| b.position.into()).collect();
         self.models.push(Group { bodies, drivers, joints, locked, cloths, home });
-        self.place(self.models.len() - 1, bones);
+        self.place(self.models.len() - 1, bones, true);
         self.models.len() - 1
     }
 
@@ -462,13 +462,23 @@ impl World {
     /// То же для нескольких моделей: положения костей каждой, по порядку моделей.
     pub fn reset_all(&mut self, bones: &[&[Mat4]]) {
         for (model, bones) in bones.iter().enumerate().take(self.models.len()) {
-            self.place(model, bones);
+            self.place(model, bones, true);
         }
         (self.pending, self.beat) = (0.0, 0);
     }
 
-    /// Поставить тела одной модели по костям.
-    fn place(&mut self, model: usize, bones: &[Mat4]) {
+    /// То же для тел первой модели, а её ткань остаётся, где висит, и не теряет скорости. Так расчёт продолжают
+    /// с показанной позы: твёрдые тела в ней уже учтены, а мягкие кости не двигают.
+    pub fn reset_bodies(&mut self, bones: &[Mat4]) {
+        if !self.models.is_empty() {
+            self.place(0, bones, false);
+        }
+        (self.pending, self.beat) = (0.0, 0);
+    }
+
+    /// Поставить тела одной модели по костям; `cloth` — вместе с тканью. Ткань, которую убрали из расчёта,
+    /// возвращается в позу в любом случае.
+    fn place(&mut self, model: usize, bones: &[Mat4], cloth: bool) {
         for body in self.models[model].bodies.iter_mut().flatten() {
             let place = bone_global(bones, body.bone) * body.offset;
             body.last_target = place;
@@ -481,7 +491,11 @@ impl World {
             let group = &self.models[model];
             if !group.cloths.is_empty() {
                 let skin = cloth::skin(bones, &group.home);
-                group.cloths.iter().for_each(|cloth| cloth.place(world, &skin));
+                for one in &group.cloths {
+                    if cloth || one.is_broken(world) {
+                        one.place(world, &skin);
+                    }
+                }
             }
         }
     }
