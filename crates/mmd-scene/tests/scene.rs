@@ -1390,6 +1390,9 @@ fn keys_of_a_hidden_bone_are_kept_but_not_played() {
     s.model_mut().unwrap().now.bones[1] = away;
     s.seek(3.0);
     assert_eq!(s.model().unwrap().now.bones[1], away);
+    // И после правки ключей тоже.
+    s.refresh();
+    assert_eq!(s.model().unwrap().now.bones[1], away);
 }
 
 /// Кость, сменившая внешнего родителя между ключами, держится прежнего ключа, а с кадра смены встаёт на следующий.

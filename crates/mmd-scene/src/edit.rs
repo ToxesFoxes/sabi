@@ -261,16 +261,16 @@ impl Studio {
     pub fn refresh(&mut self) {
         match self.target {
             _ if !self.classic => self.seek(self.frame),
-            Target::Stage => self.project.seek_stage(self.frame),
+            Target::Stage => self.seek_stage(self.frame),
             Target::Model(id) => self.reread(id),
         }
     }
 
     /// То же для одной модели.
     pub fn reread(&mut self, id: Id) {
-        let frame = self.frame;
+        let (frame, reading) = (self.frame, self.reading());
         if let Some(m) = self.project.model_mut(id) {
-            m.now = m.sample(frame);
+            m.seek(frame, reading);
         }
     }
 

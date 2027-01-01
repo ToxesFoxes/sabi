@@ -130,7 +130,7 @@ impl Studio {
     }
 
     /// Как читаются ключи на месте: от физики MMD отпускает кость заранее только в режиме «trace».
-    fn reading(&self) -> Reading {
+    pub(crate) fn reading(&self) -> Reading {
         Reading { classic: self.classic, release: self.classic && self.project.settings.physics == PhysicsMode::Trace }
     }
 
