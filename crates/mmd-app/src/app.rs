@@ -991,7 +991,12 @@ impl App {
             let here = self.studio.project.settings.stop_here;
             let frame = if here { self.studio.frame().floor() } else { play.home };
             self.studio.play_to(frame);
-            self.timeline.follow(frame);
+            if !self.is_legacy() {
+                self.timeline.follow(frame);
+            } else if here {
+                // При любой ширине шкалы MMD оставляет слева шесть кадров, а без «стоп-кадра» шкалу не трогает.
+                self.timeline.start_at((frame - 6.0).max(0.0));
+            }
             self.jump = true;
         }
     }

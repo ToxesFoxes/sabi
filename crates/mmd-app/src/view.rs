@@ -326,10 +326,11 @@ pub fn able(app: &App) -> (bool, bool) {
     if app.play.is_some() {
         return (false, false);
     }
+    let Some(m) = app.studio.model().filter(|m| m.selected.get(m.active) == Some(&true)) else { return (false, false) };
+    // Без активной кости значки в MMD серые и тогда, когда открыто окно тел.
     if Rig::opened(app).is_some() {
         return (true, true);
     }
-    let Some(m) = app.studio.model().filter(|m| m.selected.get(m.active) == Some(&true)) else { return (false, false) };
     let mut others = m.selected_bones().filter(|b| *b != m.active).peekable();
     let moves = m.asset.is_movable(m.active);
     if others.peek().is_none() {
@@ -407,17 +408,28 @@ fn corner_at(app: &App, rect: Rect, at: Pos2) -> Option<Drag> {
     all.into_iter().find(|(turns, axis)| corner_zone(app, rect, *turns, *axis).contains(at)).map(|(turns, axis)| Drag::Corner(turns, axis))
 }
 
+/// Что под указателем в прежнем виде: рукоятка важнее значков в углу, а слово осей важнее и её.
+fn sign_at(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
+    if on_words(app, rect, at) {
+        return None;
+    }
+    let part = handle(app).and_then(|h| part_at(app, &h, lens, rect, at));
+    part.map(Drag::Hand).or_else(|| corner_at(app, rect, at))
+}
+
+/// Под указателем слово осей.
+fn on_words(app: &App, rect: Rect, at: Pos2) -> bool {
+    corner_words(rect, grade(app, rect)).contains(at)
+}
+
 fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
+    if app.is_legacy() {
+        return sign_at(app, rect, lens, at);
+    }
     if let Some(drag) = corner_at(app, rect, at) {
         return Some(drag);
     }
-    let gizmo = handle(app);
-    if let Some(h) = gizmo.as_ref().filter(|_| app.is_legacy())
-        && matches!(app.view.tool, Tool::Rotate | Tool::Move)
-    {
-        return part_at(app, h, lens, rect, at).map(Drag::Hand);
-    }
-    match (app.view.tool, gizmo) {
+    match (app.view.tool, handle(app)) {
         (Tool::Rotate, Some(h)) if h.turns => {
             let rings = (0..3).filter_map(|axis| {
                 let line = ring(&h, lens, rect, axis);
@@ -442,8 +454,7 @@ fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
             let c = lens.project(h.at, rect.width(), rect.height())?;
             ((rect.min + vec2(c.x, c.y)).distance(at) < RING).then_some(Drag::Slide)
         }
-        // Рамку прежнего вида начинает само нажатие.
-        (Tool::Box, _) if !app.is_legacy() => Some(Drag::Box(at)),
+        (Tool::Box, _) => Some(Drag::Box(at)),
         _ => None,
     }
 }
@@ -583,6 +594,15 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
     }
     // Пока модель играет, в прежнем виде мышь двигает только камеру.
     let still = !app.is_legacy() || app.play.is_none();
+    // Слово осей MMD меняет уже нажатием, куда бы мышь потом ни повели.
+    if app.is_legacy()
+        && still
+        && ui.input(|i| i.pointer.primary_pressed())
+        && response.contains_pointer()
+        && pointer.is_some_and(|at| on_words(app, rect, at))
+    {
+        next_axes(app);
+    }
     if !still && !matches!(app.view.drag, Some(Drag::Turn | Drag::Pan | Drag::Zoom)) {
         app.view.drag = None;
     }
@@ -608,8 +628,12 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         } else {
             still.then(|| grab(app, rect, lens, origin)).flatten()
         };
-        // Значки в углу правят открытое окно тел, а не проект.
-        let rig = Rig::opened(app).is_some() && matches!(drag, Some(Drag::Corner(..)));
+        // Значки в углу правят открытое окно тел, а не проект, а рукоятка поворота при нём не делает ничего.
+        let rig = Rig::opened(app).is_some()
+            && match drag {
+                Some(Drag::Hand(part)) => part.turns(),
+                drag => matches!(drag, Some(Drag::Corner(..))),
+            };
         if !rig && matches!(drag, Some(Drag::Ring(..) | Drag::Ball | Drag::Arrow(..) | Drag::Slide | Drag::Hand(_) | Drag::Corner(..))) {
             if app.is_legacy() && app.studio.target == Target::Stage {
                 // Камеру и аксессуар, которые тянут значками, MMD не отменяет.
@@ -682,12 +706,15 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
                     && let Some(c) = spot(lens, rect, h.at)
                     && let Some(pose) = app.stage.pose(id)
                 {
-                    let (axis, angle) = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));
-                    let by = hand::shift(part, lens, delta * pace(modifiers), lens.units_per_pixel(h.at, rect.height()));
-                    if by == Vec3::ZERO {
-                        app.studio.turn_active(pose, axis, angle);
-                    } else {
+                    if !part.turns() {
+                        let camera = &app.studio.project.camera_now;
+                        let screen = sabi_ui::native::largest_screen().unwrap_or([1920.0, 1080.0]);
+                        let units = hand::reach(camera, lens.depth(h.at), rect.size(), screen.into());
+                        let by = hand::shift(part, camera, delta * units * pace(modifiers));
                         app.studio.move_bones(pose, by, false);
+                    } else if Rig::opened(app).is_none() {
+                        let (axis, angle) = hand::turn(part, lens, at - delta - c, at - c, hand::turn_pace(pace(modifiers)));
+                        app.studio.turn_active(pose, axis, angle);
                     }
                 }
             }
@@ -707,13 +734,11 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
         app.view.drag = None;
     }
     if response.clicked()
-        && let Some(at) = response.interact_pointer_pos()
+        && let Some(at) = response.interact_pointer_pos().filter(|_| !app.is_legacy())
     {
-        if corner_words(rect, grade(app, rect)).contains(at) {
-            if still {
-                next_axes(app);
-            }
-        } else if !app.is_legacy() {
+        if on_words(app, rect, at) {
+            next_axes(app);
+        } else {
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
         }
     }
@@ -757,9 +782,7 @@ fn throw(app: &App, ctx: &egui::Context, rect: Rect, at: Pos2) {
 
 /// Прежний вид: над этим местом картинки указатель — рука.
 fn is_hot(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> bool {
-    corner_at(app, rect, at).is_some()
-        || corner_words(rect, grade(app, rect)).contains(at)
-        || handle(app).is_some_and(|h| part_at(app, &h, lens, rect, at).is_some())
+    on_words(app, rect, at) || sign_at(app, rect, lens, at).is_some()
 }
 
 /// Путь мыши, пока тянут значок: указатель спрятан и стоит на месте, и край экрана тянуть не мешает.
@@ -881,7 +904,7 @@ fn touch_bones(app: &mut App, ui: &Ui, response: &egui::Response, rect: Rect, le
     let model = matches!(app.studio.target, Target::Model(_)) && app.play.is_none();
     // Второе нажатие двойного щелчка Windows шлёт отдельно, и MMD его здесь не слушает.
     let twice = response.id == view_id(0) && !app.view.full_screen && app.timeline.twice;
-    let free = |at: &Pos2| rect.contains(*at) && corner_at(app, rect, *at).is_none() && !corner_words(rect, grade(app, rect)).contains(*at);
+    let free = |at: &Pos2| rect.contains(*at) && corner_at(app, rect, *at).is_none() && !on_words(app, rect, *at);
     if let Some(at) = pointer.filter(free).filter(|_| model && pressed && !twice && response.contains_pointer()) {
         match app.view.tool {
             Tool::Select => {
@@ -1061,7 +1084,7 @@ fn overlay(app: &App, ui: &Ui, rect: Rect, lens: &Lens, target: Vec3) {
             StrokeKind::Inside,
         );
     }
-    corners(app, ui, &painter, rect);
+    corners(app, ui, &painter, rect, lens);
 }
 
 fn skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens) {
@@ -1194,7 +1217,7 @@ fn classic_skeleton(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens)
 fn axes(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: Option<Pos2>) {
     let (Some(h), Some(m)) = (handle(app), app.studio.model()) else { return };
     let sign = match app.view.drag {
-        None => pointer.and_then(|at| corner_at(app, rect, at)),
+        None => pointer.and_then(|at| sign_at(app, rect, lens, at)).filter(|sign| matches!(sign, Drag::Corner(..))),
         drag => drag,
     };
     let live = match sign {
@@ -1233,7 +1256,10 @@ fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: O
     if app.is_legacy() {
         // Пока за рукоятку держатся, её не видно; камера и значки в углу её не прячут.
         let Some(c) = spot(lens, rect, h.at).filter(|_| !matches!(app.view.drag, Some(Drag::Hand(_)))) else { return };
-        let hot = pointer.and_then(|at| part_at(app, &h, lens, rect, at));
+        let hot = match pointer.and_then(|at| sign_at(app, rect, lens, at)) {
+            Some(Drag::Hand(part)) => Some(part),
+            _ => None,
+        };
         match app.view.tool {
             Tool::Rotate if h.turns => hand::draw_turn(painter, c, hot),
             Tool::Move if h.moves => hand::draw_move(painter, c, hot),
@@ -1266,7 +1292,7 @@ fn gizmo(app: &App, painter: &egui::Painter, rect: Rect, lens: &Lens, pointer: O
     }
 }
 
-fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
+fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect, lens: &Lens) {
     if !app.is_legacy() && (rect.width() < 260.0 || rect.height() < 200.0) {
         return;
     }
@@ -1290,11 +1316,11 @@ fn corners(app: &App, ui: &Ui, painter: &egui::Painter, rect: Rect) {
     let bone = handle(app);
     let stage = app.studio.target == Target::Stage;
     let (turning, moving) = able(app);
+    let sign = pointer.filter(|_| !modern).and_then(|at| sign_at(app, rect, lens, at));
     for (turns, able) in [(true, turning), (false, moving)].into_iter().filter(|_| !modern) {
         for (axis, (letter, color)) in [("X", RED), ("Y", GREEN), ("Z", BLUE)].into_iter().enumerate() {
             let place = corner(rect, k, turns, axis);
-            let hot = pointer.is_some_and(|p| corner_zone(app, rect, turns, axis).contains(p))
-                || app.view.drag == Some(Drag::Corner(turns, axis));
+            let hot = [sign, app.view.drag].contains(&Some(Drag::Corner(turns, axis)));
             hand::draw_sign(painter, place.center(), k, &hand::Sign { turns, letter, color, hot, able, camera: stage });
         }
     }

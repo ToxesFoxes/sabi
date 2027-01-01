@@ -67,6 +67,10 @@ impl App {
         } else {
             self.run(command, ctx);
         }
+        // Кнопка вида выбирает строку камеры и при правке модели, и когда сам вид ведёт кость; клавиша — нет.
+        if self.is_legacy() && crate::command::is_side(command) {
+            self.studio.touch_row(Channel::Camera);
+        }
     }
 
     pub(crate) fn save(&mut self, new_name: bool) -> bool {

@@ -1098,7 +1098,8 @@ fn the_old_view_is_handled_as_in_mmd() {
     let moved = now(&h).position;
     assert!(moved.x > 0.5 && moved.y > 0.3 && moved.z.abs() < 0.05, "сдвиг {moved}");
     let place = h.state().bone_place(bone).unwrap();
-    assert!((place - centre - egui::vec2(30.0, -20.0)).length() < 2.0, "кость под мышью: {place:?} от {centre:?}");
+    // На мониторе 1920×1080 при угле обзора 30° кость по формуле MMD чуть обгоняет мышь.
+    assert!((place - centre - egui::vec2(31.1, -21.8)).length() < 0.5, "кость у мыши: {place:?} от {centre:?}");
     // Цифра 1 у модели ближе, у камеры дальше.
     run(&mut h, Command::ViewBottom);
     assert_eq!(far(&h), -30.0);
