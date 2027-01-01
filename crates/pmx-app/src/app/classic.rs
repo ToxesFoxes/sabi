@@ -698,7 +698,7 @@ impl App {
         let (mut made, legacy) = (None, self.legacy());
         let cut = |p: &mut Pmx, f: &[usize]| {
             match (apart, legacy) {
-                (true, true) => drop(shape::detach_corners(p, f)),
+                (true, true) => drop(shape::detach_corners(p, f, false)),
                 (true, false) => drop(shape::detach(p, f, false)),
                 _ => {}
             }

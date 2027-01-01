@@ -49,6 +49,8 @@ struct Stroke {
     /// Когда распылять в следующий раз.
     next: f64,
     key: u64,
+    /// Распылённые вершины: их места приводятся в порядок в конце прохода.
+    puffed: std::collections::BTreeSet<usize>,
 }
 
 pub(in crate::app) struct Weigher {
@@ -208,7 +210,7 @@ impl App {
         if on == self.vertex_tools.brush || !self.legacy() {
             return;
         }
-        self.form.weigher.stroke = None;
+        self.weigh_end();
         if !on {
             self.vertex_tools.brush = false;
             if let Some(before) = self.form.weigher.before.take() {
@@ -372,8 +374,25 @@ impl App {
         }
         match &mut self.form.weigher.stroke {
             Some(stroke) if held => stroke.last = at,
-            stroke => *stroke = None,
+            _ => self.weigh_end(),
         }
+    }
+
+    /// Закончить проход кисти.
+    fn weigh_end(&mut self) {
+        let Some(stroke) = self.form.weigher.stroke.take() else { return };
+        let Some(model) = self.model.as_mut().filter(|_| !stroke.puffed.is_empty()) else { return };
+        let qdef = self.form.weigher.qdef;
+        model.kept.refresh(model.doc.revision(), model.doc.pmx());
+        let kept = &mut model.kept;
+        model.doc.edit_held("Кисть весов", Sections::VERTICES, stroke.key, |p| {
+            for i in stroke.puffed {
+                let Some(vertex) = p.vertices.get_mut(i) else { continue };
+                let mut places = kept.places(i, &vertex.skinning);
+                places.settle_puffs(qdef);
+                vertex.skinning = kept.keep(i, places);
+            }
+        });
     }
 
     fn weigh_sprays(&self) -> bool {
@@ -388,7 +407,7 @@ impl App {
         }
         s.strokes += 1;
         let next = time + f64::from(s.every) / 1000.0;
-        s.stroke = Some(Stroke { from: at, last: at, next, key: 0x7765_6967_6800_0000 | s.strokes });
+        s.stroke = Some(Stroke { from: at, last: at, next, key: 0x7765_6967_6800_0000 | s.strokes, puffed: Default::default() });
     }
 
     /// Кость, которой красят: из выбранных первая по номеру, её вес и показан цветом.
@@ -426,6 +445,10 @@ impl App {
         let sets = if s.way == Way::Uv { s.uv as u8 } else { 0 };
         let more = sets > p.header.additional_uv_count;
         let sections = if more { Sections::VERTICES | Sections::HEADER } else { Sections::VERTICES };
+        if let (Some(_), Some(stroke)) = (puff, &mut self.form.weigher.stroke) {
+            stroke.puffed.extend(touched.iter().map(|(i, _)| *i));
+        }
+        let s = &self.form.weigher;
         let kept = &mut model.kept;
         model.doc.edit_held(label, sections, key, |p| {
             if more {
@@ -450,12 +473,14 @@ impl App {
                     four[..own].iter().enumerate().for_each(|(k, w)| (places.bones[k], places.weights[k]) = *w);
                 } else {
                     let force = if s.way == Way::Fade { force } else { 1.0 };
-                    places.lay(bone, |own| match puff {
-                        Some(puff) => own + puff * force,
-                        None => s.value * force,
-                    });
+                    match puff {
+                        Some(puff) => places.puff(bone, puff * force),
+                        None => places.lay(bone, |_| s.value * force),
+                    }
                 }
-                places.settle(s.qdef);
+                if puff.is_none() {
+                    places.settle(s.qdef);
+                }
                 vertex.skinning = kept.keep(i, places);
             }
         });

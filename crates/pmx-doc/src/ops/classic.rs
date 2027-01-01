@@ -7,7 +7,7 @@ use glam::{Mat3, Vec3};
 
 use super::*;
 use crate::morphs::combine;
-use crate::places::Kept;
+use crate::places::{Kept, Places};
 use crate::transform::matrix_euler;
 use crate::weights;
 
@@ -970,6 +970,20 @@ pub fn reset_weights(pmx: &mut Pmx, vertices: &[usize]) {
     }
 }
 
+/// Пункты «BDEF» и «QDEF», см. [`Places::plain`] и [`Places::quaternion`].
+pub fn set_deform(pmx: &mut Pmx, vertices: &[usize], qdef: bool) {
+    for &v in vertices {
+        let Some(vertex) = pmx.vertices.get_mut(v) else { continue };
+        let mut places = Places::from(&vertex.skinning);
+        if qdef {
+            places.quaternion()
+        } else {
+            places.plain()
+        }
+        vertex.skinning = places.skinning();
+    }
+}
+
 /// Приблизить вес кости у вершин, которые она держит, к их среднему: `amount`
 /// 1 — сделать одинаковым, 0 — не менять. Возвращает число изменённых вершин.
 pub fn level_weight(pmx: &mut Pmx, vertices: &[usize], bone: i32, amount: f32) -> usize {
@@ -1006,11 +1020,22 @@ pub struct Nearest {
 pub fn bind_to_nearest(pmx: &mut Pmx, vertices: &[usize], bones: &[usize], how: Nearest) -> usize {
     let axes: Vec<(i32, Vec3, Vec3)> =
         bones.iter().filter_map(|b| axis(pmx, *b).map(|(from, to)| (*b as i32, from, if how.along { to } else { from }))).collect();
+    // Ближайшее место кости. За её краем это точно конец: у костей с общим концом расстояния
+    // равны, и берётся первая.
     let nearest_on = |point: Vec3, from: Vec3, to: Vec3| {
-        let along = to - from;
-        from + along * ((point - from).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0)
+        let along = (to - from).normalize_or_zero();
+        let way = (point - from).dot(along);
+        if way >= 0.0 && way * way < from.distance_squared(to) {
+            along * way + from
+        } else if point.distance_squared(from) < point.distance_squared(to) {
+            from
+        } else {
+            to
+        }
     };
     // `outward` — наружная сторона грани: кость перед гранью стоит снаружи и подходит в 25 раз хуже.
+    // Сторону задаёт то же место, до которого меряется расстояние. PMX Editor брал её по
+    // бесконечной прямой кости: штраф получала и кость позади грани. Это его ошибка.
     let choose = |point: Vec3, outward: Vec3| {
         let cost = |(_, from, to): &(i32, Vec3, Vec3)| {
             let way = nearest_on(point, *from, *to) - point;
