@@ -1,6 +1,6 @@
 //! Вкладки «Кости», «Морф» и «Контроллеры».
 
-use mmd_format::pmx::{Bone, BoneFlags, DisplayFrame, FrameItem, IkLimit, IkLink, Morph, MorphPanel};
+use mmd_format::pmx::{Bone, BoneFlags, DisplayFrame, FrameItem, IkLink, Morph, MorphPanel};
 use pmx_doc::morphs as offsets;
 use pmx_doc::transform::{euler_matrix, matrix_euler};
 
@@ -8,11 +8,52 @@ use super::*;
 
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 const S: Sections = Sections::BONES;
+const NO_LIMIT: IkLimit = IkLimit { lower: [0.0; 3], upper: [0.0; 3] };
 
-/// Ссылка нарушает порядок: `first` должна считаться не позже `second`.
+/// Ссылка нарушает порядок: `first` должна считаться раньше `second`. Сначала смотрят, какая из них
+/// после физики, потом на уровень, потом на место в списке.
 fn wrong(p: &Pmx, first: i32, second: i32) -> bool {
-    let place = |b: i32| item(&p.bones, b).map(|bone| (bone.layer, b));
-    matches!((place(first), place(second)), (Some(a), Some(b)) if a > b)
+    let place = |b: i32| item(&p.bones, b).map(|bone| (bone.flags.contains(BoneFlags::AFTER_PHYSICS), bone.layer, b));
+    matches!((place(first), place(second)), (Some(a), Some(b)) if a >= b)
+}
+
+/// Чьи пределы: имена кости IK и кости звена.
+fn limit_key(p: &Pmx, ik: usize, link: &IkLink) -> (String, String) {
+    (p.bones[ik].name.clone(), item(&p.bones, link.bone).map(|b| b.name.clone()).unwrap_or_default())
+}
+
+/// Изменить пределы звеньев. Пока пределы звена выключены, файл их не хранит, и набранное помнит форма.
+fn set_limits(doc: &mut Document, state: &mut FormState, i: usize, chosen: &[usize], change: impl Fn(&mut IkLimit)) {
+    let (on, off): (Vec<usize>, Vec<usize>) = chosen.iter().partition(|n| doc.pmx().bones[i].ik.links[**n].limit.is_some());
+    for n in off {
+        let key = limit_key(doc.pmx(), i, &doc.pmx().bones[i].ik.links[n]);
+        change(state.limits.entry(key).or_insert(NO_LIMIT));
+    }
+    if !on.is_empty() {
+        doc.edit("Пределы углов звена IK", S, |p| {
+            let links = &mut p.bones[i].ik.links;
+            on.iter().for_each(|n| links[*n].limit.as_mut().into_iter().for_each(&change));
+        });
+    }
+}
+
+/// Включить или выключить пределы. Числа у каждого звена остаются свои.
+fn switch_limits(doc: &mut Document, state: &mut FormState, i: usize, chosen: &[usize], on: bool) {
+    let limits: Vec<Option<IkLimit>> = chosen
+        .iter()
+        .map(|n| {
+            let link = &doc.pmx().bones[i].ik.links[*n];
+            let key = limit_key(doc.pmx(), i, link);
+            if let Some(own) = link.limit {
+                state.limits.insert(key, own);
+                return on.then_some(own);
+            }
+            on.then(|| state.limits.get(&key).copied().unwrap_or(NO_LIMIT))
+        })
+        .collect();
+    doc.edit("Пределы углов звена IK", S, |p| {
+        chosen.iter().zip(limits).for_each(|(n, limit)| p.bones[i].ik.links[*n].limit = limit);
+    });
 }
 
 pub(super) fn bone(
@@ -158,6 +199,8 @@ pub(super) fn bone(
         doc.edit("Ключ внешнего родителя", S, |p| p.bones[i].external_key = v);
     }
 
+    form.on = on;
+
     // У обычной кости поля IK пустые, а когда костей выбрано несколько, закрыты звенья.
     let has = b.flags.contains(BoneFlags::IK);
     form.blank = on && !has;
@@ -199,20 +242,14 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         form.link((451.0, 134.0, 172.0), &name(doc, link.bone), Tab::Bones, link.bone);
     }
     let limited = link.is_some_and(|l| l.limit.is_some());
-    let limit = link.and_then(|l| l.limit).unwrap_or(IkLimit { lower: [0.0; 3], upper: [0.0; 3] });
-    // Пределы получают все выбранные звенья.
+    let limit = link.map_or(NO_LIMIT, |l| l.limit.or_else(|| state.limits.get(&limit_key(doc.pmx(), i, &l)).copied()).unwrap_or(NO_LIMIT));
+    // Пределы меняются у всех выбранных звеньев, и поля открыты, даже пока пределы выключены.
     if form.toggle(513.0, 160.0, 67.0, 23.0, t!("Лим. Угла"), limited) {
-        doc.edit("Пределы углов звена IK", S, |p| {
-            chosen.iter().for_each(|n| p.bones[i].ik.links[*n].limit = (!limited).then_some(limit));
-        });
+        switch_limits(doc, state, i, &chosen, !limited);
     }
     if form.press(582.0, 160.0, 36.0, 22.0, "→0") {
-        doc.edit("Пределы углов звена IK", S, |p| {
-            let links = &mut p.bones[i].ik.links;
-            chosen.iter().filter_map(|n| links[*n].limit.as_mut().map(|l| (l.lower, l.upper) = ([0.0; 3], [0.0; 3]))).count()
-        });
+        set_limits(doc, state, i, &chosen, |limit| *limit = NO_LIMIT);
     }
-    form.on &= limited;
     for (axis, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
         let y = 188.0 + 25.0 * axis as f32;
         form.vector(511.0, y + 2.0, 20.0, &format!("{letter} :"));
@@ -221,14 +258,10 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
             Cell { name: t!("Предел {} до", letter), at: (579.0, y, 42.0), value: limit.upper[axis], on: true },
         ];
         if let Some(row) = form.cells(&cells, DEGREES, &|v| rounded(v, 1, 2)) {
-            doc.edit("Пределы углов звена IK", S, |p| {
-                for n in &chosen {
-                    if let Some(limit) = &mut p.bones[i].ik.links[*n].limit {
-                        let mut pair = [limit.lower[axis], limit.upper[axis]];
-                        row.put(&mut pair);
-                        (limit.lower[axis], limit.upper[axis]) = (pair[0], pair[1]);
-                    }
-                }
+            set_limits(doc, state, i, &chosen, |limit| {
+                let mut pair = [limit.lower[axis], limit.upper[axis]];
+                row.put(&mut pair);
+                (limit.lower[axis], limit.upper[axis]) = (pair[0], pair[1]);
             });
         }
     }
@@ -278,8 +311,16 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
         Some(RowAct::Paste) => {
             let bones = copied.map(|(_, all)| all).unwrap_or_default();
             doc.edit("Добавить звено IK", S, |p| {
-                p.bones[i].ik.links.extend(bones.iter().map(|b| IkLink { bone: *b as i32, limit: None }));
+                let links = &mut p.bones[i].ik.links;
+                for bone in bones.into_iter().map(|b| b as i32) {
+                    if links.iter().all(|l| l.bone != bone) {
+                        links.push(IkLink { bone, limit: None });
+                    }
+                }
+                links.sort_by_key(|l| std::cmp::Reverse(l.bone));
             });
+            // Номера звеньев сменились.
+            state.row.set(None);
         }
         _ => {}
     }
@@ -291,6 +332,11 @@ fn copied(state: &FormState, lists: &[List]) -> Option<(List, Vec<usize>)> {
 }
 
 impl FormState {
+    /// Открыли другую модель: пределы были у звеньев прежней.
+    pub(in crate::app) fn forget_limits(&mut self) {
+        self.limits.clear();
+    }
+
     /// Скопированные номера костей.
     pub(super) fn copied_bones(&self) -> Vec<usize> {
         copied(self, &[List::Bones]).map(|(_, all)| all).unwrap_or_default()
@@ -465,10 +511,8 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         if let Some(v) = form.combo(t!("Новый вид морфа"), 457.0, 47.0, 123.0, &names, Some(now)) {
             state.kind = others[v].0.into();
         }
-        if form.press(389.0, 45.0, 63.0, 23.0, t!("<< Изм."))
-            && !doc.edit("Вид морфа", s, |p| offsets::set_kind(p, i, others[now].0))
-        {
-            wishes.push(Wish::Say(t!("Вид не изменён: строки морфа пропали бы. Сначала очистите морф.").to_owned()));
+        if form.press(389.0, 45.0, 63.0, 23.0, t!("<< Изм.")) {
+            doc.edit("Вид морфа", s, |p| offsets::convert_kind(p, i, others[now].0));
         }
     });
 
@@ -854,5 +898,24 @@ pub(super) fn frame(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     if !add.is_empty() {
         doc.edit("Добавить в рамку", s, |p| p.display_frames[i].items.extend(add));
         state.row.set(Some(count));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_order_mark_looks_at_physics_then_at_the_layer_then_at_the_place() {
+        let bone = |layer, late| {
+            let mut bone = Bone { layer, ..Bone::default() };
+            bone.flags.set(BoneFlags::AFTER_PHYSICS, late);
+            bone
+        };
+        let p = Pmx { bones: vec![bone(5, false), bone(0, true), bone(0, false)], ..Pmx::default() };
+        assert!(!wrong(&p, 0, 1) && wrong(&p, 1, 0), "после физики — позже любого уровня");
+        assert!(wrong(&p, 0, 2) && !wrong(&p, 2, 0));
+        assert!(wrong(&p, 2, 2), "сама себе родитель");
+        assert!(!wrong(&p, -1, 0) && !wrong(&p, 0, 9), "сравнивать не с чем");
     }
 }

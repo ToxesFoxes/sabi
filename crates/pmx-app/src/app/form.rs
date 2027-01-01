@@ -35,6 +35,7 @@ mod tool;
 mod weigh;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use mmd_format::pmx::IkLimit;
 use sabi_ui::classic::{Classic, Rows, fit};
 
 use super::classic::CLIPBOARD_WAIT;
@@ -95,6 +96,8 @@ pub(super) struct FormState {
     pub soft: soft::Soft,
     /// Строка второго списка: звено IK, смещение морфа, запись рамки, привязка мягкого тела.
     row: Picked,
+    /// Пределы звеньев IK, у которых они выключены. Ключ — имена кости IK и кости звена.
+    limits: std::collections::HashMap<(String, String), IkLimit>,
     /// В какой список щёлкнули последним: ему и достаются клавиши.
     pub focus: Focus,
     /// Чего клавиши просят от второго списка.
@@ -1082,7 +1085,7 @@ impl App {
         {
             model.doc.amend("Изменить выбранные", before.sections(), |p| {
                 spread::spread(p, &before, index, &others);
-                spread::spread_names(p, &before, index, &others);
+                spread::spread_classic(p, &before, index, &others);
             });
         }
         model.doc.set_typing(None);

@@ -39,6 +39,25 @@ pub fn set_kind(pmx: &mut Pmx, morph: usize, kind: u8) -> bool {
     done
 }
 
+/// То же, но строки вершин и UV превращаются друг в друга, как в PMX Editor: номера вершин остаются,
+/// а смещение переходит из трёх чисел в четыре и обратно.
+pub fn convert_kind(pmx: &mut Pmx, morph: usize, kind: u8) -> bool {
+    let Some(offsets) = pmx.morphs.get_mut(morph).map(|m| &mut m.offsets) else { return false };
+    match (&*offsets, empty(kind)) {
+        (MorphOffsets::Vertex(rows), Some(MorphOffsets::Uv { channel, .. })) => {
+            let wide = |o: &VertexOffset| UvOffset { vertex: o.vertex, offset: [o.offset[0], o.offset[1], o.offset[2], 0.0] };
+            *offsets = MorphOffsets::Uv { channel, offsets: rows.iter().map(wide).collect() };
+            true
+        }
+        (MorphOffsets::Uv { offsets: rows, .. }, Some(MorphOffsets::Vertex(_))) => {
+            let narrow = |o: &UvOffset| VertexOffset { vertex: o.vertex, offset: [o.offset[0], o.offset[1], o.offset[2]] };
+            *offsets = MorphOffsets::Vertex(rows.iter().map(narrow).collect());
+            true
+        }
+        _ => set_kind(pmx, morph, kind),
+    }
+}
+
 /// Добавить в морф пустую строку его вида; возвращает её номер. Строка ничего
 /// не меняет, пока её не заполнят: ссылки пусты, смещения нулевые, множители
 /// материального морфа равны единице.
@@ -187,6 +206,18 @@ mod tests {
         let mut pmx = model(MorphOffsets::Uv { channel: 0, offsets: uv.clone() });
         assert!(set_kind(&mut pmx, 0, 5));
         assert_eq!(pmx.morphs[0].offsets, MorphOffsets::Uv { channel: 2, offsets: uv });
+    }
+
+    #[test]
+    fn vertex_and_uv_rows_turn_into_each_other() {
+        let mut pmx = model(MorphOffsets::Vertex(vec![VertexOffset { vertex: 3, offset: [1.0, 2.0, 3.0] }]));
+        assert!(!set_kind(&mut pmx, 0, 3) && convert_kind(&mut pmx, 0, 4));
+        let MorphOffsets::Uv { channel: 1, offsets } = &mut pmx.morphs[0].offsets else { panic!("не UV1") };
+        assert_eq!(*offsets, [UvOffset { vertex: 3, offset: [1.0, 2.0, 3.0, 0.0] }]);
+        offsets[0].offset[3] = 9.0;
+        assert!(convert_kind(&mut pmx, 0, 1));
+        assert_eq!(pmx.morphs[0].offsets, MorphOffsets::Vertex(vec![VertexOffset { vertex: 3, offset: [1.0, 2.0, 3.0] }]));
+        assert!(!convert_kind(&mut pmx, 0, 2) && !convert_kind(&mut pmx, 9, 1));
     }
 
     #[test]

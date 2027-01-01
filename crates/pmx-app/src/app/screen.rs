@@ -685,6 +685,9 @@ impl App {
             return;
         }
         let legacy = self.legacy();
+        if legacy && action == ListAction::Add {
+            return self.add_at(list, true);
+        }
         let Some(model) = &mut self.model else { return };
         let (one, several) = match list {
             List::Textures => (t!("текстуру"), t!("текстуры")),
@@ -717,7 +720,9 @@ impl App {
                 }
             }
             ListAction::Remove => {
-                let (map, removal) = model.doc.edit(&t!("Удалить {}", what), sections, |p| ops::remove(p, list, &chosen));
+                let (map, removal) = model.doc.edit(&t!("Удалить {}", what), sections, |p| {
+                    if legacy { ops::classic::remove(p, list, &chosen) } else { ops::remove(p, list, &chosen) }
+                });
                 if list == List::Materials {
                     map.apply(&mut model.hidden);
                 }
@@ -884,7 +889,9 @@ impl App {
         let Some(model) = &mut self.model else { return };
         let others = model.selection.get(list).others();
         // Объект до правки: по нему видно, какие свойства изменили, чтобы поменять их и у остальных выбранных.
-        let before = (!others.is_empty()).then(|| spread::before(model.doc.pmx(), list, index)).flatten();
+        // У рамок общих свойств нет: имена раздаёт только прежний вид.
+        let several = !others.is_empty() && list != List::Frames;
+        let before = several.then(|| spread::before(model.doc.pmx(), list, index)).flatten();
         let revision = model.doc.revision();
         let tab = self.tab;
         let vertices = if tab == Tab::SoftBodies { model.selected_vertices() } else { Vec::new() };

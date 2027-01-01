@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: "+" under the lists adds to the end, and new objects get the numbered names and values of PMX Editor. Copies of a bone keep its name, and "Link" leaves an offset tail alone. Deleting a body or a morph keeps the joints and morph rows that used it, with an empty reference; children of a deleted bone move to the bone above it in the list, and its bodies are left without a bone.
+- Legacy look: names and IK values are changed for every selected row, vertex and UV morphs turn into each other, limits of an IK link are kept while switched off, pasted IK links are sorted and not repeated, and the red mark of the bone order looks at "after physics" first. Soft body parameters can be typed, past the ends of the slider too.
 - Legacy look: plugins of PMX Editor reach the transform window itself: they show, hide, move and stretch it, change its own display settings and choose which bodies and joints it shows.
 - Legacy look: plugins open the motion player with their own model and motion, start and stop it, and hand it VME events, which it plays frame by frame.
 - Legacy look: the transform window has display settings of its own. It starts with the usual ones instead of those of the 3D window, and "Save" in its settings keeps them in ViewSetting/_TransView.vdt, a file of the kind PMX Editor uses.

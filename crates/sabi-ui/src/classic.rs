@@ -776,7 +776,8 @@ impl<'a, C> Classic<'a, C> {
         picked
     }
 
-    fn tick(&self, mark: Rect, on: bool, enabled: bool, hot: bool, round: bool) {
+    /// Нарисовать галочку или кружок, который сам на щелчок не отвечает.
+    pub fn tick(&self, mark: Rect, on: bool, enabled: bool, hot: bool, round: bool) {
         tick(self.ui.painter(), mark, on, enabled, hot, round);
     }
 }

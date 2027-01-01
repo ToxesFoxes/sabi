@@ -9,6 +9,117 @@ use super::*;
 use crate::transform::matrix_euler;
 use crate::weights;
 
+// ───────────────────────────── списки ─────────────────────────────
+
+/// Свободное имя: «Новая кость1», «Новая кость2»…
+pub fn fresh<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let have: HashSet<&str> = names.collect();
+    (1..).map(|n| format!("{base}{n}")).find(|name| !have.contains(name.as_str())).unwrap_or_default()
+}
+
+/// Добавить новый объект с теми же значениями, с какими его создаёт PMX Editor. `base` — имя без
+/// номера; у рамки номера нет. Английское имя пустое.
+pub fn add(pmx: &mut Pmx, list: List, at: usize, base: &str) -> Option<usize> {
+    let name = match list {
+        List::Bones => fresh(base, pmx.bones.iter().map(|b| b.name.as_str())),
+        List::Morphs => fresh(base, pmx.morphs.iter().map(|m| m.name.as_str())),
+        List::Bodies => fresh(base, pmx.rigid_bodies.iter().map(|b| b.name.as_str())),
+        List::Joints => fresh(base, pmx.joints.iter().map(|j| j.name.as_str())),
+        List::SoftBodies => fresh(base, pmx.soft_bodies.iter().map(|b| b.name.as_str())),
+        List::Textures | List::Materials | List::Frames => base.to_owned(),
+    };
+    let at = super::add(pmx, list, at, None)?;
+    match list {
+        List::Bones => pmx.bones[at] = Bone { name, ik: Ik { limit_angle: 1.0, ..Ik::default() }, ..Bone::default() },
+        List::Morphs => (pmx.morphs[at].name, pmx.morphs[at].name_en) = (name, String::new()),
+        List::Frames => pmx.display_frames[at] = DisplayFrame { name, ..DisplayFrame::default() },
+        List::Bodies => {
+            let bone = if pmx.bones.is_empty() { NONE } else { 0 };
+            pmx.rigid_bodies[at] = RigidBody { name, bone, size: [2.0; 3], ..RigidBody::default() };
+        }
+        List::Joints => pmx.joints[at] = Joint { name, ..Joint::default() },
+        List::SoftBodies => {
+            let flags = SoftBodyFlags::B_LINK | SoftBodyFlags::LINK_CROSS;
+            pmx.soft_bodies[at] = SoftBody { name, flags, margin: 0.05, ..SoftBody::default() };
+        }
+        List::Textures | List::Materials => {}
+    }
+    Some(at)
+}
+
+/// Удалить объекты, оставив то, что на них ссылалось: у соединений, анкеров и строк морфов
+/// ссылка становится пустой.
+pub fn remove(pmx: &mut Pmx, list: List, indices: &[usize]) -> (Remap, Removal) {
+    let gone = Remap::removal(list.len(pmx), indices);
+    let drop = |reference: &mut i32| {
+        if usize::try_from(*reference).is_ok_and(|i| gone.is_removed(i)) {
+            *reference = NONE;
+        }
+    };
+    match list {
+        List::Bones => return (remove_bones(pmx, &gone, indices), Removal::default()),
+        List::Bodies => {
+            pmx.joints.iter_mut().for_each(|j| [&mut j.body_a, &mut j.body_b].into_iter().for_each(drop));
+            pmx.soft_bodies.iter_mut().flat_map(|s| &mut s.anchors).for_each(|a| drop(&mut a.rigid_body));
+            for morph in &mut pmx.morphs {
+                if let MorphOffsets::Impulse(rows) = &mut morph.offsets {
+                    rows.iter_mut().for_each(|r| drop(&mut r.rigid_body));
+                }
+            }
+        }
+        List::Morphs => {
+            for morph in &mut pmx.morphs {
+                if let MorphOffsets::Group(rows) | MorphOffsets::Flip(rows) = &mut morph.offsets {
+                    rows.iter_mut().for_each(|r| drop(&mut r.morph));
+                }
+            }
+        }
+        _ => {}
+    }
+    super::remove(pmx, list, indices)
+}
+
+/// Потомки удалённой кости переходят к предыдущей уцелевшей кости списка, её тела остаются без
+/// кости, а наследование — у той, от которой наследовала она сама. Веса получает ближайший
+/// уцелевший родитель. Опустевший список получает начальную кость.
+fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
+    let removed = |bone: i32| usize::try_from(bone).is_ok_and(|i| gone.is_removed(i));
+    for index in 0..pmx.bones.len() {
+        let source = pmx.bones[index].inherit_parent;
+        if removed(source) {
+            let next = pmx.bones[source as usize].inherit_parent;
+            let lost = next < 0 || removed(next) || next as usize == index;
+            pmx.bones[index].inherit_parent = if lost { NONE } else { next };
+        }
+    }
+    for index in (0..pmx.bones.len()).filter(|i| !gone.is_removed(*i)) {
+        let parent = pmx.bones[index].parent;
+        if removed(parent) {
+            let heir = (0..parent as usize).rev().find(|i| !gone.is_removed(*i));
+            // Предыдущая кость бывает и потомком этой: круга из родителей не получится.
+            pmx.bones[index].parent = heir.filter(|h| !descends(pmx, *h, index)).map_or(NONE, |h| h as i32);
+        }
+    }
+    pmx.rigid_bodies.iter_mut().filter(|b| removed(b.bone)).for_each(|b| b.bone = NONE);
+    let map = super::remove_bones(pmx, indices);
+    if pmx.bones.is_empty() && !indices.is_empty() {
+        let flags = Bone::default().flags | BoneFlags::MOVABLE;
+        pmx.bones.push(Bone { name: "センター".to_owned(), name_en: "center".to_owned(), flags, ..Bone::default() });
+        pmx.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 0 });
+        let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
+        if let Some(root) = root.filter(|f| f.items.is_empty()) {
+            root.items.push(FrameItem::Bone(0));
+        }
+    }
+    map
+}
+
+/// Кость `bone` — это сама `ancestor` или её потомок.
+fn descends(pmx: &Pmx, bone: usize, ancestor: usize) -> bool {
+    let up = |i: &usize| usize::try_from(pmx.bones.get(*i)?.parent).ok();
+    std::iter::successors(Some(bone), up).take(pmx.bones.len()).any(|i| i == ancestor)
+}
+
 // ───────────────────────────── кости ─────────────────────────────
 
 /// Скрыть концевые кости «…先»: носки ног так тоже называются, но это обычные
@@ -98,27 +209,38 @@ pub fn bones_before_parent(pmx: &Pmx) -> Vec<usize> {
     pmx.bones.iter().enumerate().filter(|(i, b)| late(*i, b)).map(|(i, _)| i).collect()
 }
 
+/// Копия кости сразу после неё, под тем же именем.
+pub fn copy_bone(pmx: &mut Pmx, index: usize) -> Option<usize> {
+    let name = pmx.bones.get(index)?.name.clone();
+    let at = duplicate(pmx, List::Bones, index)?;
+    pmx.bones[at].name = name;
+    Some(at)
+}
+
 /// Копия кости в конце списка, без сдвига номеров.
 pub fn copy_bone_to_end(pmx: &mut Pmx, index: usize) -> Option<usize> {
-    let mut copy = pmx.bones.get(index)?.clone();
-    copy.name.push('+');
+    let copy = pmx.bones.get(index)?.clone();
     pmx.bones.push(copy);
     Some(pmx.bones.len() - 1)
 }
 
-/// Продолжить цепочку: сразу после кости встаёт её копия-потомок «+имя», и
-/// хвост кости ведёт к ней.
+/// Продолжить цепочку: сразу после кости встаёт её копия-потомок «+имя». Если хвост кости вёл к
+/// другой кости, теперь он ведёт к копии, а у копии — к кости, следующей за прежней.
 pub fn link_bone(pmx: &mut Pmx, index: usize) -> Option<usize> {
     if index >= pmx.bones.len() {
         return None;
     }
+    let chained = pmx.bones[index].flags.contains(BoneFlags::TAIL_IS_BONE);
+    let tail = pmx.bones[index].tail_bone.saturating_add(1);
     let at = make_room(pmx, List::Bones, index + 1);
     let mut next = pmx.bones[index].clone();
     next.name.insert(0, '+');
     next.parent = index as i32;
+    if chained {
+        next.tail_bone = if usize::try_from(tail).is_ok_and(|t| t <= pmx.bones.len()) { tail } else { NONE };
+        pmx.bones[index].tail_bone = at as i32;
+    }
     pmx.bones.insert(at, next);
-    pmx.bones[index].flags.set(BoneFlags::TAIL_IS_BONE, true);
-    pmx.bones[index].tail_bone = at as i32;
     Some(at)
 }
 
@@ -674,12 +796,91 @@ mod tests {
     }
 
     #[test]
+    fn new_objects_have_the_values_of_the_old_editor() {
+        let mut p = Pmx::default();
+        add(&mut p, List::Bodies, 0, "Тело").unwrap();
+        assert_eq!(p.rigid_bodies[0].bone, NONE, "костей ещё нет");
+        for _ in 0..2 {
+            for list in LISTS.into_iter().filter(|l| !matches!(l, List::Textures | List::Materials)) {
+                add(&mut p, list, 0, "Имя").unwrap();
+            }
+        }
+        let bone = &p.bones[0];
+        assert_eq!((bone.name.as_str(), bone.name_en.as_str(), bone.tail_offset, bone.parent), ("Имя2", "", [0.0; 3], NONE));
+        assert_eq!((bone.ik.loop_count, bone.ik.limit_angle, bone.flags), (0, 1.0, Bone::default().flags));
+        let body = &p.rigid_bodies[0];
+        assert_eq!((body.name.as_str(), body.bone, body.size, body.shape), ("Имя2", 0, [2.0; 3], BodyShape::Sphere));
+        assert_eq!((p.display_frames[0].name.as_str(), p.display_frames[1].name.as_str()), ("Имя", "Имя"));
+        assert_eq!((p.morphs[0].name.as_str(), p.morphs[0].name_en.as_str(), p.joints[0].body_a), ("Имя2", "", NONE));
+        let soft = &p.soft_bodies[0];
+        assert_eq!((soft.margin, soft.flags), (0.05, SoftBodyFlags::B_LINK | SoftBodyFlags::LINK_CROSS));
+    }
+
+    #[test]
+    fn what_hung_on_a_removed_object_stays_with_an_empty_reference() {
+        let mut p = Pmx::default();
+        p.rigid_bodies = vec![RigidBody::default(); 3];
+        p.joints = vec![Joint { body_a: 0, body_b: 2, ..Joint::default() }];
+        let impulse = ImpulseOffset { rigid_body: 0, local: false, velocity: [0.0; 3], torque: [0.0; 3] };
+        let morph = |offsets| Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Other, offsets };
+        let group = vec![GroupOffset { morph: 0, ratio: 1.0 }, GroupOffset { morph: 1, ratio: 1.0 }];
+        p.morphs = vec![morph(MorphOffsets::Impulse(vec![impulse])), morph(MorphOffsets::Group(group))];
+        p.display_frames = vec![DisplayFrame { items: vec![FrameItem::Morph(0), FrameItem::Morph(1)], ..DisplayFrame::default() }];
+        p.soft_bodies = vec![SoftBody { anchors: vec![SoftBodyAnchor { rigid_body: 0, vertex: 0, near: false }], ..SoftBody::default() }];
+        assert_eq!(remove(&mut p, List::Bodies, &[0]).1, Removal::default());
+        assert_eq!((p.joints[0].body_a, p.joints[0].body_b, p.soft_bodies[0].anchors[0].rigid_body), (NONE, 1, NONE));
+        assert!(matches!(&p.morphs[0].offsets, MorphOffsets::Impulse(rows) if rows[0].rigid_body == NONE));
+        remove(&mut p, List::Morphs, &[0]);
+        assert!(matches!(&p.morphs[0].offsets, MorphOffsets::Group(rows) if rows[0].morph == NONE && rows[1].morph == 0));
+        assert_eq!(p.display_frames[0].items, [FrameItem::Morph(0)]);
+    }
+
+    #[test]
+    fn a_removed_bone_is_replaced_by_the_one_before_it() {
+        let mut p = Pmx::default();
+        // 0 ← 1, 2 стоит особняком, 3 висит на 0, 4 и 1 — на 3.
+        p.bones = [-1, 3, -1, 0, 3].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
+        p.bones[4].inherit_parent = 3;
+        p.bones[4].flags.set(BoneFlags::INHERIT_ROTATION, true);
+        p.bones[3].inherit_parent = 2;
+        p.rigid_bodies = vec![RigidBody { bone: 3, ..RigidBody::default() }];
+        p.vertices = vec![Vertex { skinning: Skinning::Bdef1 { bone: 3 }, ..Vertex::default() }];
+        remove(&mut p, List::Bones, &[3]);
+        assert_eq!(p.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [-1, 2, -1, 2]);
+        assert_eq!((p.bones[3].inherit_parent, p.rigid_bodies[0].bone), (2, NONE));
+        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }), "веса — у родителя");
+
+        // Предыдущая кость держалась на этой же: круга не выходит.
+        let mut p = Pmx::default();
+        p.bones = [3, 0, -1, 2].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
+        remove(&mut p, List::Bones, &[2, 3]);
+        assert_eq!(p.bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [-1, 0]);
+
+        p.vertices = vec![Vertex { skinning: Skinning::Bdef2 { bones: [0, 1], weight: 0.5 }, ..Vertex::default() }];
+        p.display_frames = vec![DisplayFrame { name: "Root".to_owned(), special: true, ..DisplayFrame::default() }];
+        remove(&mut p, List::Bones, &[0, 1]);
+        assert_eq!((p.bones.len(), p.bones[0].name_en.as_str(), p.bones[0].parent), (1, "center", NONE));
+        assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
+        assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }));
+    }
+
+    #[test]
     fn a_linked_bone_continues_the_chain() {
         let mut p = Pmx::default();
         p.bones = vec![bone("а", -1, [0.0; 3], [0.0; 3]), bone("б", 0, [0.0; 3], [0.0; 3])];
         assert_eq!(link_bone(&mut p, 0), Some(1));
-        assert_eq!((p.bones[1].name.as_str(), p.bones[1].parent, p.bones[0].tail_bone, p.bones[2].parent), ("+а", 0, 1, 0));
+        // Хвост был смещением: он таким и остаётся.
+        assert_eq!((p.bones[1].name.as_str(), p.bones[1].parent, p.bones[0].tail_bone, p.bones[2].parent), ("+а", 0, NONE, 0));
+        assert!(!p.bones[0].flags.contains(BoneFlags::TAIL_IS_BONE));
         assert_eq!(copy_bone_to_end(&mut p, 0), Some(3));
+        assert_eq!(p.bones.pop().unwrap().name, "а");
+        assert_eq!((copy_bone(&mut p, 1), p.bones[2].name.as_str(), p.bones[3].name.as_str()), (Some(2), "+а", "б"));
+        let mut chain = Pmx::default();
+        chain.bones = vec![bone("а", -1, [0.0; 3], [0.0; 3]), bone("б", 0, [0.0; 3], [0.0; 3])];
+        chain.bones[0].flags.set(BoneFlags::TAIL_IS_BONE, true);
+        chain.bones[0].tail_bone = 1;
+        link_bone(&mut chain, 0);
+        assert_eq!((chain.bones[0].tail_bone, chain.bones[1].tail_bone), (1, 2));
         assert_eq!((copy_bone_to_end(&mut p, 9), link_bone(&mut p, 9)), (None, None));
         assert!(bones_before_parent(&p).is_empty());
         p.bones[0].parent = 2;

@@ -588,12 +588,28 @@ impl App {
         self.say(t!("{}: {}", crate::i18n::tr(label), count));
     }
 
+    /// Новый объект на месте `at`: в прежнем виде со значениями PMX Editor.
+    fn new_object(legacy: bool, p: &mut Pmx, list: List, at: usize) -> Option<usize> {
+        let base = match list {
+            _ if !legacy => return ops::add(p, list, at, None),
+            List::Textures | List::Materials => "",
+            List::Bones => t!("Новая кость"),
+            List::Morphs => t!("Новый морф"),
+            List::Frames => t!("Новый"),
+            List::Bodies => t!("Новый каркас"),
+            List::Joints => t!("Новая привязка"),
+            List::SoftBodies => t!("Новое мягкое тело"),
+        };
+        classic::add(p, list, at, base)
+    }
+
     /// Новый объект на месте выбранного или в конце списка.
     pub(super) fn add_at(&mut self, list: List, tail: bool) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let len = list.len(model.doc.pmx());
         let at = model.selection.get(list).primary().filter(|_| !tail).unwrap_or(len);
-        if let Some(new) = model.doc.edit("Добавить в список", list.sections(), |p| ops::add(p, list, at, None)) {
+        if let Some(new) = model.doc.edit("Добавить в список", list.sections(), |p| Self::new_object(legacy, p, list, at)) {
             model.selection.of(list).set(Some(new));
             self.reveal = true;
         }
@@ -602,12 +618,13 @@ impl App {
     /// Новый морф вида `kind`. Выбранные вершины, кости, материалы, тела или морфы сразу попадают в его строки.
     pub(super) fn new_morph(&mut self, kind: u8) {
         use pmx::MorphOffsets as M;
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let (vertices, bones) = (model.selected_vertices(), model.selection.bone.all());
         let (materials, bodies) = (model.selection.material.all(), model.selection.body.all());
         let morphs = model.selection.morph.all();
         let made = model.doc.edit("Добавить морф", List::Morphs.sections(), |p| {
-            let new = ops::add(p, List::Morphs, p.morphs.len(), None)?;
+            let new = Self::new_object(legacy, p, List::Morphs, p.morphs.len())?;
             pmx_doc::morphs::set_kind(p, new, kind);
             let targets = match &p.morphs[new].offsets {
                 M::Vertex(_) | M::Uv { .. } => {
@@ -661,12 +678,13 @@ impl App {
     }
 
     pub(super) fn new_bone(&mut self, how: NewBone) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let (main, count) = (model.selection.bone.primary(), model.doc.pmx().bones.len());
         let made = model.doc.edit("Добавить кость", ops::skeleton::SECTIONS, |p| match (how, main) {
-            (NewBone::End, _) | (NewBone::Here, None) => ops::add(p, List::Bones, count, None),
-            (NewBone::Here, Some(i)) => ops::add(p, List::Bones, i, None),
-            (NewBone::Copy, Some(i)) => ops::duplicate(p, List::Bones, i),
+            (NewBone::End, _) | (NewBone::Here, None) => Self::new_object(legacy, p, List::Bones, count),
+            (NewBone::Here, Some(i)) => Self::new_object(legacy, p, List::Bones, i),
+            (NewBone::Copy, Some(i)) => classic::copy_bone(p, i),
             (NewBone::CopyToEnd, Some(i)) => classic::copy_bone_to_end(p, i),
             (NewBone::Link, Some(i)) => classic::link_bone(p, i),
             _ => None,

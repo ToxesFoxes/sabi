@@ -192,11 +192,7 @@ fn unlink(p: &mut pmx::Pmx, index: usize, links: &[Links], parent_too: bool) {
     }
 }
 
-/// Свободное имя: «Новая кость1», «Новая кость2»…
-pub(super) fn fresh<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let have: std::collections::HashSet<&str> = names.collect();
-    (1..).map(|n| format!("{base}{n}")).find(|name| !have.contains(name.as_str())).unwrap_or_default()
-}
+pub(super) use pmx_doc::ops::classic::fresh;
 
 fn choose(model: &mut OpenModel, kind: usize, found: impl IntoIterator<Item = usize>) {
     match kind {

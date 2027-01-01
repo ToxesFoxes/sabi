@@ -5,7 +5,7 @@
 //! состояния до правки. У позиций, размеров и цветов — отдельно каждая
 //! составляющая, у флагов — отдельно каждый флаг: поставив одному телу
 //! высоту 10, остальным не навязывают его ширину. Состав (звенья IK,
-//! содержимое морфа) не переносится никогда, имена и заметки — только через `spread_names`.
+//! содержимое морфа) не переносится никогда; имена, заметки и числа IK — только через `spread_classic`.
 
 use mmd_format::pmx::*;
 
@@ -17,7 +17,8 @@ use crate::ops::List;
 pub enum Before {
     Material(Box<Material>),
     Bone(Box<Bone>),
-    Morph(MorphPanel),
+    Morph { panel: MorphPanel, name: String, name_en: String },
+    Frame { name: String, name_en: String },
     Body(Box<RigidBody>),
     Joint(Box<Joint>),
     SoftBody(Box<SoftBody>),
@@ -29,7 +30,8 @@ impl Before {
         match self {
             Before::Material(_) => Sections::MATERIALS,
             Before::Bone(_) => Sections::BONES,
-            Before::Morph(_) => Sections::MORPHS,
+            Before::Morph { .. } => Sections::MORPHS,
+            Before::Frame { .. } => Sections::FRAMES,
             Before::Body(_) => Sections::BODIES,
             Before::Joint(_) => Sections::JOINTS,
             Before::SoftBody(_) => Sections::SOFT_BODIES,
@@ -42,11 +44,18 @@ pub fn before(pmx: &Pmx, list: List, index: usize) -> Option<Before> {
     Some(match list {
         List::Materials => Before::Material(Box::new(pmx.materials.get(index)?.clone())),
         List::Bones => Before::Bone(Box::new(pmx.bones.get(index)?.clone())),
-        List::Morphs => Before::Morph(pmx.morphs.get(index)?.panel),
+        List::Morphs => {
+            let morph = pmx.morphs.get(index)?;
+            Before::Morph { panel: morph.panel, name: morph.name.clone(), name_en: morph.name_en.clone() }
+        }
+        List::Frames => {
+            let frame = pmx.display_frames.get(index)?;
+            Before::Frame { name: frame.name.clone(), name_en: frame.name_en.clone() }
+        }
         List::Bodies => Before::Body(Box::new(pmx.rigid_bodies.get(index)?.clone())),
         List::Joints => Before::Joint(Box::new(pmx.joints.get(index)?.clone())),
         List::SoftBodies => Before::SoftBody(Box::new(pmx.soft_bodies.get(index)?.clone())),
-        List::Textures | List::Frames => return None,
+        List::Textures => return None,
     })
 }
 
@@ -145,7 +154,7 @@ pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) ->
         Before::Body(old) => each(&mut pmx.rigid_bodies, index, others, |new, to, _| body(old, new, to)),
         Before::SoftBody(old) => each(&mut pmx.soft_bodies, index, others, |new, to, _| soft_body(old, new, to)),
         Before::Joint(old) => each(&mut pmx.joints, index, others, |new, to, _| joint(old, new, to)),
-        Before::Morph(old) => {
+        Before::Morph { panel: old, .. } => {
             let Some(new) = pmx.morphs.get(index).map(|m| m.panel) else { return 0 };
             if new == *old {
                 return 0;
@@ -159,17 +168,62 @@ pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) ->
             }
             changed
         }
+        Before::Frame { .. } => 0,
     }
 }
 
-/// То же для имён и заметки: старый редактор раздавал выбранным и их.
-pub fn spread_names(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
+/// Имена, заметки, признак и числа IK и ссылки кости на саму себя: старый редактор раздавал
+/// выбранным и их.
+pub fn spread_classic(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
     match before {
         Before::Material(old) => each(&mut pmx.materials, index, others, |new, to, _| {
             carry!(old, new, to, name, name_en, memo);
         }),
-        _ => 0,
+        Before::Bone(old) => each(&mut pmx.bones, index, others, |new, to, _| {
+            carry!(old, new, to, name, name_en, parent, tail_bone, inherit_parent);
+            let flag = carry_bits(old.flags.0, new.flags.0, to.flags.0, BoneFlags::IK.0);
+            // Числа, которые появились вместе с признаком, у других костей свои.
+            if old.flags.contains(BoneFlags::IK) == new.flags.contains(BoneFlags::IK) {
+                carry!(old.ik, new.ik, to.ik, target, loop_count, limit_angle);
+            }
+            to.flags.0 = flag;
+        }),
+        Before::Body(old) => each(&mut pmx.rigid_bodies, index, others, |new, to, _| {
+            carry!(old, new, to, name, name_en);
+        }),
+        Before::Joint(old) => each(&mut pmx.joints, index, others, |new, to, _| {
+            carry!(old, new, to, name, name_en);
+        }),
+        Before::SoftBody(old) => each(&mut pmx.soft_bodies, index, others, |new, to, _| {
+            carry!(old, new, to, name, name_en);
+        }),
+        Before::Morph { name, name_en, .. } => {
+            let Some(new) = pmx.morphs.get(index).map(|m| [m.name.clone(), m.name_en.clone()]) else { return 0 };
+            let changed = [new[0] != *name, new[1] != *name_en];
+            let to = others.iter().filter(|i| **i != index).copied().collect::<Vec<_>>();
+            to.into_iter().filter(|i| pmx.morphs.get_mut(*i).is_some_and(|m| rename([&mut m.name, &mut m.name_en], &new, changed))).count()
+        }
+        // Имена системных рамок особые: их не трогают.
+        Before::Frame { name, name_en } => each(&mut pmx.display_frames, index, others, |new, to, _| {
+            if !to.special {
+                rename(
+                    [&mut to.name, &mut to.name_en],
+                    &[new.name.clone(), new.name_en.clone()],
+                    [new.name != *name, new.name_en != *name_en],
+                );
+            }
+        }),
     }
+}
+
+/// Заменить те имена, которые изменились.
+fn rename(names: [&mut String; 2], new: &[String; 2], changed: [bool; 2]) -> bool {
+    let mut any = false;
+    for ((to, new), _) in names.into_iter().zip(new).zip(changed).filter(|(pair, changed)| *changed && pair.0 != pair.1) {
+        to.clone_from(new);
+        any = true;
+    }
+    any
 }
 
 #[cfg(test)]
@@ -252,8 +306,44 @@ mod tests {
         pmx.materials[0].name = "общее".to_owned();
         pmx.materials[0].memo = "одна на всех".to_owned();
         assert_eq!(spread(&mut pmx, &was, 0, &[1]), 0);
-        assert_eq!(spread_names(&mut pmx, &was, 0, &[1]), 1);
+        assert_eq!(spread_classic(&mut pmx, &was, 0, &[1]), 1);
         let m = &pmx.materials[1];
         assert_eq!((m.name.as_str(), m.name_en.as_str(), m.memo.as_str()), ("общее", "name 1", "одна на всех"));
+
+        // Имена остальных списков, кроме системных рамок.
+        let morph = Morph { name: "м".into(), name_en: "m".into(), panel: MorphPanel::Eye, offsets: MorphOffsets::Vertex(Vec::new()) };
+        pmx.morphs = vec![morph; 2];
+        pmx.rigid_bodies = vec![RigidBody::default(); 2];
+        pmx.display_frames = vec![DisplayFrame::default(); 3];
+        pmx.display_frames[2].special = true;
+        for list in [List::Morphs, List::Bodies, List::Frames] {
+            let was = before(&pmx, list, 0).unwrap();
+            match list {
+                List::Morphs => pmx.morphs[0].name_en = "new".to_owned(),
+                List::Bodies => pmx.rigid_bodies[0].name_en = "new".to_owned(),
+                _ => pmx.display_frames[0].name_en = "new".to_owned(),
+            }
+            assert_eq!(spread(&mut pmx, &was, 0, &[1, 2]), 0, "{list:?}");
+            assert_eq!(spread_classic(&mut pmx, &was, 0, &[0, 1, 2]), 1, "{list:?}");
+        }
+        assert_eq!((pmx.morphs[1].name.as_str(), pmx.morphs[1].name_en.as_str()), ("м", "new"));
+        assert_eq!((pmx.rigid_bodies[1].name_en.as_str(), pmx.display_frames[1].name_en.as_str()), ("new", "new"));
+        assert_eq!(pmx.display_frames[2].name_en, "");
+    }
+
+    #[test]
+    fn the_old_editor_hands_out_ik_and_references_to_itself() {
+        let mut pmx = Pmx { bones: vec![Bone::default(); 2], ..Pmx::default() };
+        let was = before(&pmx, List::Bones, 0).unwrap();
+        pmx.bones[0].parent = 1;
+        pmx.bones[0].flags.set(BoneFlags::IK, true);
+        pmx.bones[0].ik.loop_count = 40;
+        spread_classic(&mut pmx, &was, 0, &[1]);
+        assert_eq!((pmx.bones[1].parent, pmx.bones[1].ik.loop_count), (1, 0));
+        assert!(pmx.bones[1].flags.contains(BoneFlags::IK));
+        let was = before(&pmx, List::Bones, 0).unwrap();
+        (pmx.bones[0].ik.target, pmx.bones[0].ik.limit_angle) = (1, 0.5);
+        spread_classic(&mut pmx, &was, 0, &[1]);
+        assert_eq!((pmx.bones[1].ik.target, pmx.bones[1].ik.loop_count, pmx.bones[1].ik.limit_angle), (1, 0, 0.5));
     }
 }

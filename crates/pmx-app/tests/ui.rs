@@ -3090,7 +3090,7 @@ fn old_lists_have_their_own_menus_and_keys() {
     harness.run();
     command_key(&mut harness, Key::R);
     assert_eq!(names(&harness).len(), before.len() + 1);
-    assert_eq!(names(&harness).last().unwrap(), "голова+");
+    assert_eq!(names(&harness).last().unwrap(), "голова");
     undo(&mut harness);
     assert_eq!(names(&harness), before);
 

@@ -81,7 +81,8 @@ const REPEATS: [(&str, f32, Count); 4] = [
 /// Угол раскрывающейся части на странице.
 const CORNER: egui::Vec2 = vec2(176.0, 307.0);
 
-/// Подпись, ползунок и значение в ряд.
+/// Галочка, утопленная подпись, ползунок и поле в ряд. Поле принимает число по Enter и ползунком не
+/// ограничено; галочка в старом редакторе ничего не включает и всегда серая.
 fn knob(
     form: &mut Form<'_>,
     title: &str,
@@ -92,12 +93,35 @@ fn knob(
     digits: usize,
 ) -> Option<f32> {
     let (x, y) = (x + CORNER.x, y + CORNER.y);
-    form.label(x, y + 3.0, named, title);
+    form.c.tick(form.at(x + 3.0, y + 4.0, 12.0, 12.0), true, false, false, false);
+    sunken(form, form.at(x + 24.0, y + 1.0, named, 18.0));
+    form.label(x + 26.0, y + 3.0, named - 4.0, title);
+    let (left, field) = (x + 26.0 + named, x + w - 43.0);
+    let moved = form.track(title, (left, y + 1.0, field - left, 18.0), value, (low, high));
     let shown = if form.blank { String::new() } else { format!("{value:.digits$}") };
-    form.write(form.at(x + w - 42.0, y + 3.0, 40.0, 13.0), &shown, Align2::RIGHT_CENTER, 11.5);
-    let moved = form.track(title, (x + named, y, w - named - 42.0, 20.0), value, (low, high))?;
+    form.c.by_enter = true;
+    let typed = form.c.field_aligned(title, form.at(field, y, 40.0, 19.0), &shown, form.on, Align2::RIGHT_CENTER);
+    form.c.by_enter = false;
+    let typed = typed.and_then(|text| {
+        let text = text.trim().replace(',', ".");
+        if digits == 0 { text.parse::<i32>().ok().map(|v| v as f32) } else { text.parse().ok() }
+    });
+    // У ползунка сто делений, у целых чисел — по одному на единицу.
+    let steps = if digits == 0 { high - low } else { 100.0 };
     let scale = 10f32.powi(digits as i32);
-    Some((moved * scale).round() / scale).filter(|v| *v != value)
+    let step = |v: f32| ((v - low) / (high - low) * steps).round() / steps * (high - low) + low;
+    let moved = moved.map(|v| (step(v) * scale).round() / scale);
+    typed.or(moved).filter(|v| v.is_finite() && *v != value)
+}
+
+/// Утопленная рамка вокруг подписи.
+fn sunken(form: &Form<'_>, rect: Rect) {
+    let painter = form.c.ui.painter();
+    let (dark, light) = (Stroke::new(1.0, Color32::from_gray(160)), Stroke::new(1.0, Color32::WHITE));
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, light);
+    painter.vline(rect.right() - 0.5, rect.y_range(), light);
+    painter.hline(rect.x_range(), rect.top() + 0.5, dark);
+    painter.vline(rect.left() + 0.5, rect.y_range(), dark);
 }
 
 pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, b: &SoftBody, wishes: &mut Vec<Wish>) {

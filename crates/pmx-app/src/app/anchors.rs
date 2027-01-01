@@ -1023,7 +1023,7 @@ impl App {
                 if let Some(model) = app.model.as_mut().filter(|_| !lists.is_empty()) {
                     let sections = lists.iter().fold(Sections::NONE, |all, (list, _)| all | list.sections());
                     model.doc.edit("Удалить объекты", sections, |p| {
-                        lists.iter().for_each(|(list, chosen)| drop(ops::remove(p, *list, chosen)));
+                        lists.iter().for_each(|(list, chosen)| drop(ops::classic::remove(p, *list, chosen)));
                     });
                     lists.iter().for_each(|(list, _)| model.selection.of(*list).set(None));
                     model.reconcile();
