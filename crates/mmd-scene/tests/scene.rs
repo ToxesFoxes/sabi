@@ -335,6 +335,29 @@ fn touching_a_control_lights_its_row_in_mmd() {
 }
 
 #[test]
+fn recording_and_deleting_light_rows_as_mmd_does() {
+    let mut s = Studio::new();
+    let both = vec![Channel::Camera, Channel::Light];
+    s.stage_rows = both.clone();
+    s.register_light();
+    assert_eq!(s.stage_rows, [Channel::Light], "в новом виде остаётся одна записанная");
+    s.classic = true;
+    s.stage_rows = both.clone();
+    s.register_light();
+    assert_eq!(s.stage_rows, both);
+    s.register_shadow();
+    assert_eq!(s.stage_rows, [Channel::Shadow]);
+
+    for classic in [false, true] {
+        s.classic = classic;
+        let id = s.project.add_accessory(asset());
+        s.stage_rows = vec![Channel::Light, Channel::Accessory(id)];
+        s.remove_accessory(id);
+        assert_eq!(s.stage_rows, [if classic { Channel::Camera } else { Channel::Light }]);
+    }
+}
+
+#[test]
 fn a_motion_goes_out_and_comes_back() {
     let mut s = studio();
     turn(&mut s, 1, 10, 60.0);

@@ -398,6 +398,14 @@ fn corner_words(rect: Rect, k: f32) -> Rect {
     Rect::from_center_size(rect.max - vec2(75.0, 107.0) * k, vec2(80.0, 24.0) * k)
 }
 
+/// Где слово осей отвечает мыши. В MMD это полоса шире самого слова.
+fn words_zone(app: &App, rect: Rect) -> Rect {
+    if !app.is_legacy() {
+        return corner_words(rect, grade(app, rect));
+    }
+    Rect::from_min_size(rect.max - vec2(120.0, 115.0) * unit(rect), vec2(105.0, 25.0) * unit(rect))
+}
+
 /// Значок в углу картинки под указателем. Серого в прежнем виде для мыши нет.
 fn corner_at(app: &App, rect: Rect, at: Pos2) -> Option<Drag> {
     let (turning, moving) = if app.is_legacy() { able(app) } else { (true, true) };
@@ -419,7 +427,7 @@ fn sign_at(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
 
 /// Под указателем слово осей.
 fn on_words(app: &App, rect: Rect, at: Pos2) -> bool {
-    corner_words(rect, grade(app, rect)).contains(at)
+    words_zone(app, rect).contains(at)
 }
 
 fn grab(app: &App, rect: Rect, lens: &Lens, at: Pos2) -> Option<Drag> {
@@ -742,26 +750,38 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
             pick(app, lens, rect, at, modifiers.shift || modifiers.command);
         }
     }
+    // В окнах прежнего вида колесо и правый двойной щелчок слушают и панели вокруг картинки.
+    let alone = response.id == view_id(0) && app.view.full_screen;
     if response.double_clicked_by(PointerButton::Secondary) {
         use crate::command::Command;
-        // В прежнем виде у модели так включают «выбор» и прячут кости, а к камере ведёт щелчок по панелям снизу.
-        let command = match app.studio.target {
-            Target::Stage => Command::NextTarget,
-            Target::Model(_) if app.is_legacy() => Command::ToolSelect,
-            Target::Model(_) => Command::ToStage,
-        };
-        if app.play.is_none() {
-            app.run(command, &ui.ctx().clone());
-            if command == Command::ToolSelect
-                && let Some(at) = pointer
-            {
-                throw(app, ui.ctx(), rect, at);
+        match (app.is_legacy(), pointer) {
+            (true, Some(at)) if alone => twice(app, ui.ctx(), at),
+            (true, _) => {}
+            _ if app.play.is_some() => {}
+            _ => {
+                let command = if app.studio.target == Target::Stage { Command::NextTarget } else { Command::ToStage };
+                app.run(command, &ui.ctx().clone());
             }
         }
     }
-    // В окнах прежнего вида колесо слушают и панели вокруг картинки.
-    if response.hovered() && (!app.is_legacy() || response.id == view_id(0) && app.view.full_screen) {
+    if response.hovered() && (!app.is_legacy() || alone) {
         wheel(app, ui);
+    }
+}
+
+/// Двойной щелчок правой кнопкой выше нижних панелей прежнего вида: от сцены он ведёт к модели, а у модели
+/// включает «выбор» или прячет кости. `at` — место в окне с картинкой.
+pub(crate) fn twice(app: &mut App, ctx: &egui::Context, at: Pos2) {
+    use crate::command::Command;
+    if app.play.is_some() {
+        return;
+    }
+    if app.studio.target == Target::Stage {
+        return app.run(Command::NextTarget, ctx);
+    }
+    app.run(Command::ToolSelect, ctx);
+    if let Some(rect) = app.picture() {
+        throw(app, ctx, rect, at);
     }
 }
 
@@ -770,7 +790,7 @@ fn mouse(app: &mut App, ui: &mut Ui, response: &egui::Response, rect: Rect, lens
 fn throw(app: &App, ctx: &egui::Context, rect: Rect, at: Pos2) {
     let k = unit(rect);
     let (window, to) = if app.view.tool == Tool::Off {
-        (ctx.viewport_id(), rect.max - vec2(110.0, 65.0) * k)
+        (if app.view.separate { apart_id() } else { egui::ViewportId::ROOT }, rect.max - vec2(110.0, 65.0) * k)
     } else if Rect::from_min_max(rect.max - vec2(127.0, 80.0) * k, rect.max).contains(at) {
         (egui::ViewportId::ROOT, pos2(40.0, 150.0 + crate::legacy::MENU))
     } else {
@@ -1563,6 +1583,10 @@ pub fn full_screen(app: &mut App, ui: &mut Ui) {
     show(app, ui, area, 0);
 }
 
+fn apart_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("отдельное окно")
+}
+
 /// Отдельное окно с картинкой: например, на втором экране.
 pub fn separate(app: &mut App, ctx: &egui::Context) {
     if !app.view.separate {
@@ -1576,7 +1600,7 @@ pub fn separate(app: &mut App, ctx: &egui::Context) {
         .with_window_level(level);
     let legacy = app.is_legacy();
     let builder = if legacy { reopened(app, builder) } else { builder };
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("отдельное окно"), builder, |ui, class| {
+    ctx.show_viewport_immediate(apart_id(), builder, |ui, class| {
         let area = ui.max_rect();
         if legacy {
             if class == egui::ViewportClass::Immediate {

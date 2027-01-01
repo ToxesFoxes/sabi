@@ -429,8 +429,9 @@ impl Studio {
     pub fn remove_accessory(&mut self, id: Id) {
         self.change(|s| {
             s.stage_rows.retain(|c| *c != Channel::Accessory(id));
-            if s.stage_rows.is_empty() {
-                s.stage_rows.push(Channel::Camera);
+            // После удаления MMD подсвечивает одну камеру, что бы ни было подсвечено до него.
+            if s.classic || s.stage_rows.is_empty() {
+                s.stage_rows = vec![Channel::Camera];
             }
             s.project.accessories.retain(|a| a.id != id);
             s.accessory = s.project.accessories.first().map(|a| a.id);

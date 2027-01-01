@@ -199,7 +199,7 @@ fn colors(app: &App) -> Colors {
     Colors::from_list(if app.settings.colors.is_empty() { &app.colors } else { &app.settings.colors })
 }
 
-/// Отдельное окно: картинка со всеми своими полосами. Колесо приближает камеру над любым его местом.
+/// Отдельное окно: картинка со всеми своими полосами. Колесо и правый двойной щелчок работают над любым его местом.
 pub(crate) fn apart(app: &mut App, ui: &mut Ui) {
     let area = ui.max_rect();
     let mut c = classic(ui, area.min, colors(app));
@@ -209,6 +209,16 @@ pub(crate) fn apart(app: &mut App, ui: &mut Ui) {
     if ui.rect_contains_pointer(area) && !crate::view::keeps_distance(app) {
         crate::view::zoom(app, ui);
     }
+    if ui.rect_contains_pointer(area)
+        && let Some(at) = double_right(ui)
+    {
+        crate::view::twice(app, &ui.ctx().clone(), at);
+    }
+}
+
+/// Где только что дважды щёлкнули правой кнопкой.
+fn double_right(ui: &Ui) -> Option<Pos2> {
+    ui.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.button_double_clicked(egui::PointerButton::Secondary)))
 }
 
 fn window(app: &mut App, ui: &mut Ui) {
@@ -277,8 +287,8 @@ fn window(app: &mut App, ui: &mut Ui) {
 }
 
 /// Колесо справа от левого края разделителя приближает камеру над любой панелью, а слева листает строки
-/// шкалы. Правый двойной щелчок
-/// по панелям снизу переводит от модели к камере и обратно.
+/// шкалы. Правый двойной щелчок по панелям снизу переводит от модели к камере, а выше них, хоть и над шкалой, —
+/// от камеры к модели.
 fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
     let origin = ui.max_rect().min;
     let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
@@ -291,9 +301,12 @@ fn pointer(app: &mut App, ui: &Ui, x: f32, h: f32) {
     } else {
         app.timeline.wheel(ui);
     }
-    let twice = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Secondary));
-    if twice && at.y > origin.y + h - 158.0 && app.play.is_none() {
-        app.run(if app.studio.target == Target::Stage { C::NextTarget } else { C::ToStage }, &ctx);
+    let Some(at) = double_right(ui) else { return };
+    if at.y <= origin.y + h - 158.0 {
+        // Место в главном окне MMD сверяет с картинкой, даже когда она в отдельном.
+        crate::view::twice(app, &ctx, if app.view.separate { at - origin.to_vec2() } else { at });
+    } else if app.studio.target != Target::Stage && app.play.is_none() {
+        app.run(C::ToStage, &ctx);
     }
 }
 
@@ -1080,6 +1093,7 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
         a.additive = !additive;
         app.studio.touch_row(Channel::Accessory(id));
     }
+    let mut freed = false;
     let models = &app.studio.project.models;
     let mut names = vec![t!("земля").to_owned()];
     names.extend(models.iter().map(|m| shown(&m.name, &m.name_en).to_owned()));
@@ -1088,6 +1102,8 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
         c.combo(t!("на какой модели"), c.at(886.0, h - 95.0, 90.0, 21.0), if able { &names } else { &[] }, able.then_some(chosen), true)
     {
         now.parent = i.checked_sub(1).map(|i| BoneRef { model: models[i].id, bone: 0 });
+        // Отвязанный от модели аксессуар MMD на шкале не подсвечивает.
+        freed = now.parent.is_none();
     }
     let (bones, names, chosen) = bone_list(app, now.parent);
     if let Some(i) = c.combo(t!("на какой кости"), c.at(980.0, h - 95.0, 90.0, 21.0), &names, chosen, true)
@@ -1141,7 +1157,9 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     } else if now != before
         && let Some(id) = id.filter(|_| able)
     {
-        app.studio.touch_row(Channel::Accessory(id));
+        if !freed {
+            app.studio.touch_row(Channel::Accessory(id));
+        }
         app.studio.edit(|s| {
             if let Some(a) = s.accessory.and_then(|id| s.project.accessory_mut(id)) {
                 a.now = now;

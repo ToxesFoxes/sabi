@@ -1282,3 +1282,132 @@ fn the_word_goes_before_the_handle_and_the_handle_before_signs() {
     let (axis, angle) = first_bone(&h).rotation.to_axis_angle();
     assert!(axis.z.abs() > 0.99 && angle > 0.3, "{axis} {angle}");
 }
+
+/// Дважды щёлкнуть правой кнопкой. Возвращает место, куда программа перенесла указатель.
+fn double_right(h: &mut Harness<App>, at: Pos2) -> Option<Pos2> {
+    rest(h);
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    let out = h.output().viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|c| match c {
+        egui::ViewportCommand::CursorPosition(at) => Some(*at),
+        _ => None,
+    });
+    (0..2).for_each(|_| h.step());
+    out
+}
+
+/// Правый двойной щелчок работает над всем, что выше нижних панелей: над шкалой, полосами и картинкой. У сцены
+/// он ведёт к модели, а панели снизу при этом молчат; у модели — переключает «выбор».
+#[test]
+fn a_double_right_click_works_above_the_lower_panels() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("щелчок над шкалой");
+    let mut h = with_model(&folder, Look::Legacy);
+    let picture = h.state().picture().unwrap();
+    let scale = pos2(40.0, 170.0);
+    let strip = pos2(picture.left() + 200.0, picture.bottom() + 28.0);
+    let below = pos2(picture.right() - 20.0, picture.bottom() + 120.0);
+    let on_stage = |h: &Harness<App>| h.state().studio().target == Target::Stage;
+    for at in [scale, strip, picture.center()] {
+        run(&mut h, Command::ToStage);
+        double_right(&mut h, below);
+        assert!(on_stage(&h), "панели снизу у сцены молчат");
+        double_right(&mut h, at);
+        assert!(!on_stage(&h), "{at}");
+    }
+    let select = |h: &Harness<App>| h.state().checked(Command::ToolSelect) == Some(true);
+    if !select(&h) {
+        run(&mut h, Command::ToolSelect);
+    }
+    // Из угла картинки к шкале и тем же щелчком обратно.
+    let corner = picture.right_bottom() - vec2(110.0, 65.0) * (picture.width() * 1.2 / 1280.0);
+    for at in [scale, strip] {
+        assert!(double_right(&mut h, at).unwrap().distance(corner) < 0.01 && !select(&h), "{at}");
+        assert_eq!(double_right(&mut h, corner), Some(scale));
+        assert!(select(&h));
+    }
+    double_right(&mut h, below);
+    assert!(on_stage(&h), "от модели к сцене ведут панели снизу");
+    // В отдельном окне годится любое место.
+    run(&mut h, Command::SeparateWindow);
+    (0..3).for_each(|_| h.step());
+    let picture = h.state().picture().unwrap();
+    double_right(&mut h, pos2(picture.left() + 200.0, picture.bottom() + 28.0));
+    assert!(!on_stage(&h));
+}
+
+/// Слово осей отвечает мыши на полосе шире самого слова: от 120 до 15 единиц от правого края, от 115 до 90 от нижнего.
+#[test]
+fn the_word_of_axes_answers_on_a_wide_strip() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("полоса слова");
+    let mut h = with_model(&folder, Look::Legacy);
+    let picture = h.state().picture().unwrap();
+    let place = |x: f32, y: f32| picture.right_bottom() - vec2(x, y) * (picture.width() * 1.2 / 1280.0);
+    let local = |h: &Harness<App>| h.state().checked(Command::LocalAxes);
+    for (x, y, answers) in [
+        (118.0, 102.0, true),
+        (17.0, 102.0, true),
+        (60.0, 114.0, true),
+        (60.0, 91.5, true),
+        (122.0, 102.0, false),
+        (13.0, 102.0, false),
+        (60.0, 117.0, false),
+        (60.0, 88.0, false),
+    ] {
+        let was = local(&h);
+        h.hover_at(place(x, y));
+        (0..2).for_each(|_| h.step());
+        let hand = h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand;
+        tap(&mut h, place(x, y));
+        assert_eq!((hand, local(&h) != was), (answers, answers), "{x} {y}");
+    }
+}
+
+/// «Записать» на панели подсвечивает свою строку, только если та ещё не подсвечена вместе с другими.
+#[test]
+fn recording_keeps_rows_chosen_together() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("записать вместе");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let (vac, ctx) = (shield(&folder), h.ctx.clone());
+    h.state_mut().load(&vac, true, &ctx);
+    wait(&mut h);
+    let own = Channel::Accessory(h.state().studio().accessory.unwrap());
+    for (i, row) in [(1, Channel::Camera), (2, Channel::Light), (3, Channel::Shadow), (4, own)] {
+        for (rows, wanted) in [(vec![Channel::Gravity, row], vec![Channel::Gravity, row]), (vec![Channel::Gravity], vec![row])] {
+            h.state_mut().studio_mut().stage_rows = rows;
+            h.step();
+            let place = records(&h)[i].0.center();
+            tap(&mut h, place);
+            assert_eq!(h.state().studio().stage_rows, wanted, "{row:?}");
+        }
+    }
+}
+
+/// Аксессуар, отвязанный выбором «земля», строку не подсвечивает, а привязанный к модели — подсвечивает.
+#[test]
+fn freeing_an_accessory_leaves_the_rows_alone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("земля и строки");
+    let mut h = with_model(&folder, Look::Legacy);
+    run(&mut h, Command::ToStage);
+    let (vac, ctx) = (shield(&folder), h.ctx.clone());
+    h.state_mut().load(&vac, true, &ctx);
+    wait(&mut h);
+    let id = h.state().studio().accessory.unwrap();
+    let parent = |h: &Harness<App>| h.state().studio().project.accessory(id).unwrap().now.parent;
+    h.state_mut().studio_mut().project.accessory_mut(id).unwrap().now.parent = None;
+    h.step();
+    for (name, row) in [("sample", Channel::Accessory(id)), ("земля", Channel::Light)] {
+        h.state_mut().studio_mut().stage_rows = vec![Channel::Light];
+        pick(&mut h, "на какой модели", name);
+        assert_eq!(parent(&h).is_some(), name == "sample");
+        assert_eq!(h.state().studio().stage_rows, [row], "{name}");
+    }
+}
