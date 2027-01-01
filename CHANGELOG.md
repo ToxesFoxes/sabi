@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the bone rows of "Edit" work by the rules of PMX Editor: hidden "…先" bones are replaced with offsets even when vertices use them, hiding keeps offset tails, new bones get its names, bodies and joints on bones have no English name, and "_op" bones stay out of the display frames. Faces cut off with their vertices come apart at every shared corner, and "Select by mask" follows the mask window without changing the tab.
+- Legacy look: file windows have the filters of PMX Editor with "All files", saving under an extension other than .pmx asks first, failures are told in its words, and "Load CSV" of a list takes only the rows of that list. The material morph editor blocks the rest of the program until it is closed.
 - Legacy look: numbers and names are asked in the small window of PMX Editor, with the offered value selected and Enter for OK. The edge scale may be negative. Copying UVs between sets reports the result.
 - Legacy look: "Edit" repairs bones and normals and merges similar materials, bones and morphs by the rules of PMX Editor: weights are kept, only broken normals are counted, notes of materials must match, and objects without a name are merged too.
 - Legacy look: a model whose English comment has a `<readme>` tag shows that text file when it is opened, added or used for its vertices, with a choice of ShiftJIS or UTF-8. For a file of another kind the program asks before opening it, and programs and scripts are never offered.

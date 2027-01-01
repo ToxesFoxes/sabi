@@ -167,7 +167,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::File, P::Core, "Ещё одно окно программы", "Запустить программу ещё раз: удобно переносить строки между двумя моделями", "", when::always, |a, _| a.open_copy(None)).below(),
     c(M::File, P::Exchange, "Добавить модель…", "Добавить в открытую модель всё содержимое другой: одежду, причёску, аксессуар", "", when::model, |a, _| a.append_dialog()).below(),
     c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.import_csv(path) }),
-    c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.csv_dialog().set_file_name("model.csv").save_file() { a.export_csv(path); }).below(),
+    c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.save_csv_dialog("model.csv") { a.export_csv(path); }).below(),
     c(M::File, P::Exchange, "Экспорт в OBJ…", "Сетка и материалы для Blender и других программ", "", when::model, |a, _| a.export_dialog("obj")),
     c(M::File, P::Exchange, "Экспорт в X…", "Аксессуар MMD: сетка в десять раз мельче модели, как принято у аксессуаров", "", when::model, |a, _| a.export_dialog("x")),
     c(M::File, P::Exchange, "Экспорт в PMD…", "Старый формат MMD; всё, что в него не помещается, будет перечислено", "", when::model, |a, _| a.export_dialog("pmd")),
@@ -274,7 +274,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Skeleton, P::Skeleton, "Дублировать над костью", "Копия становится родителем кости: ещё один рычаг", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.duplicate_bones(true))).below(),
     c(M::Skeleton, P::Skeleton, "Дублировать под костью", "Копия становится потомком кости и забирает её потомков", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.duplicate_bones(false))),
     c(M::Skeleton, P::Skeleton, "Промежуточные кости", "Между каждой выбранной костью и её выбранным родителем встаёт кость", "", when::bones, |a, x| if !a.legacy() || a.selected_all(List::Bones).len() > 1 { a.confirm(t!("Создать промежуточные кости?"), x, |a, _| { let copies = a.bone_copies(); a.on_bones("Промежуточные кости", |p, b| bones::intermediate(p, b, copies)) }) }),
-    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, x| a.confirm(t!("Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть."), x, |a, _| a.on_bones("Операционные кости", bones::operation))),
+    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, x| a.confirm(t!("Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть."), x, |a, _| a.operation_bones())),
     c(M::Skeleton, P::Skeleton, "Соединить цепочкой", "Каждая следующая выбранная кость становится потомком предыдущей", "", when::bones, |a, _| a.on_bones("Соединить кости цепочкой", |p, b| { bones::chain(p, b); b.to_vec() })),
     c(M::Skeleton, P::Skeleton, "Локальные оси по направлению", "Ось X смотрит вдоль кости: пальцы и руки вращаются как надо", "", when::bones, |a, x| a.confirm(t!("Направить локальные оси выбранных костей вдоль них?"), x, |a, _| a.set_axes("Локальные оси костей", bones::set_local_axes))).below(),
     c(M::Skeleton, P::Skeleton, "Убрать локальные оси", "Кость вращается по осям модели", "", when::bones, |a, x| a.confirm(t!("Сбросить локальную ось выбранной кости?"), x, |a, _| a.clear_axes())),
@@ -411,8 +411,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
     c(M::Classic, P::Core, "Объединить все материалы", "Вся модель становится одним материалом со свойствами первого", "", when::model, |a, _| a.merge_all_materials()),
     c(M::Classic, P::Core, "Выбрать видимые материалы", "Выбрать в списке материалы, не скрытые маской", "", when::model, |a, _| a.choose_shown_materials()),
-    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", classic::hide_tips)),
-    c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", classic::offsets_to_tips)),
+    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", |p| classic::hide_tips(p, false))),
+    c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", |p| classic::offsets_to_tips(p, "先"))),
     c(M::Classic, P::Core, "Скопировать место", "Середина выбранного — в память и в буфер обмена", "", when::model, |a, x| a.copy_place(x)),
     c(M::Classic, P::Core, "Поставить в скопированное место", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true; 3])),
     c(M::Classic, P::Core, "Поставить в скопированное место: X", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true, false, false])),
@@ -786,6 +786,11 @@ impl App {
     fn duplicate_bones(&mut self, above: bool) {
         let copies = self.bone_copies();
         self.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, above, copies));
+    }
+
+    fn operation_bones(&mut self) {
+        let copies = self.bone_copies();
+        self.on_bones("Операционные кости", |p, b| bones::operation(p, b, copies));
     }
 
     /// Правка выбранных костей; возвращённые кости становятся выбранными. В прежнем виде выбор остаётся, каким был.

@@ -34,6 +34,11 @@ pub(super) enum Ask {
 /// Насколько могут расходиться цвета схожих материалов.
 const COLOR_STEP: f32 = 1.0 / 256.0;
 
+/// Имя новой кости: русский PMX Editor пишет его по-русски, остальные — по-японски.
+fn by_language(russian: &'static str, japanese: &'static str) -> &'static str {
+    if crate::i18n::is_russian() { russian } else { japanese }
+}
+
 /// Сколько лишних среди одноимённых.
 fn repeats<'n>(names: impl Iterator<Item = &'n str>) -> usize {
     let mut seen = HashSet::new();
@@ -132,9 +137,9 @@ impl App {
                 ),
             },
             Ask::HideTips => {
-                let question = t!("Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости. Кости носков не затрагиваются.");
+                let question = t!("Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости.");
                 self.confirm(question, ctx, |a, _| {
-                    a.edit("Скрыть концевые кости", Sections::BONES, classic::hide_tips);
+                    a.edit("Скрыть концевые кости", Sections::BONES, |p| classic::hide_tips(p, true));
                 });
             }
             Ask::ToOffsets => {
@@ -142,25 +147,28 @@ impl App {
                     "Заменить смещением кости «…先» — скрытые и не нужные ни как родитель, ни как источник, ни для IK? (Сами кости будут удалены)"
                 );
                 self.confirm(question, ctx, |a, _| {
-                    let gone = a.edit("Концевые кости в смещения", Sections::ALL, batch::tips_to_offsets).unwrap_or(0);
+                    let gone = a.edit("Концевые кости в смещения", Sections::ALL, classic::tips_to_offsets).unwrap_or(0);
                     a.settle_selection();
                     a.result(if gone == 0 { t!("Не найдено.").to_owned() } else { t!("{} костей изменено.", gone) });
                 });
             }
             Ask::FromOffsets => {
-                if classic::offsets_to_tips(&mut p.clone()) == 0 {
+                let ending = by_language("Цель", "先");
+                if classic::offsets_to_tips(&mut p.clone(), ending) == 0 {
                     return self.result(t!("Указанной кости не существует."));
                 }
-                self.confirm(t!("Вернуть вместо смещений скрытые кости «…先»?"), ctx, |a, _| {
-                    let added = a.edit("Смещения в концевые кости", Sections::ALL, classic::offsets_to_tips).unwrap_or(0);
+                self.confirm(t!("Вернуть вместо смещений скрытые кости «…先»?"), ctx, move |a, _| {
+                    let restore = |p: &mut Pmx| classic::offsets_to_tips(p, ending);
+                    let added = a.edit("Смещения в концевые кости", Sections::ALL, restore).unwrap_or(0);
                     a.settle_selection();
                     a.result(t!("{} добавлено костей.", added));
                 });
             }
+            Ask::SortBones if p.bones.len() <= 1 => {}
             Ask::SortBones => {
                 let layers: HashSet<i32> = p.bones.iter().map(|b| b.layer).collect();
                 if layers.len() <= 1 {
-                    return self.result(t!("Все кости уже на одном уровне деформации."));
+                    return self.caution(t!("Все кости уже на одном уровне деформации."));
                 }
                 let question = t!("Переставить кости так, чтобы все они были на одном уровне деформации?");
                 self.confirm(question, ctx, move |a, _| {
@@ -170,14 +178,15 @@ impl App {
                 });
             }
             Ask::AddMaster => {
-                let has = p.bones.first().is_some_and(|b| b.name == batch::MASTER_BONE);
+                let name = by_language("Все родители", batch::MASTER_BONE);
+                let has = p.bones.first().is_some_and(|b| b.name == name);
                 let question = if has {
                     t!("Уже существует. Добавить?")
                 } else {
                     t!("Добавить общую родительскую кость?")
                 };
-                self.confirm(question, ctx, |a, _| {
-                    a.edit("Добавить главную кость", Sections::ALL, classic::insert_master);
+                self.confirm(question, ctx, move |a, _| {
+                    a.edit("Добавить главную кость", Sections::ALL, |p| classic::insert_master(p, name));
                     a.settle_selection();
                     a.select(List::Bones, Some(0));
                     a.reveal = true;

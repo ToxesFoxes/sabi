@@ -155,7 +155,7 @@ pub(super) struct FormState {
     shape: shape::Shape,
     primitives: primitives::Primitives,
     /// Окна веса, помощника и морфов.
-    shaping: morph::Shaping,
+    pub shaping: morph::Shaping,
     little: little::Little,
     pub frames: frames::Frames,
     pub mirror: mirror::Mirror,
@@ -189,6 +189,7 @@ pub(super) enum Wish {
     AddAt(List, bool),
     NameByLinks(List),
     SaveRows,
+    LoadRows,
     /// Перейти к объекту, по имени которого щёлкнули дважды.
     Jump(Tab, usize),
     MergeMaterials,

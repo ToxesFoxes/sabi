@@ -235,6 +235,13 @@ impl App {
         self.form.mask.by == MaskBy::Materials
     }
 
+    /// Материалы, отмеченные в «Маскировке».
+    pub(in crate::app) fn ticked_materials(&mut self) -> Vec<usize> {
+        let Some(model) = &self.model else { return Vec::new() };
+        self.form.mask.fit(model.doc.pmx());
+        self.form.mask.materials.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
+    }
+
     /// Отметить в «Маскировке» ровно эти материалы и прятать остальные.
     pub(in crate::app) fn mask_to_materials(&mut self, shown: Vec<bool>) {
         let mask = &mut self.form.mask;

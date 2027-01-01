@@ -140,23 +140,25 @@ fn descends(pmx: &Pmx, bone: usize, ancestor: usize) -> bool {
 
 // ───────────────────────────── кости ─────────────────────────────
 
-/// Скрыть концевые кости «…先»: носки ног так тоже называются, но это обычные
-/// кости. Хвост скрытой кости никуда не ведёт. Возвращает, сколько изменилось.
-pub fn hide_tips(pmx: &mut Pmx) -> usize {
+/// Скрыть концевые кости «…先»; хвост скрытой кости больше не ведёт к другой, а смещение остаётся.
+/// Носки ног «つま先» — обычные кости, но PMX Editor скрывает и их: это `toes`.
+/// Возвращает, сколько костей изменилось.
+pub fn hide_tips(pmx: &mut Pmx, toes: bool) -> usize {
     let mut hidden = 0;
-    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && !b.name.ends_with("つま先")) {
+    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && (toes || !b.name.ends_with("つま先"))) {
         let before = (bone.flags, bone.tail_bone);
         bone.flags.set(BoneFlags::VISIBLE, false);
-        bone.flags.set(BoneFlags::TAIL_IS_BONE, true);
-        bone.tail_bone = NONE;
+        if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
+            bone.tail_bone = NONE;
+        }
         hidden += usize::from(before != (bone.flags, bone.tail_bone));
     }
     hidden
 }
 
 /// Вернуть смещениям хвостов концевые кости: каждая кость, чей хвост задан
-/// смещением, получает в конце списка скрытую кость «имя先».
-pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
+/// смещением, получает в конце списка скрытую кость с её именем и добавкой `ending`.
+pub fn offsets_to_tips(pmx: &mut Pmx, ending: &str) -> usize {
     let before = pmx.bones.len();
     for index in 0..before {
         let bone = &pmx.bones[index];
@@ -164,7 +166,7 @@ pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
             continue;
         }
         let tip = Bone {
-            name: format!("{}先", bone.name),
+            name: format!("{}{ending}", bone.name),
             parent: index as i32,
             position: (Vec3::from(bone.position) + Vec3::from(bone.tail_offset)).into(),
             flags: BoneFlags::ROTATABLE | BoneFlags::ENABLED,
@@ -176,6 +178,30 @@ pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
         pmx.bones.push(tip);
     }
     pmx.bones.len() - before
+}
+
+/// Заменить смещением хвоста все скрытые кости «…先», которые не нужны другим костям ни как родитель,
+/// ни как источник наследования, ни для IK. Вершины, тела и морфы их не удерживают.
+/// Возвращает, сколько костей удалено.
+pub fn tips_to_offsets(pmx: &mut Pmx) -> usize {
+    let links = |b: &Bone| b.ik.links.iter().map(|l| l.bone).collect::<Vec<_>>();
+    let needed: HashSet<i32> =
+        pmx.bones.iter().flat_map(|b| [b.parent, b.inherit_parent, b.ik.target].into_iter().chain(links(b))).collect();
+    let is_tip =
+        |(i, b): &(usize, &Bone)| b.name.ends_with('先') && !b.flags.contains(BoneFlags::VISIBLE) && !needed.contains(&(*i as i32));
+    let tips: Vec<usize> = pmx.bones.iter().enumerate().filter(is_tip).map(|(i, _)| i).collect();
+    let places: HashMap<i32, Vec3> = tips.iter().map(|i| (*i as i32, pmx.bones[*i].position.into())).collect();
+    for bone in pmx.bones.iter_mut().filter(|b| b.flags.contains(BoneFlags::TAIL_IS_BONE)) {
+        if let Some(tip) = places.get(&bone.tail_bone) {
+            bone.tail_offset = (*tip - Vec3::from(bone.position)).into();
+            bone.flags.set(BoneFlags::TAIL_IS_BONE, false);
+            bone.tail_bone = NONE;
+        }
+    }
+    if !tips.is_empty() {
+        remove(pmx, List::Bones, &tips);
+    }
+    tips.len()
 }
 
 /// Переставить кости в том порядке, в каком MMD их считает, и свести все уровни
@@ -194,13 +220,13 @@ pub fn flatten_layers(pmx: &mut Pmx) -> usize {
     moved
 }
 
-/// Вставить общую родительскую кость первой, даже если такая уже есть. Рамки не меняются.
-pub fn insert_master(pmx: &mut Pmx) {
+/// Вставить общую родительскую кость `name` первой, даже если такая уже есть. Рамки не меняются.
+pub fn insert_master(pmx: &mut Pmx, name: &str) {
     retarget(pmx, List::Bones, &Remap::insertion(pmx.bones.len(), 0));
     pmx.bones.iter_mut().filter(|b| b.parent == NONE).for_each(|b| b.parent = 0);
     let flags = BoneFlags::ROTATABLE | BoneFlags::MOVABLE | BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::TAIL_IS_BONE;
     let tail_bone = if pmx.bones.is_empty() { NONE } else { 1 };
-    pmx.bones.insert(0, Bone { name: super::batch::MASTER_BONE.to_owned(), flags, tail_bone, ..Bone::default() });
+    pmx.bones.insert(0, Bone { name: name.to_owned(), flags, tail_bone, ..Bone::default() });
 }
 
 /// Рамка «表情»: каждый морф ровно один раз. Возвращает, сколько записей убрано и добавлено.
@@ -974,11 +1000,15 @@ mod tests {
         for name in ["腕", "腕先", "左つま先"] {
             p.bones.push(bone(name, -1, [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]));
         }
-        assert_eq!(hide_tips(&mut p), 1);
+        (p.bones[1].tail_bone, p.bones[2].tail_bone) = (7, 1);
+        p.bones[2].flags.set(BoneFlags::TAIL_IS_BONE, true);
+        assert_eq!(hide_tips(&mut p, false), 1);
         assert!(!p.bones[1].flags.contains(BoneFlags::VISIBLE) && p.bones[2].flags.contains(BoneFlags::VISIBLE));
-        assert_eq!(hide_tips(&mut p), 0);
-        assert_eq!(offsets_to_tips(&mut p), 2, "у скрытой хвоста уже нет");
-        assert_eq!((p.bones[3].name.as_str(), p.bones[3].position, p.bones[3].parent), ("腕先", [1.0, 2.0, 0.0], 0));
+        assert!(!p.bones[1].flags.contains(BoneFlags::TAIL_IS_BONE) && p.bones[1].tail_offset == [0.0, 2.0, 0.0]);
+        assert_eq!(hide_tips(&mut p, false), 0);
+        assert_eq!((hide_tips(&mut p, true), p.bones[2].tail_bone), (1, NONE), "PMX Editor скрывает и носки");
+        assert_eq!(offsets_to_tips(&mut p, "Цель"), 2, "смещение скрытой кости осталось");
+        assert_eq!((p.bones[3].name.as_str(), p.bones[3].position, p.bones[3].parent), ("腕Цель", [1.0, 2.0, 0.0], 0));
         assert_eq!(p.bones[0].tail_bone, 3);
         assert_eq!(direction(&p, 0), Some([0.0, 1.0, 0.0]));
         assert_eq!(direction(&p, 3), None);
@@ -987,6 +1017,28 @@ mod tests {
         assert_eq!(fix_axis(&mut p, &[0, 3]), 2);
         assert_eq!((p.bones[0].fixed_axis, p.bones[3].fixed_axis), ([0.0, 0.0, 1.0], [0.0; 3]));
         assert!(p.bones[3].flags.contains(BoneFlags::FIXED_AXIS));
+    }
+
+    #[test]
+    fn hidden_tips_go_even_when_vertices_and_bodies_hold_them() {
+        let mut p = Pmx::default();
+        for (name, parent) in [("腕", -1), ("腕先", 0), ("лишняя先", 0), ("нужная先", 0), ("видимая先", 0), ("左足ＩＫ先", 3)]
+        {
+            p.bones.push(Bone { name: name.into(), ..bone("", parent, [p.bones.len() as f32, 0.0, 0.0], [0.0; 3]) });
+        }
+        for i in [1, 2, 3, 5] {
+            p.bones[i].flags.set(BoneFlags::VISIBLE, false);
+        }
+        p.bones[5].flags.set(BoneFlags::IK, true);
+        p.bones[0].flags.set(BoneFlags::TAIL_IS_BONE, true);
+        p.bones[0].tail_bone = 1;
+        p.vertices.push(Vertex { skinning: Skinning::Bdef1 { bone: 1 }, ..Vertex::default() });
+        p.rigid_bodies.push(RigidBody { bone: 2, ..RigidBody::default() });
+        assert_eq!(tips_to_offsets(&mut p), 3);
+        assert_eq!(p.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["腕", "нужная先", "видимая先"]);
+        assert!(!p.bones[0].flags.contains(BoneFlags::TAIL_IS_BONE) && p.bones[0].tail_offset == [1.0, 0.0, 0.0]);
+        assert_eq!((p.vertices[0].skinning, p.rigid_bodies[0].bone), (Skinning::Bdef1 { bone: 0 }, NONE));
+        assert_eq!(tips_to_offsets(&mut p), 1, "теперь не нужна и «нужная先»");
     }
 
     #[test]

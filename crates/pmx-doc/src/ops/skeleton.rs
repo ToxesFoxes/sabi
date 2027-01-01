@@ -174,7 +174,9 @@ pub fn intermediate(pmx: &mut Pmx, bones: &[usize], copies: Copies) -> Vec<usize
 
 /// Операционные кости: перед каждой костью встаёт «имя_op», а сама кость
 /// наследует её движение. Так к кости добавляют второй независимый рычаг.
-pub fn operation(pmx: &mut Pmx, bones: &[usize]) -> Vec<usize> {
+/// У простой копии уровень — как у кости, а наследование полное; с `Copies::Whole` уровень нулевой,
+/// доля наследования остаётся записанной, а в рамки рычаг не попадает.
+pub fn operation(pmx: &mut Pmx, bones: &[usize], copies: Copies) -> Vec<usize> {
     let chosen: BTreeSet<usize> = bones.iter().copied().filter(|b| *b < pmx.bones.len()).collect();
     let mut made = Vec::new();
     for bone in chosen {
@@ -185,8 +187,8 @@ pub fn operation(pmx: &mut Pmx, bones: &[usize]) -> Vec<usize> {
         if own.has_inherit() || !(turns || moves) {
             continue;
         }
-        let mut lever =
-            Bone { name: format!("{}_op", own.name), position: own.position, parent: own.parent, layer: own.layer, ..Bone::default() };
+        let layer = if copies == Copies::Plain { own.layer } else { 0 };
+        let mut lever = Bone { name: format!("{}_op", own.name), position: own.position, parent: own.parent, layer, ..Bone::default() };
         lever.parent += i32::from(lever.parent >= bone as i32);
         lever.flags = BoneFlags::VISIBLE | BoneFlags::ENABLED;
         lever.flags.set(BoneFlags::ROTATABLE, turns);
@@ -195,8 +197,11 @@ pub fn operation(pmx: &mut Pmx, bones: &[usize]) -> Vec<usize> {
         let own = &mut pmx.bones[bone + 1];
         own.flags.set(BoneFlags::INHERIT_ROTATION, turns);
         own.flags.set(BoneFlags::INHERIT_TRANSLATION, moves);
-        (own.inherit_parent, own.inherit_ratio) = (bone as i32, 1.0);
-        frame_next_to(pmx, bone, bone + 1);
+        own.inherit_parent = bone as i32;
+        if copies == Copies::Plain {
+            own.inherit_ratio = 1.0;
+            frame_next_to(pmx, bone, bone + 1);
+        }
         made.push(bone);
     }
     made
@@ -621,10 +626,18 @@ mod tests {
         assert_eq!(pmx.bones[3].position, [2.0, 10.0, 0.0]);
 
         let mut pmx = arm();
-        assert_eq!(operation(&mut pmx, &[1, 2]), [1, 3]);
+        assert_eq!(operation(&mut pmx, &[1, 2], Copies::Plain), [1, 3]);
         assert_eq!(names(&pmx)[1..], [("左腕_op", "首"), ("左腕", "首"), ("左ひじ_op", "左腕"), ("左ひじ", "左腕")]);
         assert_eq!((pmx.bones[4].inherit_parent, pmx.bones[4].has_inherit()), (3, true));
-        assert!(operation(&mut pmx, &[4]).is_empty(), "у кости уже есть наследование");
+        assert!(operation(&mut pmx, &[4], Copies::Plain).is_empty(), "у кости уже есть наследование");
+
+        let mut pmx = arm();
+        (pmx.bones[1].layer, pmx.bones[1].inherit_ratio) = (3, 0.5);
+        pmx.display_frames.push(DisplayFrame { items: vec![FrameItem::Bone(1)], ..DisplayFrame::default() });
+        let frame = pmx.display_frames.len() - 1;
+        assert_eq!(operation(&mut pmx, &[1], Copies::Whole), [1]);
+        assert_eq!((pmx.bones[1].layer, pmx.bones[2].layer, pmx.bones[2].inherit_ratio), (0, 3, 0.5));
+        assert_eq!(pmx.display_frames[frame].items, [FrameItem::Bone(2)]);
     }
 
     #[test]

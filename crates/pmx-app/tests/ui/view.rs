@@ -50,7 +50,7 @@ fn enter_view(harness: &mut Harness<'_, App>) {
 }
 
 /// Оставить включёнными кнопки только этих видов: В, П, К, С, З.
-fn only_kinds(harness: &mut Harness<'_, App>, on: [bool; 5]) {
+pub fn only_kinds(harness: &mut Harness<'_, App>, on: [bool; 5]) {
     let names = ["вершинами", "гранями", "костями", "телами", "соединениями"];
     for (name, on) in names.into_iter().zip(on) {
         let title = format!("Работать с {name}");

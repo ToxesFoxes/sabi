@@ -280,9 +280,15 @@ impl App {
             Pending::Open(path) => self.open(path, ctx),
             Pending::OldImport { module, class, file } => self.old_import(&module, &class, &file),
             Pending::OpenDialog => {
-                let mut dialog = sabi_ui::files::FileDialog::new()
-                    .add_filter(t!("Модели"), &["pmx", "pmd", "x", "obj", "fbx", "glb", "gltf", "vrm", "zip"])
-                    .add_filter(t!("Все файлы"), &["*"]);
+                let dialog = sabi_ui::files::FileDialog::new();
+                // Прочее, что программа умеет открывать, в прежнем виде берут из «Все файлы».
+                let mut dialog = if self.legacy() {
+                    dialog.add_filter(t!("Файлы моделей (*.pmx;*.pmd;*.x)"), &["pmx", "pmd", "x"]).add_filter(t!("Все файлы (*.*)"), &["*"])
+                } else {
+                    dialog
+                        .add_filter(t!("Модели"), &["pmx", "pmd", "x", "obj", "fbx", "glb", "gltf", "vrm", "zip"])
+                        .add_filter(t!("Все файлы"), &["*"])
+                };
                 if let Some(dir) = self.document().and_then(|d| d.path()).and_then(Path::parent) {
                     dialog = dialog.set_directory(dir);
                 }
@@ -302,6 +308,7 @@ impl App {
         match self.document().map(|d| d.path().is_some()) {
             // Старый редактор первый раз за запуск всегда спрашивает, куда писать.
             Some(true) if self.legacy() && !self.saved_once && !self.settings.one_window => self.save_as_dialog(),
+            Some(true) if self.legacy() && !self.document().and_then(|d| d.path()).is_some_and(is_pmx) => self.save_as_dialog(),
             Some(true) => self.save_here(),
             Some(false) => self.save_as_dialog(),
             None => false,
@@ -310,7 +317,12 @@ impl App {
 
     pub(super) fn save_as_dialog(&mut self) -> bool {
         let Some(model) = &self.model else { return false };
-        let mut dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Модели PMX"), &["pmx"]);
+        let dialog = sabi_ui::files::FileDialog::new();
+        let mut dialog = if self.legacy() {
+            dialog.add_filter(t!("Файлы моделей (*.pmx)"), &["pmx"]).add_filter(t!("Все файлы (*.*)"), &["*"])
+        } else {
+            dialog.add_filter(t!("Модели PMX"), &["pmx"])
+        };
         // Модель, переведённую из PMD, предлагается сохранить рядом под тем же именем, но как .pmx.
         let suggested = model.doc.path().map_or_else(|| model.source.with_extension("pmx"), Path::to_owned);
         if let Some(dir) = suggested.parent() {
@@ -318,9 +330,22 @@ impl App {
         }
         dialog = dialog.set_file_name(file_name(&suggested));
         match dialog.save_file() {
-            Some(path) => self.save_as(path),
+            Some(path) => self.save_chosen(path),
             None => false,
         }
+    }
+
+    /// Сохранить в файл, который выбрали в окне. О чужом расширении старый редактор переспрашивал.
+    pub fn save_chosen(&mut self, path: PathBuf) -> bool {
+        if !self.legacy() || is_pmx(&path) {
+            return self.save_as(path);
+        }
+        self.choose(t!("Расширение файла — не .pmx. Всё равно сохранить?"), move |app, yes| {
+            if yes {
+                app.save_as(path);
+            }
+        });
+        false
     }
 
     /// Сохранить в указанный файл.
@@ -368,7 +393,9 @@ impl App {
                 true
             }
             Err(e) => {
-                self.error = Some(t!("Не сохранено: {}", e));
+                let text =
+                    if self.legacy() { t!("Не удалось сохранить\n{}", e) } else { t!("Не сохранено: {}", e) };
+                self.error = Some(text);
                 false
             }
         }
@@ -450,7 +477,12 @@ impl App {
                 true
             }
             Err(e) => {
-                self.error = Some(t!("не удалось записать CSV: {}", e));
+                let text = if self.legacy() {
+                    t!("Не удалось сохранить.\n{}", e)
+                } else {
+                    t!("не удалось записать CSV: {}", e)
+                };
+                self.error = Some(text);
                 false
             }
         }
@@ -465,7 +497,9 @@ impl App {
         let text = match std::fs::read(&path) {
             Ok(bytes) => csv::from_file_bytes(&bytes),
             Err(e) => {
-                self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(&path), e));
+                // О чтении старый редактор говорил теми же словами, что и о записи.
+                let text = t!("{}: не удалось прочитать файл: {}", file_name(&path), e);
+                self.error = Some(if self.legacy() { t!("Не удалось сохранить.\n{}", text) } else { text });
                 return;
             }
         };
@@ -475,11 +509,22 @@ impl App {
     }
 
     pub(super) fn csv_dialog(&self) -> sabi_ui::files::FileDialog {
-        let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Текст CSV"), &["csv"]);
+        let dialog = sabi_ui::files::FileDialog::new();
+        let dialog = if self.legacy() {
+            dialog.add_filter(t!("Файлы csv (*.csv)"), &["csv"]).add_filter(t!("Все файлы (*.*)"), &["*"])
+        } else {
+            dialog.add_filter(t!("Текст CSV"), &["csv"])
+        };
         match self.model.as_ref().map(OpenModel::base_dir) {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,
         }
+    }
+
+    /// Куда записать CSV. Имени файла старый редактор не предлагал.
+    pub(super) fn save_csv_dialog(&self, name: &str) -> Option<PathBuf> {
+        let dialog = self.csv_dialog();
+        if self.legacy() { dialog.save_file() } else { dialog.set_file_name(name).save_file() }
     }
 
     /// Забрать результат фоновой загрузки, если он готов.
@@ -503,7 +548,10 @@ impl App {
                 }
             }
             Ok(Outcome::Choice(models)) => self.choice = models,
-            Err(message) => self.error = Some(format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message))),
+            Err(message) => {
+                let text = format!("{}: {}", file_name(&path), crate::i18n::dynamic(&message));
+                self.error = Some(if self.legacy() { t!("Не удалось открыть файл.\n{}", text) } else { text });
+            }
         }
     }
 
@@ -726,4 +774,9 @@ impl App {
         });
         ctx.request_repaint();
     }
+}
+
+/// Расширение `.pmx` в любом регистре.
+fn is_pmx(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pmx"))
 }

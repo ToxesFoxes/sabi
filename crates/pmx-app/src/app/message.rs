@@ -65,6 +65,7 @@ impl App {
                     || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
                     || self.form.readme.waits()
+                    || self.form.shaping.waits()
                     || self.plugin_asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()
@@ -108,7 +109,15 @@ impl App {
         self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
     }
 
-    /// То же с заголовком «Отчёт».
+    /// То же с восклицательным знаком.
+    pub(super) fn caution(&mut self, text: impl Into<String>) {
+        let then = Some(Then::Yes(Box::new(|_: &mut App, _: &egui::Context| {})));
+        self.post(Message {
+            title: t!("Подтверждение"), text: text.into(), yes: "OK", no: None, then, typed: None, fresh: true
+        });
+    }
+
+    /// Сообщение с заголовком «Отчёт».
     pub(super) fn report(&mut self, text: impl Into<String>) {
         self.post(Message { title: t!("Отчёт"), text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
     }
