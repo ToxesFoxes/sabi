@@ -2,14 +2,14 @@
 //!
 //! Действия сами не запоминают состояние для отмены: их оборачивают в [`Studio::edit`].
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Quat, Vec3};
 use pmx_anim::Pose;
 
 use crate::asset::Panel;
 use crate::project::{
-    BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, Model, NO_BONE, PlaceValue, ShadowValue, ShowValue,
+    BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, Model, NO_BONE, Outer, PlaceValue, ShadowValue, ShowValue,
 };
-use crate::stage::Found;
+use crate::stage::{Found, Places};
 use crate::studio::{Studio, Target};
 use crate::track::{Key, Lane, Track};
 
@@ -882,27 +882,34 @@ impl Studio {
         }
     }
 
-    /// Привязать кость к чужой так, чтобы она осталась на месте.
-    pub fn attach(&mut self, bone: usize, parent: Option<BoneRef>, own: &Pose, place: Mat4) {
+    /// Привязать кость так, чтобы она осталась на месте.
+    pub fn attach(&mut self, bone: usize, parent: Outer, places: &Places) {
         let Some(m) = self.model_mut() else { return };
-        let Some(slot) = m.asset.parentable.iter().position(|b| *b == bone) else { return };
-        let global = own.global[bone];
-        let (base, offset) = match parent {
-            Some(_) => (place, Vec3::ZERO),
-            None => {
-                // Обратно к своему родителю: место отсчитывается от исходного положения кости.
-                let pmx = &m.asset.pmx;
-                let origin = Vec3::from(pmx.bones[bone].position);
-                match usize::try_from(pmx.bones[bone].parent).ok().filter(|p| *p < pmx.bones.len()) {
-                    Some(p) => (own.global[p], origin - Vec3::from(pmx.bones[p].position)),
-                    None => (Mat4::IDENTITY, origin),
-                }
-            }
-        };
-        let (_, turn, at) = (base.inverse() * global).to_scale_rotation_translation();
-        m.now.show.parents[slot] = parent;
-        (m.now.bones[bone].position, m.now.bones[bone].rotation) = (at - offset, turn);
+        let Some(slot) = m.asset.slot(bone) else { return };
+        let mut show = m.now.show.clone();
+        show.parents[slot] = parent;
+        let Some((position, rotation)) = places.seat(m, &show, bone) else { return };
+        m.now.show = show;
+        (m.now.bones[bone].position, m.now.bones[bone].rotation) = (position, rotation);
         m.now.changed[bone] = true;
+    }
+
+    /// «OP register» MMD: назначить внешних родителей всей модели и записать их ключом показа. Сами кости не меняются.
+    pub fn register_outer(&mut self, show: &ShowValue) {
+        if let Some(m) = self.model_mut() {
+            (m.now.show.root, m.now.show.parents) = (show.root, show.parents.clone());
+        }
+        self.register_show();
+    }
+
+    /// «frame register» MMD: выбрать и записать одну эту кость там, где она стояла, но относительно родителя
+    /// из `show`. Самого родителя это не назначает.
+    pub fn register_seat(&mut self, bone: usize, show: &ShowValue, places: &Places, curves: Option<[Curve; 4]>) {
+        let Some(m) = self.model_mut() else { return };
+        let Some((position, rotation)) = places.seat(m, show, bone) else { return };
+        (m.now.bones[bone].position, m.now.bones[bone].rotation) = (position, rotation);
+        m.selected = (0..m.bones.len()).map(|b| b == bone).collect();
+        self.register_bones(curves);
     }
 
     // ─────────────── кривые ───────────────

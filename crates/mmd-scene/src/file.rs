@@ -15,6 +15,11 @@ use crate::stage::PhysicsMode;
 use crate::studio::{Studio, Target};
 use crate::track::{Blend, Key, Track};
 
+/// Первая строка таблицы внешних родителей проекта MMD: «root».
+const ROOT: i32 = -1;
+/// Внешний родитель «земля»: он записан на месте модели.
+const GROUND: i32 = -2;
+
 /// Файл проекта ссылается на то, чего нет на диске.
 #[derive(Clone, Debug)]
 pub struct Missing {
@@ -288,6 +293,8 @@ impl Project {
             Some(BoneRef { model, bone })
         };
 
+        let outer = |at: [i32; 2]| if at[0] == GROUND { Outer::World } else { bone_ref(at).map_or(Outer::Own, Outer::Bone) };
+
         for (id, source) in &loaded {
             let bones = &bone_maps[id];
             let model = project.model_mut(*id).expect("только что добавлена");
@@ -333,8 +340,10 @@ impl Project {
                     }
                 }
                 for (bone, parent) in source.parentable.iter().zip(parents) {
-                    if let Some(slot) = own(*bone).and_then(|b| asset.parentable.iter().position(|i| *i == b)) {
-                        value.parents[slot] = bone_ref(parent);
+                    if *bone == ROOT {
+                        value.root = outer(parent);
+                    } else if let Some(slot) = own(*bone).and_then(|b| asset.slot(b)) {
+                        value.parents[slot] = outer(parent);
                     }
                 }
                 value
@@ -531,6 +540,7 @@ impl Project {
             Some((model, bone)) => [model as i32, bone as i32],
             None => [-1, 0],
         };
+        let outer = |parent: &Outer| if *parent == Outer::World { [GROUND, 0] } else { link(parent.bone()) };
         // Папку модели MMD ищет по обратной косой черте.
         let path = |p: &Path| FixedText::<256>::new(&place(p).to_string_lossy().replace('/', "\\"));
         let models = self
@@ -539,12 +549,11 @@ impl Project {
             .enumerate()
             .map(|(number, m)| {
                 let asset = &m.asset;
-                // Первая строка списка привязок — «ничего».
-                let parentable: Vec<i32> = [-1].into_iter().chain(asset.parentable.iter().map(|b| *b as i32)).collect();
+                let parentable: Vec<i32> = [ROOT].into_iter().chain(asset.parentable.iter().map(|b| *b as i32)).collect();
                 let show = |v: &ShowValue, selected| pmm::ShowKey {
                     visible: flag(v.visible),
                     ik: v.ik.iter().map(|v| flag(*v)).collect(),
-                    parents: [None].into_iter().chain(v.parents.iter().copied()).map(link).collect(),
+                    parents: [v.root].iter().chain(&v.parents).map(outer).collect(),
                     selected,
                 };
                 let bones = m.bones.iter().map(|t| {
@@ -606,10 +615,10 @@ impl Project {
                         .collect(),
                     morphs_now: base.iter().map(|_| 0.0).chain(m.now.morphs.iter().copied()).collect(),
                     ik_now: m.now.show.ik.iter().map(|v| flag(*v)).collect(),
-                    parents_now: [None]
-                        .into_iter()
-                        .chain(m.now.show.parents.iter().copied())
-                        .map(link)
+                    parents_now: [m.now.show.root]
+                        .iter()
+                        .chain(&m.now.show.parents)
+                        .map(outer)
                         .map(|[model, bone]| pmm::ParentNow { from: 0, to: 0, model, bone })
                         .collect(),
                     parentable,
@@ -885,11 +894,7 @@ impl Studio {
         for k in vmd.ik.iter().flatten() {
             // Новый ключ по правилам MMD начинается с исходного: все IK включены, чужих родителей нет.
             let fresh = classic && m.show.get(at + k.frame).is_none();
-            let mut value = if fresh {
-                ShowValue { visible: true, ik: vec![true; m.asset.ik.len()], parents: vec![None; m.asset.parentable.len()] }
-            } else {
-                m.show.at((at + k.frame) as f32)
-            };
+            let mut value = if fresh { ShowValue::fresh(&m.asset) } else { m.show.at((at + k.frame) as f32) };
             value.visible = k.visible != 0;
             for (name, on) in &k.states {
                 if let Some(slot) = m.asset.bone(&name.text()).and_then(|b| m.asset.ik.iter().position(|i| *i == b)) {

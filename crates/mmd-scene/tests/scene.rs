@@ -194,8 +194,8 @@ fn a_model_follows_the_bone_it_is_attached_to() {
     stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
     let hand = BoneRef { model: first, bone: 1 };
     s.target = Target::Model(second);
-    let (own, place) = (stage.pose(second).unwrap().clone(), stage.bone(hand).unwrap());
-    s.attach(0, Some(hand), &own, place);
+    let own = stage.pose(second).unwrap().clone();
+    s.attach(0, Outer::Bone(hand), &stage.places());
     stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
     let same = |a: Mat4, b: Mat4| a.abs_diff_eq(b, 1e-3);
     assert!(same(stage.pose(second).unwrap().global[0], own.global[0]), "при привязке кость остаётся на месте");
@@ -206,7 +206,152 @@ fn a_model_follows_the_bone_it_is_attached_to() {
     let moved = stage.pose(second).unwrap().global[0].w_axis.truncate() - own.global[0].w_axis.truncate();
     assert!((moved - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-3, "а дальше едет за чужой: {moved}");
     s.remove_model(first);
-    assert_eq!(s.project.model(second).unwrap().now.show.parents, [None], "с моделью уходят и привязки к ней");
+    assert_eq!(s.project.model(second).unwrap().now.show.parents, [Outer::Own], "с моделью уходят и привязки к ней");
+}
+
+/// Рука раньше головы, к которой её привязывают, и ещё одна кость без родителя.
+fn limbs() -> Pmx {
+    let bones = vec![
+        bone("全ての親", -1, [0.0; 3], MOVABLE),
+        bone("右手ＩＫ", 0, [-4.0, 12.0, 0.0], MOVABLE),
+        bone("頭", 0, [0.0, 16.0, 0.0], PLAIN),
+        bone("別", -1, [5.0, 1.0, 0.0], MOVABLE),
+    ];
+    Pmx { bones, rigid_bodies: Vec::new(), display_frames: Vec::new(), ..asset().pmx.clone() }
+}
+
+fn spot(s: &Studio, model: Id, bone: usize) -> Vec3 {
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    stage.pose(model).unwrap().global[bone].w_axis.truncate()
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    a.abs_diff_eq(b, 1e-3)
+}
+
+/// «Земля» держит кость на месте в мире и, как «root», не теряется в проекте MMD.
+#[test]
+fn a_bone_left_on_the_ground_stays_and_is_kept_in_the_project() {
+    let folder = std::env::temp_dir().join(format!("sabi-ground-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("земля.pmx");
+    std::fs::write(&path, limbs().to_bytes().unwrap()).unwrap();
+    let mut s = Studio::new();
+    let other = s.add_model(Asset::load(&path).unwrap());
+    let id = s.add_model(Asset::load(&path).unwrap());
+    let m = s.model_mut().unwrap();
+    m.now.show.parents[1] = Outer::World;
+    m.now.show.root = Outer::Bone(BoneRef { model: other, bone: 2 });
+    m.show.set(0, m.now.show.clone());
+    m.now.bones[1].position = Vec3::X;
+    m.now.bones[0].position = Vec3::new(0.0, 0.0, 7.0);
+    assert!(close(spot(&s, id, 1), Vec3::new(-3.0, 12.0, 0.0)), "сдвиг отсчитан от места покоя, а родитель не везёт");
+
+    let pmm = Pmm::from_bytes(&s.project.to_pmm(0, s.target).to_bytes()).unwrap();
+    let saved = &pmm.models[1];
+    let (root, ground) = ([0, 2], [-2, 0]);
+    assert_eq!(saved.parentable, [-1, 0, 1, 3]);
+    assert_eq!(saved.parents_now.iter().map(|p| [p.model, p.bone]).collect::<Vec<_>>(), [root, [-1, 0], ground, [-1, 0]]);
+    assert_eq!(saved.show_keys.chains()[0][0].1.parents, [root, [-1, 0], ground, [-1, 0]]);
+    let opened = Project::from_pmm(&pmm, None, &mut |_| Resolution::Cancel).ok().unwrap().project;
+    let m = &opened.models[1];
+    let wanted = [Outer::Own, Outer::World, Outer::Own];
+    assert_eq!((&m.now.show.parents[..], &m.show.get(0).unwrap().value.parents[..]), (&wanted[..], &wanted[..]));
+    assert_eq!(m.now.show.root, Outer::Bone(BoneRef { model: opened.models[0].id, bone: 2 }));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Строка «root» везёт всю модель: кости без родителя встают в кость-цель со своим исходным местом.
+#[test]
+fn a_model_held_by_its_root_row_follows_the_bone() {
+    let mut s = Studio::new();
+    let other = s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let id = s.add_model(Asset::new("C:/нет/б.pmx".into(), limbs()));
+    s.project.model_mut(other).unwrap().now.bones[0].position = Vec3::Z * 3.0;
+    let head = Vec3::new(0.0, 16.0, 3.0);
+    s.model_mut().unwrap().now.show.root = Outer::Bone(BoneRef { model: other, bone: 2 });
+    assert!(close(spot(&s, id, 0), head) && close(spot(&s, id, 3), head + Vec3::new(5.0, 1.0, 0.0)));
+    assert!(close(spot(&s, id, 1), head + Vec3::new(-4.0, 12.0, 0.0)), "остальные едут за своим родителем");
+    // Своя привязка сильнее, а «земля» у самой строки — то же, что «нет».
+    s.model_mut().unwrap().now.show.parents[2] = Outer::World;
+    assert!(close(spot(&s, id, 3), Vec3::new(5.0, 1.0, 0.0)) && close(spot(&s, id, 0), head));
+    s.model_mut().unwrap().now.show.root = Outer::World;
+    assert!(close(spot(&s, id, 0), Vec3::ZERO));
+    let m = s.model_mut().unwrap();
+    m.now.show.root = Outer::Bone(BoneRef { model: other, bone: 2 });
+    m.show.set(0, m.now.show.clone());
+    s.remove_model(other);
+    let m = s.project.model(id).unwrap();
+    assert_eq!((m.now.show.root, m.show.get(0).unwrap().value.root), (Outer::Own, Outer::Own));
+}
+
+/// Рука идёт за головой той же модели без отставания, хотя голова считается позже; круг не действует.
+#[test]
+fn a_bone_follows_another_bone_of_its_model() {
+    let mut s = Studio::new();
+    let id = s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    let to = |bone| Outer::Bone(BoneRef { model: id, bone });
+    let rest = spot(&s, id, 1);
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    s.attach(1, to(2), &stage.places());
+    assert!(close(spot(&s, id, 1), rest), "при привязке рука остаётся на месте");
+    s.model_mut().unwrap().now.bones[2].rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let turned = Vec3::new(4.0, 12.0, 0.0);
+    stage.update(&s.project, PhysicsMode::Never, Staging::Hold);
+    assert!(close(stage.pose(id).unwrap().global[1].w_axis.truncate(), turned));
+    assert!(close(spot(&s, id, 1), turned));
+    // Кость, привязанная к себе или к той, что идёт за ней, осталась бы без опоры.
+    let m = s.model_mut().unwrap();
+    m.now.bones[1].position = Vec3::ZERO;
+    m.now.bones[0].position = Vec3::X;
+    for circle in [to(0), to(1), to(2)] {
+        s.model_mut().unwrap().now.show.parents[0] = circle;
+        for _ in 0..3 {
+            stage.update(&s.project, PhysicsMode::Never, Staging::Hold);
+        }
+        assert!(close(stage.pose(id).unwrap().global[0].w_axis.truncate(), Vec3::X), "{circle:?}");
+    }
+}
+
+/// Кость, привязанная к волосам той же модели, падает вместе с ними.
+#[test]
+fn a_bone_follows_hair_led_by_physics() {
+    let mut pmx = asset().pmx.clone();
+    pmx.bones.push(bone("飾り", 0, [0.0, 16.0, 0.0], MOVABLE));
+    let mut s = Studio::new();
+    let id = s.add_model(Asset::new("C:/нет/а.pmx".into(), pmx));
+    s.model_mut().unwrap().now.show.parents[1] = Outer::Bone(BoneRef { model: id, bone: 3 });
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::OnOff, Staging::Jump);
+    for _ in 0..30 {
+        stage.update(&s.project, PhysicsMode::OnOff, Staging::Advance(1.0 / 60.0));
+    }
+    let [hair, held] = [3, 4].map(|b| stage.pose(id).unwrap().global[b].w_axis.y);
+    // Тела двигаются после костей, поэтому за ними идут с отставанием на шаг, как и в MMD.
+    assert!(hair < 2.0 && (held - hair).abs() < 1.0, "{hair} {held}");
+}
+
+/// Место кости относительно выбранного родителя записывается, а сам родитель остаётся прежним.
+#[test]
+fn a_seat_is_registered_without_its_parent() {
+    let mut s = Studio::new();
+    let id = s.add_model(Asset::new("C:/нет/а.pmx".into(), limbs()));
+    s.model_mut().unwrap().now.bones[0].position = Vec3::Y * 2.0;
+    let mut stage = Stage::new();
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let places = stage.places();
+    let mut show = s.model().unwrap().now.show.clone();
+    show.parents[1] = Outer::World;
+    s.register_seat(1, &show, &places, None);
+    let m = s.model().unwrap();
+    assert_eq!(m.bones[1].get(0).unwrap().value.position, Vec3::Y * 2.0);
+    assert_eq!((m.now.show.parents[1], &m.selected[..]), (Outer::Own, &[false, true, false, false][..]));
+    let before = Vec3::new(-4.0, 14.0, 0.0);
+    s.register_outer(&show);
+    assert_eq!(s.model().unwrap().show.get(0).unwrap().value.parents[1], Outer::World);
+    assert!(close(spot(&s, id, 1), before), "вместе они оставляют кость на месте");
 }
 
 #[test]
@@ -1602,16 +1747,16 @@ fn a_bone_does_not_glide_over_a_change_of_its_outside_parent() {
     let mut s = studio();
     let other = s.project.add_model(asset());
     let at = |x: f32| BoneValue { position: Vec3::X * x, rotation: Quat::from_rotation_z(x / 10.0), ..BoneValue::default() };
-    let hand = Some(BoneRef { model: other, bone: 1 });
+    let hand = Outer::Bone(BoneRef { model: other, bone: 1 });
     let m = s.model_mut().unwrap();
     for (frame, x) in [(0, 0.0), (10, 1.0), (20, 5.0), (30, 7.0)] {
         m.bones[0].set(frame, at(x));
     }
-    let show = |parent| ShowValue { visible: true, ik: vec![], parents: vec![parent] };
-    m.show.set(5, show(None));
+    let show = |parent| ShowValue { visible: true, parents: vec![parent], ..ShowValue::default() };
+    m.show.set(5, show(Outer::Own));
     m.show.set(15, show(hand));
     m.show.set(17, show(hand));
-    m.show.set(30, show(None));
+    m.show.set(30, show(Outer::World));
     let place = |s: &mut Studio, frame: f32| {
         s.seek(frame);
         let sought = s.model().unwrap().now.bones[0];
@@ -1701,8 +1846,8 @@ fn a_show_key_of_a_motion_starts_afresh() {
     s.add_model(Asset::new("C:/нет/ик.pmx".into(), pmx));
     let other = s.project.add_model(asset());
     let m = s.model_mut().unwrap();
-    let parents = vec![Some(BoneRef { model: other, bone: 0 }); m.asset.parentable.len()];
-    let held = ShowValue { visible: true, ik: vec![false], parents };
+    let parents = vec![Outer::Bone(BoneRef { model: other, bone: 0 }); m.asset.parentable.len()];
+    let held = ShowValue { visible: true, ik: vec![false], parents, root: Outer::World };
     m.show.set(0, held.clone());
     let key = |frame| mmd_format::vmd::IkKey { frame, visible: 0, states: vec![] };
     let vmd = Vmd { ik: Some(vec![key(0), key(5)]), ..Vmd::default() };
@@ -1712,7 +1857,7 @@ fn a_show_key_of_a_motion_starts_afresh() {
         s.load_vmd(&vmd);
         let show = |frame| s.model().unwrap().show.get(frame).unwrap().value.clone();
         assert_eq!(show(0), ShowValue { visible: false, ..held.clone() });
-        assert_eq!((show(5).visible, show(5).ik[0], show(5).parents[0].is_some()), (false, ik, attached));
+        assert_eq!((show(5).visible, show(5).ik[0], show(5).parents[0] != Outer::Own), (false, ik, attached));
     }
 }
 

@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
+use mmd_format::pmx::BoneFlags;
 use pmx_anim::{BoneSample, Inputs, Pose, Staged};
 use pmx_physics::World;
 
-use crate::project::{BoneRef, GravityValue, Id, Model, PlaceValue, Project};
+use crate::project::{BoneRef, GravityValue, Id, Model, Outer, PlaceValue, Project, ShowValue};
 
 /// Когда считать физику, как в меню «physical operation».
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,27 +93,134 @@ pub struct Stage {
     pull: Pull,
 }
 
-/// Поза модели по её нынешнему состоянию и уже известным позам остальных.
-fn begin<'a>(model: &'a Model, places: &HashMap<Id, Vec<Mat4>>) -> Staged<'a> {
+/// Где стоят кости всех моделей сцены.
+#[derive(Clone, Default)]
+pub struct Places(HashMap<Id, Vec<Mat4>>);
+
+impl Places {
+    fn bone(&self, at: BoneRef) -> Option<Mat4> {
+        self.0.get(&at.model)?.get(at.bone).copied()
+    }
+
+    /// Место и поворот, с которыми кость осталась бы, где стоит, при внешних родителях из `show`.
+    pub fn seat(&self, model: &Model, show: &ShowValue, bone: usize) -> Option<(Vec3, Quat)> {
+        self.seat_in(model, show, bone, self.0.get(&model.id)?)
+    }
+
+    fn seat_in(&self, model: &Model, show: &ShowValue, bone: usize, own: &[Mat4]) -> Option<(Vec3, Quat)> {
+        let rest = |b: usize| Vec3::from(model.asset.pmx.bones[b].position);
+        let base = match (self.footing(model, show, bone), upper(model, bone)) {
+            (Some(base), _) => base,
+            // От своего родителя место отсчитывается от исходного положения кости.
+            (None, Some(p)) => *own.get(p)? * Mat4::from_translation(rest(bone) - rest(p)),
+            (None, None) => Mat4::from_translation(rest(bone)),
+        };
+        let (_, turn, place) = (base.inverse() * *own.get(bone)?).to_scale_rotation_translation();
+        Some((place, turn))
+    }
+
+    /// Откуда отсчитывается кость, которую внешний родитель увёл от своего; `None` — не увёл.
+    fn footing(&self, model: &Model, show: &ShowValue, bone: usize) -> Option<Mat4> {
+        let rest = || Mat4::from_translation(model.asset.pmx.bones[bone].position.into());
+        let free = |at: &BoneRef| at.model != model.id || !circles(model, show, bone, at.bone);
+        match outer(model, show, bone) {
+            Outer::World => Some(rest()),
+            Outer::Bone(at) => self.bone(Some(at).filter(free)?),
+            // Вся модель стоит в кости-цели, и своё исходное место кость сохраняет.
+            Outer::Own if upper(model, bone).is_none() => Some(self.bone(show.root.bone().filter(free)?)? * rest()),
+            Outer::Own => None,
+        }
+    }
+
+    /// Все кости модели, которые внешние родители увели от своих.
+    fn outside(&self, model: &Model) -> Vec<(usize, Mat4)> {
+        let show = &model.now.show;
+        if show.root == Outer::Own && show.parents.iter().all(|p| *p == Outer::Own) {
+            return Vec::new();
+        }
+        (0..model.now.bones.len()).filter_map(|bone| Some((bone, self.footing(model, show, bone)?))).collect()
+    }
+}
+
+/// Свой родитель кости.
+fn upper(model: &Model, bone: usize) -> Option<usize> {
+    let bones = &model.asset.pmx.bones;
+    usize::try_from(bones[bone].parent).ok().filter(|p| *p < bones.len() && *p != bone)
+}
+
+fn outer(model: &Model, show: &ShowValue, bone: usize) -> Outer {
+    model.asset.slot(bone).and_then(|slot| show.parents.get(slot)).copied().unwrap_or_default()
+}
+
+/// Не идёт ли кость `target` сама за костью `bone` той же модели. MMD такого круга не запрещает, и кость с каждым
+/// расчётом уезжает всё дальше: это огрех, и здесь такая привязка не действует.
+fn circles(model: &Model, show: &ShowValue, bone: usize, target: usize) -> bool {
+    let bones = model.asset.pmx.bones.len();
+    let mut at = target;
+    for _ in 0..bones {
+        if at == bone {
+            return true;
+        }
+        if at >= bones {
+            return false;
+        }
+        let held = match (outer(model, show, at), upper(model, at)) {
+            (Outer::Own, Some(p)) => Outer::Bone(BoneRef { model: model.id, bone: p }),
+            (Outer::Own, None) => show.root,
+            (held, _) => held,
+        };
+        match held.bone().filter(|p| p.model == model.id) {
+            Some(next) => at = next.bone,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Поза модели по её нынешнему состоянию и по тому, откуда отсчитываются привязанные кости.
+fn begin<'a>(model: &'a Model, outside: &[(usize, Mat4)]) -> Staged<'a> {
     let bones: Vec<BoneSample> = model.now.bones.iter().map(|b| BoneSample { translation: b.position, rotation: b.rotation }).collect();
     let mut ik_off = vec![false; bones.len()];
     for (bone, on) in model.asset.ik.iter().zip(&model.now.show.ik) {
         ik_off[*bone] = !on;
     }
-    let outside: Vec<(usize, Mat4)> = model
+    model
         .asset
-        .parentable
-        .iter()
-        .zip(&model.now.show.parents)
-        .filter_map(|(bone, parent)| {
-            let parent = parent.filter(|p| p.model != model.id)?;
-            Some((*bone, *places.get(&parent.model)?.get(parent.bone)?))
-        })
-        .collect();
-    model.asset.rig.begin_with(
-        &model.asset.pmx,
-        &Inputs { bones: &bones, morphs: &model.now.morphs, ik_off: &ik_off, outside: &outside, ..Inputs::default() },
-    )
+        .rig
+        .begin_with(&model.asset.pmx, &Inputs { bones: &bones, morphs: &model.now.morphs, ik_off: &ik_off, outside, ..Inputs::default() })
+}
+
+/// То же, когда кости могут быть привязаны и к костям самой модели. MMD берёт место кости, которая считается позже,
+/// из прошлого расчёта, и привязанная отстаёт на кадр: это огрех, и здесь поза считается заново, пока место не сойдётся.
+/// `late` — кости, которые встанут на место только после физики: за ними идут по прошлому расчёту.
+fn begin_tied<'a>(model: &'a Model, places: &mut Places, late: impl Fn(usize) -> bool) -> Staged<'a> {
+    let own: Vec<BoneRef> = model.now.show.targets().filter(|p| p.model == model.id).collect();
+    let past: Vec<(usize, Mat4)> = own.iter().filter(|p| late(p.bone)).filter_map(|p| Some((p.bone, places.bone(*p)?))).collect();
+    let mut outside = places.outside(model);
+    let mut begun = begin(model, &outside);
+    for _ in &own {
+        let mut now = begun.globals();
+        past.iter().for_each(|(bone, place)| now[*bone] = *place);
+        places.0.insert(model.id, now);
+        let next = places.outside(model);
+        if next == outside {
+            break;
+        }
+        outside = next;
+        begun = begin(model, &outside);
+    }
+    places.0.insert(model.id, begun.globals());
+    begun
+}
+
+/// Встанет ли кость на место только после физики: её или кого-то над ней ведут тела либо так велит модель.
+fn comes_late(model: &Model, mode: PhysicsMode, bone: usize) -> bool {
+    let led = |b: usize| {
+        mode != PhysicsMode::Never && model.asset.physical[b] && (mode == PhysicsMode::Anytime || !model.now.bones[b].physics_off)
+    };
+    let count = model.now.bones.len();
+    let above = std::iter::successors(Some(bone).filter(|b| *b < count), |b| upper(model, *b)).take(count);
+    above.into_iter().any(|b| led(b) || model.asset.bone_flag(b, BoneFlags::AFTER_PHYSICS))
 }
 
 impl Stage {
@@ -127,6 +235,11 @@ impl Stage {
     /// Положение кости в сцене.
     pub fn bone(&self, at: BoneRef) -> Option<Mat4> {
         self.poses.get(&at.model)?.global.get(at.bone).copied()
+    }
+
+    /// Где сейчас стоят кости всех моделей.
+    pub fn places(&self) -> Places {
+        Places(self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect())
     }
 
     /// Положение аксессуара в сцене.
@@ -172,17 +285,15 @@ impl Stage {
     pub fn update(&mut self, project: &Project, mode: PhysicsMode, staging: Staging) {
         let models: Vec<&Model> = project.order.iter().filter_map(|id| project.model(*id)).collect();
         // Чужие кости берутся из этого же расчёта, а у моделей, чья очередь ещё не дошла, — из прошлого.
-        let mut places: HashMap<Id, Vec<Mat4>> = self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect();
+        let mut places = self.places();
         let mut staged = Vec::with_capacity(models.len());
         for model in &models {
-            let begun = begin(model, &places);
-            places.insert(model.id, begun.globals());
-            staged.push(begun);
+            staged.push(begin_tied(model, &mut places, |bone| staging != Staging::Jump && comes_late(model, mode, bone)));
         }
         if mode == PhysicsMode::Never {
             self.world = None;
         } else {
-            let bones: Vec<&[Mat4]> = models.iter().map(|m| places[&m.id].as_slice()).collect();
+            let bones: Vec<&[Mat4]> = models.iter().map(|m| places.0[&m.id].as_slice()).collect();
             let moved = self.simulate(project, &models, &bones, mode, staging);
             if let Some(world) = self.world.as_ref().filter(|_| moved) {
                 for (index, model) in staged.iter_mut().enumerate() {
@@ -268,44 +379,34 @@ impl Stage {
     fn found_at(&self, model: &Model, bones: Vec<usize>) -> Vec<Found> {
         let Some(pose) = self.poses.get(&model.id).filter(|_| !bones.is_empty()) else { return Vec::new() };
         // Поза без физики показывает, что кость получает сверх своего: от связки поворота и от морфов.
-        let places = self.poses.iter().map(|(id, pose)| (*id, pose.global.clone())).collect();
-        let still = begin(model, &places).finish();
-        let local = |pose: &Pose, bone: usize| {
-            let slot = model.asset.parentable.iter().position(|b| *b == bone);
-            let outside = slot.and_then(|s| model.now.show.parents[s]).filter(|p| p.model != model.id).and_then(|p| self.bone(p));
-            let parent = usize::try_from(model.asset.pmx.bones[bone].parent).ok().and_then(|p| pose.global.get(p).copied());
-            let (_, turn, place) = (outside.or(parent).unwrap_or_default().inverse() * pose.global[bone]).to_scale_rotation_translation();
-            (turn, place)
-        };
+        let places = self.places();
+        let still = begin(model, &places.outside(model)).finish();
+        let local = |pose: &Pose, bone: usize| places.seat_in(model, &model.now.show, bone, &pose.global);
         let of = |bone: usize| {
             let own = model.now.bones[bone];
-            let ((turn, place), (rest, origin)) = (local(pose, bone), local(&still, bone));
+            let ((place, turn), (origin, rest)) = (local(pose, bone)?, local(&still, bone)?);
             let extra = own.rotation.inverse() * rest;
-            Found { bone, position: place - origin + own.position, rotation: (turn * extra.inverse()).normalize() }
+            Some(Found { bone, position: place - origin + own.position, rotation: (turn * extra.inverse()).normalize() })
         };
-        bones.into_iter().map(of).filter(|f| f.position.is_finite() && f.rotation.is_finite()).collect()
+        bones.into_iter().filter_map(of).filter(|f| f.position.is_finite() && f.rotation.is_finite()).collect()
     }
 
     /// Перенести найденное физикой в нынешнее положение костей, чтобы его можно было записать ключом.
     /// Скрытых костей, чьи ключи MMD не исполняет, это по его правилам не касается: вернуть их было бы нечему.
     pub fn trace(&self, project: &mut Project, classic: bool) {
+        let places = self.places();
         for model in &mut project.models {
-            let Some(pose) = self.poses.get(&model.id) else { continue };
             let asset = model.asset.clone();
             for (bone, _) in asset.physical.iter().enumerate().filter(|(_, p)| **p) {
                 if model.now.bones[bone].physics_off || classic && asset.is_hidden(bone) {
                     continue;
                 }
-                let data = &asset.pmx.bones[bone];
-                let parent = usize::try_from(data.parent).ok().filter(|p| *p < asset.pmx.bones.len());
-                let (base, origin) =
-                    parent.map_or((Mat4::IDENTITY, Vec3::ZERO), |p| (pose.global[p], Vec3::from(asset.pmx.bones[p].position)));
-                let (_, turn, place) = (base.inverse() * pose.global[bone]).to_scale_rotation_translation();
+                let Some((place, turn)) = places.seat(model, &model.now.show, bone) else { continue };
                 let now = &mut model.now.bones[bone];
                 if turn.is_finite() && place.is_finite() {
                     now.rotation = turn;
-                    if asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) {
-                        now.position = place - (Vec3::from(data.position) - origin);
+                    if asset.bone_flag(bone, BoneFlags::MOVABLE) {
+                        now.position = place;
                     }
                     model.now.changed[bone] = true;
                 }

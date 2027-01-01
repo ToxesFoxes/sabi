@@ -224,7 +224,8 @@
 сколько первых рисовать до моделей = how many of the first are drawn before models
 кость этой модели = bone of this model
 к какой модели = to which model
-ни к какой = ground
+корень = root
+ни к какой = non
 к какой кости = to which bone
 Кость остаётся на том же месте сцены и дальше движется вместе с чужой костью. = The bone stays where it is in the scene and from then on moves with the other bone.
 привязать = attach
