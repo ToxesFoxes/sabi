@@ -307,6 +307,7 @@ fn bone_rows_of_the_edit_menu_follow_pmx_editor() {
     let toe = pmx(h).bones[1].clone();
     edit_row(h, "Кости", "Скрыть");
     let question = "Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости. Носки «(左右)つま先» остаются как есть.";
+    shot(h, "скрыть-концы");
     answer(h, question, "Да");
     assert_eq!(pmx(h).bones[1], toe, "носок не тронут");
     let tip = &pmx(h).bones[2];
