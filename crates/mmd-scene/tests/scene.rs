@@ -1095,8 +1095,9 @@ fn unused_keys_are_found_by_the_rules_of_mmd() {
 #[test]
 fn lip_keys_moved_before_the_start_are_dropped() {
     let mut s = with_keys();
-    s.model_mut().unwrap().now.morphs[0] = 0.5;
     s.seek(5.0);
+    s.model_mut().unwrap().now.morphs[0] = 0.5;
+    s.register_morph(0);
     s.shift_panel_keys(Panel::Eye, -5);
     let keys: Vec<(u32, f32)> = s.model().unwrap().morphs[0].keys().map(|(f, k)| (f, k.value)).collect();
     assert_eq!(keys, [(0, 0.0), (5, 0.0)]);
@@ -1129,9 +1130,12 @@ fn stretching_by_the_rules_of_mmd_cuts_fractions_and_selects() {
 
 #[test]
 fn the_last_physical_bone_becomes_active() {
-    let mut s = studio();
+    let mut pmx = asset().pmx.clone();
+    pmx.rigid_bodies.push(RigidBody { bone: 1, ..pmx.rigid_bodies[0].clone() });
+    let mut s = Studio::new();
+    s.add_model(Asset::new(PathBuf::from("C:/нет/два тела.pmx"), pmx));
     s.classic = true;
-    s.select_bone(1, false);
+    s.select_bone(2, false);
     s.select_physical_bones();
     assert_eq!(s.model().unwrap().active, 3);
 }
