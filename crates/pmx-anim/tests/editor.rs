@@ -109,8 +109,7 @@ fn vertices_follow_bones_as_in_a_running_pmx_editor() {
 fn a_target_that_leads_its_own_ik_is_reached_as_in_a_running_pmx_editor() {
     let pmx = bent();
     let pose = posed(&pmx, [1.0; 3]);
-    for (bone, theirs) in [(3, [0.015516, -0.304676, 0.005172]), (5, [-0.487092, 2.906425, 1.104019]), (7, [0.021673, 3.797666, 0.94761])]
-    {
+    for (bone, theirs) in [(3, [0.015516, -0.304676, 0.005172]), (5, [-0.487092, 2.906425, 1.104019]), (7, [0.021673, 3.797666, 0.94761])] {
         let ours = pose.skin[bone].w_axis.truncate();
         // Подбор кончается за десятки шагов с арккосинусом, последние знаки у каждого свои.
         assert!(ours.distance(theirs.into()) < 3e-3, "{}: {ours}, а не {theirs:?}", pmx.bones[bone].name);
