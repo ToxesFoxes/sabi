@@ -1,6 +1,7 @@
 use mmd_format::pmx::{Bone, Material, Pmx, Skinning, Vertex};
 use pmx_doc::anchors::{
-    Anchor, Guide, Mode, Shape, add_child, add_mirror, along_bone, duplicate, file, from_weights, inside, remove, weigh,
+    Anchor, Guide, Mode, Shape, add_child, add_mirror, add_numbered_mirror, along_bone, duplicate, file, from_weights, inside, remove,
+    weigh,
 };
 use pmx_doc::{Document, Sections};
 
@@ -77,6 +78,19 @@ fn mirrors_children_and_copies_keep_their_links() {
     remove(&mut list, &[0]);
     assert_eq!(list.len(), 2, "вместе с анкером ушло отражение");
     assert_eq!((list[0].mirror, list[1].mirror), (Some(1), Some(0)));
+}
+
+#[test]
+fn a_numbered_mirror_takes_the_first_free_name() {
+    let pmx = arm();
+    let mut list = pair(&pmx, Shape::Cylinder);
+    (list[0].name, list[1].name) = ("左腕A3".into(), "右腕A1".into());
+    let place = add_numbered_mirror(&mut list, &pmx, 0).unwrap();
+    assert_eq!((list[place].name.as_str(), list[place].mirror), ("右腕A2", Some(0)));
+    let mut list = pair(&pmx, Shape::Cylinder);
+    list[0].name = "abc".into();
+    let place = add_numbered_mirror(&mut list, &pmx, 0).unwrap();
+    assert_eq!(list[place].name, "M-abc1");
 }
 
 #[test]

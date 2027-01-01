@@ -274,6 +274,11 @@ fn free_name(list: &[Anchor], base: &str) -> String {
     }
 }
 
+/// Свободное имя с другим номером в конце.
+fn renumbered(list: &[Anchor], name: &str) -> String {
+    free_name(list, name.trim_end_matches(|c: char| c.is_ascii_digit()))
+}
+
 /// Случайный цвет: по нему анкеры различают на глаз.
 fn some_color(seed: usize) -> [f32; 3] {
     use std::hash::{BuildHasher, Hasher};
@@ -337,6 +342,14 @@ pub fn children(list: &[Anchor], parent: usize) -> Vec<usize> {
     (0..list.len()).filter(|n| list[*n].parent == Some(parent)).collect()
 }
 
+/// То же с именем, которого ещё нет: прежний номер в конце заменяется первым свободным.
+pub fn add_numbered_mirror(list: &mut Vec<Anchor>, pmx: &Pmx, index: usize) -> Option<usize> {
+    let name = renumbered(list, &mirror_name(&list.get(index)?.name));
+    let place = add_mirror(list, pmx, index)?;
+    list[place].name = name;
+    Some(place)
+}
+
 /// Добавить отражение анкера. Возвращает его номер.
 pub fn add_mirror(list: &mut Vec<Anchor>, pmx: &Pmx, index: usize) -> Option<usize> {
     let source = list.get(index).filter(|a| !a.reflected && a.mirror.is_none())?;
@@ -378,7 +391,7 @@ pub fn follow(list: &mut [Anchor], index: usize) {
 pub fn add_child(list: &mut Vec<Anchor>, parent: usize, shape: Shape) -> Option<usize> {
     let source = list.get(parent)?;
     let mut anchor = source.reshaped(shape);
-    anchor.name = free_name(list, source.name.trim_end_matches(|c: char| c.is_ascii_digit()));
+    anchor.name = renumbered(list, &source.name);
     (anchor.bone, anchor.reflected, anchor.mirror, anchor.fixed) = (-1, false, None, false);
     for set in [&mut anchor.vertices, &mut anchor.except_vertices, &mut anchor.materials, &mut anchor.except_materials] {
         set.clear();

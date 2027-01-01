@@ -891,7 +891,8 @@ impl App {
                     return self.result(text);
                 }
                 let mut place = None;
-                self.edit_list("Отразить анкер", |list, pmx| place = volumes::add_mirror(list, pmx, index));
+                let add = if self.legacy() { volumes::add_numbered_mirror } else { volumes::add_mirror };
+                self.edit_list("Отразить анкер", |list, pmx| place = add(list, pmx, index));
                 if let Some(place) = place {
                     self.choose_node(Node::Anchor(place));
                 }

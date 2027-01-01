@@ -506,13 +506,18 @@ impl Document {
     /// Перед первой в сеансе записью поверх существующего файла рядом
     /// остаётся его копия с добавкой `.bak` к имени.
     pub fn save_as(&mut self, path: impl Into<PathBuf>) -> Result<(), DocumentSaveError> {
+        self.save_with(path, &WriteOptions::default())
+    }
+
+    /// То же с выбором, как писать. Сама модель остаётся какой была.
+    pub fn save_with(&mut self, path: impl Into<PathBuf>, options: &WriteOptions) -> Result<(), DocumentSaveError> {
         let path = path.into();
         if self.backed_up.as_deref() != Some(path.as_path()) && path.is_file() {
             let mut name = path.file_name().unwrap_or_default().to_os_string();
             name.push(".bak");
             std::fs::copy(&path, path.with_file_name(name)).map_err(DocumentSaveError::Backup)?;
         }
-        self.pmx.save_with(&path, &WriteOptions::default()).map_err(DocumentSaveError::Save)?;
+        self.pmx.save_with(&path, options).map_err(DocumentSaveError::Save)?;
         self.backed_up = Some(path.clone());
         self.path = Some(path);
         self.saved_revision = self.revision;

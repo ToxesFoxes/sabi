@@ -4304,3 +4304,6 @@ Shift+: Выб кость = Shift+: Pick bone
 {} удалены из морфа. = {} removed from the morphs.
 Программ может быть несколько, по одной в строке = There can be several programs, one per line
 Не удалось открыть во внешнем редакторе. = Could not open it in the external editor.
+При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4 = Saving as PMX 2.0 will rewrite the following. Continue?\n\nVertex weights: QDEF -> BDEF4
+Модель будет сохранена как PMX 2.1. = The model will be saved as PMX 2.1.
+Сохранение ждёт ответа на вопрос = Saving waits for an answer to a question

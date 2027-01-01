@@ -1,6 +1,7 @@
 //! Файлы: открытие, сохранение, импорт и экспорт, буфер обмена.
 
 use super::*;
+use mmd_format::pmx::{V21Features, VersionPolicy, WriteOptions};
 
 impl App {
     pub(super) fn dialog_here(&self) -> sabi_ui::files::FileDialog {
@@ -133,7 +134,7 @@ impl App {
         // Запись идёт в отдельном потоке: у тяжёлой модели она заметна.
         let pmx = model.doc.pmx().clone();
         let target = path.clone();
-        self.spare_copy = Some((path, Some(std::thread::spawn(move || drop(pmx.save(target))))));
+        self.spare_copy = Some((path, Some(std::thread::spawn(move || drop(pmx.save_with(target, &WriteOptions::ENOUGH))))));
     }
 
     /// Где лежит запасная копия модели, которую ещё ни разу не сохраняли.
@@ -288,7 +289,7 @@ impl App {
         match self.document().map(|d| d.path().is_some()) {
             // Старый редактор первый раз за запуск всегда спрашивает, куда писать.
             Some(true) if self.legacy() && !self.saved_once && !self.settings.one_window => self.save_as_dialog(),
-            Some(true) => self.finish_save(|doc| doc.save()),
+            Some(true) => self.save_here(),
             Some(false) => self.save_as_dialog(),
             None => false,
         }
@@ -311,13 +312,37 @@ impl App {
 
     /// Сохранить в указанный файл.
     pub fn save_as(&mut self, path: PathBuf) -> bool {
-        self.finish_save(|doc| doc.save_as(path))
+        self.fit_format();
+        if !self.flattens() {
+            return self.finish_save(path, VersionPolicy::Keep);
+        }
+        // Старый редактор переспрашивал, прежде чем потерять то, чего в 2.0 нет.
+        let question = t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4");
+        self.choose(question, move |app, yes| {
+            if !yes {
+                app.result(t!("Модель будет сохранена как PMX 2.1."));
+            }
+            app.finish_save(path, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
+        });
+        false
     }
 
-    pub(super) fn finish_save(&mut self, save: impl FnOnce(&mut Document) -> Result<(), pmx_doc::DocumentSaveError>) -> bool {
-        self.fit_format();
+    /// Сохранить в файл документа.
+    fn save_here(&mut self) -> bool {
+        let Some(path) = self.document().and_then(|d| d.path()).map(Path::to_owned) else { return false };
+        self.save_as(path)
+    }
+
+    /// Просят записать в 2.0 модель, у которой из 2.1 только QDEF.
+    fn flattens(&self) -> bool {
+        let Some(p) = self.document().map(Document::pmx).filter(|_| self.legacy()) else { return false };
+        let found = p.v21_features();
+        p.header.version < 2.05 && found.qdef_vertices > 0 && V21Features { qdef_vertices: 0, ..found }.required_version() < 2.05
+    }
+
+    fn finish_save(&mut self, path: PathBuf, version: VersionPolicy) -> bool {
         let Some(model) = &mut self.model else { return false };
-        match save(&mut model.doc) {
+        match model.doc.save_with(path, &WriteOptions { version, ..Default::default() }) {
             Ok(()) => {
                 self.error = None;
                 self.recovery = None;

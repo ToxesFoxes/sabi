@@ -482,7 +482,7 @@ impl App {
                     // 32767-й. С четырьмя байтами терять нечего.
                     let mut wide = pmx.clone();
                     wide.header.index_sizes.vertex = pmx::IndexSize::Four;
-                    let bytes = wide.to_bytes().map_err(|e| e.to_string())?;
+                    let bytes = wide.to_bytes_with(&pmx::WriteOptions::ENOUGH).map_err(|e| e.to_string())?;
                     std::fs::write(&path, bytes).map_err(|e| t!("не удалось записать {}: {}", path.display(), e))?;
                     self.bridge.written = Some((path.clone(), revision));
                 }
@@ -565,6 +565,8 @@ impl App {
             "save" => {
                 if self.save_as(PathBuf::from(word(1))) {
                     Ok(Vec::new())
+                } else if self.error.is_none() && self.waits_answer() {
+                    Err(t!("Сохранение ждёт ответа на вопрос").to_owned())
                 } else {
                     Err(self.error.clone().unwrap_or_default())
                 }

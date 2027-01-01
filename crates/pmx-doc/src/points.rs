@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::bufread::GzDecoder;
 use flate2::write::GzEncoder;
-use mmd_format::pmx::Pmx;
+use mmd_format::pmx::{Pmx, WriteOptions};
 use serde::{Deserialize, Serialize};
 
 const EXTENSION: &str = ".pmx.gz";
@@ -140,7 +140,7 @@ impl Store {
 
     /// Записать точку. `None` — модель такая же, как в последней точке, и новая не нужна.
     pub fn add(&self, pmx: &Pmx, at: SystemTime, kind: Kind, note: &str, steps: usize) -> io::Result<Option<Point>> {
-        let bytes = pmx.to_bytes().map_err(|e| io::Error::other(e.to_string()))?;
+        let bytes = pmx.to_bytes_with(&WriteOptions::ENOUGH).map_err(|e| io::Error::other(e.to_string()))?;
         let hash = hash(&bytes);
         let same = self.list().pop().filter(|last| last.hash == hash);
         // Та же модель, но теперь сохранённая: точка «по времени» уступает место.

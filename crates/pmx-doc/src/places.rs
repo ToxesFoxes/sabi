@@ -149,10 +149,11 @@ impl Places {
     }
 
     /// Закончить мазок кисти: вид выбирается по числу весов, у двух и больше костей — и кватернионный.
+    /// Веса BDEF4 и QDEF остаются как есть, какой бы ни вышла их сумма.
     /// Кость, оставшаяся без веса, своё место сохраняет.
     pub fn settle(&mut self, qdef: bool) {
         self.deform = if qdef { Deform::Qdef } else { Deform::Bdef2 };
-        self.normalize(true);
+        self.normalize(false);
         self.complete();
     }
 
@@ -280,6 +281,16 @@ mod tests {
         let mut places = Places::from(&four([1, 3, 4, 5], [0.5, 0.25, 0.125, 0.125]));
         places.lay(2, |_| 0.5);
         assert_eq!(places.bones, [1, 2, 4, 5]);
+        // Сумма трёх и больше весов к единице не приводится, двух — приводится.
+        places.settle(false);
+        assert_eq!(places.skinning(), four([1, 2, 4, 5], [0.5, 0.5, 0.125, 0.125]));
+        let mut places = Places::from(&four([1, 3, 4, 5], [1.0, 0.5, 0.0, 0.0]));
+        places.settle(true);
+        assert!(matches!(places.skinning(), Skinning::Qdef { weights: [1.0, 0.5, 0.0, 0.0], .. }));
+        let mut places = Places::from(&four([1, 3, 4, 5], [0.75, 0.25, 0.0, 0.0]));
+        places.weights[0] = 0.25;
+        places.settle(false);
+        assert_eq!(places.skinning(), Skinning::Bdef2 { bones: [1, 3], weight: 0.5 });
     }
 
     #[test]

@@ -332,9 +332,6 @@ impl App {
         let label = if s.way == Way::Uv { "Кисть UV" } else { "Кисть весов" };
         let kept = &mut model.kept;
         model.doc.edit_held(label, Sections::VERTICES, key, |p| {
-            if s.qdef && s.way != Way::Uv && p.header.version < 2.1 {
-                p.header.version = 2.1;
-            }
             for (i, force) in touched {
                 let vertex = &mut p.vertices[i];
                 if s.way == Way::Uv {
@@ -365,15 +362,15 @@ impl App {
         });
     }
 
-    /// Shift: ближайшая кость в круге.
+    /// Shift: ближайшая кость в круге; мимо костей выбор снимается.
     fn weigh_bone(&mut self, view: &PickView, at: Vec2) {
         if self.form.weigher.way == Way::Uv {
             return;
         }
-        let Some(bone) = nearest_within(&self.old_centres(2, view), at, self.view.radius) else { return };
+        let bone = nearest_within(&self.old_centres(2, view), at, self.view.radius);
         let Some(model) = &mut self.model else { return };
-        model.selection.bone.set(Some(bone));
-        if self.form.weigher.way == Way::Four {
+        model.selection.bone.set(bone);
+        if let (Way::Four, Some(bone)) = (self.form.weigher.way, bone) {
             self.form.weigher.four[0].0 = bone as i32;
         }
     }
@@ -460,9 +457,6 @@ impl App {
         }
         let kept = &mut model.kept;
         model.doc.edit("Переход веса", Sections::VERTICES, |p| {
-            if s.qdef && p.header.version < 2.1 {
-                p.header.version = 2.1;
-            }
             for (i, mut places) in made {
                 places.settle(s.qdef);
                 p.vertices[i].skinning = kept.keep(i, places);
@@ -598,9 +592,13 @@ fn bone_part(f: &mut Form<'_>, p: &Pmx, now: Option<usize>) -> Option<usize> {
             to = parent;
         }
     });
+    let up = to;
     f.bold(8.0, 76.0, t!("Цель:"));
     f.bold(50.0, 76.0, &now.map_or("-".to_owned(), told));
-    let children: Vec<usize> = (0..p.bones.len()).filter(|b| now.is_some_and(|now| p.bones[*b].parent == now as i32)).collect();
+    let under = |bone: Option<usize>| -> Vec<usize> {
+        (0..p.bones.len()).filter(|b| bone.is_some_and(|bone| p.bones[*b].parent == bone as i32)).collect()
+    };
+    let children = under(now);
     f.label(20.0, 100.0, 30.0, t!("Доч:"));
     // Выбранная строка списка живёт, пока не сменилась кость.
     let id = f.c.ui.scope_id().with("дочерняя кость кисти");
@@ -612,7 +610,9 @@ fn bone_part(f: &mut Form<'_>, p: &Pmx, now: Option<usize>) -> Option<usize> {
     if let Some(n) = f.combo(t!("Дочерние кости"), 49.0, 97.0, 111.0, &names, (!names.is_empty()).then_some(at)) {
         at = n;
     }
-    f.c.ui.data_mut(|d| d.insert_temp(id, (now, at)));
+    // Поднявшись, в списке находят кость, из которой пришли.
+    let kept = if up.is_some() { (up, under(up).iter().position(|b| Some(*b) == now).unwrap_or(0)) } else { (now, at) };
+    f.c.ui.data_mut(|d| d.insert_temp(id, kept));
     f.when(!children.is_empty(), |f| {
         if f.press(165.0, 97.0, 27.0, 23.0, "↓") {
             to = children.get(at).copied();
@@ -824,9 +824,17 @@ fn uv_part(f: &mut Form<'_>, s: &mut Weigher) {
         s.uv = n;
     }
     f.vector(17.0, 259.0, 90.0, t!("Значение UV:"));
+    let keys = f.c.ui.input(|i| i.modifiers);
+    let turned = f.live() && f.tag.as_ref().is_some_and(|tag| tag.secondary_clicked());
     let own = if s.uv == 0 { 2 } else { 4 };
     if let Some(typed) = f.row(t!("Значение UV"), &[19.0, 60.0, 101.0, 142.0][..own], 277.0, 38.0, &s.color[..own], 1.0) {
         typed.put(&mut s.color[..own]);
+    }
+    // Правая кнопка с Shift сбрасывает значение, с Ctrl — меняет знаки. Меню при этом открывается как обычно.
+    if turned && keys.shift {
+        s.color = [0.0, 0.0, 0.0, 1.0];
+    } else if turned && keys.command {
+        s.color = s.color.map(|v| 0.0 - v);
     }
     if own == 2 {
         f.when(false, |f| {

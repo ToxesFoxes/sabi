@@ -219,8 +219,20 @@ fn saving_v21_features_as_v20_is_refused() {
         }
         other => panic!("ожидалась ошибка, получено {other:?}"),
     }
-    let auto = model.to_bytes_with(&WriteOptions { version: VersionPolicy::Auto, ..Default::default() }).unwrap();
-    assert_eq!(Pmx::from_bytes(&auto).unwrap().header.version, 2.1);
+    let write = |model: &Pmx, version| model.to_bytes_with(&WriteOptions { version, ..Default::default() });
+    for raised in [VersionPolicy::Auto, VersionPolicy::Enough] {
+        assert_eq!(Pmx::from_bytes(&write(&model, raised).unwrap()).unwrap().header.version, 2.1);
+    }
+
+    // Вид QDEF заменить можно, остальное из 2.1 — нет.
+    assert!(matches!(write(&model, VersionPolicy::Flat), Err(WriteError::RequiresV21(_))));
+    let mut plain = Pmx::default();
+    plain.header.version = 2.0;
+    assert_eq!(Pmx::from_bytes(&write(&plain, VersionPolicy::Enough).unwrap()).unwrap().header.version, 2.0);
+    let (bones, weights) = ([0, 1, 2, 3], [0.5, 0.25, 0.25, 0.25]);
+    plain.vertices.push(Vertex { skinning: Skinning::Qdef { bones, weights }, ..Vertex::default() });
+    let flat = Pmx::from_bytes(&write(&plain, VersionPolicy::Flat).unwrap()).unwrap();
+    assert_eq!((flat.header.version, flat.vertices[0].skinning), (2.0, Skinning::Bdef4 { bones, weights }));
 }
 
 #[test]
