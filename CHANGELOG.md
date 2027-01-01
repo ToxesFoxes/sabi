@@ -4,6 +4,10 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: a bone whose weight the brush painted away keeps its place on the vertex, so painting again at 50% gives the other half back to it, as in PMX Editor. A single bone painted by the QDEF brush is stored as BDEF1.
+- Legacy look: "Show all vertices" cancels only hiding by selection and leaves the mask window as it was. Erasing ticked materials no longer hides the rest of the model unless PMX Editor would. The mask window can be stretched.
+- Legacy look: "Decal area" has Cancel and changes nothing until OK, can be stretched, shows a picture dropped on it and remembers it, and draws the frame only while it is dragged.
+- Legacy look: the anchor window can be stretched, bones in its tree are coloured by kind, the point coordinates have the vector menu and wait for Enter, and materials of an anchor switch the mask window to materials.
 - Legacy look: plugins of PMX Editor reach the transform window itself: they show, hide, move and stretch it, change its own display settings and choose which bodies and joints it shows.
 - Legacy look: plugins open the motion player with their own model and motion, start and stop it, and hand it VME events, which it plays frame by frame.
 - Legacy look: the transform window has display settings of its own. It starts with the usual ones instead of those of the 3D window, and "Save" in its settings keeps them in ViewSetting/_TransView.vdt, a file of the kind PMX Editor uses.

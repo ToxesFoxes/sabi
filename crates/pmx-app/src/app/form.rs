@@ -34,6 +34,7 @@ pub(super) mod texture;
 mod tool;
 mod weigh;
 
+pub(super) use anchors::Place;
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use sabi_ui::classic::{Classic, Rows, fit};
 

@@ -1,10 +1,11 @@
 //! Окно «Анкеры» и вопрос, что взять из файла .psk.
 
 use pmx_doc::anchors::{Guide, Mode, Shape};
+use pmx_doc::ops::bone_kind;
 
 use super::super::anchors::{ANCHOR_MENU, Act, BONE_MENU, Item, MENU, Node, mask, mask_mut, mode_color};
 use super::super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, word};
-use super::tool::tool;
+use super::tool::{stretch, tool};
 use super::*;
 
 const SIZE: egui::Vec2 = vec2(611.0, 386.0);
@@ -47,6 +48,13 @@ enum Deed {
     },
     ShowMasked(bool),
     ClearMask(usize),
+}
+
+/// Набранное в полях точки: оно ждёт Enter в любом из трёх, пока не выбрали или не сдвинули точку.
+pub(in crate::app) struct Place {
+    /// Анкер, номер точки и где она стоит.
+    of: (Option<usize>, Option<usize>, Option<[f32; 3]>),
+    texts: [Option<String>; 3],
 }
 
 /// Набранное в полях «Уточнение».
@@ -137,9 +145,11 @@ impl App {
             }
         };
         if head(&mut rows, 0, Node::Root, "Root".to_owned(), true, false, Color32::WHITE) {
+            let kinds = bone_kind::kinds(pmx);
             for (b, bone) in pmx.bones.iter().enumerate() {
                 let (text, full) = (format!("{b} : {}", bone.name), !bones[b].is_empty());
-                if head(&mut rows, 1, Node::Bone(b), text, full, own.ticked.contains(&b), Color32::BLACK) {
+                let icon = kinds::of_row(pmx, Tab::Bones, &kinds, b)[0].unwrap_or(Color32::BLACK);
+                if head(&mut rows, 1, Node::Bone(b), text, full, own.ticked.contains(&b), icon) {
                     anchors(&mut rows, &bones[b]);
                 }
             }
@@ -166,10 +176,11 @@ impl App {
         let ready = self.has_anchors();
         let rows = self.anchor_rows();
         let (mut open, mut deeds, mut dropped) = (true, Vec::new(), None);
-        tool(ctx, t!("Анкеры"), SIZE, &mut open, |f| {
+        stretch(ctx, t!("Анкеры"), SIZE, &mut open, |f, size| {
+            let grown = size - SIZE;
             let apart = crate::pane::is_apart(f.c.ui.ctx());
             self.anchors.keys = !apart && f.c.ui.ui_contains_pointer();
-            f.menus(SIZE.x, |ui| {
+            f.menus(size.x, |ui| {
                 for (n, (title, items)) in MENU.iter().enumerate() {
                     let (name, key) = split(title);
                     ui.add_enabled_ui(n == 0 || ready, |ui| {
@@ -182,7 +193,7 @@ impl App {
                     });
                 }
             });
-            let rect = f.at(0.0, 24.0, SIZE.x, 25.0);
+            let rect = f.at(0.0, 24.0, size.x, 25.0);
             let mut bar = f.c.ui.new_child(egui::UiBuilder::new().id_salt("полоса анкеров").max_rect(rect));
             strip(&mut bar, |ui| {
                 let mut button = |ui: &mut Ui, text: &'static str, tip: &'static str, act: Act| {
@@ -201,10 +212,14 @@ impl App {
             });
             f.when(ready, |f| {
                 f.label(12.0, 62.0, 200.0, t!("Кости и Анкеры:"));
-                self.anchor_tree(f, &rows, &mut deeds);
+                self.anchor_tree(f, grown, &rows, &mut deeds);
+                // Правая половина держится правого края, а место достаётся дереву.
+                f.dx = grown.x;
                 let mut masks = std::mem::take(&mut self.anchors.masks);
-                self.anchor_panel(f, &mut masks, &mut deeds);
-                self.anchors.masks = masks;
+                let mut place = self.anchors.place.take();
+                self.anchor_panel(f, &mut masks, &mut place, &mut deeds);
+                (self.anchors.masks, self.anchors.place) = (masks, place);
+                f.dx = 0.0;
             });
             // Клавиши слышит само окно, а нарисованное внутри главного — пока над ним мышь.
             if apart || self.anchors.keys {
@@ -255,8 +270,8 @@ impl App {
         }
     }
 
-    fn anchor_tree(&mut self, f: &mut Form<'_>, rows: &[Row], deeds: &mut Vec<Deed>) {
-        let rect = f.at(12.0, 77.0, 214.0, 295.0);
+    fn anchor_tree(&mut self, f: &mut Form<'_>, grown: egui::Vec2, rows: &[Row], deeds: &mut Vec<Deed>) {
+        let rect = f.at(12.0, 77.0, 214.0 + grown.x, 295.0 + grown.y);
         let fill = if f.on { Color32::WHITE } else { Color32::from_gray(240) };
         f.c.ui.painter().rect(rect, 0.0, fill, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max - vec2(14.0, 1.0));
@@ -381,7 +396,7 @@ impl App {
     }
 
     /// Правая половина: поля анкера, выбранного в дереве.
-    fn anchor_panel(&self, f: &mut Form<'_>, masks: &mut Masks, deeds: &mut Vec<Deed>) {
+    fn anchor_panel(&self, f: &mut Form<'_>, masks: &mut Masks, typed: &mut Option<Place>, deeds: &mut Vec<Deed>) {
         let Some(model) = &self.model else { return };
         let list = model.doc.anchors();
         let index = self.anchor_now();
@@ -446,7 +461,7 @@ impl App {
             if f.check(245.0, 159.0, 80.0, t!("Вес вкл"), known && a.weighs) {
                 deeds.push(Deed::Weighs);
             }
-            f.when(!a.fixed && !a.reflected, |f| self.anchor_points_part(f, a, known, deeds));
+            f.when(!a.fixed && !a.reflected, |f| self.anchor_points_part(f, a, index, typed, deeds));
             f.when(a.parent.is_none(), |f| {
                 f.group(234.0, 280.0, 361.0, 92.0, t!("Уточнение"));
                 for (field, (title, x, y, name)) in [
@@ -466,7 +481,7 @@ impl App {
                     if f.on && known {
                         egui::Popup::context_menu(&tag).show(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            mask_menu(ui, field, any, !self.selected_vertices().is_empty(), deeds);
+                            mask_menu(ui, field, any, [!self.selected_vertices().is_empty(), self.masks_materials()], deeds);
                         });
                     }
                     let shown = mask(a, field).iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
@@ -476,23 +491,28 @@ impl App {
         });
     }
 
-    fn anchor_points_part(&self, f: &mut Form<'_>, a: &pmx_doc::anchors::Anchor, known: bool, deeds: &mut Vec<Deed>) {
+    fn anchor_points_part(
+        &self,
+        f: &mut Form<'_>,
+        a: &pmx_doc::anchors::Anchor,
+        index: Option<usize>,
+        typed: &mut Option<Place>,
+        deeds: &mut Vec<Deed>,
+    ) {
         f.group(234.0, 189.0, 361.0, 83.0, t!("Вершины анкера"));
         let names: Vec<String> = (1..=a.free_points()).map(|n| n.to_string()).collect();
-        let corner = self.anchors.corner.filter(|k| known && *k < names.len());
+        let corner = self.anchors.corner.filter(|k| index.is_some() && *k < names.len());
         if let Some(k) = f.combo(t!("Вершина анкера"), 249.0, 208.0, 81.0, &names, corner) {
             deeds.push(Deed::Corner(k));
         }
-        let place = corner.map(|k| a.points[k]);
-        let mut typed = [None; 3];
         f.c.by_enter = true;
-        for (k, (x, letter)) in [(361.0, "x :"), (442.0, "y :"), (525.0, "z :")].into_iter().enumerate() {
-            f.label(x - 18.0, 211.0, 18.0, letter);
-            let text = place.map_or("-".to_owned(), |p| number(p[k]));
-            typed[k] = f.num_as(&t!("Вершина анкера: {}", ["X", "Y", "Z"][k]), x, 208.0, 58.0, text);
-        }
-        if corner.is_some() && typed.iter().any(Option::is_some) {
-            deeds.push(Deed::Place(typed));
+        let of = (index, corner, corner.map(|k| a.points[k]));
+        let typed = match typed {
+            Some(place) if place.of == of => place,
+            _ => typed.insert(Place { of, texts: [const { None }; 3] }),
+        };
+        if point_fields(f, typed) && corner.is_some() && typed.texts.iter().any(Option::is_some) {
+            deeds.push(Deed::Place(std::mem::take(&mut typed.texts).map(|t| t.as_deref().and_then(typed_number))));
         }
         f.when(a.is_round(), |f| {
             if f.check(258.0, 243.0, 78.0, t!("Манипул:"), a.is_round() && !a.radius_fixed) {
@@ -634,6 +654,48 @@ impl App {
     }
 }
 
+fn typed_number(text: &str) -> Option<f32> {
+    text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
+}
+
+/// Поля x, y и z с общим меню у подписей. Меню, как и клавиши, только заполняет поля;
+/// возвращает, нажали ли в одном из них Enter.
+fn point_fields(f: &mut Form<'_>, place: &mut Place) -> bool {
+    let point = place.of.2;
+    let own = |k: usize| point.map_or("-".to_owned(), |p| number(p[k]));
+    let (mut tags, mut fields, mut entered) = (Vec::new(), Vec::new(), false);
+    for (k, (x, letter)) in [(361.0, "x :"), (442.0, "y :"), (525.0, "z :")].into_iter().enumerate() {
+        f.vector(x - 18.0, 211.0, 18.0, letter);
+        tags.extend(f.tag.take());
+        let (rect, shown, live) = (f.at(x, 208.0, 58.0, 20.0), place.texts[k].clone().unwrap_or_else(|| own(k)), f.live());
+        let done = f.c.field_aligned(&t!("Вершина анкера: {}", ["X", "Y", "Z"][k]), rect, &shown, live, Align2::RIGHT_CENTER);
+        entered |= done.is_some();
+        let Some(field) = f.c.last.take() else { continue };
+        let text = done.or_else(|| f.c.ui.data(|d| d.get_temp::<String>(field.id))).unwrap_or(shown);
+        if text != own(k) || place.texts[k].is_some() {
+            place.texts[k] = Some(text.clone());
+        }
+        fields.push((field, text));
+    }
+    let pasted = f.c.ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+    let mut new = Typed::default();
+    if let Some((_, text)) = fields.iter().find(|(field, text)| pasted && field.has_focus() && typed_numbers(text).len() > 1) {
+        new.0.iter_mut().zip(typed_numbers(text)).for_each(|(place, v)| *place = Some(v));
+    }
+    let open = |r: &egui::Response| r.secondary_clicked() || egui::Popup::is_id_open(&r.ctx, r.id.with("меню ряда"));
+    if let (Some(tag), Some((field, text))) = (tags.iter().find(|r| f.on && open(r)), fields.first()) {
+        let values: Vec<f32> = fields.iter().map(|(_, text)| typed_number(text).unwrap_or(0.0)).collect();
+        f.vector_menu(tag, (field, text, true), &values, 1.0, &mut new);
+    }
+    for (k, v) in new.0.into_iter().take(3).enumerate() {
+        if let Some(v) = v {
+            place.texts[k] = Some(number(v));
+            f.c.ui.data_mut(|d| d.remove::<String>(fields[k].0.id));
+        }
+    }
+    entered
+}
+
 fn mask_field(f: &mut Form<'_>, name: &str, (x, y): (f32, f32), field: usize, shown: &str, masks: &mut Masks, deeds: &mut Vec<Deed>) {
     let rect = f.at(x, y, 118.0, 30.0);
     // Enter применяет набранное, а не начинает строку.
@@ -647,7 +709,7 @@ fn mask_field(f: &mut Form<'_>, name: &str, (x, y): (f32, f32), field: usize, sh
     }
 }
 
-fn mask_menu(ui: &mut Ui, field: usize, any: bool, chosen: bool, deeds: &mut Vec<Deed>) {
+fn mask_menu(ui: &mut Ui, field: usize, any: bool, [chosen, by_materials]: [bool; 2], deeds: &mut Vec<Deed>) {
     let mut row = |ui: &mut Ui, label: &'static str, enabled: bool, deed: Deed| {
         if menu_row(ui, label, "", None, enabled).clicked() {
             ui.close();
@@ -660,11 +722,11 @@ fn mask_menu(ui: &mut Ui, field: usize, any: bool, chosen: bool, deeds: &mut Vec
         ui.separator();
         row(ui, "Выбрать вершины|M", any, Deed::ShowMasked(true));
     } else {
-        row(ui, "Применить|S", true, Deed::ByView { field, hidden: false, add: false });
-        row(ui, "Добавить|A", true, Deed::ByView { field, hidden: false, add: true });
+        row(ui, "Применить|S", by_materials, Deed::ByView { field, hidden: false, add: false });
+        row(ui, "Добавить|A", by_materials, Deed::ByView { field, hidden: false, add: true });
         ui.separator();
-        row(ui, "Применить исключенные|E", true, Deed::ByView { field, hidden: true, add: false });
-        row(ui, "Добавить исключенные|X", true, Deed::ByView { field, hidden: true, add: true });
+        row(ui, "Применить исключенные|E", by_materials, Deed::ByView { field, hidden: true, add: false });
+        row(ui, "Добавить исключенные|X", by_materials, Deed::ByView { field, hidden: true, add: true });
         ui.separator();
         row(ui, "Показать|M", any, Deed::ShowMasked(false));
     }

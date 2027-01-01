@@ -1,8 +1,10 @@
 //! «Маскировка» прежнего вида: какие вершины видны и доступны выбору.
 
-use super::tool::{Item, drop_rows, rows, tool};
+use super::tool::{Item, drop_rows, rows, stretch};
 use super::*;
 use crate::app::build::fresh;
+
+const SIZE: egui::Vec2 = vec2(209.0, 341.0);
 
 /// По чему решают, что скрыто.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,7 +147,8 @@ impl FormState {
 }
 
 impl App {
-    fn apply_mask(&mut self) {
+    /// Скрыть то, что велит окно «Маскировка», и ничего сверх того.
+    pub(in crate::app) fn apply_mask(&mut self) {
         let Some(model) = &mut self.model else { return };
         let (mask, p) = (&mut self.form.mask, model.doc.pmx());
         mask.fit(p);
@@ -177,6 +180,27 @@ impl App {
         self.form.mask.by = MaskBy::Morphs;
         self.form.mask.morphs = (0..count).map(|m| m == morph).collect();
         self.apply_mask();
+    }
+
+    /// Решает ли сейчас список материалов, что видно.
+    pub(in crate::app) fn masks_materials(&self) -> bool {
+        self.form.mask.by == MaskBy::Materials
+    }
+
+    /// Отметить в «Маскировке» ровно эти материалы и прятать остальные.
+    pub(in crate::app) fn mask_to_materials(&mut self, shown: Vec<bool>) {
+        let mask = &mut self.form.mask;
+        (mask.by, mask.parts, mask.materials) = (MaskBy::Materials, true, shown);
+        self.apply_mask();
+    }
+
+    /// Отметить все материалы, если прячут именно по ним.
+    pub(in crate::app) fn tick_all_materials(&mut self) {
+        let mask = &mut self.form.mask;
+        if mask.by == MaskBy::Materials && mask.parts {
+            mask.materials.fill(true);
+            self.apply_mask();
+        }
     }
 
     /// Держать маску в согласии с моделью и строку материала — с гранями, выбранными в 3D.
@@ -250,7 +274,7 @@ impl App {
         ];
         let one = mask.morphs.iter().filter(|on| **on).count() == 1;
         let of_morph = [Item::Row("Разделить на новый морф|S", "Ctrl+S", None, one && vertices, Wish::SplitMorph)];
-        tool(ctx, t!("Маскировка"), vec2(209.0, 341.0), &mut open, |f| {
+        stretch(ctx, t!("Маскировка"), SIZE, &mut open, |f, size| {
             // Клавиши меню списка главнее, пока в списке работали последним.
             let list = [t!("Материалы маски"), t!("Морфы маски")].map(|name| f.c.in_list(name));
             match mask.by {
@@ -260,7 +284,7 @@ impl App {
             }
             f.hot(&edit, &mut wish);
             f.hot(&bones, &mut wish);
-            f.menus(209.0, |ui| {
+            f.menus(size.x, |ui| {
                 drop_rows(ui, "Правка|E", &edit, &mut wish);
                 drop_rows(ui, "Кости|B", &bones, &mut wish);
             });
@@ -299,7 +323,7 @@ impl App {
                     }
                 }
             });
-            let rect = f.at(13.0, 118.0, 185.0, 214.0);
+            let rect = f.at(13.0, 118.0, 185.0 + size.x - SIZE.x, 214.0 + size.y - SIZE.y);
             let named = |names: &mut dyn Iterator<Item = &str>| -> Vec<String> {
                 names.enumerate().map(|(i, name)| format!("{i}: {name}")).collect()
             };
@@ -451,7 +475,15 @@ impl App {
         let Some(model) = &mut self.model else { return };
         model.selection.material.set_many(gone, None);
         let morphs = self.drop_materials();
-        self.form.mask.materials = vec![hidden; self.document().map_or(0, |d| d.pmx().materials.len())];
+        let count = self.document().map_or(0, |d| d.pmx().materials.len());
+        let mask = &mut self.form.mask;
+        // Перечитав списки, старый редактор искал в них прежние номера. Номер за концом списка
+        // снимал маску, и после удаления отмеченных оставшееся было видно, хотя отметок нет.
+        let lost = mask.materials.iter().rposition(|on| !on).is_some_and(|last| last >= count);
+        if !hidden && lost {
+            mask.by = MaskBy::Nothing;
+        }
+        mask.materials = vec![hidden; count];
         let Some(model) = &mut self.model else { return };
         model.reconcile();
         self.apply_mask();

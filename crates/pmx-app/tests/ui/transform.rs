@@ -589,7 +589,7 @@ fn morphs_made_from_poses_are_numbered() {
 }
 
 /// Потянуть окно вправо за точку `side` на его правом крае.
-fn widen(harness: &mut Harness<'_, App>, side: eframe::egui::Pos2) {
+pub(super) fn widen(harness: &mut Harness<'_, App>, side: eframe::egui::Pos2) {
     drag(harness, side, side + eframe::egui::vec2(80.0, 0.0));
     harness.run();
 }
@@ -675,7 +675,7 @@ fn value_of(harness: &Harness<'_, App>, name: &str) -> String {
 }
 
 /// Набрать число и нажать Enter.
-fn enter(harness: &mut Harness<'_, App>, name: &str, text: &str) {
+pub(super) fn enter(harness: &mut Harness<'_, App>, name: &str, text: &str) {
     fill(harness, name, text);
     harness.key_press(Key::Enter);
     harness.run();
@@ -695,7 +695,7 @@ impl eframe::egui::DroppedFile for Dropped {
     }
 }
 
-fn drop_file(harness: &mut Harness<'_, App>, path: &Path) {
+pub(super) fn drop_file(harness: &mut Harness<'_, App>, path: &Path) {
     harness.input_mut().dropped_files.push(Arc::new(Dropped(path.to_owned())));
     harness.run();
 }
