@@ -34,6 +34,16 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - When a project's accessory is missing, the old look opens MikuMikuDance's file window for accessories; cancelling it, or choosing a file that does not open, stops opening the project.
 - While an AVI is recorded, the old look shows the frames in a window of their own size; Esc or closing it asks whether to stop. The frame rate can be fractional, such as 29.97.
 - At start the old look turns the sound, anti-aliasing, mipmapping and physics during playback back to their defaults, as MikuMikuDance does, and "new" turns off transparent models. Volume starts at full and "auto" of the curve is on.
+- "auto" of the curve panel works as in MikuMikuDance: the panel always shows and edits the keys chosen on the timeline, and a registered bone key gets smooth curves from its neighbours, which change too; deleting a key smooths the next one. A rewritten camera key becomes linear. In "all", copy and paste keep a curve of its own for every axis.
+- A cross of the curve is taken only by pressing on it, and the black lines from the corners are back. "copy", "paste" and "linear" of the curve are grey when MikuMikuDance greys them.
+- "paste" and "revers" of a pose select the bones they changed, "select all" and "unregisted" switch to "select", and "reset" treats the first bone and bones without a parent as MikuMikuDance does.
+- "reset" of the camera keeps the view angle, perspective and the followed bone. Following a model and putting an accessory on one start with its first bone.
+- Number fields of the panels behave as in MikuMikuDance: a click places the cursor and only Tab selects everything; what is typed is taken by Enter or by going to another field, Escape cancels nothing, and a click elsewhere drops it. Text is read up to the first wrong character, and the view angle, light and shadow range take any number.
+- Sliders of the old look move by a fifth of their length towards the pointer and repeat while the button is held; the thumb no longer jumps under the pointer. Facial weights have four digits and go by hundredths, and "<<" and ">>" go round in a circle.
+- The buttons X, Y, Z and "dist" beside the numbers set them to zero. "To model" without models offers to load one.
+- Hidden bones are not offered to the camera and accessories. A camera that stops following stands 20 in front of the bone, and the view buttons do not break a view led by the edited model.
+- "physics" of the bone panel is one switch for all bones, as in MikuMikuDance: it says how the keys of bones with physics are registered next and changes nothing by itself. Choosing a model presses "select" and shows the rotation curve. "regist" of an accessory takes the number still being typed, and Tab walks through the numbers of light and of playback.
+- Playback of the old look ends at the last key even if the sound is longer, and "repeat" starts every round from the "from" field. The volume slider is as loud as in MikuMikuDance: its middle is 10 dB down. Numbers of the panels stand in the middle of their fields.
 
 ## 0.1.1 — 2026-12-30
 

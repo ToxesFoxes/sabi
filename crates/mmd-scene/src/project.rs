@@ -155,12 +155,13 @@ impl Default for ShadowValue {
 }
 
 impl ShadowValue {
-    /// Число на панели, 0..=9999.
+    /// Число на панели; ползунок держит его в пределах 0..=9999.
     pub fn range(&self) -> f32 {
         10000.0 - self.distance * 100_000.0
     }
+    /// Пределов здесь нет: в поле MMD можно набрать любое число.
     pub fn set_range(&mut self, range: f32) {
-        self.distance = (10000.0 - range.clamp(0.0, 9999.0)) / 100_000.0;
+        self.distance = (10000.0 - range) / 100_000.0;
     }
 }
 
@@ -235,6 +236,9 @@ pub struct ModelNow {
     pub show: ShowValue,
 }
 
+/// Главной кости нет: в MMD так после кнопки «unregisted».
+pub const NO_BONE: usize = usize::MAX;
+
 #[derive(Clone, Debug)]
 pub struct Model {
     pub id: Id,
@@ -251,7 +255,7 @@ pub struct Model {
     pub self_shadow: bool,
     /// Выбранные кости: их поворачивают, двигают и записывают.
     pub selected: Vec<bool>,
-    /// Кость, чьё имя и числа показаны.
+    /// Кость, чьё имя и числа показаны, или [`NO_BONE`].
     pub active: usize,
     /// Выбранный морф каждой панели — номер морфа модели.
     pub panel_morphs: [Option<usize>; 4],

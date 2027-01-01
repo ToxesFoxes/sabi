@@ -99,6 +99,11 @@ pub struct Classic<'a, C = ()> {
     pub by_enter: bool,
     /// Поле перехода по номеру: каждый щелчок выделяет в нём всё.
     pub jumps: bool,
+    /// Поля главного окна MMD: набранное уходит по Enter или когда щёлкнули в другое такое поле, Escape ничего
+    /// не отменяет, а щелчок только ставит курсор.
+    pub mmd: bool,
+    /// Ползунок сдвинули впервые с тех пор, как на нём нажали кнопку мыши.
+    pub begun: bool,
     /// Строка списка, по которой только что щёлкнули дважды.
     pub doubled: Option<usize>,
     /// Строку списка выбрали левой кнопкой, а не правой и не стрелками.
@@ -190,6 +195,11 @@ fn under_keys() -> Id {
     Id::unique("перечень под стрелками")
 }
 
+/// Поле MMD, из которого ушли, щёлкнув мимо полей, и что в нём осталось набрано.
+fn left_field() -> Id {
+    Id::unique("брошенное поле")
+}
+
 /// На сколько строк повернули колесо; вверх — больше нуля.
 fn turned(event: &egui::Event) -> i32 {
     let egui::Event::MouseWheel { unit, delta, .. } = event else { return 0 };
@@ -213,6 +223,24 @@ pub fn shade_on(painter: &egui::Painter, rect: Rect, (top, bottom): Shade) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
+}
+
+/// Число в начале текста, как его читает `atof`: «12abc» — 12, «1,5» — 1, пустое и буквы — ноль.
+pub fn atof(text: &str) -> f32 {
+    let text = text.trim_start();
+    if !text.trim_start_matches(['+', '-']).starts_with(|c: char| c == '.' || c.is_ascii_digit()) {
+        return 0.0;
+    }
+    text.char_indices().map(|(at, c)| at + c.len_utf8()).rev().find_map(|end| text[..end].parse().ok()).unwrap_or(0.0)
+}
+
+/// То же для целых, как `atoi`: «12.7» — 12.
+pub fn atoi(text: &str) -> i32 {
+    let text = text.trim_start();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let digits = &digits[..digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len())];
+    let value = digits.parse().unwrap_or(if digits.is_empty() { 0 } else { i32::MAX });
+    if text.starts_with('-') { -value } else { value }
 }
 
 /// Ширина полосы прокрутки списков и полей.
@@ -252,6 +280,8 @@ impl<'a, C> Classic<'a, C> {
             live: false,
             by_enter: false,
             jumps: false,
+            mmd: false,
+            begun: false,
             doubled: None,
             pressed: false,
             dim: false,
@@ -304,10 +334,19 @@ impl<'a, C> Classic<'a, C> {
 
     /// Кнопка: `on` — нажатая, голубая с жирной синей надписью.
     pub fn button(&mut self, rect: Rect, text: &str, on: bool, enabled: bool) -> Response {
+        self.push(rect, text, text, None, on, enabled)
+    }
+
+    /// Кнопка с жирной цветной буквой; `name` — что она значит.
+    pub fn lettered(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> Response {
+        self.push(rect, name, text, Some(color), false, enabled)
+    }
+
+    fn push(&mut self, rect: Rect, name: &str, text: &str, color: Option<Color32>, on: bool, enabled: bool) -> Response {
         let enabled = enabled && !self.locked;
         let id = self.ui.scope_id().with(("кнопка", rect.min.x.to_bits(), rect.min.y.to_bits()));
         let response = self.ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
-        response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, text));
+        response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
         self.stop(enabled, rect, id, Take::Press);
         let hot = enabled && response.hovered();
         let fill = match (enabled, response.is_pointer_button_down_on(), hot || on) {
@@ -322,11 +361,16 @@ impl<'a, C> Classic<'a, C> {
         painter.rect(rect, round, fill, Stroke::new(1.0, line), StrokeKind::Inside);
         // У MMD надпись нажатой кнопки жирная и синяя, в окнах Windows — обычная.
         let marked = on && !self.boxed;
-        let font = if marked { strong(11.0) } else { plain(if self.boxed { 11.5 } else { 11.0 }) };
+        let font = match color {
+            Some(_) => strong(12.0),
+            None if marked => strong(11.0),
+            None => plain(if self.boxed { 11.5 } else { 11.0 }),
+        };
         let font = fit(self.ui, text, font, rect.width() - 4.0);
         let color = match (enabled, marked) {
             (false, _) => GREY,
             (_, true) => BLUE,
+            _ if color.is_some() => color.unwrap_or_default(),
             _ if self.boxed => self.ink,
             _ => Color32::BLACK,
         };
@@ -337,7 +381,17 @@ impl<'a, C> Classic<'a, C> {
     /// Поле с числом. Число уходит в программу по Enter или когда поле покинули.
     pub fn number(&mut self, name: &str, rect: Rect, value: f32, digits: usize, enabled: bool) -> Option<f32> {
         let text = format!("{:.digits$}", value + 0.0);
-        self.field(name, rect, &text, enabled).and_then(|t| t.trim().replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
+        self.field(name, rect, &text, enabled).and_then(|t| self.read(&t))
+    }
+
+    fn read(&self, text: &str) -> Option<f32> {
+        let value = if self.mmd { Some(atof(text)) } else { text.trim().replace(',', ".").parse().ok() };
+        value.filter(|v| v.is_finite())
+    }
+
+    /// Целое число поля MMD.
+    pub fn integer(&mut self, name: &str, rect: Rect, value: i32) -> Option<i32> {
+        self.field(name, rect, &value.to_string(), true).map(|t| atoi(&t))
     }
 
     /// Поле Windows с двумя стрелками. Число меняют они, клавиши вверх и вниз и колесо: по три шага на щелчок.
@@ -419,25 +473,20 @@ impl<'a, C> Classic<'a, C> {
     /// Число со знаком: «+0.5».
     pub fn signed(&mut self, name: &str, rect: Rect, value: f32) -> Option<f32> {
         let text = format!("{:+.1}", value + 0.0);
-        self.field(name, rect, &text, true).and_then(|t| t.trim().replace(',', ".").parse::<f32>().ok()).filter(|v| v.is_finite())
-    }
-
-    /// Подпись-ручка у поля: если потянуть её вбок, число меняется.
-    pub fn grip(&mut self, name: &str, rect: Rect, text: &str, color: Color32, enabled: bool) -> f32 {
-        let enabled = enabled && !self.locked;
-        let id = own(self.ui.ctx(), ("ручка", name));
-        let response = self.ui.interact(rect, id, if enabled { Sense::DRAG } else { Sense::hover() });
-        let response = if enabled { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
-        let painter = self.ui.painter();
-        painter.rect(rect, 3.0, Color32::from_gray(253), Stroke::new(1.0, Color32::from_gray(208)), StrokeKind::Inside);
-        painter.text(rect.center(), Align2::CENTER_CENTER, text, strong(12.0), color);
-        if response.dragged() { response.drag_motion().x } else { 0.0 }
+        self.field(name, rect, &text, true).and_then(|t| self.read(&t))
     }
 
     /// Целое число; пустое поле — `None` внутри.
     pub fn whole(&mut self, name: &str, rect: Rect, value: Option<u32>) -> Option<Option<u32>> {
         let text = value.map(|v| v.to_string()).unwrap_or_default();
-        self.field(name, rect, &text, true).map(|t| t.trim().parse().ok())
+        if !self.mmd {
+            return self.field(name, rect, &text, true).map(|t| t.trim().parse().ok());
+        }
+        // Границы MMD читает из полей, когда они понадобятся: набранное действует сразу.
+        let live = std::mem::replace(&mut self.live, true);
+        let typed = self.field(name, rect, &text, true);
+        self.live = live;
+        typed.map(|t| (!t.trim().is_empty()).then(|| atoi(&t).max(0) as u32))
     }
 
     /// Поле с текстом: возвращает введённое, когда ввод закончен.
@@ -472,7 +521,12 @@ impl<'a, C> Classic<'a, C> {
             let line = if self.ui.memory(|m| m.has_focus(id)) { BLUE } else { Color32::from_gray(171) };
             self.ui.painter().rect(rect, 0.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
         }
-        let kept: Option<String> = self.ui.data(|d| d.get_temp(id));
+        let mut kept: Option<String> = self.ui.data(|d| d.get_temp(id));
+        // Поле MMD, в котором ещё ничего не набрали, показывает то, что есть сейчас.
+        let untouched = self.mmd && kept.is_some() && kept == self.ui.data(|d| d.get_temp::<String>(id.with("до правки")));
+        if untouched {
+            kept = Some(value.to_owned());
+        }
         let mut text = kept.clone().unwrap_or_else(|| value.to_owned());
         let side: i8 = if self.framed {
             5
@@ -490,6 +544,11 @@ impl<'a, C> Classic<'a, C> {
             .interactive(enabled)
             .desired_width(rect.width() - 2.0 * f32::from(side))
             .min_size(rect.size() - vec2(2.0 * f32::from(side), 0.0));
+        let edit = if self.mmd {
+            edit.event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, tab: false, escape: true })
+        } else {
+            edit
+        };
         let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect.intersect(self.ui.clip_rect()));
         child.spacing_mut().interact_size.y = rect.height();
@@ -511,7 +570,9 @@ impl<'a, C> Classic<'a, C> {
             here
         });
         let whole = entered
-            || if self.jumps {
+            || if self.mmd {
+                false
+            } else if self.jumps {
                 response.gained_focus() || clicked && (response.is_pointer_button_down_on() || response.clicked())
             } else {
                 response.gained_focus() && !(self.boxed && clicked)
@@ -521,6 +582,9 @@ impl<'a, C> Classic<'a, C> {
             let end = egui::text::CCursor::new(text.chars().count());
             state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
             state.store(self.ui.ctx(), id);
+        }
+        if self.mmd && !self.live {
+            return self.mmd_field(id, &response, text, kept.is_some(), value);
         }
         if response.lost_focus() {
             self.ui.data_mut(|d| d.remove::<String>(id));
@@ -546,6 +610,62 @@ impl<'a, C> Classic<'a, C> {
             }
         }
         None
+    }
+
+    /// Поле главного окна MMD: набранное отдаёт Enter или переход в другое такое поле, даже если число прежнее.
+    /// Щёлкнули мимо полей — оно пропадает.
+    fn mmd_field(&self, id: Id, response: &Response, text: String, kept: bool, value: &str) -> Option<String> {
+        let (ctx, before) = (self.ui.ctx(), id.with("до правки"));
+        let known = |id: Id| id.with("поле MMD");
+        let pressed = ctx.input(|i| i.pointer.any_pressed());
+        ctx.data_mut(|d| {
+            d.insert_temp(known(id), true);
+            // Новый щелчок: набранное до прошлого уже не понадобится.
+            if pressed && d.get_temp::<(Id, String)>(left_field()).is_some_and(|left| left.0 == id) {
+                d.remove::<(Id, String)>(left_field());
+            }
+        });
+        if response.has_focus() {
+            ctx.data_mut(|d| {
+                d.insert_temp(under_keys(), id);
+                if !kept || !response.changed() && d.get_temp::<String>(id) == d.get_temp::<String>(before) {
+                    d.insert_temp(before, value.to_owned());
+                }
+                d.insert_temp(id, text);
+            });
+            return None;
+        }
+        if !kept {
+            return None;
+        }
+        let next = ctx.memory(|m| m.focused());
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if response.lost_focus() && next.is_none() && !enter {
+            // Поле, в которое щёлкнули, ещё может нарисоваться позже этого.
+            ctx.data_mut(|d| d.insert_temp(id, text));
+            ctx.request_repaint();
+            return None;
+        }
+        ctx.data_mut(|d| {
+            d.remove::<String>(id);
+            d.remove::<String>(before);
+        });
+        // В этом кадре ещё видно набранное.
+        ctx.request_repaint();
+        let moved = next.is_some_and(|next| ctx.data(|d| d.get_temp::<bool>(known(next))).is_some());
+        if response.lost_focus() && (enter || moved) {
+            return Some(text);
+        }
+        ctx.data_mut(|d| d.insert_temp(left_field(), (id, text)));
+        None
+    }
+
+    /// Число, которое осталось в поле MMD, когда из него ушли последним щелчком.
+    pub fn left_number(&self, name: &str) -> Option<f32> {
+        let id = own(self.ui.ctx(), ("поле", name));
+        let left = |d: &egui::util::IdTypeMap| d.get_temp::<(Id, String)>(left_field()).filter(|left| left.0 == id).map(|left| left.1);
+        let text = self.ui.data(|d| d.get_temp::<String>(id).or_else(|| left(d)))?;
+        self.read(&text)
     }
 
     /// Поставить курсор в поле и выделить в нём всё: следующая вставка заменит прежнее.
@@ -824,6 +944,8 @@ struct Hold {
     next: f64,
     /// Бегунок уже повели.
     led: bool,
+    /// Число уже менялось.
+    moved: bool,
 }
 
 /// Через сколько секунд шаг полосы прокрутки повторяется в первый раз и потом.
@@ -852,8 +974,24 @@ fn tick(painter: &egui::Painter, mark: Rect, on: bool, enabled: bool, hot: bool,
     }
 }
 
+/// Дорожка ползунка на экране.
+struct Groove {
+    /// Где ползунок в самом начале и куда он оттуда едет.
+    start: Pos2,
+    way: egui::Vec2,
+    /// Какую долю дорожки занимает половина бегунка.
+    half: f32,
+}
+
+impl Groove {
+    /// Доля дорожки под указателем; за её краями — меньше нуля и больше единицы.
+    fn share(&self, at: Pos2) -> f32 {
+        (at - self.start).dot(self.way) / self.way.length_sq()
+    }
+}
+
 impl<C> Classic<'_, C> {
-    /// Ползунок Windows. Возвращает отклик и новое значение, пока его тянут.
+    /// Ползунок, который встаёт под указатель. Возвращает отклик и новое значение, пока его тянут.
     pub fn slider(
         &mut self,
         name: &str,
@@ -864,6 +1002,57 @@ impl<C> Classic<'_, C> {
         enabled: bool,
     ) -> (Response, Option<f32>) {
         let enabled = enabled && !self.locked;
+        let (response, groove) = self.groove(name, rect, value, (low, high), ticks, enabled);
+        let moved = (enabled && (response.dragged() || response.clicked()))
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .map(|p| low + (high - low) * groove.share(p).clamp(0.0, 1.0));
+        (response, moved)
+    }
+
+    /// Ползунок Windows с целыми делениями. Щелчок по дорожке сдвигает его на пятую часть к указателю, и если
+    /// держать кнопку, шаг повторяется; взятый бегунок едет за мышью, не прыгая под неё серединой.
+    pub fn trackbar(&mut self, name: &str, rect: Rect, value: i32, (low, high): (i32, i32), ticks: usize, enabled: bool) -> Option<i32> {
+        let enabled = enabled && !self.locked;
+        let (response, groove) = self.groove(name, rect, value as f32, (low as f32, high as f32), ticks, enabled);
+        self.begun = false;
+        let id = response.id;
+        let Some(at) = response.interact_pointer_pos().filter(|_| enabled && response.is_pointer_button_down_on()) else {
+            self.ui.data_mut(|d| d.remove::<Hold>(id));
+            return None;
+        };
+        let now = value.clamp(low, high);
+        let (at, spot) = (groove.share(at), (now - low) as f32 / (high - low) as f32);
+        let (pressed, time) = self.ui.input(|i| (i.pointer.primary_pressed(), i.time));
+        let part = match at - spot {
+            off if off.abs() <= groove.half => Part::Thumb { from: at, grab: off },
+            off => Part::Track(off.signum()),
+        };
+        let mut held =
+            if pressed { Hold { part, next: time, led: false, moved: false } } else { self.ui.data(|d| d.get_temp::<Hold>(id))? };
+        let wanted = match held.part {
+            Part::Thumb { from, grab } => {
+                held.led |= at != from;
+                held.led.then(|| low + ((at - grab).clamp(0.0, 1.0) * (high - low) as f32).round() as i32)
+            }
+            Part::Arrow(sign) | Part::Track(sign) => {
+                let due = time >= held.next;
+                if due {
+                    held.next = time + if pressed { REPEAT.0 } else { REPEAT.1 };
+                }
+                self.ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((held.next - time).max(0.0)));
+                (due && part == held.part).then(|| (now + sign as i32 * ((high - low) / 5)).clamp(low, high))
+            }
+        };
+        let moved = wanted.filter(|v| *v != now);
+        self.begun = moved.is_some() && !held.moved;
+        held.moved |= moved.is_some();
+        self.ui.data_mut(|d| d.insert_temp(id, held));
+        moved
+    }
+
+    /// Нарисовать ползунок.
+    fn groove(&mut self, name: &str, rect: Rect, value: f32, (low, high): (f32, f32), ticks: usize, enabled: bool) -> (Response, Groove) {
         let id = own(self.ui.ctx(), ("ползунок", name));
         let upright = rect.height() > rect.width();
         let response = self.ui.interact(rect, id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
@@ -912,12 +1101,8 @@ impl<C> Classic<'_, C> {
             let shape = vec![pos2(l, top), pos2(r, top), pos2(r, neck), pos2(c.x, top + tall), pos2(l, neck)];
             painter.add(Shape::convex_polygon(shape, fill, Stroke::NONE));
         }
-        let moved = (enabled && (response.dragged() || response.clicked()))
-            .then(|| response.interact_pointer_pos())
-            .flatten()
-            .map(|p| if upright { (rect.bottom() - 10.0 - p.y) / length } else { (p.x - rect.left() - inset) / length })
-            .map(|t| low + (high - low) * t.clamp(0.0, 1.0));
-        (response, moved)
+        let start = spot(0.0);
+        (response, Groove { start, way: spot(1.0) - start, half: if upright { 4.0 } else { wide } / length })
     }
 
     /// Полоса прокрутки Windows: `span` — видно, `total` — всего. Возвращает новое начало. Стрелка сдвигает
@@ -959,7 +1144,7 @@ impl<C> Classic<'_, C> {
             _ if at >= start + thumb => Part::Track(1.0),
             _ => Part::Thumb { from: at, grab: at - start },
         };
-        let held = if pressed { Hold { part, next: now, led: false } } else { self.ui.data(|d| d.get_temp::<Hold>(id))? };
+        let held = if pressed { Hold { part, next: now, led: false, moved: false } } else { self.ui.data(|d| d.get_temp::<Hold>(id))? };
         let (mut next, mut led) = (held.next, held.led);
         let moved = match held.part {
             // Пока бегунок только взяли, он стоит.

@@ -11,7 +11,7 @@ const KNEE_NAMES: [&str; 2] = ["左ひざ", "右ひざ"];
 const KNEE_LIMIT: IkLimit = IkLimit { lower: [-std::f32::consts::PI, 0.0, 0.0], upper: [-0.5 * std::f32::consts::PI / 180.0, 0.0, 0.0] };
 
 /// Виды костей PMD.
-mod kind {
+pub mod kind {
     pub const ROTATE_MOVE: u8 = 1;
     pub const IK: u8 = 2;
     pub const INHERIT_ROTATION: u8 = 5;

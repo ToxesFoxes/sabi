@@ -98,9 +98,11 @@ impl<'a> Sheet<'a> {
         self.c.radio(at.x, at.y, place.width(), text, on, true) && !on
     }
 
-    pub fn slider(&mut self, name: &str, [x, y, w]: [f32; 3], value: f32, ends: (f32, f32)) -> Option<f32> {
+    /// Ползунок с сотней делений на единицу.
+    pub fn slider(&mut self, name: &str, [x, y, w]: [f32; 3], value: f32, (low, high): (i32, i32)) -> Option<f32> {
         let place = Rect::from_min_size(self.at(x, y, w, 0.0).min, vec2(w * UNIT.x, 20.0));
-        self.c.slider(name, place, value, ends, 3, true).1
+        let moved = self.c.trackbar(name, place, crate::legacy::hundredths(value), (low * 100, high * 100), 3, true);
+        moved.map(|v| v as f32 / 100.0)
     }
 
     /// Рамка с подписью в верхней кромке.
@@ -479,8 +481,8 @@ fn multiply(s: &mut Sheet, parts: &mut [(f32, f32)], place: &str) {
 fn level(ui: &mut Ui, name: &str, value: &mut f32) {
     let mut s = Sheet::new(ui, 135.0, 40.0).japanese(&[([112.0, 14.0], [112.0, 14.0, 18.0, 0.0])]);
     s.text(3.0, 3.0, 100.0, name);
-    if let Some(v) = s.slider(&format!("{name}, {}", t!("ползунок")), [0.0, 14.0, 110.0], *value, (0.0, 2.0)) {
-        *value = (v * 100.0).round() / 100.0;
+    if let Some(v) = s.slider(&format!("{name}, {}", t!("ползунок")), [0.0, 14.0, 110.0], *value, (0, 2)) {
+        *value = v;
     }
     // Ползунок кончается на двух, а набрать MMD даёт любое число.
     if let Some(v) = s.number(name, 112.0, 14.0, 20.0, *value, 2) {
@@ -575,8 +577,8 @@ fn gravity(app: &mut App, ui: &mut Ui) -> bool {
         let (y, name) = (25.0 + 14.0 * i as f32, t!("направление {}", axis));
         let label = if japanese() { ["向き x", "y", "z"][i] } else { [name.as_str(), "Y", "Z"][i] };
         s.text(if i == 0 { 5.0 } else { 23.0 }, y + 2.0, if i == 0 { 25.0 } else { 8.0 }, label);
-        if let Some(v) = s.slider(&format!("{name}…"), [31.0, y + 0.5, 97.0], g.direction[i], (-1.0, 1.0)) {
-            g.direction[i] = (v * 100.0).round() / 100.0;
+        if let Some(v) = s.slider(&format!("{name}…"), [31.0, y + 0.5, 97.0], g.direction[i], (-1, 1)) {
+            g.direction[i] = v;
         }
         if let Some(v) = s.number(&name, 128.0, y, 21.0, g.direction[i], 2) {
             g.direction[i] = v.clamp(-1.0, 1.0);

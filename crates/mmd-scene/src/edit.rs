@@ -6,9 +6,11 @@ use glam::{Mat4, Quat, Vec3};
 use pmx_anim::Pose;
 
 use crate::asset::Panel;
-use crate::project::{BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LightValue, PlaceValue, ShadowValue, ShowValue};
+use crate::project::{
+    BoneRef, BoneValue, CameraValue, Curve, GravityValue, Id, LINEAR, LightValue, NO_BONE, PlaceValue, ShadowValue, ShowValue,
+};
 use crate::studio::{Studio, Target};
-use crate::track::{Key, Lane};
+use crate::track::{Key, Lane, Track};
 
 /// Строка шкалы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -77,6 +79,48 @@ pub fn mirrored_name(name: &str) -> String {
 
 fn mirror(position: Vec3, rotation: Quat) -> (Vec3, Quat) {
     (Vec3::new(-position.x, position.y, position.z), Quat::from_xyzw(rotation.x, -rotation.y, -rotation.z, rotation.w))
+}
+
+/// «auto» MMD: сгладить место кости по соседним ключам, по каждой оси отдельно. Если кость идёт через ключ
+/// дальше в ту же сторону, она проходит его не замедляясь, а где поворачивает назад или стоит — плавно
+/// останавливается. Поворот и ось, по которой кость с прошлого ключа не сдвинулась, прямые.
+fn smooth_key(track: &mut Track<BoneValue>, frame: u32) {
+    let value = |frame: Option<u32>| Some((frame?, track.get(frame?)?.value));
+    let Some((_, mut here)) = value(Some(frame)) else { return };
+    let (mut before, mut after) = (value(track.before(frame)), value(track.after(frame)));
+    let older = before.and_then(|(f, _)| value(track.before(f)));
+    // Конец кривой, которая приходит к ключу, и начало той, что из него выходит.
+    let joint = |through: bool| if through { ([87, 87], [40, 40]) } else { ([64, 127], [64, 0]) };
+    here.curves = [LINEAR; 4];
+    if let Some((_, from)) = &mut before {
+        for axis in 0..3 {
+            let step = here.position[axis] - from.position[axis];
+            if here.position[axis] == from.position[axis] {
+                continue;
+            }
+            let (end, start) = joint(older.is_some_and(|(_, v)| (from.position[axis] - v.position[axis]) * step > 0.0));
+            if older.is_some() {
+                from.curves[axis][2..].copy_from_slice(&end);
+            }
+            here.curves[axis][..2].copy_from_slice(&start);
+            let (end, start) = joint(after.is_some_and(|(_, v)| (v.position[axis] - here.position[axis]) * step > 0.0));
+            here.curves[axis][2..].copy_from_slice(&end);
+            if let Some((_, to)) = &mut after {
+                to.curves[axis][..2].copy_from_slice(&start);
+            }
+        }
+    }
+    for (frame, value) in [before, Some((frame, here)), after].into_iter().flatten() {
+        track.set(frame, value);
+    }
+}
+
+/// Убрать ключ кости при «auto»: следующий за ним, а без него прошлый, сглаживается заново.
+fn remove_smoothly(track: &mut Track<BoneValue>, frame: u32) {
+    track.remove(frame);
+    if let Some(next) = track.after(frame).or(track.before(frame)) {
+        smooth_key(track, next);
+    }
 }
 
 /// Последний кадр, до которого можно растянуть движение: номера кадров в файлах MMD со знаком.
@@ -167,6 +211,14 @@ impl Studio {
     }
 
     pub fn delete_selected_keys(&mut self) {
+        if self.smooth
+            && let Some(m) = self.model_mut()
+        {
+            for track in &mut m.bones {
+                let gone: Vec<u32> = track.selected().map(|(f, _)| f).collect();
+                gone.into_iter().for_each(|f| remove_smoothly(track, f));
+            }
+        }
         self.lanes_mut().into_iter().for_each(|(_, lane)| lane.delete_selected());
         self.refresh();
     }
@@ -255,9 +307,10 @@ impl Studio {
                     }
                 }
                 Value::Bone(_, value) => {
-                    if let Some(m) = self.model_mut() {
-                        let bone = m.active;
-                        m.bones[bone].insert(frame, Key { value, selected: true });
+                    if let Some(m) = self.model_mut()
+                        && let Some(track) = m.bones.get_mut(m.active)
+                    {
+                        track.insert(frame, Key { value, selected: true });
                     }
                 }
                 _ => {}
@@ -323,13 +376,20 @@ impl Studio {
 
     /// Записать выбранные кости ключами текущего кадра. `curves` — кривые для новых ключей.
     pub fn register_bones(&mut self, curves: Option<[Curve; 4]>) {
-        let frame = self.at();
+        let (frame, smooth) = (self.at(), self.smooth);
+        let physics_off = self.classic.then_some(!self.physics_button);
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
+                if let Some(off) = physics_off.filter(|_| m.asset.physical[bone]) {
+                    m.now.bones[bone].physics_off = off;
+                }
                 let mut value = m.now.bones[bone];
-                value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([crate::project::LINEAR; 4], |k| k.value.curves));
+                value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([LINEAR; 4], |k| k.value.curves));
                 m.bones[bone].set(frame, value);
+                if smooth {
+                    smooth_key(&mut m.bones[bone], frame);
+                }
                 m.now.changed[bone] = false;
             }
         }
@@ -363,7 +423,9 @@ impl Studio {
     pub fn register_camera(&mut self, curves: Option<[Curve; 6]>) {
         let frame = self.at();
         let mut value = self.project.camera_now;
-        value.curves = curves.unwrap_or_else(|| self.project.camera.get(frame).map_or([crate::project::LINEAR; 6], |k| k.value.curves));
+        // «auto» MMD у камеры не сглаживает, а выпрямляет.
+        let old = self.project.camera.get(frame).filter(|_| !self.smooth);
+        value.curves = curves.unwrap_or_else(|| old.map_or([LINEAR; 6], |k| k.value.curves));
         self.project.camera.set(frame, value);
         self.stage_rows = vec![Channel::Camera];
         self.choose_new(|c| c == Channel::Camera);
@@ -467,7 +529,35 @@ impl Studio {
 
     /// Вернуть выбранные кости в исходное положение.
     pub fn reset_bones(&mut self) {
+        if self.classic {
+            return self.reset_bones_classic();
+        }
         self.change_bones(|now| (now.position, now.rotation) = (Vec3::ZERO, Quat::IDENTITY));
+    }
+
+    /// То же по правилам MMD: у первой кости остаются X и Z, а кости без родителя встают туда, куда их
+    /// привела бы первая. Незаписанными считаются только те, что и правда сдвинулись, и не первая.
+    fn reset_bones_classic(&mut self) {
+        let Some(m) = self.model_mut() else { return };
+        let asset = m.asset.clone();
+        for (bone, source) in asset.pmx.bones.iter().enumerate().filter(|(b, _)| m.selected[*b]) {
+            if bone == 0 {
+                (m.now.bones[0].position.y, m.now.bones[0].rotation) = (0.0, Quat::IDENTITY);
+                continue;
+            }
+            let root = m.now.bones[0];
+            let to = if source.parent < 0 {
+                let origin = Vec3::from(source.position);
+                (root.rotation * origin - origin + root.position, root.rotation)
+            } else {
+                (Vec3::ZERO, Quat::IDENTITY)
+            };
+            let now = &mut m.now.bones[bone];
+            if (now.position, now.rotation) != to {
+                (now.position, now.rotation) = to;
+                m.now.changed[bone] = true;
+            }
+        }
     }
 
     /// Изменить выбранные кости.
@@ -493,7 +583,12 @@ impl Studio {
 
     pub fn paste_pose(&mut self, reversed: bool) {
         let Some(clip) = self.pose.clone() else { return };
+        let classic = self.classic;
         if let Some(m) = self.model_mut() {
+            // В MMD выбранными остаются те кости, что получили позу.
+            if classic {
+                m.selected.fill(false);
+            }
             for (mut name, mut position, mut rotation) in clip.bones {
                 if reversed {
                     name = mirrored_name(&name);
@@ -502,6 +597,9 @@ impl Studio {
                 if let Some(bone) = m.asset.bone(&name) {
                     (m.now.bones[bone].position, m.now.bones[bone].rotation) = (position, rotation);
                     m.now.changed[bone] = true;
+                    if classic {
+                        (m.selected[bone], m.active) = (true, bone);
+                    }
                 }
             }
         }
@@ -562,6 +660,11 @@ impl Studio {
     pub fn select_unregistered(&mut self) {
         let changed = self.model().map(|m| m.now.changed.clone()).unwrap_or_default();
         self.select_bones(|b| changed[b], false);
+        if self.classic
+            && let Some(m) = self.model_mut()
+        {
+            m.active = NO_BONE;
+        }
     }
 
     /// Привязать кость к чужой так, чтобы она осталась на месте.
@@ -652,6 +755,20 @@ impl Studio {
     /// Вставить (`by` = 1) или убрать (`by` = −1) кадр у этих строк.
     pub fn shift_frames(&mut self, kind: RangeKind, by: i32) {
         let (at, wanted) = (self.at(), self.wanted(kind));
+        // Кости, у которых ключ кадра 1 ложится на нулевой: при «auto» сглаживается ключ за ними.
+        let mut landed = Vec::new();
+        if self.smooth
+            && by < 0
+            && let Some(m) = self.model_mut()
+        {
+            for (bone, track) in m.bones.iter_mut().enumerate().filter(|(b, _)| wanted(Channel::Bone(*b))) {
+                if at == 0 && track.get(1).is_some() {
+                    landed.push(bone);
+                } else if at > 0 && track.get(at).is_some() {
+                    remove_smoothly(track, at);
+                }
+            }
+        }
         for (_, lane) in self.lanes_mut().into_iter().filter(|(c, _)| wanted(*c)) {
             lane.shift(&|f, _| {
                 if by > 0 {
@@ -662,6 +779,12 @@ impl Studio {
                     Some(if f > at { f - 1 } else { f })
                 }
             });
+        }
+        if let Some(m) = self.model_mut() {
+            for bone in landed {
+                let track = &mut m.bones[bone];
+                smooth_key(track, track.after(0).unwrap_or(0));
+            }
         }
         self.refresh();
     }

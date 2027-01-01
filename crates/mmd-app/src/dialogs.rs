@@ -1078,8 +1078,8 @@ pub fn subject(app: &App) -> String {
             format!("{}{own}", t!("камера свет аксессуары"))
         }
         Some(m) => {
-            let bone = m.asset.pmx.bones.get(m.active).map_or("", |b| shown(&b.name, &b.name_en));
-            format!("{} : {bone}", shown(&m.name, &m.name_en))
+            let model = shown(&m.name, &m.name_en);
+            m.asset.pmx.bones.get(m.active).map_or_else(|| model.to_owned(), |b| format!("{model} : {}", shown(&b.name, &b.name_en)))
         }
     }
 }
