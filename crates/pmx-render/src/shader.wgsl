@@ -26,6 +26,9 @@ struct Globals {
     shade: vec4<f32>,
     // xy — половина точки карты теней, растянутая размытием; z — вид собственной тени MMD, 0 — ровная карта.
     soft: vec4<f32>,
+    // Прежний вид: x — цвет всей грани берётся у первой её вершины, y — освещение «DirectX», z — toon «Тип 2»,
+    // w — во сколько раз контур толще обычного.
+    old: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -110,9 +113,31 @@ struct MeshOut {
     @location(3) world: vec3<f32>,
     @location(4) uv1: vec4<f32>,
     // Цвета аксессуара на свету и в тени: MMD считает их по вершинам, а не по точкам.
+    // В прежнем виде в первом из них цвет вершины, а ниже он же, один на всю грань.
     @location(5) bright: vec3<f32>,
     @location(6) gloss: vec3<f32>,
+    @location(7) @interpolate(flat, first) facet: vec3<f32>,
 };
+
+// Цвет вершины по формулам PMX Editor: свет и блик складываются здесь же, а обрезает их уже точка экрана.
+// `specular.a` — степень блика.
+fn old_color(at: vec3<f32>, n: vec3<f32>, ambient: vec3<f32>, diffuse: vec3<f32>, specular: vec4<f32>) -> vec3<f32> {
+    let light = g.light_color.rgb;
+    let straight = max(dot(n, -g.light_dir.xyz), 0.0);
+    let near = dot(n, normalize(normalize(g.camera_pos.xyz - at) - g.light_dir.xyz));
+    var gloss = 0.0;
+    if straight > 0.0 && near > 0.0 {
+        gloss = straight * pow(near, specular.a);
+    }
+    if g.old.y > 0.5 {
+        return 2.0 * (0.5 * straight * light + ambient) * diffuse * g.ambient.rgb + 0.25 * gloss * (specular.rgb + light) + 0.07;
+    }
+    return (ambient + diffuse * light) * g.ambient.rgb + 1.4 * gloss * specular.rgb * light + 0.07;
+}
+
+fn unit(v: vec3<f32>) -> vec3<f32> {
+    return v / max(length(v), 1e-6);
+}
 
 fn mesh_vertex(in: MeshIn) -> MeshOut {
     var out: MeshOut;
@@ -125,7 +150,12 @@ fn mesh_vertex(in: MeshIn) -> MeshOut {
     out.uv1 = in.uv1;
     out.bright = vec3<f32>(0.0);
     out.gloss = vec3<f32>(0.0);
-    if m.more.y > 0.5 {
+    out.facet = vec3<f32>(0.0);
+    if g.extra.w > 0.5 {
+        out.normal = unit(in.normal);
+        out.bright = old_color(in.position, out.normal, m.ambient.rgb, m.diffuse.rgb, m.specular);
+        out.facet = out.bright;
+    } else if m.more.y > 0.5 {
         // Со всех сторон — цвет света за вычетом 77/256, остальное — белым по углу к свету. Числа сняты с оригинала.
         let n = normalize(in.normal);
         let straight = max(dot(n, -g.light_dir.xyz), 0.0);
@@ -189,8 +219,9 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let open = lit(in.world);
     let accessory = m.more.y > 0.5;
     let shine = select(light, light - 77.0 / 256.0, accessory);
-    // У PMX Editor окружающий свет множит всё, а сверху ложится постоянная добавка (снята с его кадров).
-    let base = select(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, g.ambient.rgb * (m.ambient.rgb + m.diffuse.rgb * light) + 18.0 / 255.0, g.extra.w > 0.5);
+    // У PMX Editor цвет посчитан по вершинам вместе с бликом.
+    let classic = g.extra.w > 0.5;
+    let base = select(m.ambient.rgb * g.ambient.rgb + m.diffuse.rgb * shine, select(in.bright, in.facet, g.old.x > 0.5), classic);
     var color = vec4<f32>(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)), m.diffuse.a);
     if accessory {
         color = vec4<f32>(mix(color.rgb, in.bright, open), color.a);
@@ -216,27 +247,30 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
 
     let old_shade = g.shade.z > 0.5 && m.ambient.a > 0.5 && !accessory;
     // С собственной тенью MMD не читает toon по точкам, а переходит к его нижнему цвету: и в тени, и на отвёрнутом от света.
-    let to_light = -g.light_dir.xyz * select(1.0, g.ambient.w, g.extra.w > 0.5);
-    let facing = dot(n, to_light);
+    let to_light = -g.light_dir.xyz * select(1.0, g.ambient.w, classic);
+    let facing = dot(select(n, in.normal, classic), to_light);
     // Материал, который чужую тень не принимает, рисуется так же — просто на него ничего не падает.
     let shadowed = g.extra.x > 0.5 && m.more.z > 0.5 && !accessory;
     let reached = select(open, min(clamp(facing * 3.0, 0.0, 1.0), open), shadowed);
-    let ramp = textureSample(t_toon, s_clamp, vec2<f32>(0.0, select(0.5 - facing * 0.5, 1.0, shadowed))).rgb;
+    let slope = 0.5 - facing * 0.5;
+    let down = select(slope, slope * slope, classic && g.old.z > 0.5);
+    let ramp = textureSample(t_toon, s_clamp, vec2<f32>(select(0.0, in.uv.x, classic), select(down, 1.0, shadowed))).rgb;
     let toon = mix(tinted(ramp, m.toon_mul, m.toon_add, 1.0), vec3<f32>(1.0), select(0.0, reached, shadowed));
     let tooned = select(m.params.w, 0.0, fract(g.normal_color.w * 0.5) > 0.25);
     if old_shade {
-        // Сила тени и её вид измерены по кадрам PMX Editor: без toon она вычитается, с ним — множит.
-        let dark = g.shade.x * (1.0 - textureSampleLevel(t_mask, s_mask, (in.clip.xy - 0.5 - 0.5 * g.shade.w) / g.viewport.xy, 0.0).r);
+        // Чем ярче свет, тем темнее тень. Без toon она убавляет яркость, не трогая оттенка, с ним — ведёт к его нижнему цвету.
+        let gray = vec3<f32>(0.299, 0.587, 0.114);
+        let dark = g.shade.x * dot(light, gray) * (1.0 - textureSampleLevel(t_mask, s_mask, (in.clip.xy - 0.5 - 0.5 * g.shade.w) / g.viewport.xy, 0.0).r);
         let bottom = tinted(textureSampleLevel(t_toon, s_clamp, vec2<f32>(0.0, 1.0), 0.0).rgb, m.toon_mul, m.toon_add, 1.0);
-        let painted = max(vec3<f32>(1.0) + 2.0 * dark * (bottom - vec3<f32>(1.0)), vec3<f32>(0.0));
-        color = vec4<f32>(max(mix(color.rgb - 75.0 / 255.0 * dark, color.rgb * painted, tooned), vec3<f32>(0.0)), color.a);
+        let painted = mix(color.rgb, color.rgb * bottom, 4.0 * dark);
+        color = vec4<f32>(max(mix(color.rgb - dot(color.rgb, gray) * dark, painted, tooned), vec3<f32>(0.0)), color.a);
     } else {
         color = vec4<f32>(color.rgb * mix(vec3<f32>(1.0), toon, tooned), color.a);
     }
 
     if accessory {
         color = vec4<f32>(color.rgb + in.gloss * open, color.a);
-    } else if m.specular.a > 0.0 {
+    } else if m.specular.a > 0.0 && !classic {
         let to_eye = normalize(g.camera_pos.xyz - in.world);
         let half_vec = normalize(to_eye - g.light_dir.xyz);
         let s = pow(max(dot(half_vec, n), 0.0), m.specular.a);
@@ -250,8 +284,13 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
 }
 
 // Контур: оболочка, раздутая вдоль нормали на постоянную толщину в пикселях.
+// У PMX Editor толщина своя в пространстве и растёт с корнем расстояния: вблизи контур на экране толще.
 @vertex
 fn vs_edge(in: MeshIn) -> @builtin(position) vec4<f32> {
+    if g.extra.w > 0.5 {
+        let size = m.params.x * in.edge_scale * g.old.w * 0.015 * sqrt(0.1 * distance(g.camera_pos.xyz, in.position));
+        return g.view_proj * vec4<f32>(in.position + in.normal * size, 1.0);
+    }
     var clip = g.view_proj * vec4<f32>(in.position, 1.0);
     let n_clip = (g.view_proj * vec4<f32>(in.normal, 0.0)).xy;
     let n_screen = n_clip * g.viewport.xy;
@@ -331,6 +370,11 @@ fn vs_wire(in: MeshIn) -> LineOut {
     let clip = g.view_proj * vec4<f32>(in.position, 1.0);
     out.clip = vec4<f32>(clip.xy, clip.z - lift * clip.w, clip.w);
     out.color = g.wire_color;
+    if g.extra.w > 0.5 {
+        // PMX Editor рисует рёбра материалом такого цвета: свет падает и на них.
+        let lit = old_color(in.position, unit(in.normal), g.wire_color.rgb, g.wire_color.rgb, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        out.color = vec4<f32>(lit, g.wire_color.a);
+    }
     return out;
 }
 
@@ -561,11 +605,17 @@ fn vs_bone_beam(in: BoneIn, @builtin(vertex_index) corner: u32) -> BoneOut {
     out.rim = in.rim;
     var a = g.view_proj * vec4<f32>(in.head, 1.0);
     var b = g.view_proj * vec4<f32>(in.tail, 1.0);
-    if a.z <= 0.0 && b.z <= 0.0 {
+    if a.z <= 0.0 && b.z <= 0.0 && g.extra.w < 0.5 {
         return out;
     }
-    // Конец за спиной камеры подтягивается к ближней плоскости.
-    if a.z <= 0.0 {
+    if g.extra.w > 0.5 {
+        // PMX Editor не рисует луч, если начало вне глубины кадра или хвост между глазом и ближней плоскостью.
+        // Хвост за спиной он проецирует как есть, на другую сторону экрана.
+        if a.z < 0.0 || a.z > a.w || b.z / b.w < 0.0 {
+            return out;
+        }
+    } else if a.z <= 0.0 {
+        // Конец за спиной камеры подтягивается к ближней плоскости.
         a = mix(a, b, a.z / (a.z - b.z) + 0.0001);
     } else if b.z <= 0.0 {
         b = mix(b, a, b.z / (b.z - a.z) + 0.0001);

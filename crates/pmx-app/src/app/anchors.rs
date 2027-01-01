@@ -364,14 +364,18 @@ fn each(items: &'static [Item], visit: &mut dyn FnMut(&'static str, Act)) {
 }
 
 pub(super) fn mode_color(mode: Mode) -> [f32; 3] {
-    let [r, g, b] = match mode {
-        Mode::Bdef1 => [200, 255, 100],
-        Mode::Bdef2 => [38, 153, 255],
-        Mode::Bdef4 => [50, 130, 122],
-        Mode::Sdef => [157, 122, 255],
-        Mode::Qdef => [255, 128, 128],
-    };
-    [r, g, b].map(|v: u8| f32::from(v) / 255.0)
+    shade(match mode {
+        Mode::Bdef1 => 6,
+        Mode::Bdef2 => 7,
+        Mode::Bdef4 => 8,
+        Mode::Sdef => 9,
+        Mode::Qdef => 10,
+    })
+}
+
+/// Цвет анкеров по номеру строки файла `Anchor.txt`.
+pub(super) fn shade(row: usize) -> [f32; 3] {
+    super::form::kinds::colors().anchors[row].map(|v| f32::from(v) / 255.0)
 }
 
 fn volume(anchor: &Anchor) -> Volume<'_> {
@@ -1305,18 +1309,17 @@ impl App {
             return;
         }
         let mut out = Volumes::default();
-        const RED: [f32; 3] = [1.0, 0.0, 0.0];
         for (n, anchor) in now.list.iter().enumerate().filter(|(_, a)| a.visible) {
             let on = now.chosen.range((n, 0)..=(n, usize::MAX)).next().is_some();
             let [r, g, b] = anchor.color;
-            let alpha = if on { 153.0 } else { 77.0 } / 255.0;
-            out.add(volume(anchor), [r, g, b, alpha], if on { RED } else { mode_color(anchor.mode) });
+            let [alpha, ..] = shade(if on { 2 } else { 1 });
+            out.add(volume(anchor), [r, g, b, alpha], if on { shade(5) } else { mode_color(anchor.mode) });
             if !now.dots || anchor.fixed || anchor.reflected {
                 continue;
             }
             for (k, point) in anchor.points[..anchor.free_points()].iter().enumerate() {
-                let dark = [0.0, 120.0 / 255.0, 120.0 / 255.0];
-                out.point(*point, if now.chosen.contains(&(n, k)) { RED } else { dark }, 10.0);
+                let size = shade(0)[0] * 255.0;
+                out.point(*point, shade(if now.chosen.contains(&(n, k)) { 4 } else { 3 }), size);
             }
         }
         self.renderer.set_volumes(&self.gpu.device, &mut model.gpu, &out);

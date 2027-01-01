@@ -846,7 +846,7 @@ impl App {
         let (model, show_bones) = (launch.model.clone(), launch.show_bones);
         let mut app = Self::blank(gpu, launch, settings);
         if app.legacy() {
-            app.enter_look();
+            app.open_look();
             app.show_bones |= show_bones;
         }
         // Знакомство — один раз и только в настоящем окне: без файла настроек запомнить ответ негде.

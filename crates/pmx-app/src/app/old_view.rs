@@ -97,6 +97,10 @@ pub(super) struct OldView {
     /// Какие границы видов тянут: ту, что левее и правее, и ту, что выше и ниже.
     crossing: [bool; 2],
     pub mipmaps: bool,
+    /// Окошко о смене Mip-текстур на экране: сколько кадров. Сама смена — после него.
+    pub mip_wait: Option<u8>,
+    /// Границы глубины боковых видов, пока «Диапазон Z» меняет их только у главного.
+    pub side_depth: Option<[f32; 2]>,
     camera_drag: Option<CameraDeed>,
     press: Option<Press>,
     /// Мышь: где была в прошлом кадре и куда её переставили.
@@ -128,6 +132,8 @@ impl Default for OldView {
             keep_bones: false,
             crossing: [false; 2],
             mipmaps: false,
+            mip_wait: None,
+            side_depth: None,
             camera_drag: None,
             press: None,
             last: None,
@@ -196,6 +202,23 @@ pub(super) fn plane(pane: usize) -> Plane {
 }
 
 impl App {
+    /// То же у главного окна: прежний вид начинает с сохранённого показа, как PMX Editor с файла `_PmxView.vdt`.
+    pub(super) fn open_look(&mut self) {
+        self.enter_look();
+        if !self.legacy() {
+            (self.show_grid, self.show_edges) = (self.settings.show_grid, self.settings.show_edges);
+            return;
+        }
+        self.dim_light();
+        self.settings.old_display = crate::settings::Display::classic();
+        if let Some(saved) = self.settings.old_show.clone() {
+            self.put_show(saved);
+        } else if let Some(text) = self.shipped_look() {
+            self.put_look(&text);
+        }
+        self.place_sides();
+    }
+
     /// Перейти к камере и показу, с которых начинал выбранный вид программы.
     pub(super) fn enter_look(&mut self) {
         let legacy = self.legacy();
@@ -203,6 +226,7 @@ impl App {
         self.side_cameras = view::side_cameras();
         if legacy {
             self.place_sides();
+            (self.show_grid, self.show_edges) = (true, true);
         }
         (self.show_bones, self.show_bodies, self.show_joints) = (legacy, false, false);
         self.frame_model = !legacy && self.model.is_some();
@@ -400,7 +424,22 @@ impl App {
     /// Без перспективы или с ней.
     pub(super) fn toggle_flat(&mut self) {
         let flat = !self.camera.is_flat();
-        if self.legacy() { self.camera.set_flat_classic(flat, self.settings.show().fov) } else { self.camera.set_flat(flat) }
+        if self.legacy() { self.set_old_flat(flat) } else { self.camera.set_flat(flat) }
+    }
+
+    /// То же в прежнем виде: с «Диапазон Z» дальняя граница главного вида без перспективы в сто раз ближе.
+    pub(super) fn set_old_flat(&mut self, flat: bool) {
+        let show = self.settings.show_mut();
+        if flat != self.camera.is_flat() && show.old.auto_depth {
+            self.old.side_depth.get_or_insert(show.old.depth);
+            show.old.depth[1] *= if flat { 0.01 } else { 100.0 };
+        }
+        self.camera.set_flat_classic(flat, show.fov);
+    }
+
+    /// Границы глубины вида с этим номером.
+    pub(super) fn old_depth(&self, pane: usize) -> [f32; 2] {
+        self.old.side_depth.filter(|_| pane > 0).unwrap_or(self.settings.show().old.depth)
     }
 
     /// Показать модель целиком; прежний вид возвращает исходную камеру.
@@ -940,11 +979,13 @@ impl App {
             None => show.old.none_color,
         };
         let seen: Vec<usize> = (0..positions.len()).filter(|i| shown(*i)).collect();
+        // Набрать можно любой размер, а рисует Direct3D от одной точки.
+        let dot_size = show.dot_size.clamp(1.0, 8192.0);
         let chosen = |i: usize| model.vertex_selection.get(i).copied().unwrap_or(false);
         let painting = key.painting && show.old.weight_colors;
         if painting && show.marks {
             // Под кистью весов выбор виден каймой вокруг цвета веса.
-            let size = show.dot_size + 2.0;
+            let size = dot_size + 2.0;
             dots.extend(seen.iter().filter(|i| chosen(**i)).map(|i| PointInstance {
                 position: positions[*i],
                 size,
@@ -961,7 +1002,7 @@ impl App {
             } else {
                 continue;
             };
-            dots.push(PointInstance { position: positions[i], size: show.dot_size, color: paint(color) });
+            dots.push(PointInstance { position: positions[i], size: dot_size, color: paint(color) });
         }
         if show.normals || show.old.chosen_normals {
             for i in seen {
@@ -986,7 +1027,7 @@ impl App {
         if self.legacy() && self.settings.show().old.weighted_only {
             let bones = model.selection.bone.all();
             for (shown, vertex) in shown.iter_mut().zip(&model.doc.pmx().vertices) {
-                *shown &= bones.iter().any(|b| pmx_doc::weights::weight_of(&vertex.skinning, *b as i32) > 0.0);
+                *shown &= bones.iter().any(|b| pmx_doc::weights::bound(&vertex.skinning, *b as i32).is_some());
             }
         }
         shown
@@ -1159,9 +1200,7 @@ impl App {
         let gray = egui::Stroke::new(1.0, Color32::from_gray(127));
         match (self.view.tool, &self.old.press, pointer) {
             (SelectTool::Circle | SelectTool::Ring, _, Some(at)) if !self.builder.on => {
-                painter.circle_stroke(at, self.view.radius, red);
-                painter.line_segment([at - egui::vec2(3.0, 0.0), at + egui::vec2(3.0, 0.0)], red);
-                painter.line_segment([at - egui::vec2(0.0, 3.0), at + egui::vec2(0.0, 3.0)], red);
+                circle_mark(painter, at, self.view.radius);
             }
             (SelectTool::Rect, Some(Press::Select { from, path }), Some(at)) if path.len() > 1 => {
                 painter.rect_stroke(egui::Rect::from_two_pos(*from, at), 0.0, gray, egui::StrokeKind::Inside);
@@ -1291,7 +1330,12 @@ impl App {
             faces: show.old.faces,
             uv: show.old.mode == OldMode::Uv,
             colored_wire: show.old.mode == OldMode::Wire,
-            no_toon: !show.old.shaded || show.old.toon == 0,
+            facing_wire: show.old.mode != OldMode::EdgeWire,
+            no_toon: show.old.toon == 0,
+            steep_toon: show.old.toon == 2,
+            shaded: !show.old.shaded,
+            flat: show.old.mode == OldMode::Flat,
+            fov: show.fov,
             no_sphere: !show.old.sphere,
             grid_behind: show.old.grid_behind,
             ambient: show.old.ambient,
@@ -1387,14 +1431,9 @@ impl App {
         });
     }
 
-    /// Уменьшенные копии текстур и анизотропия.
+    /// Уменьшенные копии текстур и анизотропия: сначала окошко об этом, потом сама смена.
     pub(super) fn toggle_mipmaps(&mut self) {
-        self.old.mipmaps ^= true;
-        self.say(if self.old.mipmaps {
-            t!("Mip-текстуры включены")
-        } else {
-            t!("Mip-текстуры выключены")
-        });
+        self.old.mip_wait = Some(0);
     }
 
     /// Сглаживание краёв и текстур: от него зависит весь отрисовщик.
@@ -1580,6 +1619,18 @@ impl App {
 
     pub(super) fn is_crossing(&self) -> bool {
         self.old.crossing.contains(&true)
+    }
+}
+
+/// Круг инструментов с крестиком в пять точек экрана посередине.
+pub(super) fn circle_mark(painter: &egui::Painter, at: egui::Pos2, radius: f32) {
+    let red = egui::Stroke::new(1.0, Color32::RED);
+    painter.circle_stroke(at, radius, red);
+    // Крестик проходит серединой той точки экрана, на которой стоит мышь.
+    let scale = painter.ctx().pixels_per_point();
+    let (half, at) = (2.5 / scale, ((at.to_vec2() * scale).floor() / scale + egui::Vec2::splat(0.5 / scale)).to_pos2());
+    for arm in [egui::vec2(half, 0.0), egui::vec2(0.0, half)] {
+        painter.line_segment([at - arm, at + arm], red);
     }
 }
 

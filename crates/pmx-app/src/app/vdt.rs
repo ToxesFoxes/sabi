@@ -6,6 +6,8 @@ use crate::settings::{Display, OldMode};
 /// Папка таких файлов рядом с настройками и файл окна «Трансформации» в ней.
 const FOLDER: &str = "ViewSetting";
 const TRANSFORM_FILE: &str = "_TransView.vdt";
+/// Стандартные параметры главного 3D-окна в папке самого PMX Editor.
+const MAIN_FILE: &str = "_PmxView.vdt";
 
 /// Сглаживание: в одну точку на пиксель, в две, в четыре и так далее.
 const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
@@ -100,8 +102,21 @@ impl App {
                 let text = self.look_text();
                 self.write_look(&path, &text);
             }
-            None => self.store_settings(),
+            None => {
+                self.settings.old_show = Some(self.own_show());
+                self.store_settings();
+            }
         }
+    }
+
+    /// Файл, с которым PMX Editor открывает главное окно, если его положили в `_data/ViewSetting` рядом с программой.
+    pub(super) fn shipped_look(&self) -> Option<String> {
+        std::fs::read_to_string(form::kinds::beside(FOLDER)?.join(MAIN_FILE)).ok()
+    }
+
+    /// Папка файлов с параметрами отображения, если она уже есть.
+    pub(super) fn look_folder(&self) -> Option<PathBuf> {
+        self.data_folder.as_ref().map(|folder| folder.join(FOLDER)).filter(|folder| folder.is_dir())
     }
 
     pub(super) fn write_look(&mut self, path: &Path, text: &str) {
@@ -115,9 +130,6 @@ impl App {
     pub fn look_text(&self) -> String {
         let show = self.settings.show();
         let old = &show.old;
-        let flat = self.camera.is_flat();
-        // Без перспективы дальняя граница в файле в сто раз ближе.
-        let far = old.depth[1] * if flat && old.auto_depth { 0.01 } else { 1.0 };
         let mode = MODES.iter().position(|mode| *mode == old.mode).unwrap_or(0);
         let [still, moving, both, chosen] = old.body_colors.map(argb);
         written(&[
@@ -147,8 +159,8 @@ impl App {
             ("ViewSize", "1".to_owned()),
             ("ViewY", show.fov.to_string()),
             ("ZNear", old.depth[0].to_string()),
-            ("ZFar", far.to_string()),
-            ("PerseOff", flat.to_string()),
+            ("ZFar", old.depth[1].to_string()),
+            ("PerseOff", self.camera.is_flat().to_string()),
             ("PerseChangeZFar", old.auto_depth.to_string()),
             ("ShowAxis", self.show_grid.to_string()),
             ("BackShowGridAxis", old.grid_behind.to_string()),
@@ -194,17 +206,17 @@ impl App {
         show.background = Some(color("BackColor", [1.0; 3]));
         show.light_color = color("LightColor", usual.light_color);
         show.light = [tags.num("LightDirX", -0.5), tags.num("LightDirY", -1.0), tags.num("LightDirZ", 0.5)];
-        show.fov = tags.num("ViewY", usual.fov).clamp(1.0, 180.0);
+        show.fov = Some(tags.num("ViewY", usual.fov)).filter(|v| *v > 0.0).unwrap_or(usual.fov);
         (show.points, show.marks) = (tags.flag("ShowVertex", false), tags.flag("ShowVertexS", true));
         show.hidden_bones = tags.flag("ShowBoneUV", false);
         show.normals = tags.flag("ShowNormal", false);
-        show.dot_size = tags.num("PointSize", usual.dot_size).clamp(0.1, 100.0);
+        show.dot_size = tags.num("PointSize", usual.dot_size);
         show.mark_size = show.dot_size;
         show.dot_color = color("PointColor", usual.dot_color);
         show.mark_color = color("PointSColor", usual.mark_color);
         show.normal_length = tags.num("NormalLength", usual.normal_length);
         show.wire_color = color("WireColor", usual.wire_color);
-        show.edge_scale = tags.num("EdgeSize", 1.0).max(0.0);
+        show.edge_scale = tags.num("EdgeSize", 1.0);
         (show.self_shadow, show.ground_shadow) = (tags.flag("SelfShadow", false), tags.flag("FloorShadow", true));
         tags.smooth(show, &known);
         let (old, usual) = (&mut show.old, usual.old);
@@ -216,11 +228,10 @@ impl App {
         old.weighted_only = tags.flag("WeightMapVertex", false);
         old.none_color = color("WeightMapOutColor", usual.none_color);
         old.front_by_face = tags.flag("FrontVertexOnFace", true);
-        let near = tags.num("ZNear", 1.0).max(0.001);
         let far = tags.num("ZFar", 100_000.0) * if flat && auto { 100.0 } else { 1.0 };
-        (old.depth, old.auto_depth) = ([near, far.max(near * 1.01)], auto);
+        (old.depth, old.auto_depth) = ([tags.num("ZNear", 1.0), far], auto);
         old.grid_behind = tags.flag("BackShowGridAxis", false);
-        old.grid_step = tags.num("GridSize", usual.grid_step).clamp(0.5, 50.0);
+        old.grid_step = Some(tags.num("GridSize", usual.grid_step)).filter(|v| *v >= 0.5).unwrap_or(old.grid_step);
         old.shaded = tags.whole("MaterialType", 0) == 0;
         old.mode = usize::try_from(tags.whole("ShowState", 0)).ok().and_then(|at| MODES.get(at)).copied().unwrap_or_default();
         old.uva = tags.whole("UVAObject", 0).clamp(0, 3) as usize;
@@ -233,17 +244,18 @@ impl App {
         for (at, name) in ["BodyColor", "Body2Color", "Body3Color", "BodySColor"].into_iter().enumerate() {
             old.body_colors[at] = color(name, usual.body_colors[at]);
         }
-        old.body_axes = tags.num("BodyAxisSize", usual.body_axes).max(0.0);
+        old.body_axes = tags.num("BodyAxisSize", usual.body_axes);
         old.joint_color = color("JointSColor", usual.joint_color);
-        old.joint_size = tags.num("JointSize", usual.joint_size).max(0.0);
+        old.joint_size = tags.num("JointSize", usual.joint_size);
         old.toon = tags.whole("ToonMode", 1).clamp(0, 2) as u8;
         old.sphere = tags.flag("Sphere", true);
-        let fov = show.fov;
+        self.old.side_depth = None;
         self.show_bones = tags.flag("ShowBone", true);
         (self.show_bodies, self.show_joints) = (tags.flag("ShowBody", false), tags.flag("ShowJoint", false));
         (self.show_grid, self.show_edges) = (tags.flag("ShowAxis", true), tags.flag("EdgeEnable", true));
         self.vertex_tools.facing_only = tags.flag("FrontVertex", false);
-        self.camera.set_flat_classic(flat, fov);
+        // Перспектива сменилась — с ней и дальняя граница, ещё раз: так это делал PMX Editor.
+        self.set_old_flat(flat);
         true
     }
 }

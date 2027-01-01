@@ -131,6 +131,14 @@ Your version is shown in Help → About.
 - Legacy look: the fields of the Info, Vertex and Material tabs stand exactly where they do in PMX Editor, comments have a scroll bar, and a double click on "PMX version" tells the version the contents need.
 - Legacy look: several scattered rows gather into one block when moved, as in PMX Editor; the last row is chosen after pasting CSV; the vertex and face fields show the row picked first. "Duplicate → All" of materials puts the rows of the copies into new morphs named "name+".
 - Legacy look: the note of a material grows with the window. The texture windows offer your own picture editors from `TexEdit.txt` next to the settings, one program per line; the first one is used by "Open in Editor".
+- Legacy look: the 3D view is lit by the formulas of PMX Editor. "Toon shader" switches the kind of lighting and leaves toon alone, toon "Type 2" and "Flat" have a look of their own, highlights are tinted by the texture, and a brighter light gives a darker self shadow.
+- Legacy look: outlines get thicker as the camera comes closer and are also drawn in the weight, UV and coloured wire modes.
+- Legacy look: changes of the display settings last until the program closes; "Save" keeps them for the next start together with bones, bodies, joints, grid, outline, perspective and "Front". "Open" and "Save as" use the `.vdt` files of PMX Editor, and its `_data/ViewSetting/_PmxView.vdt` next to the program is read at the start.
+- Legacy look: turning effects on makes the light brighter and turning them off brings the usual colour back, as in PMX Editor.
+- Legacy look: in the display settings numbers act on Enter with the limits of PMX Editor, a right click on a caption brings the usual number back, smoothing offers every sample count of the video card, and "Reset all" asks first. Without perspective the field of view is closed and the far limit follows "Z range".
+- Legacy look: rings of round bodies and anchors stand at equal heights, "Bone weight" keeps vertices bound with zero weight, and colours of anchors are read from `_data/ListItemColor/Anchor.txt` next to the program.
+- Legacy look: the wire modes and the selected faces no longer show through the model: only "Wire2" draws the edges of faces turned away from the camera. An effect is drawn in the "Wire" mode too.
+- Legacy look: bones that are only an IK target or take rotation from another bone have the icons of PMX Editor, the line of a bone that starts behind the camera is not drawn, and the button of the shadow settings hides their window too.
 
 ## 0.6.0 — 2026-12-28
 

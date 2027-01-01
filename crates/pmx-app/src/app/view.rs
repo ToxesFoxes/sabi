@@ -427,8 +427,10 @@ impl App {
         let pmx = model.doc.pmx();
         let pickable = self.old_visible_vertices();
         let show = *self.settings.show();
-        let front =
-            key.front.as_ref().map(|(view, by_face)| view.front_vertices(&positions, &model.solid_triangles(), *by_face, show.old.depth));
+        let front = key
+            .front
+            .as_ref()
+            .map(|(view, by_face)| view.front_vertices(&positions, &model.solid_triangles(), *by_face, self.camera.reach()));
         if legacy && morph.is_none() {
             let shown = |i: usize| pickable[i] && front.as_ref().is_none_or(|f| f[i]);
             let (dots, normals) = self.old_points(&key, &positions, &normals, shown);
@@ -515,7 +517,9 @@ impl App {
         kinds.retain(|kind| old.is_none() || *kind == Tab::SoftBodies);
         use crate::settings::OldMode as M;
         let colored = old.is_some_and(|show| show.old.mode == M::Wire);
-        let wire = old.map_or(self.settings.show().wire, |show| show.old.mode.has_wire());
+        // Рёбра только повёрнутых к камере граней видеокарта рисует сама, по граням.
+        let own_wire = |mode: M| mode.has_wire() && (mode == M::EdgeWire || !self.renderer.paints_wires());
+        let wire = old.map_or(self.settings.show().wire, |show| own_wire(show.old.mode));
         self.sync_face_choice();
         let Some(model) = &mut self.model else { return };
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -851,7 +855,7 @@ impl App {
             show_points: (legacy || self.picks_vertices()) && show.points,
             show_bodies: self.show_bodies || (!legacy && kinds.contains(&Tab::Bodies)),
             show_joints: self.show_joints || (!legacy && kinds.contains(&Tab::Joints)),
-            show_edges: self.show_edges && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire | M::Wire)),
+            show_edges: self.show_edges && (!legacy || mode != M::EdgeWire),
             hidden_materials: hidden,
             shading: self.shading,
             show_heat: self.heat_shown(),
@@ -859,13 +863,7 @@ impl App {
             edge_scale: show.edge_scale,
             show_wire: if legacy { mode.has_wire() && mode != M::Wire } else { show.wire },
             hide_surface: if legacy { matches!(mode, M::Wire | M::EdgeWire) || self.heat_shown() } else { show.wire && show.wire_only },
-            // PMX Editor рисует рёбра материалом такого цвета: свет падает и на них.
-            wire_color: if legacy {
-                let lit = |c: f32, k: usize| (c * (show.old.ambient[k] + show.light_color[k]) + 18.0 / 255.0).min(1.0);
-                [lit(r, 0), lit(g, 1), lit(b, 2), 1.0]
-            } else {
-                [r, g, b, 0.7]
-            },
+            wire_color: [r, g, b, if legacy { 1.0 } else { 0.7 }],
             normal_length: if show.normals && !legacy { show.normal_length } else { 0.0 },
             ground_shadow: show.ground_shadow && (!legacy || matches!(mode, M::Solid | M::Flat | M::SolidWire)),
             self_shadow: show.self_shadow,
@@ -905,11 +903,12 @@ impl App {
             if !self.legacy() {
                 self.camera.set_fov(self.settings.show().fov.to_radians());
             } else if !self.camera.is_flat() {
-                self.camera.fov_y = self.settings.show().fov.to_radians();
+                // Набрать можно любой угол, а показать — только такой.
+                self.camera.fov_y = self.settings.show().fov.clamp(0.01, 179.9).to_radians();
             }
         }
         let legacy = self.legacy();
-        self.camera.depth = legacy.then(|| self.settings.show().old.depth);
+        (self.camera.depth, self.camera.shown_fov) = (legacy.then(|| self.old_depth(pane)), self.settings.show().fov);
         let view = PickView::new(&self.camera, rect.width(), rect.height());
         let primary = egui::PointerButton::Primary;
         // Модель плагина, за которую взялись мышью, забирает мышь себе.

@@ -14,13 +14,24 @@ pub struct Camera {
     pub roll: f32,
     /// Вертикальный угол обзора, радианы.
     pub fov_y: f32,
-    /// Границы глубины вида с перспективой; `None` — подбираются по расстоянию.
+    /// Границы глубины, как их набрали в прежнем виде; `None` — подбираются по расстоянию.
     pub depth: Option<[f32; 2]>,
+    /// Угол обзора из настроек прежнего вида, градусы: без перспективы по нему узнаётся показанное расстояние.
+    pub shown_fov: f32,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { target: Vec3::new(0.0, 10.0, 0.0), distance: 45.0, yaw: 0.0, pitch: 0.0, roll: 0.0, fov_y: 30f32.to_radians(), depth: None }
+        Self {
+            target: Vec3::new(0.0, 10.0, 0.0),
+            distance: 45.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_y: 30f32.to_radians(),
+            depth: None,
+            shown_fov: 25.0,
+        }
     }
 }
 
@@ -59,17 +70,29 @@ impl Camera {
         )
     }
 
+    /// Границы глубины, считая от глаза.
+    pub fn reach(&self) -> [f32; 2] {
+        match (self.depth, self.is_flat()) {
+            // PMX Editor без перспективы отодвигал модель ещё на 30 единиц, а глаз здесь стоит дальше показанного.
+            (Some([near, far]), true) => {
+                let shift = self.distance - self.distance / Self::flat_scale(self.shown_fov) - 30.0;
+                let near = (near + shift).max(self.distance * 0.01);
+                [near, (far + shift).max(near * 1.01)]
+            }
+            (Some([near, far]), false) => {
+                let near = near.max(1e-3);
+                [near, far.max(near * 1.01)]
+            }
+            // Почти параллельный вид смотрит издалека: запас глубины нужен только вокруг модели.
+            (None, true) => [self.distance * 0.3, self.distance * 2.0],
+            (None, false) => [(self.distance * 0.02).clamp(0.01, 10.0), self.distance * 20.0 + 2000.0],
+        }
+    }
+
     /// Перспективная проекция для левой системы, глубина от 0 до 1
     /// (как `D3DXMatrixPerspectiveFovLH`).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        // Почти параллельный вид смотрит издалека: запас глубины нужен только вокруг модели.
-        let (near, far) = if self.is_flat() {
-            (self.distance * 0.3, self.distance * 2.0)
-        } else if let Some([near, far]) = self.depth {
-            (near, far)
-        } else {
-            ((self.distance * 0.02).clamp(0.01, 10.0), self.distance * 20.0 + 2000.0)
-        };
+        let [near, far] = self.reach();
         let h = 1.0 / (self.fov_y * 0.5).tan();
         let w = h / aspect.max(1e-3);
         let range = far / (far - near);
@@ -86,8 +109,9 @@ impl Camera {
     /// манипулятор работают без особых случаев.
     const FLAT: f32 = 0.0175;
 
+    /// Угол в один градус, набранный в прежнем виде, — ещё не вид без перспективы.
     pub fn is_flat(&self) -> bool {
-        self.fov_y <= Self::FLAT * 1.5
+        self.fov_y == Self::FLAT
     }
 
     /// Включить или выключить перспективу, сохранив размер модели на экране.
@@ -300,6 +324,34 @@ mod tests {
         assert!((camera.distance - 50.0).abs() < 1e-3);
         camera.step(60.0, 1.0);
         assert!(camera.target.z > 59.0, "дальше цели едут оба: {camera:?}");
+    }
+
+    #[test]
+    fn typed_depth_cuts_the_flat_view_where_the_old_editor_did() {
+        let mut camera = Camera::classic();
+        camera.place(Vec3::new(0.0, 10.0, -52.0), Vec3::new(0.0, 10.0, 0.0), Vec3::Y);
+        camera.set_flat_classic(true, 25.0);
+        camera.depth = Some([1.0, 100.0]);
+        // Показанное расстояние — 52, и ещё 30 прибавлял сам редактор: видно от −81 до 18 за целью.
+        let deep = |z: f32| project(&camera, 1.0, Vec3::new(0.0, 10.0, z)).z;
+        assert!(deep(-80.0) > 0.0 && deep(-82.0) < 0.0, "{} {}", deep(-80.0), deep(-82.0));
+        assert!(deep(17.0) < 1.0 && deep(19.0) > 1.0, "{} {}", deep(17.0), deep(19.0));
+        // Негодные границы картинку не ломают.
+        for flat in [true, false] {
+            camera.set_flat_classic(flat, 25.0);
+            camera.depth = Some([-5.0, -7.0]);
+            assert!(camera.projection(1.0).is_finite() && camera.reach()[0] > 0.0 && camera.reach()[1] > camera.reach()[0]);
+        }
+    }
+
+    #[test]
+    fn one_degree_is_still_a_perspective() {
+        let mut camera = Camera { fov_y: 1f32.to_radians(), ..Camera::default() };
+        assert!(!camera.is_flat());
+        camera.set_flat_classic(true, 1.0);
+        assert!(camera.is_flat());
+        camera.set_flat_classic(false, 1.0);
+        assert!(!camera.is_flat());
     }
 
     #[test]

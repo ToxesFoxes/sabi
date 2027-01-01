@@ -883,13 +883,16 @@ impl App {
             crate::theme::apply(ctx, &self.settings);
         }
         if before.layout != self.settings.layout {
-            self.enter_look();
+            self.open_look();
         }
         self.store_settings();
     }
 
     pub(super) fn store_settings(&mut self) {
-        (self.settings.show_grid, self.settings.show_edges, self.settings.floor) = (self.show_grid, self.show_edges, self.floor_enabled);
+        self.settings.floor = self.floor_enabled;
+        if !self.legacy() {
+            (self.settings.show_grid, self.settings.show_edges) = (self.show_grid, self.show_edges);
+        }
         if let Some(path) = &self.settings_path
             && let Err(e) = self.settings.save(path)
         {

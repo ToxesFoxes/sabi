@@ -707,6 +707,7 @@ impl App {
         }
         let known = if name == "smooth" { self.sample_counts() } else { Vec::new() };
         let shown = crate::theme::view_background(&self.settings, ctx.global_style().visuals.dark_mode);
+        let light = self.usual_light();
         let show = self.settings.show_mut();
         let values = match name {
             "background" => {
@@ -723,7 +724,7 @@ impl App {
             "direction" => three(&mut show.light, new),
             "light_reset" => {
                 let usual = crate::settings::Display::classic();
-                (show.light, show.light_color) = (usual.light, usual.light_color);
+                (show.light, show.light_color) = (usual.light, light);
                 Vec::new()
             }
             "ambient" => three(&mut show.old.ambient, new),

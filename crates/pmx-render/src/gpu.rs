@@ -78,6 +78,8 @@ struct Globals {
     shade: [f32; 4],
     /// Шаг между точками карты теней при размытии.
     soft: [f32; 4],
+    /// Прежний вид: цвет один на грань; освещение «DirectX»; toon «Тип 2»; толщина контура.
+    old: [f32; 4],
 }
 
 fn bytemuck_bytes(globals: &Globals) -> &[u8] {
@@ -448,6 +450,8 @@ pub struct Renderer {
     /// Каркас сцены: обычный и у моделей, чей цвет складывается. `None` — видеокарта так не умеет.
     painted_wires: Option<[Surface; 2]>,
     edge: wgpu::RenderPipeline,
+    /// Он же одними рёбрами: для цветной сетки прежнего вида. Не всякая видеокарта так умеет.
+    hollow_edge: Option<wgpu::RenderPipeline>,
     lines: wgpu::RenderPipeline,
     lines_overlay: wgpu::RenderPipeline,
     heat: wgpu::RenderPipeline,
@@ -458,6 +462,8 @@ pub struct Renderer {
     bone_beams: wgpu::RenderPipeline,
     bone_icons: wgpu::RenderPipeline,
     wire: wgpu::RenderPipeline,
+    /// Рёбра граней, повёрнутых к камере, и рёбра двусторонних: для `Classic::facing_wire`.
+    facing_wire: Option<[wgpu::RenderPipeline; 2]>,
     normals: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     /// Тень на полу, которая красит каждый пиксель один раз: её можно делать прозрачной.
@@ -469,6 +475,8 @@ pub struct Renderer {
     picture: wgpu::RenderPipeline,
     picture_layout: wgpu::BindGroupLayout,
     depth_only: wgpu::RenderPipeline,
+    /// То же одними рёбрами: граней, повёрнутых к камере, и двусторонних.
+    hollow_depth: Option<[wgpu::RenderPipeline; 2]>,
     floor: wgpu::RenderPipeline,
     floor_buffer: wgpu::Buffer,
     shadow_map: wgpu::TextureView,
@@ -703,20 +711,24 @@ impl Renderer {
         let hollow = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let painted_wires = hollow.then(|| [surface(true, false, true), surface(true, true, true)]);
         let (surface, flat, additive) = (surface(true, false, false), surface(false, false, false), surface(true, true, false));
-        let edge = pipeline(Spec {
-            label: "контур",
-            layout: &mesh_layout,
-            vertex: "vs_edge",
-            fragment: "fs_edge",
-            buffers: &mesh_buffers,
-            topology: triangles,
-            cull: Some(wgpu::Face::Front),
-            depth_test: true,
-            additive: false,
-            once: false,
-            wipe: false,
-            hollow: false,
-        });
+        let edge = |label, hollow| {
+            pipeline(Spec {
+                label,
+                layout: &mesh_layout,
+                vertex: "vs_edge",
+                fragment: "fs_edge",
+                buffers: &mesh_buffers,
+                topology: triangles,
+                cull: Some(wgpu::Face::Front),
+                depth_test: true,
+                additive: false,
+                once: false,
+                wipe: false,
+                hollow,
+            })
+        };
+        let hollow_edge = hollow.then(|| edge("контур рёбрами", true));
+        let edge = edge("контур", false);
         let line = |label, depth_test| {
             pipeline(Spec {
                 label,
@@ -850,6 +862,26 @@ impl Renderer {
             wipe: false,
             hollow: false,
         });
+        let sides = |label, vertex, fragment| {
+            [Some(wgpu::Face::Back), None].map(|cull| {
+                pipeline(Spec {
+                    label,
+                    layout: &line_layout,
+                    vertex,
+                    fragment,
+                    buffers: &mesh_buffers,
+                    topology: triangles,
+                    cull,
+                    depth_test: true,
+                    additive: false,
+                    once: false,
+                    wipe: false,
+                    hollow: true,
+                })
+            })
+        };
+        let facing_wire = hollow.then(|| sides("рёбра повёрнутых к камере граней", "vs_wire", "fs_line"));
+        let hollow_depth = hollow.then(|| sides("глубина рёбер", "vs_flat", "fs_nothing"));
         let normals = pipeline(Spec {
             label: "нормали",
             layout: &line_layout,
@@ -1048,7 +1080,10 @@ impl Renderer {
             flat,
             additive,
             painted_wires,
+            facing_wire,
+            hollow_depth,
             edge,
+            hollow_edge,
             lines,
             lines_overlay,
             heat,
@@ -1663,9 +1698,10 @@ impl Renderer {
             pass.set_bind_group(1, group, &[]);
             pass.draw(0..3, 0..1);
             if let Some(model) = model {
-                pass.set_pipeline(&self.depth_only);
                 bind_mesh(&mut pass, model);
-                for (_, _, range) in &parts {
+                let hollow = self.hollow_depth.as_ref().filter(|_| settings.classic.is_some_and(|c| c.colored_wire));
+                for (_, m, range) in &parts {
+                    pass.set_pipeline(hollow.map_or(&self.depth_only, |sides| &sides[usize::from(m.double_sided)]));
                     pass.draw_indexed(range.clone(), 0, 0..1);
                 }
             }
@@ -1701,19 +1737,26 @@ impl Renderer {
         // по прозрачности — так же, как это делает MMD.
         bind_mesh(&mut pass, model);
         pass.set_bind_group(2, group.unwrap_or(&self.shadow_bind_group), &[]);
-        for (_, m, range) in parts.iter().filter(|_| own_surface && !settings.hide_surface) {
+        // Цветная сетка — та же поверхность, но без заливки: изнанка видна только у двусторонних материалов.
+        let colored_wire = own_surface && settings.classic.is_some_and(|c| c.colored_wire);
+        let painted = self.painted_wires.as_ref().filter(|_| colored_wire).map(|wires| &wires[0]);
+        let filled = (own_surface && !settings.hide_surface).then_some(&self.surface);
+        for (surface, (_, m, range)) in painted.or(filled).into_iter().flat_map(|surface| parts.iter().map(move |part| (surface, part))) {
             if settings.classic.is_some() && m.double_sided && matches!(m.strokes, StrokesGpu::Faces) {
                 pass.set_bind_group(1, &m.bind_group, &[]);
-                for side in [&self.surface.cull, &self.surface.back] {
+                for side in [&surface.cull, &surface.back] {
                     pass.set_pipeline(side);
                     pass.draw_indexed(range.clone(), 0, 0..1);
                 }
                 continue;
             }
-            self.surface.draw(&mut pass, model, m, range.clone(), false);
+            // Линии и точки сеткой не становятся.
+            let surface = if matches!(m.strokes, StrokesGpu::Faces) { surface } else { &self.surface };
+            surface.draw(&mut pass, model, m, range.clone(), false);
         }
 
-        if settings.classic.is_some_and(|c| c.colored_wire)
+        if colored_wire
+            && painted.is_none()
             && let Some((buffer, _)) = &model.wire
         {
             pass.set_pipeline(&self.surface.lines);
@@ -1740,15 +1783,37 @@ impl Renderer {
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
         }
 
-        if own_surface && settings.show_edges && settings.shading == Shading::Mmd && !settings.hide_surface {
-            pass.set_pipeline(&self.edge);
+        // PMX Editor обводит и раскраски вместо поверхности, а цветную сетку — такими же рёбрами.
+        let edge = match settings.classic {
+            Some(c) if c.colored_wire => self.hollow_edge.as_ref(),
+            Some(_) => Some(&self.edge),
+            None => (!settings.hide_surface).then_some(&self.edge),
+        };
+        if let Some(edge) = edge.filter(|_| own_surface && settings.show_edges && settings.shading == Shading::Mmd) {
+            pass.set_pipeline(edge);
             for (_, m, range) in parts.iter().filter(|(_, m, _)| m.edge.load(Relaxed)) {
                 pass.set_bind_group(1, &m.bind_group, &[]);
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
 
-        if settings.show_wire
+        if let Some(sides) = self.facing_wire.as_ref().filter(|_| settings.show_wire && settings.classic.is_some_and(|c| c.facing_wire)) {
+            for (_, m, range) in &parts {
+                match &m.strokes {
+                    StrokesGpu::Faces => {
+                        pass.set_pipeline(&sides[usize::from(m.double_sided)]);
+                        pass.draw_indexed(range.clone(), 0, 0..1);
+                    }
+                    StrokesGpu::Lines(buffer, count) => {
+                        pass.set_pipeline(&self.wire);
+                        pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*count, 0, 0..1);
+                        pass.set_index_buffer(model.faces().slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    StrokesGpu::Points(_) => {}
+                }
+            }
+        } else if settings.show_wire
             && let Some((buffer, count)) = &model.wire
         {
             pass.set_pipeline(&self.wire);
@@ -1861,7 +1926,7 @@ impl Renderer {
         }
         if classic.faces && old.faces.count > 0 {
             wipe(pass);
-            pass.set_pipeline(&self.heat);
+            pass.set_pipeline(&self.old_heat);
             old.faces.draw(pass);
         }
         pass.set_pipeline(&self.points_overlay);
@@ -2045,6 +2110,17 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         soft = [step.x, step.y, 0.0, 0.0];
         shadowed = false;
     }
+    let (mut eye, mut old) = (camera.eye(), [0.0; 4]);
+    if let Some(c) = settings.classic {
+        let on = |flag| f32::from(u8::from(flag));
+        let mut thick = settings.edge_scale;
+        if camera.is_flat() {
+            eye = camera.target + (eye - camera.target) / Camera::flat_scale(c.fov.max(0.01));
+        } else {
+            thick *= camera.fov_y.to_degrees() / 25.0;
+        }
+        old = [on(c.flat), on(c.shaded), on(c.steep_toon), thick];
+    }
     Globals {
         shadow_view: shadow_view.to_cols_array_2d(),
         extra: [
@@ -2069,7 +2145,8 @@ fn frame_globals(target: &RenderTarget, camera: &Camera, model: Option<&ModelGpu
         view: view.to_cols_array_2d(),
         light_dir: light.extend(0.0).into(),
         light_color: [settings.light_color[0], settings.light_color[1], settings.light_color[2], 1.0],
-        camera_pos: camera.eye().extend(1.0).into(),
+        camera_pos: eye.extend(1.0).into(),
+        old,
         viewport: [width, height, (height / 900.0).max(1.0) * settings.edge_scale, settings.shading as u8 as f32],
     }
 }

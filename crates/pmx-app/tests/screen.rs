@@ -19,7 +19,7 @@ fn shot() {
     if let Some(show) = get("SABI_SHOW") {
         let mut all: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
         let show: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&show).unwrap();
-        all["old_display"].as_object_mut().unwrap().extend(show);
+        all["old_display"] = show.into();
         std::fs::write(&settings, serde_json::to_vec(&all).unwrap()).unwrap();
     }
     let size = get("SABI_WINDOW").and_then(|s| s.split_once('x').map(|(w, h)| vec2(w.parse().unwrap(), h.parse().unwrap())));

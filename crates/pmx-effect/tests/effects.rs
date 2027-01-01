@@ -102,6 +102,7 @@ fn frame(size: u32, camera: &Camera) -> Frame<'static> {
         shadow: None,
         ground_shadow: None,
         smooth: true,
+        wireframe: false,
         late: false,
         edges: false,
         ghost: false,
@@ -624,6 +625,28 @@ float4 VS(float4 p : POSITION) : POSITION { return mul(p, M); }
 float4 PS() : COLOR { return transp ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1); }
 technique A < string MMDPass = "object"; > { pass P { VertexShader = compile vs_2_0 VS(); PixelShader = compile ps_2_0 PS(); } }
 "#;
+
+/// Сеткой рисуется и эффект объекта, а эффект всего кадра обрабатывает уже готовую сетку целиком.
+#[test]
+fn a_wireframe_keeps_the_effects() {
+    let Some(mut stand) = Stand::new("wire") else { return };
+    stand.write("side.fx", SIDE);
+    let object = stand.engine.load(&stand.write("object.fx", OBJECT)).unwrap();
+    let scene = stand.engine.load(&stand.write("scene.fx", SCENE)).unwrap();
+    let count =
+        |picture: &[u8], wanted: &dyn Fn([u8; 3]) -> bool| (0..SIZE * SIZE).filter(|i| wanted(at(picture, i % SIZE, i / SIZE))).count();
+    // Фон синий, у шара с эффектом красного много.
+    let red = |c: [u8; 3]| c[0] > 60;
+    let mut drawn = |wireframe| {
+        let paint = Paint::Each(vec![Some(object.clone())]);
+        count(&stand.draw(paint, None, |f| (f.time, f.wireframe) = (0.5, wireframe)), &red)
+    };
+    let (filled, hollow) = (drawn(false), drawn(true));
+    assert!(hollow > 200 && hollow < filled * 4 / 5, "{hollow} из {filled}");
+    assert_eq!(drawn(false), filled, "заливка возвращается");
+    let picture = stand.draw(Paint::Plain, Some(scene), |f| f.wireframe = true);
+    assert_eq!(at(&picture, 2, 2), [255, 255, 255], "весь кадр обработан: чёрная очистка стала белой");
+}
 
 /// Контуры ложатся после всех моделей и не рисуются у тех, чей цвет складывается; тень на полу есть и при низком свете.
 #[test]

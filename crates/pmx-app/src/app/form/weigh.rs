@@ -564,10 +564,7 @@ impl App {
     pub(in crate::app) fn weigh_marks(&self, painter: &egui::Painter, rect: Rect, at: egui::Pos2) {
         let s = &self.form.weigher;
         if !s.way.by_line() {
-            let red = Pen::new(1.0, Color32::RED);
-            painter.circle_stroke(at, self.view.radius, red);
-            painter.line_segment([at - vec2(3.0, 0.0), at + vec2(3.0, 0.0)], red);
-            painter.line_segment([at - vec2(0.0, 3.0), at + vec2(0.0, 3.0)], red);
+            crate::app::old_view::circle_mark(painter, at, self.view.radius);
         } else if let Some(stroke) = &s.stroke {
             let ends = [stroke.from, stroke.last].map(|p| rect.min + vec2(p.x, p.y));
             painter.line_segment(ends, Pen::new(1.0, Color32::YELLOW));

@@ -23,6 +23,9 @@ pub(in crate::app) struct Colors {
     pub joints: [[u8; 3]; 6],
     morphs: [[u8; 3]; 11],
     panels: [[u8; 3]; 5],
+    /// Анкеры: в красном первых трёх — размер точки и прозрачность обычного и выбранного; дальше цвета точек,
+    /// выбранной точки, выбранного каркаса, каркасов по видам веса и значка в списке.
+    pub anchors: [[u8; 3]; 12],
 }
 
 impl Default for Colors {
@@ -74,6 +77,20 @@ impl Default for Colors {
                 [170, 130, 255],
             ],
             panels: [[255, 255, 255], [173, 255, 47], [135, 206, 235], [255, 192, 203], [211, 211, 211]],
+            anchors: [
+                [10, 0, 0],
+                [77, 0, 0],
+                [153, 0, 0],
+                [0, 120, 120],
+                [255, 0, 0],
+                [255, 0, 0],
+                [200, 255, 100],
+                [38, 153, 255],
+                [50, 130, 122],
+                [157, 122, 255],
+                [255, 128, 128],
+                [100, 100, 255],
+            ],
         }
     }
 }
@@ -90,13 +107,14 @@ impl Colors {
     /// Прочитать файлы из папки. Чего в них нет, остаётся обычным; файл с негодным числом не действует весь.
     fn read(folder: &Path) -> Self {
         let mut colors = Self::default();
-        let lists: [(&str, &mut [[u8; 3]]); 6] = [
+        let lists: [(&str, &mut [[u8; 3]]); 7] = [
             ("Bone", &mut colors.bones),
             ("BodyMode", &mut colors.modes),
             ("BodyGroup", &mut colors.groups),
             ("JointKind", &mut colors.joints),
             ("MorphKind", &mut colors.morphs),
             ("MorphPanel", &mut colors.panels),
+            ("Anchor", &mut colors.anchors),
         ];
         for (name, list) in lists {
             let Ok(text) = std::fs::read(folder.join(name).with_extension("txt")) else { continue };
@@ -109,7 +127,7 @@ impl Colors {
 }
 
 /// Файл или папка в `_data` рядом с программой, как у PMX Editor.
-pub(super) fn beside(name: &str) -> Option<PathBuf> {
+pub(in crate::app) fn beside(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("_data").join(name))
 }
 
@@ -320,11 +338,13 @@ mod tests {
         let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
         write("Bone.txt", "\u{feff}1,2,3\r\n 4 , 5 ,x\r\n\r\n");
         write("BodyMode.txt", "1,2,3\n300,0,0\n");
+        write("Anchor.txt", "20,0,0\n");
         write("JointKind.txt", &"7,7,7\n".repeat(20));
         let (read, usual) = (Colors::read(&folder), Colors::default());
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(read.bones[..4], [[1, 2, 3], [4, 5, 0], [255; 3], usual.bones[3]]);
         assert_eq!((read.modes, read.joints), (usual.modes, [[7; 3]; 6]));
+        assert_eq!(read.anchors[..2], [[20, 0, 0], usual.anchors[1]]);
         assert_eq!((read.groups, usual.groups[3]), (usual.groups, [127, 255, 212]));
     }
 }

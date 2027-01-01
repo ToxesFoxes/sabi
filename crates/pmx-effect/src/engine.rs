@@ -228,6 +228,8 @@ pub struct Frame<'a> {
     pub ground_shadow: Option<[f32; 4]>,
     /// Сглаживать края.
     pub smooth: bool,
+    /// Грани объектов рисуются одними рёбрами.
+    pub wireframe: bool,
     /// Кадры идут подряд: можно отдать предыдущий, не дожидаясь этого.
     pub late: bool,
     pub edges: bool,
@@ -717,6 +719,7 @@ impl Engine {
 
     fn draw_frame(&self, main: &Main, frame: &Frame, used: &[(usize, Rc<Effect>)], scene: &Scene) -> Result<(), Failure> {
         self.usual_states()?;
+        self.hollow(false)?;
         self.set_frame(&self.basic, frame, scene)?;
         // Сначала цели с описанием, потом ссылки на них: эффекты стоят в любом порядке.
         for (_, effect) in used {
@@ -729,7 +732,9 @@ impl Engine {
         let look = |o: &Object| Look { paint: o.paint.clone(), hidden: o.masked.to_vec() };
         let looks: Vec<Option<Look>> = frame.objects.iter().map(|o| (o.shown && o.scene.is_none() && !o.away).then(|| look(o))).collect();
         if frame.shadow.is_some() {
+            self.hollow(frame.wireframe)?;
             self.draw_shadow_map(frame, &looks, scene)?;
+            self.hollow(false)?;
         }
         for (owner, effect) in used {
             for plan in effect.plans.iter().filter(|p| p.offscreen.is_some()) {
@@ -794,7 +799,9 @@ impl Engine {
                 self.run_scene(frame, *owner, effect, scene, &|| Ok(()))?;
             }
             self.draw_lines(frame, scene)?;
-            return self.draw_objects(frame, None, looks, scene);
+            self.hollow(frame.wireframe)?;
+            self.draw_objects(frame, None, looks, scene)?;
+            return self.hollow(false);
         };
         self.run_scene(frame, *owner, effect, scene, &|| self.draw_stage(inner, first, frame, looks, scene))
     }
@@ -855,6 +862,12 @@ impl Engine {
     fn state(&self, state: D3DRENDERSTATETYPE, value: u32) -> Result<(), Failure> {
         unsafe { self.device.SetRenderState(state, value)? };
         Ok(())
+    }
+
+    /// Рисовать грани одними рёбрами или снова с заливкой.
+    fn hollow(&self, hollow: bool) -> Result<(), Failure> {
+        let mode = if hollow { D3DFILL_WIREFRAME } else { D3DFILL_SOLID };
+        self.state(D3DRS_FILLMODE, mode.0 as u32)
     }
 
     fn cull(&self, mode: D3DCULL) -> Result<(), Failure> {

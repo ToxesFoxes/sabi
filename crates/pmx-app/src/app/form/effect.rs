@@ -22,6 +22,7 @@ enum Deed {
 impl App {
     pub(in crate::app) fn old_effects(&mut self, ctx: &egui::Context) {
         self.watch_old_effect(ctx);
+        self.light_effects(ctx);
         let fx = &mut self.effects.fx;
         if fx.before.is_none() {
             return;
@@ -163,7 +164,7 @@ impl App {
             return;
         }
         if let Some(message) = self.effects.failure() {
-            self.effects.on = false;
+            self.refuse_effects();
             let log = crate::i18n::dynamic(&message);
             self.error = Some(t!("Не удалось включить рисование с эффектом.\n\n[Ошибка во время компиляции]\n{}", log));
         } else if self.effects.building() {
