@@ -1263,7 +1263,7 @@ fn the_outside_parent_window_is_drawn() {
     let Some(_gpu) = gpu() else { return };
     let folder = Folder::new("вид привязок");
     for (language, subject, list, model, title) in
-        [("en", "bone of this model", "to which model", "sample", "root"), ("ja", "対象ボーン", "外部親モデル", "образец", "ルート")]
+        [("en", "subject bone", "target model", "sample", "root"), ("ja", "対象ボーン", "外部親モデル", "образец", "ルート")]
     {
         let (mut h, _) = parents(&folder, language);
         run(&mut h, Command::OutsideParent);
@@ -1272,5 +1272,88 @@ fn the_outside_parent_window_is_drawn() {
         press(&mut h, subject, "<");
         assert_eq!(listed(&h, subject), title);
         shot_of(&mut h, &format!("привязка-корень-{language}"));
+    }
+}
+
+/// Окна и панели прежнего вида говорят словами MMD, а новый вид — своими.
+#[test]
+fn the_legacy_look_speaks_the_words_of_mmd() {
+    let Some(_gpu) = gpu() else { return };
+    use Command as C;
+    let folder = Folder::new("слова MMD");
+    // Окно и кнопка, по которой видно, что открыто именно оно.
+    let windows = [
+        (C::BiasCenter, "cancel", "ｷｬﾝｾﾙ"),
+        (C::Stretch, "Disp/IK/OP", "表示･IK･外親"),
+        (C::ScreenSize, "cancel", "ｷｬﾝｾﾙ"),
+        (C::NumericInput, "cancel", "ｷｬﾝｾﾙ"),
+        (C::ScaleBones, "cancel", "ｷｬﾝｾﾙ"),
+        (C::ScaleMorphs, "cancel", "ｷｬﾝｾﾙ"),
+        (C::EdgeWidth, "thickness, slider", "太さ, スライダー"),
+        (C::CalcOrder, "up", "上"),
+        (C::Gravity, "register", "登録"),
+        (C::ChangePhysicsKeys, "cancel", "ｷｬﾝｾﾙ"),
+        (C::OutsideParent, "frame register", "ﾌﾚｰﾑ登録"),
+        (C::ToonTextures, "cancel", "ｷｬﾝｾﾙ"),
+        (C::PhysicsModel, "copy", "コピー"),
+        (C::ExportVideo, "cancel", "ｷｬﾝｾﾙ"),
+        (C::Accessories, "down", "下"),
+    ];
+    for language in ["en", "ja"] {
+        let japanese = language == "ja";
+        let path = folder.file("образец.pmx");
+        sample(&path);
+        let settings = Settings { language: language.into(), look: Look::Legacy, ..Settings::default() };
+        // Окно аксессуаров открывается, только когда они есть.
+        let mut h = window(&folder, vec![path, shield(&folder)], &settings);
+        h.state_mut().close_dialogs();
+        h.step();
+        shot_of(&mut h, &format!("слова-{language}-модель"));
+        for label in if japanese { ["現フレーム", "未登録選", "カメラ編"] } else { ["current", "unregisted", "To camera"] } {
+            assert!(h.query_by_role_and_label(Role::Button, label).is_some(), "{language}: {label}");
+        }
+        for (i, (command, english, native)) in windows.into_iter().enumerate() {
+            run(&mut h, command);
+            let label = if japanese { native } else { english };
+            assert!(h.query_all_by_label(label).next().is_some(), "{language}: {command:?}, {label}");
+            shot_of(&mut h, &format!("слова-{language}-{i:02}"));
+            if command == C::PhysicsModel {
+                h.get_by_role_and_label(Role::RadioButton, if japanese { "ジョイント" } else { "Constraints" }).click();
+                (0..2).for_each(|_| h.step());
+                click(&mut h, if japanese { "追加" } else { "add" });
+                shot_of(&mut h, &format!("слова-{language}-соединения"));
+            }
+            h.state_mut().close_dialogs();
+            (0..2).for_each(|_| h.step());
+        }
+        h.state_mut().studio_mut().set_target(Target::Stage);
+        (0..2).for_each(|_| h.step());
+        shot_of(&mut h, &format!("слова-{language}-сцена"));
+        for command in [C::NumericInput, C::ScaleCamera] {
+            run(&mut h, command);
+            shot_of(&mut h, &format!("слова-{language}-{command:?}"));
+            h.state_mut().close_dialogs();
+            (0..2).for_each(|_| h.step());
+        }
+        // Свёрнутые панели: надписи стоят столбиком.
+        let sign = if japanese { "－" } else { "-" };
+        while h.query_all_by_role_and_label(Role::Button, sign).next().is_some() {
+            click(&mut h, sign);
+            rest(&mut h);
+        }
+        shot_of(&mut h, &format!("слова-{language}-свёрнуто"));
+        h.state_mut().studio_mut().project.settings.to = 90;
+        h.state_mut().studio_mut().project.settings.information = true;
+        run(&mut h, C::Play);
+        shot_of(&mut h, &format!("слова-{language}-играет"));
+        run(&mut h, C::Play);
+        run(&mut h, C::ModernView);
+        (0..3).for_each(|_| h.step());
+        let old = if japanese { "現フレーム" } else { "To camera" };
+        assert!(h.query_by_role_and_label(Role::Button, old).is_none(), "{language}: новый вид не говорит «{old}»");
+        run(&mut h, C::LegacyView);
+        (0..3).for_each(|_| h.step());
+        let back = if japanese { "モデル編" } else { "To model" };
+        assert!(h.query_by_role_and_label(Role::Button, back).is_some(), "{language}: прежний вид вернул свои слова");
     }
 }

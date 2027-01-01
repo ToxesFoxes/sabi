@@ -1046,7 +1046,7 @@ fn playing_digits(at: u32) -> (f32, Vec<(f32, char)>) {
 /// Номер кадра и время на картинке, пока сцена играет. Слово, скобки и двоеточия у MMD — один рисунок.
 fn playing_caption(ui: &Ui, painter: &egui::Painter, rect: Rect, k: f32, at: u32) {
     let (start, cells) = playing_digits(at);
-    let word = t!("кадр");
+    let word = crate::i18n::own!("игра", "кадр");
     let font = theme::title(word, 21.0 * k);
     let small = crate::widgets::fit(ui, word, font.clone(), 62.0 * k);
     let signs = [(75.0, Align2::RIGHT_CENTER, "("), (105.25, Align2::CENTER_CENTER, ":"), (141.75, Align2::CENTER_CENTER, ":")];

@@ -11,7 +11,7 @@ use sabi_ui::layouts;
 use crate::app::App;
 use crate::command::Command;
 use crate::files::{self, Question};
-use crate::i18n::shown;
+use crate::i18n::{own, shown};
 use crate::mapping::Mapping;
 use crate::settings::Look;
 
@@ -181,6 +181,14 @@ impl Dialog {
             Dialog::Missing(_) => t!("загрузка pmm").into(),
             Dialog::Effects(_) => t!("назначение файлов эффектов").into(),
             Dialog::EffectLog => "MMEffect Log".into(),
+            Dialog::Bias(_) => own!("окно", "сместить ключи центра").into(),
+            Dialog::ScreenSize(_) => own!("окно", "размер картинки").into(),
+            Dialog::EdgeWidth => own!("окно", "толщина контура").into(),
+            Dialog::ScaleBones(_) => own!("окно", "поправить место и углы ключей костей").into(),
+            Dialog::Order(true) => own!("окно", "порядок расчёта моделей").into(),
+            Dialog::Toons => own!("окно", "картинки теней (toon)").into(),
+            Dialog::Rig(_) => own!("окно", "физика модели").into(),
+            Dialog::Outside(_) => own!("окно", "привязка к чужой кости").into(),
             _ => self.title(),
         }
     }
@@ -998,7 +1006,7 @@ pub fn blink(app: &mut App, from: u32, to: u32) {
     let legacy = app.is_legacy();
     let count = app.studio.edit(|s| if legacy { s.classic_blinks(from, to, seed) } else { s.random_blinks(from, to, seed) });
     match count {
-        Some(count) if app.is_legacy() => app.inform(t!("моргание"), t!("Морганий поставлено: {}", count)),
+        Some(count) if app.is_legacy() => app.inform(own!("вопрос", "моргание"), t!("Морганий поставлено: {}", count)),
         Some(_) => {}
         None if app.is_legacy() => app.inform(t!("моргание"), t!("Моргания не поставить: в модели нет морфа «まばたき».")),
         None => app.fail(t!("у модели нет морфа «まばたき»")),
@@ -1172,7 +1180,11 @@ pub fn subject(app: &App) -> String {
         }
         Some(m) => {
             let model = shown(&m.name, &m.name_en);
-            m.asset.pmx.bones.get(m.active).map_or_else(|| model.to_owned(), |b| format!("{model} : {}", shown(&b.name, &b.name_en)))
+            m.asset
+                .pmx
+                .bones
+                .get(m.active)
+                .map_or_else(|| model.to_owned(), |b| own!("заголовок", "{} : {}", model, shown(&b.name, &b.name_en)))
         }
     }
 }

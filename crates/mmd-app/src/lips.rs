@@ -5,6 +5,8 @@ use std::path::Path;
 
 use mmd_scene::Studio;
 
+use crate::i18n::own;
+
 /// Нота: с какой по какую секунду и какой гласной открыт рот.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Note {
@@ -18,7 +20,7 @@ const MOUTHS: [&str; 5] = ["あ", "い", "う", "え", "お"];
 
 pub fn load(path: &Path) -> Result<Vec<Note>, String> {
     let data = std::fs::read(path).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
-    let notes = parse(&data).ok_or(t!("это не файл VSQ"))?;
+    let notes = parse(&data).ok_or(own!("разбор", "это не файл VSQ"))?;
     if notes.is_empty() { Err(t!("в файле нет нот со словами").into()) } else { Ok(notes) }
 }
 
@@ -142,7 +144,8 @@ fn lyrics(text: &str, seconds: &dyn Fn(u32) -> f32) -> Vec<Note> {
 /// Какого звука нет среди морфов модели. Без «э» MMD обходится.
 pub fn lacks(studio: &Studio) -> Option<&'static str> {
     let asset = &studio.model()?.asset;
-    [(0, "a"), (1, "i"), (2, "u"), (4, "o")].into_iter().find(|(i, _)| asset.morph(MOUTHS[*i]).is_none()).map(|(_, name)| name)
+    let letters = [(0, own!("губы", "a")), (1, own!("губы", "i")), (2, own!("губы", "u")), (4, own!("губы", "o"))];
+    letters.into_iter().find(|(i, _)| asset.morph(MOUTHS[*i]).is_none()).map(|(_, name)| name)
 }
 
 /// Поставить ключи рта, как в MMD: секунды нот — это кадры сцены, а кадры дробью не округляются.

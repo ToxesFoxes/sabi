@@ -193,7 +193,7 @@ impl App {
         if settings.look == Look::Legacy {
             settings.start_as_mmd();
         }
-        crate::i18n::set_language(&settings.language);
+        crate::i18n::set_language(&settings.language, settings.look == Look::Legacy);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &settings);
         let quality = Quality { samples: samples(settings.antialias), mipmaps: settings.mipmap, fine_shadow: settings.fine_shadow };
@@ -696,7 +696,7 @@ impl App {
         if code == "en" && self.settings.language != "en" {
             self.settings.other_language = std::mem::take(&mut self.settings.language);
         }
-        crate::i18n::set_language(&code);
+        crate::i18n::set_language(&code, self.is_legacy());
         self.settings.language = code;
     }
 
@@ -730,6 +730,7 @@ impl App {
         }
         let notes = match crate::lips::load(path) {
             Ok(notes) => notes,
+            Err(e) if self.is_legacy() => return self.inform(crate::i18n::own!("разбор", "синхронизация губ"), e),
             Err(e) => return self.fail(e),
         };
         if self.is_legacy()
@@ -1675,6 +1676,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.view.ctx = Some(ctx.clone());
+        // Вид окна могли сменить: у прежнего свои слова.
+        crate::i18n::set_language(&self.settings.language, self.is_legacy());
         // Щелчок и Tab не должны оставлять клавиатуру у кнопки: Enter и пробел — клавиши программы.
         leave_buttons(&ctx);
         let pressed = std::mem::take(&mut self.pressed_outside) || ctx.input(|i| i.pointer.any_down());

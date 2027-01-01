@@ -7,6 +7,7 @@ use mmd_scene::{Panel, Target};
 
 use crate::app::App;
 use crate::dialogs::{After, Dialog};
+use crate::i18n::own;
 use crate::settings::Look;
 
 /// Что сделать после ответа «ОК».
@@ -67,14 +68,14 @@ impl App {
     pub(crate) fn ask_to_leave(&mut self, after: After, ctx: &egui::Context) {
         let dirty = self.is_dirty();
         match after {
-            After::New => self.question(t!("новый"), t!("Нынешняя сцена пропадёт.\n\nПродолжить?"), Ask::Go(after)),
+            After::New => self.question(own!("вопрос", "новый"), t!("Нынешняя сцена пропадёт.\n\nПродолжить?"), Ask::Go(after)),
             // Вопрос один: после него о несохранённом проекте MMD уже не спрашивает.
             After::Exit if self.enhanced => {
                 let text = t!("Доработанная модель не сохранена через «сохранить модель как».\n\nВсё равно выйти?");
-                self.question(t!("выход"), text, Ask::Go(after));
+                self.question(own!("вопрос", "выход"), text, Ask::Go(after));
             }
             After::Exit if dirty => {
-                self.question(t!("выход"), t!("В проекте есть несохранённые изменения.\n\nВсё равно выйти?"), Ask::Go(after));
+                self.question(own!("вопрос", "выход"), t!("В проекте есть несохранённые изменения.\n\nВсё равно выйти?"), Ask::Go(after));
             }
             After::Ask | After::Open(_) if dirty => {
                 self.question(t!("открыть файл"), t!("В проекте есть несохранённые изменения.\n\nПродолжить?"), Ask::Go(after));
@@ -93,7 +94,7 @@ impl App {
         let (title, text) = if model {
             let text =
                 t!("Модель «{}» будет удалена.\nВместе с ней пропадут все её ключи.\n(Вернуть их будет нельзя!)\n\nПродолжить?", name);
-            (t!("удалить модель"), text)
+            (own!("вопрос", "удалить модель"), text)
         } else {
             let text =
                 t!("Аксессуар «{}» будет удалён.\nВместе с ним пропадут все его ключи.\n(Вернуть их будет нельзя!)\n\nПродолжить?", name);
@@ -108,7 +109,13 @@ impl App {
             Panel::Brow => t!("Все ключи бровей будут удалены.\nВернуть их будет нельзя.\n\nПродолжить?"),
             _ => t!("Все ключи рта будут удалены.\nВернуть их будет нельзя.\n\nПродолжить?"),
         };
-        self.question(t!("удаление ключей лица"), text, Ask::Face(panel));
+        // Над вопросами о глазах и бровях японский MMD пишет «новый»: это огрех, и он не повторён.
+        let title = if panel == Panel::Mouth {
+            own!("рот", "удаление ключей лица")
+        } else {
+            t!("удаление ключей лица")
+        };
+        self.question(title, text, Ask::Face(panel));
     }
 
     pub(crate) fn ask_about_elsewhere(&mut self) {

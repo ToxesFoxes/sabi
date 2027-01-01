@@ -1,0 +1,49 @@
+# Подписи английского MikuMikuDance 9.31 там, где обычный перевод с ними расходится: прежний вид говорит ими.
+# «окно|текст» — подпись одного окна или панели (см. `own!`). Описки MMD («flame», «noize», «accessary») не повторены.
+
+# Окна
+окно|поправить место и углы ключей костей = multiply of bone position-angle
+окно|привязка к чужой кости = outside parent(OP) setting
+числа|угол = degree
+числа|место {} = pos {}
+числа|угол {} = axis {}
+кадры = frame
+во сколько раз = magnification
+кости = Bone
+лицо = Facial
+поправка|сила = degree
+-го — уже поверх моделей = th\naccessory described\nafter models
+тяжесть|направление {} = dir {}
+тяжесть|X = x
+тяжесть|Y = y
+тяжесть|Z = z
+включить = ON (X mark)
+
+# Внешний родитель
+привязка|привязка к чужой кости = outside parent setting
+кость этой модели = subject bone
+к какой модели = target model
+к какой кости = target bone
+привязать = OP register
+привязка|записать = frame register
+привязка|место {} = place {}
+привязка|угол {} = rot\s\s\s\s{}
+
+# Физика модели
+тело|X = x
+тело|Y = y
+тело|Z = z
+тело|место {} = pos {}
+тело|угол {} = rot\s\s{}
+пружины|сдвиг {} = pos {}
+тело|16 = 16(F)
+
+# Вопросы и сообщения
+вопрос|удалить модель = model delete
+вопрос|выход = quit
+разбор|синхронизация губ = vsq analysis
+разбор|это не файл VSQ = vsq analysis error!!
+удалено лишних ключей: {} = {} point was deleted.
+Нет файла «{}».\n\nПоложите его в папку с файлом модели. = Cannot find '{}'.\n\nPlease put '{}' in the same folder as model file (*.pmd).
+Не удалось записать файл: {}\nПроверьте, не открыт ли он в другой программе. = Cannot make save file.\nPlease check whether other application open it.
+Этот кодек не работает через DirectShow.\n\nВидео будет записано без сжатия. = This codec cannot use in DirectShow.

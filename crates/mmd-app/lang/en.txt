@@ -217,7 +217,9 @@
 выключить = OFF
 Значения выбранных ключей умножаются и складываются: = The values of the selected keys are multiplied and added to:
 место = position
+место {} = position {}
 угол = angle
+угол {} = angle {}
 имя = name
 выше = up
 ниже = down
@@ -288,6 +290,7 @@
 выбор = select
 вращать = rotate
 сдвиг = move
+сдвиг {} = move {}
 рамкой = BOX-sel
 все = select all
 незапис. = unregisted

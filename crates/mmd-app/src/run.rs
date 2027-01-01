@@ -555,7 +555,7 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::DeleteUnused => {
             let gone = app.studio.edit(|s| s.delete_unused_keys());
             if legacy {
-                app.inform(C::DeleteUnused.label(), t!("удалено лишних ключей: {}", gone));
+                app.inform(crate::i18n::own!("вопрос", "удалить лишние ключи"), t!("удалено лишних ключей: {}", gone));
             } else {
                 app.say(t!("удалено лишних ключей: {}", gone));
             }

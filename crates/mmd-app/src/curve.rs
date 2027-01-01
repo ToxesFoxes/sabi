@@ -14,7 +14,11 @@ pub fn rows(app: &App) -> Vec<(&'static str, &'static [usize])> {
     let mut rows: Vec<(&'static str, &'static [usize])> =
         vec![(t!("ось X"), &[0]), (t!("ось Y"), &[1]), (t!("ось Z"), &[2]), (t!("поворот"), &[3])];
     if app.studio.target == Target::Stage {
-        rows.extend([(t!("расстояние"), [4usize].as_slice()), (t!("угол обзора"), &[5]), (t!("всё сразу"), &[0, 1, 2, 3, 4, 5])]);
+        rows.extend([
+            (crate::i18n::own!("кривая", "расстояние"), [4usize].as_slice()),
+            (t!("угол обзора"), &[5]),
+            (t!("всё сразу"), &[0, 1, 2, 3, 4, 5]),
+        ]);
     } else {
         rows.push((t!("всё сразу"), &[0, 1, 2, 3]));
     }

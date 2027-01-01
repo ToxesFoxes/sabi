@@ -6,7 +6,7 @@ use mmd_scene::{Id, Target};
 
 use crate::app::App;
 use crate::dialogs::Dialog;
-use crate::i18n::shown;
+use crate::i18n::{own, shown};
 use crate::sheets::{Moved, Sheet, angle};
 
 /// Скопированные тело и соединение. У MMD они переживают закрытие окна.
@@ -151,20 +151,25 @@ fn index(at: i32, len: usize) -> Option<usize> {
     usize::try_from(at).ok().filter(|i| *i < len)
 }
 
-/// Три числа в строку: подпись, её место и ширина полей.
-fn triple(s: &mut Sheet, name: &str, y: f32, values: &mut [f32; 3], scale: f32, digits: usize) {
+/// Буквы осей: в этом окне MMD они строчные.
+fn axes() -> [&'static str; 3] {
+    [own!("тело", "X"), own!("тело", "Y"), own!("тело", "Z")]
+}
+
+/// Три числа в строку: имя полей, подпись, её место и ширина полей.
+fn triple(s: &mut Sheet, name: &str, label: &str, y: f32, values: &mut [f32; 3], scale: f32, digits: usize) {
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let x = [28.0, 64.0, 101.0][i];
-        s.text(
-            if i == 0 { 6.0 } else { x - 6.0 },
-            y + 2.0,
-            if i == 0 { 21.0 } else { 5.5 },
-            &if i == 0 { format!("{name} X") } else { axis.into() },
-        );
+        s.text(if i == 0 { 6.0 } else { x - 6.0 }, y + 2.0, if i == 0 { 21.0 } else { 5.5 }, if i == 0 { label } else { axes()[i] });
         if let Some(v) = s.number(&format!("{name} {axis}, {y}"), x, y, 26.0, values[i] * scale, digits) {
             values[i] = v / scale;
         }
     }
+}
+
+/// Подписи места и поворота.
+fn labels() -> (String, String) {
+    (own!("тело", "место {}", axes()[0]), own!("тело", "угол {}", axes()[0]))
 }
 
 /// Чем японское окно отличается от английского.
@@ -256,7 +261,7 @@ fn head(s: &mut Sheet, name: &str, items: &[String], chosen: &mut usize, pastes:
     let some = !items.is_empty();
     [
         ([34.0, 48.0, 37.0, 15.0], t!("добавить"), true),
-        ([115.0, 31.0, 31.0, 12.0], t!("удалить"), some),
+        ([115.0, 31.0, 31.0, 12.0], own!("тело", "удалить"), some),
         ([115.0, 53.0, 23.0, 11.0], t!("копир."), some),
         ([144.0, 53.0, 23.0, 11.0], t!("встав."), pastes),
     ]
@@ -318,7 +323,8 @@ fn bodies(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
         b.mass = v.max(least);
     }
     s.text(80.0, 119.0, 25.0, t!("группа"));
-    let groups: Vec<String> = (1..=16).map(|g| g.to_string()).collect();
+    // Последняя группа у MMD названа: в ней пол.
+    let groups: Vec<String> = (1..=15).map(|g| g.to_string()).chain([own!("тело", "16").to_owned()]).collect();
     if let Some(i) = s.combo(t!("группа"), 106.0, 117.0, 25.0, &groups, Some(usize::from(b.group)), true) {
         b.group = i as u8;
     }
@@ -347,7 +353,7 @@ fn bodies(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
     }
     let sizes: &[&str] = match b.shape {
         BodyShape::Sphere | BodyShape::Unknown(_) => &[t!("радиус")],
-        BodyShape::Box => &[t!("ширина"), t!("высота"), t!("глубина")],
+        BodyShape::Box => &[own!("тело", "ширина"), t!("высота"), t!("глубина")],
         BodyShape::Capsule => &[t!("радиус"), t!("высота")],
     };
     for (i, name) in sizes.iter().enumerate() {
@@ -361,11 +367,12 @@ fn bodies(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
     let from = index(b.bone, bones.len()).map_or([0.0; 3], |i| bones[i].position);
     let mut place: [f32; 3] = std::array::from_fn(|i| b.position[i] - from[i]);
     let before = place;
-    triple(s, t!("место"), 221.0, &mut place, 1.0, 2);
+    let (at, round) = labels();
+    triple(s, t!("место"), &at, 221.0, &mut place, 1.0, 2);
     if place != before {
         b.position = std::array::from_fn(|i| from[i] + place[i]);
     }
-    triple(s, angle(), 236.0, &mut b.rotation, 1f32.to_degrees(), 2);
+    triple(s, angle(), &round, 236.0, &mut b.rotation, 1f32.to_degrees(), 2);
 }
 
 /// Новое тело MMD: шар на первой кости, который сталкивается со всеми.
@@ -422,25 +429,22 @@ fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
             *end = i as i32;
         }
     }
-    triple(s, t!("место"), 127.0, &mut j.position, 1.0, if legacy { 4 } else { 2 });
-    triple(s, angle(), 143.0, &mut j.rotation, 1f32.to_degrees(), 2);
+    let (at, round) = labels();
+    triple(s, t!("место"), &at, 127.0, &mut j.position, 1.0, if legacy { 4 } else { 2 });
+    triple(s, angle(), &round, 143.0, &mut j.rotation, 1f32.to_degrees(), 2);
     s.text(136.0, 130.0, 44.0, t!("на место кости"));
     if let Some(i) = s.combo(t!("на место кости"), 134.0, 139.0, 47.0, bone_names, None, true) {
         j.position = bones[i].position;
     }
     let (degree, digits) = (1f32.to_degrees(), if legacy { 2 } else { 1 });
-    for (y, name, low, high, scale) in [
-        (174.0, t!("сдвиг"), &mut j.linear_lower, &mut j.linear_upper, 1.0),
-        (189.0, angle(), &mut j.angular_lower, &mut j.angular_upper, degree),
+    let (shift, turn) = (own!("пределы", "сдвиг {}", axes()[0]), own!("пределы", "угол {}", axes()[0]));
+    for (y, name, label, low, high, scale) in [
+        (174.0, t!("сдвиг"), shift, &mut j.linear_lower, &mut j.linear_upper, 1.0),
+        (189.0, angle(), turn, &mut j.angular_lower, &mut j.angular_upper, degree),
     ] {
         for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
             let x = 28.0 + 53.0 * i as f32;
-            s.text(
-                if i == 0 { 6.0 } else { x - 5.0 },
-                y + 2.0,
-                if i == 0 { 21.0 } else { 5.0 },
-                &if i == 0 { format!("{name} X") } else { axis.into() },
-            );
+            s.text(if i == 0 { 6.0 } else { x - 5.0 }, y + 2.0, if i == 0 { 21.0 } else { 5.0 }, if i == 0 { &label } else { axes()[i] });
             s.text(x + 21.5, y + 1.0, 4.0, "-");
             for (dx, value, side) in [(0.0, &mut low[i], t!("от")), (26.0, &mut high[i], t!("до"))] {
                 if let Some(v) = s.number(&format!("{name} {axis} {side}"), x + dx, y, 19.0, *value * scale, digits) {
@@ -449,8 +453,8 @@ fn joints(s: &mut Sheet, rig: &mut Rig, bones: &[Bone], bone_names: &[String], l
             }
         }
     }
-    triple(s, t!("сдвиг"), 222.0, &mut j.linear_spring, 1.0, 2);
-    triple(s, angle(), 237.0, &mut j.angular_spring, 1.0, 2);
+    triple(s, t!("сдвиг"), &own!("пружины", "сдвиг {}", axes()[0]), 222.0, &mut j.linear_spring, 1.0, 2);
+    triple(s, angle(), &round, 237.0, &mut j.angular_spring, 1.0, 2);
 }
 
 #[cfg(test)]

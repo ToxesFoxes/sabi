@@ -7,7 +7,7 @@ use mmd_format::pmx::FrameItem;
 use mmd_scene::{Channel, RangeKind, Studio, Target};
 
 use crate::app::App;
-use crate::i18n::shown;
+use crate::i18n::{own, shown};
 
 pub struct Timeline {
     /// Ширина кадра в новом виде.
@@ -168,16 +168,25 @@ impl Timeline {
     }
 }
 
+/// Строки сцены. В списке рядом с «range-sel» MMD называет некоторые из них чуть иначе, чем на шкале.
+fn stage_name(channel: Channel, listed: bool) -> &'static str {
+    match (channel, listed) {
+        (Channel::Camera, _) => t!("камера"),
+        (Channel::Light, true) => t!("свет"),
+        (Channel::Light, false) => own!("шкала", "свет"),
+        (Channel::Shadow, _) => t!("тени"),
+        (_, true) => t!("тяжесть"),
+        (_, false) => own!("шкала", "тяжесть"),
+    }
+}
+
 pub fn rows(studio: &Studio) -> Vec<Row> {
     let on = |c: Channel| studio.stage_rows.contains(&c);
     let plain = |label: String, channels: Vec<Channel>, chosen| Row { label, group: None, inside: false, channels, chosen };
     let Some(m) = studio.model().filter(|_| studio.target != Target::Stage) else {
-        let mut rows = vec![
-            plain(t!("камера").into(), vec![Channel::Camera], on(Channel::Camera)),
-            plain(t!("свет").into(), vec![Channel::Light], on(Channel::Light)),
-            plain(t!("тени").into(), vec![Channel::Shadow], on(Channel::Shadow)),
-            plain(t!("тяжесть").into(), vec![Channel::Gravity], on(Channel::Gravity)),
-        ];
+        let mut rows: Vec<Row> = [Channel::Camera, Channel::Light, Channel::Shadow, Channel::Gravity]
+            .map(|channel| plain(stage_name(channel, false).into(), vec![channel], on(channel)))
+            .into();
         rows.extend(studio.project.accessories.iter().map(|a| {
             let channel = Channel::Accessory(a.id);
             plain(a.name.clone(), vec![channel], on(channel))
@@ -236,7 +245,11 @@ pub fn rows(studio: &Studio) -> Vec<Row> {
 
 /// Что стоит в списке рядом с кнопкой «range-sel»: порядок MMD.
 pub fn range_kinds(studio: &Studio) -> Vec<(String, RangeKind)> {
-    let one = |row: Row| Some((row.label, RangeKind::One(*row.channels.first()?)));
+    let one = |row: Row| {
+        let channel = *row.channels.first()?;
+        let own = matches!(channel, Channel::Light | Channel::Gravity).then(|| stage_name(channel, true).to_owned());
+        Some((own.unwrap_or(row.label), RangeKind::One(channel)))
+    };
     let rows = rows(studio);
     let Some(m) = studio.model().filter(|_| studio.target != Target::Stage) else {
         return rows.into_iter().filter_map(one).collect();
