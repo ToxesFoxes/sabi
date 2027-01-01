@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: opening a file puts the camera back to its start, picks up the `.fx` or `.cfx` beside the model and names any file in the title, PMD and X too; a file imported as "New" opens the same way. "New" no longer touches the archive.
+- Legacy look: undo and redo in the main window open the tab of what they changed and select the changed object. Letters, digits and F1–F12 act only when the 3D window was clicked last.
+- Legacy look: the PMX version in "Save format" is a setting for every model and is no longer an undo step. "CSV format" copies and pastes the whole model, and "Load CSV" in the menu of a list takes only the rows of that list.
 - Legacy look: undo in the form goes back letter by letter. The material of a soft body is set for every selected one. The material morph editor starts from plain values when several offsets are selected and writes all of them, and its "Reset" brings back the numbers it opened with. Joining morphs says nothing and clears the selection, and only the first row stays selected after offsets are copied.
 - Legacy look: the help about joints is shown whenever the window is tall enough and can be replaced by PMX Editor's `_data/JointExplain.txt` next to the program. The bone type window opens at the pointer and leaves the first bone selected, and a right click no longer changes the choice of IK links and anchors.
 - Legacy look: the system display frames can no longer be deleted or moved with the buttons under the list, and numbers pasted into a frame skip what already stands in any frame. The morph masks of that page remember their choice.

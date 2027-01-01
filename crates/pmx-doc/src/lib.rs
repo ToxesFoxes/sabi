@@ -112,6 +112,8 @@ pub struct Step<'a> {
     /// Разделы, которые шаг изменил.
     pub sections: Sections,
     pub touched: &'a Touched,
+    /// Правка бралась за всю модель сразу, а не за один из её списков.
+    pub whole: bool,
     /// Состояние после этого шага записано в файл.
     pub saved: bool,
 }
@@ -187,7 +189,8 @@ impl Document {
                 revision_after: self.revision,
                 merge_key: key,
                 at: SystemTime::now(),
-                touched: Touched { name: String::new(), count: 1 },
+                touched: Touched { name: String::new(), count: 1, only: None },
+                whole: false,
                 anchors: Some(old),
             });
             self.redo.clear();
@@ -369,6 +372,7 @@ impl Document {
             merge_key,
             at: SystemTime::now(),
             touched,
+            whole: sections.contains(Sections::ALL),
             anchors: old_anchors,
         });
         self.redo.clear();
@@ -388,6 +392,15 @@ impl Document {
         while self.undo.len() > 1 && (self.undo.len() > MAX_UNDO_STEPS || bytes > MAX_UNDO_BYTES) {
             bytes -= self.undo.remove(0).saved.bytes();
             self.forgotten += 1;
+        }
+    }
+
+    /// Поставить версию и число дополнительных UV, с которыми модель запишут. Это не правка: шага истории нет.
+    pub fn set_format(&mut self, version: f32, additional_uv_count: u8) {
+        let header = &mut self.pmx.header;
+        if (header.version, header.additional_uv_count) != (version, additional_uv_count) {
+            (header.version, header.additional_uv_count) = (version, additional_uv_count);
+            self.changes |= Sections::HEADER;
         }
     }
 
@@ -438,6 +451,7 @@ impl Document {
             at: e.at,
             sections: e.sections(),
             touched: &e.touched,
+            whole: e.whole,
             saved: e.revision_after == self.saved_revision,
         })
     }

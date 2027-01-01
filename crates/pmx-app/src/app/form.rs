@@ -81,7 +81,7 @@ pub(super) struct FormState {
     after: Option<&'static str>,
     /// Строки списков вершин и граней. Они свои: 3D-вид меняет их, только если его об этом просили.
     pub vertices: Picked,
-    faces: Picked,
+    pub faces: Picked,
     /// Каким был выбор в 3D-виде, когда список сверялся с ним в прошлый раз.
     mesh_seen: Vec<bool>,
     /// Строки списков костей, тел и привязок и то, с чем они сверены.
@@ -186,6 +186,7 @@ pub(super) enum Wish {
     AddAt(List, bool),
     NameByLinks(List),
     SaveRows,
+    LoadRows,
     /// Перейти к объекту, по имени которого щёлкнули дважды.
     Jump(Tab, usize),
     MergeMaterials,

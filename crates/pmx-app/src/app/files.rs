@@ -333,6 +333,10 @@ impl App {
         let question = t!("При сохранении в PMX 2.0 будет заменено следующее. Продолжить?\n\nВес вершин: QDEF -> BDEF4");
         self.choose(question, move |app, yes| {
             if !yes {
+                if let Some(model) = &mut app.model {
+                    let count = model.doc.pmx().header.additional_uv_count;
+                    model.doc.set_format(2.1, count);
+                }
                 app.result(t!("Модель будет сохранена как PMX 2.1."));
             }
             app.finish_save(path, if yes { VersionPolicy::Flat } else { VersionPolicy::Enough });
@@ -474,6 +478,24 @@ impl App {
         self.notice = Some((t!("Импорт {}: {}", file_name(&path), report), Instant::now()));
     }
 
+    /// Вся модель текстом CSV — в буфер обмена.
+    pub(super) fn copy_model_csv(&mut self, ctx: &egui::Context) {
+        if let Some(document) = self.document() {
+            ctx.copy_text(csv::model(document.pmx()));
+        }
+    }
+
+    /// CSV из буфера обмена — во все списки модели. `false` — вставляли не для этого.
+    pub(super) fn model_from(&mut self, text: &str) -> bool {
+        if !self.classic.takes_model() {
+            return false;
+        }
+        if let Some(report) = self.edit("Вставить из буфера", Sections::ALL, |p| csv::paste(p, text, None)) {
+            self.say(t!("Вставка: {}", report));
+        }
+        true
+    }
+
     pub(super) fn csv_dialog(&self) -> sabi_ui::files::FileDialog {
         let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Текст CSV"), &["csv"]);
         match self.model.as_ref().map(OpenModel::base_dir) {
@@ -516,7 +538,8 @@ impl App {
         self.forget_object();
         self.form.guide.forget();
         self.form.forget_limits();
-        if self.model.as_ref().is_none_or(|m| m.source != path) {
+        // Старый редактор искал эффект рядом с моделью при каждом открытии.
+        if self.legacy() || self.model.as_ref().is_none_or(|m| m.source != path) {
             self.pick_effects((!fresh).then_some(&path));
         }
         self.effects.forget_textures();
@@ -558,8 +581,12 @@ impl App {
         });
         self.carry_mask();
         self.transform = None;
-        // Старый редактор камеру не двигал: модель видна оттуда, откуда смотрели.
+        // Старый редактор не подгонял камеру под модель, а ставил её в исходное положение.
+        // Новую модель он показывал оттуда, откуда смотрели.
         self.frame_model = !self.legacy();
+        if self.legacy() && !fresh && self.player.is_none() {
+            self.camera_home();
+        }
         self.old.handle.at = None;
         self.frames_with_model = 0;
         self.filter.clear();
@@ -578,7 +605,10 @@ impl App {
         self.begin_timeline();
         let beside = self.model.as_ref().filter(|m| !m.fresh).map(|m| m.source.clone());
         self.meet_anchors(beside.as_deref());
-        self.archive_opened();
+        self.forget_jump();
+        if !fresh {
+            self.archive_opened();
+        }
     }
 
     pub(super) fn copy_rows_to_clipboard(&mut self, ctx: &egui::Context) {
@@ -603,22 +633,24 @@ impl App {
 
     /// Показать модель, которой ещё нет на диске. Её текстуры ищутся рядом с `path`.
     pub(super) fn install_new(&mut self, pmx: Pmx, path: PathBuf) {
+        self.install_read(pmx, path, ModelFormat::Pmx, true);
+    }
+
+    /// Показать модель, уже прочитанную из файла `path`, так же как её открыли бы из меню.
+    pub(super) fn install_file(&mut self, pmx: Pmx, path: PathBuf) {
+        let format = crate::loader::format_of(&path);
+        self.install_read(pmx, path, format, false);
+        self.look_for_spare_copy();
+    }
+
+    fn install_read(&mut self, pmx: Pmx, path: PathBuf, source_format: ModelFormat, fresh: bool) {
         let started = Instant::now();
         let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let prepared = pmx_render::prepare(&pmx, folder, &self.prepare_options());
         let issues = pmx::check(&pmx);
         self.loading = None;
         self.error = None;
-        self.install(Loaded {
-            path,
-            pmx,
-            prepared,
-            read_warnings: Vec::new(),
-            source_format: ModelFormat::Pmx,
-            fresh: true,
-            issues,
-            elapsed: started.elapsed(),
-        });
+        self.install(Loaded { path, pmx, prepared, read_warnings: Vec::new(), source_format, fresh, issues, elapsed: started.elapsed() });
     }
 
     /// Прочитать вторую модель и показать окно её добавления в открытую.

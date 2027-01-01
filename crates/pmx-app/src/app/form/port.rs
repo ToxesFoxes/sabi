@@ -445,7 +445,12 @@ impl App {
             Way::New => {
                 let Some((path, p)) = found.into_iter().next() else { return };
                 self.touch(&path);
-                self.install_new(p, path.with_extension("pmx"));
+                // Старый редактор дальше работал с самим файлом; запасная копия — по-прежнему новая модель.
+                if self.legacy() && crate::loader::copy_of(&path).is_none() {
+                    self.install_file(p, path);
+                } else {
+                    self.install_new(p, path.with_extension("pmx"));
+                }
                 self.tab = Tab::Info;
             }
             Way::Add => {

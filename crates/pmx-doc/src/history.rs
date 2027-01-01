@@ -14,6 +14,8 @@ pub(crate) struct Entry {
     pub merge_key: Option<u64>,
     pub at: SystemTime,
     pub touched: Touched,
+    /// Правка бралась за всю модель сразу.
+    pub whole: bool,
     /// Прежние анкеры, если шаг их изменил.
     pub anchors: Option<Vec<Anchor>>,
 }
@@ -38,6 +40,8 @@ pub struct Touched {
     /// Имя первого изменённого, добавленного или удалённого объекта. У вершин имён нет.
     pub name: String,
     pub count: usize,
+    /// Номер единственного изменённого объекта, если список остался той же длины.
+    pub only: Option<usize>,
 }
 
 /// Сравнить два списка: у каких объектов в `old` и `new` есть отличия.
@@ -49,7 +53,8 @@ fn compare<T: PartialEq>(old: &[T], new: &[T], name: impl Fn(&T) -> &str) -> Opt
     let (old, new) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
     let first = new.first().or(old.first())?;
     let count = if old.len() == new.len() { old.iter().zip(new).filter(|(a, b)| a != b).count() } else { old.len().max(new.len()) };
-    Some(Touched { name: name(first).to_owned(), count })
+    let only = (count == 1 && old.len() == new.len()).then_some(head);
+    Some(Touched { name: name(first).to_owned(), count, only })
 }
 
 impl Touched {

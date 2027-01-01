@@ -223,7 +223,7 @@ fn rows_csv([save, load]: [&'static str; 2], [copy, paste]: [&'static str; 2]) -
     use Item::{Do, Line};
     [
         Do(save, "", Wish::SaveRows),
-        Do(load, "", Wish::Command("Импорт из CSV…")),
+        Do(load, "", Wish::LoadRows),
         Line,
         Do(copy, "Ctrl+C", Wish::Command("Копировать строки")),
         Do(paste, "Ctrl+V", Wish::Command("Вставить строки")),
@@ -511,6 +511,7 @@ impl App {
                 Wish::AddAt(list, tail) => self.add_at(list, tail),
                 Wish::NameByLinks(list) => self.name_by_links(list),
                 Wish::SaveRows => self.save_rows(),
+                Wish::LoadRows => self.load_rows_dialog(),
                 Wish::Jump(tab, index) => self.jump(tab, index),
                 Wish::MergeMaterials => self.merge_materials(),
                 Wish::DuplicateMaterials(what) => {

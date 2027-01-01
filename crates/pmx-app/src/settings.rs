@@ -331,6 +331,8 @@ const RECENT: usize = 12;
 pub struct Habits {
     /// При записи ставить наименьшую подходящую версию и убирать пустые дополнительные UV.
     pub fits_version: bool,
+    /// Выбранная вместо этого версия: 2.1, а не 2.0.
+    pub newer_version: bool,
     pub fits_uv: bool,
     /// Архив: очищать при открытии модели, класть в него открытую, возвращать вместе с файлом.
     pub archive_fresh: bool,
@@ -372,6 +374,7 @@ impl Default for Habits {
     fn default() -> Self {
         Self {
             fits_version: true,
+            newer_version: false,
             fits_uv: true,
             archive_fresh: true,
             archive_auto: true,

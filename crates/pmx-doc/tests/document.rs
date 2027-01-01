@@ -338,3 +338,24 @@ fn a_discarded_branch_is_handed_over() {
     assert_eq!((branch.label.as_str(), branch.steps), ("кость", 4));
     assert_eq!(branch.pmx, end);
 }
+
+#[test]
+fn a_step_knows_its_only_object_and_whether_it_took_the_whole_model() {
+    let bone = |name: &str| Bone { name: name.into(), ..Bone::default() };
+    let pmx = Pmx { bones: vec![bone("а"), bone("б"), bone("в")], ..Pmx::default() };
+    let mut doc = Document::new(pmx, None);
+    doc.edit("одна", Sections::BONES, |p| p.bones[1].layer = 1);
+    doc.edit("две", Sections::BONES, |p| (p.bones[0].layer, p.bones[2].layer) = (2, 2));
+    doc.edit("новая", Sections::BONES, |p| p.bones.push(Bone::default()));
+    doc.edit("всё", Sections::ALL, |p| p.bones[2].layer = 3);
+    let steps: Vec<_> = doc.steps().map(|s| (s.touched.only, s.whole)).collect();
+    assert_eq!(steps, [(Some(1), false), (None, false), (None, false), (Some(2), true)]);
+}
+
+#[test]
+fn the_format_of_the_file_is_set_without_a_step() {
+    let mut doc = Document::new(Pmx::default(), None);
+    doc.set_format(2.1, 3);
+    assert_eq!((doc.pmx().header.version, doc.pmx().header.additional_uv_count), (2.1, 3));
+    assert_eq!((doc.undo_steps(), doc.is_dirty()), (0, false));
+}

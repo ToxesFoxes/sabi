@@ -28,6 +28,80 @@ pub(super) fn pressed(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui
     })
 }
 
+/// Шаг истории, который сейчас отменят или вернут: по нему прежний вид открывает вкладку.
+struct Shown {
+    sections: Sections,
+    only: Option<usize>,
+    /// Длины списков до этого и прежние грани, если меняются они.
+    counts: [usize; 7],
+    faces: Vec<u32>,
+}
+
+/// Списки по порядку, в каком старый редактор возвращал их: вкладка остаётся за последним.
+const STEP_LISTS: [(Sections, Tab); 7] = [
+    (Sections::VERTICES, Tab::Vertices),
+    (Sections::MATERIALS, Tab::Materials),
+    (Sections::MORPHS, Tab::Morphs),
+    (Sections::BONES, Tab::Bones),
+    (Sections::BODIES, Tab::Bodies),
+    (Sections::JOINTS, Tab::Joints),
+    (Sections::SOFT_BODIES, Tab::SoftBodies),
+];
+
+fn step_counts(p: &Pmx) -> [usize; 7] {
+    STEP_LISTS.map(|(_, tab)| tab.list().map_or(p.vertices.len(), |list| list.len(p)))
+}
+
+impl Shown {
+    fn of(doc: &Document, forward: bool) -> Option<Self> {
+        let at = if forward { doc.undo_steps() } else { doc.undo_steps().checked_sub(1)? };
+        // После правки всей модели старый редактор вкладку не менял.
+        let step = doc.steps().nth(at).filter(|step| !step.whole)?;
+        let faces = if step.sections.contains(Sections::FACES) { doc.pmx().faces.clone() } else { Vec::new() };
+        Some(Self { sections: step.sections, only: step.touched.only, counts: step_counts(doc.pmx()), faces })
+    }
+
+    /// Какую вкладку открыть в уже изменённой модели и какую строку в ней выбрать.
+    fn place(&self, p: &Pmx, forward: bool) -> Option<(Tab, Option<usize>)> {
+        let now = step_counts(p);
+        let (from, to) = if forward { (self.counts[1], now[1]) } else { (now[1], self.counts[1]) };
+        // Удалённые и слитые материалы для него — тоже правка всей модели.
+        if to < from && self.sections.contains(Sections::FACES) {
+            return None;
+        }
+        if let Some(at) = (0..STEP_LISTS.len()).rev().find(|n| self.counts[*n] != now[*n]) {
+            return Some((STEP_LISTS[at].1, None));
+        }
+        // Списки прежней длины: главным считается тот же раздел, по которому назван шаг истории.
+        let main = [Sections::BONES, Sections::MORPHS, Sections::BODIES, Sections::JOINTS, Sections::MATERIALS, Sections::SOFT_BODIES];
+        if let Some(found) = main.into_iter().find(|s| self.sections.contains(*s)) {
+            let tab = STEP_LISTS.iter().find(|(s, _)| *s == found).map(|(_, tab)| *tab)?;
+            return Some((tab, self.only));
+        }
+        if self.sections.contains(Sections::FRAMES) {
+            return Some((Tab::Frames, self.only));
+        }
+        if self.sections.contains(Sections::FACES) {
+            return Some((Tab::Faces, self.changed_face(&p.faces)));
+        }
+        if self.sections.contains(Sections::VERTICES) {
+            // Правка многих вершин вкладку не меняла.
+            return self.only.map(|vertex| (Tab::Vertices, Some(vertex)));
+        }
+        self.sections.intersects(Sections::INFO.union(Sections::HEADER)).then_some((Tab::Info, None))
+    }
+
+    /// Единственная изменённая грань.
+    fn changed_face(&self, faces: &[u32]) -> Option<usize> {
+        if self.faces.len() != faces.len() {
+            return None;
+        }
+        let mut changed = self.faces.chunks(3).zip(faces.chunks(3)).enumerate().filter(|(_, (a, b))| a != b).map(|(n, _)| n);
+        let first = changed.next()?;
+        changed.next().is_none().then_some(first)
+    }
+}
+
 impl App {
     /// Мышь над окном «Трансформации», нарисованным внутри главного: клавиши его.
     fn keys_elsewhere(&self) -> bool {
@@ -119,6 +193,7 @@ impl App {
             self.copy_rows_to_clipboard(ctx);
         }
         if let Some(text) = pasted
+            && !self.model_from(&text)
             && !self.place_from(&text)
             && !self.material_from(&text)
             && !super::form::takes_row(ctx)
@@ -653,7 +728,8 @@ impl App {
         let title = match &self.model {
             // У прежнего вида и заголовок прежний: «программа - файл *».
             Some(model) if self.legacy() => {
-                let file = model.doc.path().map(|p| format!(" - {}", file_name(p))).unwrap_or_default();
+                let path = model.doc.path().or_else(|| (!model.fresh).then_some(model.source.as_path()));
+                let file = path.map(|p| format!(" - {}", file_name(p))).unwrap_or_default();
                 format!("{APP_NAME}{file}{}", if model.doc.is_dirty() { " *" } else { "" })
             }
             Some(model) => {
@@ -681,6 +757,52 @@ impl App {
             model.doc.redo();
         }
         self.guest_undone(true);
+    }
+
+    /// Отменить правку по просьбе человека. Из главного окна прежнего вида видно, что именно отменено.
+    pub(super) fn undo_here(&mut self) {
+        self.step_here(false);
+    }
+
+    pub(super) fn redo_here(&mut self) {
+        self.step_here(true);
+    }
+
+    fn step_here(&mut self, forward: bool) {
+        let follow = self.legacy() && !self.view_focus;
+        let shown = self.model.as_ref().filter(|_| follow).and_then(|m| Shown::of(&m.doc, forward));
+        if forward {
+            self.redo_model();
+        } else {
+            self.undo_model();
+        }
+        if let Some(shown) = shown {
+            self.show_step(shown, forward);
+        }
+    }
+
+    /// Открыть вкладку того, что изменила отмена. Один объект выбирается; в списке, где строк стало
+    /// больше или меньше, остаётся прежняя строка.
+    fn show_step(&mut self, step: Shown, forward: bool) {
+        let Some(p) = self.document().map(Document::pmx) else { return };
+        let Some((tab, one)) = step.place(p, forward) else { return };
+        let resized = tab.list().filter(|_| one.is_none()).and_then(|list| {
+            let at = STEP_LISTS.iter().position(|(_, t)| *t == tab)?;
+            (step.counts[at] != list.len(p)).then(|| (list, list.len(p)))
+        });
+        if let Some((list, count)) = resized {
+            let kept = self.list_row(list).filter(|row| *row < count);
+            self.select(list, kept);
+        }
+        // Если изменённый объект уже среди выбранных, остаются выбранными все.
+        match (tab, tab.list(), one) {
+            (Tab::Faces, _, Some(face)) if !self.form.faces.contains(face) => self.form.faces.set(Some(face)),
+            (Tab::Vertices, _, Some(v)) if !self.form.vertices.contains(v) => self.form.vertices.set(Some(v)),
+            (_, Some(list), Some(row)) if !self.selected_all(list).contains(&row) => self.select(list, Some(row)),
+            _ => {}
+        }
+        self.open_tab(tab);
+        self.reveal = true;
     }
 
     /// Выполнить действие кнопки над списком.

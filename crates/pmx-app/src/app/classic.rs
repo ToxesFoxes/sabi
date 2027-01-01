@@ -44,6 +44,8 @@ pub(super) struct Classic {
     awaits_place: bool,
     /// Когда попросили буфер обмена ради свойств материала. Если текста в нём нет, ответа не будет.
     awaits_material: Option<Instant>,
+    /// То же ради CSV всей модели.
+    awaits_model: Option<Instant>,
 }
 
 impl Default for Classic {
@@ -63,6 +65,7 @@ impl Default for Classic {
             came_from: None,
             awaits_place: false,
             awaits_material: None,
+            awaits_model: None,
         }
     }
 }
@@ -80,6 +83,17 @@ impl Classic {
     /// Пришедшая вставка — ответ на эту просьбу.
     pub fn takes_material(&mut self) -> bool {
         self.awaits_material.take().is_some_and(|at| at.elapsed() < CLIPBOARD_WAIT)
+    }
+
+    /// Попросить у буфера обмена CSV всей модели.
+    pub fn ask_model(&mut self, ctx: &egui::Context) {
+        self.awaits_model = Some(Instant::now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    /// Пришедшая вставка — ответ на эту просьбу.
+    pub fn takes_model(&mut self) -> bool {
+        self.awaits_model.take().is_some_and(|at| at.elapsed() < CLIPBOARD_WAIT)
     }
 }
 
@@ -137,9 +151,26 @@ impl App {
 
     // ───────────────────────────── файл ─────────────────────────────
 
-    pub(super) fn set_version(&mut self, version: f32) {
-        self.settings.habits.fits_version = false;
+    /// Подбирать версию самой: только в прежнем виде, в новом её меняют явно.
+    pub(super) fn auto_version(&mut self) {
+        self.settings.habits.fits_version = true;
         self.store_settings();
+    }
+
+    /// Отмечена ли эта версия: в прежнем виде это настройка записи, в новом — версия самой модели.
+    pub(super) fn version_chosen(&self, newer: bool) -> bool {
+        let Habits { fits_version, newer_version, .. } = self.settings.habits;
+        let own = || self.document().is_some_and(|d| (d.pmx().header.version > 2.05) == newer);
+        !fits_version && if self.legacy() { newer_version == newer } else { own() }
+    }
+
+    pub(super) fn set_version(&mut self, version: f32) {
+        (self.settings.habits.fits_version, self.settings.habits.newer_version) = (false, version > 2.05);
+        self.store_settings();
+        // Старый редактор запоминал выбор для всех моделей, а саму модель до записи не трогал.
+        if self.legacy() {
+            return;
+        }
         let Some(needed) = self.edit("Версия файла", Sections::HEADER, |p| {
             p.header.version = version;
             p.required_version()
@@ -151,28 +182,37 @@ impl App {
         }
     }
 
-    /// Перед записью подобрать версию и число дополнительных UV, если это просили.
+    /// Перед записью прежний вид ставит версию и число дополнительных UV из «Формата сохранения». Это не правка: отменять нечего.
     pub(super) fn fit_format(&mut self) {
-        // Сам версию выбирает только прежний вид: в новом её меняют явно.
-        let legacy = self.legacy();
-        let Habits { fits_version, fits_uv, .. } = self.settings.habits;
-        let (fits_version, fits_uv) = (fits_version && legacy, fits_uv && legacy);
+        if !self.legacy() {
+            return;
+        }
+        let Habits { fits_version, newer_version, fits_uv, .. } = self.settings.habits;
         let Some(model) = &mut self.model else { return };
         let p = model.doc.pmx();
-        let version = if fits_version { p.required_version() } else { p.header.version };
+        let version = match (fits_version, newer_version) {
+            (true, _) => p.required_version(),
+            (false, newer) => {
+                if newer {
+                    2.1
+                } else {
+                    2.0
+                }
+            }
+        };
         let count = if fits_uv { classic::used_uv(p) } else { p.header.additional_uv_count };
-        if (version, count) != (p.header.version, p.header.additional_uv_count) {
-            model
-                .doc
-                .edit("Формат файла", Sections::HEADER, |p| (p.header.version, p.header.additional_uv_count) = (version, count));
-        }
+        model.doc.set_format(version, count);
     }
 
     // ───────────────────────────── архив и история ─────────────────────────────
 
-    /// Модель открыта: по привычке старого редактора её первая копия ложится в архив.
-    pub(super) fn archive_opened(&mut self) {
+    /// Переход по имени вёл к объекту прежней модели.
+    pub(super) fn forget_jump(&mut self) {
         self.classic.came_from = None;
+    }
+
+    /// Модель открыта из файла: по привычке старого редактора её первая копия ложится в архив.
+    pub(super) fn archive_opened(&mut self) {
         if self.settings.habits.archive_fresh {
             self.classic.archive.clear();
         }
@@ -203,6 +243,10 @@ impl App {
     pub(super) fn archive_take(&mut self, at: usize, join: bool) {
         // Прежнее состояние тоже остаётся в архиве, как в старом редакторе.
         self.archive_push();
+        // И камера встаёт на место, даже когда модели складывают.
+        if self.legacy() {
+            self.camera_home();
+        }
         let (Some(kept), Some(model)) = (self.classic.archive.get(at), &mut self.model) else { return };
         self.form.guide.forget();
         if join {
@@ -678,6 +722,20 @@ impl App {
         match std::fs::write(&path, pmx_doc::csv::to_file_bytes(&text)) {
             Ok(()) => self.say(t!("Сохранено: {}", file_name(&path))),
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Файл CSV — в список открытой вкладки: строки других видов из него не берутся.
+    pub(super) fn load_rows_dialog(&mut self) {
+        if let Some(path) = self.csv_dialog().pick_file() {
+            self.load_rows(&path);
+        }
+    }
+
+    pub fn load_rows(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(bytes) => self.paste_rows(&pmx_doc::csv::from_file_bytes(&bytes)),
+            Err(e) => self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(path), e)),
         }
     }
 
