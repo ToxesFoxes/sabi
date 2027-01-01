@@ -53,7 +53,11 @@ fn the_look_is_kept_only_when_it_is_saved() {
     let mut harness = open_with_settings(&fixture.path, &settings);
     assert_eq!(harness.state().look_text(), usual, "несохранённое забыто");
 
+    // Режим одного окна программа не помнит, а без него главное окно при запуске ужимается.
+    harness.state_mut().join_windows(true);
+    harness.set_size(eframe::egui::vec2(1510.0, 890.0));
     let h = &mut harness;
+    h.run();
     put(h, &rows);
     let kept = h.state().look_text();
     run(h, "Параметры отображения…");
