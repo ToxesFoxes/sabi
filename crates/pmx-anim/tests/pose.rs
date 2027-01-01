@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mmd_format::pmx::*;
+use mmd_format::text::FixedText;
 use mmd_format::vmd::{BoneKey, IkKey, MorphKey, Vmd};
 use pmx_anim::glam::{Mat4, Quat, Vec3};
 use pmx_anim::{BoneSample, BoneShift, Inputs, Motion, Rig, deform, morphed_materials, morphed_materials_strictly};
@@ -16,7 +17,7 @@ fn vertex(position: [f32; 3], skinning: Skinning) -> Vertex {
 }
 
 fn key(name: &str, frame: u32, position: [f32; 3], rotation: Quat) -> BoneKey {
-    BoneKey { name: name.into(), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
+    BoneKey { name: FixedText::cut(name), frame, position, rotation: rotation.to_array(), interpolation: [20; 64] }
 }
 
 fn motion(keys: Vec<BoneKey>) -> Motion {
@@ -259,7 +260,7 @@ fn morphs_move_vertices_bones_and_materials() {
     ];
     let rig = Rig::new(&pmx);
     let weights = |pairs: &[(&str, f32)]| {
-        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: (*name).into(), frame: 0, weight: *weight }).collect();
+        let morphs = pairs.iter().map(|(name, weight)| MorphKey { name: FixedText::cut(name), frame: 0, weight: *weight }).collect();
         Motion::from_vmd(&Vmd { morphs, ..Vmd::default() })
     };
 
@@ -555,6 +556,7 @@ fn a_bone_takes_the_turn_of_a_later_one() {
 }
 
 /// Корень, две ноги — прямая и с чуть согнутым коленом, цепочка связок и рука из трёх звеньев, среднее — с осью.
+#[allow(clippy::approx_constant)] // С этим пределом колена снимались числа.
 fn limbs_of_mmd() -> Pmx {
     let all = BoneFlags::ROTATABLE | BoneFlags::MOVABLE;
     let ik = |position, target, loop_count, limit_angle, links| Bone {

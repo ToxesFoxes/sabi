@@ -264,12 +264,12 @@ impl Studio {
         if let Some(was) = was {
             let chosen = |frame: u32, selected: bool| frame == 0 && selected;
             if let Some((_, old)) = was.camera.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
-                let value = CameraValue { fov: old.value.fov, flat: old.value.flat, ..self.project.camera.rest().clone() };
+                let value = CameraValue { fov: old.value.fov, flat: old.value.flat, ..*self.project.camera.rest() };
                 self.project.camera.set(0, value);
             }
             for (old, new) in was.accessories.iter().zip(&mut self.project.accessories) {
                 if let Some((_, old)) = old.track.keys().next().filter(|(f, k)| chosen(*f, k.selected)) {
-                    let value = PlaceValue { shadow: old.value.shadow, ..new.track.rest().clone() };
+                    let value = PlaceValue { shadow: old.value.shadow, ..*new.track.rest() };
                     new.track.set(0, value);
                 }
             }
