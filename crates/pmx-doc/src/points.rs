@@ -85,6 +85,15 @@ fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Имя, под которым программа хранит у себя то, что относится к этой модели: начало имени файла и отпечаток пути.
+pub fn name_of(model: &Path) -> String {
+    // Windows не различает регистр: одна и та же модель не должна раздвоиться.
+    let whole = std::path::absolute(model).unwrap_or_else(|_| model.to_owned());
+    let key = whole.to_string_lossy().replace('/', "\\").to_lowercase();
+    let stem: String = model.file_stem().unwrap_or_default().to_string_lossy().chars().take(40).collect();
+    format!("{} {:016x}", stem.trim(), hash(key.as_bytes()))
+}
+
 /// Точки одной модели.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Store {
@@ -95,16 +104,7 @@ pub struct Store {
 impl Store {
     /// Папка точек модели `model` внутри `root`. На диске пока ничего не создаётся.
     pub fn new(root: &Path, model: Option<&Path>) -> Self {
-        let folder = model.map_or_else(
-            || "new-model".to_owned(),
-            |path| {
-                // Windows не различает регистр: одна и та же модель не должна раздвоиться.
-                let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-                let key = whole.to_string_lossy().replace('/', "\\").to_lowercase();
-                let stem: String = path.file_stem().unwrap_or_default().to_string_lossy().chars().take(40).collect();
-                format!("{} {:016x}", stem.trim(), hash(key.as_bytes()))
-            },
-        );
+        let folder = model.map_or_else(|| "new-model".to_owned(), name_of);
         Self { root: root.to_owned(), folder }
     }
 

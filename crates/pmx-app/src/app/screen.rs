@@ -402,11 +402,25 @@ impl App {
         }
     }
 
+    /// Заголовок 3D-окна прежнего вида: чем в нём заняты и есть ли несохранённое.
+    pub fn view_title(&self) -> String {
+        let mode = if self.vertex_tools.brush {
+            t!("-Рисование веса/UV-")
+        } else if self.knife.on {
+            t!("-Правка ножом-")
+        } else if self.builder.on {
+            t!("-Добавление/настройка-")
+        } else {
+            ""
+        };
+        let (space, star) = (if mode.is_empty() { "" } else { " " }, if self.is_dirty() { " *" } else { "" });
+        format!("{}{space}{mode}{star}", t!("3D Редактор PMX"))
+    }
+
     /// 3D-вид отдельным окном системы, как в старом редакторе. Закрытое окно возвращает вид в главное.
     pub(super) fn view_window(&mut self, ctx: &egui::Context) {
         let legacy = self.legacy();
-        let star = if legacy && self.is_dirty() { " *" } else { "" };
-        let title = if legacy { format!("{}{star}", t!("3D Редактор PMX")) } else { "3D".to_owned() };
+        let title = if legacy { self.view_title() } else { "3D".to_owned() };
         let size = if legacy { self.bounds[0].sizes[0] } else { egui::vec2(960.0, 720.0) };
         let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([480.0, 360.0]);
         // Первый раз окно встаёт справа от главного.
@@ -460,8 +474,12 @@ impl App {
         }
     }
 
-    /// Показать 3D-окно прежнего вида и перейти в него.
-    pub(super) fn show_view_window(&mut self, ctx: &egui::Context) {
+    /// Показать 3D-окно прежнего вида и перейти в него, а показанное — спрятать.
+    pub(super) fn switch_view_window(&mut self, ctx: &egui::Context) {
+        if self.legacy() && self.is_view_apart() {
+            (self.view_shown, self.view_focus) = (false, false);
+            return;
+        }
         self.view_shown = true;
         if self.legacy() && !self.settings.one_window {
             ctx.send_viewport_cmd_to(view_window_id(), egui::ViewportCommand::Focus);
@@ -728,8 +746,7 @@ impl App {
         let title = match &self.model {
             // У прежнего вида и заголовок прежний: «программа - файл *».
             Some(model) if self.legacy() => {
-                let path = model.doc.path().or_else(|| (!model.fresh).then_some(model.source.as_path()));
-                let file = path.map(|p| format!(" - {}", file_name(p))).unwrap_or_default();
+                let file = model.file().map(|p| format!(" - {}", file_name(p))).unwrap_or_default();
                 format!("{APP_NAME}{file}{}", if model.doc.is_dirty() { " *" } else { "" })
             }
             Some(model) => {

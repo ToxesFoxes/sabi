@@ -51,6 +51,9 @@ impl Size {
 /// Картинки, которые импорт превращает в плоскость.
 const PICTURES: [(&str, &str); 3] = [("BMP", "bmp"), ("JPG", "jpg"), ("PNG", "png")];
 
+/// Формат штатного плагина старого редактора.
+const OBJ: (&str, &str) = ("Alias Wavefront OBJ File", "obj");
+
 fn is_picture(path: &Path) -> bool {
     PICTURES.iter().any(|(_, end)| is(path, &[end]))
 }
@@ -134,7 +137,41 @@ fn is(path: &Path, kinds: &[&str]) -> bool {
 }
 
 impl App {
+    /// Виды файлов в окне импорта прежнего вида: подпись и расширения.
+    pub fn import_kinds(&self) -> Vec<(String, Vec<String>)> {
+        let own = [PICTURES.as_slice(), &[OBJ]].concat();
+        self.port_kinds("PMX／PMD／X／PSK", &["pmx", "pmd", "x", "psk"], "import", &own)
+    }
+
+    /// То же в окне экспорта.
+    pub fn export_kinds(&self) -> Vec<(String, Vec<String>)> {
+        self.port_kinds("PMX／PMD／X", &["pmx", "pmd", "x"], "export", &[OBJ])
+    }
+
+    /// Сначала всё, что умел сам редактор, потом форматы плагинов; `own` — штатные, которые читает и пишет Sabi.
+    fn port_kinds(&self, title: &str, main: &[&str], kind: &str, own: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
+        let mut formats: Vec<(String, String)> = Vec::new();
+        let own = own.iter().map(|(title, end)| ((*title).to_owned(), (*end).to_owned()));
+        for (title, end) in self.plugin_formats(kind).into_iter().chain(own) {
+            let end = end.to_lowercase();
+            if !formats.iter().any(|(_, known)| *known == end) {
+                formats.push((title, end));
+            }
+        }
+        let all: Vec<String> = main.iter().map(|end| format!("*.{end}")).collect();
+        let first = (format!("{title} ({})", all.join(";")), main.iter().map(|end| (*end).to_owned()).collect());
+        let formats = formats.into_iter().map(|(title, end)| (format!("{title} (*.{end})"), vec![end]));
+        std::iter::once(first).chain(formats).chain([(t!("Все файлы").to_owned(), vec!["*".to_owned()])]).collect()
+    }
+
     pub(in crate::app) fn import_dialog(&mut self) {
+        if self.legacy() {
+            let dialog = self.import_kinds().into_iter().fold(self.dialog_at_file(), |d, (title, ends)| d.add_filter(title, &ends));
+            if let Some(paths) = dialog.pick_files() {
+                self.import_files(paths, true);
+            }
+            return;
+        }
         let mut dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS);
         let plugins = self.plugin_formats("import");
         for (title, end) in PICTURES.iter().filter(|(_, end)| !plugins.iter().any(|(_, known)| known.eq_ignore_ascii_case(end))) {
@@ -151,6 +188,16 @@ impl App {
 
     pub(in crate::app) fn port_export_dialog(&mut self) {
         let Some(model) = &self.model else { return };
+        if self.legacy() {
+            let mut dialog = self.export_kinds().into_iter().fold(self.dialog_here(), |d, (title, ends)| d.add_filter(title, &ends));
+            if let Some(file) = model.file() {
+                dialog = dialog.set_file_name(file_name(&file.with_extension("x")));
+            }
+            if let Some(path) = dialog.save_file() {
+                self.export_file(path);
+            }
+            return;
+        }
         let name = model.source.file_stem().map_or_else(|| "model".to_owned(), |s| s.to_string_lossy().into_owned());
         let mut dialog = self.dialog_here().set_file_name(name);
         for (title, extension) in [("X (*.x)", "x"), ("PMX (*.pmx)", "pmx"), ("PMD (*.pmd)", "pmd"), ("OBJ (*.obj)", "obj")] {
@@ -166,6 +213,10 @@ impl App {
 
     /// Спросить размер и записать файл.
     pub fn export_file(&mut self, path: PathBuf) {
+        // Незнакомое расширение старый редактор молча пропускал.
+        if self.legacy() && !is(&path, &["pmx", "pmd", "x", "obj"]) && self.plugins_for("export", &path).is_empty() {
+            return;
+        }
         let size = Size::new(if is(&path, &["x"]) { 2 } else { 0 });
         self.port.export = Some(Export { path, size, glow: true });
     }
@@ -174,11 +225,14 @@ impl App {
     pub fn import_files(&mut self, mut paths: Vec<PathBuf>, add: bool) {
         let Some(first) = paths.first() else { return };
         if is(first, &["csv"]) {
-            paths.into_iter().for_each(|path| self.import_csv(path));
+            let tables = paths.into_iter().filter(|path| is(path, &["csv"])).collect();
+            self.import_tables(tables);
         } else if is(first, &["fx", "cfx"]) {
             self.add_effect(paths.swap_remove(0), None);
         } else if is(first, &["psk"]) {
             self.load_skeleton(paths.swap_remove(0));
+        } else if self.legacy() && is(first, &["vmd", "vpd"]) {
+            // Движения и позы старый редактор принимает только в своих окнах.
         } else if is(first, &["vmd"]) {
             self.load_motion(paths.swap_remove(0));
         } else if is(first, &["vpd"]) {
@@ -224,7 +278,9 @@ impl App {
                 f.when(x && ask.way != Way::Uv, |f| {
                     ask.glow ^= f.check(166.0, 96.0, 190.0, t!("Излучение -> Фон"), ask.glow);
                 });
-                f.when(ask.way != Way::Uv, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), &mut ask.size));
+                // У старого редактора при «Поз. Верш/Норм» размер тоже серый.
+                let sized = if self.legacy() { matches!(ask.way, Way::New | Way::Add) } else { ask.way != Way::Uv };
+                f.when(sized, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), 135.0, &mut ask.size));
                 if f.press(211.0, 195.0, 75.0, 23.0, "OK") {
                     done = Some(true);
                 }
@@ -247,7 +303,7 @@ impl App {
                 f.when(is(&ask.path, &["x"]), |f| {
                     ask.glow ^= f.check(14.0, 16.0, 226.0, t!("Emissive <- Ambient (только экспорт X)"), ask.glow);
                 });
-                size_group(f, (14.0, 43.0, 210.0, 65.0), &mut ask.size);
+                size_group(f, (14.0, 43.0, 210.0, 65.0), 133.0, &mut ask.size);
                 if f.press(86.0, 124.0, 75.0, 23.0, "OK") {
                     done = Some(true);
                 }
@@ -489,8 +545,8 @@ impl App {
     }
 }
 
-/// Группа «Размер»: число или готовый множитель и надо ли менять контур.
-fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), size: &mut Size) {
+/// Группа «Размер»: число или готовый множитель и надо ли менять контур; `edge` — где его флажок.
+fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), edge: f32, size: &mut Size) {
     f.group(x, y, w, h, t!("Размер"));
     for (n, (dx, dy, title)) in
         [(12.0, 19.0, t!("Другое")), (12.0, 41.0, t!("10 раз")), (79.0, 41.0, t!("1／10 раз"))].into_iter().enumerate()
@@ -502,5 +558,5 @@ fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), size: &mut S
     if let Some(v) = f.num(t!("Размер"), x + 75.0, y + 18.0, 49.0, size.typed) {
         size.typed = v;
     }
-    size.edge ^= f.check(x + 133.0, y + 19.0, 66.0, t!("Контур"), size.edge);
+    size.edge ^= f.check(x + edge, y + 19.0, 66.0, t!("Контур"), size.edge);
 }

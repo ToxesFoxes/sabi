@@ -4,6 +4,9 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the program starts with a small picture and its two windows, without the welcome window, and the marks in the menus start anew every time; the modern look keeps its own. "3D PMX editor" and "Tag editor" in the menus show and hide their windows, and the title of the 3D window names the weight, knife or editing mode.
+- Legacy look: the spare copy of an unsaved model is kept in the settings folder instead of beside the model, and bringing it back is asked in a usual message box. Export to PMD no longer shows a list of what was left out, and a motion dropped on the main window does nothing.
+- Legacy look: the windows for import and export offer the file kinds of PMX Editor and start at the current file, size options of import are off when only vertices are replaced, and several CSV files are loaded as one undo step. "Open a copy of the program" works for PMD and X files too, and the warning about slow lists is shown once.
 - Legacy look: opening a file puts the camera back to its start, picks up the `.fx` or `.cfx` beside the model and names any file in the title, PMD and X too; a file imported as "New" opens the same way. "New" no longer touches the archive.
 - Legacy look: undo and redo in the main window open the tab of what they changed and select the changed object. Letters, digits and F1–F12 act only when the 3D window was clicked last.
 - Legacy look: the PMX version in "Save format" is a setting for every model and is no longer an undo step. "CSV format" copies and pastes the whole model, and "Load CSV" in the menu of a list takes only the rows of that list.

@@ -830,9 +830,12 @@ impl App {
                     if menu_row(ui, label, "", Some(on), true).clicked() {
                         ui.close();
                         let of = *of;
-                        if matches!(entry, Entry::Slow(..)) && !on {
+                        if matches!(entry, Entry::Slow(..)) && !on && !self.slow_agreed {
                             let question = t!("Включение этой возможности может замедлить работу. Продолжить?");
-                            self.confirm(question, &ctx, move |a, _| a.habit(of));
+                            self.confirm(question, &ctx, move |a, _| {
+                                a.slow_agreed = true;
+                                a.habit(of);
+                            });
                         } else {
                             self.habit(of);
                         }

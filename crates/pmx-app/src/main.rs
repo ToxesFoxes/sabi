@@ -29,6 +29,12 @@ fn main() -> eframe::Result {
     }
     // Прежний вид открывается сразу окном PMX Editor, а не ужимается на глазах.
     let legacy = launch.settings.as_deref().is_some_and(|p| Settings::load(p).layout == pmx_app::settings::Layout::Legacy);
+    if legacy
+        && launch.screenshot.is_none()
+        && let Ok(picture) = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/splash.png"))
+    {
+        sabi_ui::splash::show(picture.width, picture.height, &picture.rgba);
+    }
     let (size, least) = if legacy { (pmx_app::LEGACY_WINDOW, pmx_app::LEGACY_WINDOW) } else { ([1360.0, 860.0], [720.0, 480.0]) };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -209,7 +209,7 @@ impl App {
                 });
             }
             Ask::Copy => {
-                match (model.doc.path().map(Path::to_owned), model.doc.is_dirty()) {
+                match (model.file().map(Path::to_owned), model.doc.is_dirty()) {
                     (Some(path), false) => self.open_copy(Some(path)),
                     (Some(path), true) => {
                         let question = t!("Откроется сохранённый файл.\nОн может отличаться от того, что сейчас в редакторе. Продолжить?");

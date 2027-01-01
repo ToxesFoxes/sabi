@@ -782,7 +782,7 @@ impl App {
             return;
         }
         let mut open = true;
-        let mut next: Settings = self.settings.clone();
+        let (mut next, legacy): (Settings, _) = (self.settings.clone(), self.legacy());
         window(t!("Настройки"), &mut open).default_width(460.0).show(ctx, |ui| {
             grid(ui, "настройки", |ui| {
                 ui.label(t!("Язык"));
@@ -818,7 +818,11 @@ impl App {
                     next.points_megabytes = v.round() as u32;
                 }
             });
-            ui.weak(t!("Запасная копия несохранённой модели пишется рядом с файлом: «имя.autosave.pmx». Ноль — не писать."));
+            ui.weak(if legacy {
+                t!("Запасная копия несохранённой модели пишется в папку настроек программы. Ноль — не писать.")
+            } else {
+                t!("Запасная копия несохранённой модели пишется рядом с файлом: «имя.autosave.pmx». Ноль — не писать.")
+            });
             ui.weak(t!("Точки возврата видны в окне «История изменений». Когда места не хватает, убираются самые старые; ноль мегабайт — не писать вовсе."));
             ui.checkbox(&mut next.check_updates, t!("Проверять обновления при запуске"))
                 .on_hover_text(t!("Программа спрашивает у GitHub номер последней версии. О вас и моделях ничего не отправляется"));
@@ -883,6 +887,9 @@ impl App {
             crate::theme::apply(ctx, &self.settings);
         }
         if before.layout != self.settings.layout {
+            if !self.legacy() {
+                self.settings.return_kept();
+            }
             self.enter_look();
         }
         self.store_settings();

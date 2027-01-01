@@ -468,6 +468,10 @@ pub struct Settings {
     pub lists_right: bool,
     pub mouse: Mouse,
     pub habits: Habits,
+    /// Записанные отметки меню и слежение за текстурами, пока прежний вид работает со своими: PMX Editor
+    /// начинает каждый запуск с обычных, а новый вид свои помнит.
+    #[serde(skip)]
+    pub kept: Option<(Habits, bool)>,
     pub display: Display,
     /// То же для прежнего вида.
     pub old_display: Display,
@@ -546,6 +550,7 @@ impl Default for Settings {
             lists_right: false,
             mouse: Mouse::default(),
             habits: Habits::default(),
+            kept: None,
             display: Display::default(),
             old_display: Display::classic(),
             second_show: None,
@@ -595,8 +600,26 @@ impl Settings {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let less = self.guide_forget.then(|| Self { guide_sets: Vec::new(), ..self.clone() });
-        std::fs::write(path, serde_json::to_vec_pretty(less.as_ref().unwrap_or(self)).map_err(std::io::Error::other)?)
+        let mut written = self.clone();
+        if self.guide_forget {
+            written.guide_sets.clear();
+        }
+        written.return_kept();
+        std::fs::write(path, serde_json::to_vec_pretty(&written).map_err(std::io::Error::other)?)
+    }
+
+    /// Программа запущена в прежнем виде: отметки его меню — обычные, а окно знакомства ему не нужно.
+    pub fn start_old(&mut self) {
+        let habits = std::mem::take(&mut self.habits);
+        self.kept = Some((habits, std::mem::replace(&mut self.watch_textures, false)));
+        self.welcomed = true;
+    }
+
+    /// Вернуть отметки, с которыми прежний вид начинал.
+    pub fn return_kept(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            (self.habits, self.watch_textures) = kept;
+        }
     }
 
     /// Показаны ли морфы группами: в виде старого редактора списки идут только по номерам.

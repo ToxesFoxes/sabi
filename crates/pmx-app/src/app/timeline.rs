@@ -184,8 +184,7 @@ impl App {
     /// Где лежат точки открытой модели. Новая, ещё не сохранённая, пишется в общую папку.
     fn find_store(&self) -> Option<Store> {
         let (root, model) = (self.points_root()?, self.model.as_ref()?);
-        let file = model.doc.path().or_else(|| (!model.fresh).then_some(model.source.as_path()));
-        Some(Store::new(&root, file))
+        Some(Store::new(&root, model.file()))
     }
 
     /// Открыта другая модель: шаги и точки теперь её.

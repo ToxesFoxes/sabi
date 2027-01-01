@@ -1327,7 +1327,7 @@ impl App {
     /// Главное окно рядом с отдельным 3D-видом — размером со старый редактор, а без него — прежнее.
     pub(super) fn fit_window(&mut self, ctx: &egui::Context) {
         // Окно первого запуска в маленькое главное не поместится: оно ужимается после него.
-        let apart = self.legacy() && !self.settings.one_window && self.settings.welcomed;
+        let apart = self.legacy() && !self.settings.one_window && !self.windows.welcome;
         if std::mem::replace(&mut self.form.apart, apart) == apart {
             return;
         }
