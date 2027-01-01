@@ -824,7 +824,7 @@ pub fn swap_diagonal(pmx: &mut Pmx, first: usize, second: usize) -> bool {
 }
 
 /// Собрать грани, из каких бы материалов они ни были, в один новый материал в
-/// конце списка. Свойства — от первого из затронутых. Опустевшие материалы остаются.
+/// конце списка. Свойства и английское имя — от первого из затронутых. Опустевшие материалы остаются.
 pub fn truncate(pmx: &mut Pmx, numbers: &[usize]) -> Option<usize> {
     let all = mesh::triangles(pmx);
     let chosen: BTreeSet<usize> = numbers.iter().copied().filter(|n| all.get(*n).is_some_and(|t| t.material.is_some())).collect();
@@ -833,11 +833,30 @@ pub fn truncate(pmx: &mut Pmx, numbers: &[usize]) -> Option<usize> {
     mesh::rebuild(pmx, |number, tri, out| if chosen.contains(&number) { moved.extend(tri) } else { out.extend(tri) });
     let name = crate::primitive::free_name("Новый материал", pmx.materials.iter().map(|m| m.name.as_str()));
     let owned: usize = material_ranges(pmx).last().map_or(0, |r| r.end);
-    let material = Material { name, name_en: String::new(), index_count: moved.len() as i32, ..pmx.materials[source].clone() };
+    let material = Material { name, index_count: moved.len() as i32, ..pmx.materials[source].clone() };
     // Грани без материала, если они есть, остаются последними.
     pmx.faces.splice(owned..owned, moved);
     pmx.materials.push(material);
     Some(pmx.materials.len() - 1)
+}
+
+/// Вынести эти грани материала в его копию, которая встаёт сразу после него. В отличие от
+/// [`mesh::split_material`] забрать можно и все грани: прежний материал остаётся пустым. Имена у копии
+/// те же. Возвращает её номер.
+pub fn split_material(pmx: &mut Pmx, material: usize, numbers: &[usize]) -> Option<usize> {
+    let all = mesh::triangles(pmx);
+    let chosen: HashSet<usize> = numbers.iter().copied().filter(|n| all.get(*n).is_some_and(|t| t.material == Some(material))).collect();
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut moved = Vec::with_capacity(chosen.len() * 3);
+    mesh::rebuild(pmx, |number, tri, out| if chosen.contains(&number) { moved.extend(tri) } else { out.extend(tri) });
+    let (at, end) = (material + 1, material_ranges(pmx)[material].end);
+    let copy = Material { index_count: moved.len() as i32, ..pmx.materials[material].clone() };
+    pmx.faces.splice(end..end, moved);
+    retarget_materials(pmx, &Remap::insertion(pmx.materials.len(), at));
+    pmx.materials.insert(at, copy);
+    Some(at)
 }
 
 /// Вершины граней смотрят туда же, куда сами грани. У общей вершины остаётся
@@ -1533,6 +1552,42 @@ mod tests {
         assert_eq!(p.materials.iter().map(|m| m.index_count).collect::<Vec<_>>(), [3, 3, 6]);
         assert_eq!(p.faces, [0, 1, 2, 2, 1, 0, 0, 2, 3, 1, 2, 0]);
         assert_eq!(truncate(&mut p, &[]), None);
+    }
+
+    #[test]
+    fn a_gathered_material_keeps_the_english_name_of_its_source() {
+        let mut p = quad();
+        p.materials[0].name_en = "cloth".into();
+        assert_eq!(truncate(&mut p, &[0]), Some(2));
+        assert_eq!(p.materials[2].name_en, "cloth");
+    }
+
+    #[test]
+    fn a_material_is_split_off_even_whole_and_keeps_its_names() {
+        use mmd_format::pmx::{MaterialOffset, MaterialOp, Morph, MorphOffsets};
+        let mut p = quad();
+        p.materials[0].name_en = "cloth".into();
+        let later = MaterialOffset { material: 1, ..crate::morphs::neutral_material(MaterialOp::Add) };
+        p.morphs.push(Morph {
+            name: "м".into(),
+            name_en: "".into(),
+            panel: mmd_format::pmx::MorphPanel::Other,
+            offsets: MorphOffsets::Material(vec![later]),
+        });
+        let counts = |p: &Pmx| p.materials.iter().map(|m| m.index_count).collect::<Vec<_>>();
+        let (faces, last) = (p.faces.clone(), counts(&p)[1]);
+        let (name, whole) = (p.materials[0].name.clone(), counts(&p)[0]);
+
+        // Грань другого материала не берётся.
+        let own: Vec<usize> = (0..whole as usize / 3).collect();
+        assert_eq!(split_material(&mut p, 1, &own), None);
+        assert_eq!(split_material(&mut p, 0, &own), Some(1));
+        assert_eq!((counts(&p), &p.faces), (vec![0, whole, last], &faces));
+        assert_eq!((p.materials[1].name.as_str(), p.materials[1].name_en.as_str()), (name.as_str(), "cloth"));
+        let MorphOffsets::Material(rows) = &p.morphs[0].offsets else { panic!() };
+        assert_eq!(rows[0].material, 2);
+        assert_eq!(split_material(&mut p, 1, &[0]), Some(2));
+        assert_eq!(counts(&p), [0, whole - 3, 3, last]);
     }
 
     #[test]

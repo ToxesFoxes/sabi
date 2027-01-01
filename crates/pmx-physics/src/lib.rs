@@ -19,6 +19,8 @@ pub const STEP: f32 = 1.0 / 120.0;
 /// Больше стольких шагов за один вызов не делается: если кадр рисовался долго,
 /// физика отстаёт, а не подвешивает программу.
 const MAX_STEPS: usize = 8;
+/// Шаг PMX Editor, секунды.
+const EDITOR_STEP: f32 = 1.0 / 60.0;
 /// Через сколько шагов повторяются толчки импульсных морфов.
 const PUSH_EVERY: usize = 2;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
@@ -82,8 +84,8 @@ pub struct World {
     pub fit: bool,
     /// Подтягивать тела, которые уехали от запертого соединения дальше этого.
     pub pull: Option<f32>,
-    /// Считать, как PMX Editor: соединения каждого вида PMX 2.1 — свои, а тело без
-    /// кости ходит за первой костью. Ставится до того, как добавлены модели.
+    /// Считать, как PMX Editor: соединения каждого вида PMX 2.1 — свои, тело без кости
+    /// ходит за первой костью, шаг — одна шестидесятая секунды. Ставится до того, как добавлены модели.
     pub editor: bool,
     /// Толчки импульсных морфов первой модели: тела получают их шестьдесят раз в секунду.
     pub pushes: Vec<Push>,
@@ -446,9 +448,13 @@ impl World {
     /// соединения дёргаются на первом же показанном кадре.
     pub fn settle(&mut self, bones: &[Mat4], steps: usize) {
         for _ in 0..steps {
-            self.advance(bones, STEP);
+            self.advance(bones, self.step());
         }
         self.pending = 0.0;
+    }
+
+    fn step(&self) -> f32 {
+        if self.editor { EDITOR_STEP } else { STEP }
     }
 
     /// Продвинуть физику на `seconds`. `bones` — положения костей, посчитанные
@@ -463,12 +469,14 @@ impl World {
             return 0;
         }
         self.pending += seconds;
-        let wanted = (self.pending / STEP).floor() as usize;
+        let length = self.step();
+        let wanted = (self.pending / length).floor() as usize;
         let steps = wanted.min(MAX_STEPS);
-        self.pending = if wanted > MAX_STEPS { 0.0 } else { self.pending - steps as f32 * STEP };
+        self.pending = if wanted > MAX_STEPS { 0.0 } else { self.pending - steps as f32 * length };
         for step in 1..=steps {
             // Ведомые тела идут к новому месту равными долями, а не скачком на первом шаге.
-            let share = step as f32 / steps as f32;
+            // PMX Editor ставит их туда сразу.
+            let share = if self.editor { 1.0 } else { step as f32 / steps as f32 };
             for (group, bones) in self.models.iter().zip(bones) {
                 for body in group.bodies.iter().flatten().filter(|b| b.kind == Kind::Follow) {
                     let target = bone_global(bones, body.bone) * body.offset;
@@ -481,13 +489,13 @@ impl World {
                 }
             }
             // PMX Editor толкает тела перед каждым своим шагом, а его шаг — одна шестидесятая секунды.
-            if self.beat.is_multiple_of(PUSH_EVERY) {
+            if self.editor || self.beat.is_multiple_of(PUSH_EVERY) {
                 self.push();
             }
             self.beat = self.beat.wrapping_add(1);
             if let Some(world) = &mut self.physics {
                 // Ноль подшагов: Bullet делает ровно один шаг заданной длины.
-                let _ = world.step_with_fixed_substep(STEP, 0, STEP);
+                let _ = world.step_with_fixed_substep(length, 0, length);
             }
         }
         if steps > 0 {

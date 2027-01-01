@@ -598,7 +598,8 @@ fn joints_of_every_kind_work_as_in_pmx_editor() {
         (joint.linear_spring, joint.angular_spring) = ([1.0, 0.3, 1.0], [0.0, 0.0, 1.0]);
     };
     let turned = arm(&hung(JointKind::ConeTwist, &twist));
-    assert!(turned.x.abs() > 1.0 && (turned.length() - 3.0).abs() < 0.3, "{turned}");
+    // Такой сильный мотор при шаге PMX Editor немного оттягивает груз от точки соединения.
+    assert!(turned.x.abs() > 1.0 && (turned.length() - 3.0).abs() < 0.6, "{turned}");
 
     // Обычный мир знает один вид соединений.
     let mut pmx = pendulum(FREE, FREE);
@@ -686,4 +687,18 @@ fn bones_without_bodies_do_not_follow_the_physics_in_pmx_editor() {
     };
     assert!(tip(World::new(&pmx, &bones), false) < 3.0);
     assert_eq!(tip(editor_world(&pmx, &bones), true), 8.0);
+}
+
+/// Шаг PMX Editor — одна шестидесятая секунды, а ведомое тело он ставит на место сразу, перед первым шагом.
+#[test]
+fn pmx_editor_makes_whole_steps_and_puts_led_bodies_at_once() {
+    let pmx = pendulum(LOCKED, FREE);
+    let bones = rest(&pmx);
+    let moved: Vec<Mat4> = bones.iter().map(|b| Mat4::from_translation(Vec3::X) * *b).collect();
+    let (mut whole, mut halves) = (editor_world(&pmx, &bones), editor_world(&pmx, &bones));
+    assert_eq!(whole.advance(&moved, 1.0 / 30.0), 2);
+    halves.advance(&moved, 1.0 / 60.0);
+    halves.advance(&moved, 1.0 / 60.0);
+    assert!((place(&whole, 1) - place(&halves, 1)).length() < 1e-5, "{} {}", place(&whole, 1), place(&halves, 1));
+    assert!(place(&whole, 1).x > 1e-3, "груз поехал за якорем: {}", place(&whole, 1));
 }

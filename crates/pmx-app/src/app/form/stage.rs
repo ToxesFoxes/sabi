@@ -743,11 +743,11 @@ impl App {
             Fit,
             Pull,
         }
-        let mut ask = None;
+        let (mut ask, mut home) = (None, false);
         if open {
             let before = stage.form.gravity;
             let (acceleration, times, way) = &mut stage.form.gravity;
-            let (fit, pull, again) = (stage.fit, stage.pull, &mut stage.again);
+            let (fit, pull) = (stage.fit, stage.pull);
             tool(ctx, t!("Параметры физики"), vec2(226.0, 194.0), &mut open, |f| {
                 let rows = [
                     Item::Row("Сброс|I", "", None, true, Ask::Reset),
@@ -757,7 +757,7 @@ impl App {
                 ];
                 f.menus(226.0, |ui| drop_rows(ui, "Правка|E", &rows, &mut ask));
                 if f.press(12.0, 29.0, 106.0, 23.0, t!("Обновить")) {
-                    *again = true;
+                    home = true;
                 }
                 if f.press(133.0, 38.0, 79.0, 23.0, t!("Сброс грав")) {
                     (*acceleration, *times, *way) = (9.81, 10.0, [0.0, -1.0, 0.0]);
@@ -790,13 +790,11 @@ impl App {
         stage.fit ^= ask == Some(Ask::Fit);
         stage.pull ^= ask == Some(Ask::Pull);
         self.stage = Some(stage);
+        if home {
+            self.bodies_home();
+        }
         if ask == Some(Ask::Reset) {
-            self.confirm(t!("Это вызовет сброс физики. Продолжить?"), ctx, |a, _| {
-                if let Some(playback) = &mut a.playback {
-                    playback.physics = None;
-                }
-                a.stage_mut(|s| s.again = true);
-            });
+            self.confirm(t!("Это вызовет сброс физики. Продолжить?"), ctx, |a, _| a.rebuild_physics());
         }
     }
 

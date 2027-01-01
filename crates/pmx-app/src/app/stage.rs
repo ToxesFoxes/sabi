@@ -67,16 +67,15 @@ pub(super) struct Recount {
 #[derive(Default)]
 pub(super) struct Fix(pub Vec<Vec<(Vec3, Quat)>>);
 
-/// От чего зависит показанная поза.
+/// Что на паузе меняет показанную позу сразу. Движение, IK, исключения и тяжесть PMX Editor только запоминает:
+/// они действуют со следующего расчёта.
 #[derive(Clone, PartialEq)]
 struct Key {
     touches: u64,
     shifts: Vec<Option<BoneShift>>,
     weights: Vec<f32>,
-    ik_off: Vec<bool>,
-    flags: [bool; 6],
+    sdef_scale: bool,
     revision: u64,
-    gravity: [f32; 3],
 }
 
 /// Имена, по которым движение находит кости и морфы: из одноимённых его слушается только первый.
@@ -88,7 +87,7 @@ fn first_named<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Option<&'a str>>
 impl Key {
     /// С прошлого раза правили саму позу: кость, ползунок морфа или масштаб SDEF.
     fn posed_since(&self, old: &Key) -> bool {
-        self.touches != old.touches || self.shifts != old.shifts || self.weights != old.weights || self.flags[5] != old.flags[5]
+        self.touches != old.touches || self.shifts != old.shifts || self.weights != old.weights || self.sdef_scale != old.sdef_scale
     }
 }
 
@@ -1001,7 +1000,11 @@ impl App {
                 (s.clock, s.frames, s.longest) = (0.0, (0, None, 0.0), 0.0);
             }
             Act::Fps(fast) => self.st().fps60 = fast,
-            Act::ShowFps => self.st().show_fps ^= true,
+            Act::ShowFps => {
+                // Вместе со счётчиком всегда включается и время прорисовки.
+                let s = self.st();
+                (s.show_fps, s.show_time) = (!s.show_fps, true);
+            }
             Act::ShowTime => self.st().show_time ^= true,
             Act::Physics => self.switch_physics(),
             Act::PhysicsWindow => self.st().form.physics ^= true,
@@ -1219,11 +1222,16 @@ impl App {
 
     /// Продвинуть время и пересчитать позу, если что-то изменилось.
     pub(super) fn update_stage(&mut self, ctx: &egui::Context) {
-        let Some(mut stage) = self.stage.take() else { return };
-        if stage.play {
+        if self.stage.as_ref().is_some_and(|s| s.play) {
             ctx.request_repaint();
         }
-        let ready = self.stage_pose(&mut stage, ctx.input(|i| i.stable_dt).min(0.1));
+        self.pass_stage(ctx.input(|i| i.stable_dt).min(0.1));
+    }
+
+    /// Посчитать и показать позу; `passed` — сколько секунд прошло с прошлого раза.
+    pub(super) fn pass_stage(&mut self, passed: f32) {
+        let Some(mut stage) = self.stage.take() else { return };
+        let ready = self.stage_pose(&mut stage, passed);
         self.stage = Some(stage);
         if let Some((pose, weights, passed)) = ready {
             self.show_posed(pose, passed, weights);
@@ -1235,11 +1243,17 @@ impl App {
     fn switch_physics(&mut self) {
         let s = self.st();
         s.physics ^= true;
-        let (on, fit, pull) = (s.physics, s.fit, s.pull);
-        if let Some(key) = &mut s.key {
-            key.flags[0] = on;
+        if s.physics {
+            self.rebuild_physics();
         }
-        let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()).filter(|_| on) else { return };
+    }
+
+    /// Построить мир физики заново: тела стоят на исходных местах модели и делают оттуда один шаг.
+    /// Показанное не меняется.
+    pub(super) fn rebuild_physics(&mut self) {
+        let s = self.st();
+        let (fit, pull) = (s.fit, s.pull);
+        let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()) else { return };
         let (pmx, home) = (model.doc.pmx(), home_places(model.doc.pmx()));
         let mut world = new_world(pmx, &home, self.floor_enabled);
         world.set_gravity(self.settings.gravity);
@@ -1248,6 +1262,33 @@ impl App {
         let cloth = pmx_anim::deform(pmx, &Rig::new(pmx).pose(pmx, None, 0.0));
         playback.soft = Some((SoftWorld::new(pmx, &cloth), model.doc.revision()));
         playback.physics = Some((world, model.doc.revision()));
+    }
+
+    /// Вернуть тела на исходные места модели и погасить их скорости. Показанное не меняется.
+    pub(super) fn bodies_home(&mut self) {
+        let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()) else { return };
+        if let Some((world, _)) = &mut playback.physics {
+            world.reset(&home_places(model.doc.pmx()));
+        }
+    }
+
+    /// Поставить тела по показанной позе, вместе с тем, куда кости привела физика, и дать им осесть.
+    /// Показанное не меняется.
+    pub(super) fn settle_bodies(&mut self) {
+        let Some((playback, model)) = self.playback.as_mut().zip(self.model.as_ref()) else { return };
+        let (pmx, revision) = (model.doc.pmx(), model.doc.revision());
+        let shown = playback.pose.as_ref().map(|pose| pose.global.clone()).filter(|all| all.len() == pmx.bones.len());
+        let bones = shown.unwrap_or_else(|| home_places(pmx));
+        if playback.physics.as_ref().is_none_or(|(_, built)| *built != revision) {
+            playback.physics = Some((new_world(pmx, &bones, self.floor_enabled), revision));
+        }
+        let Some((world, _)) = &mut playback.physics else { return };
+        world.set_gravity(self.settings.gravity);
+        (world.pull, world.pushes) = (None, Vec::new());
+        world.reset(&bones);
+        (0..5).for_each(|_| {
+            world.advance(&bones, 1.0 / 60.0);
+        });
     }
 
     /// Посчитать позу; `passed` — сколько секунд прошло с прошлого раза.
@@ -1288,11 +1329,8 @@ impl App {
             touches: playback.touches,
             shifts: playback.hand.shifts().to_vec(),
             weights: model.morph_weights.clone(),
-            ik_off: s.ik_off.clone(),
-            // Когда проигрыватель остановят, модель остаётся там, куда её привела физика.
-            flags: [s.physics && !s.lead, s.motion, s.exclude, s.reset_ik, s.skip_ik, s.sdef_scale],
+            sdef_scale: s.sdef_scale,
             revision,
-            gravity: self.settings.gravity,
         };
         if ticks == 0 && s.lead && s.physics {
             return None;
@@ -1303,7 +1341,9 @@ impl App {
         // На паузе каждая правка позы ведёт движение на шаг вперёд.
         let nudged = !s.play && s.key.as_ref().is_some_and(|old| key.posed_since(old));
         s.key = Some(key);
-        let skipped: Vec<usize> = if s.physics && s.skip_ik {
+        // Движение проигрывателя не считает такие IK и без физики.
+        let skips = s.skip_ik && (s.physics || (s.lead && s.posing.is_none()));
+        let skipped: Vec<usize> = if skips {
             (0..count).filter(|b| pmx.bones[*b].flags.contains(pmx::BoneFlags::IK) && led_by_physics(pmx, *b)).collect()
         } else {
             Vec::new()
@@ -1384,23 +1424,28 @@ impl App {
                 again &= !home;
                 if let Some((world, _)) = &mut playback.physics {
                     world.set_gravity(self.settings.gravity);
-                    (world.fit, world.pull) = (s.fit, s.pull.then_some(2.0));
+                    (world.fit, world.pull) = (s.fit, None);
                     if home {
                         world.reset(&home_places(pmx));
                     }
-                    // Пока тела встают на места, импульсные морфы их не толкают.
-                    world.pushes = if again { Vec::new() } else { pmx_physics::pushes(pmx, staged.morph_weights()) };
                     if again {
+                        // Пока тела встают на места, импульсные морфы их не толкают.
+                        world.pushes = Vec::new();
                         // Тела встают по позе, посчитанной вовсе без физики, вместе с костями «после физики».
-                        let bones = rig.begin_with(pmx, &Inputs { ik_off: &s.ik_off, ..inputs }).finished_globals();
+                        let own = if s.lead { &ik_off } else { &s.ik_off };
+                        let bones = rig.begin_with(pmx, &Inputs { ik_off: own, ..inputs }).finished_globals();
                         world.reset(&bones);
                         // Проигрыватель даёт телам осесть, прежде чем показать первый кадр.
                         (0..if s.lead { 5 } else { 0 }).for_each(|_| {
                             world.advance(&bones, 1.0 / 60.0);
                         });
                     } else {
-                        world.advance(&bones, 1.0 / rate);
                         passed = Some(1.0 / rate);
+                    }
+                    if !again || s.lead {
+                        world.pull = s.pull.then_some(2.0);
+                        world.pushes = pmx_physics::pushes(pmx, staged.morph_weights());
+                        world.advance(&bones, 1.0 / rate);
                     }
                     world.drive(&mut staged);
                 }
@@ -1410,9 +1455,6 @@ impl App {
             pose.sdef_scale = s.sdef_scale;
             s.ik_turns = turns;
             ready = Some((pose, weights, passed));
-        }
-        if let Some(key) = &mut s.key {
-            key.ik_off.clone_from(&s.ik_off);
         }
         ready
     }
