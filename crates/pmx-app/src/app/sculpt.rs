@@ -251,7 +251,7 @@ impl App {
         self.sculpt.as_mut().map(|s| [&mut *s.left, &mut *s.right])
     }
 
-    fn sculpt_view(&self, model: &OpenModel) -> Box<App> {
+    fn sculpt_view(&self, model: &OpenModel, look: &'static str) -> Box<App> {
         let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
         child.settings.recent.clear();
         child.settings.layout = crate::settings::Layout::Legacy;
@@ -264,6 +264,7 @@ impl App {
         let show = child.settings.show_mut();
         (show.points, show.marks, show.old.faces) = (false, true, false);
         (show.ground_shadow, show.self_shadow) = (false, false);
+        child.take_own_look(self.data_folder.as_deref(), look);
         let mut twin = model.twin(&self.renderer, &self.gpu);
         twin.hidden.fill(false);
         twin.masked.fill(false);
@@ -280,7 +281,7 @@ impl App {
             Some(MorphOffsets::Uv { channel, .. }) => usize::from(*channel) + 1,
             _ => 0,
         };
-        let (mut left, mut right) = (self.sculpt_view(model), self.sculpt_view(model));
+        let [mut left, mut right] = vdt::SCULPT_FILES.map(|look| self.sculpt_view(model, look));
         right.view.gizmo = false;
         right.view.kinds = [false; 5];
         if let (Some(own), Some(at), Some(copy)) = (own, morph, &mut left.model) {
@@ -339,6 +340,7 @@ impl App {
         sculpt.left.messages_ui(ctx);
         sabi_ui::classic::set_mark(ctx, MARKS[1]);
         sculpt.right.dialogs_ui(ctx, window_id());
+        sculpt.right.messages_ui(ctx);
         sabi_ui::classic::set_mark(ctx, before);
         crate::pane::owned(ctx, None);
         std::mem::swap(&mut self.classic.archive, &mut sculpt.left.classic.archive);
@@ -371,7 +373,7 @@ impl App {
             if inside {
                 ui.set_min_size(SIZE);
             }
-            let waiting = waiting || s.left.waits_answer();
+            let waiting = waiting || s.left.waits_answer() || s.right.waits_answer();
             if !waiting {
                 s.left.view_focus = true;
                 self.sculpt_keys(s, &ctx, acts);
@@ -538,30 +540,26 @@ impl App {
             }
             Act::MirrorAll | Act::MirrorChosen => {
                 self.sculpt = Some(s);
-                return self.confirm(
-                    t!("Перенести изменения на другую половину модели?"),
-                    ctx,
-                    move |app, _| {
+                return self.confirm(t!("Применить изменения зеркальной копии?"), ctx, move |app, _| {
+                    let Some(mut s) = app.sculpt.take() else { return };
+                    s.count(app);
+                    let mut from = rows(&s.found);
+                    if act == Act::MirrorChosen {
+                        let own: std::collections::HashSet<usize> = s.left.selected_vertices().into_iter().collect();
+                        from.retain(|v| own.contains(v));
+                    }
+                    app.sculpt = Some(s);
+                    if from.is_empty() {
+                        return;
+                    }
+                    app.busily(t!("Отправка"), move |app| {
                         let Some(mut s) = app.sculpt.take() else { return };
-                        s.count(app);
-                        let mut from = rows(&s.found);
-                        if act == Act::MirrorChosen {
-                            let own: std::collections::HashSet<usize> = s.left.selected_vertices().into_iter().collect();
-                            from.retain(|v| own.contains(v));
+                        if let (Some(base), Some(left)) = (s.base(app), &mut s.left.model) {
+                            left.doc.edit("Отразить изменения", Sections::VERTICES, |p| shape::mirror(base, p, &from));
                         }
                         app.sculpt = Some(s);
-                        if from.is_empty() {
-                            return;
-                        }
-                        app.busily(t!("Отправка"), move |app| {
-                            let Some(mut s) = app.sculpt.take() else { return };
-                            if let (Some(base), Some(left)) = (s.base(app), &mut s.left.model) {
-                                left.doc.edit("Отразить изменения", Sections::VERTICES, |p| shape::mirror(base, p, &from));
-                            }
-                            app.sculpt = Some(s);
-                        });
-                    },
-                );
+                    });
+                });
             }
             Act::ChooseEdited => {
                 let found = rows(&s.found);
@@ -592,9 +590,9 @@ impl App {
                 s.count(self);
                 let empty = rows(&s.found).is_empty();
                 let text = if s.morph.is_some() {
-                    t!("Морф будет изменён. Продолжить?")
+                    t!("Морф (обновить). Вы уверены?")
                 } else {
-                    t!("Морф будет добавлен. Продолжить?")
+                    t!("Морф (добавить). Вы уверены?")
                 };
                 self.sculpt = Some(s);
                 return if empty {
@@ -645,7 +643,7 @@ impl App {
         self.morphs_made(made);
         if morph.is_none() {
             self.sculpt = Some(s);
-            self.ask_for_more();
+            self.ask_for_more(t!("Оставить или создать?"));
         }
     }
 
@@ -657,8 +655,8 @@ impl App {
         self.go_to(Tab::Morphs);
     }
 
-    fn ask_for_more(&mut self) {
-        self.choose(t!("Создать ещё один морф?"), |app, more| {
+    fn ask_for_more(&mut self, question: &'static str) {
+        self.choose(question, |app, more| {
             if !more {
                 app.sculpt = None;
             }
@@ -670,7 +668,7 @@ impl App {
         if !paths.iter().any(|p| brings_morph(p)) || self.sculpt.as_ref().is_none_or(|s| s.morph.is_some()) {
             return;
         }
-        self.choose(t!("Создать морфы из этих файлов?"), move |app, yes| {
+        self.choose(t!("Вы хотите создать морф?"), move |app, yes| {
             if yes {
                 let entry = Entry { note: String::new(), wide: ENTRY, text: "1.0".to_owned() };
                 // Отказ от размера старый редактор понимает как «размер 1».
@@ -693,7 +691,7 @@ impl App {
             // Чтение .x уже увеличивает его вдесятеро, а старый редактор брал размер как есть.
             let grown = if opened.format == ModelFormat::X { mmd_format::xfile::ACCESSORY_SCALE } else { 1.0 };
             if size != grown {
-                pmx_doc::merge::transform(&mut opened.pmx, size / grown, [0.0; 3]);
+                pmx_doc::merge::resize(&mut opened.pmx, size / grown);
             }
             let offsets = shape::difference(model.doc.pmx(), &opened.pmx, 0, limit);
             if !rows(&offsets).is_empty() {
@@ -704,7 +702,7 @@ impl App {
         // Непонятый файл старый редактор пропускал, только если меняли размер.
         if read < paths.len() && size == 1.0 {
             self.alarm(t!("Не удалось создать морф."));
-            return self.ask_for_more();
+            return self.ask_for_more(t!("Сохранить или создать?"));
         }
         let count = made.len();
         if count > 0 {
@@ -714,7 +712,7 @@ impl App {
             self.morphs_made(last);
         }
         self.nothing_to_ask(t!("{}Создан для каждого морфа.", count));
-        self.ask_for_more();
+        self.ask_for_more(t!("Сохранить или создать?"));
     }
 }
 

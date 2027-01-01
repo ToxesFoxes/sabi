@@ -106,6 +106,8 @@ pub(super) struct OldView {
     /// Камеру тянут правой кнопкой и средней: обе действуют сразу, каждая своё.
     camera_drag: [bool; 2],
     press: Option<Press>,
+    /// Левая кнопка нажата мимо ручки и выбирает: плагины движений мыши в это время не слышат.
+    pub selecting: bool,
     /// Мышь: где была в прошлом кадре и куда её переставили.
     last: Option<egui::Pos2>,
     warp: Option<egui::Pos2>,
@@ -143,6 +145,7 @@ impl Default for OldView {
             camera_drag: [false; 2],
             pixels: 1.0,
             press: None,
+            selecting: false,
             last: None,
             warp: None,
             placed: None,
@@ -664,6 +667,7 @@ impl App {
             let ask = |f: &dyn Fn(egui::PointerButton) -> bool| [LEFT, RIGHT, MIDDLE].map(f);
             (ask(&|b| i.pointer.button_pressed(b)), ask(&|b| i.pointer.button_down(b)), wheel)
         });
+        self.old.selecting &= down[0];
         let round = matches!(self.view.tool, SelectTool::Circle | SelectTool::Ring) || self.vertex_tools.brush;
 
         // Ручка подсвечивает часть под мышью, пока ничего не тянут.
@@ -773,6 +777,7 @@ impl App {
                 self.note_choice();
                 self.drop_unused_choice();
             }
+            self.old.selecting = true;
             if tool == SelectTool::Off {
                 // Выбирать нечем, но ручка вернётся, когда кнопку отпустят.
                 self.old.press = Some(Press::Select { from: now, path: vec![now] });

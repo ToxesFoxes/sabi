@@ -359,3 +359,27 @@ fn real_models_merge_into_each_other() {
         }
     }
 }
+
+/// С новым размером точка C встаёт на линию между костями; без одной из костей она растёт со всей моделью.
+#[test]
+fn a_new_size_puts_the_sdef_centre_on_the_line_between_the_bones() {
+    let sdef = |bones| Skinning::Sdef { bones, weight: 0.5, c: [7.0, 1.0, 1.0], r0: [1.0, 0.0, 0.0], r1: [3.0, 0.0, 0.0] };
+    let mut pmx = Pmx {
+        bones: [[0.0; 3], [0.0, 4.0, 0.0], [0.0, 4.0, 0.0]].map(|position| Bone { position, ..Bone::default() }).to_vec(),
+        ..Pmx::default()
+    };
+    for bones in [[0, 1], [1, 2], [0, 9]] {
+        pmx.vertices.push(Vertex { position: [1.0, 3.0, 0.0], skinning: sdef(bones), ..Vertex::default() });
+    }
+    let points = |pmx: &Pmx| {
+        let point = |v: &Vertex| if let Skinning::Sdef { c, r0, .. } = v.skinning { (c, r0) } else { panic!("SDEF") };
+        pmx.vertices.iter().map(point).collect::<Vec<_>>()
+    };
+    let mut same = pmx.clone();
+    merge::resize(&mut pmx, 2.0);
+    let r0 = [2.0, 0.0, 0.0];
+    assert_eq!(points(&pmx), [([0.0, 6.0, 0.0], r0), ([0.0, 8.0, 0.0], r0), ([14.0, 2.0, 2.0], r0)]);
+    // И с размером 1 тоже.
+    merge::resize(&mut same, 1.0);
+    assert_eq!(points(&same)[0].0, [0.0, 3.0, 0.0]);
+}

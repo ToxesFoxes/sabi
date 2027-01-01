@@ -2148,7 +2148,7 @@ static class Program
         var linksProxy = Fake.Make<IPEConnector>(links);
         var builderProxy = Fake.Make<IPEBuilder>(builder);
         var top = Table();
-        top["get_Name"] = a => "Sabi";
+        top["get_Name"] = a => "PmxEditor_PluginHost";
         top["get_Version"] = a => "1.0";
         top["get_Builder"] = a => builderProxy;
         top["get_Connector"] = a => linksProxy;

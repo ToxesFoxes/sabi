@@ -1,11 +1,12 @@
-//! Параметры отображения в файлах PMX Editor: `.vdt` 3D-окна и окна «Трансформации», `.vdw` проигрывателя.
+//! Параметры отображения в файлах PMX Editor: `.vdt` 3D-окна, окна «Трансформации» и «Редактора морфа», `.vdw` проигрывателя.
 
 use super::*;
 use crate::settings::{Display, OldMode};
 
-/// Папка таких файлов рядом с настройками и файл окна «Трансформации» в ней.
+/// Папка таких файлов рядом с настройками; в ней файлы окна «Трансформации» и двух видов «Редактора морфа».
 const FOLDER: &str = "ViewSetting";
-const TRANSFORM_FILE: &str = "_TransView.vdt";
+pub(super) const TRANSFORM_FILE: &str = "_TransView.vdt";
+pub(super) const SCULPT_FILES: [&str; 2] = ["_MorphEditL.vdt", "_MorphEditR.vdt"];
 /// Стандартные параметры главного 3D-окна в папке самого PMX Editor.
 const MAIN_FILE: &str = "_PmxView.vdt";
 /// Стандартные «Параметры эффекта».
@@ -91,15 +92,17 @@ impl<'t> Tags<'t> {
 }
 
 impl App {
-    /// Файл, в котором окно «Трансформации» держит свои параметры отображения.
-    pub(super) fn transform_look(&self) -> Option<PathBuf> {
-        let own = self.stage.as_ref().is_some_and(|s| !s.lead);
-        self.data_folder.as_ref().filter(|_| own).map(|folder| folder.join(FOLDER).join(TRANSFORM_FILE))
+    /// Дать дочернему окну свой файл параметров в папке данных `data` и поставить записанное в нём.
+    pub(super) fn take_own_look(&mut self, data: Option<&Path>, file: &'static str) {
+        self.look_file = data.map(|folder| folder.join(FOLDER).join(file));
+        if let Some(text) = self.look_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok()) {
+            self.put_look(&text);
+        }
     }
 
-    /// «Сохранить» окна параметров: у окна «Трансформации» свой файл, у остальных — настройки программы.
+    /// «Сохранить» окна параметров: у дочерних окон свои файлы, у главного — настройки программы.
     pub(super) fn keep_look(&mut self) {
-        match self.transform_look() {
+        match self.look_file.clone() {
             Some(path) => {
                 let text = self.look_text();
                 self.write_look(&path, &text);
@@ -141,7 +144,8 @@ impl App {
 
     /// Папка файлов с параметрами отображения, если она уже есть.
     pub(super) fn look_folder(&self) -> Option<PathBuf> {
-        self.data_folder.as_ref().map(|folder| folder.join(FOLDER)).filter(|folder| folder.is_dir())
+        let own = self.look_file.as_deref().and_then(Path::parent).map(Path::to_owned);
+        own.or_else(|| Some(self.data_folder.as_ref()?.join(FOLDER))).filter(|folder| folder.is_dir())
     }
 
     pub(super) fn write_look(&mut self, path: &Path, text: &str) {

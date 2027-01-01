@@ -815,6 +815,8 @@ pub struct App {
     settings_path: Option<PathBuf>,
     /// Папка с данными программы: её знают и дочерние окна, которые настроек не пишут.
     data_folder: Option<PathBuf>,
+    /// Файл, в котором дочернее окно держит свой показ; `None` — показ пишется в настройки программы.
+    look_file: Option<PathBuf>,
     timeline: timeline::Timeline,
     updates: updates::Updates,
     autosaved_at: Instant,
@@ -1013,6 +1015,7 @@ impl App {
             settings,
             data_folder: launch.settings.as_deref().and_then(Path::parent).map(Path::to_owned),
             settings_path: launch.settings,
+            look_file: None,
             pose_serial: 0,
             preview: None,
             preview_rig: None,

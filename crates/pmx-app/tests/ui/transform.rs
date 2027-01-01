@@ -320,6 +320,13 @@ fn switching_motions_on_loads_the_standard_list_quietly() {
 
     // Другое движение из списка встаёт на начало, но ничего не включает и не выключает.
     choose(&mut harness, MODE, "Загрузка движений VMD...");
+    // Какое движение сейчас стоит, по списку не видно: все строки чёрные.
+    shot(&mut harness, "список-движений");
+    let line = harness.get_by_role_and_label(Role::ListBoxOption, "0 : one.vmd").rect();
+    let image = harness.render().unwrap();
+    let spots = (line.top() as u32..line.bottom() as u32).flat_map(|y| (line.left() as u32..line.right() as u32).map(move |x| (x, y)));
+    let dots: Vec<[u8; 4]> = spots.map(|(x, y)| image.get_pixel(x, y).0).collect();
+    assert!(dots.iter().any(|d| d[0] < 90) && !dots.iter().any(|d| d[0] > 150 && d[1] < 120), "красная строка");
     press(&mut harness, Role::ListBoxOption, "1 : two.vmd");
     let run_it = |harness: &mut Harness<'_, App>| {
         right_click(harness, "1 : two.vmd");

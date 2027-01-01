@@ -957,8 +957,12 @@ impl App {
     }
 
     fn resize_model(&mut self, factor: f32) {
-        self.edit("Размер модели", Sections::ALL, |p| merge::transform(p, factor, [0.0; 3]));
-        self.frame_model = !self.legacy();
+        let legacy = self.legacy();
+        self.edit("Размер модели", Sections::ALL, |p| match legacy {
+            true => merge::resize(p, factor),
+            false => merge::transform(p, factor, [0.0; 3]),
+        });
+        self.frame_model = !legacy;
     }
 
     pub(super) fn fix_everything(&mut self) {
