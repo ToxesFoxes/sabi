@@ -42,6 +42,8 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Sliders of the old look move by a fifth of their length towards the pointer and repeat while the button is held; the thumb no longer jumps under the pointer. Facial weights have four digits and go by hundredths, and "<<" and ">>" go round in a circle.
 - The buttons X, Y, Z and "dist" beside the numbers set them to zero. "To model" without models offers to load one.
 - Hidden bones are not offered to the camera and accessories. A camera that stops following stands 20 in front of the bone, and the view buttons do not break a view led by the edited model.
+- "physics" of the bone panel is one switch for all bones, as in MikuMikuDance: it says how the keys of bones with physics are registered next and changes nothing by itself. Choosing a model presses "select" and shows the rotation curve. "regist" of an accessory takes the number still being typed, and Tab walks through the numbers of light and of playback.
+- Playback of the old look ends at the last key even if the sound is longer, and "repeat" starts every round from the "from" field. The volume slider is as loud as in MikuMikuDance: its middle is 10 dB down. Numbers of the panels stand in the middle of their fields.
 
 ## 0.1.1 — 2026-12-30
 

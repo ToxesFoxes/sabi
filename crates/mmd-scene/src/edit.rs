@@ -377,9 +377,13 @@ impl Studio {
     /// Записать выбранные кости ключами текущего кадра. `curves` — кривые для новых ключей.
     pub fn register_bones(&mut self, curves: Option<[Curve; 4]>) {
         let (frame, smooth) = (self.at(), self.smooth);
+        let physics_off = self.classic.then_some(!self.physics_button);
         let Some(m) = self.model_mut() else { return };
         for bone in 0..m.bones.len() {
             if m.selected[bone] {
+                if let Some(off) = physics_off.filter(|_| m.asset.physical[bone]) {
+                    m.now.bones[bone].physics_off = off;
+                }
                 let mut value = m.now.bones[bone];
                 value.curves = curves.unwrap_or_else(|| m.bones[bone].get(frame).map_or([LINEAR; 4], |k| k.value.curves));
                 m.bones[bone].set(frame, value);

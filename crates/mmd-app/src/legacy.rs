@@ -208,6 +208,7 @@ fn window(app: &mut App, ui: &mut Ui) {
     }
 
     c.mmd = true;
+    c.middle = true;
     c.locked = app.play.is_some();
     left(app, &mut c, l, h);
     scene(app, &mut c, l + 11.0, w, h);
@@ -284,11 +285,9 @@ fn left(app: &mut App, c: &mut Classic, l: f32, h: f32) {
         let tall = if text == "<" || text == ">" { 24.0 } else { 22.0 };
         press(app, c, c.at(x, if tall > 23.0 { 67.0 } else { 69.0 }, 20.0, tall), text, command);
     }
-    c.middle = true;
     // Число кадра стоит у верхнего края поля.
     c.ui.painter().rect_filled(c.at(centre - 26.0, 66.0, 53.0, 24.0), 0.0, Color32::WHITE);
     let frame = c.integer(t!("кадр"), c.at(centre - 26.0, 66.0, 53.0, 20.0), app.studio.at() as i32);
-    c.middle = false;
     if let Some(frame) = frame {
         // На кадр встают заново, даже если число прежнее.
         app.go(frame.max(0) as f32);
@@ -415,11 +414,9 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     if c.button(c.at(w - 441.0, y, 36.0, 19.0), t!("метка"), false, true).clicked() {
         app.view.mark = app.studio.at();
     }
-    c.middle = true;
     if let Some(v) = c.whole(t!("метка кадра"), c.at(w - 398.0, y + 3.0, 34.0, 14.0), Some(mark)) {
         app.view.mark = v.unwrap_or(0);
     }
-    c.middle = false;
     if c.button(c.at(w - 360.0, y, 38.0, 19.0), t!("туда"), false, !locked).clicked() {
         app.go(mark as f32);
     }
@@ -433,7 +430,10 @@ fn scene(app: &mut App, c: &mut Classic, x: f32, w: f32, h: f32) {
     }
     corner_tools(app, c, pos2(c.origin.x + w - 48.0, top.center().y));
     c.locked = locked;
+    // Только эти числа MMD прижимает вправо.
+    c.middle = false;
     fields(app, c, bottom);
+    c.middle = true;
 }
 
 /// Значок по точкам, как растровые значки MMD: цвет точки по её месту от середины.
@@ -582,12 +582,17 @@ fn curve_panel(app: &mut App, c: &mut Classic, h: f32) {
         curve::Style { back: Color32::WHITE, line: Color32::BLACK, knob: Color32::from_rgb(255, 0, 0), legacy: true },
     );
     let names: Vec<String> = curve::rows(app).iter().map(|r| r.0.to_owned()).collect();
-    if let Some(i) = c.combo(t!("какая кривая"), c.at(144.0, h - 135.0, 63.0, 21.0), &names, Some(app.curves.row), true) {
+    if let Some(i) =
+        c.combo(t!("какая кривая"), c.at(144.0, h - 135.0, 63.0, 21.0), &names, Some(app.curves.row).filter(|i| *i < names.len()), true)
+    {
         app.curves.row = i;
     }
+    // «auto» MMD при проигрывании не запирает.
+    let locked = std::mem::take(&mut c.locked);
     if c.check(144.0, h - 105.0, 68.0, t!("авто"), app.settings.auto_curve, true) {
         app.run(C::AutoCurve, &c.ui.ctx().clone());
     }
+    c.locked = locked;
     // «Копировать» серая, пока кривые выбранных ключей разные, а ещё сразу после запуска.
     let chosen = !app.studio.selected_curves().is_empty();
     let fresh = app.studio.target == Target::Stage && app.studio.revision() == 0 && !chosen;
@@ -731,23 +736,10 @@ fn bone_panel(app: &mut App, c: &mut Classic, h: f32) {
     }
     press(app, c, c.at(366.0, h - 36.0, 60.0, 28.0), t!("записать"), C::Register);
     press(app, c, c.at(430.0, h - 32.0, 60.0, 24.0), t!("сбросить"), C::ResetBones);
-    // Физика выбранных костей: ключ запоминает, ведёт ли кость расчёт.
-    let state = app.studio.model().and_then(|m| {
-        let mut chosen = m.selected_bones().peekable();
-        chosen.peek()?;
-        Some(chosen.all(|b| !m.now.bones[b].physics_off))
-    });
-    if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), state == Some(true), true).clicked() {
-        let off = state == Some(true);
-        app.studio.edit(|s| {
-            if let Some(m) = s.model_mut() {
-                for b in m.selected_bones().collect::<Vec<_>>() {
-                    m.now.bones[b].physics_off = off;
-                    m.now.changed[b] = true;
-                }
-            }
-        });
-        app.jump = true;
+    // Какими запишутся ключи костей с физикой: сама кнопка ничего не меняет.
+    let button = app.studio.physics_button;
+    if c.button(c.at(500.0, h - 36.0, 48.0, 28.0), t!("физика"), button, true).clicked() {
+        app.studio.physics_button = !button;
     }
 }
 
@@ -964,7 +956,7 @@ fn shadow_panel(app: &mut App, c: &mut Classic, h: f32) {
     }
     c.text_in(708.0, h - 55.0, 60.0, t!("подробно"));
     c.ui.painter().text(c.origin + vec2(872.0, h - 48.0), Align2::RIGHT_CENTER, t!("далеко"), theme::classic(12.0), c.colors.text());
-    if c.button(c.at(763.0, h - 36.0, 54.0, 30.0), t!("записать"), false, app.play.is_none()).clicked() {
+    if c.button(c.at(763.0, h - 36.0, 54.0, 30.0), t!("записать"), false, true).clicked() {
         app.studio.edit(|s| s.register_shadow());
     }
 }
@@ -1017,12 +1009,17 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     {
         p.bone = bones[i];
     }
+    // Кнопка записи сперва применяет все поля, даже если из них ушли, щёлкнув по ней.
+    let record = c.button(c.at(1013.0, h - 32.0, 58.0, 26.0), t!("записать"), false, app.play.is_none()).clicked() && able;
     // Без аксессуара поля в MMD пустые.
     let mut typed = false;
     let mut field = |c: &mut Classic, name: &str, rect: Rect, value: f32, digits: usize| {
-        let value = if able { c.number(name, rect, value, digits, true) } else { c.field(name, rect, "", true).and(None) };
-        typed |= value.is_some();
-        value
+        let mut new = if able { c.number(name, rect, value, digits, true) } else { c.field(name, rect, "", true).and(None) };
+        if record {
+            new = new.or_else(|| c.left_number(name)).or_else(|| format!("{value:.digits$}").parse().ok());
+        }
+        typed |= new.is_some();
+        new
     };
     let mut rotation = now.rotation.to_array().map(f32::to_degrees);
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
@@ -1048,7 +1045,14 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
     if let Some(id) = id.filter(|_| able && typed) {
         app.studio.touch_row(Channel::Accessory(id));
     }
-    if now != before
+    if record {
+        app.studio.edit(|s| {
+            if let Some(a) = s.accessory.and_then(|id| s.project.accessory_mut(id)) {
+                a.now = now;
+            }
+            s.register_accessory();
+        });
+    } else if now != before
         && let Some(id) = id.filter(|_| able)
     {
         app.studio.touch_row(Channel::Accessory(id));
@@ -1057,9 +1061,6 @@ fn accessory_panel(app: &mut App, c: &mut Classic, h: f32) {
                 a.now = now;
             }
         });
-    }
-    if c.button(c.at(1013.0, h - 32.0, 58.0, 26.0), t!("записать"), false, app.play.is_none()).clicked() && able {
-        app.studio.edit(|s| s.register_accessory());
     }
 }
 
@@ -1114,10 +1115,6 @@ fn view_panel(app: &mut App, c: &mut Classic, x: f32, h: f32) {
     let volume = app.settings.volume;
     let bar = c.at(x + 135.0, h - 64.0, 22.0, 58.0);
     if let Some(v) = c.trackbar(t!("громкость"), bar, hundredths(volume), (0, 100), 2, true) {
-        let v = v as f32 / 100.0;
-        app.settings.volume = v;
-        if let Some(player) = &app.player {
-            player.set_volume(v);
-        }
+        app.settings.volume = v as f32 / 100.0;
     }
 }

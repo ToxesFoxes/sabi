@@ -125,7 +125,7 @@ impl App {
         let idle = self.play.is_none() && self.export.is_none();
         let legacy = self.settings.look == Look::Legacy;
         // MMD при проигрывании закрывает только часть пунктов меню, остальные живут по обычным правилам.
-        let own = legacy && self.export.is_none() && command != C::Exit && in_old_menus(command);
+        let own = legacy && self.export.is_none() && command != C::Exit && (in_old_menus(command) || command == C::AutoCurve);
         if !idle && own && CLOSED_WHILE_PLAYING.contains(&command) {
             return false;
         }
@@ -848,6 +848,13 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::OutsideParent => app.dialogs.push(Dialog::outside(app)),
         C::Stretch => app.dialogs.push(Dialog::stretch(app)),
         C::LegacyView | C::ModernView => {
+            // Отпущенные у сцены кнопки и пустая строка кривых — порядки MMD, новый вид их не знает.
+            if legacy && stage {
+                app.view.tool = Tool::Select;
+            }
+            if app.curves.row == crate::curve::NO_ROW {
+                app.curves.row = 3;
+            }
             app.settings.look = if command == C::LegacyView { Look::Legacy } else { Look::Modern };
             crate::theme::apply(ctx, &app.settings);
         }

@@ -852,3 +852,21 @@ fn the_shadow_range_is_not_cut() {
         assert!((shadow.range() - range).abs() < 0.01, "{range}: {}", shadow.range());
     }
 }
+
+/// Кнопка «physics» MMD решает за все записанные кости с физикой, а остальных не касается.
+#[test]
+fn the_physics_button_is_written_into_keys() {
+    let mut s = studio();
+    let physical = s.model().unwrap().asset.physical.clone();
+    let (led, free) = (physical.iter().position(|p| *p).unwrap(), physical.iter().position(|p| !*p).unwrap());
+    let off = |s: &Studio, bone: usize, frame| s.model().unwrap().bones[bone].get(frame).unwrap().value.physics_off;
+    for (frame, classic, button, wanted) in [(3, true, false, true), (4, true, true, false), (5, false, false, false)] {
+        (s.classic, s.physics_button) = (classic, button);
+        s.seek(frame as f32);
+        s.model_mut().unwrap().now.bones[led].physics_off = false;
+        s.select_bones(|_| true, false);
+        s.register_bones(None);
+        assert_eq!((off(&s, led, frame), off(&s, free, frame)), (wanted, false), "кадр {frame}");
+        assert_eq!(s.model().unwrap().now.bones[led].physics_off, wanted);
+    }
+}

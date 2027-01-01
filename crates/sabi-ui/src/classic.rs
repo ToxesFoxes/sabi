@@ -181,6 +181,11 @@ fn under_keys() -> Id {
     Id::unique("перечень под стрелками")
 }
 
+/// Поле MMD, из которого ушли, щёлкнув мимо полей, и что в нём осталось набрано.
+fn left_field() -> Id {
+    Id::unique("брошенное поле")
+}
+
 /// На сколько строк повернули колесо; вверх — больше нуля.
 fn turned(event: &egui::Event) -> i32 {
     let egui::Event::MouseWheel { unit, delta, .. } = event else { return 0 };
@@ -597,7 +602,14 @@ impl<'a, C> Classic<'a, C> {
     fn mmd_field(&self, id: Id, response: &Response, text: String, kept: bool, value: &str) -> Option<String> {
         let (ctx, before) = (self.ui.ctx(), id.with("до правки"));
         let known = |id: Id| id.with("поле MMD");
-        ctx.data_mut(|d| d.insert_temp(known(id), true));
+        let pressed = ctx.input(|i| i.pointer.any_pressed());
+        ctx.data_mut(|d| {
+            d.insert_temp(known(id), true);
+            // Новый щелчок: набранное до прошлого уже не понадобится.
+            if pressed && d.get_temp::<(Id, String)>(left_field()).is_some_and(|left| left.0 == id) {
+                d.remove::<(Id, String)>(left_field());
+            }
+        });
         if response.has_focus() {
             ctx.data_mut(|d| {
                 d.insert_temp(under_keys(), id);
@@ -626,7 +638,19 @@ impl<'a, C> Classic<'a, C> {
         // В этом кадре ещё видно набранное.
         ctx.request_repaint();
         let moved = next.is_some_and(|next| ctx.data(|d| d.get_temp::<bool>(known(next))).is_some());
-        (response.lost_focus() && (enter || moved)).then_some(text)
+        if response.lost_focus() && (enter || moved) {
+            return Some(text);
+        }
+        ctx.data_mut(|d| d.insert_temp(left_field(), (id, text)));
+        None
+    }
+
+    /// Число, которое осталось в поле MMD, когда из него ушли последним щелчком.
+    pub fn left_number(&self, name: &str) -> Option<f32> {
+        let id = own(self.ui.ctx(), ("поле", name));
+        let left = |d: &egui::util::IdTypeMap| d.get_temp::<(Id, String)>(left_field()).filter(|left| left.0 == id).map(|left| left.1);
+        let text = self.ui.data(|d| d.get_temp::<String>(id).or_else(|| left(d)))?;
+        self.read(&text)
     }
 
     /// Поставить курсор в поле и выделить в нём всё: следующая вставка заменит прежнее.

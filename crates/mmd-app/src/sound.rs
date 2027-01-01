@@ -6,6 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+/// Громкость ползунка MMD, от 0 до 1, как множитель отсчётов: 33,2·lg дБ.
+pub fn loudness(volume: f32) -> f32 {
+    volume.clamp(0.0, 1.0).powf(33.2 / 20.0)
+}
+
 /// Разобранный WAV: два канала подряд, числа от −1 до 1.
 pub struct Wave {
     pub rate: u32,
@@ -188,6 +193,12 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_of_the_slider_is_ten_decibels_down() {
+        assert_eq!([0.0, 1.0].map(loudness), [0.0, 1.0]);
+        assert!((20.0 * loudness(0.5).log10() + 9.994).abs() < 0.01);
+    }
 
     #[test]
     fn a_wave_is_read_with_any_depth() {

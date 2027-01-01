@@ -6,6 +6,9 @@ use mmd_scene::{Curve, Target};
 use crate::app::App;
 use crate::settings::Look;
 
+/// В списке кривых ничего не выбрано.
+pub const NO_ROW: usize = usize::MAX;
+
 /// Строки списка: название и номера кривых ключа.
 pub fn rows(app: &App) -> Vec<(&'static str, &'static [usize])> {
     let mut rows: Vec<(&'static str, &'static [usize])> =
@@ -20,7 +23,11 @@ pub fn rows(app: &App) -> Vec<(&'static str, &'static [usize])> {
 
 fn wanted(app: &App) -> &'static [usize] {
     let rows = rows(app);
-    rows.get(app.curves.row).unwrap_or(&rows[0]).1
+    match rows.get(app.curves.row) {
+        Some(row) => row.1,
+        None if by_selection(app) => &[],
+        None => rows[0].1,
+    }
 }
 
 /// Прежний вид, как в MMD, правит ключи, выбранные на шкале, а новый — отрезок, на котором стоит кадр.
@@ -48,7 +55,7 @@ pub fn alike(app: &App) -> bool {
 
 /// Кривая на панели: у ключа под рукой, а в новом виде и заготовка для новых ключей.
 pub fn now(app: &App) -> Curve {
-    let index = wanted(app)[0];
+    let index = wanted(app).first().copied().unwrap_or(0);
     if by_selection(app) {
         return app.studio.selected_curves().first().map_or(mmd_scene::LINEAR, |c| c[index]);
     }
@@ -64,6 +71,7 @@ pub fn copy(app: &mut App) {
     }
     let Some(key) = app.studio.selected_curves().into_iter().next() else { return };
     app.curves.copied = Some(match wanted(app) {
+        [] => return,
         [one] => [key[*one]; 6],
         // У кости нет расстояния и угла обзора: в буфере остаются прежние.
         _ => {
@@ -86,6 +94,9 @@ pub fn set(app: &mut App, curve: Curve, remember: bool) {
 }
 
 fn write(app: &mut App, curve: impl Fn(usize) -> Curve, remember: bool) {
+    if wanted(app).is_empty() {
+        return;
+    }
     let mut change = vec![None; 6];
     for index in wanted(app) {
         change[*index] = Some(curve(*index));

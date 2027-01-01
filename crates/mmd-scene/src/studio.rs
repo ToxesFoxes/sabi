@@ -44,6 +44,8 @@ pub struct Studio {
     pub classic: bool,
     /// «auto» MMD: кривые у записанных ключей встают сами, а у костей ещё и у соседних с ними.
     pub smooth: bool,
+    /// Кнопка «physics» MMD: нажата — в ключах костей с физикой она включена, отжата — выключена.
+    pub physics_button: bool,
     /// Подсвеченные строки шкалы сцены.
     pub stage_rows: Vec<Channel>,
     /// Скопированные ключи: у сцены свои, у моделей свои.
@@ -69,6 +71,7 @@ impl Default for Studio {
             accessory: None,
             classic: false,
             smooth: false,
+            physics_button: true,
             stage_rows: vec![Channel::Camera],
             clipboards: [None, None],
             pose: None,

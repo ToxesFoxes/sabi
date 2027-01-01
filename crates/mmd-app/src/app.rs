@@ -47,7 +47,7 @@ pub(crate) struct Play {
 
 /// Панель кривых.
 pub(crate) struct Curves {
-    /// Какая кривая показана: номер строки списка.
+    /// Какая кривая показана: номер строки списка, а без неё — `curve::NO_ROW`.
     pub row: usize,
     /// Кривые панели нового вида, когда ключа под рукой нет; они же пишутся при «auto».
     pub own: [Curve; 6],
@@ -91,6 +91,8 @@ pub struct App {
     pub(crate) view: View,
     pub(crate) timeline: Timeline,
     pub(crate) curves: Curves,
+    /// Что правили в прошлом кадре: по нему видно, что перешли к другой модели или к сцене.
+    faced: Target,
     pub(crate) play: Option<Play>,
     pub(crate) player: Option<Player>,
     pub(crate) backs: crate::backdrop::Backs,
@@ -178,6 +180,7 @@ impl App {
             view: View::new(),
             timeline: Timeline::default(),
             curves: Curves { row: 3, own: [mmd_scene::LINEAR; 6], copied: None, drag: None },
+            faced: Target::Stage,
             play: None,
             player: None,
             backs: crate::backdrop::Backs::default(),
@@ -224,6 +227,7 @@ impl App {
         app.recall_size();
         if app.is_legacy() {
             (app.view.separate, app.view.on_top) = (app.settings.separate, app.settings.on_top);
+            app.view.tool = crate::view::Tool::Off;
         }
         for file in launch.files {
             app.open_file(&file, &cc.egui_ctx);
@@ -537,7 +541,13 @@ impl App {
         self.stop();
         self.cast.clear();
         self.stage = Stage::new();
+        // MMD сперва очищает сцену, а уже потом выбирает то, что правили.
+        self.studio.target = Target::Stage;
+        self.face();
+        let physics_button = self.studio.physics_button;
         self.studio = Studio::open(project, frame, target);
+        self.studio.physics_button = physics_button;
+        self.face();
         self.held = Some(crate::view::Held::of(self));
         (self.path, self.player, self.now, self.jump) = (None, None, None, true);
         self.backs.clear();
@@ -659,7 +669,7 @@ impl App {
         self.touch(path);
         match Wave::load(path) {
             Ok(wave) => {
-                self.player = Some(Player::new(wave, self.settings.volume));
+                self.player = Some(Player::new(wave, self.loudness()));
                 self.studio.project.settings.sound = Some(path.to_owned());
                 self.studio.touch();
             }
@@ -839,10 +849,11 @@ impl App {
         let last = self.studio.project.last_frame() as f32;
         let end = if set.to > 0 { set.to as f32 } else { last };
         let from = if set.start_here { self.studio.frame() } else { set.from as f32 };
-        // Без единого движения играть нечего, но звук проиграть можно.
-        let sound = self.player.as_ref().filter(|_| !self.settings.sound_off).map_or(0.0, |p| p.wave.seconds() * FPS);
-        let to = if set.to > 0 { end } else { end.max(sound) };
-        if to <= from {
+        // Без единого движения играть нечего, но звук проиграть можно. MMD длины звука не знает.
+        let sound = self.player.as_ref().filter(|_| !self.settings.sound_off && !self.is_legacy());
+        let to = if set.to > 0 { end } else { end.max(sound.map_or(0.0, |p| p.wave.seconds() * FPS)) };
+        // В MMD проигрывание начнётся и тут же кончится.
+        if to <= from && !self.is_legacy() {
             return self.say(t!("проигрывать нечего"));
         }
         self.play = Some(Play { since: Instant::now(), from, to, home: self.studio.frame() });
@@ -912,14 +923,16 @@ impl App {
             return ((frame - was) / FPS).max(0.0);
         }
         if self.studio.project.settings.repeat {
+            // На каждом круге MMD читает поле «с кадра» заново, откуда бы ни начали.
+            let from = if self.is_legacy() { self.studio.project.settings.from as f32 } else { from };
             self.studio.play_to(from);
             if let Some(play) = &mut self.play {
-                play.since = Instant::now();
+                (play.since, play.from) = (Instant::now(), from);
             }
             self.sound_from(from);
             self.jump = true;
         } else {
-            self.studio.play_to(to);
+            self.studio.play_to(to.max(from));
             self.stop();
         }
         0.0
@@ -1052,6 +1065,31 @@ impl App {
     pub(crate) fn keep_rules(&mut self) {
         self.studio.classic = self.is_legacy();
         self.studio.smooth = self.studio.classic && self.settings.auto_curve;
+        if let Some(player) = &self.player {
+            player.set_volume(self.loudness());
+        }
+        self.face();
+    }
+
+    /// Перешли к модели — MMD нажимает «select», к сцене — отпускает все кнопки правки костей. В списке
+    /// кривых после сцены стоит поворот, а «всё сразу» модели у сцены не остаётся выбранным.
+    fn face(&mut self) {
+        let now = self.studio.target;
+        let was = std::mem::replace(&mut self.faced, now);
+        if was == now || !self.is_legacy() {
+            return;
+        }
+        self.view.tool = if now == Target::Stage { crate::view::Tool::Off } else { crate::view::Tool::Select };
+        if was == Target::Stage {
+            self.curves.row = 3;
+        } else if now == Target::Stage && self.curves.row == 4 {
+            self.curves.row = crate::curve::NO_ROW;
+        }
+    }
+
+    /// Во сколько раз звук тише записанного.
+    pub fn loudness(&self) -> f32 {
+        if self.is_legacy() { crate::sound::loudness(self.settings.volume) } else { self.settings.volume }
     }
 
     pub fn run(&mut self, command: Command, ctx: &egui::Context) {
@@ -1124,9 +1162,12 @@ impl App {
         thing.push(field(t!("размер аксессуара").to_owned()));
         thing.push(field(t!("прозрачность аксессуара").to_owned()));
         let follow = vec![combo(t!("за какой моделью")), combo(t!("за какой костью"))];
+        let light: Vec<Stop> =
+            ["R", "G", "B"].map(|c| field(t!("свет {}", c))).into_iter().chain(axes(|a| t!("направление света {}", a))).collect();
+        let play = vec![field(t!("играть с кадра").to_owned()), field(t!("играть до кадра").to_owned())];
         // Из списков аксессуара Tab ведёт к его числам и обратно не возвращается.
         let (model, bone) = (combo(t!("на какой модели")), combo(t!("на какой кости")));
-        let (first, ring) = (thing[0], [place, thing, follow].into_iter().find(|ring| ring.iter().any(|s| s.id == now)));
+        let (first, ring) = (thing[0], [place, thing, follow, light, play].into_iter().find(|ring| ring.iter().any(|s| s.id == now)));
         // Из поля вышли — клавиши больше не его; список остаётся под ними и без фокуса.
         let ring = ring.filter(|ring| focused.is_some() || ring[0].take == Take::Keys);
         let known = ring.is_some() || now == model.id || now == bone.id;
