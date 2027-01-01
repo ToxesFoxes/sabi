@@ -174,7 +174,7 @@ impl<T: Blend> Track<T> {
 
     /// Ключ, который действует на кадре, и следующий за ним.
     pub fn around(&self, frame: f32) -> (At<'_, T>, Option<At<'_, T>>) {
-        let whole = frame.max(0.0).floor() as u32;
+        let whole = frame as u32;
         let (from, key) = self.keys.range(..=whole).next_back().or_else(|| self.keys.iter().next()).expect("дорожка не бывает пустой");
         let next = self.keys.range((Excluded(whole.max(*from)), Unbounded)).next();
         ((*from, key), next.map(|(to, next)| (*to, next)))

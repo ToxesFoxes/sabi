@@ -395,7 +395,7 @@ impl Model {
 
     /// С какого кадра у кости нынешний внешний родитель и с какого — следующий.
     fn parent_span(&self, slot: usize, frame: f32) -> (u32, Option<u32>) {
-        let whole = frame.max(0.0).floor() as u32;
+        let whole = frame as u32;
         let parent = |key: &Key<ShowValue>| key.value.parents.get(slot).copied().flatten();
         let now = parent(self.show.around(frame).0.1);
         let past = self.show.range(0, whole).map(|(f, k)| (f, parent(k)));
