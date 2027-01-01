@@ -280,7 +280,7 @@ class Maker : RealProxy
 /// Нынешняя модель редактора.
 static class Model
 {
-    static bool locked, first;
+    static bool locked;
 
     public static IPXPmx Current()
     {
@@ -297,17 +297,63 @@ static class Model
         return pmx;
     }
 
-    public static void Lock(bool on) { locked = on; first = true; }
+    public static void Lock(bool on) { locked = on; }
 
-    public static void Update(IPXPmx pmx, bool quiet)
+    /// Записать в редактор `kind` из этой модели; без номеров — весь список.
+    public static void Update(IPXPmx pmx, string kind = "all", int[] picked = null, bool quiet = false)
     {
         if (pmx == null) throw new ArgumentNullException("pmx");
         string path = Path.Combine(Path.GetTempPath(), "Sabi", "plugin-" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pmx");
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         using (var file = File.Create(path)) pmx.ToStream(file);
-        // Первая правка под замком — новый шаг отмены, следующие вливаются в него.
-        Link.Ask("update", path, quiet || (locked && !first) ? "1" : "0");
-        first = false;
+        bool whole = picked == null || (picked.Length == 1 && picked[0] < 0);
+        Link.Ask("update", path, quiet || locked ? "1" : "0", kind, whole ? "*" : Link.Join(picked));
+    }
+
+    /// Что и с какими номерами назвал плагин в `Update(модель, вид, номер или номера)`.
+    public static int[] Picked(object[] a) { return a.Length < 3 ? null : a[2] is int ? new[] { (int)a[2] } : (int[])a[2]; }
+
+    static readonly Dictionary<PmxUpdateObject, string> parts = new Dictionary<PmxUpdateObject, string>
+    {
+        { PmxUpdateObject.None, "none" }, { PmxUpdateObject.Header, "header" }, { PmxUpdateObject.ModelInfo, "info" }, { PmxUpdateObject.Vertex, "vertices" },
+        { PmxUpdateObject.Face, "faces" }, { PmxUpdateObject.Material, "materials" }, { PmxUpdateObject.Bone, "bones" }, { PmxUpdateObject.Morph, "morphs" },
+        { PmxUpdateObject.Node, "frames" }, { PmxUpdateObject.Body, "bodies" }, { PmxUpdateObject.Joint, "joints" }, { PmxUpdateObject.SoftBody, "soft" },
+    };
+
+    public static object Update(object[] a)
+    {
+        string kind;
+        if (a.Length < 2 || !parts.TryGetValue((PmxUpdateObject)a[1], out kind)) kind = "all";
+        Update((IPXPmx)a[0], kind, Picked(a));
+        return null;
+    }
+
+    static readonly Dictionary<UpdateObject, string> oldParts = new Dictionary<UpdateObject, string>
+    {
+        { UpdateObject.Header, "info" }, { UpdateObject.Vertex, "vertices" }, { UpdateObject.Face, "faces" }, { UpdateObject.Material, "materials" },
+        { UpdateObject.ToonName, "materials" }, { UpdateObject.Bone, "chains" }, { UpdateObject.IK, "chains" }, { UpdateObject.Expression, "morphs" },
+        { UpdateObject.FrameExpression, "frames" }, { UpdateObject.FrameBone, "frames" }, { UpdateObject.Body, "bodies" }, { UpdateObject.Joint, "joints" },
+    };
+
+    /// То же для прежнего вида модели.
+    public static object UpdateOld(object[] a)
+    {
+        var what = a.Length < 2 ? UpdateObject.All : (UpdateObject)a[1];
+        var picked = Picked(a);
+        var pmx = Old.Into((IPEPmd)a[0]);
+        string kind;
+        // Остальных видов прежняя запись не знает и ничего не меняет.
+        if (what == UpdateObject.All) kind = "all";
+        else if (!oldParts.TryGetValue(what, out kind)) kind = "none";
+        if (what == UpdateObject.ToonName) picked = null;
+        // Из морфов прежний вид знает только вершинные, и номера у них свои.
+        if (what == UpdateObject.Expression && picked != null && !(picked.Length == 1 && picked[0] < 0))
+        {
+            var known = pmx.Morph.Select((m, i) => new { m, i }).Where(x => x.m.IsVertex).Select(x => x.i).ToList();
+            picked = picked.Where(i => i >= 0 && i < known.Count).Select(i => known[i]).ToArray();
+        }
+        Update(pmx, kind, picked);
+        return null;
     }
 
     public static int[] Selected(string kind) { return Link.Indices(Link.Ask("selected", kind)[0]); }
@@ -707,7 +753,7 @@ class ViewLink : MarshalByRefObject, IPXCPluginConnector
                 var parts = (object[])d;
                 var pmx = PXCBridge.Builder.Pmx();
                 using (var s = new MemoryStream((byte[])parts[0])) pmx.FromStream(s);
-                Model.Update(pmx, parts.Length > 2 && (bool)parts[2]);
+                Model.Update(pmx, quiet: parts.Length > 2 && (bool)parts[2]);
                 return null;
             case 1026: return Bytes(Camera("axes"));
             case 1027: Link.Ask("redraw"); return null;
@@ -1302,14 +1348,14 @@ static class Program
         var pmx = Table();
         pmx["get_CurrentPath"] = a => Link.Ask("path")[0];
         pmx["GetCurrentState"] = a => Model.Current();
-        pmx["Update"] = a => { Model.Update((IPXPmx)a[0], false); return null; };
+        pmx["Update"] = Model.Update;
         pmx["LockUndo"] = a => { Model.Lock(true); return null; };
         pmx["UnlockUndo"] = a => { Model.Lock(false); return null; };
 
         var pmd = Table();
         foreach (string same in new[] { "get_CurrentPath", "LockUndo", "UnlockUndo" }) pmd[same] = pmx[same];
         pmd["GetCurrentState"] = a => Old.From(Model.Current());
-        pmd["Update"] = a => { Model.Update(Old.Into((IPEPmd)a[0]), false); return null; };
+        pmd["Update"] = Model.UpdateOld;
         Func<object[], object> none = a => { throw new NotSupportedException("Sabi: IPEXPmd"); };
         pmd["GetCurrentStateEx"] = none;
         pmd["UpdateEx"] = none;
@@ -1363,8 +1409,16 @@ static class Program
         form["get_TopMost"] = a => false;
         form["set_TopMost"] = form["set_PmxFormActivate"] = nothing;
         form["get_PmxFormActivate"] = a => true;
-        Func<object[], object> colors = a => Enumerable.Range(0, 16).Select(i => Color.FromArgb(255, 80 + i * 53 % 176, 80 + i * 97 % 176, 80 + i * 151 % 176)).ToArray();
-        form["GetBodyGroupColors"] = form["GetBoneKindColors"] = form["GetExpressionCategoryColors"] = form["GetBodyModeColors"] = colors;
+        // Те же цвета, какими редактор помечает строки своих списков.
+        foreach (var pair in new Dictionary<string, string> { { "BodyGroup", "groups" }, { "BoneKind", "bones" }, { "ExpressionCategory", "panels" }, { "BodyMode", "modes" } })
+        {
+            string kind = pair.Value;
+            form["Get" + pair.Key + "Colors"] = a =>
+            {
+                var v = Link.Indices(Link.Ask("colors", kind)[0]);
+                return Enumerable.Range(0, v.Length / 3).Select(i => Color.FromArgb(v[i * 3], v[i * 3 + 1], v[i * 3 + 2])).ToArray();
+            };
+        }
 
         var pmxView = Table();
         foreach (var pair in new Dictionary<string, string> { { "Vertex", "vertices" }, { "Face", "faces" }, { "Bone", "bones" }, { "Body", "bodies" }, { "Joint", "joints" } })

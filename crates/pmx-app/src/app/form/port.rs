@@ -2,6 +2,7 @@
 //! размером и тем, что взять. Туда же попадают файлы, брошенные в окно.
 
 use pmx_doc::merge::MergeOptions;
+use pmx_doc::primitive::{Figure, FigureOptions};
 
 use super::tool::tool;
 use super::*;
@@ -45,6 +46,36 @@ impl Size {
             p.materials.iter_mut().for_each(|m| m.edge_size *= factor);
         }
     }
+}
+
+/// Картинки, которые импорт превращает в плоскость.
+const PICTURES: [(&str, &str); 3] = [("BMP", "bmp"), ("JPG", "jpg"), ("PNG", "png")];
+
+fn is_picture(path: &Path) -> bool {
+    PICTURES.iter().any(|(_, end)| is(path, &[end]))
+}
+
+/// Плоскость с этой картинкой: двадцатая часть её размера в каждую сторону от середины.
+fn picture_plane(path: &Path) -> Result<Pmx, String> {
+    let found = image::ImageReader::open(path).and_then(image::ImageReader::with_guessed_format).map_err(|e| e.to_string())?;
+    let (w, h) = found.into_dimensions().map_err(|e| e.to_string())?;
+    let mut p = merge::blank();
+    p.textures.push(file_name(path));
+    p.materials.push(pmx::Material {
+        name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        diffuse: [0.5, 0.5, 0.5, 1.0],
+        specular: [0.5; 3],
+        specular_power: 0.0,
+        ambient: [0.5; 3],
+        flags: pmx::MaterialFlags::DOUBLE_SIDED,
+        texture: 0,
+        sphere_mode: pmx::SphereMode::Multiply,
+        ..pmx::Material::default()
+    });
+    let figure = Figure::Plane { width: w as f32 / 10.0, height: h as f32 / 10.0, columns: 1, rows: 1 };
+    let options = FigureOptions { name: String::new(), position: [0.0; 3], material: Some(0), bone: false, body: false, soft_body: false };
+    pmx_doc::primitive::create(&mut p, &figure, &options);
+    Ok(p)
 }
 
 #[derive(Default)]
@@ -98,7 +129,11 @@ fn is(path: &Path, kinds: &[&str]) -> bool {
 impl App {
     pub(in crate::app) fn import_dialog(&mut self) {
         let mut dialog = self.dialog_here().add_filter(t!("Модели"), &mmd_format::MODEL_EXTENSIONS);
-        for (title, end) in self.plugin_formats("import") {
+        let plugins = self.plugin_formats("import");
+        for (title, end) in PICTURES.iter().filter(|(_, end)| !plugins.iter().any(|(_, known)| known.eq_ignore_ascii_case(end))) {
+            dialog = dialog.add_filter(*title, &[end]);
+        }
+        for (title, end) in plugins {
             dialog = dialog.add_filter(title, &[end]);
         }
         dialog = dialog.add_filter(t!("Все файлы"), &["*"]);
@@ -141,7 +176,11 @@ impl App {
             self.load_motion(paths.swap_remove(0));
         } else if is(first, &["vpd"]) {
             self.load_pose(paths.swap_remove(0));
-        } else if is(first, &mmd_format::MODEL_EXTENSIONS) || is(first, &["zip"]) || !self.plugins_for("import", first).is_empty() {
+        } else if is(first, &mmd_format::MODEL_EXTENSIONS)
+            || is(first, &["zip"])
+            || is_picture(first)
+            || !self.plugins_for("import", first).is_empty()
+        {
             let way = if add || paths.len() > 1 { Way::Add } else { Way::New };
             // Чтение .x уже увеличивает его вдесятеро, как это делало окно импорта.
             let size = Size::new(if is(first, &["x"]) { 1 } else { 0 });
@@ -328,6 +367,16 @@ impl App {
         }
         let mut found = Vec::new();
         for path in &ask.paths {
+            if is_picture(path) {
+                match picture_plane(path) {
+                    Ok(mut p) => {
+                        ask.size.apply(&mut p);
+                        found.push((path.clone(), p));
+                    }
+                    Err(e) => return self.error = Some(t!("Не удалось прочитать {}: {}", file_name(path), e)),
+                }
+                continue;
+            }
             match mmd_format::open_model(path) {
                 Ok(opened) => {
                     let mut p = opened.pmx;

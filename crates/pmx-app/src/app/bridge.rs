@@ -15,6 +15,8 @@ use pmx_render::glam::Mat4;
 use super::guests::Guests;
 use super::*;
 
+mod part;
+
 /// Сколько в одном кадре отвечать плагину, который спрашивает одно за другим.
 const TALK: Duration = Duration::from_millis(12);
 const HOST: &str = include_str!("../../bridge/Host.cs");
@@ -78,13 +80,16 @@ pub(super) struct Bridge {
     blocked: bool,
     /// Модель, уже записанная для хозяина, и состояние документа, которое в ней лежит.
     written: Option<(PathBuf, u64)>,
+    /// Состояние документа после правки плагина, которая открыла шаг отмены: пока оно то же, правки под замком
+    /// вливаются в этот шаг.
+    step: Option<u64>,
     pub cursor: [f32; 3],
 }
 
 impl Bridge {
     /// Открыта другая модель: у неё свой счёт состояний.
     pub fn forget_model(&mut self) {
-        self.written = None;
+        (self.written, self.step) = (None, None);
     }
 }
 
@@ -462,6 +467,10 @@ impl App {
                 }
                 return Ok(Vec::new());
             }
+            "colors" => {
+                let list = super::form::kinds::asked(word(1)).ok_or_else(|| t!("плагин попросил то, чего здесь нет: {}", word(1)))?;
+                return Ok(vec![joined(list.iter().flatten())]);
+            }
             "figure" => return figure_file(word(1), &numbers(word(2))),
             "open" => {
                 self.request(Pending::Open(PathBuf::from(word(1))), ctx);
@@ -492,12 +501,18 @@ impl App {
                 let bytes = std::fs::read(word(1)).map_err(|e| t!("не удалось прочитать файл: {}", e))?;
                 let mut next = Pmx::from_bytes(&bytes).map_err(|e| e.to_string())?;
                 keep_untouched(pmx, &mut next);
-                // Пока плагин держит отмену, его правки складываются в один шаг.
-                if word(2) == "1" {
+                let picked = Some(word(4)).filter(|list| *list != "*" && words.len() > 4).map(numbers::<usize>);
+                let next = part::merged(pmx, next, word(3), picked.as_deref());
+                let before = model.doc.revision();
+                // Пока плагин держит отмену, его правки складываются в шаг, открытый до замка. Если та правка
+                // ничего не изменила, шаг открывает первая под замком.
+                if word(2) == "1" && self.bridge.step == Some(before) {
                     model.doc.extend("Плагин", Sections::ALL, |p| *p = next);
                 } else {
                     model.doc.edit("Плагин", Sections::ALL, |p| *p = next);
                 }
+                let after = model.doc.revision();
+                self.bridge.step = (after != before).then_some(after);
                 model.reconcile();
                 Ok(Vec::new())
             }
@@ -646,19 +661,36 @@ impl App {
         Ok(vec![joined(values)])
     }
 
-    /// Меню «Плагины» прежнего вида: папки и подписи те же, что в старом редакторе. Импорт и экспорт стоят в своих окнах.
+    /// Плагины, у которых в меню прежнего вида есть строка. Проверяющие работают в окне проверки, а импорт
+    /// и экспорт — в своих.
+    fn shelved(&self) -> impl Iterator<Item = &OldPlugin> {
+        let of = |kind: &'static str| self.bridge.plugins.iter().filter(move |p| p.kind == kind && !p.menu.is_empty());
+        of("plugin").chain(of("cplugin"))
+    }
+
+    /// Плагинам неоткуда взяться: папка старого редактора не указана или его хозяин не запустился.
+    fn lacks_editor(&self) -> bool {
+        let b = &self.bridge;
+        self.settings.old_editor.is_none() || (b.events.is_none() && (!b.notes.is_empty() || b.blocked))
+    }
+
+    /// Есть ли что показать в меню «Плагины»: без плагинов оно у старого редактора серое.
+    pub(super) fn has_plugins(&self) -> bool {
+        self.lacks_editor() || self.shelved().next().is_some()
+    }
+
+    /// Меню «Плагины» прежнего вида: папки и подписи те же, что в старом редакторе.
     pub(super) fn plugin_shelves(&mut self, ui: &mut egui::Ui) {
+        if self.lacks_editor() && super::legacy::menu_row(ui, "Плагины старого редактора…", "", None, true).clicked()
+        {
+            ui.close();
+            self.bridge.shown = true;
+        }
         let Some(editor) = self.settings.old_editor.clone() else { return };
         let roots = roots(&editor, self.settings.plugin_folder.clone());
         let mut shelf = Shelf::default();
-        for kind in ["plugin", "cplugin", "check"] {
-            for plugin in self.bridge.plugins.iter().filter(|p| p.kind == kind && !p.menu.is_empty()) {
-                shelf.put(&self::shelf(Path::new(&plugin.path), &roots), plugin.clone());
-            }
-        }
-        if self.bridge.plugins.is_empty() {
-            let waits = self.bridge.events.is_some() && !self.bridge.ready;
-            ui.weak(if waits { t!("Загружаются…") } else { t!("Плагинов не найдено") });
+        for plugin in self.shelved() {
+            shelf.put(&self::shelf(Path::new(&plugin.path), &roots), plugin.clone());
         }
         let mut chosen = None;
         shelf.show(ui, &mut chosen);

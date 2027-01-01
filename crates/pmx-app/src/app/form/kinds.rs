@@ -28,7 +28,7 @@ pub(in crate::app) const GROUPS: [[u8; 3]; 16] = [
     [255, 212, 127],
     [212, 255, 127],
     [127, 255, 127],
-    [127, 255, 122],
+    [127, 255, 212],
     [127, 212, 255],
     [127, 127, 255],
     [212, 127, 255],
@@ -78,6 +78,17 @@ pub(super) fn mode(mode: BodyMode) -> Color32 {
 /// Цвета для раскрывающихся списков «Группа» морфа и «Тип» привязки.
 pub(super) fn panels() -> Vec<Color32> {
     PANELS[1..].iter().copied().map(rgb).collect()
+}
+
+/// Цвета, которые о своих списках спрашивают плагины.
+pub(in crate::app) fn asked(kind: &str) -> Option<&'static [[u8; 3]]> {
+    Some(match kind {
+        "groups" => &GROUPS,
+        "bones" => &BONES,
+        "modes" => &MODES,
+        "panels" => &PANELS,
+        _ => return None,
+    })
 }
 
 pub(super) fn bones() -> Vec<Color32> {

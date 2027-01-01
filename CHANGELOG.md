@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: the "Plugins" menu holds only plugins of PMX Editor, as the original does; scripts stay in the command search and the console. Until the folder of PMX Editor is chosen, the menu has a row that asks for it. BMP, JPG and PNG pictures are imported as a textured plane even without that folder.
+- Plugins of PMX Editor change only the part of the model they name, so edits made while a plugin window is open are no longer undone by it. Dragging a slider in a plugin is one undo step, and plugin lists have the colours of the editor's own lists.
 - Legacy look: plugins of PMX Editor reach the transform window itself: they show, hide, move and stretch it, change its own display settings and choose which bodies and joints it shows.
 - Legacy look: plugins open the motion player with their own model and motion, start and stop it, and hand it VME events, which it plays frame by frame.
 - Legacy look: the transform window has display settings of its own. It starts with the usual ones instead of those of the 3D window, and "Save" in its settings keeps them in ViewSetting/_TransView.vdt, a file of the kind PMX Editor uses.
