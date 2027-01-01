@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use glam::{Mat3, Vec3};
 
 use super::*;
+use crate::morphs::combine;
+use crate::places::Kept;
 use crate::transform::matrix_euler;
 use crate::weights;
 
@@ -98,7 +100,8 @@ pub fn remove(pmx: &mut Pmx, list: List, indices: &[usize]) -> (Remap, Removal) 
 
 /// Потомки удалённой кости переходят к предыдущей уцелевшей кости списка, её тела остаются без
 /// кости, а наследование — у той, от которой наследовала она сама. Веса получает ближайший
-/// уцелевший родитель. Опустевший список получает начальную кость.
+/// уцелевший родитель, а потом нормируются веса всех вершин. Опустевший список получает начальную
+/// кость, опустевшая рамка «Root» — первую.
 fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
     let removed = |bone: i32| usize::try_from(bone).is_ok_and(|i| gone.is_removed(i));
     for index in 0..pmx.bones.len() {
@@ -118,15 +121,20 @@ fn remove_bones(pmx: &mut Pmx, gone: &Remap, indices: &[usize]) -> Remap {
         }
     }
     pmx.rigid_bodies.iter_mut().filter(|b| removed(b.bone)).for_each(|b| b.bone = NONE);
+    let before = pmx.bones.len();
     let map = super::remove_bones(pmx, indices);
-    if pmx.bones.is_empty() && !indices.is_empty() {
+    if map.new_len() == before {
+        return map;
+    }
+    if pmx.bones.is_empty() {
         let flags = Bone::default().flags | BoneFlags::MOVABLE;
         pmx.bones.push(Bone { name: "センター".to_owned(), name_en: "center".to_owned(), flags, ..Bone::default() });
         pmx.vertices.iter_mut().for_each(|v| v.skinning = Skinning::Bdef1 { bone: 0 });
-        let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
-        if let Some(root) = root.filter(|f| f.items.is_empty()) {
-            root.items.push(FrameItem::Bone(0));
-        }
+    }
+    normalize_weights(pmx, false, &mut Kept::default());
+    let root = pmx.display_frames.iter_mut().find(|f| f.special && f.name == crate::frames::ROOT_NAME);
+    if let Some(root) = root.filter(|f| f.items.is_empty()) {
+        root.items.push(FrameItem::Bone(0));
     }
     map
 }
@@ -139,23 +147,25 @@ fn descends(pmx: &Pmx, bone: usize, ancestor: usize) -> bool {
 
 // ───────────────────────────── кости ─────────────────────────────
 
-/// Скрыть концевые кости «…先»: носки ног так тоже называются, но это обычные
-/// кости. Хвост скрытой кости никуда не ведёт. Возвращает, сколько изменилось.
-pub fn hide_tips(pmx: &mut Pmx) -> usize {
+/// Скрыть концевые кости «…先»; хвост скрытой кости больше не ведёт к другой, а смещение остаётся.
+/// Носки ног «つま先» — обычные кости, но PMX Editor скрывает и их: это `toes`.
+/// Возвращает, сколько костей изменилось.
+pub fn hide_tips(pmx: &mut Pmx, toes: bool) -> usize {
     let mut hidden = 0;
-    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && !b.name.ends_with("つま先")) {
+    for bone in pmx.bones.iter_mut().filter(|b| b.name.ends_with('先') && (toes || !b.name.ends_with("つま先"))) {
         let before = (bone.flags, bone.tail_bone);
         bone.flags.set(BoneFlags::VISIBLE, false);
-        bone.flags.set(BoneFlags::TAIL_IS_BONE, true);
-        bone.tail_bone = NONE;
+        if bone.flags.contains(BoneFlags::TAIL_IS_BONE) {
+            bone.tail_bone = NONE;
+        }
         hidden += usize::from(before != (bone.flags, bone.tail_bone));
     }
     hidden
 }
 
 /// Вернуть смещениям хвостов концевые кости: каждая кость, чей хвост задан
-/// смещением, получает в конце списка скрытую кость «имя先».
-pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
+/// смещением, получает в конце списка скрытую кость с её именем и добавкой `ending`.
+pub fn offsets_to_tips(pmx: &mut Pmx, ending: &str) -> usize {
     let before = pmx.bones.len();
     for index in 0..before {
         let bone = &pmx.bones[index];
@@ -163,7 +173,7 @@ pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
             continue;
         }
         let tip = Bone {
-            name: format!("{}先", bone.name),
+            name: format!("{}{ending}", bone.name),
             parent: index as i32,
             position: (Vec3::from(bone.position) + Vec3::from(bone.tail_offset)).into(),
             flags: BoneFlags::ROTATABLE | BoneFlags::ENABLED,
@@ -175,6 +185,30 @@ pub fn offsets_to_tips(pmx: &mut Pmx) -> usize {
         pmx.bones.push(tip);
     }
     pmx.bones.len() - before
+}
+
+/// Заменить смещением хвоста все скрытые кости «…先», которые не нужны другим костям ни как родитель,
+/// ни как источник наследования, ни для IK. Вершины, тела и морфы их не удерживают.
+/// Возвращает, сколько костей удалено.
+pub fn tips_to_offsets(pmx: &mut Pmx) -> usize {
+    let links = |b: &Bone| b.ik.links.iter().map(|l| l.bone).collect::<Vec<_>>();
+    let needed: HashSet<i32> =
+        pmx.bones.iter().flat_map(|b| [b.parent, b.inherit_parent, b.ik.target].into_iter().chain(links(b))).collect();
+    let is_tip =
+        |(i, b): &(usize, &Bone)| b.name.ends_with('先') && !b.flags.contains(BoneFlags::VISIBLE) && !needed.contains(&(*i as i32));
+    let tips: Vec<usize> = pmx.bones.iter().enumerate().filter(is_tip).map(|(i, _)| i).collect();
+    let places: HashMap<i32, Vec3> = tips.iter().map(|i| (*i as i32, pmx.bones[*i].position.into())).collect();
+    for bone in pmx.bones.iter_mut().filter(|b| b.flags.contains(BoneFlags::TAIL_IS_BONE)) {
+        if let Some(tip) = places.get(&bone.tail_bone) {
+            bone.tail_offset = (*tip - Vec3::from(bone.position)).into();
+            bone.flags.set(BoneFlags::TAIL_IS_BONE, false);
+            bone.tail_bone = NONE;
+        }
+    }
+    if !tips.is_empty() {
+        remove(pmx, List::Bones, &tips);
+    }
+    tips.len()
 }
 
 /// Переставить кости в том порядке, в каком MMD их считает, и свести все уровни
@@ -193,13 +227,13 @@ pub fn flatten_layers(pmx: &mut Pmx) -> usize {
     moved
 }
 
-/// Вставить общую родительскую кость первой, даже если такая уже есть. Рамки не меняются.
-pub fn insert_master(pmx: &mut Pmx) {
+/// Вставить общую родительскую кость `name` первой, даже если такая уже есть. Рамки не меняются.
+pub fn insert_master(pmx: &mut Pmx, name: &str) {
     retarget(pmx, List::Bones, &Remap::insertion(pmx.bones.len(), 0));
     pmx.bones.iter_mut().filter(|b| b.parent == NONE).for_each(|b| b.parent = 0);
     let flags = BoneFlags::ROTATABLE | BoneFlags::MOVABLE | BoneFlags::VISIBLE | BoneFlags::ENABLED | BoneFlags::TAIL_IS_BONE;
     let tail_bone = if pmx.bones.is_empty() { NONE } else { 1 };
-    pmx.bones.insert(0, Bone { name: super::batch::MASTER_BONE.to_owned(), flags, tail_bone, ..Bone::default() });
+    pmx.bones.insert(0, Bone { name: name.to_owned(), flags, tail_bone, ..Bone::default() });
 }
 
 /// Рамка «表情»: каждый морф ровно один раз. Возвращает, сколько записей убрано и добавлено.
@@ -388,6 +422,42 @@ pub fn fix_axis(pmx: &mut Pmx, bones: &[usize]) -> usize {
     done
 }
 
+/// Объекты, которые названы так же, как стоящий раньше: пары «повтор, первый». Пустое имя — тоже имя.
+fn repeats<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(usize, usize)> {
+    let mut first = HashMap::new();
+    names.enumerate().map(|(n, name)| (n, *first.entry(name).or_insert(n))).filter(|(n, first)| n != first).collect()
+}
+
+/// Объединить одноимённые кости, и безымянные тоже. Из рамок удалённые пропадают:
+/// первая кость остаётся только там, где стояла сама.
+pub fn merge_same_name_bones(pmx: &mut Pmx) -> usize {
+    let extra: HashSet<i32> = repeats(pmx.bones.iter().map(|b| b.name.as_str())).iter().map(|(n, _)| *n as i32).collect();
+    for frame in &mut pmx.display_frames {
+        frame.items.retain(|item| !matches!(item, FrameItem::Bone(b) if extra.contains(b)));
+    }
+    batch::merge_bones(pmx, true)
+}
+
+/// Присоединить каждый морф к первому с тем же именем, пусть и пустым, если они одного вида.
+/// Смещения складываются, только строки морфов переключения идут подряд. Из рамок и групп
+/// присоединённые пропадают. Возвращает их число.
+pub fn merge_same_name_morphs(pmx: &mut Pmx) -> usize {
+    let mut joined = 0;
+    // С конца: номера тех, до кого очередь не дошла, не меняются.
+    for (extra, first) in repeats(pmx.morphs.iter().map(|m| m.name.as_str())).into_iter().rev() {
+        if let MorphOffsets::Flip(more) = &pmx.morphs[extra].offsets {
+            let more = more.clone();
+            let MorphOffsets::Flip(rows) = &mut pmx.morphs[first].offsets else { continue };
+            rows.extend(more);
+            super::remove(pmx, List::Morphs, &[extra]);
+            joined += 1;
+        } else {
+            joined += combine::join(pmx, &[first, extra], true);
+        }
+    }
+    joined
+}
+
 // ───────────────────────────── тела и соединения ─────────────────────────────
 
 /// Шар или коробка вокруг вершин. Шар достаёт до самой дальней из них, а кость у тела — первая в модели.
@@ -466,6 +536,34 @@ pub fn base_chain(pmx: &mut Pmx, bones: &[usize]) -> (Vec<usize>, Vec<usize>) {
 }
 
 // ───────────────────────────── материалы и грани ─────────────────────────────
+
+/// Объединить схожие материалы: цвета расходятся меньше чем на `step`, остальное, заметка
+/// тоже, совпадает точно. Вид наложения сферы не сравнивается. Возвращает число удалённых.
+pub fn merge_similar_materials(pmx: &mut Pmx, step: f32) -> usize {
+    fn path(pmx: &Pmx, n: i32) -> &str {
+        usize::try_from(n).ok().and_then(|n| pmx.textures.get(n)).map_or("", String::as_str)
+    }
+    // Общий toon и текстура с именем его файла — одно и то же.
+    let toon = |pmx: &Pmx, toon: &Toon| match toon {
+        Toon::Shared(n) => (Some(*n), String::new()),
+        Toon::Texture(n) => match material::shared_toon(path(pmx, *n)) {
+            Some(n) => (Some(n), String::new()),
+            None => (None, path(pmx, *n).to_owned()),
+        },
+    };
+    let close = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < step);
+    batch::merge_materials(pmx, |pmx, a, b| {
+        close(&a.diffuse, &b.diffuse)
+            && close(&a.specular, &b.specular)
+            && close(&a.ambient, &b.ambient)
+            && close(&a.edge_color, &b.edge_color)
+            && (a.specular_power, a.edge_size, a.flags) == (b.specular_power, b.edge_size, b.flags)
+            && path(pmx, a.texture) == path(pmx, b.texture)
+            && path(pmx, a.sphere) == path(pmx, b.sphere)
+            && toon(pmx, &a.toon) == toon(pmx, &b.toon)
+            && a.memo == b.memo
+    })
+}
 
 fn corners(pmx: &Pmx, start: usize) -> [u32; 3] {
     [pmx.faces[start], pmx.faces[start + 1], pmx.faces[start + 2]]
@@ -644,6 +742,30 @@ pub fn common_normal(pmx: &mut Pmx, vertices: &[usize]) -> bool {
     true
 }
 
+/// Привести к длине 1 нормали, у которых она отличается больше чем на 0,1. Возвращает
+/// вершины, чью нормаль так не исправить: она нулевая или нечисловая.
+pub fn settle_normals(pmx: &mut Pmx) -> Vec<usize> {
+    let mut bad = Vec::new();
+    for (n, vertex) in pmx.vertices.iter_mut().enumerate() {
+        let normal = Vec3::from(vertex.normal);
+        if !normal.is_finite() || normal == Vec3::ZERO {
+            bad.push(n);
+        } else if (normal.length() - 1.0).abs() > 0.1
+            && let Some(normal) = normal.try_normalize()
+        {
+            vertex.normal = normal.into();
+        }
+    }
+    bad
+}
+
+/// Посчитать негодные нормали по граням. Возвращает, сколько их было.
+pub fn repair_normals(pmx: &mut Pmx) -> usize {
+    let bad = settle_normals(pmx);
+    batch::rebuild_normals(pmx, &bad);
+    bad.len()
+}
+
 // ───────────────────────────── развёртка ─────────────────────────────
 
 /// Сколько дополнительных UV модели и правда нужно: до последнего, где есть
@@ -686,6 +808,37 @@ pub fn copy_uv(pmx: &mut Pmx, vertices: &[usize], from: usize, to: usize) -> usi
 }
 
 // ───────────────────────────── веса ─────────────────────────────
+
+/// Ссылки вершин на кости, которых нет, переводятся на кость 0, а веса остаются прежними.
+/// Возвращает, сколько исправлено ссылок; те, у которых нет веса, не трогаются.
+pub fn repair_bones(pmx: &mut Pmx) -> usize {
+    let count = pmx.bones.len();
+    let mut fixed = 0;
+    for vertex in &mut pmx.vertices {
+        let weights: [f32; 4] = match &vertex.skinning {
+            Skinning::Bdef1 { .. } => [1.0, 0.0, 0.0, 0.0],
+            Skinning::Bdef2 { weight, .. } | Skinning::Sdef { weight, .. } => [*weight, 1.0 - weight, 0.0, 0.0],
+            Skinning::Bdef4 { weights, .. } | Skinning::Qdef { weights, .. } => *weights,
+        };
+        for (bone, weight) in skinning_bones(&mut vertex.skinning).iter_mut().zip(weights) {
+            if weight != 0.0 && usize::try_from(*bone).map_or(true, |b| b >= count) {
+                *bone = 0;
+                fixed += 1;
+            }
+        }
+    }
+    fixed
+}
+
+/// «Нормализ.» у каждой вершины, см. [`Places::normalize`](crate::places::Places::normalize).
+/// `kept` — кости и веса, которых в модели не видно.
+pub fn normalize_weights(pmx: &mut Pmx, sum: bool, kept: &mut Kept) {
+    for (n, vertex) in pmx.vertices.iter_mut().enumerate() {
+        let mut places = kept.places(n, &vertex.skinning);
+        places.normalize(sum);
+        vertex.skinning = kept.keep(n, places);
+    }
+}
 
 /// Привязать вершины целиком к кости 0.
 pub fn reset_weights(pmx: &mut Pmx, vertices: &[usize]) {
@@ -864,11 +1017,15 @@ mod tests {
         for name in ["腕", "腕先", "左つま先"] {
             p.bones.push(bone(name, -1, [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]));
         }
-        assert_eq!(hide_tips(&mut p), 1);
+        (p.bones[1].tail_bone, p.bones[2].tail_bone) = (7, 1);
+        p.bones[2].flags.set(BoneFlags::TAIL_IS_BONE, true);
+        assert_eq!(hide_tips(&mut p, false), 1);
         assert!(!p.bones[1].flags.contains(BoneFlags::VISIBLE) && p.bones[2].flags.contains(BoneFlags::VISIBLE));
-        assert_eq!(hide_tips(&mut p), 0);
-        assert_eq!(offsets_to_tips(&mut p), 2, "у скрытой хвоста уже нет");
-        assert_eq!((p.bones[3].name.as_str(), p.bones[3].position, p.bones[3].parent), ("腕先", [1.0, 2.0, 0.0], 0));
+        assert!(!p.bones[1].flags.contains(BoneFlags::TAIL_IS_BONE) && p.bones[1].tail_offset == [0.0, 2.0, 0.0]);
+        assert_eq!(hide_tips(&mut p, false), 0);
+        assert_eq!((hide_tips(&mut p, true), p.bones[2].tail_bone), (1, NONE), "PMX Editor скрывает и носки");
+        assert_eq!(offsets_to_tips(&mut p, "Цель"), 2, "смещение скрытой кости осталось");
+        assert_eq!((p.bones[3].name.as_str(), p.bones[3].position, p.bones[3].parent), ("腕Цель", [1.0, 2.0, 0.0], 0));
         assert_eq!(p.bones[0].tail_bone, 3);
         assert_eq!(direction(&p, 0), Some([0.0, 1.0, 0.0]));
         assert_eq!(direction(&p, 3), None);
@@ -877,6 +1034,110 @@ mod tests {
         assert_eq!(fix_axis(&mut p, &[0, 3]), 2);
         assert_eq!((p.bones[0].fixed_axis, p.bones[3].fixed_axis), ([0.0, 0.0, 1.0], [0.0; 3]));
         assert!(p.bones[3].flags.contains(BoneFlags::FIXED_AXIS));
+    }
+
+    #[test]
+    fn hidden_tips_go_even_when_vertices_and_bodies_hold_them() {
+        let mut p = Pmx::default();
+        for (name, parent) in [("腕", -1), ("腕先", 0), ("лишняя先", 0), ("нужная先", 0), ("видимая先", 0), ("左足ＩＫ先", 3)]
+        {
+            p.bones.push(Bone { name: name.into(), ..bone("", parent, [p.bones.len() as f32, 0.0, 0.0], [0.0; 3]) });
+        }
+        for i in [1, 2, 3, 5] {
+            p.bones[i].flags.set(BoneFlags::VISIBLE, false);
+        }
+        p.bones[5].flags.set(BoneFlags::IK, true);
+        p.bones[0].flags.set(BoneFlags::TAIL_IS_BONE, true);
+        p.bones[0].tail_bone = 1;
+        p.vertices.push(Vertex { skinning: Skinning::Bdef1 { bone: 1 }, ..Vertex::default() });
+        p.rigid_bodies.push(RigidBody { bone: 2, ..RigidBody::default() });
+        assert_eq!(tips_to_offsets(&mut p), 3);
+        assert_eq!(p.bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["腕", "нужная先", "видимая先"]);
+        assert!(!p.bones[0].flags.contains(BoneFlags::TAIL_IS_BONE) && p.bones[0].tail_offset == [1.0, 0.0, 0.0]);
+        assert_eq!((p.vertices[0].skinning, p.rigid_bodies[0].bone), (Skinning::Bdef1 { bone: 0 }, NONE));
+        assert_eq!(tips_to_offsets(&mut p), 1, "теперь не нужна и «нужная先»");
+    }
+
+    #[test]
+    fn repairs_count_and_change_what_the_old_editor_did() {
+        let mut p = quad();
+        p.bones.push(bone("а", -1, [0.0; 3], [0.0; 3]));
+        p.vertices[0].skinning = Skinning::Bdef2 { bones: [9, 0], weight: 0.25 };
+        p.vertices[1].skinning = Skinning::Bdef4 { bones: [-1, 5, 0, 7], weights: [0.5, 0.25, 0.25, 0.0] };
+        p.vertices[2].skinning = Skinning::Bdef2 { bones: [0, 9], weight: 1.0 };
+        p.vertices[3].skinning = Skinning::Bdef1 { bone: 0 };
+        assert_eq!(repair_bones(&mut p), 3, "считаются ссылки, а не вершины");
+        assert_eq!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 0], weight: 0.25 });
+        assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [0, 0, 0, 7], weights: [0.5, 0.25, 0.25, 0.0] });
+        assert_eq!(p.vertices[2].skinning, Skinning::Bdef2 { bones: [0, 9], weight: 1.0 });
+
+        let normals = [[0.0, 1.05, 0.0], [0.0, 3.0, 0.0], [0.0; 3], [f32::NAN, 0.0, 0.0]];
+        p.vertices.iter_mut().zip(normals).for_each(|(v, n)| v.normal = n);
+        p.vertices.push(Vertex { normal: [f32::INFINITY, 0.0, 0.0], ..Vertex::default() });
+        assert_eq!(settle_normals(&mut p), [2, 3, 4]);
+        assert_eq!([p.vertices[0].normal, p.vertices[1].normal], [[0.0, 1.05, 0.0], [0.0, 1.0, 0.0]]);
+        assert_eq!(repair_normals(&mut p), 3);
+        assert!(p.vertices[3].normal[2].abs() > 0.99, "по граням");
+        assert_eq!(p.vertices[4].normal, [0.0, 1.0, 0.0], "граней нет");
+        assert!(settle_normals(&mut p).is_empty());
+    }
+
+    #[test]
+    fn similar_materials_follow_the_rule_of_the_old_editor() {
+        let pair = |change: fn(&mut Pmx)| {
+            let mut p = quad();
+            p.textures = vec!["a.png".into(), "a.png".into(), "toon03.bmp".into()];
+            change(&mut p);
+            p
+        };
+        let merged = |step: f32, change: fn(&mut Pmx)| merge_similar_materials(&mut pair(change), step);
+        assert_eq!(merged(0.1, |_| ()), 1, "имя не сравнивается");
+        assert_eq!(merged(0.0, |_| ()), 0, "с нулевым шагом не совпадает ничего");
+        assert_eq!(merged(0.5, |p| p.materials[1].diffuse[3] = p.materials[0].diffuse[3] - 0.5), 0, "ровно шаг — уже много");
+        assert_eq!(merged(0.5, |p| p.materials[1].diffuse[3] = p.materials[0].diffuse[3] - 0.25), 1);
+        assert_eq!(merged(0.5, |p| p.materials[1].specular_power += 0.1), 0);
+        assert_eq!(merged(0.5, |p| p.materials[1].edge_size += 0.1), 0);
+        assert_eq!(merged(0.5, |p| p.materials[1].memo = "заметка".into()), 0);
+        assert_eq!(merged(0.5, |p| p.materials[1].sphere_mode = SphereMode::Add), 1);
+        assert_eq!(merged(0.5, |p| (p.materials[0].texture, p.materials[1].texture) = (0, 1)), 1, "путь один и тот же");
+        assert_eq!(merged(0.5, |p| (p.materials[0].texture, p.materials[1].texture) = (0, 2)), 0);
+        assert_eq!(merged(0.5, |p| (p.materials[0].toon, p.materials[1].toon) = (Toon::Shared(2), Toon::Texture(2))), 1);
+        assert_eq!(merged(0.5, |p| (p.materials[0].toon, p.materials[1].toon) = (Toon::Shared(1), Toon::Texture(2))), 0);
+    }
+
+    #[test]
+    fn objects_of_one_name_are_merged_even_without_a_name() {
+        let mut p = Pmx::default();
+        p.bones = ["", "а", ""].map(|name| bone(name, -1, [0.0; 3], [0.0; 3])).into();
+        p.bones[1].parent = 2;
+        p.display_frames = vec![DisplayFrame { items: [1, 2].map(FrameItem::Bone).into(), ..DisplayFrame::default() }];
+        assert_eq!(batch::merge_same_name_bones(&mut p.clone()), 0);
+        assert_eq!(merge_same_name_bones(&mut p), 1);
+        assert_eq!((p.bones.len(), p.bones[1].parent), (2, 0));
+        assert_eq!(p.display_frames[0].items, [FrameItem::Bone(1)], "первой из них в рамках не было");
+
+        let row = |bone: i32, x: f32| BoneOffset { bone, translation: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
+        let bones = |rows: &[BoneOffset]| MorphOffsets::Bone(rows.to_vec());
+        let group = |morphs: &[i32]| morphs.iter().map(|m| GroupOffset { morph: *m, ratio: 1.0 }).collect::<Vec<_>>();
+        let all = [
+            ("", bones(&[row(0, 1.0)])),
+            ("", MorphOffsets::Group(group(&[2, 4]))),
+            ("", bones(&[row(0, 2.0), row(1, 5.0)])),
+            ("ф", MorphOffsets::Flip(group(&[0]))),
+            ("ф", MorphOffsets::Flip(group(&[0]))),
+        ];
+        p.morphs = all.map(|(name, offsets)| Morph { name: name.into(), offsets, ..p_morph() }).into();
+        p.display_frames = vec![DisplayFrame { items: [2, 1, 4].map(FrameItem::Morph).into(), ..DisplayFrame::default() }];
+        assert_eq!(merge_same_name_morphs(&mut p), 2);
+        assert_eq!(p.morphs.len(), 3);
+        assert_eq!(p.morphs[0].offsets, bones(&[row(0, 3.0), row(1, 5.0)]), "смещения одной кости складываются");
+        assert_eq!(p.morphs[1].offsets, MorphOffsets::Group(Vec::new()), "другой вид остаётся, а ссылки пропадают");
+        assert_eq!(p.morphs[2].offsets, MorphOffsets::Flip(group(&[0, 0])));
+        assert_eq!(p.display_frames[0].items, [FrameItem::Morph(1)]);
+    }
+
+    fn p_morph() -> Morph {
+        Morph { name: String::new(), name_en: String::new(), panel: MorphPanel::Other, offsets: MorphOffsets::Bone(Vec::new()) }
     }
 
     #[test]
@@ -1016,6 +1277,29 @@ mod tests {
         assert_eq!((p.bones.len(), p.bones[0].name_en.as_str(), p.bones[0].parent), (1, "center", NONE));
         assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
         assert!(matches!(p.vertices[0].skinning, Skinning::Bdef1 { bone: 0 }));
+    }
+
+    #[test]
+    fn removing_a_bone_settles_all_weights_and_fills_the_root_frame() {
+        let mut p = Pmx::default();
+        p.bones = [-1, 0, 1, -1].into_iter().map(|parent| bone("к", parent, [0.0; 3], [0.0; 3])).collect();
+        let on = |skinning| Vertex { skinning, ..Vertex::default() };
+        p.vertices = vec![
+            on(Skinning::Bdef2 { bones: [2, 3], weight: 0.25 }),
+            on(Skinning::Bdef4 { bones: [0, 1, 2, 3], weights: [0.1, 0.2, 0.4, 0.5] }),
+            on(Skinning::Bdef2 { bones: [0, 1], weight: 0.0 }),
+        ];
+        p.display_frames =
+            vec![DisplayFrame { name: "Root".to_owned(), special: true, items: vec![FrameItem::Bone(3)], ..DisplayFrame::default() }];
+        let before = p.clone();
+        remove(&mut p, List::Bones, &[]);
+        assert_eq!(p, before);
+        remove(&mut p, List::Bones, &[3]);
+        assert_eq!(p.vertices[0].skinning, Skinning::Bdef2 { bones: [0, 2], weight: 0.75 }, "сильная кость первая");
+        // Сумма четырёх весов остаётся какой была, повторы не складываются.
+        assert_eq!(p.vertices[1].skinning, Skinning::Bdef4 { bones: [0, 2, 1, 0], weights: [0.5, 0.4, 0.2, 0.1] });
+        assert_eq!(p.vertices[2].skinning, Skinning::Bdef1 { bone: 1 });
+        assert_eq!(p.display_frames[0].items, [FrameItem::Bone(0)]);
     }
 
     #[test]

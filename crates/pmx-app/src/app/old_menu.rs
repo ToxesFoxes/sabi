@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use pmx_doc::anchors::Anchor;
 use pmx_doc::ops::{classic, mesh, reflect, shape, skeleton};
 
+use super::form::entry::{ENTRY, Entry};
 use super::*;
 
 /// Выбранное по видам: вершины, грани, кости, тела, соединения — и точки анкеров.
@@ -202,7 +203,30 @@ impl App {
         if !self.legacy() {
             return self.on_faces(label, tear);
         }
+        if !each {
+            return self.exclude_faces(label);
+        }
         self.edit_faces(label, After::Corners, tear);
+    }
+
+    /// «Исключить»: от выбранных граней отходит всё остальное, а щель закрывают полоски.
+    fn exclude_faces(&mut self, label: &str) {
+        let corners_too = self.view.kinds[0];
+        let Some(model) = &mut self.model else { return };
+        let (faces, vertices) = (model.chosen_faces(), model.selected_vertices());
+        if faces.is_empty() {
+            return;
+        }
+        let corners = mesh::triangle_vertices(model.doc.pmx(), &faces);
+        model.doc.edit(label, mesh::SECTIONS, |p| shape::exclude(p, &faces));
+        model.reconcile();
+        // Полоски сдвинули номера граней следующих материалов: выбранные находят по их углам.
+        let mut marked = vec![false; model.doc.pmx().vertices.len()];
+        corners.iter().for_each(|v| marked[*v] = true);
+        let faces = mesh::selected_triangles(model.doc.pmx(), &marked);
+        model.select_vertices(if corners_too { corners } else { vertices }, SelectMode::Replace);
+        model.keep_faces(faces);
+        self.show_old_handle();
     }
 
     pub(super) fn remove_faces(&mut self) {
@@ -217,7 +241,7 @@ impl App {
         let Some(model) = &mut self.model else { return };
         let extra = find(model.doc.pmx(), &model.chosen_faces());
         if extra.is_empty() {
-            return self.result_marked(none);
+            return self.remark(none);
         }
         let vertices = model.selected_vertices();
         model.doc.edit(label, mesh::SECTIONS, |p| mesh::remove_triangles(p, &extra));
@@ -414,7 +438,8 @@ impl App {
             return;
         }
         let text = t!("Коэффициент сглаживания: 0.0–1.0\n0.0 — без изменений | 0.5 — как «Сгладить» | 1.0 — как «Усреднить»");
-        self.type_in(t!("Коэффициент сглаживания"), text.to_owned(), "0.0".to_owned(), |app, typed| {
+        let entry = Entry { note: text.to_owned(), wide: 309.0, text: "0.0".to_owned() };
+        self.type_in(t!("Коэффициент сглаживания"), entry, |app, typed| {
             if let Some(amount) = typed.as_deref().and_then(number) {
                 app.level_weights(Some(amount));
             }
@@ -426,7 +451,8 @@ impl App {
             return self
                 .count_edit("Сгладить нормали", Sections::VERTICES, |p, v, t| mesh::smooth_normals(p, v, t.weld_distance));
         }
-        self.type_in(t!("Расстояние ближ верш"), String::new(), "0.001".to_owned(), |app, typed| {
+        let entry = Entry { note: String::new(), wide: ENTRY, text: "0.001".to_owned() };
+        self.type_in(t!("Расстояние ближ верш"), entry, |app, typed| {
             // Отказ от ввода старый редактор понимает как согласие с тем, что предложил.
             let Some(distance) = typed.map_or(Some(0.001), |typed| number(&typed)) else {
                 app.error = Some(t!("Ближайшая вершина неверна.").to_owned());
@@ -441,24 +467,37 @@ impl App {
         });
     }
 
+    /// Толщина контура выбранных вершин, какая угодно.
+    pub(super) fn ask_edge(&mut self) {
+        self.enter_in(t!("Множитель контура"), 164.0, "1.0".to_owned(), |app, typed| {
+            if let Some(size) = number(&typed) {
+                app.set_edges(size);
+            }
+        });
+    }
+
     /// «Объединить ближние…»: смотрят только на расстояние.
     pub(super) fn ask_join_near(&mut self) {
         if self.selected_vertices().len() < 2 {
             return;
         }
-        self.type_in(t!("Наибольшее расстояние"), String::new(), "0.001".to_owned(), |app, typed| {
-            let Some(typed) = typed else { return };
+        self.enter(t!("Наибольшее расстояние"), "0.001".to_owned(), |app, typed| {
             let distance = number(&typed).unwrap_or(0.0);
             if distance < 0.0 {
                 app.error = Some(t!("Расстояние задано неверно.").to_owned());
                 return;
             }
             let share = app.settings.habits.average_normals;
-            app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| classic::join_near(p, v, distance, share));
+            app.busily(t!("Обработка"), move |app| {
+                app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| {
+                    classic::join_near(p, v, distance, share)
+                });
+            });
         });
     }
 }
 
-fn number(text: &str) -> Option<f32> {
+/// Число, как его понимал старый редактор; `None` — это не число.
+pub(super) fn number(text: &str) -> Option<f32> {
     text.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite())
 }

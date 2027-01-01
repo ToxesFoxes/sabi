@@ -8,6 +8,7 @@ use pmx_doc::{assist, tags};
 use pmx_render::Shading;
 
 use super::classic::OnBones;
+use super::form::entry::{ENTRY, Entry};
 use super::form::texture::Role;
 use super::select::{Build, SelectTool};
 use super::*;
@@ -165,8 +166,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::File, P::Core, "Сохранить как…", "Записать модель в другой файл", "Ctrl+Shift+S", when::model, |a, _| { a.save_as_dialog(); }),
     c(M::File, P::Core, "Ещё одно окно программы", "Запустить программу ещё раз: удобно переносить строки между двумя моделями", "", when::always, |a, _| a.open_copy(None)).below(),
     c(M::File, P::Exchange, "Добавить модель…", "Добавить в открытую модель всё содержимое другой: одежду, причёску, аксессуар", "", when::model, |a, _| a.append_dialog()).below(),
-    c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.import_csv(path) }),
-    c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.csv_dialog().set_file_name("model.csv").save_file() { a.export_csv(path); }).below(),
+    c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.load_csv(vec![path]) }),
+    c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.save_csv_dialog("model.csv") { a.export_csv(path); }).below(),
     c(M::File, P::Exchange, "Экспорт в OBJ…", "Сетка и материалы для Blender и других программ", "", when::model, |a, _| a.export_dialog("obj")),
     c(M::File, P::Exchange, "Экспорт в X…", "Аксессуар MMD: сетка в десять раз мельче модели, как принято у аксессуаров", "", when::model, |a, _| a.export_dialog("x")),
     c(M::File, P::Exchange, "Экспорт в PMD…", "Старый формат MMD; всё, что в него не помещается, будет перечислено", "", when::model, |a, _| a.export_dialog("pmd")),
@@ -249,7 +250,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Mesh, P::Mesh, "Пересчитать нормали", "Нормали выбранных вершин — по их граням", "", when::vertices, |a, x| a.confirm(t!("Усреднить нормали выбранных вершин по граням?"), x, |a, _| { let how = if a.legacy() { mesh::average_face_normals } else { mesh::recompute_normals }; a.count_edit("Пересчитать нормали", Sections::VERTICES, |p, v, _| how(p, v)); })).below(),
     c(M::Mesh, P::Mesh, "Сгладить нормали", "Общая нормаль у выбранных вершин, стоящих в одной точке", "", when::vertices, |a, _| a.soften_normals()),
     c(M::Mesh, P::Mesh, "Развернуть нормали", "Нормали выбранных вершин смотрят в обратную сторону", "", when::vertices, |a, _| a.count_edit("Развернуть нормали", Sections::VERTICES, |p, v, _| mesh::flip_normals(p, v))),
-    c(M::Mesh, P::Mesh, "Толщина контура вершин…", "Во сколько раз контур у выбранных вершин толще обычного; 0 — без контура", "", when::vertices, |a, _| a.ask("Толщина контура вершин", &[("Во сколько раз", 1.0, 0.01)], |a, v| { let size = v[0].max(0.0); a.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| { v.iter().for_each(|i| p.vertices[*i].edge_scale = size); v.len() }); })),
+    c(M::Mesh, P::Mesh, "Толщина контура вершин…", "Во сколько раз контур у выбранных вершин толще обычного; 0 — без контура", "", when::vertices, |a, _| if a.legacy() { a.ask_edge() } else { a.ask("Толщина контура вершин", &[("Во сколько раз", 1.0, 0.01)], |a, v| { let size = v[0].max(0.0); a.count_edit("Толщина контура", Sections::VERTICES, |p, v, _| { v.iter().for_each(|i| p.vertices[*i].edge_scale = size); v.len() }); }) }),
     c(M::Mesh, P::Mesh, "Развёртка с вида", "Выбранные вершины получают развёртку такой, какой их сейчас видит камера", "", when::vertices, |a, _| a.project_uv()),
     c(M::Mesh, P::Mesh, "Выровнять по X", "Все выбранные вершины получают одно значение X — среднее", "", when::vertices, |a, _| a.align([true, false, false])).below(),
     c(M::Mesh, P::Mesh, "Выровнять по Y", "Все выбранные вершины получают одно значение Y — среднее", "", when::vertices, |a, _| a.align([false, true, false])),
@@ -273,7 +274,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Skeleton, P::Skeleton, "Дублировать над костью", "Копия становится родителем кости: ещё один рычаг", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.duplicate_bones(true))).below(),
     c(M::Skeleton, P::Skeleton, "Дублировать под костью", "Копия становится потомком кости и забирает её потомков", "", when::bones, |a, x| a.confirm(t!("Дублировать выбранные кости?"), x, |a, _| a.duplicate_bones(false))),
     c(M::Skeleton, P::Skeleton, "Промежуточные кости", "Между каждой выбранной костью и её выбранным родителем встаёт кость", "", when::bones, |a, x| if !a.legacy() || a.selected_all(List::Bones).len() > 1 { a.confirm(t!("Создать промежуточные кости?"), x, |a, _| { let copies = a.bone_copies(); a.on_bones("Промежуточные кости", |p, b| bones::intermediate(p, b, copies)) }) }),
-    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, x| a.confirm(t!("Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть."), x, |a, _| a.on_bones("Операционные кости", bones::operation))),
+    c(M::Skeleton, P::Skeleton, "Операционные кости", "Кость «…_op», движение которой наследует выбранная", "", when::bones, |a, x| a.confirm(t!("Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть."), x, |a, _| a.operation_bones())),
     c(M::Skeleton, P::Skeleton, "Соединить цепочкой", "Каждая следующая выбранная кость становится потомком предыдущей", "", when::bones, |a, _| a.on_bones("Соединить кости цепочкой", |p, b| { bones::chain(p, b); b.to_vec() })),
     c(M::Skeleton, P::Skeleton, "Локальные оси по направлению", "Ось X смотрит вдоль кости: пальцы и руки вращаются как надо", "", when::bones, |a, x| a.confirm(t!("Направить локальные оси выбранных костей вдоль них?"), x, |a, _| a.set_axes("Локальные оси костей", bones::set_local_axes))).below(),
     c(M::Skeleton, P::Skeleton, "Убрать локальные оси", "Кость вращается по осям модели", "", when::bones, |a, x| a.confirm(t!("Сбросить локальную ось выбранной кости?"), x, |a, _| a.clear_axes())),
@@ -413,8 +414,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Classic, P::Mesh, "Неверные SDEF в BDEF2", "Вершины SDEF без одной из костей получают обычную привязку", "", when::model, |a, _| { let n = a.edit("Неверные SDEF в BDEF2", Sections::VERTICES, pmx_doc::ops::batch::bad_sdef_to_bdef2); a.say(t!("Исправлено вершин: {}", n.unwrap_or(0))); }),
     c(M::Classic, P::Core, "Объединить все материалы", "Вся модель становится одним материалом со свойствами первого", "", when::model, |a, _| a.merge_all_materials()),
     c(M::Classic, P::Core, "Выбрать видимые материалы", "Выбрать в списке материалы, не скрытые маской", "", when::model, |a, _| a.choose_shown_materials()),
-    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", classic::hide_tips)),
-    c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", classic::offsets_to_tips)),
+    c(M::Classic, P::Skeleton, "Скрыть концевые кости", "Кости «…先» становятся невидимыми и никуда не ведут", "", when::model, |a, _| a.all_bones("Скрыть концевые кости", |p| classic::hide_tips(p, false))),
+    c(M::Classic, P::Skeleton, "Смещения в концевые кости", "Костям, чей хвост задан смещением, возвращаются концевые кости «…先»", "", when::model, |a, _| a.all_bones("Смещения в концевые кости", |p| classic::offsets_to_tips(p, "先"))),
     c(M::Classic, P::Core, "Скопировать место", "Середина выбранного — в память и в буфер обмена", "", when::model, |a, x| a.copy_place(x)),
     c(M::Classic, P::Core, "Поставить в скопированное место", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true; 3])),
     c(M::Classic, P::Core, "Поставить в скопированное место: X", "Всё выбранное в 3D-виде встаёт в эту точку", "", when::model, |a, _| a.put_at_copied([true, false, false])),
@@ -790,6 +791,11 @@ impl App {
         self.on_bones("Дублировать кости", |p, b| bones::duplicate(p, b, above, copies));
     }
 
+    fn operation_bones(&mut self) {
+        let copies = self.bone_copies();
+        self.on_bones("Операционные кости", |p, b| bones::operation(p, b, copies));
+    }
+
     /// Правка выбранных костей; возвращённые кости становятся выбранными. В прежнем виде выбор остаётся, каким был.
     pub(super) fn on_bones(&mut self, label: &str, apply: impl FnOnce(&mut Pmx, &[usize]) -> Vec<usize>) {
         let Some(model) = &mut self.model else { return };
@@ -961,7 +967,7 @@ impl App {
     }
 
     fn open_tags(&mut self) {
-        // В прежнем виде тот же пункт меню окно и прячет.
+        // В прежнем виде пункт меню и закрывает окно.
         if self.legacy() && self.tag_rows.take().is_some() {
             return;
         }
@@ -992,8 +998,16 @@ impl App {
         }
     }
 
-    /// Спросить числа и выполнить действие с ними.
+    /// Спросить числа и выполнить действие с ними. В прежнем виде одно число спрашивает обычное окошко.
     pub(super) fn ask(&mut self, title: &'static str, fields: &[(&'static str, f32, f64)], run: fn(&mut App, &[f32])) {
+        if let (true, [(label, value, _)]) = (self.legacy(), fields) {
+            let entry = Entry { note: crate::i18n::tr(label).to_owned(), wide: ENTRY, text: value.to_string() };
+            return self.type_in(crate::i18n::tr(title), entry, move |app, typed| {
+                if let Some(value) = typed.as_deref().and_then(old_menu::number) {
+                    run(app, &[value.clamp(-100_000.0, 100_000.0)]);
+                }
+            });
+        }
         self.question = Some(Question { title, fields: fields.to_vec(), run });
     }
 }

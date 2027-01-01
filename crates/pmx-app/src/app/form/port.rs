@@ -143,12 +143,23 @@ struct Import {
     place_bone: bool,
     merge_bones: bool,
     glow: bool,
+    /// Файл .x из «Открыть»: он и так откроется вместо модели, спрашивают только размер.
+    fixed: bool,
 }
 
 impl Import {
     /// Взять файл как есть, ничего не увеличивая и не сращивая.
     fn plain(path: PathBuf, way: Way) -> Self {
-        Self { paths: vec![path], way, size: Size::new(0), name_bone: false, place_bone: false, merge_bones: false, glow: way == Way::New }
+        Self {
+            paths: vec![path],
+            way,
+            size: Size::new(0),
+            name_bone: false,
+            place_bone: false,
+            merge_bones: false,
+            glow: way == Way::New,
+            fixed: false,
+        }
     }
 }
 
@@ -252,7 +263,7 @@ impl App {
         let Some(first) = paths.first() else { return };
         if is(first, &["csv"]) {
             let tables = paths.into_iter().filter(|path| is(path, &["csv"])).collect();
-            self.import_tables(tables);
+            self.load_csv(tables);
         } else if is(first, &["fx", "cfx"]) {
             self.add_effect(paths.swap_remove(0), None);
         } else if is(first, &["psk"]) {
@@ -271,15 +282,32 @@ impl App {
             let way = if add || paths.len() > 1 { Way::Add } else { Way::New };
             // Чтение .x уже увеличивает его вдесятеро, как это делало окно импорта.
             let size = Size::new(if is(first, &["x"]) { 1 } else { 0 });
-            self.port.import = Some(Import { paths, way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true });
+            self.port.import =
+                Some(Import { paths, way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true, fixed: false });
         }
+    }
+
+    /// Спросить размер файла .x, который открывают вместо модели.
+    pub(in crate::app) fn ask_size(&mut self, path: PathBuf) {
+        let size = Size { edge: false, ..Size::new(1) };
+        let way = Way::New;
+        self.port.import =
+            Some(Import { paths: vec![path], way, size, name_bone: true, place_bone: true, merge_bones: true, glow: true, fixed: true });
+    }
+
+    /// Открыть .x, размер которого спросили. Отказ старый редактор понимает как «размер 1».
+    fn open_sized(&mut self, mut ask: Import, agreed: bool, ctx: &egui::Context) {
+        // Галочка здесь действует наоборот, как и там: с ней контур остаётся прежним.
+        let (factor, edge) = if agreed { (ask.size.factor(), !ask.size.edge) } else { (1.0, false) };
+        self.start_loading(ask.paths.swap_remove(0), Some(loader::Size { factor, edge }), ctx);
     }
 
     pub(in crate::app) fn port_ui(&mut self, ctx: &egui::Context) {
         self.port_pick(ctx);
         if let Some(mut ask) = self.port.import.take() {
             let (mut open, mut done) = (true, None);
-            tool(ctx, t!("Параметры импорта"), vec2(379.0, 230.0), &mut open, |f| {
+            let title = if ask.fixed { t!("Регулировка размера") } else { t!("Параметры импорта") };
+            tool(ctx, title, vec2(379.0, 230.0), &mut open, |f| {
                 f.group(12.0, 12.0, 130.0, 143.0, t!("Импортировать как"));
                 f.label(18.0, 84.0, 90.0, t!("-Замена-"));
                 for (y, title, way) in [
@@ -288,25 +316,26 @@ impl App {
                     (104.0, t!("Поз. Верш/Норм"), Way::Shape),
                     (126.0, t!("Вершины UV"), Way::Uv),
                 ] {
-                    if f.radio(28.0, y, 108.0, title, ask.way == way) {
-                        ask.way = way;
-                    }
+                    f.when(!ask.fixed || matches!(way, Way::Shape | Way::Uv), |f| {
+                        if f.radio(28.0, y, 108.0, title, ask.way == way) {
+                            ask.way = way;
+                        }
+                    });
                 }
                 f.group(148.0, 12.0, 219.0, 177.0, t!("Настройка модели"));
                 let x = is(&ask.paths[0], &["x"]);
+                // У «Поз. Верш/Норм» закрыто всё, хотя выбранный размер действует и там.
+                let whole = matches!(ask.way, Way::New | Way::Add);
                 f.when(ask.way == Way::Add, |f| {
-                    f.when(x, |f| {
-                        ask.name_bone ^= f.check(166.0, 30.0, 190.0, t!("Автоименование костей"), ask.name_bone);
-                        ask.place_bone ^= f.check(166.0, 52.0, 190.0, t!("Выравнивание костей"), ask.place_bone);
-                    });
+                    ask.name_bone ^= f.check(166.0, 30.0, 190.0, t!("Автоименование костей"), ask.name_bone);
+                    ask.place_bone ^= f.check(166.0, 52.0, 190.0, t!("Выравнивание костей"), ask.place_bone);
                     ask.merge_bones ^= f.check(166.0, 74.0, 190.0, t!("Слияние похожих костей"), ask.merge_bones);
                 });
-                f.when(x && ask.way != Way::Uv, |f| {
+                f.when(x && whole, |f| {
                     ask.glow ^= f.check(166.0, 96.0, 190.0, t!("Излучение -> Фон"), ask.glow);
                 });
-                // У старого редактора при «Поз. Верш/Норм» размер тоже серый.
-                let sized = if self.legacy() { matches!(ask.way, Way::New | Way::Add) } else { ask.way != Way::Uv };
-                f.when(sized, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), 135.0, &mut ask.size));
+                let words = [t!("Размер"), t!("Другое"), t!("10 раз"), t!("1／10 раз"), t!("Контур")];
+                f.when(whole, |f| size_group(f, (156.0, 118.0, 205.0, 65.0), (75.0, 135.0), words, &mut ask.size));
                 if f.press(211.0, 195.0, 75.0, 23.0, "OK") {
                     done = Some(true);
                 }
@@ -315,11 +344,12 @@ impl App {
                 }
             });
             match done {
+                None if open => self.port.import = Some(ask),
+                _ if ask.fixed => self.open_sized(ask, done == Some(true), ctx),
                 Some(true) if ask.way == Way::New && self.is_dirty() => {
                     self.agree(t!("Все несохранённые изменения будут потеряны. Продолжить?"), move |a, _| a.take_in(ask));
                 }
                 Some(true) => self.take_in(ask),
-                None if open => self.port.import = Some(ask),
                 _ => {}
             }
         }
@@ -329,11 +359,12 @@ impl App {
                 f.when(is(&ask.path, &["x"]), |f| {
                     ask.glow ^= f.check(14.0, 16.0, 226.0, t!("Emissive <- Ambient (только экспорт X)"), ask.glow);
                 });
-                size_group(f, (14.0, 43.0, 210.0, 65.0), 133.0, &mut ask.size);
+                let words = [t!("размер"), t!("Выбрать"), t!("10х"), t!("1／10х"), t!("Грань")];
+                size_group(f, (14.0, 43.0, 210.0, 65.0), (65.0, 153.0), words, &mut ask.size);
                 if f.press(86.0, 124.0, 75.0, 23.0, "OK") {
                     done = Some(true);
                 }
-                if f.press(167.0, 124.0, 75.0, 23.0, t!("Отмена")) {
+                if f.press(167.0, 124.0, 75.0, 23.0, "Cancel") {
                     done = Some(false);
                 }
             });
@@ -574,6 +605,9 @@ impl App {
     }
 
     fn take_read(&mut self, ask: &Import, found: Vec<(PathBuf, Pmx)>) {
+        // Добавляют все файлы, а открывают и берут вершины только из первого.
+        let taken = if ask.way == Way::Add { found.len() } else { 1 };
+        self.show_readme(found.iter().take(taken).flat_map(|(path, p)| readme::named(p, path)).collect());
         match ask.way {
             Way::New => {
                 let Some((path, p)) = found.into_iter().next() else { return };
@@ -595,18 +629,14 @@ impl App {
                 self.edit("Добавить модель", Sections::ALL, |p| {
                     for (path, other) in &found {
                         let options = MergeOptions {
-                            merge_bones: ask.merge_bones && !legacy,
+                            merge_bones: ask.merge_bones,
                             merge_morphs: false,
-                            frames_by_name: legacy,
                             source_dir: path.parent().map(Path::to_owned),
                             target_dir: Some(target.clone()),
+                            classic: legacy,
                             ..MergeOptions::default()
                         };
                         merge::append(p, other, &options);
-                        // Старый редактор сращивал одноимённые кости всей модели, а не только добавленные.
-                        if ask.merge_bones && legacy {
-                            pmx_doc::ops::batch::merge_same_name_bones(p);
-                        }
                     }
                 });
             }
@@ -631,18 +661,17 @@ impl App {
     }
 }
 
-/// Группа «Размер»: число или готовый множитель и надо ли менять контур; `edge` — где его флажок.
-fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), edge: f32, size: &mut Size) {
-    f.group(x, y, w, h, t!("Размер"));
-    for (n, (dx, dy, title)) in
-        [(12.0, 19.0, t!("Другое")), (12.0, 41.0, t!("10 раз")), (79.0, 41.0, t!("1／10 раз"))].into_iter().enumerate()
-    {
-        if f.radio(x + dx, y + dy, 64.0, title, size.chosen == n) {
+/// Группа «Размер»: число или готовый множитель и надо ли менять контур. У импорта и экспорта
+/// свои подписи (`words`) и свои места поля и галочки.
+fn size_group(f: &mut Form<'_>, (x, y, w, h): (f32, f32, f32, f32), (field, check): (f32, f32), words: [&'static str; 5], size: &mut Size) {
+    f.group(x, y, w, h, words[0]);
+    for (n, (dx, dy)) in [(12.0, 19.0), (12.0, 41.0), (79.0, 41.0)].into_iter().enumerate() {
+        if f.radio(x + dx, y + dy, 64.0, words[n + 1], size.chosen == n) {
             size.chosen = n;
         }
     }
-    if let Some(v) = f.num(t!("Размер"), x + 75.0, y + 18.0, 49.0, size.typed) {
+    if let Some(v) = f.num(words[0], x + field, y + 18.0, 49.0, size.typed) {
         size.typed = v;
     }
-    size.edge ^= f.check(x + edge, y + 19.0, 66.0, t!("Контур"), size.edge);
+    size.edge ^= f.check(x + check, y + 19.0, 56.0, words[4], size.edge);
 }

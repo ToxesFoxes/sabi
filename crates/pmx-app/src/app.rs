@@ -695,6 +695,8 @@ pub struct App {
     pending: Option<Pending>,
     /// Окошки прежнего вида, ждущие ответа, и текст, набранный в последнем.
     messages: std::collections::VecDeque<message::Message>,
+    /// Долгая правка, о которой показывают окошко.
+    busy: Option<message::Busy>,
     entered_text: String,
     /// Вместе с материалами в CSV пишутся и их грани.
     faces_in_csv: bool,
@@ -912,6 +914,7 @@ impl App {
             notice: None,
             pending: None,
             messages: Default::default(),
+            busy: None,
             entered_text: String::new(),
             faces_in_csv: false,
             slow_agreed: false,
@@ -1204,6 +1207,7 @@ impl eframe::App for App {
         self.layout_window(&ctx);
         self.keep_layouts(&ctx);
         self.port_ui(&ctx);
+        self.readme_ui(&ctx);
         self.unsaved_dialog(&ctx);
         self.messages_ui(&ctx);
         self.hold_window(&ctx);

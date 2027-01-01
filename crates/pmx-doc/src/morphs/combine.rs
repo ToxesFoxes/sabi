@@ -121,11 +121,10 @@ pub fn join(pmx: &mut Pmx, morphs: &[usize], sum: bool) -> usize {
     rest.len()
 }
 
-/// Вынести строки выбранных вершин в отдельный морф. `None`, если делить нечего.
-pub fn split(pmx: &mut Pmx, morph: usize, vertices: &[usize]) -> Option<usize> {
+/// Забрать у морфа строки выбранных вершин. `None`, если в его строках не вершины.
+fn take_rows(own: &mut Morph, vertices: &[usize]) -> Option<MorphOffsets> {
     let chosen: BTreeSet<u32> = vertices.iter().map(|v| *v as u32).collect();
-    let own = pmx.morphs.get_mut(morph)?;
-    let taken = match &mut own.offsets {
+    Some(match &mut own.offsets {
         MorphOffsets::Vertex(rows) => {
             let (out, stay): (Vec<_>, Vec<_>) = std::mem::take(rows).into_iter().partition(|o| chosen.contains(&o.vertex));
             *rows = stay;
@@ -137,7 +136,13 @@ pub fn split(pmx: &mut Pmx, morph: usize, vertices: &[usize]) -> Option<usize> {
             MorphOffsets::Uv { channel: *channel, offsets: out }
         }
         _ => return None,
-    };
+    })
+}
+
+/// Вынести строки выбранных вершин в отдельный морф. `None`, если делить нечего.
+pub fn split(pmx: &mut Pmx, morph: usize, vertices: &[usize]) -> Option<usize> {
+    let own = pmx.morphs.get_mut(morph)?;
+    let taken = take_rows(own, vertices)?;
     if taken.is_empty() || own.offsets.is_empty() {
         // Всё ушло или ничего не взято: морф остаётся каким был.
         if !taken.is_empty() {
@@ -148,6 +153,15 @@ pub fn split(pmx: &mut Pmx, morph: usize, vertices: &[usize]) -> Option<usize> {
     let (panel, name) = (own.panel, own.name.clone());
     let name = free_name(&name, pmx.morphs.iter().map(|m| m.name.as_str()));
     Some(insert_after(pmx, morph, Morph { name, name_en: String::new(), panel, offsets: taken }))
+}
+
+/// То же, как в PMX Editor: оба имени у половин прежние, а если выбраны все вершины морфа, первая
+/// половина остаётся пустой.
+pub fn split_classic(pmx: &mut Pmx, morph: usize, vertices: &[usize]) -> Option<usize> {
+    let own = pmx.morphs.get_mut(morph)?;
+    let offsets = take_rows(own, vertices).filter(|taken| !taken.is_empty())?;
+    let half = Morph { name: own.name.clone(), name_en: own.name_en.clone(), panel: own.panel, offsets };
+    Some(insert_after(pmx, morph, half))
 }
 
 /// Усилить или ослабить морф: все смещения умножаются на `factor`.
@@ -349,6 +363,19 @@ mod tests {
         scale(&mut pmx, 0, 0.5);
         let MorphOffsets::Bone(rows) = &pmx.morphs[0].offsets else { unreachable!() };
         assert!(rows[0].translation == [1.0; 3] && Quat::from_array(rows[0].rotation).angle_between(Quat::from_rotation_y(0.5)) < 1e-3);
+    }
+
+    #[test]
+    fn halves_of_a_morph_keep_its_names_in_the_classic_way() {
+        let mut pmx = face();
+        pmx.morphs[0].name_en = "left".into();
+        assert_eq!(split_classic(&mut pmx, 0, &[0, 2]), None);
+        assert_eq!(split_classic(&mut pmx, 0, &[1, 3]), Some(1), "первая половина остаётся пустой");
+        let half =
+            |n: usize| (pmx.morphs[n].name.as_str(), pmx.morphs[n].name_en.as_str(), pmx.morphs[n].panel, pmx.morphs[n].offsets.len());
+        assert_eq!([half(0), half(1)], [("左目", "left", MorphPanel::Eye, 0), ("左目", "left", MorphPanel::Eye, 2)]);
+        assert_eq!(pmx.display_frames[0].items, [0, 1, 2, 3].map(FrameItem::Morph));
+        assert!(matches!(&pmx.morphs[3].offsets, MorphOffsets::Group(rows) if rows[0].morph == 2));
     }
 
     #[test]

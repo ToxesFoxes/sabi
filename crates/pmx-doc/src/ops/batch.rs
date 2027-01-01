@@ -64,21 +64,29 @@ pub fn fix_normals(pmx: &mut Pmx) -> usize {
     let length = |n: [f32; 3]| n.iter().map(|v| v * v).sum::<f32>().sqrt();
     let broken = |n: [f32; 3]| !n.iter().all(|v| v.is_finite()) || length(n) < 1e-6;
     let bad: Vec<usize> = pmx.vertices.iter().enumerate().filter(|(_, v)| broken(v.normal)).map(|(i, _)| i).collect();
-    for &vertex in &bad {
-        pmx.vertices[vertex].normal = [0.0; 3];
-    }
-    mesh::recompute_normals(pmx, &bad);
+    rebuild_normals(pmx, &bad);
     let mut changed = bad.len();
     for vertex in &mut pmx.vertices {
-        if broken(vertex.normal) {
-            vertex.normal = [0.0, 1.0, 0.0];
-        } else if (length(vertex.normal) - 1.0).abs() > NORMAL_SLACK {
+        if (length(vertex.normal) - 1.0).abs() > NORMAL_SLACK {
             let scale = 1.0 / length(vertex.normal);
             vertex.normal = vertex.normal.map(|v| v * scale);
             changed += 1;
         }
     }
     changed
+}
+
+/// Посчитать негодные нормали заново по граням; у вершины без граней нормаль смотрит вверх.
+pub(super) fn rebuild_normals(pmx: &mut Pmx, bad: &[usize]) {
+    for &vertex in bad {
+        pmx.vertices[vertex].normal = [0.0; 3];
+    }
+    mesh::recompute_normals(pmx, bad);
+    for &vertex in bad {
+        if pmx.vertices[vertex].normal == [0.0; 3] {
+            pmx.vertices[vertex].normal = [0.0, 1.0, 0.0];
+        }
+    }
 }
 
 /// Вершины SDEF, у которых одна из двух костей не существует, перевести в
@@ -121,14 +129,17 @@ fn similar(a: &Material, b: &Material, tolerance: f32) -> bool {
 /// переводятся на оставшийся. Имена и заметки при сравнении не учитываются.
 /// Возвращает число удалённых материалов.
 pub fn merge_similar_materials(pmx: &mut Pmx, tolerance: f32) -> usize {
-    let len = pmx.materials.len();
     let tolerance = if tolerance.is_finite() { tolerance.max(0.0) } else { 0.0 };
+    merge_materials(pmx, |_, a, b| similar(a, b, tolerance))
+}
+
+/// То же, но схожи ли два материала, решает `same`.
+pub(super) fn merge_materials(pmx: &mut Pmx, same: impl Fn(&Pmx, &Material, &Material) -> bool) -> usize {
+    let len = pmx.materials.len();
     // Для каждого материала — первый схожий с ним (он сам, если такого нет).
     let mut leader: Vec<usize> = (0..len).collect();
     for later in 0..len {
-        if let Some(first) =
-            (0..later).find(|&first| leader[first] == first && similar(&pmx.materials[first], &pmx.materials[later], tolerance))
-        {
+        if let Some(first) = (0..later).find(|&first| leader[first] == first && same(pmx, &pmx.materials[first], &pmx.materials[later])) {
             leader[later] = first;
         }
     }
@@ -217,10 +228,15 @@ fn dedup_frames(pmx: &mut Pmx) {
 /// ссылалось на остальные (вершины, потомки, IK, тела, морфы, рамки),
 /// переходит на неё. Кости без имени не трогаются. Возвращает число удалённых костей.
 pub fn merge_same_name_bones(pmx: &mut Pmx) -> usize {
+    merge_bones(pmx, false)
+}
+
+/// То же; с `unnamed` кости без имени — тоже одноимённые.
+pub(super) fn merge_bones(pmx: &mut Pmx, unnamed: bool) -> usize {
     let mut first: HashMap<&str, usize> = HashMap::new();
     let mut kept_of: HashMap<i32, i32> = HashMap::new();
     for (index, bone) in pmx.bones.iter().enumerate() {
-        if bone.name.is_empty() {
+        if bone.name.is_empty() && !unnamed {
             continue;
         }
         let kept = *first.entry(bone.name.as_str()).or_insert(index);

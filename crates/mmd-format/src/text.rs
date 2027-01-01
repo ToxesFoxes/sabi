@@ -31,6 +31,20 @@ pub fn decode_any(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).map_or_else(|_| decode_sjis(bytes), str::to_owned)
 }
 
+/// Раскодировать файл в названной кодировке: UTF-8 или Shift-JIS. Метка в начале файла важнее названной.
+pub fn decode_named(bytes: &[u8], utf8: bool) -> String {
+    let wide = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&bytes.as_chunks::<2>().0.iter().map(|pair| read(*pair)).collect::<Vec<_>>())
+    };
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        _ if utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        _ => decode_sjis(bytes),
+    }
+}
+
 /// Весь текст в Shift-JIS; `None`, если в нём есть знаки, которых в этой кодировке нет.
 pub fn encode_sjis_text(text: &str) -> Option<Vec<u8>> {
     let (encoded, _, unmappable) = SHIFT_JIS.encode(text);
@@ -222,6 +236,15 @@ mod tests {
         assert_eq!(field.text(), "左ひざ");
         assert_eq!(&field.0[..6], &[0x8D, 0xB6, 0x82, 0xD0, 0x82, 0xB4]);
         assert!(field.0[6..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn the_mark_of_a_file_beats_the_named_encoding() {
+        assert_eq!(decode_named(&[0x8D, 0xB6], false), "左");
+        assert_eq!(decode_named("左".as_bytes(), true), "左");
+        assert_eq!(decode_named(&[0xEF, 0xBB, 0xBF, 0xE5, 0xB7, 0xA6], false), "左");
+        assert_eq!(decode_named(&[0xFF, 0xFE, 0xE6, 0x5D], false), "左");
+        assert_eq!(decode_named(&[0xFE, 0xFF, 0x5D, 0xE6, 0x00], true), "左");
     }
 
     #[test]

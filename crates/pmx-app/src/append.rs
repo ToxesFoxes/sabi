@@ -97,11 +97,11 @@ pub fn window(ctx: &egui::Context, model: &mut OpenModel, tools: &mut AppendTool
                     let options = MergeOptions {
                         merge_bones: tools.merge_bones,
                         merge_morphs: tools.merge_morphs,
-                        frames_by_name: false,
                         scale: tools.scale,
                         offset: tools.offset,
                         source_dir: staged.path.parent().map(Path::to_owned),
                         target_dir: Some(model.base_dir()),
+                        classic: false,
                     };
                     let report = model
                         .doc

@@ -449,7 +449,11 @@ impl App {
             "imported" => {
                 match std::fs::read(word(1)).map_err(|e| e.to_string()).and_then(|b| Pmx::from_bytes(&b).map_err(|e| e.to_string())) {
                     Ok(pmx) if self.waits_import() => self.import_read(pmx),
-                    Ok(pmx) => self.install_new(pmx, PathBuf::from(word(2))),
+                    Ok(pmx) => {
+                        let path = PathBuf::from(word(2));
+                        self.show_readme(super::form::readme::named(&pmx, &path));
+                        self.install_new(pmx, path);
+                    }
                     Err(message) if self.waits_import() => self.import_failed(message),
                     Err(message) => self.error = Some(message),
                 }

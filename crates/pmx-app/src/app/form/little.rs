@@ -80,6 +80,15 @@ impl Default for Little {
     }
 }
 
+impl Little {
+    /// Окно имён старый редактор каждый раз создавал заново.
+    fn forget_names(&mut self) {
+        (self.list, self.in_order, self.swap, self.set_english) = (List::Bones, false, Swap::Japanese, false);
+        (self.copy_name, self.standard, self.changed) = (true, true, false);
+        self.text.clear();
+    }
+}
+
 const LISTS: [(List, &str, f32, f32); 7] = [
     (List::Materials, "Мат.", 23.0, 137.0),
     (List::Bones, "Кости", 76.0, 137.0),
@@ -184,7 +193,7 @@ impl App {
 
     fn old_names(&mut self, ctx: &egui::Context) {
         if !self.names.open {
-            self.form.little.changed = false;
+            self.form.little.forget_names();
             return;
         }
         let Some(model) = &self.model else { return };
@@ -372,77 +381,100 @@ impl App {
         if self.tag_rows.is_none() {
             return;
         }
-        let Some(model) = &mut self.model else { return };
         let s = &mut self.form.little;
-        let mut open = true;
+        let (mut open, mut add, mut erase) = (true, false, false);
+        let full = |s: &Little| if s.tag.is_empty() { String::new() } else { format!("<{0}>{1}</{0}>", s.tag, s.value) };
         tool(ctx, t!("Редактор тегов"), vec2(393.0, 253.0), &mut open, |f| {
-            let chosen = model.selection.material.all();
-            if s.place == 2 && chosen.is_empty() {
-                s.place = 1;
+            // Строка тега следует за каждой набранной буквой.
+            f.c.live = true;
+            f.label(30.0, 21.0, 36.0, t!("Тег:"));
+            let name = t!("Имя тега");
+            if let Some(v) = f.line(name, 67.0, 18.0, 103.0, &s.tag) {
+                s.tag = v;
             }
-            let p = model.doc.pmx();
-            let now = match s.place {
-                0 => &p.info.comment,
-                1 => &p.info.comment_en,
-                _ => &p.materials[chosen[0]].memo,
-            };
-            f.label(19.0, 21.0, 46.0, t!("Тег:"));
-            if let Some(v) = f.line(t!("Имя тега"), 67.0, 18.0, 121.0, &s.tag) {
-                s.tag = v.trim().replace(['<', '>', '/'], "");
+            let known = ["readme".to_owned()];
+            let now = known.iter().position(|k| *k == s.tag);
+            if let Some(n) = f.combo(&t!("Готовое: {}", name), 170.0, 18.0, 18.0, &known, now) {
+                s.tag.clone_from(&known[n]);
             }
-            if f.press(245.0, 16.0, 125.0, 23.0, t!("Очистить")) {
-                s.value.clear();
-            }
+            erase = f.press(245.0, 16.0, 125.0, 23.0, t!("Очистить"));
             f.label(19.0, 51.0, 46.0, t!("Знач:"));
             if let Some(v) = f.line(t!("Значение тега"), 67.0, 48.0, 303.0, &s.value) {
                 s.value = v;
             }
-            let values: Vec<String> = tags::list(now).into_iter().filter(|(name, _)| *name == s.tag).map(|(_, v)| v).collect();
-            f.when(!values.is_empty(), |f| {
-                let picked = f.combo(t!("Записанные значения"), 267.0, 73.0, 103.0, &values, (!values.is_empty()).then_some(0));
-                if let Some(n) = picked.or(f.press(234.0, 71.0, 29.0, 23.0, "↑").then_some(0)) {
-                    s.value.clone_from(&values[n]);
-                }
-            });
-            let full = if s.tag.is_empty() { String::new() } else { format!("<{0}>{1}</{0}>", s.tag, s.value) };
+            // Этот список старый редактор ничем не заполнял, и стрелка только стирает значение.
+            f.combo(t!("Записанные значения"), 267.0, 73.0, 103.0, &[], None);
+            if f.press(234.0, 71.0, 29.0, 23.0, "↑") {
+                s.value.clear();
+            }
+            let full = full(s);
             f.label(19.0, 95.0, 120.0, t!("Строка тега:"));
-            f.when(false, |f| drop(f.line(t!("Готовая строка"), 41.0, 110.0, 329.0, &full)));
-            f.group(32.0, 146.0, 122.0, 95.0, t!("Куда добавить"));
+            if f.still(t!("Готовая строка"), 41.0, 110.0, 329.0, &full).double_clicked() && !full.is_empty() {
+                f.c.ui.ctx().copy_text(full);
+            }
+            f.group(32.0, 146.0, 112.0, 95.0, t!("Куда добавить"));
             for (n, (y, title)) in
-                [(164.0, t!("Комментарий (JP)")), (186.0, t!("Комментарий (EN)")), (214.0, t!("Материал"))].into_iter().enumerate()
+                [(164.0, t!("Комменты (JP)")), (186.0, t!("Комменты (EN)")), (214.0, t!("Материал"))].into_iter().enumerate()
             {
-                f.when(n < 2 || !chosen.is_empty(), |f| {
-                    if f.radio(37.0, y, 114.0, title, s.place == n) {
+                // «Материал» закрыт и у старого редактора.
+                f.when(n < 2, |f| {
+                    if f.radio(37.0, y, 104.0, title, s.place == n) {
                         s.place = n;
                     }
                 });
             }
-            for (n, (x, title)) in [(164.0, t!("С новой строки")), (270.0, t!("Строка после"))].into_iter().enumerate()
+            for (n, (x, w, title)) in
+                [(160.0, 107.0, t!("Нов стр - Перед")), (270.0, 121.0, t!("Нов строка - После"))].into_iter().enumerate()
             {
-                if f.check(x, 155.0, 104.0, title, s.breaks[n]) {
+                if f.check(x, 155.0, w, title, s.breaks[n]) {
                     s.breaks[n] ^= true;
                 }
             }
-            f.label(292.0, 188.0, 98.0, t!("※Возможны дубли"));
-            f.when(!full.is_empty(), |f| {
-                if f.press(164.0, 183.0, 122.0, 23.0, t!("Добавить теги")) {
-                    let [before, after] = s.breaks.map(|on| if on { "\r\n" } else { "" });
-                    let (added, place) = (format!("{before}{full}{after}"), s.place);
-                    model.doc.edit("Теги модели", Sections::INFO | Sections::MATERIALS, |p| match place {
-                        0 => p.info.comment += &added,
-                        1 => p.info.comment_en += &added,
-                        _ => chosen.iter().for_each(|m| p.materials[*m].memo += &added),
-                    });
-                }
-            });
+            let ink = std::mem::replace(&mut f.c.ink, Color32::BLUE);
+            f.label(285.0, 188.0, 105.0, t!("※Возможны дубли"));
+            f.c.ink = ink;
+            add = f.press(160.0, 183.0, 122.0, 23.0, t!("Добавить теги"));
         });
+        if add {
+            self.add_tag(&full(&self.form.little));
+        }
+        if erase {
+            self.erase_tag(ctx);
+        }
         if !open {
             self.tag_rows = None;
         }
     }
 
+    fn add_tag(&mut self, full: &str) {
+        if full.is_empty() {
+            return self.alarm(t!("Параметры заданы неверно."));
+        }
+        let s = &self.form.little;
+        let [before, after] = s.breaks.map(|on| if on { "\r\n" } else { "" });
+        let (added, place) = (format!("{before}{full}{after}"), s.place);
+        self.edit("Теги модели", Sections::INFO, |p| *comment(p, place) += &added);
+        self.result(t!("Выполнено."));
+    }
+
+    fn erase_tag(&mut self, ctx: &egui::Context) {
+        let (tag, place) = (self.form.little.tag.clone(), self.form.little.place);
+        let Some(info) = self.document().map(|d| &d.pmx().info).filter(|_| !tag.is_empty()) else { return };
+        if tags::values(if place == 0 { &info.comment } else { &info.comment_en }, &tag).is_empty() {
+            return self.nothing_to_ask(t!("Такого тега в тексте нет."));
+        }
+        self.confirm(t!("Удалить из текста все такие теги?"), ctx, move |a, _| {
+            a.edit("Теги модели", Sections::INFO, |p| {
+                let text = comment(p, place);
+                *text = tags::erase(text, &tag);
+            });
+            a.result(t!("Теги удалены."));
+        });
+    }
+
     fn old_copy_uv(&mut self, ctx: &egui::Context) {
         if !self.dialogs.copy_uv {
+            (self.form.little.from, self.form.little.to) = (0, 1);
             return;
         }
         let s = &mut self.form.little;
@@ -456,12 +488,17 @@ impl App {
             }
             f.label(119.0, 18.0, 17.0, ">>");
             done = f.press(116.0, 49.0, 60.0, 23.0, "OK");
-            cancel = f.press(182.0, 49.0, 60.0, 23.0, t!("Отмена"));
+            cancel = f.press(182.0, 49.0, 60.0, 23.0, "Cancel");
         });
         self.dialogs.copy_uv = open && !done && !cancel;
         if done {
             let (from, to) = (s.from, s.to);
-            self.count_edit("Скопировать UV", Sections::VERTICES | Sections::HEADER, |p, v, _| classic::copy_uv(p, v, from, to));
+            if from != to && !self.selected_vertices().is_empty() {
+                self.count_edit("Скопировать UV", Sections::VERTICES | Sections::HEADER, |p, v, _| {
+                    classic::copy_uv(p, v, from, to)
+                });
+                self.result(t!("Скопирован."));
+            }
         }
     }
 
@@ -533,6 +570,11 @@ impl App {
         }
         self.dialogs.decal = open && !done && !cancel;
     }
+}
+
+/// Комментарий модели, в который пишут теги: японский или английский.
+fn comment(p: &mut Pmx, place: usize) -> &mut String {
+    if place == 0 { &mut p.info.comment } else { &mut p.info.comment_en }
 }
 
 /// Рамка между двумя точками в целых точках картинки. За край она заходит не больше чем на одну.

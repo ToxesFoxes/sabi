@@ -255,7 +255,7 @@ impl App {
             let options = pmx_doc::merge::MergeOptions {
                 merge_bones: !apart,
                 merge_morphs: !apart,
-                frames_by_name: apart,
+                classic: apart,
                 source_dir: kept.source.parent().map(Path::to_owned),
                 target_dir: Some(model.base_dir()),
                 ..Default::default()
@@ -545,8 +545,10 @@ impl App {
     pub(super) fn truncate_faces(&mut self, apart: bool) {
         let (mut made, legacy) = (None, self.legacy());
         let cut = |p: &mut Pmx, f: &[usize]| {
-            if apart {
-                shape::detach(p, f, false);
+            match (apart, legacy) {
+                (true, true) => drop(shape::detach_corners(p, f)),
+                (true, false) => drop(shape::detach(p, f, false)),
+                _ => {}
             }
             let name = legacy.then(|| build::fresh(t!("Новый материал"), p.materials.iter().map(|m| m.name.as_str())));
             made = classic::truncate(p, f);
@@ -618,8 +620,17 @@ impl App {
         }
     }
 
-    /// Выбрать в списке материалы, которые не скрыты маской.
+    /// Выбрать в списке материалы, которые не скрыты маской. В прежнем виде — отмеченные в окне
+    /// «Маскировка», пока оно работает по материалам; вкладка остаётся прежней.
     pub(super) fn choose_shown_materials(&mut self) {
+        if self.legacy() {
+            let ticked = if self.masks_materials() { self.ticked_materials() } else { Vec::new() };
+            if let Some(model) = self.model.as_mut().filter(|_| !ticked.is_empty()) {
+                model.selection.material.set_many(ticked, None);
+                self.reveal = true;
+            }
+            return;
+        }
         let Some(model) = &mut self.model else { return };
         let shown: Vec<usize> = (0..model.hidden.len()).filter(|i| !model.hidden[*i]).collect();
         model.selection.material.set_many(shown, None);
@@ -723,9 +734,10 @@ impl App {
     /// Выбранные строки списка — в файл CSV.
     pub(super) fn save_rows(&mut self) {
         let Some(text) = self.copy_rows() else { return self.say(t!("Сначала выберите строки")) };
-        let Some(path) = self.csv_dialog().set_file_name("rows.csv").save_file() else { return };
+        let Some(path) = self.save_csv_dialog("rows.csv") else { return };
         match std::fs::write(&path, pmx_doc::csv::to_file_bytes(&text)) {
             Ok(()) => self.say(t!("Сохранено: {}", file_name(&path))),
+            Err(e) if self.legacy() => self.error = Some(t!("Не удалось сохранить.\n{}", e)),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -740,7 +752,7 @@ impl App {
     pub fn load_rows(&mut self, path: &Path) {
         match std::fs::read(path) {
             Ok(bytes) => self.paste_rows(&pmx_doc::csv::from_file_bytes(&bytes)),
-            Err(e) => self.error = Some(t!("{}: не удалось прочитать файл: {}", file_name(path), e)),
+            Err(e) => self.error = Some(t!("Не удалось добавить или обновить.\n{}", e)),
         }
     }
 
@@ -763,16 +775,24 @@ impl App {
     }
 
     pub(super) fn build_on_bones(&mut self, what: OnBones) {
-        let shown_only = self.settings.habits.shown_bones_only;
+        let (legacy, shown_only) = (self.legacy(), self.settings.habits.shown_bones_only);
         let Some(model) = &mut self.model else { return };
         let p = model.doc.pmx();
         let visible = |b: &usize| !shown_only || p.bones[*b].flags.contains(pmx::BoneFlags::VISIBLE);
         let bones: Vec<usize> = model.selection.bone.all().into_iter().filter(visible).collect();
         let sections = Sections::BODIES | Sections::JOINTS;
-        let (bodies, joints) = model.doc.edit("Тела и соединения на костях", sections, |p| match what {
-            OnBones::Bodies(mode) => (classic::base_bodies(p, &bones, mode), Vec::new()),
-            OnBones::Joints => (Vec::new(), classic::base_joints(p, &bones)),
-            OnBones::Chain => classic::base_chain(p, &bones),
+        let (bodies, joints) = model.doc.edit("Тела и соединения на костях", sections, |p| {
+            let (bodies, joints) = match what {
+                OnBones::Bodies(mode) => (classic::base_bodies(p, &bones, mode), Vec::new()),
+                OnBones::Joints => (Vec::new(), classic::base_joints(p, &bones)),
+                OnBones::Chain => classic::base_chain(p, &bones),
+            };
+            if legacy {
+                // Английского имени кости старый редактор не переносит.
+                bodies.iter().for_each(|b| p.rigid_bodies[*b].name_en.clear());
+                joints.iter().for_each(|j| p.joints[*j].name_en.clear());
+            }
+            (bodies, joints)
         });
         self.say(if bones.is_empty() {
             t!("Среди выбранных костей нет видимых").to_owned()

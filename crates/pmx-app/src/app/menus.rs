@@ -516,11 +516,11 @@ impl App {
                 Wish::MergeMaterials => self.merge_materials(),
                 Wish::DuplicateMaterials(what) => {
                     let affects = match what {
-                        Copy::Faces => t!("Это затронет полигоны."),
-                        Copy::Vertices => t!("Это затронет вершины и полигоны."),
-                        Copy::Everything => t!("Это затронет вершины, полигоны и морфы."),
+                        Copy::Faces => t!("※Это затронет полигоны"),
+                        Copy::Vertices => t!("※Это затронет: вершины и полигоны."),
+                        Copy::Everything => t!("※Это затронет: вершины, полигоны, морф."),
                     };
-                    let question = format!("{}\n※ {affects}", t!("Дублировать выбранные части материала?"));
+                    let question = format!("{}\n{affects}", t!("Дублировать выбранные части материала?"));
                     self.confirm(question, ctx, move |a, _| a.duplicate_materials(what));
                 }
                 Wish::AskBoneType => self.ask_bone_type(),

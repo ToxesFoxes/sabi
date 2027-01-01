@@ -147,20 +147,25 @@ fn copy_vertices(pmx: &mut Pmx, vertices: impl IntoIterator<Item = u32>) -> Hash
             pmx.vertices.push(pmx.vertices[v as usize].clone());
         }
     }
+    copy_rows(pmx, |v| copies.get(&v).map_or(&[], std::slice::from_ref));
+    copies
+}
+
+/// Повторить строки морфов для копий, которые `copies` назовёт у вершины.
+fn copy_rows<'a>(pmx: &mut Pmx, copies: impl Fn(u32) -> &'a [u32]) {
     for morph in &mut pmx.morphs {
         match &mut morph.offsets {
             MorphOffsets::Vertex(rows) => {
-                let more: Vec<_> = rows.iter().filter_map(|r| Some(VertexOffset { vertex: *copies.get(&r.vertex)?, ..*r })).collect();
+                let more: Vec<_> = rows.iter().flat_map(|r| copies(r.vertex).iter().map(|v| VertexOffset { vertex: *v, ..*r })).collect();
                 rows.extend(more);
             }
             MorphOffsets::Uv { offsets, .. } => {
-                let more: Vec<_> = offsets.iter().filter_map(|r| Some(UvOffset { vertex: *copies.get(&r.vertex)?, ..*r })).collect();
+                let more: Vec<_> = offsets.iter().flat_map(|r| copies(r.vertex).iter().map(|v| UvOffset { vertex: *v, ..*r })).collect();
                 offsets.extend(more);
             }
             _ => {}
         }
     }
-    copies
 }
 
 fn sound_faces(pmx: &Pmx, numbers: &[usize]) -> Vec<(usize, [u32; 3])> {
@@ -201,19 +206,88 @@ pub fn detach(pmx: &mut Pmx, numbers: &[usize], each: bool) -> usize {
             replaced.insert(*n, face.map(|v| copies.get(&v).copied().unwrap_or(v)));
         }
     } else {
-        let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
-        let outer: BTreeSet<u32> = mesh::triangles(pmx)
-            .iter()
-            .enumerate()
-            .filter(|(n, _)| !inside.contains(n))
-            .flat_map(|(_, t)| pmx.faces[t.start..t.start + 3].to_vec())
-            .collect();
+        let outer = outer_vertices(pmx, &chosen);
         let copies = copy_vertices(pmx, chosen.iter().flat_map(|(_, f)| *f).filter(|v| outer.contains(v)));
         for (n, face) in &chosen {
             replaced.insert(*n, face.map(|v| copies.get(&v).copied().unwrap_or(v)));
         }
     }
     rebuild(pmx, |n, face, out| out.extend(replaced.get(&n).copied().unwrap_or(face)));
+    pmx.vertices.len() - before
+}
+
+/// Вершины граней, которых нет среди `chosen`.
+fn outer_vertices(pmx: &Pmx, chosen: &[(usize, [u32; 3])]) -> BTreeSet<u32> {
+    let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
+    let others = mesh::triangles(pmx).into_iter().enumerate().filter(|(n, _)| !inside.contains(n));
+    others.flat_map(|(_, t)| pmx.faces[t.start..t.start + 3].to_vec()).collect()
+}
+
+/// То же по правилу PMX Editor: каждый угол, чья вершина общая с остальной сеткой, получает
+/// собственную копию, так что по этому краю расходятся и сами выбранные грани.
+pub fn detach_corners(pmx: &mut Pmx, numbers: &[usize]) -> usize {
+    let chosen = sound_faces(pmx, numbers);
+    let (before, outer) = (pmx.vertices.len(), outer_vertices(pmx, &chosen));
+    let mut copies: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut replaced: HashMap<usize, [u32; 3]> = HashMap::new();
+    for (n, mut face) in chosen {
+        for corner in face.iter_mut().filter(|v| outer.contains(v)) {
+            let copy = pmx.vertices.len() as u32;
+            pmx.vertices.push(pmx.vertices[*corner as usize].clone());
+            copies.entry(*corner).or_default().push(copy);
+            *corner = copy;
+        }
+        replaced.insert(n, face);
+    }
+    copy_rows(pmx, |v| copies.get(&v).map_or(&[], Vec::as_slice));
+    rebuild(pmx, |n, face, out| out.extend(replaced.get(&n).copied().unwrap_or(face)));
+    pmx.vertices.len() - before
+}
+
+/// «Исключить» PMX Editor: выбранные грани остаются на своих вершинах, у остальных вершины
+/// края раздваиваются, а между двумя краями встают по две грани на ребро, в конец материала
+/// своей грани. Строк морфов копии не получают. Возвращает, сколько вершин добавлено.
+pub fn exclude(pmx: &mut Pmx, numbers: &[usize]) -> usize {
+    let (chosen, all) = (sound_faces(pmx, numbers), mesh::triangles(pmx));
+    let sides = |f: [u32; 3]| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])];
+    let mut met: HashMap<(u32, u32), usize> = HashMap::new();
+    for (a, b) in chosen.iter().flat_map(|(_, f)| sides(*f)) {
+        *met.entry((a.min(b), a.max(b))).or_default() += 1;
+    }
+    // Ребро, которое есть только у одной выбранной грани, — край.
+    let rim: Vec<(u32, u32, Option<usize>)> = chosen
+        .iter()
+        .flat_map(|(n, f)| sides(*f).map(|(a, b)| (a, b, all[*n].material)))
+        .filter(|(a, b, _)| met[&(*a.min(b), *a.max(b))] == 1)
+        .collect();
+    let before = pmx.vertices.len();
+    let mut copies: HashMap<u32, u32> = HashMap::new();
+    for v in rim.iter().flat_map(|(a, b, _)| [*a, *b]) {
+        copies.entry(v).or_insert_with(|| {
+            pmx.vertices.push(pmx.vertices[v as usize].clone());
+            pmx.vertices.len() as u32 - 1
+        });
+    }
+    let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
+    for (_, t) in all.iter().enumerate().filter(|(n, _)| !inside.contains(n)) {
+        for v in &mut pmx.faces[t.start..t.start + 3] {
+            *v = copies.get(v).copied().unwrap_or(*v);
+        }
+    }
+    // С конца: вставка не сдвигает участки материалов, до которых ещё не дошли.
+    for (material, range) in super::material_ranges(pmx).into_iter().enumerate().rev() {
+        let strip: Vec<u32> = rim
+            .iter()
+            .filter(|(.., own)| *own == Some(material))
+            .flat_map(|(a, b, _)| [*a, copies[b], *b, copies[b], *a, copies[a]])
+            .collect();
+        if !strip.is_empty() {
+            // Обрывок грани в конце испорченного материала остаётся обрывком.
+            let end = range.start + range.len() / 3 * 3;
+            pmx.materials[material].index_count += strip.len() as i32;
+            pmx.faces.splice(end..end, strip);
+        }
+    }
     pmx.vertices.len() - before
 }
 
@@ -667,11 +741,39 @@ mod tests {
         assert!(!linked(&pmx, &[0]).is_empty() && pmx.faces[6..].iter().all(|v| !pmx.faces[..6].contains(v)));
         assert_eq!(detach(&mut strip(), &[0, 1, 2, 3], true), 6, "двенадцать углов на шести вершинах");
 
+        // Грани 2 и 3 сходятся у края в вершине 2 или 3: у каждого угла там своя копия.
+        let mut pmx = strip();
+        pmx.morphs[0].offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 3, offset: [0.0, 1.0, 0.0] }]);
+        let at_edge = pmx.faces[6..].iter().filter(|v| [2, 3].contains(*v)).count();
+        assert_eq!(detach_corners(&mut pmx, &[2, 3]), at_edge);
+        sound(&pmx);
+        let apart: BTreeSet<u32> = pmx.faces[6..].iter().copied().filter(|v| *v >= 6).collect();
+        assert_eq!((at_edge, apart.len()), (3, 3));
+        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { unreachable!() };
+        assert_eq!(rows.len(), 1 + strip().faces[6..].iter().filter(|v| **v == 3).count());
+
         let mut pmx = strip();
         assert!(flip_diagonal(&mut pmx, 0, 1));
         assert!((area(&pmx) - 2.0).abs() < 1e-5);
         assert!(!pmx.faces[..3].contains(&0) || !pmx.faces[..3].contains(&3), "диагональ 0–3 сменилась на 1–2");
         assert!(!flip_diagonal(&mut pmx, 0, 99));
+    }
+
+    #[test]
+    fn excluded_faces_keep_their_vertices_and_get_a_strip_around() {
+        let mut pmx = strip();
+        // Общее ребро выбранных граней внутри, край — четыре ребра квадрата.
+        assert_eq!(exclude(&mut pmx, &[0, 1]), 4);
+        sound(&pmx);
+        assert_eq!(pmx.faces[..6], strip().faces[..6]);
+        assert_eq!((pmx.materials[0].index_count, pmx.materials[1].index_count), (6 + 4 * 6, 6));
+        // Край идёт 0-1, 1-3, 3-2, 2-0: копии встают в этом же порядке.
+        assert_eq!(pmx.faces[6..12], [0, 7, 1, 7, 0, 6]);
+        assert_eq!(pmx.faces[30..], [9, 8, 5, 9, 5, 4]);
+        assert_eq!(pmx.vertices[8].position, pmx.vertices[3].position);
+        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { unreachable!() };
+        assert_eq!(rows.len(), 1, "копии не попадают в морфы");
+        assert_eq!(exclude(&mut strip(), &[]), 0);
     }
 
     #[test]

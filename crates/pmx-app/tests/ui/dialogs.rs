@@ -2,3 +2,762 @@
 
 #[allow(unused_imports)]
 use super::*;
+
+fn value(h: &Harness<'_, App>, name: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, name).value().unwrap_or_default()
+}
+
+/// Ответить на вопрос или закрыть сообщение с этим текстом.
+fn answer(h: &mut Harness<'_, App>, text: &str, button: &str) {
+    assert_eq!(h.state().asked(), Some(text));
+    press(h, Role::Button, button);
+}
+
+#[test]
+fn tags_are_written_and_erased_like_in_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("теги", |p| p.info.comment_en = "a\r\n<README>x</readme> b\r\n<readme></readme>".into());
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().select(List::Materials, Some(0));
+    run(h, "Теги модели…");
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Материал").accesskit_node().is_disabled());
+    let before = pmx(h).clone();
+
+    press(h, Role::Button, "Очистить");
+    answer(h, "Удалить из текста все такие теги?", "Нет");
+    assert_eq!(pmx(h), &before);
+    press(h, Role::Button, "Очистить");
+    answer(h, "Удалить из текста все такие теги?", "Да");
+    answer(h, "Теги удалены.", "OK");
+    assert_eq!(pmx(h).info.comment_en, "a\r\n b\r\n");
+    press(h, Role::Button, "Очистить");
+    answer(h, "Такого тега в тексте нет.", "OK");
+
+    // Строка тега следует за набранным без Enter, а знаки в имени любые.
+    fill(h, "Имя тега", "a<b");
+    fill(h, "Значение тега", "текст");
+    assert_eq!(value(h, "Готовая строка"), "<a<b>текст</a<b>");
+    shot(h, "теги-поля");
+    let line = h.get_by_role_and_label(Role::TextInput, "Готовая строка").rect().left_center() + eframe::egui::vec2(20.0, 0.0);
+    h.hover_at(line);
+    h.run();
+    for pressed in [true, false, true, false] {
+        let click = eframe::egui::Event::PointerButton {
+            pos: line,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.input_mut().events.push(click);
+    }
+    // Один кадр: скопированное видно только в нём.
+    h.step();
+    let copied = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, eframe::egui::OutputCommand::CopyText(t) if t == "<a<b>текст</a<b>"));
+    assert!(copied, "двойной щелчок копирует строку");
+    h.run();
+    press(h, Role::RadioButton, "Комменты (JP)");
+    press(h, Role::Button, "Добавить теги");
+    answer(h, "Выполнено.", "OK");
+    assert_eq!(pmx(h).info.comment, "\r\n<a<b>текст</a<b>");
+
+    // Стрелка берёт значение из списка, в котором ничего нет.
+    press(h, Role::Button, "↑");
+    assert_eq!(value(h, "Значение тега"), "");
+    h.get_by_role_and_label(Role::TextInput, "Имя тега").focus();
+    h.run();
+    command_key(h, Key::A);
+    h.key_press(Key::Backspace);
+    h.run();
+    assert_eq!(value(h, "Готовая строка"), "");
+    let before = pmx(h).clone();
+    press(h, Role::Button, "Очистить");
+    assert_eq!(h.state().asked(), None, "без имени стирать нечего");
+    press(h, Role::Button, "Добавить теги");
+    answer(h, "Параметры заданы неверно.", "OK");
+    assert_eq!(pmx(h), &before);
+
+    assert!(h.state().is_command_on("Теги модели…"));
+    run(h, "Теги модели…");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Имя тега").is_none(), "пункт меню и закрывает окно");
+}
+
+/// Открыть или добавить файл через окно импорта.
+fn import(h: &mut Harness<'_, App>, path: &Path, way: &str) {
+    h.state_mut().import_files(vec![path.to_owned()], false);
+    h.run();
+    press(h, Role::RadioButton, way);
+    press(h, Role::Button, "OK");
+}
+
+/// Что показывает окно «прочти меня», если оно открыто.
+fn paper(h: &Harness<'_, App>) -> Option<String> {
+    h.query_by_role_and_label(Role::TextInput, "Текст файла").map(|n| n.value().unwrap_or_default())
+}
+
+#[test]
+fn the_readme_of_a_model_is_shown_when_it_is_taken() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let plain = Fixture::new("без-прочти");
+    let tags = "<readme>прочти.txt</readme><readme>нет.txt</readme><readme>пуск.EXE</readme>\r\n<readme>вид.html</readme>";
+    let fixture = Fixture::with("прочти", |p| p.info.comment_en = tags.into());
+    std::fs::write(fixture.dir.join("пуск.EXE"), "").unwrap();
+    std::fs::write(fixture.dir.join("вид.html"), "").unwrap();
+    let mut harness = open(&plain.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    for way in ["Новый", "Добавить", "Вершины UV"] {
+        std::fs::write(fixture.dir.join("прочти.txt"), mmd_format::text::encode_sjis_text("初音\r\nミク").unwrap()).unwrap();
+        import(h, &fixture.path, way);
+        assert_eq!(paper(h).unwrap(), "初音\nミク", "{way}");
+        assert_eq!(h.state().asked(), None, "второй файл ждёт, пока закроют первый");
+        if way == "Новый" {
+            shot(h, "прочти-меня");
+            // Тот же файл в другой кодировке: сам он перечитывается.
+            std::fs::write(fixture.dir.join("прочти.txt"), "привет").unwrap();
+            h.get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("ShiftJIS")).click();
+            h.run();
+            h.get_by_label("UTF8").click();
+            h.run();
+            assert_eq!(paper(h).unwrap(), "привет");
+        }
+        press(h, Role::Button, "OK");
+        assert!(paper(h).is_none());
+        let page = fixture.dir.join("вид.html");
+        let question =
+            format!("В теге <readme> указан не текстовый файл.\n\n{}\n\nОткрыть его? ※Файл может оказаться вредоносным.", page.display());
+        answer(h, &question, "Нет");
+        assert_eq!((h.state().asked(), h.state().last_error()), (None, None), "о программах не спрашивают");
+    }
+    // Открытие файла идёт в фоне, но кончается тем же.
+    let ctx = h.ctx.clone();
+    h.state_mut().open(fixture.path.clone(), &ctx);
+    while h.state().is_loading() {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run();
+    assert!(paper(h).is_some());
+}
+
+/// Строка меню «Правка» главного окна: сначала подменю, потом пункт.
+fn edit_row(h: &mut Harness<'_, App>, list: &str, row: &str) {
+    for label in ["Правка", list, row] {
+        press(h, Role::Button, label);
+    }
+}
+
+#[test]
+fn a_number_is_asked_in_the_box_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("число");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices(0..2);
+    let edge = |h: &Harness<'_, App>| pmx(h).vertices[0].edge_scale;
+    let places = |h: &Harness<'_, App>, title: &str| {
+        let text = h.get_by_role_and_label(Role::TextInput, title).rect();
+        let button = |name| {
+            let r = h.get_by_role_and_label(Role::Button, name).rect();
+            let at = r.min - text.min;
+            [at.x, at.y, r.width(), r.height()].map(f32::round)
+        };
+        (text.width().round(), button("OK"), button("Отмена"))
+    };
+    let title = "Множитель контура";
+    run(h, "Толщина контура вершин…");
+    assert_eq!(value(h, title), "1.0");
+    assert_eq!(places(h, title), (140.0, [14.0, 35.0, 60.0, 23.0], [80.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-контур");
+    // Предложенное выделено: набранное его заменяет. Escape окошко не закрывает.
+    h.get_by_role_and_label(Role::TextInput, title).type_text("-2,5");
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(value(h, title), "-2,5");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None), "отрицательное тоже годится");
+    run(h, "Толщина контура вершин…");
+    h.get_by_role_and_label(Role::TextInput, title).type_text("много");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None));
+    // Tab доходит до «Отмены», и Enter нажимает её.
+    run(h, "Толщина контура вершин…");
+    h.get_by_role_and_label(Role::TextInput, title).type_text("7");
+    h.run();
+    for key in [Key::Tab, Key::Tab, Key::Enter] {
+        h.key_press(key);
+        h.run();
+    }
+    assert_eq!((edge(h), h.state().asked()), (-2.5, None));
+
+    let title = "Наибольшее расстояние";
+    run(h, "Слить близкие вершины…");
+    assert_eq!(places(h, title), (255.0, [129.0, 35.0, 60.0, 23.0], [195.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-расстояние");
+    press(h, Role::Button, "Отмена");
+    h.state_mut().select(List::Bones, Some(0));
+    run(h, "Сила сглаживания веса…");
+    assert_eq!(places(h, "Коэффициент сглаживания"), (285.0, [159.0, 35.0, 60.0, 23.0], [225.0, 35.0, 60.0, 23.0]));
+    shot(h, "вопрос-сглаживание");
+    press(h, Role::Button, "Отмена");
+
+    // Одно число и у наших команд спрашивает такое же окошко.
+    run(h, "Размер модели…");
+    assert_eq!(value(h, "Размер модели"), "1");
+    shot(h, "вопрос-размер");
+    h.get_by_role_and_label(Role::TextInput, "Размер модели").type_text("2");
+    press(h, Role::Button, "OK");
+    assert_eq!(pmx(h).vertices[1].position, [-10.0, 20.0, 0.0]);
+}
+
+#[test]
+fn repairs_of_the_edit_menu_count_like_pmx_editor() {
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("починка", |p| {
+        p.vertices[0].skinning = Skinning::Bdef2 { bones: [8, 9], weight: 0.25 };
+        p.vertices[1].normal = [0.0, 0.0, -1.05];
+        p.vertices[2].normal = [0.0, 0.0, -2.0];
+        p.vertices[3].normal = [0.0; 3];
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Вершины", "Исправить кости");
+    answer(h, "Вы хотите исправить кости без ссылок?", "Да");
+    answer(h, "2 исправлено веса костей", "OK");
+    assert_eq!(pmx(h).vertices[0].skinning, Skinning::Bdef2 { bones: [0, 0], weight: 0.25 });
+
+    let question = "Проверить нормали вершин? (Вы можете отрегулировать длину вектора во время осмотра)";
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибок нормалей 1 найдено. Исправить?", "Нет");
+    let normals = [1, 2, 3].map(|v| pmx(h).vertices[v].normal);
+    assert_eq!(normals, [[0.0, 0.0, -1.05], [0.0, 0.0, -1.0], [0.0; 3]], "длину правят молча");
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибок нормалей 1 найдено. Исправить?", "Да");
+    answer(h, "Исправлено.", "OK");
+    assert_eq!(pmx(h).vertices[3].normal, [0.0, 0.0, -1.0]);
+    edit_row(h, "Вершины", "Исправить нормали");
+    answer(h, question, "Да");
+    answer(h, "Ошибки нормалей не могут быть проверены.", "OK");
+}
+
+#[test]
+fn similar_and_unnamed_objects_are_merged_like_in_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("слияния", |p| {
+        p.materials[1].ambient = [0.75, 0.0, 0.0];
+        p.bones.iter_mut().for_each(|b| b.name.clear());
+        p.morphs[0].name.clear();
+        p.morphs.push(p.morphs[0].clone());
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Материалы", "Объединить схожие");
+    answer(h, "Объединить похожие материалы?", "Да");
+    answer(h, "Похожий материал не найден.", "OK");
+    for (typed, left) in [("буквы", 2), ("0.25", 2), ("0.3", 1)] {
+        edit_row(h, "Материалы", "Объединить с похожим цветом");
+        h.get_by_role_and_label(Role::TextInput, "Объединить материалы с похожим цветом?").type_text(typed);
+        h.key_press(Key::Enter);
+        h.run();
+        if left == 2 {
+            answer(h, "Похожий материал не найден.", "OK");
+        }
+        assert_eq!(pmx(h).materials.len(), left, "{typed}");
+    }
+
+    edit_row(h, "Кости", "Объединить с похожим именем");
+    answer(h, "Кости с похожим именем 2 найдено. Объединить?", "Да");
+    assert_eq!(pmx(h).bones.len(), 1);
+    edit_row(h, "Морфы", "Объединить со схожим именем");
+    answer(h, "Морфы с одинаковым именем: 2. Объединить? (Сливаются только морфы одного вида)", "Да");
+    assert_eq!((pmx(h).morphs.len(), h.state().asked()), (1, None));
+}
+
+#[test]
+fn bone_rows_of_the_edit_menu_follow_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("концы", |p| {
+        let tip =
+            Bone { name: "左つま先".into(), parent: 0, position: [0.0, 12.0, 0.0], tail_offset: [0.0, 0.0, -1.0], ..Bone::default() };
+        p.bones.push(tip);
+        p.vertices[0].skinning = mmd_format::pmx::Skinning::Bdef1 { bone: 2 };
+        for bone in &mut p.bones[..2] {
+            bone.flags.set(BoneFlags::TAIL_IS_BONE, true);
+            bone.tail_bone = 2;
+        }
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Кости", "Скрыть");
+    answer(h, "Скрыть кости «…先»?\n※ Они же перестанут показывать на другие кости.", "Да");
+    let tip = &pmx(h).bones[2];
+    assert_eq!((tip.flags.contains(BoneFlags::VISIBLE), tip.tail_offset), (false, [0.0, 0.0, -1.0]));
+    assert!(!tip.flags.contains(BoneFlags::TAIL_IS_BONE));
+
+    let question =
+        "Заменить смещением кости «…先» — скрытые и не нужные ни как родитель, ни как источник, ни для IK? (Сами кости будут удалены)";
+    edit_row(h, "Кости", "Убрать с привязок со смещением");
+    answer(h, question, "Да");
+    answer(h, "1 костей изменено.", "OK");
+    assert_eq!(pmx(h).bones.len(), 2, "вершина кость не удержала");
+
+    edit_row(h, "Кости", "Добавить к привязкам со смещением");
+    answer(h, "Вернуть вместо смещений скрытые кости «…先»?", "Да");
+    answer(h, "2 добавлено костей.", "OK");
+    let name = pmx(h).bones[0].name.clone();
+    assert_eq!(pmx(h).bones[2].name, format!("{name}Цель"));
+
+    edit_row(h, "Кости", "Сортировать");
+    answer(h, "Все кости уже на одном уровне деформации.", "OK");
+    for question in ["Добавить общую родительскую кость?", "Уже существует. Добавить?"] {
+        edit_row(h, "Кости", "Добавить главную");
+        answer(h, question, "Да");
+        assert_eq!(pmx(h).bones[0].name, "Все родители");
+    }
+
+    let single = Fixture::with("одна-кость", |p| {
+        p.bones.truncate(1);
+        p.bones[0].tail_bone = -1;
+    });
+    let mut harness = open(&single.path, "info");
+    legacy(&mut harness);
+    edit_row(&mut harness, "Кости", "Сортировать");
+    assert_eq!(harness.state().asked(), None, "одну кость сортировать нечего");
+}
+
+#[test]
+fn materials_are_chosen_by_the_mask_only_while_it_works_by_materials() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("по-маске");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Материалы", "Выбрать по маске");
+    assert_eq!(h.state().selected_all(List::Materials), [0, 1]);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Имя материала").is_none(), "вкладка прежняя");
+    h.state_mut().select(List::Materials, Some(1));
+    run(h, "Маскировка…");
+    press(h, Role::RadioButton, "Нормально");
+    run(h, "Маскировка…");
+    edit_row(h, "Материалы", "Выбрать по маске");
+    assert_eq!(h.state().selected_all(List::Materials), [1]);
+}
+
+#[test]
+fn bodies_joints_and_operation_bones_are_made_like_in_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("на-костях", |p| {
+        p.bones[1].name_en = "head".into();
+        (p.bones[1].layer, p.bones[1].inherit_ratio) = (2, 1.0);
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().select(List::Bones, Some(1));
+    let (name, frames) = (pmx(h).bones[1].name.clone(), pmx(h).display_frames.iter().map(|f| f.items.len()).sum::<usize>());
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().run_command("Тела и соединения на костях", &ctx));
+    h.run();
+    while let Some(button) = h.state().asked().map(|_| "Да") {
+        press(h, Role::Button, button);
+    }
+    let (body, joint) = (pmx(h).rigid_bodies.last().unwrap(), pmx(h).joints.last().unwrap());
+    assert_eq!((&body.name, body.name_en.as_str(), &joint.name, joint.name_en.as_str()), (&name, "", &name, ""));
+
+    run(h, "Операционные кости");
+    answer(h, "Добавить к выбранным костям операционные?\nКости, которые уже наследуют движение, останутся как есть.", "Да");
+    let p = pmx(h);
+    assert_eq!((p.bones[1].name.clone(), p.bones[1].layer, p.bones[2].layer), (format!("{name}_op"), 0, 2));
+    assert_eq!(p.display_frames.iter().map(|f| f.items.len()).sum::<usize>(), frames, "в рамки рычаг не попадает");
+}
+
+#[test]
+fn faces_cut_into_a_new_material_part_at_every_corner() {
+    let Some(_gpu) = gpu_slot() else { return };
+    // Две выбранные грани сходятся в вершине, общей с третьей.
+    let fixture = Fixture::with("усечь", |p| {
+        p.vertices.push(Vertex { position: [9.0, 9.0, 0.0], ..p.vertices[3].clone() });
+        p.faces = vec![0, 1, 2, 0, 2, 3, 0, 3, 4];
+        p.materials.truncate(1);
+        p.materials[0].index_count = 9;
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    view::only_kinds(h, [true, true, false, false, false]);
+    h.state_mut().pick_vertices(0..4);
+    run(h, "Усечь, оторвав вершины");
+    answer(h, "Отделение полигонов (и вершин) в новый материал. Продолжить?", "Да");
+    // Общие с третьей гранью — 0 и 3; нулевая стоит в двух выбранных гранях.
+    assert_eq!(pmx(h).vertices.len(), 5 + 3);
+    assert_eq!(pmx(h).faces, [0, 3, 4, 5, 1, 2, 6, 2, 7]);
+}
+
+#[test]
+fn saving_under_another_extension_and_failures_speak_like_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("расширение");
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    let other = fixture.dir.join("модель.dat");
+    let question = "Расширение файла — не .pmx. Всё равно сохранить?";
+    for (button, saved) in [("Нет", false), ("Да", true)] {
+        assert!(!h.state_mut().save_chosen(other.clone()));
+        h.run();
+        assert!(!other.exists());
+        answer(h, question, button);
+        assert_eq!(other.exists(), saved);
+    }
+    assert!(h.state_mut().save_chosen(fixture.dir.join("модель.PMX")), "регистр неважен");
+
+    let failed = |h: &mut Harness<'_, App>, text: &str| {
+        h.run();
+        let error = h.state().last_error().unwrap_or_default().to_owned();
+        assert!(error.starts_with(text), "{error}");
+        press(h, Role::Button, "OK");
+    };
+    let nowhere = fixture.dir.join("нет такой папки").join("файл.pmx");
+    assert!(!h.state_mut().save_chosen(nowhere.clone()));
+    failed(h, "Не удалось сохранить\n");
+    assert!(!h.state_mut().export_csv(nowhere.clone()));
+    failed(h, "Не удалось сохранить.\n");
+    h.state_mut().import_csv(nowhere.clone());
+    failed(h, "Не удалось сохранить.\n");
+    h.state_mut().load_rows(&nowhere);
+    failed(h, "Не удалось добавить или обновить.\n");
+
+    // Меню списка берёт из файла только его строки.
+    let table = fixture.dir.join("всё.csv");
+    assert!(h.state_mut().export_csv(table.clone()));
+    let text = pmx_doc::csv::from_file_bytes(&std::fs::read(&table).unwrap());
+    let (bone, body) = (pmx(h).bones[0].name.clone(), pmx(h).rigid_bodies[0].name.clone());
+    let text = text.replace(&format!("\"{bone}\""), "\"новая\"").replace(&format!("\"{body}\""), "\"новое\"");
+    std::fs::write(&table, pmx_doc::csv::to_file_bytes(&text)).unwrap();
+    let (bones, bodies) = (pmx(h).bones.len(), pmx(h).rigid_bodies.len());
+    h.state_mut().load_rows(&table);
+    h.run();
+    assert_eq!((pmx(h).bones.len(), pmx(h).rigid_bodies.len()), (bones + 1, bodies));
+}
+
+#[test]
+fn the_material_morph_editor_holds_the_rest_of_the_program() {
+    use mmd_format::pmx::{MaterialOp, MorphOffsets};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("морф-материала", |p| {
+        let mut made = p.clone();
+        made.morphs[0].offsets = MorphOffsets::Material(Vec::new());
+        pmx_doc::ops::classic::add_offset(&mut made, 0);
+        p.morphs[0] = made.morphs[0].clone();
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().select(List::Morphs, Some(0));
+    h.run();
+    run(h, "Открыть редактор морфа");
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Сброс").count(), 1);
+    shot(h, "материал-морфа");
+    press(h, Role::Button, "-> 0 <-");
+    press(h, Role::RadioButton, "Добав");
+    // Клавиши главного окна ждут, пока открыто окошко.
+    let before = h.state().selected_all(List::Morphs);
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!((pmx(h).morphs.len(), h.state().selected_all(List::Morphs), h.state().asked()), (1, before, None));
+    assert!(!is_dirty(h));
+    press(h, Role::Button, "OK");
+    let MorphOffsets::Material(rows) = &pmx(h).morphs[0].offsets else { panic!() };
+    assert_eq!((rows[0].op, rows[0].diffuse), (MaterialOp::Add, [0.0; 4]));
+}
+
+fn off(h: &Harness<'_, App>, role: Role, name: &str) -> bool {
+    h.get_by_role_and_label(role, name).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_import_and_export_windows_open_the_fields_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("окна-импорта");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().import_files(vec![fixture.path.clone()], false);
+    h.run();
+    press(h, Role::RadioButton, "Добавить");
+    let checks = ["Автоименование костей", "Выравнивание костей"];
+    assert!(checks.iter().all(|c| !off(h, Role::CheckBox, c)), "кости выравнивают у любых файлов, не только .x");
+    assert!(!off(h, Role::RadioButton, "10 раз"));
+    shot(h, "импорт-добавить");
+    press(h, Role::RadioButton, "Поз. Верш/Норм");
+    assert!(checks.iter().all(|c| off(h, Role::CheckBox, c)) && off(h, Role::RadioButton, "10 раз"));
+    press(h, Role::Button, "Отмена");
+
+    h.state_mut().export_file(fixture.dir.join("другой.pmx"));
+    h.run();
+    for name in ["Выбрать", "10х", "1／10х"] {
+        assert!(h.query_by_role_and_label(Role::RadioButton, name).is_some(), "{name}");
+    }
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Грань").is_some());
+    shot(h, "экспорт-окно");
+    press(h, Role::Button, "Cancel");
+}
+
+#[test]
+fn opening_an_x_file_asks_for_its_size() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("размер-x", |p| p.materials[0].edge_size = 1.0);
+    let mut harness = open(&fixture.path, "info");
+    let x = fixture.dir.join("ящик.x");
+    assert!(harness.state_mut().export(x.clone()));
+    let tall = |h: &Harness<'_, App>| pmx(h).vertices.iter().map(|v| v.position[1]).fold(0.0, f32::max);
+    let was = tall(&harness);
+    legacy(&mut harness);
+    let h = &mut harness;
+    let take = |h: &mut Harness<'_, App>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().open(x.clone(), &ctx);
+        h.run();
+        assert!(off(h, Role::RadioButton, "Новый") && off(h, Role::RadioButton, "Добавить"));
+        assert!(
+            h.get_by_role_and_label(Role::RadioButton, "10 раз").accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+        );
+    };
+    let wait = |h: &mut Harness<'_, App>| {
+        for _ in 0..500 {
+            h.step();
+            if !h.state().is_loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run();
+    };
+    take(h);
+    shot(h, "размер-x");
+    press_now(h, "OK");
+    wait(h);
+    assert!((tall(h) - was).abs() < 1e-3, "десять раз — то же, что в файле на диске до записи: {}", tall(h));
+    assert!(pmx(h).materials.iter().all(|m| m.edge_size == 10.0), "без галочки контур растёт");
+    take(h);
+    press_now(h, "Отмена");
+    wait(h);
+    assert!((tall(h) - was / 10.0).abs() < 1e-3, "отказ — размер 1: {}", tall(h));
+}
+
+#[test]
+fn small_windows_forget_their_state_and_hold_the_program() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("мелкие-заново", |p| p.materials[1].index_count = 3);
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Имена…");
+    press(h, Role::RadioButton, "Мат.");
+    run(h, "Закрыть дополнительные окна");
+    run(h, "Имена…");
+    shot(h, "имена-заново");
+    let chosen = |h: &Harness<'_, App>, name: &str| {
+        h.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+    };
+    assert!(chosen(h, "Кости") && !chosen(h, "Мат."));
+}
+
+#[test]
+fn a_long_edit_shows_the_state_window_first() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("состояние", |p| {
+        let near = p.vertices[0].clone();
+        p.vertices.push(near);
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices(0..5);
+    run(h, "Слить близкие вершины…");
+    press_now(h, "OK");
+    let mut seen = false;
+    for _ in 0..3 {
+        if h.state().busy_with() == Some("Обработка") && !seen {
+            seen = true;
+            assert_eq!(pmx(h).vertices.len(), 5, "пока окошко показывают, правки ещё нет");
+            h.step();
+            shot(h, "состояние");
+        }
+        h.step();
+    }
+    h.run();
+    assert!(seen);
+    assert_eq!((h.state().busy_with(), pmx(h).vertices.len()), (None, 4));
+}
+
+#[test]
+fn old_texts_of_questions_and_buttons_are_back() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("тексты", |p| p.display_frames[1].items.clear());
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Морфы", "Нормализовать");
+    answer(h, "Нормализовать рамку «表情»? (Только морфы вершин)", "Да");
+    answer(h, "Лишних записей: 0, недостающих: 1 было исправлено.", "OK");
+}
+
+#[test]
+fn all_weights_are_normalized_like_in_pmx_editor() {
+    use mmd_format::pmx::Skinning;
+    let Some(_gpu) = gpu_slot() else { return };
+    let four = Skinning::Bdef4 { bones: [0, 1, 1, 0], weights: [0.1, 0.5, 0.2, 0.0] };
+    let fixture = Fixture::with("нормализация-весов", |p| {
+        p.bones[0].position = [4.0, 0.0, 0.0];
+        p.vertices[0].skinning = four;
+        p.vertices[1].skinning = Skinning::Bdef2 { bones: [0, 1], weight: 0.25 };
+        p.vertices[2].skinning = Skinning::Sdef { bones: [1, 0], weight: 0.75, c: [9.0; 3], r0: [1.0, 0.0, 0.0], r1: [2.0, 0.0, 0.0] };
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    press(h, Role::Button, "Правка");
+    press(h, Role::Button, "Вершины");
+    press(h, Role::CheckBox, "Нормализировать вес");
+    edit_row(h, "Вершины", "Нормализовать");
+    answer(h, "Нормализовать все данные веса вершин?", "Да");
+    answer(h, "Выполнено.", "OK");
+    let now = |h: &Harness<'_, App>, v: usize| pmx(h).vertices[v].skinning;
+    assert_eq!(now(h, 0), Skinning::Bdef4 { bones: [1, 1, 0, 0], weights: [0.5, 0.2, 0.1, 0.0] });
+    assert_eq!(now(h, 1), Skinning::Bdef2 { bones: [1, 0], weight: 0.75 });
+    let Skinning::Sdef { bones, weight, c, r0, r1 } = now(h, 2) else { panic!() };
+    assert_eq!((bones, weight, r0, r1), ([0, 1], 0.25, [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+    assert!(c[0] < 5.0, "центр встал на ось костей: {c:?}");
+
+    press(h, Role::Button, "Правка");
+    press(h, Role::Button, "Вершины");
+    press(h, Role::CheckBox, "Нормализировать вес");
+    edit_row(h, "Вершины", "Нормализовать");
+    answer(h, "Нормализовать все данные веса вершин?", "Да");
+    answer(h, "Выполнено.", "OK");
+    let Skinning::Bdef4 { bones, weights } = now(h, 0) else { panic!() };
+    assert_eq!(bones, [1, 1, 0, 0]);
+    assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{weights:?}");
+}
+
+#[test]
+fn an_added_model_joins_frames_and_bones_by_name() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("добавить-по-именам", |p| {
+        p.bones.push(Bone { name: "голова".into(), ..Bone::default() });
+    });
+    let mut harness = open(&fixture.path, "bones");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().import_files(vec![fixture.path.clone()], false);
+    h.run();
+    press(h, Role::RadioButton, "Добавить");
+    press(h, Role::CheckBox, "Слияние похожих костей");
+    press(h, Role::Button, "OK");
+    let p = pmx(h);
+    assert_eq!((p.bones.len(), p.display_frames.len()), (6, 2));
+    assert_eq!(p.display_frames[0].items, [0, 3].map(mmd_format::pmx::FrameItem::Bone));
+    undo(h);
+
+    h.state_mut().import_files(vec![fixture.path.clone()], false);
+    h.run();
+    press(h, Role::RadioButton, "Добавить");
+    press(h, Role::Button, "OK");
+    assert_eq!(pmx(h).bones.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["центр", "голова"]);
+}
+
+#[test]
+fn a_morph_split_by_the_mask_keeps_its_names() {
+    use mmd_format::pmx::{MorphOffsets, VertexOffset};
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("разделить-морф", |p| {
+        p.morphs[0].offsets = MorphOffsets::Vertex(vec![VertexOffset { vertex: 1, offset: [1.0; 3] }]);
+    });
+    let mut harness = open(&fixture.path, "vertices");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Маскировка…");
+    press(h, Role::RadioButton, "Морф");
+    press(h, Role::CheckBox, "0: улыбка");
+    h.state_mut().pick_vertices([0, 1]);
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "0: улыбка").click_secondary();
+    h.run();
+    press(h, Role::Button, "Разделить на новый морф");
+    answer(h, "Разделение выделенного диапазона в новой вершине морфом. Продолжить?", "Да");
+    let halves: Vec<_> = pmx(h).morphs.iter().map(|m| (m.name.as_str(), m.name_en.as_str(), m.offsets.len())).collect();
+    assert_eq!(halves, [("улыбка", "smile", 0), ("улыбка", "smile", 1)]);
+}
+
+#[test]
+fn colours_of_the_material_morph_are_copied_from_their_captions() {
+    use mmd_format::pmx::MorphOffsets;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("ряды-материала", |p| {
+        p.morphs[0].offsets = MorphOffsets::Material(Vec::new());
+        pmx_doc::ops::classic::add_offset(p, 0);
+        let MorphOffsets::Material(rows) = &mut p.morphs[0].offsets else { unreachable!() };
+        (rows[0].diffuse, rows[0].specular, rows[0].edge_color) = ([0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7], [0.0; 4]);
+    });
+    let mut harness = open(&fixture.path, "morphs");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().select(List::Morphs, Some(0));
+    h.run();
+    run(h, "Открыть редактор морфа");
+    let from = |h: &mut Harness<'_, App>, caption: &str, title: &str| {
+        h.get_by_label(caption).click_secondary();
+        h.run();
+        press(h, Role::Button, title);
+    };
+    from(h, "Рассеян:", "Копировать");
+    from(h, "Цвет:", "Вставить вектор");
+    // Из трёх чисел четвёртое поле берёт ноль или остаётся как есть.
+    from(h, "Блик:", "Копировать");
+    from(h, "Тун:", "Вставить вектор");
+    from(h, "Рассеян:", "Вставить вектор (только вход)");
+    h.get_by_label("Сфера:").click_secondary();
+    h.run();
+    shot(h, "материал-морфа-меню");
+    press(h, Role::Button, "Вставить вектор (только вход)");
+    press(h, Role::Button, "OK");
+    let MorphOffsets::Material(rows) = &pmx(h).morphs[0].offsets else { panic!() };
+    let m = &rows[0];
+    assert_eq!((m.edge_color, m.toon), ([0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.0]));
+    assert_eq!((m.diffuse, m.sphere), ([0.5, 0.6, 0.7, 0.4], [0.5, 0.6, 0.7, 1.0]));
+}
+
+#[test]
+fn loaded_csv_follows_the_rules_of_the_look() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("правила-csv", |p| p.header.version = 2.0);
+    let file = fixture.dir.join("часть.csv");
+    std::fs::write(&file, "Header,2,0,0\r\nIKLink,\"центр\",\"голова\",0,0,0,0,0,0,0\r\n").unwrap();
+    let mut harness = open(&fixture.path, "bones");
+    harness.state_mut().import_csv(file.clone());
+    harness.run();
+    let found = |h: &Harness<'_, App>| (pmx(h).header.version, pmx(h).bones[0].ik.links.len());
+    assert_eq!(found(&harness), (2.0, 1));
+    undo(&mut harness);
+    legacy(&mut harness);
+    harness.state_mut().import_csv(file);
+    harness.run();
+    assert_eq!(found(&harness), (2.1, 0));
+}

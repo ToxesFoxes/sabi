@@ -707,7 +707,7 @@ impl App {
             f.progress(12.0, 12.0, 152.0, 23.0, done as f32 / total.max(1) as f32);
             f.label(170.0, 20.0, 78.0, &format!("{done}/{total}"));
             f.label(21.0, 49.0, 148.0, t!("Нормализация морфов"));
-            cancel = f.press(172.0, 49.0, 75.0, 23.0, t!("Отмена"));
+            cancel = f.press(172.0, 49.0, 75.0, 23.0, "Cancel");
         });
         if cancel && self.messages.is_empty() {
             self.confirm(t!("Отменить?"), ctx, move |_, _| stop.store(true, Ordering::Relaxed));

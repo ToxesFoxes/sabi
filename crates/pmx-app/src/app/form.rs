@@ -7,6 +7,7 @@ mod anchors;
 mod archive;
 mod check;
 mod effect;
+pub(super) mod entry;
 mod frames;
 mod guide;
 pub(super) mod kinds;
@@ -23,6 +24,7 @@ mod physics;
 pub(super) mod player;
 pub(super) mod port;
 mod primitives;
+pub(super) mod readme;
 mod record;
 mod send;
 mod shape;
@@ -32,6 +34,7 @@ mod soft;
 pub(super) mod stage;
 pub(super) mod texture;
 mod tool;
+pub(in crate::app) use tool::status;
 mod weigh;
 
 pub(super) use anchors::Place;
@@ -155,10 +158,11 @@ pub(super) struct FormState {
     shape: shape::Shape,
     primitives: primitives::Primitives,
     /// Окна веса, помощника и морфов.
-    shaping: morph::Shaping,
+    pub shaping: morph::Shaping,
     little: little::Little,
     pub frames: frames::Frames,
     pub mirror: mirror::Mirror,
+    pub readme: readme::Readme,
     pub send: send::Send,
     pub object: object::Object,
     /// Обход полей клавишей Tab.
@@ -705,13 +709,13 @@ impl Form<'_> {
 
     /// Поле с несколькими строками.
     fn area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
-        let (response, text) = self.paper(name, rect, value, false);
+        let (response, text) = self.paper(name, rect, value, false, false);
         (response.changed() && self.on).then_some(text)
     }
 
     /// То же с полосой прокрутки, которая видна всегда.
     fn long_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
-        let (response, text) = self.paper(name, rect, value, true);
+        let (response, text) = self.paper(name, rect, value, true, false);
         (response.changed() && self.on).then_some(text)
     }
 
@@ -719,7 +723,7 @@ impl Form<'_> {
     fn late_area(&mut self, name: &str, rect: Rect, value: &str) -> Option<String> {
         let draft = sabi_ui::classic::own(self.c.ui.ctx(), ("черновик", name));
         let kept: Option<String> = self.c.ui.data(|d| d.get_temp(draft));
-        let (response, text) = self.paper(name, rect, kept.as_deref().unwrap_or(value), true);
+        let (response, text) = self.paper(name, rect, kept.as_deref().unwrap_or(value), true, false);
         if response.lost_focus() {
             self.c.ui.data_mut(|d| d.remove::<String>(draft));
             let cancelled = self.c.ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -733,7 +737,33 @@ impl Form<'_> {
         None
     }
 
-    fn paper(&mut self, name: &str, rect: Rect, value: &str, bar: bool) -> (egui::Response, String) {
+    /// Текст, который можно только читать и копировать.
+    fn reading(&mut self, name: &str, rect: Rect, value: &str) {
+        self.paper(name, rect, value, true, true);
+    }
+
+    /// Белое поле в одну строку, которое можно только читать и копировать.
+    fn still(&mut self, name: &str, x: f32, y: f32, w: f32, value: &str) -> egui::Response {
+        let rect = self.at(x, y, w, 20.0);
+        self.c.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
+        let mut child = self.c.ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
+        child.set_clip_rect(rect.intersect(self.c.ui.clip_rect()));
+        child.spacing_mut().interact_size.y = rect.height();
+        let mut text = value;
+        let edit = egui::TextEdit::singleline(&mut text).font(font(11.5)).text_color(Color32::BLACK);
+        let edit = edit.frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(3, 0))).desired_width(w - 6.0);
+        let response = child.add(edit.align(Align2::LEFT_CENTER).min_size(vec2(w - 6.0, rect.height())));
+        self.c.stop(true, rect, response.id, sabi_ui::classic::Take::Text);
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(true, value, value, "");
+            info.label = Some(name.to_owned());
+            info
+        });
+        response
+    }
+
+    /// `bar` — полоса прокрутки видна всегда, `still` — текст не правится.
+    fn paper(&mut self, name: &str, rect: Rect, value: &str, bar: bool, still: bool) -> (egui::Response, String) {
         let painter = self.c.ui.painter();
         let sheet = self.sheet.unwrap_or(Color32::WHITE);
         painter.rect(rect, 0.0, sheet, Stroke::new(1.0, Color32::from_gray(171)), StrokeKind::Inside);
@@ -751,7 +781,9 @@ impl Form<'_> {
             area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         }
         let response = area.show(&mut child, |ui| {
-            let edit = egui::TextEdit::multiline(&mut text)
+            let mut fixed = value;
+            let buffer: &mut dyn egui::TextBuffer = if still { &mut fixed } else { &mut text };
+            let edit = egui::TextEdit::multiline(buffer)
                 .font(font(11.5))
                 .text_color(Color32::BLACK)
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(3, 2)));

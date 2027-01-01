@@ -5426,7 +5426,7 @@ fn legacy_morph_editor_builds_a_morph_from_what_was_changed() {
     let shaped = shape(&mut harness, 0);
     assert_ne!(shaped, before.vertices[1].position);
     assert_eq!(pmx(&harness), &before, "лепят копию, а не саму модель");
-    press(&mut harness, Role::Button, "Обновить");
+    press(&mut harness, Role::Button, "Отразить");
     assert_eq!(shape(&mut harness, 1), before.vertices[1].position, "ползунок пока на нуле");
     let track = harness.get_by_role_and_label(Role::Slider, "Проверка морфа").rect();
     drag(&mut harness, track.left_center() + vec2(9.0, 0.0), track.right_center() + vec2(4.0, 0.0));
@@ -5471,10 +5471,25 @@ fn legacy_morph_editor_builds_a_morph_from_what_was_changed() {
     let file = fixture.path.with_file_name("улыбка.pmx");
     other.save(&file).unwrap();
     run(&mut harness, "Собрать морф правкой…");
-    harness.state_mut().sculpt_files(vec![file]);
+    // Посторонний файл при размере 1 губит всё создание, как в старом редакторе.
+    let alien = fixture.path.with_file_name("записка.txt");
+    fs::write(&alien, "нет").unwrap();
+    let morphs = pmx(&harness).morphs.len();
+    harness.state_mut().sculpt_files(vec![file.clone(), alien.clone()]);
     harness.run();
     press(&mut harness, Role::Button, "Да");
     press(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().asked(), Some("Не удалось создать морф."));
+    press(&mut harness, Role::Button, "OK");
+    press(&mut harness, Role::Button, "Да");
+    assert_eq!(pmx(&harness).morphs.len(), morphs);
+    // Отказ от размера значит «размер 1».
+    harness.state_mut().sculpt_files(vec![file]);
+    harness.run();
+    press(&mut harness, Role::Button, "Да");
+    harness.get_all_by_role_and_label(Role::Button, "Отмена").last().unwrap().click();
+    harness.run();
+    assert_eq!(harness.state().asked(), Some("1Создан для каждого морфа."));
     press(&mut harness, Role::Button, "OK");
     press(&mut harness, Role::Button, "Нет");
     let morph = pmx(&harness).morphs.last().unwrap();
@@ -5540,6 +5555,7 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     harness.run();
     press(&mut harness, Role::Button, "Добавить теги");
     shot(&mut harness, "теги");
+    press(&mut harness, Role::Button, "OK");
     assert!(pmx(&harness).info.comment_en.contains("<readme>readme.txt</readme>"));
     run(&mut harness, "Закрыть дополнительные окна");
     harness.run();
@@ -5547,6 +5563,8 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     harness.state_mut().pick_vertices(0..4);
     run(&mut harness, "Скопировать UV между наборами…");
     shot(&mut harness, "копирование-uv");
+    press(&mut harness, Role::Button, "OK");
+    assert_eq!(harness.state().asked(), Some("Скопирован."));
     press(&mut harness, Role::Button, "OK");
     let p = pmx(&harness);
     assert_eq!(p.header.additional_uv_count, 1);

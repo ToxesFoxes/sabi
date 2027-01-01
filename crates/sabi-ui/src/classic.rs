@@ -17,7 +17,7 @@ fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("classic bold".into()))
 }
 
-const BLUE: Color32 = Color32::from_rgb(0, 95, 184);
+pub const BLUE: Color32 = Color32::from_rgb(0, 95, 184);
 const GREY: Color32 = Color32::from_rgb(160, 160, 160);
 
 /// `C` — цвета программы, если они ей нужны под рукой.

@@ -48,6 +48,13 @@ pub(in crate::app) struct Shaping {
     tint: Option<Tint>,
 }
 
+impl Shaping {
+    /// Пока окошко открыто, остальная программа ждёт.
+    pub fn waits(&self) -> bool {
+        self.tint.is_some()
+    }
+}
+
 impl App {
     /// Открыть редактор главного из выбранных морфов: у вершин и UV — «Операция
     /// морфа», у материалов — их числа, у остальных — подробные свойства.
@@ -111,7 +118,9 @@ impl App {
             if let Some(v) = f.num_as(t!("Порог морфа"), 119.0, 168.0, 59.0, s.typed.clone()) {
                 (s.limit, s.typed) = (v.max(0.0), format!("{}", v.max(0.0)));
             }
-            recount |= f.press(26.0, 160.0, 75.0, 23.0, t!("Обновить"));
+            // По-русски старый редактор назвал эту кнопку «Отразить».
+            let again = if crate::i18n::is_russian() { "Отразить" } else { t!("Обновить") };
+            recount |= f.press(26.0, 160.0, 75.0, 23.0, again);
             if let Some(v) = f.track(t!("Проверка морфа"), (22.0, 194.0, 160.0, 22.0), s.value * 100.0, (0.0, 100.0)) {
                 (s.value, redraw) = (v.round() / 100.0, true);
             }
@@ -160,15 +169,16 @@ impl App {
             f.group(12.0, 66.0, 402.0, 97.0, t!("Цвет материала"));
             f.group(12.0, 169.0, 341.0, 68.0, t!("Контур"));
             f.group(12.0, 243.0, 341.0, 107.0, t!("Текстура"));
-            for (x, sign) in [(108.0, "R"), (170.0, "G"), (232.0, "B"), (367.0, "A")] {
-                f.label(x, 74.0, 12.0, sign);
+            for (x, sign) in [(131.0, "R"), (193.0, "G"), (255.0, "B"), (383.0, "A")] {
+                f.label(x, 73.0, 12.0, sign);
             }
-            for (x, sign) in [(108.0, "R"), (170.0, "G"), (232.0, "B"), (295.0, "A")] {
+            f.label(316.0, 196.0, 12.0, "A");
+            for (x, sign) in [(130.0, "R"), (194.0, "G"), (257.0, "B"), (317.0, "A")] {
                 f.label(x, 255.0, 12.0, sign);
             }
             let rgb = [83.0, 145.0, 207.0, 269.0];
             for (y, title, from, count) in [
-                (88.0, t!("Рассеян:"), 0, 3),
+                (88.0, t!("Рассеян:"), 0, 4),
                 (109.0, t!("Блик:"), 4, 3),
                 (131.0, t!("Фон:"), 8, 3),
                 (209.0, t!("Цвет:"), 11, 4),
@@ -176,14 +186,23 @@ impl App {
                 (293.0, t!("Сфера:"), 20, 4),
                 (317.0, t!("Тун:"), 24, 4),
             ] {
-                f.label(29.0, y + 3.0, 52.0, title);
-                if let Some(typed) = f.row(title, &rgb[..count], y, 60.0, &v[from..from + count], 1.0) {
+                f.vector(29.0, y + 3.0, 52.0, title);
+                let cell = |n: usize| {
+                    // Прозрачность стоит поодаль, но копируется и вставляется вместе с цветом.
+                    let (name, at) = if from + n == 3 {
+                        (t!("Прозрачн:").to_owned(), (346.0, y, 59.0))
+                    } else {
+                        (format!("{title} {}", ["X", "Y", "Z", "W"][n]), (rgb[n], y, 60.0))
+                    };
+                    Cell { name, at, value: v[from + n], on: true }
+                };
+                let cells: Vec<Cell> = (0..count).map(cell).collect();
+                if let Some(typed) = f.cells(&cells, 1.0, &number) {
                     typed.put(&mut v[from..from + count]);
                 }
             }
-            for (x, y, title, at) in
-                [(277.0, 88.0, t!("Прозрачн:"), 3), (277.0, 109.0, t!("Сила блика:"), 7), (35.0, 185.0, t!("Разм:"), 15)]
-            {
+            f.label(277.0, 91.0, 66.0, t!("Прозрачн:"));
+            for (x, y, title, at) in [(277.0, 109.0, t!("Сила блика:"), 7), (35.0, 185.0, t!("Разм:"), 15)] {
                 f.label(x, y + 3.0, 66.0, title);
                 if let Some(n) = f.num(title, if at == 15 { 83.0 } else { 346.0 }, y, 59.0, v[at]) {
                     v[at] = n;

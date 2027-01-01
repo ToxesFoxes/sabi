@@ -21,8 +21,6 @@ pub struct MergeOptions {
     pub merge_bones: bool,
     /// Строки морфа с тем же именем и того же вида дописываются в имеющийся морф.
     pub merge_morphs: bool,
-    /// Записи рамки дописываются в первую рамку с тем же именем, и у системных тоже: так складывал модели PMX Editor.
-    pub frames_by_name: bool,
     /// Во сколько раз увеличить добавляемую модель.
     pub scale: f32,
     /// Куда сдвинуть добавляемую модель (после увеличения).
@@ -31,19 +29,14 @@ pub struct MergeOptions {
     /// переписываются так, чтобы от основной модели вели к тем же файлам.
     pub source_dir: Option<PathBuf>,
     pub target_dir: Option<PathBuf>,
+    /// Как в PMX Editor: рамки срастаются только по именам, и системные тоже, а с `merge_bones`
+    /// в первую одноимённую уходит каждая кость общей модели, и безымянная.
+    pub classic: bool,
 }
 
 impl Default for MergeOptions {
     fn default() -> Self {
-        Self {
-            merge_bones: true,
-            merge_morphs: true,
-            frames_by_name: false,
-            scale: 1.0,
-            offset: [0.0; 3],
-            source_dir: None,
-            target_dir: None,
-        }
+        Self { merge_bones: true, merge_morphs: true, scale: 1.0, offset: [0.0; 3], source_dir: None, target_dir: None, classic: false }
     }
 }
 
@@ -262,7 +255,7 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
     let bone_map: Vec<i32> = source
         .bones
         .iter()
-        .map(|bone| match by_name.get(bone.name.as_str()).filter(|_| options.merge_bones) {
+        .map(|bone| match by_name.get(bone.name.as_str()).filter(|_| options.merge_bones && !options.classic) {
             Some(&existing) => {
                 is_new.push(false);
                 existing as i32
@@ -399,8 +392,11 @@ pub fn append(target: &mut Pmx, source: &Pmx, options: &MergeOptions) -> MergeRe
     }
     (report.bodies, report.joints, report.soft_bodies) = (source.rigid_bodies.len(), source.joints.len(), source.soft_bodies.len());
 
-    if options.frames_by_name {
+    if options.classic {
         append_frames_by_name(target, &source, &bone_map, &morph_map, &mut report);
+        if options.merge_bones {
+            report.bones_merged = crate::ops::classic::merge_same_name_bones(target);
+        }
     } else {
         append_frames(target, &source, &bone_map, &is_new, &morph_map, &mut report);
     }
@@ -425,7 +421,9 @@ fn append_frames_by_name(target: &mut Pmx, source: &Pmx, bone_map: &[i32], morph
         if let Some(same) = target.display_frames[..own].iter_mut().find(|f| f.name == frame.name) {
             same.items.extend(items);
         } else {
-            target.display_frames.push(DisplayFrame { items, ..frame.clone() });
+            // Системных рамок две: третья с чужим именем испортила бы файл.
+            let special = frame.special && [frames::ROOT_NAME, frames::EXP_NAME].contains(&frame.name.as_str());
+            target.display_frames.push(DisplayFrame { special, items, ..frame.clone() });
             report.frames_added += 1;
         }
     }

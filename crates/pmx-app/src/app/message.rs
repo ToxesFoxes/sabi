@@ -1,6 +1,7 @@
 //! Сообщения и вопросы прежнего вида: такие же окошки, как у Windows. Пока окошко
 //! открыто, остальная программа ждёт ответа.
 
+use super::form::entry::{ENTRY, Entry, ask_entry};
 use super::*;
 use sabi_ui::native::{self, Buttons, Sign};
 
@@ -23,9 +24,17 @@ pub(super) struct Message {
     no: Option<&'static str>,
     sign: Sign,
     then: Option<Then>,
-    /// Поле ввода: что в нём набрано.
-    typed: Option<String>,
+    /// Окошко с полем ввода.
+    typed: Option<Entry>,
     fresh: bool,
+}
+
+/// Долгая работа, которая ждёт, пока появится окошко о ней.
+pub(super) struct Busy {
+    text: &'static str,
+    /// Сколько кадров окошко уже видно.
+    frames: u8,
+    then: Box<dyn FnOnce(&mut App)>,
 }
 
 impl Message {
@@ -51,15 +60,20 @@ impl App {
     /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
     pub(super) fn waits_answer(&self) -> bool {
         self.sculpt.is_some()
+            || self.busy.is_some()
             || self.legacy()
                 && (self.classic.archive_open
                     || !self.messages.is_empty()
                     || self.error.is_some()
                     || self.pending.is_some()
+                    || self.question.is_some()
                     || self.form.mirror.open
                     || self.names.open
+                    || self.dialogs.copy_uv
                     || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
+                    || self.form.readme.waits()
+                    || self.form.shaping.waits()
                     || self.plugin_asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()
@@ -79,7 +93,7 @@ impl App {
     }
 
     /// То же с восклицательным знаком: так старый редактор говорил, что ничего не нашлось.
-    pub(super) fn result_marked(&mut self, text: impl Into<String>) {
+    pub(super) fn remark(&mut self, text: impl Into<String>) {
         self.tell_as(t!("Результат"), Sign::Warning, text);
     }
 
@@ -96,7 +110,17 @@ impl App {
         self.post(Message { title, text: text.into(), yes: "OK", no: None, sign, then: None, typed: None, fresh: true });
     }
 
-    /// То же с заголовком «Отчёт».
+    /// Сообщение с заголовком «Подтверждение»: спрашивать не о чем.
+    pub(super) fn nothing_to_ask(&mut self, text: impl Into<String>) {
+        self.tell_as(t!("Подтверждение"), Sign::None, text);
+    }
+
+    /// То же с восклицательным знаком.
+    pub(super) fn caution(&mut self, text: impl Into<String>) {
+        self.tell_as(t!("Подтверждение"), Sign::Warning, text);
+    }
+
+    /// Сообщение с заголовком «Отчёт».
     pub(super) fn report(&mut self, text: impl Into<String>) {
         let (title, sign) = (t!("Отчёт"), Sign::None);
         self.post(Message { title, text: text.into(), yes: "OK", no: None, sign, then: None, typed: None, fresh: true });
@@ -162,7 +186,12 @@ impl App {
 
     /// Окошко с одним полем.
     pub(super) fn enter(&mut self, title: &'static str, value: String, then: impl FnOnce(&mut App, String) + 'static) {
-        self.type_in(title, String::new(), value, |app, typed| {
+        self.enter_in(title, ENTRY, value, then);
+    }
+
+    /// То же шириной `wide`.
+    pub(super) fn enter_in(&mut self, title: &'static str, wide: f32, value: String, then: impl FnOnce(&mut App, String) + 'static) {
+        self.type_in(title, Entry { note: String::new(), wide, text: value }, |app, typed| {
             if let Some(typed) = typed {
                 then(app, typed);
             }
@@ -170,22 +199,52 @@ impl App {
     }
 
     /// То же с пояснением над полем; `None` — от ввода отказались.
-    pub(super) fn type_in(
-        &mut self,
-        title: &'static str,
-        text: String,
-        value: String,
-        then: impl FnOnce(&mut App, Option<String>) + 'static,
-    ) {
+    pub(super) fn type_in(&mut self, title: &'static str, entry: Entry, then: impl FnOnce(&mut App, Option<String>) + 'static) {
         let then = Then::Any(Box::new(move |app, agreed| {
             let typed = std::mem::take(&mut app.entered_text);
             then(app, agreed.then_some(typed));
         }));
         let no = Some(t!("Отмена"));
-        self.post(Message { title, text, yes: "OK", no, sign: Sign::None, then: Some(then), typed: Some(value), fresh: true });
+        self.post(Message {
+            title,
+            text: entry.note.clone(),
+            yes: "OK",
+            no,
+            sign: Sign::None,
+            then: Some(then),
+            typed: Some(entry),
+            fresh: true,
+        });
+    }
+
+    /// Долгая правка: прежний вид сначала показывает окошко «Состояние» с этой надписью.
+    pub(super) fn busily(&mut self, text: &'static str, then: impl FnOnce(&mut App) + 'static) {
+        if !self.legacy() {
+            return then(self);
+        }
+        self.busy = Some(Busy { text, frames: 0, then: Box::new(then) });
+    }
+
+    /// Чем занята программа: надпись окошка «Состояние», если оно на экране.
+    pub fn busy_with(&self) -> Option<&str> {
+        self.busy.as_ref().map(|b| b.text)
+    }
+
+    fn busy_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut busy) = self.busy.take() else { return };
+        ctx.set_cursor_icon(egui::CursorIcon::Wait);
+        super::form::status(ctx, busy.text, 155.0);
+        ctx.request_repaint();
+        // Отдельному окну Windows нужен лишний кадр, чтобы появиться.
+        busy.frames += 1;
+        if busy.frames > 2 {
+            return (busy.then)(self);
+        }
+        self.busy = Some(busy);
     }
 
     pub(super) fn messages_ui(&mut self, ctx: &egui::Context) {
+        self.busy_ui(ctx);
         // Ошибка в прежнем виде — тоже окошко: строки состояния у PMX Editor не было.
         if self.legacy()
             && self.screenshot.is_none()
@@ -196,54 +255,40 @@ impl App {
                 self.error = None;
                 return;
             }
-            if show(ctx, t!("Ошибка"), &text, "OK", None, None, false).is_some() {
+            if show(ctx, t!("Ошибка"), &text, "OK", None).is_some() {
                 self.error = None;
             }
             return;
         }
         let Some(message) = self.messages.front_mut() else { return };
         let fresh = std::mem::take(&mut message.fresh);
-        // Поля ввода у окна сообщения Windows нет.
-        let shown = message.typed.is_none().then(|| native::ask(message.title, &message.text, message.buttons(), message.sign)).flatten();
-        let shown = shown.or_else(|| show(ctx, message.title, &message.text, message.yes, message.no, message.typed.as_mut(), fresh));
+        let shown = match &mut message.typed {
+            Some(entry) => ask_entry(ctx, message.title, entry, fresh),
+            None => native::ask(message.title, &message.text, message.buttons(), message.sign)
+                .or_else(|| show(ctx, message.title, &message.text, message.yes, message.no)),
+        };
         let Some(answer) = shown else { return };
         let Some(message) = self.messages.pop_front() else { return };
-        self.entered_text = message.typed.unwrap_or_default();
+        self.entered_text = message.typed.map(|entry| entry.text).unwrap_or_default();
         match message.then {
             Some(Then::Yes(then)) if answer => then(self, ctx),
             Some(Then::Any(then)) => then(self, answer),
             _ => {}
         }
+        if self.busy.is_some() {
+            ctx.request_repaint();
+        }
     }
 }
 
 /// Нарисовать окошко. Возвращает ответ, когда его дали.
-fn show(
-    ctx: &egui::Context,
-    title: &str,
-    text: &str,
-    yes: &str,
-    no: Option<&str>,
-    mut typed: Option<&mut String>,
-    fresh: bool,
-) -> Option<bool> {
+fn show(ctx: &egui::Context, title: &str, text: &str, yes: &str, no: Option<&str>) -> Option<bool> {
     let mut answer = None;
     let mut body = |ui: &mut egui::Ui| {
         ui.set_max_width(420.0);
         ui.add_space(6.0);
         if !text.is_empty() {
             ui.label(text);
-        }
-        if let Some(typed) = typed.as_deref_mut() {
-            let field = ui.add(egui::TextEdit::singleline(typed).desired_width(240.0));
-            field.widget_info(|| {
-                let mut info = egui::WidgetInfo::text_edit(true, &*typed, &*typed, "");
-                info.label = Some(title.to_owned());
-                info
-            });
-            if fresh {
-                field.request_focus();
-            }
         }
         ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

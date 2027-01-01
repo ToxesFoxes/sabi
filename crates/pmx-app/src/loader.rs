@@ -37,12 +37,32 @@ pub struct Loading {
     pub result: Receiver<Result<Outcome, String>>,
 }
 
+/// Размер, который выбрали для файла .x: во сколько раз он больше записанного и растёт ли с ним контур.
+#[derive(Clone, Copy, Debug)]
+pub struct Size {
+    pub factor: f32,
+    pub edge: bool,
+}
+
+impl Size {
+    fn apply(self, pmx: &mut Pmx) {
+        if !self.factor.is_finite() || self.factor <= 0.0 {
+            return;
+        }
+        // Чтение уже увеличило модель.
+        pmx_doc::merge::transform(pmx, self.factor / mmd_format::xfile::ACCESSORY_SCALE, [0.0; 3]);
+        if self.edge {
+            pmx.materials.iter_mut().for_each(|m| m.edge_size *= self.factor);
+        }
+    }
+}
+
 /// С `plain` OBJ читается так, как его читал плагин старого редактора: без отражения.
-pub fn start(path: PathBuf, options: PrepareOptions, plain: bool, ctx: egui::Context) -> Loading {
+pub fn start(path: PathBuf, options: PrepareOptions, plain: bool, size: Option<Size>, ctx: egui::Context) -> Loading {
     let (sender, result) = channel();
     let job_path = path.clone();
     std::thread::spawn(move || {
-        let outcome = open(&job_path, &options, plain);
+        let outcome = open(&job_path, &options, plain, size);
         let _ = sender.send(outcome);
         // Интерфейс перерисовывается только по событиям, поэтому его надо разбудить.
         ctx.request_repaint();
@@ -50,19 +70,19 @@ pub fn start(path: PathBuf, options: PrepareOptions, plain: bool, ctx: egui::Con
     Loading { path, result }
 }
 
-fn open(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Outcome, String> {
+fn open(path: &Path, options: &PrepareOptions, plain: bool, size: Option<Size>) -> Result<Outcome, String> {
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match extension.as_str() {
         "zip" => {
             let models = unpack(path)?;
             let [only] = models.as_slice() else { return Ok(Outcome::Choice(models)) };
-            let mut loaded = load(only, options, plain)?;
+            let mut loaded = load(only, options, plain, None)?;
             let folder = path.with_extension("");
             loaded.read_warnings.insert(0, t!("архив распакован в папку {}", folder.display()));
             Ok(Outcome::Model(Box::new(loaded)))
         }
         "rar" | "7z" => Err(t!("такие архивы программа не распаковывает: распакуйте его сами и откройте модель").to_owned()),
-        _ => load(path, options, plain).map(|loaded| Outcome::Model(Box::new(loaded))),
+        _ => load(path, options, plain, size).map(|loaded| Outcome::Model(Box::new(loaded))),
     }
 }
 
@@ -132,9 +152,12 @@ pub fn read_part(path: &Path) -> Option<Pmx> {
     Some(pmx)
 }
 
-fn load(path: &Path, options: &PrepareOptions, plain: bool) -> Result<Loaded, String> {
+fn load(path: &Path, options: &PrepareOptions, plain: bool, size: Option<Size>) -> Result<Loaded, String> {
     let started = Instant::now();
-    let mmd_format::OpenedModel { pmx, format, notes } = read(path, plain)?;
+    let mmd_format::OpenedModel { mut pmx, format, notes } = read(path, plain)?;
+    if let Some(size) = size.filter(|_| format == mmd_format::ModelFormat::X) {
+        size.apply(&mut pmx);
+    }
     let issues = pmx::check(&pmx);
     let base_dir = path.parent().unwrap_or(Path::new("."));
     let prepared = prepare(&pmx, base_dir, options);
