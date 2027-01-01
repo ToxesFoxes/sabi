@@ -466,10 +466,14 @@ pub struct Settings {
     pub mouse: Mouse,
     pub habits: Habits,
     pub display: Display,
-    /// То же для прежнего вида.
+    /// То же для прежнего вида — только до закрытия программы: пишется лишь то, что сохранили в `old_show`.
+    /// Прежние сборки писали его сами, и `load` ещё читает их файлы.
+    #[serde(skip_serializing)]
     pub old_display: Display,
-    /// Показ «Дополнительного окна» прежнего вида, сохранённый как стандартный.
-    pub second_show: Option<SecondShow>,
+    /// Показ главного 3D-окна прежнего вида, сохранённый как стандартный.
+    pub old_show: Option<OldStart>,
+    /// То же у «Дополнительного окна».
+    pub second_show: Option<OldStart>,
     /// Ускорение свободного падения в единицах MMD.
     pub gravity: [f32; 3],
     /// Наборы «Помощника выделения» прежнего вида — общие для всех моделей.
@@ -478,9 +482,10 @@ pub struct Settings {
     pub guide_forget: bool,
 }
 
-/// Что показывает «Дополнительное окно»: `Display` и переключатели, которые живут отдельно от него.
+/// С каким показом открывается 3D-окно прежнего вида: `Display` и переключатели, которые живут отдельно от него.
+/// «Параметры тени» сюда не входят, как и у PMX Editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SecondShow {
+pub struct OldStart {
     pub display: Display,
     pub bones: bool,
     pub bodies: bool,
@@ -545,6 +550,7 @@ impl Default for Settings {
             habits: Habits::default(),
             display: Display::default(),
             old_display: Display::classic(),
+            old_show: None,
             second_show: None,
             gravity: [0.0, -98.0, 0.0],
             guide_sets: Vec::new(),
@@ -571,7 +577,19 @@ impl Settings {
     /// Прочитать настройки. Испорченный или отсутствующий файл даёт обычные.
     pub fn load(path: &Path) -> Self {
         let mut found: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let second = found.second_show.as_mut().map(|s| (&mut s.display, 25.0));
+        if found.old_show.is_none() && found.old_display != Display::classic() {
+            found.old_show = Some(OldStart {
+                display: found.old_display,
+                bones: true,
+                bodies: false,
+                joints: false,
+                grid: found.show_grid,
+                edges: found.show_edges,
+                facing_only: false,
+                flat: false,
+            });
+        }
+        let second = [&mut found.old_show, &mut found.second_show].into_iter().flatten().map(|s| (&mut s.display, 25.0));
         for (show, usual) in [(&mut found.display, 30.0), (&mut found.old_display, 25.0)].into_iter().chain(second) {
             show.fov = if show.fov.is_finite() { show.fov.clamp(1.0, 180.0) } else { usual };
         }
@@ -644,7 +662,7 @@ mod tests {
             layout: Layout::Legacy,
             keys: [("Нож".to_owned(), "Ctrl+K".to_owned())].into(),
             toolbar: Some(vec!["Нож".to_owned(), String::new()]),
-            second_show: Some(SecondShow {
+            second_show: Some(OldStart {
                 display: Display { fov: 40.0, ..Display::classic() },
                 bones: true,
                 bodies: false,
@@ -669,6 +687,14 @@ mod tests {
         assert_eq!((old.language.as_str(), old.scale, old.autosave_minutes), ("en", 2.5, 5));
         std::fs::write(&path, "не json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
+        // Показ прежнего вида прежние сборки писали при каждой перемене: он становится стандартным.
+        std::fs::write(&path, r#"{"show_edges":false,"old_display":{"fov":40}}"#).unwrap();
+        let old = Settings::load(&path).old_show.unwrap();
+        assert_eq!((old.display.fov, old.edges, old.grid, old.bones), (40.0, false, true, true));
+        // А сам по себе он больше не пишется.
+        settings.old_display.fov = 50.0;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).old_show, None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

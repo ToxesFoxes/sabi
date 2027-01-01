@@ -196,6 +196,23 @@ pub(super) fn plane(pane: usize) -> Plane {
 }
 
 impl App {
+    /// То же у главного окна: прежний вид начинает с сохранённого показа, как PMX Editor с файла `_PmxView.vdt`.
+    pub(super) fn open_look(&mut self) {
+        self.enter_look();
+        if !self.legacy() {
+            (self.show_grid, self.show_edges) = (self.settings.show_grid, self.settings.show_edges);
+            return;
+        }
+        self.dim_light();
+        self.settings.old_display = crate::settings::Display::classic();
+        if let Some(saved) = self.settings.old_show.clone() {
+            self.put_show(saved);
+        } else if let Some(text) = self.shipped_look() {
+            self.put_look(&text);
+        }
+        self.place_sides();
+    }
+
     /// Перейти к камере и показу, с которых начинал выбранный вид программы.
     pub(super) fn enter_look(&mut self) {
         let legacy = self.legacy();
@@ -203,6 +220,7 @@ impl App {
         self.side_cameras = view::side_cameras();
         if legacy {
             self.place_sides();
+            (self.show_grid, self.show_edges) = (true, true);
         }
         (self.show_bones, self.show_bodies, self.show_joints) = (legacy, false, false);
         self.frame_model = !legacy && self.model.is_some();
@@ -1291,7 +1309,11 @@ impl App {
             faces: show.old.faces,
             uv: show.old.mode == OldMode::Uv,
             colored_wire: show.old.mode == OldMode::Wire,
-            no_toon: !show.old.shaded || show.old.toon == 0,
+            no_toon: show.old.toon == 0,
+            steep_toon: show.old.toon == 2,
+            shaded: !show.old.shaded,
+            flat: show.old.mode == OldMode::Flat,
+            fov: show.fov,
             no_sphere: !show.old.sphere,
             grid_behind: show.old.grid_behind,
             ambient: show.old.ambient,

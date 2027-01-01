@@ -4322,3 +4322,4 @@ Shift+: Выб кость = Shift+: Pick bone
 Сначала сохраните PMX: это нужно для записи текстуры. = Save the PMX first: it is needed to store the texture.
 {} не удалось загрузить.\n\n{} = Could not load {}.\n\n{}
 Нет вершины или материала. = There are no vertices or materials.
+Файлы настроек = Settings files

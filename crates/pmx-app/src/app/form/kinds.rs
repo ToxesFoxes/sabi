@@ -109,7 +109,7 @@ impl Colors {
 }
 
 /// Файл или папка в `_data` рядом с программой, как у PMX Editor.
-pub(super) fn beside(name: &str) -> Option<PathBuf> {
+pub(in crate::app) fn beside(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("_data").join(name))
 }
 

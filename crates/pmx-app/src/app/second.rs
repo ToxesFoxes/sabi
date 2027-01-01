@@ -5,7 +5,7 @@ use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, ti
 use super::select::SelectTool;
 use super::*;
 use crate::selection::Picked;
-use crate::settings::{Display, Habits, SecondShow};
+use crate::settings::{Display, Habits, OldStart};
 
 pub(super) const SIZE: egui::Vec2 = egui::vec2(800.0, 600.0);
 
@@ -271,9 +271,12 @@ impl App {
         }
     }
 
-    fn own_show(&self) -> SecondShow {
-        SecondShow {
-            display: *self.settings.show(),
+    /// Нынешний показ — таким его запоминает «Сохранить».
+    pub(super) fn own_show(&self) -> OldStart {
+        let mut display = *self.settings.show();
+        display.old.shadow = Default::default();
+        OldStart {
+            display,
             bones: self.show_bones,
             bodies: self.show_bodies,
             joints: self.show_joints,
@@ -284,9 +287,12 @@ impl App {
         }
     }
 
-    fn put_show(&mut self, saved: SecondShow) {
+    pub(super) fn put_show(&mut self, saved: OldStart) {
         let fov = saved.display.fov;
-        *self.settings.show_mut() = saved.display;
+        let show = self.settings.show_mut();
+        let shadow = show.old.shadow;
+        *show = saved.display;
+        show.old.shadow = shadow;
         (self.show_bones, self.show_bodies, self.show_joints) = (saved.bones, saved.bodies, saved.joints);
         (self.show_grid, self.show_edges) = (saved.grid, saved.edges);
         self.vertex_tools.facing_only = saved.facing_only;

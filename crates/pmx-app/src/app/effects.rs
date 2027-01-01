@@ -141,6 +141,8 @@ impl Fx {
 pub(super) struct Effects {
     shown: bool,
     pub on: bool,
+    /// Цвет света до включения эффектов, пока прежний вид рисует с ними.
+    lit: Option<[f32; 3]>,
     pub fx: Fx,
     /// Эффект сейчас собирается.
     building: bool,
@@ -216,6 +218,7 @@ impl App {
     pub(super) fn apply_fx(&mut self) {
         let path = self.effects.fx.path.clone();
         self.effects.problem = None;
+        self.dim_light();
         if path.as_ref().is_some_and(|p| !p.is_file()) {
             self.error = Some(t!("Файл эффекта не найден.").to_owned());
             self.effects.on = false;
@@ -257,6 +260,37 @@ impl App {
         }
         self.effects.list.push(Item::new(path, materials.map_or(Scope::Whole, Scope::Materials)));
         self.effects.on = true;
+    }
+
+    /// Обычный цвет света прежнего вида: с эффектами PMX Editor светит ярче.
+    pub(super) fn usual_light(&self) -> [f32; 3] {
+        if self.effects.lit.is_some() { [154.0 / 255.0; 3] } else { crate::settings::Display::classic().light_color }
+    }
+
+    /// Эффекты выключены: свет снова обычный.
+    pub(super) fn dim_light(&mut self) {
+        if self.effects.lit.take().is_some() {
+            self.settings.show_mut().light_color = self.usual_light();
+        }
+    }
+
+    /// Включение эффектов и их выключение каждый раз ставят свету его обычный цвет.
+    pub(super) fn light_effects(&mut self, ctx: &egui::Context) {
+        if !self.effects.on {
+            self.dim_light();
+        } else if self.effects.lit.is_none() {
+            self.effects.lit = Some(self.settings.show().light_color);
+            self.settings.show_mut().light_color = self.usual_light();
+            ctx.request_repaint();
+        }
+    }
+
+    /// Эффект не собрался: для PMX Editor он и не включался, и цвет света прежний.
+    pub(super) fn refuse_effects(&mut self) {
+        self.effects.on = false;
+        if let Some(before) = self.effects.lit.take() {
+            self.settings.show_mut().light_color = before;
+        }
     }
 
     pub(super) fn effects_on(&self) -> bool {
@@ -538,6 +572,7 @@ impl App {
         let compiler = Compiler::shared().map_err(Failure::Problem)?;
         let ctx = ctx.clone();
         let wake: pmx_effect::Wake = std::sync::Arc::new(move || ctx.request_repaint());
+        let mut again = false;
         for item in self.effects.list.iter_mut().filter(|i| i.on) {
             // Большие эффекты собираются в стороне: до готовности рисует прежний.
             let watch = !legacy || self.effects.fx.watch;
@@ -545,10 +580,14 @@ impl App {
                 item.old = compiler.refresh(&item.path);
             }
             if (item.loaded.is_none() || item.old) && compiler.ready(&item.path, &wake) {
-                item.old = false;
+                again |= std::mem::take(&mut item.old);
                 item.loaded = Some(engine.load(&item.path));
             }
             self.effects.building |= item.loaded.is_none();
+        }
+        if again && legacy {
+            // PMX Editor при этом выключает эффекты и включает снова.
+            self.dim_light();
         }
         Ok(())
     }

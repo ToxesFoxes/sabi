@@ -53,7 +53,6 @@ impl App {
         self.dialogs.display = open;
         if next != *self.settings.show() {
             *self.settings.show_mut() = next;
-            self.store_settings();
         }
         if let Some(wish) = wish {
             self.display_menu(wish, ctx);
@@ -134,7 +133,6 @@ impl App {
         self.form.look.shadow = open;
         if next != self.settings.show().old.shadow {
             self.settings.show_mut().old.shadow = next;
-            self.store_settings();
         }
     }
 
@@ -145,7 +143,6 @@ impl App {
         (self.show_grid, self.show_edges) = (true, true);
         self.vertex_tools.facing_only = false;
         self.camera.set_flat_classic(false, self.settings.show().fov);
-        self.store_settings();
     }
 
     /// Открытая страница окна «Параметры отображения».
@@ -154,23 +151,19 @@ impl App {
     }
 
     fn display_menu(&mut self, wish: usize, ctx: &egui::Context) {
-        let dialog = || sabi_ui::files::FileDialog::new().add_filter(t!("Параметры отображения"), &["json"]);
+        let dialog = || {
+            let dialog = sabi_ui::files::FileDialog::new().add_filter(t!("Файлы настроек"), &["vdt"]).add_filter(t!("Все файлы"), &["*"]);
+            self.look_folder().map_or(dialog.clone(), |folder| dialog.set_directory(folder))
+        };
         match wish {
             0 => {
-                let Some(path) = dialog().pick_file() else { return };
-                match std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Display>(&bytes).ok()) {
-                    Some(show) => {
-                        *self.settings.show_mut() = show;
-                        self.store_settings();
-                    }
-                    None => self.error = Some(t!("Не удалось прочитать.").to_owned()),
+                if let Some(path) = dialog().pick_file() {
+                    self.open_look_file(&path);
                 }
             }
             1 => {
-                let Some(path) = dialog().set_file_name("view.json").save_file() else { return };
-                let written = serde_json::to_vec_pretty(self.settings.show()).map_err(std::io::Error::other);
-                if let Err(e) = written.and_then(|bytes| std::fs::write(path, bytes)) {
-                    self.error = Some(e.to_string());
+                if let Some(path) = dialog().save_file() {
+                    self.write_look(&path, &self.look_text());
                 }
             }
             2 => self.confirm(t!("Перезаписать стандартные настройки?"), ctx, |a, _| {
@@ -182,6 +175,13 @@ impl App {
             }),
             4 => self.reset_look(),
             _ => self.toggle_mipmaps(),
+        }
+    }
+
+    /// «Открыть»: файл `.vdt` этой программы или PMX Editor.
+    pub fn open_look_file(&mut self, path: &Path) {
+        if !std::fs::read_to_string(path).is_ok_and(|text| self.put_look(&text)) {
+            self.error = Some(t!("Не удалось прочитать.").to_owned());
         }
     }
 
@@ -197,7 +197,7 @@ impl App {
         f.paint(t!("Цвет света"), 70.0, 94.0, 41.0, 25.0, &mut d.light_color);
         if f.press(141.0, 102.0, 79.0, 23.0, t!("Сброс")) {
             let usual = Display::classic();
-            (d.light, d.light_color) = (usual.light, usual.light_color);
+            (d.light, d.light_color) = (usual.light, self.usual_light());
         }
         f.group(12.0, 127.0, 208.0, 95.0, t!("Направление освещения"));
         for (n, (axis, y)) in [("X", 146.0), ("Y", 169.0), ("Z", 194.0)].into_iter().enumerate() {

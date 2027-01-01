@@ -254,6 +254,8 @@ impl App {
         let mut child = App::blank(self.gpu.clone(), Launch::default(), self.settings.clone());
         child.settings.recent.clear();
         child.settings.layout = crate::settings::Layout::Legacy;
+        // Показ у этих окон свой, не от главного.
+        child.settings.old_display = crate::settings::Display::classic();
         child.enter_look();
         child.view.tool = SelectTool::Rect;
         child.show_bones = false;

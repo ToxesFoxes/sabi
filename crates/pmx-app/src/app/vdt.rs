@@ -6,6 +6,8 @@ use crate::settings::{Display, OldMode};
 /// Папка таких файлов рядом с настройками и файл окна «Трансформации» в ней.
 const FOLDER: &str = "ViewSetting";
 const TRANSFORM_FILE: &str = "_TransView.vdt";
+/// Стандартные параметры главного 3D-окна в папке самого PMX Editor.
+const MAIN_FILE: &str = "_PmxView.vdt";
 
 /// Сглаживание: в одну точку на пиксель, в две, в четыре и так далее.
 const SAMPLINGS: [&str; 5] = ["None", "TwoSamples", "FourSamples", "EightSamples", "SixteenSamples"];
@@ -100,8 +102,21 @@ impl App {
                 let text = self.look_text();
                 self.write_look(&path, &text);
             }
-            None => self.store_settings(),
+            None => {
+                self.settings.old_show = Some(self.own_show());
+                self.store_settings();
+            }
         }
+    }
+
+    /// Файл, с которым PMX Editor открывает главное окно, если его положили в `_data/ViewSetting` рядом с программой.
+    pub(super) fn shipped_look(&self) -> Option<String> {
+        std::fs::read_to_string(form::kinds::beside(FOLDER)?.join(MAIN_FILE)).ok()
+    }
+
+    /// Папка файлов с параметрами отображения, если она уже есть.
+    pub(super) fn look_folder(&self) -> Option<PathBuf> {
+        self.data_folder.as_ref().map(|folder| folder.join(FOLDER)).filter(|folder| folder.is_dir())
     }
 
     pub(super) fn write_look(&mut self, path: &Path, text: &str) {
