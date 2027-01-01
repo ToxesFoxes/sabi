@@ -1185,6 +1185,7 @@ impl eframe::App for App {
         self.layout_window(&ctx);
         self.keep_layouts(&ctx);
         self.port_ui(&ctx);
+        self.readme_ui(&ctx);
         self.unsaved_dialog(&ctx);
         self.messages_ui(&ctx);
         self.hold_window(&ctx);

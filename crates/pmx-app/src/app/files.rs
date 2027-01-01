@@ -493,7 +493,9 @@ impl App {
         let path = self.loading.take().map(|l| l.path).unwrap_or_default();
         match outcome {
             Ok(Outcome::Model(loaded)) => {
+                let readme = form::readme::named(&loaded.pmx, &loaded.path);
                 self.install(*loaded);
+                self.show_readme(readme);
                 self.look_for_spare_copy();
                 // Возвращённая новая модель: после её сохранения копия больше не нужна.
                 if self.spare_copy_path().is_some_and(|copy| copy == path) {

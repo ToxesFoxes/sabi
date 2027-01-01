@@ -62,6 +62,7 @@ impl App {
                     || self.names.open
                     || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
+                    || self.form.readme.waits()
                     || self.plugin_asks()
                     || self.form.frames.picture.open
                     || self.effects.fx.before.is_some()
@@ -88,6 +89,12 @@ impl App {
     pub(super) fn alarm(&mut self, text: impl Into<String>) {
         let then = Some(Then::Yes(Box::new(|_: &mut App, _: &egui::Context| {})));
         self.post(Message { title: t!("Ошибка"), text: text.into(), yes: "OK", no: None, then, typed: None, fresh: true });
+    }
+
+    /// То же с заголовком «Подтверждение»: спрашивать не о чем.
+    pub(super) fn nothing_to_ask(&mut self, text: impl Into<String>) {
+        let title = t!("Подтверждение");
+        self.post(Message { title, text: text.into(), yes: "OK", no: None, then: None, typed: None, fresh: true });
     }
 
     /// То же с заголовком «Отчёт».

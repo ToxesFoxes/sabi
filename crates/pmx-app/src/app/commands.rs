@@ -182,7 +182,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::Edit, P::Core, "Удалить выбранное", "Строки списка, а в 3D-виде — выбранные вершины или грани", "Delete", when::model, |a, _| a.remove_selected()),
     c(M::Edit, P::Exchange, "Копировать строки", "Строки списка — текстом CSV, тем же, что у оригинального редактора: его можно вставить туда, в таблицу или в другую модель", "", App::can_copy_rows, |a, x| a.copy_rows_to_clipboard(x)).below(),
     c(M::Edit, P::Exchange, "Вставить строки", "Строки CSV из буфера обмена — в список текущей вкладки: одноимённые объекты заменяются, новые встают в конец", "", |a| a.model.is_some() && (a.tab.list().is_some() || a.tab == Tab::Vertices), |_, x| x.send_viewport_cmd(egui::ViewportCommand::RequestPaste)),
-    c(M::Edit, P::Core, "Теги модели…", "Данные вида <имя>…</имя> в комментарии и заметках материалов", "", when::model, |a, _| a.open_tags()).below(),
+    c(M::Edit, P::Core, "Теги модели…", "Данные вида <имя>…</имя> в комментарии и заметках материалов", "", when::model, |a, _| a.open_tags()).switch(|a| a.legacy() && a.tag_rows.is_some()).below(),
     c(M::Edit, P::Core, "Настройки…", "Язык, тема, масштаб, запасные копии, части программы", "Ctrl+Comma", when::always, |a, _| a.windows.settings = true).below(),
     c(M::Edit, P::Core, "Настройка интерфейса…", "Вид как в старом PMX Editor или новый, кнопки, клавиши, поведение мыши", "", when::always, |a, _| a.customize.open = true),
 
@@ -958,6 +958,10 @@ impl App {
     }
 
     fn open_tags(&mut self) {
+        // В прежнем виде пункт меню и закрывает окно.
+        if self.legacy() && self.tag_rows.take().is_some() {
+            return;
+        }
         let Some(model) = &self.model else { return };
         self.tag_rows = Some(tags::list(&model.doc.pmx().info.comment_en));
     }

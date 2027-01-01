@@ -441,6 +441,9 @@ impl App {
     }
 
     fn take_read(&mut self, ask: &Import, found: Vec<(PathBuf, Pmx)>) {
+        // Добавляют все файлы, а открывают и берут вершины только из первого.
+        let taken = if ask.way == Way::Add { found.len() } else { 1 };
+        self.show_readme(found.iter().take(taken).flat_map(|(path, p)| readme::named(p, path)).collect());
         match ask.way {
             Way::New => {
                 let Some((path, p)) = found.into_iter().next() else { return };

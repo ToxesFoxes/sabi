@@ -5524,6 +5524,7 @@ fn legacy_little_windows_change_names_tags_and_uv() {
     harness.run();
     press(&mut harness, Role::Button, "Добавить теги");
     shot(&mut harness, "теги");
+    press(&mut harness, Role::Button, "OK");
     assert!(pmx(&harness).info.comment_en.contains("<readme>readme.txt</readme>"));
     run(&mut harness, "Закрыть дополнительные окна");
     harness.run();
