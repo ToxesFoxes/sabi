@@ -166,7 +166,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c(M::File, P::Core, "Сохранить как…", "Записать модель в другой файл", "Ctrl+Shift+S", when::model, |a, _| { a.save_as_dialog(); }),
     c(M::File, P::Core, "Ещё одно окно программы", "Запустить программу ещё раз: удобно переносить строки между двумя моделями", "", when::always, |a, _| a.open_copy(None)).below(),
     c(M::File, P::Exchange, "Добавить модель…", "Добавить в открытую модель всё содержимое другой: одежду, причёску, аксессуар", "", when::model, |a, _| a.append_dialog()).below(),
-    c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.import_csv(path) }),
+    c(M::File, P::Exchange, "Импорт из CSV…", "Применить файл CSV к открытой модели: одноимённые объекты заменяются, новые добавляются", "", when::model, |a, _| if let Some(path) = a.csv_dialog().pick_file() { a.load_csv(vec![path]) }),
     c(M::File, P::Exchange, "Экспорт в CSV…", "Вся модель текстом CSV, как в оригинальном редакторе", "", when::model, |a, _| if let Some(path) = a.save_csv_dialog("model.csv") { a.export_csv(path); }).below(),
     c(M::File, P::Exchange, "Экспорт в OBJ…", "Сетка и материалы для Blender и других программ", "", when::model, |a, _| a.export_dialog("obj")),
     c(M::File, P::Exchange, "Экспорт в X…", "Аксессуар MMD: сетка в десять раз мельче модели, как принято у аксессуаров", "", when::model, |a, _| a.export_dialog("x")),

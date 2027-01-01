@@ -108,7 +108,7 @@ pub(super) fn widen(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &m
 }
 
 /// Окошко «Состояние» с одной строкой, пока идёт долгая работа.
-pub(super) fn status(ctx: &egui::Context, text: &str, width: f32) {
+pub(in crate::app) fn status(ctx: &egui::Context, text: &str, width: f32) {
     let mut open = true;
     tool(ctx, t!("Состояние"), vec2(width, 56.0), &mut open, |f| f.label(59.0, 28.0, width - 60.0, text));
 }

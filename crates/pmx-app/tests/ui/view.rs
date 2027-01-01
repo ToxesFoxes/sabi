@@ -258,13 +258,14 @@ fn face_commands_of_the_old_menu_use_and_keep_the_chosen_faces() {
     harness.state_mut().pick_vertices([0, 1, 2]);
     run(&mut harness, "Оторвать грани");
     harness.run();
-    let corners: std::collections::BTreeSet<usize> = pmx(&harness).faces[..3].iter().map(|v| *v as usize).collect();
-    assert_eq!(harness.state().selected_vertices(), corners.into_iter().collect::<Vec<_>>());
+    // Выбранное осталось на своих вершинах, сосед отошёл, а щель закрыли шесть граней.
+    assert_eq!(harness.state().selected_vertices(), [0, 1, 2]);
     assert_eq!(harness.state().chosen_faces(), [0]);
-    // Оторванные грани больше не соседи.
+    let p = pmx(&harness);
+    assert_eq!((p.vertices.len(), p.faces.len() / 3, p.materials[0].index_count), (7, 8, 21));
+    assert_eq!(p.faces[..3], [0, 2, 1]);
+    assert!(p.faces[21..].iter().all(|v| *v > 2), "у соседа свои вершины");
     menu(&mut harness, "3D: Правка", "Выбрать всё");
-    run(&mut harness, "Повернуть диагональ");
-    failed(&mut harness, "Полигоны не являются смежными.");
 
     run(&mut harness, "Удалить повторы среди выбранных");
     agree(&mut harness, "Удалить повторяющиеся грани?");

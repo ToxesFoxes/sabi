@@ -260,8 +260,17 @@ impl App {
         if self.legacy() && !self.plugins_for("import", &path).is_empty() {
             return self.open_by_plugin(path);
         }
+        // Служебному снимку отвечать некому.
+        if self.legacy() && self.screenshot.is_none() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x")) {
+            return self.ask_size(path);
+        }
+        self.start_loading(path, None, ctx);
+    }
+
+    /// Читать файл в фоне; `size` — размер, который выбрали для .x.
+    pub(super) fn start_loading(&mut self, path: PathBuf, size: Option<loader::Size>, ctx: &egui::Context) {
         self.touch(&path);
-        self.loading = Some(loader::start(path, self.prepare_options(), self.legacy(), ctx.clone()));
+        self.loading = Some(loader::start(path, self.prepare_options(), self.legacy(), size, ctx.clone()));
     }
 
     /// Выполнить действие, предварительно спросив про несохранённые изменения.
@@ -486,6 +495,11 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Применить файлы CSV, показав окошко, что программа занята.
+    pub(super) fn load_csv(&mut self, paths: Vec<PathBuf>) {
+        self.busily(t!("Выполняется"), move |app| paths.into_iter().for_each(|path| app.import_csv(path)));
     }
 
     /// Применить файл CSV к открытой модели: одноимённое заменяется, новое добавляется.

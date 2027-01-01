@@ -295,9 +295,9 @@ fn recounting_morphs_shows_its_progress_and_can_be_cancelled() {
     harness.run();
     press_now(&mut harness, "OK");
     harness.run_steps(2);
-    assert!(harness.query_by_role_and_label(Role::Button, "Отмена").is_some());
+    assert!(harness.query_by_role_and_label(Role::Button, "Cancel").is_some());
     shot(&mut harness, "трансформации-прогресс");
-    press_now(&mut harness, "Отмена");
+    press_now(&mut harness, "Cancel");
     // Пока спрашивают, готовая модель ждёт ответа.
     assert_eq!(harness.state().transform().unwrap().asked(), Some("Отменить?"));
     press_now(&mut harness, "Да");

@@ -80,6 +80,15 @@ impl Default for Little {
     }
 }
 
+impl Little {
+    /// Окно имён старый редактор каждый раз создавал заново.
+    fn forget_names(&mut self) {
+        (self.list, self.in_order, self.swap, self.set_english) = (List::Bones, false, Swap::Japanese, false);
+        (self.copy_name, self.standard, self.changed) = (true, true, false);
+        self.text.clear();
+    }
+}
+
 const LISTS: [(List, &str, f32, f32); 7] = [
     (List::Materials, "Мат.", 23.0, 137.0),
     (List::Bones, "Кости", 76.0, 137.0),
@@ -184,7 +193,7 @@ impl App {
 
     fn old_names(&mut self, ctx: &egui::Context) {
         if !self.names.open {
-            self.form.little.changed = false;
+            self.form.little.forget_names();
             return;
         }
         let Some(model) = &self.model else { return };
@@ -465,6 +474,7 @@ impl App {
 
     fn old_copy_uv(&mut self, ctx: &egui::Context) {
         if !self.dialogs.copy_uv {
+            (self.form.little.from, self.form.little.to) = (0, 1);
             return;
         }
         let s = &mut self.form.little;
@@ -478,7 +488,7 @@ impl App {
             }
             f.label(119.0, 18.0, 17.0, ">>");
             done = f.press(116.0, 49.0, 60.0, 23.0, "OK");
-            cancel = f.press(182.0, 49.0, 60.0, 23.0, t!("Отмена"));
+            cancel = f.press(182.0, 49.0, 60.0, 23.0, "Cancel");
         });
         self.dialogs.copy_uv = open && !done && !cancel;
         if done {

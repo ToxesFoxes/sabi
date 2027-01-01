@@ -28,6 +28,14 @@ pub(super) struct Message {
     fresh: bool,
 }
 
+/// Долгая работа, которая ждёт, пока появится окошко о ней.
+pub(super) struct Busy {
+    text: &'static str,
+    /// Сколько кадров окошко уже видно.
+    frames: u8,
+    then: Box<dyn FnOnce(&mut App)>,
+}
+
 impl Message {
     pub fn text(&self) -> &str {
         &self.text
@@ -54,6 +62,7 @@ impl App {
     /// Программа ждёт ответа: клавиши и щелчки остальных окон не действуют.
     pub(super) fn waits_answer(&self) -> bool {
         self.sculpt.is_some()
+            || self.busy.is_some()
             || self.legacy()
                 && (self.classic.archive_open
                     || !self.messages.is_empty()
@@ -62,6 +71,7 @@ impl App {
                     || self.question.is_some()
                     || self.form.mirror.open
                     || self.names.open
+                    || self.dialogs.copy_uv
                     || self.stage.as_ref().is_some_and(|s| s.shown && s.recount.is_some())
                     || self.port.asks()
                     || self.form.readme.waits()
@@ -197,7 +207,34 @@ impl App {
         self.post(Message { title, text: entry.note.clone(), yes: "OK", no, then: Some(then), typed: Some(entry), fresh: true });
     }
 
+    /// Долгая правка: прежний вид сначала показывает окошко «Состояние» с этой надписью.
+    pub(super) fn busily(&mut self, text: &'static str, then: impl FnOnce(&mut App) + 'static) {
+        if !self.legacy() {
+            return then(self);
+        }
+        self.busy = Some(Busy { text, frames: 0, then: Box::new(then) });
+    }
+
+    /// Чем занята программа: надпись окошка «Состояние», если оно на экране.
+    pub fn busy_with(&self) -> Option<&str> {
+        self.busy.as_ref().map(|b| b.text)
+    }
+
+    fn busy_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut busy) = self.busy.take() else { return };
+        ctx.set_cursor_icon(egui::CursorIcon::Wait);
+        super::form::status(ctx, busy.text, 155.0);
+        ctx.request_repaint();
+        // Отдельному окну Windows нужен лишний кадр, чтобы появиться.
+        busy.frames += 1;
+        if busy.frames > 2 {
+            return (busy.then)(self);
+        }
+        self.busy = Some(busy);
+    }
+
     pub(super) fn messages_ui(&mut self, ctx: &egui::Context) {
+        self.busy_ui(ctx);
         // Ошибка в прежнем виде — тоже окошко: строки состояния у PMX Editor не было.
         if self.legacy()
             && self.screenshot.is_none()
@@ -227,6 +264,9 @@ impl App {
             Some(Then::Yes(then)) if answer => then(self, ctx),
             Some(Then::Any(then)) => then(self, answer),
             _ => {}
+        }
+        if self.busy.is_some() {
+            ctx.request_repaint();
         }
     }
 }

@@ -118,7 +118,9 @@ impl App {
             if let Some(v) = f.num_as(t!("Порог морфа"), 119.0, 168.0, 59.0, s.typed.clone()) {
                 (s.limit, s.typed) = (v.max(0.0), format!("{}", v.max(0.0)));
             }
-            recount |= f.press(26.0, 160.0, 75.0, 23.0, t!("Обновить"));
+            // По-русски старый редактор назвал эту кнопку «Отразить».
+            let again = if crate::i18n::is_russian() { "Отразить" } else { t!("Обновить") };
+            recount |= f.press(26.0, 160.0, 75.0, 23.0, again);
             if let Some(v) = f.track(t!("Проверка морфа"), (22.0, 194.0, 160.0, 22.0), s.value * 100.0, (0.0, 100.0)) {
                 (s.value, redraw) = (v.round() / 100.0, true);
             }

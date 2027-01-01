@@ -1095,8 +1095,9 @@ impl App {
 
     fn anchors_from_weights(&mut self, ctx: &egui::Context) {
         let Some(model) = &self.model else { return };
-        let made = volumes::from_weights(model.doc.pmx());
-        if made.is_empty() {
+        // Прежний вид сначала спрашивает, а считает под окошком «Состояние».
+        let made = (!self.legacy()).then(|| volumes::from_weights(model.doc.pmx()));
+        if made.as_ref().is_some_and(|made| made.is_empty()) {
             return self.result(t!("В модели нет весов, по которым можно сделать анкеры."));
         }
         let mut text = t!("Будут сделаны анкеры вокруг вершин каждой кости по нынешним весам. Продолжить?").to_owned();
@@ -1104,9 +1105,16 @@ impl App {
             text = format!("{text}\n\n{}", t!("Нынешние анкеры будут удалены."));
         }
         self.confirm(text, ctx, move |app, _| {
-            app.edit_list("Анкеры по весам", |list, _| *list = made);
-            app.choose_points([]);
-            app.anchors.node = Some(Node::Root);
+            app.busily(t!("Отправка"), move |app| {
+                let Some(model) = &app.model else { return };
+                let made = made.unwrap_or_else(|| volumes::from_weights(model.doc.pmx()));
+                if made.is_empty() {
+                    return app.result(t!("В модели нет весов, по которым можно сделать анкеры."));
+                }
+                app.edit_list("Анкеры по весам", |list, _| *list = made);
+                app.choose_points([]);
+                app.anchors.node = Some(Node::Root);
+            });
         });
     }
 

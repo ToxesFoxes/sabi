@@ -34,6 +34,7 @@ mod soft;
 pub(super) mod stage;
 pub(super) mod texture;
 mod tool;
+pub(in crate::app) use tool::status;
 mod weigh;
 
 pub(super) use anchors::Place;

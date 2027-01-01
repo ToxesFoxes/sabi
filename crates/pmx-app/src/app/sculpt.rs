@@ -4,6 +4,7 @@
 
 use pmx_doc::morphs::shape;
 
+use super::form::entry::{ENTRY, Entry};
 use super::legacy::{Face, SUBMENU, edge, flat_button, menu_row, split, strip, titled, word};
 use super::select::SelectTool;
 use super::*;
@@ -107,8 +108,8 @@ const MENU: &[(&str, &[Item])] = &[
             Line,
             Own("Выбрать изменённые вершины|S", "Ctrl+E", Act::ChooseEdited),
             Line,
-            Own("Сбросить выбранные изменённые вершины|L", "Ctrl+L", Act::ResetChosen),
-            Own("Сбросить все изменённые вершины|I", "Ctrl+I", Act::ResetAll),
+            Own("Инициализировать выбр. изм. верш.|L", "Ctrl+L", Act::ResetChosen),
+            Own("Инициализировать изменённые вершины|I", "Ctrl+I", Act::ResetAll),
         ],
     ),
     (
@@ -546,12 +547,17 @@ impl App {
                             let own: std::collections::HashSet<usize> = s.left.selected_vertices().into_iter().collect();
                             from.retain(|v| own.contains(v));
                         }
-                        if let (Some(base), Some(left)) = (s.base(app), &mut s.left.model)
-                            && !from.is_empty()
-                        {
-                            left.doc.edit("Отразить изменения", Sections::VERTICES, |p| shape::mirror(base, p, &from));
-                        }
                         app.sculpt = Some(s);
+                        if from.is_empty() {
+                            return;
+                        }
+                        app.busily(t!("Отправка"), move |app| {
+                            let Some(mut s) = app.sculpt.take() else { return };
+                            if let (Some(base), Some(left)) = (s.base(app), &mut s.left.model) {
+                                left.doc.edit("Отразить изменения", Sections::VERTICES, |p| shape::mirror(base, p, &from));
+                            }
+                            app.sculpt = Some(s);
+                        });
                     },
                 );
             }
@@ -659,15 +665,15 @@ impl App {
 
     /// Файлы, брошенные в редактор: каждый становится морфом.
     pub fn sculpt_files(&mut self, paths: Vec<PathBuf>) {
-        let ends = |p: &PathBuf| p.extension().is_some_and(|e| ["pmx", "pmd", "x"].iter().any(|own| e.eq_ignore_ascii_case(own)));
-        let paths: Vec<PathBuf> = paths.into_iter().filter(ends).collect();
-        if paths.is_empty() || self.sculpt.as_ref().is_none_or(|s| s.morph.is_some()) {
+        if !paths.iter().any(|p| brings_morph(p)) || self.sculpt.as_ref().is_none_or(|s| s.morph.is_some()) {
             return;
         }
         self.choose(t!("Создать морфы из этих файлов?"), move |app, yes| {
             if yes {
-                app.enter(t!("Размер модели"), "1.0".to_owned(), move |app, typed| {
-                    let size = typed.trim().replace(',', ".").parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+                let entry = Entry { note: String::new(), wide: ENTRY, text: "1.0".to_owned() };
+                // Отказ от размера старый редактор понимает как «размер 1».
+                app.type_in(t!("Размер модели"), entry, move |app, typed| {
+                    let size = typed.and_then(|text| super::old_menu::number(&text)).filter(|v| *v > 0.0).unwrap_or(1.0);
                     app.sculpt_import(&paths, size);
                 });
             }
@@ -678,9 +684,10 @@ impl App {
         let Some(s) = &self.sculpt else { return };
         let (limit, panel) = (s.limit, PANELS[s.panel.min(3)]);
         let Some(model) = &mut self.model else { return };
-        let mut made = Vec::new();
-        for path in paths {
+        let (mut made, mut read) = (Vec::new(), 0);
+        for path in paths.iter().filter(|p| brings_morph(p)) {
             let Ok(mut opened) = mmd_format::open_model(path) else { continue };
+            read += 1;
             // Чтение .x уже увеличивает его вдесятеро, а старый редактор брал размер как есть.
             let grown = if opened.format == ModelFormat::X { mmd_format::xfile::ACCESSORY_SCALE } else { 1.0 };
             if size != grown {
@@ -692,6 +699,11 @@ impl App {
                 made.push(pmx::Morph { name, name_en: String::new(), panel, offsets });
             }
         }
+        // Непонятый файл старый редактор пропускал, только если меняли размер.
+        if read < paths.len() && size == 1.0 {
+            self.alarm(t!("Не удалось создать морф."));
+            return self.ask_for_more();
+        }
         let count = made.len();
         if count > 0 {
             let last = model.doc.edit("Морфы из файлов", List::Morphs.sections(), |p| {
@@ -699,8 +711,14 @@ impl App {
             });
             self.morphs_made(last);
         }
-        self.warn(t!("Создано морфов: {}", count), |app, _| app.ask_for_more());
+        self.nothing_to_ask(t!("{}Создан для каждого морфа.", count));
+        self.ask_for_more();
     }
+}
+
+/// Файл, форма которого может стать морфом.
+fn brings_morph(path: &Path) -> bool {
+    path.extension().is_some_and(|e| ["pmx", "pmd", "x"].iter().any(|own| e.eq_ignore_ascii_case(own)))
 }
 
 /// Два вида и граница между ними.

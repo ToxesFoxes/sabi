@@ -486,3 +486,135 @@ fn the_material_morph_editor_holds_the_rest_of_the_program() {
     let MorphOffsets::Material(rows) = &pmx(h).morphs[0].offsets else { panic!() };
     assert_eq!((rows[0].op, rows[0].diffuse), (MaterialOp::Add, [0.0; 4]));
 }
+
+fn off(h: &Harness<'_, App>, role: Role, name: &str) -> bool {
+    h.get_by_role_and_label(role, name).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_import_and_export_windows_open_the_fields_of_pmx_editor() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("окна-импорта");
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().import_files(vec![fixture.path.clone()], false);
+    h.run();
+    press(h, Role::RadioButton, "Добавить");
+    let checks = ["Автоименование костей", "Выравнивание костей"];
+    assert!(checks.iter().all(|c| !off(h, Role::CheckBox, c)), "кости выравнивают у любых файлов, не только .x");
+    assert!(!off(h, Role::RadioButton, "10 раз"));
+    shot(h, "импорт-добавить");
+    press(h, Role::RadioButton, "Поз. Верш/Норм");
+    assert!(checks.iter().all(|c| off(h, Role::CheckBox, c)) && off(h, Role::RadioButton, "10 раз"));
+    press(h, Role::Button, "Отмена");
+
+    h.state_mut().export_file(fixture.dir.join("другой.pmx"));
+    h.run();
+    for name in ["Выбрать", "10х", "1／10х"] {
+        assert!(h.query_by_role_and_label(Role::RadioButton, name).is_some(), "{name}");
+    }
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Грань").is_some());
+    shot(h, "экспорт-окно");
+    press(h, Role::Button, "Cancel");
+}
+
+#[test]
+fn opening_an_x_file_asks_for_its_size() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("размер-x", |p| p.materials[0].edge_size = 1.0);
+    let mut harness = open(&fixture.path, "info");
+    let x = fixture.dir.join("ящик.x");
+    assert!(harness.state_mut().export(x.clone()));
+    let tall = |h: &Harness<'_, App>| pmx(h).vertices.iter().map(|v| v.position[1]).fold(0.0, f32::max);
+    let was = tall(&harness);
+    legacy(&mut harness);
+    let h = &mut harness;
+    let take = |h: &mut Harness<'_, App>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().open(x.clone(), &ctx);
+        h.run();
+        assert!(off(h, Role::RadioButton, "Новый") && off(h, Role::RadioButton, "Добавить"));
+        assert!(
+            h.get_by_role_and_label(Role::RadioButton, "10 раз").accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+        );
+    };
+    let wait = |h: &mut Harness<'_, App>| {
+        for _ in 0..500 {
+            h.step();
+            if !h.state().is_loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run();
+    };
+    take(h);
+    shot(h, "размер-x");
+    press_now(h, "OK");
+    wait(h);
+    assert!((tall(h) - was).abs() < 1e-3, "десять раз — то же, что в файле на диске до записи: {}", tall(h));
+    assert!(pmx(h).materials.iter().all(|m| m.edge_size == 10.0), "без галочки контур растёт");
+    take(h);
+    press_now(h, "Отмена");
+    wait(h);
+    assert!((tall(h) - was / 10.0).abs() < 1e-3, "отказ — размер 1: {}", tall(h));
+}
+
+#[test]
+fn small_windows_forget_their_state_and_hold_the_program() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("мелкие-заново", |p| p.materials[1].index_count = 3);
+    let mut harness = open(&fixture.path, "materials");
+    legacy(&mut harness);
+    let h = &mut harness;
+    run(h, "Имена…");
+    press(h, Role::RadioButton, "Мат.");
+    run(h, "Закрыть дополнительные окна");
+    run(h, "Имена…");
+    shot(h, "имена-заново");
+    let chosen = |h: &Harness<'_, App>, name: &str| {
+        h.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+    };
+    assert!(chosen(h, "Кости") && !chosen(h, "Мат."));
+}
+
+#[test]
+fn a_long_edit_shows_the_state_window_first() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("состояние", |p| {
+        let near = p.vertices[0].clone();
+        p.vertices.push(near);
+    });
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    h.state_mut().pick_vertices(0..5);
+    run(h, "Слить близкие вершины…");
+    press_now(h, "OK");
+    let mut seen = false;
+    for _ in 0..3 {
+        if h.state().busy_with() == Some("Обработка") && !seen {
+            seen = true;
+            assert_eq!(pmx(h).vertices.len(), 5, "пока окошко показывают, правки ещё нет");
+            h.step();
+            shot(h, "состояние");
+        }
+        h.step();
+    }
+    h.run();
+    assert!(seen);
+    assert_eq!((h.state().busy_with(), pmx(h).vertices.len()), (None, 4));
+}
+
+#[test]
+fn old_texts_of_questions_and_buttons_are_back() {
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::with("тексты", |p| p.display_frames[1].items.clear());
+    let mut harness = open(&fixture.path, "info");
+    legacy(&mut harness);
+    let h = &mut harness;
+    edit_row(h, "Морфы", "Нормализовать");
+    answer(h, "Нормализовать рамку «表情»? (Только морфы вершин)", "Да");
+    answer(h, "Лишних записей: 0, недостающих: 1 было исправлено.", "OK");
+}

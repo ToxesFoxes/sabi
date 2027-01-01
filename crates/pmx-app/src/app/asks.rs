@@ -202,13 +202,16 @@ impl App {
                     });
                 }
             },
-            Ask::MorphFrame => self.confirm(t!("Привести в порядок рамку «表情»?"), ctx, |a, _| {
-                let (extra, missing) = a.edit("Морфы без рамки в «表情»", Sections::FRAMES, classic::tidy_morph_frame).unwrap_or((0, 0));
-                a.result(match (extra, missing) {
-                    (0, 0) => t!("Исправлять нечего.").to_owned(),
-                    _ => t!("Лишних записей убрано: {}, недостающих добавлено: {}.", extra, missing),
-                });
-            }),
+            Ask::MorphFrame => {
+                self.confirm(t!("Нормализовать рамку «表情»? (Только морфы вершин)"), ctx, |a, _| {
+                    let (extra, missing) =
+                        a.edit("Морфы без рамки в «表情»", Sections::FRAMES, classic::tidy_morph_frame).unwrap_or((0, 0));
+                    a.result(match (extra, missing) {
+                        (0, 0) => t!("Исправлять нечего.").to_owned(),
+                        _ => t!("Лишних записей: {}, недостающих: {} было исправлено.", extra, missing),
+                    });
+                })
+            }
             Ask::ClearUndo => {
                 let question = t!("Очистить буфер отмены?\n※ Сделанное до сих пор нельзя будет ни отменить, ни вернуть.");
                 self.confirm(question, ctx, |a, _| {

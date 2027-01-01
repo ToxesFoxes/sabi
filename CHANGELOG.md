@@ -4,6 +4,10 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: opening an .x file asks for its size first. The import window opens its checks for any kind of file, and the import, export, morph and question windows have the captions of PMX Editor.
+- Legacy look: "Exclude" in the polygon menu detaches everything around the chosen faces and closes the gap with a strip, as PMX Editor does.
+- Legacy look: joining near vertices, mirroring a morph, loading CSV and making anchors from weights show the small "State" window while they work. The names and UV copying windows start afresh every time, and UV copying holds the rest of the program.
+- Legacy look: morphs made from dropped files report like PMX Editor: cancelling the size means 1, and at size 1 one unreadable file cancels them all.
 - Legacy look: the bone rows of "Edit" work by the rules of PMX Editor: hidden "…先" bones are replaced with offsets even when vertices use them, hiding keeps offset tails, new bones get its names, bodies and joints on bones have no English name, and "_op" bones stay out of the display frames. Faces cut off with their vertices come apart at every shared corner, and "Select by mask" follows the mask window without changing the tab.
 - Legacy look: file windows have the filters of PMX Editor with "All files", saving under an extension other than .pmx asks first, failures are told in its words, and "Load CSV" of a list takes only the rows of that list. The material morph editor blocks the rest of the program until it is closed.
 - Legacy look: numbers and names are asked in the small window of PMX Editor, with the offered value selected and Enter for OK. The edge scale may be negative. Copying UVs between sets reports the result.

@@ -244,6 +244,53 @@ pub fn detach_corners(pmx: &mut Pmx, numbers: &[usize]) -> usize {
     pmx.vertices.len() - before
 }
 
+/// «Исключить» PMX Editor: выбранные грани остаются на своих вершинах, у остальных вершины
+/// края раздваиваются, а между двумя краями встают по две грани на ребро, в конец материала
+/// своей грани. Строк морфов копии не получают. Возвращает, сколько вершин добавлено.
+pub fn exclude(pmx: &mut Pmx, numbers: &[usize]) -> usize {
+    let (chosen, all) = (sound_faces(pmx, numbers), mesh::triangles(pmx));
+    let sides = |f: [u32; 3]| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])];
+    let mut met: HashMap<(u32, u32), usize> = HashMap::new();
+    for (a, b) in chosen.iter().flat_map(|(_, f)| sides(*f)) {
+        *met.entry((a.min(b), a.max(b))).or_default() += 1;
+    }
+    // Ребро, которое есть только у одной выбранной грани, — край.
+    let rim: Vec<(u32, u32, Option<usize>)> = chosen
+        .iter()
+        .flat_map(|(n, f)| sides(*f).map(|(a, b)| (a, b, all[*n].material)))
+        .filter(|(a, b, _)| met[&(*a.min(b), *a.max(b))] == 1)
+        .collect();
+    let before = pmx.vertices.len();
+    let mut copies: HashMap<u32, u32> = HashMap::new();
+    for v in rim.iter().flat_map(|(a, b, _)| [*a, *b]) {
+        copies.entry(v).or_insert_with(|| {
+            pmx.vertices.push(pmx.vertices[v as usize].clone());
+            pmx.vertices.len() as u32 - 1
+        });
+    }
+    let inside: BTreeSet<usize> = chosen.iter().map(|(n, _)| *n).collect();
+    for (_, t) in all.iter().enumerate().filter(|(n, _)| !inside.contains(n)) {
+        for v in &mut pmx.faces[t.start..t.start + 3] {
+            *v = copies.get(v).copied().unwrap_or(*v);
+        }
+    }
+    // С конца: вставка не сдвигает участки материалов, до которых ещё не дошли.
+    for (material, range) in super::material_ranges(pmx).into_iter().enumerate().rev() {
+        let strip: Vec<u32> = rim
+            .iter()
+            .filter(|(.., own)| *own == Some(material))
+            .flat_map(|(a, b, _)| [*a, copies[b], *b, copies[b], *a, copies[a]])
+            .collect();
+        if !strip.is_empty() {
+            // Обрывок грани в конце испорченного материала остаётся обрывком.
+            let end = range.start + range.len() / 3 * 3;
+            pmx.materials[material].index_count += strip.len() as i32;
+            pmx.faces.splice(end..end, strip);
+        }
+    }
+    pmx.vertices.len() - before
+}
+
 /// Выдавить грани на `distance` вдоль их нормалей: по краю вырастают стенки.
 /// Возвращает вершины сдвинутой крышки.
 pub fn extrude(pmx: &mut Pmx, numbers: &[usize], distance: f32) -> Vec<usize> {
@@ -710,6 +757,23 @@ mod tests {
         assert!((area(&pmx) - 2.0).abs() < 1e-5);
         assert!(!pmx.faces[..3].contains(&0) || !pmx.faces[..3].contains(&3), "диагональ 0–3 сменилась на 1–2");
         assert!(!flip_diagonal(&mut pmx, 0, 99));
+    }
+
+    #[test]
+    fn excluded_faces_keep_their_vertices_and_get_a_strip_around() {
+        let mut pmx = strip();
+        // Общее ребро выбранных граней внутри, край — четыре ребра квадрата.
+        assert_eq!(exclude(&mut pmx, &[0, 1]), 4);
+        sound(&pmx);
+        assert_eq!(pmx.faces[..6], strip().faces[..6]);
+        assert_eq!((pmx.materials[0].index_count, pmx.materials[1].index_count), (6 + 4 * 6, 6));
+        // Край идёт 0-1, 1-3, 3-2, 2-0: копии встают в этом же порядке.
+        assert_eq!(pmx.faces[6..12], [0, 7, 1, 7, 0, 6]);
+        assert_eq!(pmx.faces[30..], [9, 8, 5, 9, 5, 4]);
+        assert_eq!(pmx.vertices[8].position, pmx.vertices[3].position);
+        let MorphOffsets::Vertex(rows) = &pmx.morphs[0].offsets else { unreachable!() };
+        assert_eq!(rows.len(), 1, "копии не попадают в морфы");
+        assert_eq!(exclude(&mut strip(), &[]), 0);
     }
 
     #[test]

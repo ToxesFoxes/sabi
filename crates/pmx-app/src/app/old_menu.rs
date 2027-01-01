@@ -203,7 +203,30 @@ impl App {
         if !self.legacy() {
             return self.on_faces(label, tear);
         }
+        if !each {
+            return self.exclude_faces(label);
+        }
         self.edit_faces(label, After::Corners, tear);
+    }
+
+    /// «Исключить»: от выбранных граней отходит всё остальное, а щель закрывают полоски.
+    fn exclude_faces(&mut self, label: &str) {
+        let corners_too = self.view.kinds[0];
+        let Some(model) = &mut self.model else { return };
+        let (faces, vertices) = (model.chosen_faces(), model.selected_vertices());
+        if faces.is_empty() {
+            return;
+        }
+        let corners = mesh::triangle_vertices(model.doc.pmx(), &faces);
+        model.doc.edit(label, mesh::SECTIONS, |p| shape::exclude(p, &faces));
+        model.reconcile();
+        // Полоски сдвинули номера граней следующих материалов: выбранные находят по их углам.
+        let mut marked = vec![false; model.doc.pmx().vertices.len()];
+        corners.iter().for_each(|v| marked[*v] = true);
+        let faces = mesh::selected_triangles(model.doc.pmx(), &marked);
+        model.select_vertices(if corners_too { corners } else { vertices }, SelectMode::Replace);
+        model.keep_faces(faces);
+        self.show_old_handle();
     }
 
     pub(super) fn remove_faces(&mut self) {
@@ -465,7 +488,11 @@ impl App {
                 return;
             }
             let share = app.settings.habits.average_normals;
-            app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| classic::join_near(p, v, distance, share));
+            app.busily(t!("Обработка"), move |app| {
+                app.count_edit("Слить близкие вершины", mesh::SECTIONS, |p, v, _| {
+                    classic::join_near(p, v, distance, share)
+                });
+            });
         });
     }
 }
