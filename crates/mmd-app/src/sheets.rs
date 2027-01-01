@@ -549,7 +549,7 @@ fn numeric(app: &mut App, ui: &mut Ui) -> bool {
                 c.set_angles([w[3], w[4], w[5]]);
             } else {
                 let turn = mmd_scene::angles_to_rotation([w[3], w[4], w[5]]);
-                s.change_bones(|b| (b.position, b.rotation) = ([w[0], w[1], w[2]].into(), turn));
+                s.change_active(|b| (b.position, b.rotation) = ([w[0], w[1], w[2]].into(), turn));
             }
         });
     })

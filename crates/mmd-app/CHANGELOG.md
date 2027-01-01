@@ -27,6 +27,10 @@ Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 - Random blinking for a model without the blink morph says so at once instead of opening its window.
 - The old look asks about a model's terms before adding it: the model appears only after "OK". Files that cannot be read or saved are reported in MikuMikuDance's own words.
 - The windows for the drawing order, calculation order and accessories change the scene only on "OK"; accessories are renamed with Enter.
+- Keys of bones moved by physics are registered where physics holds them, and poses are saved the same way.
+- Loading a motion leaves exactly its keys selected. Loaded, pasted and stretched keys keep positions only for bones that have them and turn twist bones about their own axis; "paste reversed" keeps keys of bones that have no pair.
+- "Delete unused frames", stretching frames, shifting lip keys, centre bias and the camera's view angle count as in MikuMikuDance. The numeric window and "set angles to 0" change only the active bone.
+- I, K, U, J, H, Delete and the arrows work with Ctrl or Shift held.
 - Number windows of the old look open with the cursor in the first field and keep the text exactly as typed. Expand/shrink takes any factor, and edge thickness any number.
 - Random blinking and lip sync of the old look place keys by MikuMikuDance's rules: lips start at the times of the song, not at the current frame, and the timeline goes to the end of the last note.
 - The physics window of the old look works as in MikuMikuDance: bodies and joints are drawn on the model while it is open, the signs in the corner move and turn the chosen one, new ones get MikuMikuDance's names and values, limits around Y stay under 90°, and a copied body survives closing the window.

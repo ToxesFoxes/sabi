@@ -143,6 +143,8 @@ impl App {
     fn paste_elsewhere(&mut self) {
         let (chosen, text) = if self.studio.target == Target::Stage {
             (self.studio.accessory.is_some(), t!("Выберите аксессуар."))
+        } else if self.is_legacy() {
+            (self.studio.has_active_bone(), t!("Выберите кость."))
         } else {
             (self.studio.model().is_some_and(|m| m.selected.iter().any(|on| *on)), t!("Выберите кость."))
         };

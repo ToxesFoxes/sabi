@@ -611,3 +611,104 @@ fn the_stretch_window_opens_as_in_mmd() {
     click(&mut h, "ОК");
     assert_eq!(frames(&h), [0, 20]);
 }
+
+#[test]
+fn keys_of_mmd_do_not_mind_ctrl_and_shift() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("клавиши с зажатыми");
+    let mut h = with_model(&folder, Look::Legacy);
+    let tap = |h: &mut Harness<App>, modifiers: Modifiers, key: Key| {
+        h.key_press_modifiers(modifiers, key);
+        (0..3).for_each(|_| h.step());
+    };
+    let frames = |h: &Harness<App>| h.state().studio().lane(Channel::Bone(0)).unwrap().frames().map(|(f, _)| f).collect::<Vec<_>>();
+    write(&mut h, 10.0);
+    h.state_mut().studio_mut().seek(5.0);
+    for (modifiers, key, last) in
+        [(Modifiers::SHIFT, Key::I, 11), (Modifiers::COMMAND, Key::I, 12), (Modifiers::SHIFT, Key::K, 11), (Modifiers::COMMAND, Key::K, 10)]
+    {
+        tap(&mut h, modifiers, key);
+        assert_eq!(frames(&h), [0, last], "{modifiers:?} {key:?}");
+    }
+    let at = |h: &Harness<App>| h.state().studio().at();
+    tap(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!(at(&h), 6);
+    tap(&mut h, Modifiers::COMMAND, Key::ArrowRight);
+    assert_eq!(at(&h), 10, "с Ctrl — к следующему ключу");
+    let group = h.state().studio().model().unwrap().asset.groups.iter().position(|g| g.bones.contains(&1)).unwrap();
+    h.state_mut().studio_mut().model_mut().unwrap().open[group] = true;
+    h.state_mut().studio_mut().select_bone(1, false);
+    for (modifiers, key, bone) in [(Modifiers::SHIFT, Key::ArrowDown, 2), (Modifiers::COMMAND, Key::ArrowUp, 1)] {
+        tap(&mut h, modifiers, key);
+        assert_eq!(h.state().studio().model().unwrap().active, bone);
+    }
+    // Shift+Delete приходит от egui как «вырезать».
+    h.state_mut().studio_mut().select_key(&[Channel::Bone(0)], 10, false);
+    h.event_modifiers(egui::Event::Cut, Modifiers::SHIFT);
+    (0..3).for_each(|_| h.step());
+    assert_eq!(frames(&h), [0]);
+}
+
+#[test]
+fn numbers_and_zero_angles_change_only_the_active_bone() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("одна активная");
+    let mut h = with_model(&folder, Look::Legacy);
+    let turns = |h: &Harness<App>| {
+        let m = h.state().studio().model().unwrap();
+        [0, 1].map(|b| (mmd_scene::rotation_to_angles(m.now.bones[b].rotation)[0].round(), m.now.changed[b]))
+    };
+    let both = |h: &mut Harness<App>| {
+        h.state_mut().studio_mut().select_bones(|b| b < 2, false);
+        let m = h.state_mut().studio_mut().model_mut().unwrap();
+        m.active = 1;
+        m.now.changed.fill(false);
+    };
+    both(&mut h);
+    run(&mut h, Command::NumericInput);
+    enter(&mut h, "угол X…", "30");
+    if h.query_by_role_and_label(Role::TextInput, "угол X…").is_some() {
+        click(&mut h, "ОК");
+    }
+    assert_eq!(turns(&h), [(0.0, false), (30.0, true)]);
+    both(&mut h);
+    let turned = mmd_scene::angles_to_rotation([20.0, 0.0, 0.0]);
+    h.state_mut().studio_mut().model_mut().unwrap().now.bones[0].rotation = turned;
+    run(&mut h, Command::ZeroAngles);
+    assert_eq!(turns(&h), [(20.0, false), (0.0, true)]);
+    h.state_mut().studio_mut().model_mut().unwrap().active = mmd_scene::NO_BONE;
+    run(&mut h, Command::ZeroAngles);
+    assert_eq!(turns(&h)[0], (20.0, false));
+}
+
+#[test]
+fn pasting_to_another_bone_needs_an_active_one() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("вставка без кости");
+    let mut h = with_model(&folder, Look::Legacy);
+    write(&mut h, 10.0);
+    h.state_mut().studio_mut().select_key(&[Channel::Bone(0)], 10, false);
+    run(&mut h, Command::CopyKeys);
+    h.state_mut().studio_mut().model_mut().unwrap().active = mmd_scene::NO_BONE;
+    run(&mut h, Command::PasteElsewhere);
+    if h.query_by_label("Выберите кость.").is_none() {
+        click(&mut h, "ОК");
+    }
+    assert!(h.query_by_label("Выберите кость.").is_some());
+    assert_eq!(chosen(&h, Channel::Bone(0)), [10], "выбор ключей прежний");
+}
+
+#[test]
+fn registering_takes_the_pose_found_by_physics() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("ключ физики");
+    let mut h = with_model(&folder, Look::Legacy);
+    h.state_mut().studio_mut().project.settings.physics = mmd_scene::PhysicsMode::Anytime;
+    (0..60).for_each(|_| h.step());
+    h.state_mut().studio_mut().select_bone(2, false);
+    run(&mut h, Command::Register);
+    let m = h.state().studio().model().unwrap();
+    let key = m.bones[2].get(0).unwrap().value.position;
+    assert!(key.y < -0.1, "волосы упали: {key}");
+    assert_eq!(m.now.bones[2].position, key);
+}

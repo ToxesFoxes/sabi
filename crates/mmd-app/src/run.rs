@@ -312,8 +312,18 @@ impl App {
             self.studio.edit(|s| s.register_camera(curves));
         } else {
             let curves = self.curves_for_key();
-            self.studio.edit(|s| s.register_bones(curves));
+            let found = self.found_by_physics();
+            self.studio.edit(|s| {
+                s.take_found(&found);
+                s.register_bones(curves);
+            });
         }
+    }
+
+    /// Где физика держит выбранные кости: MMD пишет в ключи и в позу именно это.
+    pub(crate) fn found_by_physics(&self) -> Vec<mmd_scene::Found> {
+        let model = self.studio.model().filter(|_| self.is_legacy());
+        model.map_or_else(Vec::new, |m| self.stage.found(m, self.physics()))
     }
 
     fn step_bone(&mut self, by: i64) {
@@ -474,7 +484,9 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
             }
         }
         C::SavePose => {
-            let vpd = app.studio.save_vpd();
+            // Режим «anytime» в файл позы MMD не пускает.
+            let found = if app.physics() == PhysicsMode::Anytime { Vec::new() } else { app.found_by_physics() };
+            let vpd = app.studio.save_vpd_with(&found);
             if vpd.is_none() && legacy {
                 return app.inform(t!("сохранить позу"), t!("Поза сохраняется только у выбранных костей.\nВыберите кости."));
             }
@@ -522,6 +534,11 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
         C::ZeroAngles if stage => {
             app.studio.project.camera_now.set_angles([0.0; 3]);
             view::touch_camera(app);
+        }
+        C::ZeroAngles if legacy => {
+            if app.studio.has_active_bone() {
+                app.studio.edit(|s| s.change_active(|b| b.rotation = Default::default()));
+            }
         }
         C::ZeroAngles => app.studio.edit(|s| s.change_bones(|b| b.rotation = Default::default())),
         C::DeleteUnused => {

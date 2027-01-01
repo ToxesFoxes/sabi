@@ -163,6 +163,16 @@ pub struct App {
     pub(crate) pressed_outside: bool,
 }
 
+/// Забрать нажатие клавиши, которой Ctrl и Shift в MMD не мешают.
+fn take_held(input: &mut egui::InputState, command: Command, key: egui::Key) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        let egui::Event::Key { key: now, pressed: true, modifiers, .. } = event else { return true };
+        *now != key || modifiers.alt || modifiers.command && crate::command::is_step(command)
+    });
+    input.events.len() < before
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let gpu = cc.wgpu_render_state.clone().ok_or(t!("не удалось запустить отрисовку на видеокарте"))?;
@@ -1362,13 +1372,17 @@ impl App {
                 // Стороны MMD переключает только цифровой блок.
                 let elsewhere =
                     legacy && crate::command::is_side(command) && digit(key).is_some_and(|d| sabi_ui::native::numpad(d) == Some(false));
-                if plain && !elsewhere && input.consume_key(modifiers, key) {
+                let loose = legacy && crate::command::is_loose(command);
+                if plain && !elsewhere && input.consume_key(modifiers, key) || loose && take_held(input, command, key) {
                     pressed.push(command);
                 }
             }
             // egui сам превращает Ctrl+C, Ctrl+V и Ctrl+X в отдельные события.
+            let shift = input.modifiers.shift;
             input.events.retain(|event| {
                 let command = match event {
+                    // А из Shift+Delete он делает «вырезать».
+                    egui::Event::Cut if legacy && shift => Command::DeleteKeys,
                     egui::Event::Copy => Command::CopyKeys,
                     egui::Event::Paste(_) => Command::PasteKeys,
                     egui::Event::Cut => Command::Redo,

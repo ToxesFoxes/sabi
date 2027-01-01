@@ -542,6 +542,27 @@ pub fn keys(legacy: bool) -> Vec<(Command, Modifiers, Key)> {
     KEYS.iter().copied().filter(ours).chain(ONLY_OLD.iter().copied().filter(|_| legacy)).collect()
 }
 
+/// Клавиши, которые MMD узнаёт и с зажатыми Ctrl и Shift.
+pub fn is_loose(command: Command) -> bool {
+    use Command as C;
+    matches!(
+        command,
+        C::InsertMain
+            | C::DeleteMain
+            | C::InsertSecond
+            | C::DeleteSecond
+            | C::DeleteKeys
+            | C::RegisterMorphs
+            | C::PreviousBone
+            | C::NextBone
+    ) || is_step(command)
+}
+
+/// Шаг по кадрам: с Ctrl стрелка идёт уже по ключам.
+pub fn is_step(command: Command) -> bool {
+    matches!(command, Command::PreviousFrame | Command::NextFrame)
+}
+
 /// Вид с какой-нибудь стороны: в MMD его переключает только цифровой блок.
 pub fn is_side(command: Command) -> bool {
     matches!(command, C::ViewCamera | C::ViewFront | C::ViewBack | C::ViewLeft | C::ViewRight | C::ViewTop | C::ViewBottom)

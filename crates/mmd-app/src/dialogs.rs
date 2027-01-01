@@ -927,8 +927,10 @@ pub fn attach(app: &mut App, o: &Outside) {
 
 pub fn register_attached(app: &mut App) {
     let curves = app.curves_for_key();
+    let found = app.found_by_physics();
     app.studio.edit(|s| {
         s.register_show();
+        s.take_found(&found);
         s.register_bones(curves);
     });
 }
