@@ -36,7 +36,7 @@ mod weigh;
 
 use eframe::egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use mmd_format::pmx::IkLimit;
-use sabi_ui::classic::{Classic, Rows, fit};
+use sabi_ui::classic::{Classic, Right, Rows, fit};
 
 use super::classic::CLIPBOARD_WAIT;
 use super::menus::{Facts, RowAct};
@@ -88,6 +88,8 @@ pub(super) struct FormState {
     seen: [Picked; 3],
     /// Окно «Типы костей»: выбранная строка.
     pub bone_type: Option<usize>,
+    /// Его только что открыли.
+    bone_type_asked: bool,
     /// Модель, какой её оставила форма: изменилась иначе — набранное в поле уже не то.
     revision: u64,
     /// Строки, которым достаётся введённое в поля: все выбранные, когда поля были нарисованы.
@@ -135,7 +137,6 @@ pub(super) struct FormState {
     anchor_body: Option<usize>,
     anchor_vertex: String,
     anchor_near: bool,
-    help: bool,
     /// Главное окно ужато до формы; `full` — каким оно было.
     apart: bool,
     full: Option<egui::Vec2>,
@@ -203,8 +204,10 @@ pub(super) enum Wish {
     FillFrame(Vec<mmd_format::pmx::FrameItem>),
     /// Показать на экране мягкое тело, анкер или только один материал.
     Soft(soft::Ask),
-    /// Сделать главное окно выше на столько точек.
-    Grow(f32),
+    /// Сделать главное окно выше обычного на столько точек.
+    Stretch(f32),
+    /// То же, а окну, которое уже не ниже, вернуть обычную высоту.
+    Unfold(f32),
     ShowVersion,
 }
 
@@ -789,6 +792,22 @@ impl Form<'_> {
     }
 }
 
+/// Новая высота главного окна высотой `now`: см. `stretch_window`.
+fn unfolded(now: f32, by: f32, back: bool) -> f32 {
+    // Дробный масштаб экрана сдвигает высоту на доли точки.
+    if back && now > SMALL.y + by - 1.0 { SMALL.y } else { SMALL.y + by }
+}
+
+#[cfg(test)]
+#[test]
+fn the_help_button_only_looks_at_the_height_of_the_window() {
+    assert_eq!(unfolded(SMALL.y, 200.0, true), SMALL.y + 200.0);
+    assert_eq!(unfolded(SMALL.y + 199.0, 200.0, true), SMALL.y + 200.0);
+    assert_eq!(unfolded(SMALL.y + 200.0, 200.0, true), SMALL.y);
+    assert_eq!(unfolded(SMALL.y + 900.0, 200.0, true), SMALL.y);
+    assert_eq!(unfolded(SMALL.y + 900.0, 350.0, false), SMALL.y + 350.0);
+}
+
 /// Морф одним-двумя знаками, как в списках старого редактора.
 fn morph_sign(morph: &pmx::Morph) -> &'static str {
     ["G", "V", "B", "UV", "U1", "U2", "U3", "U4", "M", "T", "I"].get(usize::from(morph.offsets.kind_byte())).copied().unwrap_or("")
@@ -1089,11 +1108,10 @@ impl App {
         state.english = state.names.get(&tab).copied().unwrap_or(false);
         let Some(model) = &mut self.model else { return };
         let list = tab.list();
-        // Набранное в одном поле — один шаг истории.
+        // Правка из другого поля начинает новый шаг истории. Каждая буква — и сама отдельный шаг, как в PMX Editor.
         if std::mem::replace(&mut state.field, focused) != focused {
             model.doc.seal();
         }
-        model.doc.set_typing(focused.map(|id| id.value() ^ index.unwrap_or(0) as u64));
         // Щелчок по другой строке уже сменил выбор, а набранное относится к прежнему.
         if !late {
             let chosen = list.map(|l| model.selection.get(l).all()).unwrap_or_default();
@@ -1135,7 +1153,6 @@ impl App {
                 spread::spread_classic(p, &before, index, &others);
             });
         }
-        model.doc.set_typing(None);
         self.form.revision = model.doc.revision();
         self.form.names.insert(tab, self.form.english);
         (self.form.editing, self.form.typed) = (form.c.editing, form.c.typed);
@@ -1207,6 +1224,9 @@ impl App {
             colors: colored.then_some(&colors),
             many: chosen_count > 1,
         };
+        if matches!(tab, Tab::Vertices | Tab::Faces) {
+            form.c.right = Right::Alone;
+        }
         let title = super::legacy::TABS.iter().find(|(t, _)| *t == tab).map_or("", |(_, title)| crate::i18n::tr(title));
         let (picked, action) = form.list(
             title,
@@ -1252,11 +1272,12 @@ impl App {
         }
     }
 
-    /// Главное окно растёт вниз под раскрытую часть вкладки и потом возвращается.
-    pub(super) fn grow_window(&self, ctx: &egui::Context, by: f32) {
+    /// Главное окно растёт вниз под раскрытую часть вкладки: оно выше обычного на `by`.
+    /// С `back` окно, которое уже не ниже, возвращается к обычной высоте.
+    pub(super) fn stretch_window(&self, ctx: &egui::Context, by: f32, back: bool) {
         let size = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
         if let Some(size) = size.filter(|_| self.form.apart) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size + vec2(0.0, by)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(size.x, unfolded(size.y, by, back))));
         }
     }
 

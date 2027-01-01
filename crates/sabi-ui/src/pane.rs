@@ -269,6 +269,7 @@ pub struct Window<'a> {
     wanted: Option<Vec2>,
     dialog: bool,
     over: Option<ViewportId>,
+    at_pointer: bool,
 }
 
 impl<'a> Window<'a> {
@@ -288,6 +289,7 @@ impl<'a> Window<'a> {
             wanted: None,
             dialog: false,
             over: None,
+            at_pointer: false,
         }
     }
 
@@ -300,6 +302,12 @@ impl<'a> Window<'a> {
     /// Каждый раз открывается посередине этого окна.
     pub fn over(mut self, owner: ViewportId) -> Self {
         self.over = Some(owner);
+        self
+    }
+
+    /// В этом кадре окно встаёт углом к указателю мыши.
+    pub fn at_pointer(mut self, now: bool) -> Self {
+        self.at_pointer = now;
         self
     }
 
@@ -370,6 +378,9 @@ impl<'a> Window<'a> {
         let id = self.id.unwrap_or_else(|| crate::classic::own(ctx, &self.title));
         let mut window =
             egui::Window::new(self.title).id(id).resizable(self.resizable).collapsible(self.collapsible).default_pos(self.place);
+        if let Some(at) = ctx.input(|i| i.pointer.latest_pos()).filter(|_| self.at_pointer) {
+            window = window.current_pos(at);
+        }
         if let Some(open) = self.open {
             window = window.open(open);
         }
@@ -421,6 +432,9 @@ impl<'a> Window<'a> {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(size));
             }
             kept.size = Some(size);
+        }
+        if let Some(hand) = ctx.data(|d| d.get_temp::<Hand>(key("мышь"))).filter(|_| self.at_pointer) {
+            put(ctx, viewport, hand.at);
         }
         let mut place = place(ctx, viewport, || {
             // Окна встают над главным, со сдвигом, чтобы не закрывать друг друга целиком.

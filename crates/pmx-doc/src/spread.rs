@@ -172,8 +172,8 @@ pub fn spread(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) ->
     }
 }
 
-/// Имена, заметки, признак и числа IK и ссылки кости на саму себя: старый редактор раздавал
-/// выбранным и их.
+/// Имена, заметки, признак и числа IK, ссылки кости на саму себя и материал мягкого тела:
+/// старый редактор раздавал выбранным и их.
 pub fn spread_classic(pmx: &mut Pmx, before: &Before, index: usize, others: &[usize]) -> usize {
     match before {
         Before::Material(old) => each(&mut pmx.materials, index, others, |new, to, _| {
@@ -199,7 +199,7 @@ pub fn spread_classic(pmx: &mut Pmx, before: &Before, index: usize, others: &[us
             carry!(old, new, to, name, name_en);
         }),
         Before::SoftBody(old) => each(&mut pmx.soft_bodies, index, others, |new, to, _| {
-            carry!(old, new, to, name, name_en);
+            carry!(old, new, to, name, name_en, material);
         }),
         Before::Morph { name, name_en, .. } => {
             let Some(new) = pmx.morphs.get(index).map(|m| [m.name.clone(), m.name_en.clone()]) else { return 0 };
@@ -333,6 +333,17 @@ mod tests {
         assert_eq!((pmx.morphs[1].name.as_str(), pmx.morphs[1].name_en.as_str()), ("м", "new"));
         assert_eq!((pmx.rigid_bodies[1].name_en.as_str(), pmx.display_frames[1].name_en.as_str()), ("new", "new"));
         assert_eq!(pmx.display_frames[2].name_en, "");
+    }
+
+    #[test]
+    fn the_old_editor_hands_out_the_material_of_a_soft_body() {
+        let body = |material| SoftBody { material, ..SoftBody::default() };
+        let mut pmx = Pmx { soft_bodies: vec![body(0), body(1)], ..Pmx::default() };
+        let was = before(&pmx, List::SoftBodies, 0).unwrap();
+        pmx.soft_bodies[0].material = 2;
+        assert_eq!(spread(&mut pmx, &was, 0, &[1]), 0);
+        assert_eq!(spread_classic(&mut pmx, &was, 0, &[1]), 1);
+        assert_eq!(pmx.soft_bodies[1].material, 2);
     }
 
     #[test]

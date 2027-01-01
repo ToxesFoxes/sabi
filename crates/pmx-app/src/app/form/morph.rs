@@ -37,7 +37,8 @@ fn unflat(m: &mut MaterialOffset, all: &[f32; 28]) {
 pub(in crate::app) struct Tint {
     morph: usize,
     rows: Vec<usize>,
-    first: (MaterialOp, [f32; 28]),
+    /// Числа, с которыми окно открылось: их возвращает «Сброс».
+    first: [f32; 28],
     now: (MaterialOp, [f32; 28]),
 }
 
@@ -56,13 +57,14 @@ impl App {
         match &model.doc.pmx().morphs[i].offsets {
             MorphOffsets::Vertex(_) | MorphOffsets::Uv { .. } => self.sculpt_morph(Some(i)),
             MorphOffsets::Material(rows) if !rows.is_empty() => {
-                let mut chosen: Vec<usize> = self.form.row.all().into_iter().filter(|n| *n < rows.len()).collect();
-                if chosen.is_empty() {
-                    chosen = (0..rows.len()).collect();
-                }
-                let first = &rows[self.form.row.primary().filter(|n| *n < rows.len()).unwrap_or(chosen[0])];
-                let own = (first.op, flat(first));
-                self.form.shaping.tint = Some(Tint { morph: i, rows: chosen, first: own, now: own });
+                let chosen: Vec<usize> = self.form.row.all().into_iter().filter(|n| *n < rows.len()).collect();
+                let now = match chosen[..] {
+                    [] => return,
+                    [only] => (rows[only].op, flat(&rows[only])),
+                    // Несколько строк правятся с чистого листа и становятся одинаковыми.
+                    _ => (MaterialOp::Multiply, [1.0; 28]),
+                };
+                self.form.shaping.tint = Some(Tint { morph: i, rows: chosen, first: now.1, now });
             }
             _ => {}
         }
@@ -136,7 +138,9 @@ impl App {
         let Some(mut tint) = self.form.shaping.tint.take() else { return };
         let Some(model) = &mut self.model else { return };
         let (mut open, mut done) = (true, false);
-        tool(ctx, t!("Редактор материала морфа"), vec2(429.0, 396.0), &mut open, |f| {
+        let title = t!("Редактор материала морфа");
+        let title = if tint.rows.len() > 1 { format!("{title}{}", t!("- несколько строк")) } else { title.to_owned() };
+        tool(ctx, &title, vec2(429.0, 396.0), &mut open, |f| {
             let (op, v) = &mut tint.now;
             f.group(12.0, 12.0, 131.0, 48.0, t!("Вычисл. смещения"));
             for (x, title, own) in [(17.0, t!("Умнож"), MaterialOp::Multiply), (81.0, t!("Добав"), MaterialOp::Add)] {
@@ -151,7 +155,7 @@ impl App {
                 v.fill(0.0);
             }
             if f.press(321.0, 12.0, 99.0, 23.0, t!("Сброс")) {
-                v.fill(if *op == MaterialOp::Multiply { 1.0 } else { 0.0 });
+                *v = tint.first;
             }
             f.group(12.0, 66.0, 402.0, 97.0, t!("Цвет материала"));
             f.group(12.0, 169.0, 341.0, 68.0, t!("Контур"));
@@ -191,20 +195,13 @@ impl App {
             }
         });
         if done {
-            let (first, now) = (tint.first, tint.now);
-            // Меняется только то, что тронули: у строк с разными числами остальное остаётся своим.
+            let (op, all) = tint.now;
             model.doc.edit("Строки морфа", Sections::MORPHS, |p| {
                 let Some(MorphOffsets::Material(rows)) = p.morphs.get_mut(tint.morph).map(|m| &mut m.offsets) else { return };
                 for n in &tint.rows {
                     let Some(row) = rows.get_mut(*n) else { continue };
-                    if first.0 != now.0 {
-                        row.op = now.0;
-                    }
-                    let mut own = flat(row);
-                    for k in (0..own.len()).filter(|k| first.1[*k] != now.1[*k]) {
-                        own[k] = now.1[k];
-                    }
-                    unflat(row, &own);
+                    row.op = op;
+                    unflat(row, &all);
                 }
             });
         } else if open && !tint.rows.is_empty() {

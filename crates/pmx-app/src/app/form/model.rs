@@ -43,7 +43,7 @@ pub(super) fn info(form: &mut Form<'_>, model: &mut OpenModel, state: &mut FormS
     let rect = form.at(93.0, 115.0, 419.0 + dx, 121.0 + form.low);
     if let Some(v) = form.long_area(t!("Комментарий"), rect, comment) {
         let english = state.english;
-        doc.edit_merged("Комментарий", Sections::INFO, u64::MAX - u64::from(english), |p| {
+        doc.edit("Комментарий", Sections::INFO, |p| {
             *if english { &mut p.info.comment_en } else { &mut p.info.comment } = v;
         });
     }

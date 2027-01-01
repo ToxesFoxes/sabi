@@ -1,13 +1,13 @@
 //! Цвета, которыми PMX Editor помечает строки списков, и окно «Типы костей».
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use mmd_format::pmx::{BodyMode, FrameItem, RigidBody};
 use pmx_doc::ops::bone_kind::{self, BoneKind};
 use sabi_ui::classic::Tints;
 
-use super::tool::tool;
+use super::tool::tool_at;
 use super::*;
 
 const fn rgb([r, g, b]: [u8; 3]) -> Color32 {
@@ -108,12 +108,14 @@ impl Colors {
     }
 }
 
+/// Файл или папка в `_data` рядом с программой, как у PMX Editor.
+pub(super) fn beside(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("_data").join(name))
+}
+
 /// Цвета этого запуска. Файлы лежат там же, где у PMX Editor: в `_data/ListItemColor` рядом с программой.
 pub(in crate::app) fn colors() -> &'static Colors {
-    static COLORS: LazyLock<Colors> = LazyLock::new(|| {
-        let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("_data/ListItemColor")));
-        beside.map(|folder| Colors::read(&folder)).unwrap_or_default()
-    });
+    static COLORS: LazyLock<Colors> = LazyLock::new(|| beside("ListItemColor").map(|folder| Colors::read(&folder)).unwrap_or_default());
     &COLORS
 }
 
@@ -208,13 +210,15 @@ impl App {
         let Some(kind) = self.document().and_then(|d| bone_kind::kinds(d.pmx()).get(first).copied()) else { return };
         // Звеньев и целей IK среди видов нет: у них строка пустая.
         self.form.bone_type = Some(TYPES.iter().position(|(_, k)| *k == kind).unwrap_or(TYPES.len()));
+        self.form.bone_type_asked = true;
     }
 
     pub(super) fn bone_type_ui(&mut self, ctx: &egui::Context) {
         let Some(mut chosen) = self.form.bone_type else { return };
         let titles: Vec<String> = TYPES.iter().map(|(title, _)| crate::i18n::tr(title).to_owned()).collect();
         let (mut open, mut ok, mut cancel) = (true, false, false);
-        tool(ctx, t!("Типы костей"), vec2(229.0, 77.0), &mut open, |f| {
+        let asked = std::mem::take(&mut self.form.bone_type_asked);
+        tool_at(ctx, t!("Типы костей"), vec2(229.0, 77.0), &mut open, asked, |f| {
             if let Some(v) = f.combo(t!("Тип кости"), 12.0, 12.0, 202.0, &titles, Some(chosen)) {
                 chosen = v;
             }
@@ -226,6 +230,10 @@ impl App {
             self.in_list(|a| {
                 let bones = a.selected_all(List::Bones);
                 a.edit("Тип кости", Sections::BONES, |p| bone_kind::set_kind(p, &bones, *kind));
+                // Выбранной остаётся только первая.
+                if let Some(model) = &mut a.model {
+                    model.selection.bone.set(bones.first().copied());
+                }
             });
         }
     }

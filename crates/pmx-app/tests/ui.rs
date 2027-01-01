@@ -3255,7 +3255,7 @@ fn the_old_form_edits_fields_at_every_letter() {
     let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");
     assert_eq!(field.value().as_deref(), Some("8"));
 
-    // Модель меняется сразу, как в PMX Editor, а отменяется всё набранное разом.
+    // Модель меняется сразу, и отменяется набранное по букве, как в PMX Editor.
     fill(&mut harness, "Позиция Y", "9");
     assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.0, 0.0]);
     for letter in [",", "5"] {
@@ -3264,6 +3264,8 @@ fn the_old_form_edits_fields_at_every_letter() {
     }
     assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.5, 0.0]);
     assert_eq!(harness.state().document().unwrap().undo_label(), Some("Позиция кости"));
+    undo(&mut harness);
+    assert_eq!(pmx(&harness).bones[1].position, [0.0, 9.0, 0.0]);
     undo(&mut harness);
     assert_eq!(pmx(&harness).bones[1].position, [0.0, 8.0, 0.0]);
     let field = harness.get_by_role_and_label(Role::TextInput, "Позиция Y");

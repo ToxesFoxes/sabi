@@ -105,6 +105,8 @@ pub struct Classic<'a, C = ()> {
     pub pressed: bool,
     /// Следующий список строк серый и не отвечает.
     pub dim: bool,
+    /// Что делает правая кнопка в следующем списке.
+    pub right: Right,
     /// Цветные квадратики у строк следующего выпадающего списка.
     pub tints: Vec<Color32>,
     /// Всё, на чём может остановиться Tab, в порядке рисования.
@@ -155,6 +157,18 @@ pub struct Rows<'r> {
     pub colors: Option<&'r dyn Fn(usize) -> Tints>,
     /// Выбрано несколько: правая кнопка добавляет строку к ним.
     pub many: bool,
+}
+
+/// Что правая кнопка делает со строкой, которая ещё не выбрана.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Right {
+    /// Добавляет к выбранным, а если выбрана одна — выбирает вместо неё.
+    #[default]
+    Join,
+    /// Выбирает одну её; с Ctrl и Shift выбор не меняется.
+    Alone,
+    /// Ничего: меню относится к тому, что уже выбрано.
+    Keep,
 }
 
 pub type Tints = [Option<Color32>; 2];
@@ -241,6 +255,7 @@ impl<'a, C> Classic<'a, C> {
             doubled: None,
             pressed: false,
             dim: false,
+            right: Right::Join,
             tints: Vec::new(),
             stops: Vec::new(),
         }
@@ -680,7 +695,7 @@ impl<'a, C> Classic<'a, C> {
     ) -> Option<(usize, egui::Modifiers)> {
         let id = own(self.ui.ctx(), ("перечень", name));
         let active = under_keys();
-        let live = !std::mem::take(&mut self.dim);
+        let (live, right) = (!std::mem::take(&mut self.dim), std::mem::take(&mut self.right));
         self.stop(live, rect, id, Take::Keys);
         self.ui.painter().rect(rect, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(130)), StrokeKind::Inside);
         let inner = rect.shrink(1.0);
@@ -752,9 +767,15 @@ impl<'a, C> Classic<'a, C> {
                     2.0
                 };
                 ui.painter().text(row.left_center() + vec2(left, 0.0), Align2::LEFT_CENTER, text, plain(11.5), color);
-                if response.clicked() || response.secondary_clicked() && !on {
-                    let modifiers = match (response.clicked(), rows.many) {
-                        (true, _) => ui.input(|i| i.modifiers),
+                let held = ui.input(|i| i.modifiers);
+                let takes = match right {
+                    Right::Join => true,
+                    Right::Alone => !held.command && !held.shift,
+                    Right::Keep => false,
+                };
+                if response.clicked() || response.secondary_clicked() && !on && takes {
+                    let modifiers = match (response.clicked(), rows.many && right == Right::Join) {
+                        (true, _) => held,
                         (_, true) => egui::Modifiers::COMMAND,
                         _ => egui::Modifiers::NONE,
                     };

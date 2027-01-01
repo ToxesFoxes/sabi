@@ -1,5 +1,8 @@
 //! Вкладки «Каркасы», «Привязки» и «Мягкие тела».
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use mmd_format::pmx::{BodyMode, BodyShape, Joint, JointKind, RigidBody, SoftBody, SoftBodyAnchor, SoftBodyShape};
 use pmx_doc::softbody;
 
@@ -213,8 +216,22 @@ fn look(kind: JointKind) -> Look {
     }
 }
 
-/// Справка о видах привязок.
-fn help() -> String {
+/// Справка о видах привязок: своя из `_data/JointExplain.txt`, а без неё — наша.
+fn help() -> Cow<'static, str> {
+    static OWN: LazyLock<Option<String>> =
+        LazyLock::new(|| super::kinds::beside("JointExplain.txt").and_then(|path| std::fs::read(path).ok()).map(|text| plain_text(&text)));
+    OWN.as_deref().map_or_else(|| usual_help().into(), Cow::from)
+}
+
+/// Текст в Shift-JIS, а с меткой в начале — в UTF-8.
+fn plain_text(bytes: &[u8]) -> String {
+    match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(text) => String::from_utf8_lossy(text).into_owned(),
+        None => mmd_format::text::decode_sjis(bytes),
+    }
+}
+
+fn usual_help() -> String {
     let about = [
         t!("Обычная привязка MMD: пределы сдвига и поворота по каждой оси и пружины, возвращающие тело назад."),
         t!("То же без пружин. Только PMX 2.1."),
@@ -386,14 +403,15 @@ pub(super) fn joint(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         });
     }
     form.on = true;
-    let sign = if state.help { t!("Помощь ↑") } else { t!("Помощь ↓") };
-    if form.press(539.0, 284.0, 94.0, 23.0, sign) {
-        state.help ^= true;
-        wishes.push(Wish::Grow(if state.help { 200.0 } else { -200.0 }));
+    if form.press(539.0, 284.0, 94.0, 23.0, t!("Помощь ↓")) {
+        wishes.push(Wish::Unfold(200.0));
     }
-    if state.help {
-        // Справку читают и копируют, но не правят.
-        form.area(t!("Виды привязок"), form.at(186.0, 316.0, 447.0, 190.0), &help());
+    // Справка под страницей видна, когда окно выше обычного, кто бы его ни растянул. Её читают и копируют, но не правят.
+    let tall = PAGE.y + form.dy - 316.0;
+    if tall > 4.0 {
+        form.sheet = Some(Color32::from_gray(240));
+        form.long_area(t!("Виды привязок"), form.at(186.0, 316.0, 447.0, tall), &help());
+        form.sheet = None;
     }
     form.on = on;
 }
@@ -478,6 +496,7 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
         can.extend([ListAction::Remove, ListAction::Up, ListAction::Down].map(RowAct::Do));
     }
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::ANCHOR_MENU, &can, &mut asked);
+    form.c.right = Right::Keep;
     if let Some((n, modifiers)) = form.c.list(t!("Анкеры"), rect, &rows, Some(&mut menu)) {
         pick(&mut state.row, n, count, modifiers);
         state.focus = Focus::Rows;
@@ -581,5 +600,16 @@ pub(super) fn soft_body(form: &mut Form<'_>, model: &mut OpenModel, state: &mut 
     soft::panel(form, doc, state, &each, &b, wishes);
     if select {
         model.select_vertices(b.pins.iter().map(|v| *v as usize), SelectMode::Replace);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_help_is_read_in_both_encodings() {
+        assert_eq!(plain_text("\u{feff}привязка".as_bytes()), "привязка");
+        assert_eq!(plain_text(&[0x83, 0x6f, 0x83, 0x6c]), "バネ");
     }
 }

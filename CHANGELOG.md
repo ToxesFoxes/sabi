@@ -4,6 +4,8 @@ Your version is shown in Help → About.
 
 ## Unreleased
 
+- Legacy look: undo in the form goes back letter by letter. The material of a soft body is set for every selected one. The material morph editor starts from plain values when several offsets are selected and writes all of them, and its "Reset" brings back the numbers it opened with. Joining morphs says nothing and clears the selection, and only the first row stays selected after offsets are copied.
+- Legacy look: the help about joints is shown whenever the window is tall enough and can be replaced by PMX Editor's `_data/JointExplain.txt` next to the program. The bone type window opens at the pointer and leaves the first bone selected, and a right click no longer changes the choice of IK links and anchors.
 - Legacy look: the system display frames can no longer be deleted or moved with the buttons under the list, and numbers pasted into a frame skip what already stands in any frame. The morph masks of that page remember their choice.
 - Legacy look: anchors, pinned vertices, presets and "Reset" of soft bodies apply to every selected soft body, pinned vertices are sorted and not repeated, and a preset sets the aero model too. Buttons of a joint and a vector pasted from a caption's menu set the whole value for every selected object.
 - Legacy look: copies of morphs keep their names, stand where PMX Editor puts them and are added to the display frames of the originals. A new morph is empty, "+" adds one offset that points at the first object, and a group or flip made of chosen morphs goes to the end of the list. The target of an offset changes in every chosen row, and the new kind of a morph has to be picked each time.

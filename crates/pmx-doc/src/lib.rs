@@ -87,8 +87,6 @@ pub struct Document {
     changes: Sections,
     /// Ключ и время последней правки, к которой можно присоединить следующую.
     merge: Option<(u64, Instant)>,
-    /// Поле, в котором сейчас набирают: правки оттуда сливаются в один шаг.
-    typing: Option<u64>,
     /// Файл, для которого в этом сеансе уже сделана резервная копия.
     backed_up: Option<PathBuf>,
     /// Сколько самых старых шагов забыто, чтобы история не съела память.
@@ -131,7 +129,6 @@ impl Document {
             saved_revision: 0,
             changes: Sections::NONE,
             merge: None,
-            typing: None,
             backed_up: None,
             forgotten: 0,
             keep_branches: 0,
@@ -251,19 +248,8 @@ impl Document {
     /// всё остальное он менять не должен, иначе отмена это не вернёт.
     /// Если по факту ничего не изменилось, шаг в историю не попадает.
     pub fn edit<R>(&mut self, label: &str, sections: Sections, apply: impl FnOnce(&mut Pmx) -> R) -> R {
-        if let Some(field) = self.typing {
-            use std::hash::{Hash, Hasher};
-            let mut key = std::hash::DefaultHasher::new();
-            (field, label).hash(&mut key);
-            return self.edit_keyed(label, sections, key.finish(), None, apply);
-        }
         self.merge = None;
         self.edit_inner(label, sections, None, apply)
-    }
-
-    /// Пока набирают в поле `field`, каждая буква правит модель, но отменяется всё набранное разом.
-    pub fn set_typing(&mut self, field: Option<u64>) {
-        self.typing = field;
     }
 
     /// То же, но подряд идущие правки с одним `key` сливаются в один шаг

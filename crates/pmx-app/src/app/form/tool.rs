@@ -30,6 +30,18 @@ struct Path {
 
 /// Окно с названием `title`; `draw` получает поле ввода с началом в углу окна.
 pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mut bool, draw: impl FnOnce(&mut Form<'_>)) {
+    tool_at(ctx, title, size, open, false, draw);
+}
+
+/// То же; с `at_pointer` окно в этом кадре встаёт к указателю мыши.
+pub(super) fn tool_at(
+    ctx: &egui::Context,
+    title: &str,
+    size: egui::Vec2,
+    open: &mut bool,
+    at_pointer: bool,
+    draw: impl FnOnce(&mut Form<'_>),
+) {
     // Место зависит от названия: окна, открытые вместе, не ложатся точно друг на друга.
     let shift = (title.chars().map(|c| c as u32).sum::<u32>() % 7) as f32;
     let frame = plain_frame(ctx);
@@ -38,6 +50,7 @@ pub(super) fn tool(ctx: &egui::Context, title: &str, size: egui::Vec2, open: &mu
         .fixed_size(size)
         .collapsible(false)
         .default_pos(pos2(420.0 + shift * 55.0, 110.0 + shift * 32.0))
+        .at_pointer(at_pointer)
         .frame(frame)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());

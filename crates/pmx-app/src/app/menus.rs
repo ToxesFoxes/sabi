@@ -529,7 +529,8 @@ impl App {
                     self.confirm(question, ctx, move |a, _| a.fill_frame(&items));
                 }
                 Wish::Soft(ask) => self.soft_ask(ask, ctx),
-                Wish::Grow(by) => self.grow_window(ctx, by),
+                Wish::Stretch(by) => self.stretch_window(ctx, by, false),
+                Wish::Unfold(by) => self.stretch_window(ctx, by, true),
                 Wish::ShowVersion => {
                     let version = self.document().map_or(2.0, |d| d.pmx().required_version());
                     self.report(t!("При сохранении (при автовыборе) модель будет записана как PMX {}", format!("{version:.1}")));

@@ -877,12 +877,19 @@ impl App {
     }
 
     fn join_morphs(&mut self, sum: bool) {
+        let legacy = self.legacy();
         let Some(model) = &mut self.model else { return };
         let chosen = model.selection.morph.all();
         let joined = model.doc.edit("Объединить морфы", List::Morphs.sections(), |p| combine::join(p, &chosen, sum));
+        if legacy && joined == 0 {
+            return;
+        }
         model.reconcile();
-        model.selection.morph.set(chosen.first().copied());
-        self.say(t!("Присоединено морфов: {}", joined));
+        // Старый редактор ничего не сообщает и снимает выбор.
+        model.selection.morph.set(chosen.first().copied().filter(|_| !legacy));
+        if !legacy {
+            self.say(t!("Присоединено морфов: {}", joined));
+        }
     }
 
     /// Действие над главным из выбранных морфов; получившийся морф становится выбранным.

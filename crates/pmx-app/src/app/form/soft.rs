@@ -171,7 +171,7 @@ pub(super) fn panel(form: &mut Form<'_>, doc: &mut Document, state: &mut FormSta
     if form.press(558.0, 273.0, 75.0, 23.0, sign) {
         state.closed = state.open;
         state.open ^= true;
-        wishes.push(Wish::Grow(if state.open { 350.0 } else { -350.0 }));
+        wishes.push(Wish::Stretch(if state.open { 350.0 } else { 0.0 }));
     }
     form.on = on;
     if state.open {

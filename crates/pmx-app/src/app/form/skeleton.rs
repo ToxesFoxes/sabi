@@ -284,6 +284,7 @@ fn ik(form: &mut Form<'_>, doc: &mut Document, state: &mut FormState, i: usize, 
     can.retain(|a| *a != RowAct::Numbers);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::IK_MENU, &can, &mut asked);
     let rect = form.at(416.0, 149.0, 91.0, 112.0);
+    form.c.right = Right::Keep;
     let picked = form.c.list(t!("Звенья IK"), rect, &rows, Some(&mut menu));
     if let Some(n) = form.c.doubled.take() {
         form.jump = usize::try_from(links[n].bone).ok().map(|b| (Tab::Bones, b));
@@ -533,6 +534,7 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
     let copied = list.and_then(|l| copied(state, &[l]));
     let can = able(&[ListAction::Add, ListAction::Duplicate], copied.is_some(), state.row.len() > 0);
     let mut menu = |ui: &mut Ui| super::super::menus::of_rows(ui, super::super::menus::OFFSET_MENU, &can, &mut asked);
+    form.c.right = Right::Alone;
     let (picked, mut action) = form.list(t!("Смещения"), places, &rows, (on, on), Some(&mut menu));
     if let Some(n) = form.c.doubled.take() {
         let target = targets(&m.offsets)[n];
@@ -573,7 +575,11 @@ pub(super) fn morph(form: &mut Form<'_>, model: &mut OpenModel, state: &mut Form
         Some(action) => {
             let order = reorder(count, &state.row.all(), action);
             doc.edit("Строки морфа", s, |p| keep_rows(&mut p.morphs[i].offsets, &order));
-            follow(&mut state.row, &order);
+            match action {
+                // После копирования выбрана только первая строка.
+                ListAction::Duplicate => state.row.set(state.row.first()),
+                _ => follow(&mut state.row, &order),
+            }
         }
         None => {}
     }

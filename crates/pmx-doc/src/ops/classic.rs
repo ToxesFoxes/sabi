@@ -351,10 +351,16 @@ pub fn gather_ik(pmx: &mut Pmx, ik: usize, bones: &[usize]) -> bool {
     true
 }
 
-/// Направление кости длиной 1: к хвосту. `None`, если хвоста нет.
+/// Направление кости длиной 1: к хвосту, а если кости-хвоста в модели нет — по записанному
+/// смещению. `None`, если направления нет.
 pub fn direction(pmx: &Pmx, index: usize) -> Option<[f32; 3]> {
-    let (from, to) = axis(pmx, index)?;
-    (to - from).try_normalize().map(Into::into)
+    let bone = pmx.bones.get(index)?;
+    let tail = usize::try_from(bone.tail_bone).ok().filter(|_| bone.flags.contains(BoneFlags::TAIL_IS_BONE));
+    let way = match tail.and_then(|t| pmx.bones.get(t)) {
+        Some(tail) => Vec3::from(tail.position) - Vec3::from(bone.position),
+        None => bone.tail_offset.into(),
+    };
+    way.try_normalize().map(Into::into)
 }
 
 /// Начало и конец кости; одинаковы, если хвоста нет.
@@ -866,6 +872,11 @@ mod tests {
         assert_eq!(p.bones[0].tail_bone, 3);
         assert_eq!(direction(&p, 0), Some([0.0, 1.0, 0.0]));
         assert_eq!(direction(&p, 3), None);
+        // Кости-хвоста нет: действует записанное смещение, а ось без направления — ноль.
+        (p.bones[0].tail_bone, p.bones[0].tail_offset) = (99, [0.0, 0.0, 4.0]);
+        assert_eq!(fix_axis(&mut p, &[0, 3]), 2);
+        assert_eq!((p.bones[0].fixed_axis, p.bones[3].fixed_axis), ([0.0, 0.0, 1.0], [0.0; 3]));
+        assert!(p.bones[3].flags.contains(BoneFlags::FIXED_AXIS));
     }
 
     #[test]
