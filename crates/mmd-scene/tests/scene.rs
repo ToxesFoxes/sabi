@@ -1087,6 +1087,40 @@ fn the_handle_turns_the_active_bone_and_others_go_round_it() {
     assert!(s.model().unwrap().now.bones[5].rotation.angle_between(Quat::from_rotation_x(0.5)) < 1e-3);
 }
 
+/// Между выбранными костями есть невыбранная: дальняя едет за ближней к корню и второй раз
+/// рукояткой не сдвигается и не крутится. MMD смотрит только на прямого родителя и ошибается.
+#[test]
+fn a_bone_behind_an_unchosen_one_is_carried_once() {
+    let scene = || {
+        let pmx = Pmx {
+            bones: vec![
+                bone("全ての親", -1, [0.0; 3], MOVABLE),
+                bone("センター", 0, [0.0, 8.0, 0.0], MOVABLE),
+                bone("グルーブ", 1, [2.0, 9.0, 0.0], MOVABLE),
+            ],
+            ..Pmx::default()
+        };
+        let mut s = Studio::new();
+        s.classic = true;
+        let id = s.add_model(Asset::new(PathBuf::from("C:/нет/цепочка.pmx"), pmx));
+        let mut stage = Stage::new();
+        stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+        choose(&mut s, &[0, 2]);
+        (s, stage, id)
+    };
+    let (mut s, mut stage, id) = scene();
+    s.turn_active(stage.pose(id).unwrap(), Vec3::Z, 0.5);
+    assert_eq!(s.model().unwrap().now.changed, [true, false, false]);
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    let wanted = Quat::from_rotation_z(0.5) * Vec3::new(2.0, 9.0, 0.0);
+    assert!((stage.pose(id).unwrap().global[2].w_axis.truncate() - wanted).length() < 1e-3);
+
+    let (mut s, mut stage, id) = scene();
+    s.move_bones(stage.pose(id).unwrap(), Vec3::X, false);
+    stage.update(&s.project, PhysicsMode::Never, Staging::Jump);
+    assert!((stage.pose(id).unwrap().global[2].w_axis.truncate() - Vec3::new(3.0, 9.0, 0.0)).length() < 1e-3);
+}
+
 /// Чьи бы родители ни были повёрнуты, выбранные кости обходят активную как одно целое. MMD здесь ошибается.
 #[test]
 fn bones_go_round_the_active_one_under_turned_parents() {

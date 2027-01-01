@@ -13,10 +13,15 @@ use crate::stage::Found;
 use crate::studio::{Studio, Target};
 use crate::track::{Key, Lane, Track};
 
-/// Кость, которую MMD ведёт за рукояткой: выбранная подвижная, чей родитель не выбран.
-fn leads(m: &Model, bone: usize) -> bool {
-    let parent = usize::try_from(m.asset.pmx.bones[bone].parent).ok();
-    m.selected[bone] && m.asset.is_movable(bone) && !parent.is_some_and(|p| m.selected.get(p) == Some(&true))
+/// Кость, которую рукоятка ведёт сама: выбранная подвижная, чей родитель не выбран и которую не везёт
+/// предок подальше — другая такая кость или крутящаяся `turning`. MMD смотрит только на родителя,
+/// и за невыбранной костью посередине такая кость сдвигалась и крутилась дважды.
+fn leads(m: &Model, bone: usize, turning: Option<usize>) -> bool {
+    let parent = |b: usize| usize::try_from(m.asset.pmx.bones[b].parent).ok().filter(|p| *p < m.selected.len());
+    let taken = |b: usize| m.selected[b] && m.asset.is_movable(b) && !parent(b).is_some_and(|p| m.selected[p]);
+    // Счёт предков ограничен: в испорченной модели родители могут ходить по кругу.
+    let mut above = std::iter::successors(parent(bone), |b| parent(*b)).take(m.selected.len()).filter(|b| *b != bone);
+    taken(bone) && !above.any(|b| Some(b) == turning || taken(b))
 }
 
 /// Строка шкалы.
@@ -630,7 +635,7 @@ impl Studio {
         let round = base * turn * base.inverse();
         let centre = global.w_axis.truncate();
         for bone in (0..m.bones.len()).filter(|b| *b != active) {
-            if !leads(m, bone) {
+            if !leads(m, bone, Some(active)) {
                 continue;
             }
             let from = pose.global[bone].w_axis.truncate() - centre;
@@ -649,7 +654,7 @@ impl Studio {
         let asset = m.asset.clone();
         for bone in 0..m.bones.len() {
             let able =
-                if classic { leads(m, bone) } else { m.selected[bone] && asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) };
+                if classic { leads(m, bone, None) } else { m.selected[bone] && asset.bone_flag(bone, mmd_format::pmx::BoneFlags::MOVABLE) };
             if !able {
                 continue;
             }
