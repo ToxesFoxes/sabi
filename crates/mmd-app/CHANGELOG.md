@@ -2,6 +2,10 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## 0.2.3 — 2027-01-02
+
+- A fast turn no longer tears hair apart for good: a part that gets more than 2 units away from its locked joint is put back at once, as in MikuMikuDance. Before, the torn end sank to the floor and crept back slowly or not at all.
+
 ## 0.2.2 — 2027-01-02
 
 - Hair, skirts and other parts moved by physics hang as in MikuMikuDance. Long chains on locked joints with strong damping no longer stretch down to the floor.
