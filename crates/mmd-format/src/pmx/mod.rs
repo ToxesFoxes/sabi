@@ -21,6 +21,22 @@ impl Pmx {
         read::read(data).map(|(pmx, _)| pmx)
     }
 
+    /// Закрыта ли модель от правки: авторы меняют четвёртый знак заголовка «PMX ». Редакторы её не открывают,
+    /// а MMD смотрит на первые три и показывает.
+    pub fn is_sealed(data: &[u8]) -> bool {
+        data.len() > 4 && data.starts_with(b"PMX") && data[3] != b' '
+    }
+
+    /// Разобрать файл для показа: закрытую от правки модель тоже. Редактору такое чтение не годится.
+    pub fn from_bytes_to_show(data: &[u8]) -> Result<Self, ReadError> {
+        if !Self::is_sealed(data) {
+            return Self::from_bytes(data);
+        }
+        let mut open = data.to_vec();
+        open[3] = b' ';
+        Self::from_bytes(&open)
+    }
+
     /// Разобрать файл и вернуть замечания о странностях, не мешающих чтению.
     pub fn from_bytes_with_warnings(data: &[u8]) -> Result<(Self, Vec<Warning>), ReadError> {
         read::read(data)

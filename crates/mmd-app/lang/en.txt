@@ -371,6 +371,7 @@
 не удалось запустить отрисовку на видеокарте = could not start rendering on the graphics card
 {}: такие файлы программа не открывает = {}: the program does not open such files
 проект сохранён: {} = project saved: {}
+автор закрыл эту модель от правки, поэтому сохранить её нельзя = the author closed this model to editing, so it cannot be saved
 не удалось сохранить: {} = could not save: {}
 не удалось прочитать файл: {} = could not read the file: {}
 это движение модели: сначала выберите модель = this is a model motion: choose a model first

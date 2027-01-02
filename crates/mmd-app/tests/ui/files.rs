@@ -213,3 +213,24 @@ fn a_name_with_the_screen_inside_shows_it_in_the_old_look() {
     let (old, new, again) = (dark(&mut h, Look::Legacy), dark(&mut h, Look::Modern), dark(&mut h, Look::Legacy));
     assert!(new > 1000 && old < new / 2 && again < new / 2, "{old} {new} {again}");
 }
+
+/// Автор поменял знак в заголовке, чтобы модель не открывали редакторы. MMD её показывает, но пометка не теряется.
+#[test]
+fn a_model_closed_to_editing_is_shown_but_not_saved() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("закрытая модель");
+    let path = folder.file("закрытая.pmx");
+    sample(&path);
+    let mut data = std::fs::read(&path).unwrap();
+    data[3] = b'H';
+    std::fs::write(&path, data).unwrap();
+    assert!(mmd_format::open_model(&path).is_err(), "редактору такая модель не открывается");
+    for look in [Look::Legacy, Look::Modern] {
+        let settings = Settings { language: "ru".into(), look, ..Settings::default() };
+        let mut h = window(&folder, vec![path.clone()], &settings);
+        assert_eq!(h.state().studio().model().unwrap().bones.len(), 3);
+        run(&mut h, Command::SaveModel);
+        (0..2).for_each(|_| h.step());
+        assert!(h.query_by_label_contains("автор закрыл эту модель").is_some());
+    }
+}

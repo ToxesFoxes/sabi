@@ -450,6 +450,8 @@ fn real_models_roundtrip_byte_for_byte() {
             // Пример к старым сценариям — черновик формата: после настроек в нём лишнее число, а поля костей
             // идут в другом порядке. Чтение 1.0 в оригинале устроено так же, как здесь, и на нём тоже срывается.
             Err(_) if original.starts_with(b"Pmx ") => continue,
+            // Закрытые авторами модели редактор не открывает.
+            Err(_) if Pmx::is_sealed(&original) => continue,
             Err(e) => panic!("{}: {e}", file.display()),
         };
         let written = model.to_bytes().unwrap_or_else(|e| panic!("{}: {e}", file.display()));

@@ -223,7 +223,7 @@ fn skeleton(path: &Path) -> Result<Skeleton, String> {
         return Ok(Skeleton::of(&mmd_format::pmd::Pmd::from_bytes(&data).map_err(|e| e.to_string())?));
     }
     // Старые проекты знали только PMD, но модель с тех пор могли перевести в PMX.
-    let pmx = mmd_format::pmx::Pmx::from_bytes(&data).map_err(|e| e.to_string())?;
+    let pmx = mmd_format::pmx::Pmx::from_bytes_to_show(&data).map_err(|e| e.to_string())?;
     let base = "base".to_owned();
     Ok(Skeleton {
         name: pmx.info.name.clone(),

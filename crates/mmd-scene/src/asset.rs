@@ -59,6 +59,8 @@ pub struct Asset {
     pub physical: Vec<bool>,
     /// Материалы файла X, на которых MMD показывает экран.
     pub screens: Vec<usize>,
+    /// Автор закрыл модель от правки: её показывают, но не сохраняют.
+    pub sealed: bool,
 }
 
 impl std::fmt::Debug for Asset {
@@ -128,7 +130,14 @@ impl Asset {
             let (pmx, screens) = xfile::read_with_screens(&data, &name)?;
             return Ok(Self::with(path.to_owned(), pmx, None, None, screens));
         }
-        let opened = mmd_format::open_model(path).map_err(|e| e.to_string())?;
+        let opened = match mmd_format::open_model(path) {
+            Err(e) => {
+                let data = std::fs::read(path).ok().filter(|d| Pmx::is_sealed(d)).ok_or_else(|| e.to_string())?;
+                let pmx = Pmx::from_bytes_to_show(&data).map_err(|e| e.to_string())?;
+                return Ok(Self::with(path.to_owned(), pmx, None, None, Vec::new()).sealed(true));
+            }
+            Ok(opened) => opened,
+        };
         let pmd = (opened.format == mmd_format::ModelFormat::Pmd)
             .then(|| mmd_format::pmd::Pmd::from_bytes(&std::fs::read(path).ok()?).ok())
             .flatten();
@@ -139,7 +148,13 @@ impl Asset {
 
     /// Та же модель с правками.
     pub fn changed(&self, pmx: Pmx) -> Arc<Self> {
-        Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone(), self.screens.clone())
+        Self::with(self.path.clone(), pmx, self.base.clone(), self.pmd_kinds.clone(), self.screens.clone()).sealed(self.sealed)
+    }
+
+    fn sealed(self: Arc<Self>, sealed: bool) -> Arc<Self> {
+        let mut own = Arc::into_inner(self).expect("модель только что собрана");
+        own.sealed = sealed;
+        Arc::new(own)
     }
 
     /// Строка кости в списке тех, кому дают внешнего родителя.
@@ -226,6 +241,7 @@ impl Asset {
             screens,
             path,
             pmx,
+            sealed: false,
         })
     }
 

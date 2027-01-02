@@ -735,6 +735,10 @@ pub fn run(app: &mut App, command: C, ctx: &egui::Context) {
                 app.dialogs.push(Dialog::Rig(rig));
             }
         }
+        // В новом файле пометки автора уже не было бы.
+        C::SaveModel if app.studio.model().is_some_and(|m| m.asset.sealed) => {
+            app.fail(t!("автор закрыл эту модель от правки, поэтому сохранить её нельзя"));
+        }
         C::SaveModel => {
             let name = app.studio.model().map_or_else(String::new, |m| files::name(&m.asset.path.with_extension("pmx")));
             if let Some(path) = app.pick_new("model", t!("сохранить модель как"), &name, &["pmx"])
