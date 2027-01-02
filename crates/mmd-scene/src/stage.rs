@@ -373,6 +373,8 @@ impl Stage {
         let Some(world) = &mut self.world else { return false };
         world.set_floor(project.settings.floor);
         world.mmd = self.classic;
+        // Так делает и MMD: резкий поворот рвёт цепочку волос, а назад соединение её почти не тянет.
+        world.pull = Some(pmx_physics::FAR);
         let seconds = if let Staging::Advance(seconds) = staging { seconds } else { 0.0 };
         world.set_gravity(self.pull.step(&project.gravity_now, seconds).to_array());
         match staging {

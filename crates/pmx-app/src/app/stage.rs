@@ -1470,7 +1470,7 @@ impl App {
                         passed = Some(1.0 / rate);
                     }
                     if !again || s.lead {
-                        world.pull = s.pull.then_some(2.0);
+                        world.pull = s.pull.then_some(pmx_physics::FAR);
                         world.pushes = pmx_physics::pushes(pmx, staged.morph_weights());
                         world.advance(&bones, 1.0 / rate);
                     }

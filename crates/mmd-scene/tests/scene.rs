@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 use mmd_format::pmm::Pmm;
-use mmd_format::pmx::{BodyMode, Bone, BoneFlags, DisplayFrame, FrameItem, Morph, MorphPanel, Pmx, RigidBody};
+use mmd_format::pmx::{BodyMode, Bone, BoneFlags, DisplayFrame, FrameItem, Joint, Morph, MorphPanel, Pmx, RigidBody};
 use mmd_format::vmd::Vmd;
 use mmd_scene::*;
 
@@ -2091,5 +2091,44 @@ fn a_new_accessory_has_the_shadow_of_mmd() {
         let id = s.bring_accessory(asset(), vac.as_ref());
         let a = s.project.accessory(id).unwrap();
         assert_eq!((a.name.as_str(), a.now.shadow, a.track.at(0.0).shadow), (name, shadow, shadow));
+    }
+}
+
+/// Рывок головы рвал цепочку волос на запертых соединениях, и она оставалась лежать на полу.
+#[test]
+fn a_jerk_does_not_tear_a_chain_of_hair() {
+    let ball = |n: usize| RigidBody {
+        bone: if n == 0 { 0 } else { -1 },
+        position: [0.0, 16.0 - 0.4 * n as f32, 0.0],
+        size: [0.3; 3],
+        mass: 1.0,
+        linear_damping: 1.0,
+        angular_damping: 1.0,
+        collision_mask: 0,
+        mode: if n == 0 { BodyMode::Static } else { BodyMode::Dynamic },
+        ..Default::default()
+    };
+    let joint = |a: i32, b: i32| Joint { body_a: a, body_b: b, position: [0.0, 16.2 - 0.4 * a.max(b) as f32, 0.0], ..Joint::default() };
+    let hair: Vec<Joint> = (1..12).map(|n| joint(n - 1, n)).collect();
+    // Бывает и наоборот: вторым в соединении записано тело, которое ведёт кость.
+    for (classic, joints, count) in [(true, hair.clone(), 12), (false, hair, 12), (true, vec![joint(1, 0)], 2)] {
+        let pmx = Pmx { rigid_bodies: (0..count).map(ball).collect(), joints, ..asset().pmx.clone() };
+        let mut s = Studio::new();
+        s.classic = classic;
+        let id = s.add_model(Asset::new(PathBuf::from("C:/нет/волосы.pmx"), pmx));
+        let mut stage = Stage::new();
+        stage.classic = classic;
+        stage.update(&s.project, PhysicsMode::Anytime, Staging::Jump);
+        for frame in 0..60 {
+            s.model_mut().unwrap().now.bones[0].position = Vec3::X * if frame / 10 % 2 == 0 { 30.0 } else { 0.0 };
+            stage.update(&s.project, PhysicsMode::Anytime, Staging::Advance(1.0 / 60.0));
+            let place = |body| stage.body(id, body).unwrap().w_axis;
+            let head = s.model().unwrap().now.bones[0].position.x;
+            assert!((place(0).x - head).abs() < 1e-3, "кадр {frame}: тело головы ушло с кости");
+            for n in 1..count {
+                let gap = place(n - 1).distance(place(n)) - 0.4;
+                assert!(gap < 2.1, "кадр {frame}, звено {n}: разрыв {gap}, вид MMD: {classic}");
+            }
+        }
     }
 }

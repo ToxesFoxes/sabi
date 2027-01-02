@@ -27,6 +27,8 @@ const MAX_STEPS: usize = 8;
 pub const MMD_STEP: f32 = 1.0 / 60.0;
 /// Сколько таких шагов MMD делает за один вызов самое большее.
 const MMD_MAX_STEPS: usize = 10;
+/// Насколько телу дают уйти от запертого соединения в MMD и PMX Editor: дальше его возвращают на место.
+pub const FAR: f32 = 2.0;
 /// Через сколько шагов повторяются толчки импульсных морфов.
 const PUSH_EVERY: usize = 2;
 /// Ускорение свободного падения в единицах MMD (одна единица — около 8 см).
@@ -606,7 +608,12 @@ impl World {
     fn pull_far(&mut self) {
         let (Some(least), models) = (self.pull, self.models.len()) else { return };
         for model in 0..models {
-            for (a, b, distance) in self.models[model].locked.clone() {
+            for (mut a, mut b, distance) in self.models[model].locked.clone() {
+                let led = |body: usize| self.models[model].bodies[body].as_ref().is_some_and(|b| b.kind == Kind::Follow);
+                // Тело, которое ведёт кость, с места не сдвинуть: возвращается другое.
+                if !self.editor && led(b) {
+                    (a, b) = (b, a);
+                }
                 let (Some(from), Some(mut far)) = (self.body_of(model, a), self.body_of(model, b)) else { continue };
                 let way = (from.w_axis - far.w_axis).truncate();
                 let extra = way.length() - distance;
