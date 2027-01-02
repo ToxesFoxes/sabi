@@ -755,7 +755,7 @@ fn strip(ui: &mut Ui, m: &mut Mapping, tabs: &[(Tab, String)]) {
 fn list(ui: &mut Ui, m: &mut Mapping, rows: &[Row], can: Can, act: &mut Option<Act>) {
     let height = 17.0;
     let wide = ui.available_width();
-    let split = (wide * m.split).clamp(80.0, wide - 80.0);
+    let split = (wide * m.split).min(wide - 80.0).max(80.0);
     let (outer, _) = ui.allocate_exact_size(vec2(wide, ui.available_height().max(60.0)), Sense::hover());
     let visuals = ui.visuals().clone();
     ui.painter().rect(outer, 0.0, visuals.extreme_bg_color, visuals.widgets.noninteractive.bg_stroke, StrokeKind::Inside);

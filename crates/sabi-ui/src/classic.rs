@@ -1280,7 +1280,7 @@ impl<C> Classic<'_, C> {
         self.ui.painter().rect_filled(rect, 0.0, Color32::from_gray(240));
         let length = if upright { rect.height() } else { rect.width() };
         let total = total.max(span);
-        let thumb = (length * span / total.max(1e-3)).clamp(18.0, length);
+        let thumb = (length * span / total.max(1e-3)).max(18.0).min(length);
         let room = (total - span).max(0.0);
         let start = if room > 0.0 { (first / room).clamp(0.0, 1.0) * (length - thumb) } else { 0.0 };
         let wide = response.hovered() || response.dragged();

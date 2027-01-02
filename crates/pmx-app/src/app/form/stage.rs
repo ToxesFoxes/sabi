@@ -429,7 +429,7 @@ impl App {
     /// Где кончаются кости и начинаются морфы. Границу между ними тянут мышью.
     fn split_fields(&mut self, ui: &mut Ui, origin: egui::Pos2, room: f32) -> f32 {
         let stage = self.st();
-        let edge = |share: f32| (room * share).round().clamp(LEAST, room - LEAST - 1.0);
+        let edge = |share: f32| (room * share).round().min(room - LEAST - 1.0).max(LEAST);
         let line = Rect::from_min_size(pos2(origin.x, origin.y + edge(stage.share) - 2.0), vec2(ui.max_rect().right() - origin.x, 5.0));
         let grip = ui.interact(line, egui::Id::unique("граница костей и морфов"), egui::Sense::DRAG);
         if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {

@@ -584,7 +584,7 @@ pub fn show(app: &mut App, ui: &mut Ui, header: Rect, names: Rect, cells: Rect, 
         && let Some(at) = response.interact_pointer_pos()
     {
         let first = app.timeline.first;
-        app.go(frame_at(at.x.clamp(cells.left(), cells.right() - 1.0)) as f32);
+        app.go(frame_at(at.x.min(cells.right() - 1.0).max(cells.left())) as f32);
         (app.timeline.centre, app.timeline.first) = (None, first);
     }
     let response = ui.interact(names, id.with("имена"), Sense::click());
@@ -664,7 +664,7 @@ fn classic_mouse(app: &mut App, ui: &Ui, id: Id, rows: &[Row], place: &Place, ro
         }
     }
     if let (Some(corner), Some(at)) = (app.timeline.corner, pointer) {
-        let zone = Rect::from_two_pos(corner, at.clamp(response.rect.min, cells.max - vec2(1.0, 1.0)));
+        let zone = Rect::from_two_pos(corner, at.min(cells.max - vec2(1.0, 1.0)).max(response.rect.min));
         if zone.size() != egui::Vec2::ZERO {
             if !shift {
                 app.studio.clear_key_selection();

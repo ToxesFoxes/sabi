@@ -944,7 +944,7 @@ fn scroll(ui: &mut Ui, name: &str, track: Rect, value: f32, fits: f32, total: f3
     }
     let along = usize::from(track.height() > track.width());
     let length = track.size()[along];
-    let knob = (length * fits / total).clamp(24.0, length);
+    let knob = (length * fits / total).max(24.0).min(length);
     let start = track.min[along] + (length - knob) * (value / most).clamp(0.0, 1.0);
     let mut handle = track;
     (handle.min[along], handle.max[along]) = (start, start + knob);

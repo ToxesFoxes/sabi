@@ -2,6 +2,13 @@
 
 Sabi Dance is a MikuMikuDance replacement built on the same engine as Sabi.
 
+## 0.2.2 — 2027-01-02
+
+- Hair, skirts and other parts moved by physics hang as in MikuMikuDance. Long chains on locked joints with strong damping no longer stretch down to the floor.
+- Models that their authors closed to editing (`PMXH` instead of `PMX ` at the start of the file) open, as in MikuMikuDance. "Save model as" is refused for them, so the mark is not lost. Sabi, the editor, still does not open them.
+- Fixed a crash when a panel with a scroll bar, such as the timeline, was made very small.
+- Other places that could fail in a very small window were made safe: the list of effects, the legacy scroll bars and the selection frame on the timeline.
+
 ## 0.2.1 — 2027-01-02
 
 - Poses are counted by the rules of MikuMikuDance itself, checked against the running program: IK takes the same steps, in the same order of layers, so feet, toes and IK hair stand where MMD puts them (before, a knee or a hair chain could differ by several centimetres). A chain of bones that lend their movement to each other passes on all of it, and a bone morph turns a turned bone the way MMD does. A bone also gets the turn of a bone that is calculated after it.

@@ -1282,6 +1282,32 @@ fn layouts_are_chosen_saved_and_locked() {
     assert_eq!((left.current.as_str(), left.own.len()), ("#main", 0));
 }
 
+/// Отчёт о падении 0.2.1: шкалу в своём окне сжали, и полоса прокрутки стала короче своего бегунка.
+#[test]
+fn no_window_is_too_small() {
+    let Some(_gpu) = gpu() else { return };
+    let folder = Folder::new("теснота");
+    let mut h = with_model(&folder, Look::Modern);
+    // Шкала с одной строкой живёт на отрезке в десяток точек, поэтому шаг мелкий.
+    let sides: Vec<f32> = (4..34).map(|i| i as f32 * 8.0).collect();
+    let squeeze = |h: &mut Harness<App>| {
+        for (w, tall) in sides.iter().flat_map(|a| [(*a, 600.0), (900.0, *a), (*a, *a)]) {
+            h.set_size(vec2(w, tall));
+            (0..2).for_each(|_| h.step());
+        }
+    };
+    let model = h.state().studio().project.models.first().map(|m| Target::Model(m.id)).unwrap();
+    for target in [Target::Stage, model] {
+        h.state_mut().studio_mut().set_target(target);
+        for (key, _) in PANELS {
+            h.state_mut().settings_mut().layouts.set(Dock::new(tabs([key])));
+            squeeze(&mut h);
+        }
+    }
+    h.state_mut().settings_mut().look = Look::Legacy;
+    squeeze(&mut h);
+}
+
 #[test]
 fn every_panel_opens_everywhere() {
     let Some(_gpu) = gpu() else { return };

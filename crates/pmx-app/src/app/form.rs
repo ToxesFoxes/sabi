@@ -960,7 +960,7 @@ impl Form<'_> {
     /// Ширина левой половины вкладки «Контроллеры». Половины растут вместе с окном, каждая в своей доле.
     fn left_half(&self, share: Option<f32>) -> f32 {
         let whole = HALVES + self.dx;
-        (share.unwrap_or(LEFT_HALF / HALVES) * whole).round().clamp(LEAST_HALF, whole - DIVIDER - LEAST_HALF)
+        (share.unwrap_or(LEFT_HALF / HALVES) * whole).round().min(whole - DIVIDER - LEAST_HALF).max(LEAST_HALF)
     }
 
     /// Рисовать только в полосе страницы шириной `w`. Возвращает прежние границы.

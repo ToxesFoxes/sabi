@@ -2,6 +2,11 @@
 
 Your version is shown in Help → About.
 
+## 0.7.2 — 2027-01-02
+
+- Physics holds joints, damps bodies and lets them touch as in PMX Editor and MikuMikuDance: long chains of hair on locked joints no longer stretch down to the floor.
+- Places that could fail in a very small window were made safe: the legacy scroll bars, the halves of the "Display frames" tab and the line between bones and morphs.
+
 ## 0.7.1 — 2027-01-02
 
 - Legacy look, compared by running PMX Editor itself on the same models: "BDEF" and "QDEF" sort the bones by weight, leave the sums as they are and make BDEF1 of a vertex with one bone.

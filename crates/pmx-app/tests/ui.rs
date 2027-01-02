@@ -4771,6 +4771,34 @@ fn a_pinned_list_takes_over_when_clicked() {
     assert!(pmx(&h).materials.iter().all(|m| m.name != "кожа"));
 }
 
+/// Sabi Dance 0.2.1 падала от сжатой панели; редактор не должен ни в одном виде.
+#[test]
+fn no_window_is_too_small() {
+    use pmx_app::layouts::Editor;
+    use sabi_ui::dock::{Dock, tabs};
+    use sabi_ui::layouts::Kit;
+    let Some(_gpu) = gpu_slot() else { return };
+    let fixture = Fixture::new("теснота");
+    let squeeze = |h: &mut Harness<'_, App>| {
+        for a in (4..34).map(|i| i as f32 * 8.0) {
+            for size in [vec2(a, 600.0), vec2(900.0, a), vec2(a, a)] {
+                h.set_size(size);
+                h.step();
+            }
+        }
+    };
+    let mut h = open_panels(&fixture);
+    for (key, _) in Editor::PANELS {
+        relayout(&mut h, |l| l.set(Dock::new(tabs([*key]))));
+        squeeze(&mut h);
+    }
+    for tab in ["info", "vertices", "faces", "materials", "bones", "morphs", "frames", "bodies", "joints", "soft"] {
+        let mut h = open(&fixture.path, tab);
+        legacy(&mut h);
+        squeeze(&mut h);
+    }
+}
+
 #[test]
 fn every_editor_panel_opens_everywhere() {
     use pmx_app::layouts::Editor;

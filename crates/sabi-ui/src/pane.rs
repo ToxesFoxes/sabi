@@ -591,7 +591,7 @@ fn shift_window(ctx: &egui::Context, window: ViewportId, by: Vec2, screen: Optio
     // Окно, стоявшее на этом экране, не уходит с него больше чем наполовину.
     if let Some(screen) = screen.filter(|s| egui::Rect::from_min_size(pos2(0.0, 0.0), *s).contains(rect.center())) {
         let half = rect.size() * 0.5;
-        at = pos2(at.x.clamp(0.0, screen.x - half.x), at.y.clamp(0.0, screen.y - half.y));
+        at = at.min((screen - half).to_pos2()).max(egui::Pos2::ZERO);
     }
     ctx.send_viewport_cmd_to(window, ViewportCommand::OuterPosition(at));
 }
