@@ -275,6 +275,8 @@ btVector3 btConvexShape::localGetSupportVertexWithoutMarginNonVirtual(const btVe
 					supVec = vtx;
 				}
 			}
+			// Sabi: as in btCapsuleShape::localGetSupportingVertexWithoutMargin
+			supVec += vec * (capsuleShape->getRadius() - capsuleShape->getMarginNV());
 			return btVector3(supVec.getX(), supVec.getY(), supVec.getZ());
 		}
 		case CONVEX_POINT_CLOUD_SHAPE_PROXYTYPE:
@@ -427,6 +429,7 @@ void btConvexShape::getAabbNonVirtual(const btTransform& t, btVector3& aabbMin, 
 			btVector3 halfExtents(capsuleShape->getRadius(), capsuleShape->getRadius(), capsuleShape->getRadius());
 			int m_upAxis = capsuleShape->getUpAxis();
 			halfExtents[m_upAxis] = capsuleShape->getRadius() + capsuleShape->getHalfHeight();
+			halfExtents += btVector3(CONVEX_DISTANCE_MARGIN, CONVEX_DISTANCE_MARGIN, CONVEX_DISTANCE_MARGIN);  // Sabi: as in btCapsuleShape::getAabb
 			btMatrix3x3 abs_b = t.getBasis().absolute();
 			btVector3 center = t.getOrigin();
 			btVector3 extent = halfExtents.dot3(abs_b[0], abs_b[1], abs_b[2]);

@@ -19,7 +19,9 @@ subject to the following restrictions:
 
 btCapsuleShape::btCapsuleShape(btScalar radius, btScalar height) : btConvexInternalShape()
 {
-	m_collisionMargin = radius;
+	// Sabi: in Bullet 2.75 the margin is a thin layer and the rest of the radius belongs to the shape itself;
+	// by this depends how deep overlaps are measured.
+	m_collisionMargin = btMin(radius, btScalar(CONVEX_DISTANCE_MARGIN));
 	m_shapeType = CAPSULE_SHAPE_PROXYTYPE;
 	m_upAxis = 1;
 	m_implicitShapeDimensions.setValue(radius, 0.5f * height, radius);
@@ -71,7 +73,7 @@ btVector3 btCapsuleShape::localGetSupportingVertexWithoutMargin(const btVector3&
 		}
 	}
 
-	return supVec;
+	return supVec + vec * (getRadius() - getMargin());
 }
 
 void btCapsuleShape::batchedUnitVectorGetSupportingVertexWithoutMargin(const btVector3* vectors, btVector3* supportVerticesOut, int numVectors) const
@@ -117,7 +119,10 @@ void btCapsuleShape::calculateLocalInertia(btScalar mass, btVector3& inertia) co
 
 	btScalar radius = getRadius();
 
-	btVector3 halfExtents(radius, radius, radius);
+	// Sabi: with the margin of Bullet 2.75, which the newer one leaves out: thin capsules turn much more easily without it.
+	btScalar about = radius + btScalar(CONVEX_DISTANCE_MARGIN);
+
+	btVector3 halfExtents(about, about, about);
 	halfExtents[getUpAxis()] += getHalfHeight();
 
 	btScalar lx = btScalar(2.) * (halfExtents[0]);

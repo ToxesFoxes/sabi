@@ -170,7 +170,7 @@ void btAngularLimit::test(const btScalar angle)
 			m_correction = -(deviation + m_halfRange);
 			m_sign = +1.0f;
 		}
-		else if (deviation > m_halfRange)
+		else if (deviation > m_halfRange || m_halfRange == 0.0f)  // Sabi: as in Bullet 2.75, a hinge shut at one angle is always held
 		{
 			m_solveLimit = true;
 			m_correction = m_halfRange - deviation;

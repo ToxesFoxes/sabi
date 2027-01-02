@@ -84,6 +84,37 @@ fn a_free_body_falls_as_fast_as_in_mmd() {
     assert!(slower > 4.0 && slower < fallen * 0.8, "с затуханием упало на {slower}");
 }
 
+/// Волосы присланной модели тянулись до пола: затухание 1 в MMD гасит и тяжесть,
+/// а новый Bullet сам по себе добавляет её после него.
+#[test]
+fn full_damping_takes_gravity_away() {
+    let mut pmx = Pmx::default();
+    pmx.bones.push(bone("голова", -1, [0.0, 20.0, 0.0]));
+    pmx.rigid_bodies.push(ball([0.0, 20.0, 0.0], BodyMode::Static, 0));
+    for n in 1..15 {
+        let y = 20.0 - 0.38 * n as f32;
+        pmx.rigid_bodies.push(RigidBody {
+            collision_mask: 0,
+            linear_damping: 1.0,
+            angular_damping: 1.0,
+            ..ball([0.0, y, 0.0], BodyMode::Dynamic, -1)
+        });
+        pmx.joints.push(Joint { body_a: n - 1, body_b: n, position: [0.0, y + 0.19, 0.0], ..Joint::default() });
+    }
+    // Тело само по себе.
+    pmx.rigid_bodies.push(RigidBody { linear_damping: 1.0, ..ball([50.0, 20.0, 0.0], BodyMode::Dynamic, -1) });
+    let bones = rest(&pmx);
+    for mmd in [true, false] {
+        let mut world = World::empty(false);
+        world.mmd = mmd;
+        world.add(&pmx, &bones);
+        run(&mut world, &bones, 4.0);
+        assert!((place(&world, 15).y - 20.0).abs() < 0.1, "падает: {}", place(&world, 15).y);
+        let end = place(&world, 14).y;
+        assert!((end - (20.0 - 0.38 * 14.0)).abs() < 1.0, "конец цепочки уехал на {end}");
+    }
+}
+
 #[test]
 fn bodies_collide_only_when_their_groups_allow_it() {
     let mut pmx = Pmx::default();
